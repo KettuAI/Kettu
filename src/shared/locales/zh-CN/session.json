@@ -873,6 +873,8 @@
     "installing": "正在安装 {{agent}}…",
     "installingSdk": "正在安装 Claude Agent SDK…",
     "starting": "正在启动 {{agent}}…",
+    "startingSession": "正在启动会话…",
+    "sending": "正在发送…",
     "loading": "正在加载对话…"
   },
   "failed": {

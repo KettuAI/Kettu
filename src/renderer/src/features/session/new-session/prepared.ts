@@ -208,6 +208,8 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
     const summary = await (t.projectPath === null && !t.parentId && t.hostId !== null
       ? hostAt(t.hostId, 'sessions.prepare', prepareParams)
       : host('sessions.prepare', prepareParams))
+    // Already adopted by a concurrent `sessions.create` before `sessions.prepare` answered.
+    if (!summary.prepared) return
     if (token !== prepareToken || useAgentOptionsStore.getState().prepared?.key !== key) {
       // Left for another agent or folder meanwhile, or superseded by a newer prepare/discard.
       discard(summary.id)

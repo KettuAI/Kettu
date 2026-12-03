@@ -1212,4 +1212,50 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     })
     expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'advanced')
   })
+
+  it('shows immediate TurnDots and first-message starting feedback while sendMain is pending and restores composer on error (#3736)', async () => {
+    let rejectSend!: (error: Error) => void
+    mockSendMain.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject
+        }),
+    )
+
+    mount()
+    flushSync(() => {
+      capturedEditorChange?.('Audit the release checklist')
+    })
+    flushSync(() => {
+      capturedSendClick?.()
+    })
+
+    // Immediately switches out of the empty welcome screen into the pending first-message view
+    // with Kettu's 3x3 TurnDots and a disabled starting composer (blocking duplicate sends).
+    const startingView = findNodes(
+      container,
+      (node) => node.getAttribute('data-bot-starting-main') !== null,
+    )
+    expect(startingView).toHaveLength(1)
+    expect(container.textContent).toContain('Audit the release checklist')
+    const turnDots = findNodes(container, (node) => node.getAttribute('data-turn-dots') !== null)
+    expect(turnDots.length).toBeGreaterThanOrEqual(2)
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-chat-composer') !== null),
+    ).toEqual([])
+    expect(mockSendMain).toHaveBeenCalledTimes(1)
+
+    // If sendMain fails, the pending view clears cleanly back to the editable composer with toast + draft restored.
+    rejectSend(new Error('Agent timed out'))
+    await flushMicrotasks(8)
+    flushSync(() => {})
+
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-bot-starting-main') !== null),
+    ).toEqual([])
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-chat-composer') !== null),
+    ).toHaveLength(1)
+    expect(toastMock).toHaveBeenCalledWith('Agent timed out', undefined, { tone: 'warning' })
+  })
 })

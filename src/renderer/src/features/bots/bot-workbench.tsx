@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { highestGrantLevel } from '@shared/bot-grants'
 import type { BotView } from '@shared/bots'
-import type { SlashCommand } from '@shared/thread'
+import type { SlashCommand, UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -45,7 +45,9 @@ import { BotLevelLink } from '@renderer/features/session/composer/session-place'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
+import { FirstMessage, StartingComposer } from '@renderer/features/session/session-states'
 import { SessionView } from '@renderer/features/session/session-view'
+import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SidePanelButton } from '@renderer/features/shell/header-tools'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
@@ -489,20 +491,28 @@ export function BotEmptyComposer({
   const { t } = useTranslation('bots')
   const { t: tc } = useTranslation('composer')
   const sendMain = useBotsStore((s) => s.sendMain)
+  const storePending = useBotsStore((s) => s.pendingMain?.[bot.id] ?? null)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const gutter = useScrollbarGutter()
   const [sending, setSending] = useState(false)
+  const [pendingPrompt, setPendingPrompt] = useState<{
+    botId: string
+    content: UserContent[]
+    startedAt: number
+  } | null>(null)
   const sendingRef = useRef(false)
   const draft = botDraftId(bot.id)
-  const disabled = bot.paused || offline || sending
-  const botAgentName = agentName(bot.agentId, null)
+  const activePending = (pendingPrompt?.botId === bot.id ? pendingPrompt : null) ?? storePending
+  const disabled = bot.paused || offline || sending || activePending !== null
+  const botAgentName = agentName(bot.agentId, hostId)
 
-  const drop = useFileDrop(bot.paused || offline ? null : draft, sending)
+  const drop = useFileDrop(bot.paused || offline ? null : draft, sending || activePending !== null)
   const box = usePromptBox({
     draft,
     sessionId: null,
     projectPath: null,
     noProject: true,
-    hostId: null,
+    hostId,
     disabled,
   })
   const { attachments, artifacts, editor } = box
@@ -530,9 +540,11 @@ export function BotEmptyComposer({
     if (content.length === 0) return
     sendingRef.current = true
     setSending(true)
+    setPendingPrompt({ botId: bot.id, content, startedAt: Date.now() })
     try {
       await sendMain(bot.id, text, { content })
     } catch (error) {
+      setPendingPrompt(null)
       box.restore(taken)(error)
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
@@ -582,6 +594,25 @@ export function BotEmptyComposer({
     { text: t('workbench.starter1'), icon: SparklesIcon },
     { text: t('workbench.starter2'), icon: Task01Icon },
   ]
+
+  if (activePending !== null) {
+    return (
+      <div
+        data-bot-starting-main=""
+        className="ks-session flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <div className="flex min-h-0 flex-1 flex-col">
+          <FirstMessage
+            agentId={bot.agentId}
+            hostId={hostId}
+            content={activePending.content}
+            startedAt={activePending.startedAt}
+          />
+        </div>
+        <StartingComposer agentId={bot.agentId} hostId={hostId} gutter={gutter} />
+      </div>
+    )
+  }
 
   return (
     <div
@@ -642,7 +673,7 @@ export function BotEmptyComposer({
                   <PromptBox
                     box={box}
                     agentId={bot.agentId}
-                    hostId={null}
+                    hostId={hostId}
                     agentName={botAgentName}
                     commands={commands}
                     placeholder={placeholder}
@@ -690,6 +721,7 @@ export function BotEmptyComposer({
                   ) : (
                     <SendButton
                       disabled={!canSend}
+                      busy={sending}
                       label={t('workbench.send')}
                       onClick={() => void submitFirstPrompt()}
                     />

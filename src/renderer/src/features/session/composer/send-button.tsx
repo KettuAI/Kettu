@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { TurnDots } from '../turn-dots'
 import { DESCRIBED_ROW, ItemText } from './menu-parts'
 import { isStopGuarded } from './stop-guard'
 
@@ -23,11 +24,13 @@ const HOLD_MS = 450
  */
 export function SendButton({
   disabled,
+  busy = false,
   label,
   onClick,
   className,
 }: {
   disabled: boolean
+  busy?: boolean
   label: string
   onClick?: () => void
   className?: string
@@ -36,11 +39,12 @@ export function SendButton({
     <button
       type="button"
       aria-label={label}
-      disabled={disabled}
+      aria-busy={busy || undefined}
+      disabled={disabled || busy}
       onClick={onClick}
       className={cn('ui-ccc__send kettu-send', className)}
     >
-      <ArrowUpGlyph />
+      {busy ? <TurnDots phase="working" /> : <ArrowUpGlyph />}
     </button>
   )
 }

@@ -10893,3 +10893,192 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
     expect(added).toEqual([normalProject])
   })
 })
+
+describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
+  it('adopts a matching in-flight sessions.prepare on the same port instead of spawning a second session', async () => {
+    const repo = path.join(dir, 'repo-adopt')
+    await mkdir(repo, { recursive: true })
+
+    let releaseNewSession: (() => void) | null = null
+    let sessionSeq = 0
+    const setConfigCalls: Array<{ id: string; value: string | boolean }> = []
+    const promptCalls: Array<{ sessionId: string; text: string }> = []
+    const baseConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'sonnet',
+        choices: [
+          { value: 'sonnet', name: 'Sonnet' },
+          { value: 'opus', name: 'Opus' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Auto-edit' },
+        ],
+      },
+    ]
+    const newSession = vi.fn(async () => {
+      sessionSeq += 1
+      if (sessionSeq === 1) {
+        await new Promise<void>((resolve) => {
+          releaseNewSession = resolve
+        })
+      }
+      return { sessionId: `acp-prep-${sessionSeq}`, config: baseConfig }
+    })
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => {
+        setConfigCalls.push({ id, value })
+        return baseConfig.map((opt) => (opt.id === id ? { ...opt, value: String(value) } : opt))
+      }),
+      prompt: vi.fn(async (sessionId: string, prompt: Array<{ type: string; text?: string }>) => {
+        const text = prompt
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text ?? '')
+          .join('')
+        promptCalls.push({ sessionId, text })
+        return { stopReason: 'end_turn' as const }
+      }),
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          deleteSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    // Start preparing in the background (still blocked inside newSession).
+    const preparePromise = sessions.prepare({ agentId: 'claude-code', projectPath: repo }, 'win-1')
+    await vi.waitFor(() => expect(releaseNewSession).not.toBeNull())
+
+    // User clicks Send on the same port before prepare has answered (so preparedId is omitted),
+    // with a changed model option picked while the prepared session was opening.
+    const createPromise = sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { model: 'opus', mode: 'default' },
+        prompt: [{ type: 'text', text: 'First message' }],
+      },
+      'win-1',
+    )
+
+    releaseNewSession!()
+    const [preparedSummary, createdSummary] = await Promise.all([preparePromise, createPromise])
+
+    // Only one ACP session was opened and adopted; only the changed option (model=opus) was applied.
+    expect(newSession).toHaveBeenCalledTimes(1)
+    expect(createdSummary.id).toBe(preparedSummary.id)
+    expect(createdSummary.prepared).toBeUndefined()
+    expect(preparedSummary.prepared).toBeUndefined()
+    expect(setConfigCalls).toEqual([{ id: 'model', value: 'opus' }])
+    await vi.waitFor(() =>
+      expect(promptCalls).toContainEqual({
+        sessionId: 'acp-prep-1',
+        text: 'First message',
+      }),
+    )
+  })
+
+  it('starts a fresh session when implicit adoption has incompatible fullAccess mode', async () => {
+    const repo = path.join(dir, 'repo-full-access')
+    await mkdir(repo, { recursive: true })
+
+    let sessionSeq = 0
+    const modeConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const newSession = vi.fn(async () => {
+      sessionSeq += 1
+      return { sessionId: `acp-fa-${sessionSeq}`, config: modeConfig }
+    })
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      setConfigOption: vi.fn(async (_sid: string, _id: string, value: string | boolean) =>
+        modeConfig.map((opt) => ({ ...opt, value: String(value) })),
+      ),
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          deleteSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const prep = await sessions.prepare({ agentId: 'claude-code', projectPath: repo }, 'win-1')
+    const created = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { mode: 'bypassPermissions' },
+      },
+      'win-1',
+    )
+
+    expect(newSession).toHaveBeenCalledTimes(2)
+    expect(created.id).not.toBe(prep.id)
+  })
+})

@@ -10,12 +10,17 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { Project } from '@shared/agent-host'
+import type { AgentStatus, Project } from '@shared/agent-host'
 import type { ReportOrigin } from '@shared/report'
 import type { AgentId, UserContent } from '@shared/thread'
 import { unarchiveProject, unarchiveSession } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
-import { InputGroup, InputGroupAddon, InputGroupButton } from '@renderer/components/ui/input-group'
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from '@renderer/components/ui/input-group'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
@@ -29,6 +34,8 @@ import type { OtherHost } from '@renderer/stores/hosts'
 import { openReport } from '@renderer/stores/report'
 import { contentAttachments } from './composer/attachments'
 import { SentAttachments, UserContentView } from './entries/user-content'
+import { TurnDots } from './turn-dots'
+import { TurnClock } from './turn-status'
 
 /**
  * The scroller every view of the column but the thread sits in. Like the thread's, it keeps the
@@ -92,18 +99,33 @@ function useInstallsSdk(agentId: AgentId, hostId: string | null): boolean {
   return useAgentsStore((s) => !!agentsOn(s, hostId).byId[agentId]?.package?.isSdk)
 }
 
-/** "Starting Codex…", or what a start installs: "Installing Claude Agent SDK…". */
+/** "Starting Codex...", "Starting session...", or what a start installs: "Installing Claude Agent SDK...". */
 function startLine(
   t: SessionT,
-  installing: boolean,
+  state: AgentStatus['state'] | undefined,
   sdk: boolean,
   agentId: AgentId,
   hostId: string | null,
 ): string {
-  if (installing && sdk) return t('agentStart.installingSdk')
-  return t(installing ? 'agentStart.installing' : 'agentStart.starting', {
-    agent: agentName(agentId, hostId),
-  })
+  if (state === 'installing' && sdk) return t('agentStart.installingSdk')
+  if (state === 'installing') {
+    return t('agentStart.installing', { agent: agentName(agentId, hostId) })
+  }
+  if (state === 'ready') return t('agentStart.startingSession')
+  return t('agentStart.starting', { agent: agentName(agentId, hostId) })
+}
+
+/** Label carrying the thread's composited glint sweep while work or startup is in flight. */
+function StatusGlintLabel({ text, className }: { text: string; className?: string }) {
+  return (
+    <span
+      className={cn('ks-status__label ks-status__label--shimmer min-w-0 truncate', className)}
+      data-text={text}
+    >
+      {text}
+      <span className="ks-status__glint" aria-hidden="true" data-text={text} />
+    </span>
+  )
 }
 
 /** "Starting Codex…" with the latest lines the agent printed, or "Installing Codex…" with npm's. */
@@ -112,13 +134,12 @@ export function StartingAgent({ agentId, hostId }: { agentId: AgentId; hostId: s
   const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress ?? NO_LINES)
   const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
   const sdk = useInstallsSdk(agentId, hostId)
+  const label = startLine(t, state, sdk, agentId, hostId)
   return (
     <div className="flex flex-col items-center gap-2 px-6 pt-6 pb-2 text-center" role="status">
       <span className="inline-flex items-center gap-2 text-ui text-muted-foreground">
-        <Spinner className={cn('size-3.5', state === 'installing' && 'text-info')} />
-        <span className="shimmer">
-          {startLine(t, state === 'installing', sdk, agentId, hostId)}
-        </span>
+        <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
+        <StatusGlintLabel text={label} />
       </span>
       {progress.length > 0 && (
         <div className="flex max-w-[560px] flex-col gap-0.5 font-mono text-meta text-tertiary">
@@ -153,9 +174,7 @@ export function ComposerPlaceholder({
   const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
   const sdk = useInstallsSdk(agentId, hostId)
   const text =
-    state === 'ready'
-      ? t('agentStart.loading')
-      : startLine(t, state === 'installing', sdk, agentId, hostId)
+    state === 'ready' ? t('agentStart.loading') : startLine(t, state, sdk, agentId, hostId)
   return (
     <div className="flex flex-col">
       <InputGroup variant="composer">
@@ -164,8 +183,8 @@ export function ComposerPlaceholder({
           className="flex min-h-(--composer-min) min-w-0 flex-1 items-center py-[15px] pr-1 pl-4 text-prose leading-[22px] text-muted-foreground"
         >
           <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
-            <Spinner className="size-3.5 shrink-0" />
-            <span className="truncate shimmer">{text}</span>
+            <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
+            <StatusGlintLabel text={text} />
           </span>
         </div>
         <InputGroupAddon
@@ -199,24 +218,25 @@ export function ComposerPlaceholder({
 }
 
 /**
- * The first message of a session being created, as its thread will show it, with what the session
- * waits for under it, so a send shows at once.
+ * The first message of a session being created, as its thread will show it, with Kettu's native
+ * TurnDots status line and elapsed timer under it so a send shows live progress at once.
  */
 export function FirstMessage({
   agentId,
   hostId,
   content,
+  startedAt,
 }: {
   agentId: AgentId
   hostId: string | null
   content: UserContent[]
+  startedAt?: number
 }) {
   const { t } = useTranslation('session')
   const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress ?? NO_LINES)
-  const installing = useAgentsStore(
-    (s) => agentsOn(s, hostId).byId[agentId]?.state === 'installing',
-  )
+  const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
   const sdk = useInstallsSdk(agentId, hostId)
+  const label = startLine(t, state, sdk, agentId, hostId)
   const attachments = contentAttachments(content)
   const rest = content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
   return (
@@ -235,21 +255,87 @@ export function FirstMessage({
             </div>
           )}
         </div>
-        <div role="status" className="flex flex-col gap-0.5 pt-2.5">
-          <p className="text-prose text-muted-foreground">
-            <span className="shimmer">{startLine(t, installing, sdk, agentId, hostId)}</span>
-          </p>
-          {progress.slice(-3).map((line, i) => (
-            <span
-              key={`${i}-${line}`}
-              className="truncate font-mono text-meta text-tertiary animate-in fade-in animation-duration-(--duration-base)"
-            >
-              {line}
-            </span>
-          ))}
+        <div className="flex flex-col gap-1">
+          <div role="status" className="ks-status" data-after-sent="">
+            <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
+            {startedAt !== undefined && (
+              <>
+                <span aria-live="off">
+                  <TurnClock since={startedAt} />
+                </span>
+                <i aria-hidden>·</i>
+              </>
+            )}
+            <StatusGlintLabel text={label} />
+          </div>
+          {progress.length > 0 && (
+            <div className="flex flex-col gap-0.5 pl-5">
+              {progress.slice(-3).map((line, i) => (
+                <span
+                  key={`${i}-${line}`}
+                  className="truncate font-mono text-meta text-tertiary animate-in fade-in animation-duration-(--duration-base)"
+                >
+                  {line}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </ColumnScroller>
+  )
+}
+
+/**
+ * Disabled composer frame shown below a pending first message while the session starts,
+ * keeping the exact column width and scrollbar gutter of the live session composer.
+ */
+export function StartingComposer({
+  agentId,
+  hostId,
+  error = false,
+  gutter,
+}: {
+  agentId: AgentId
+  hostId: string | null
+  error?: boolean
+  gutter: number
+}) {
+  const { t } = useTranslation('session')
+  const name = agentName(agentId, hostId)
+  const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
+  const sdk = useInstallsSdk(agentId, hostId)
+  const placeholder = error
+    ? t('pending.notRunning', { agent: name })
+    : startLine(t, state, sdk, agentId, hostId)
+  return (
+    <div style={{ paddingRight: gutter }}>
+      <div className="px-8 pb-6">
+        <div className="mx-auto w-full max-w-(--thread-column)">
+          <InputGroup variant="composer" data-disabled>
+            <InputGroupTextarea
+              rows={1}
+              disabled
+              aria-label={t('newSession.messageAgent', { agent: name })}
+              placeholder={placeholder}
+              className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[22px] md:text-prose"
+            />
+            {!error && (
+              <InputGroupAddon
+                align="inline-end"
+                className="self-end pr-2.5 pb-2.5 pl-1.5"
+                aria-hidden
+              >
+                <span className="grid size-7 place-items-center rounded-full bg-subtle">
+                  <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
+                </span>
+              </InputGroupAddon>
+            )}
+          </InputGroup>
+          <div className="h-9" />
+        </div>
+      </div>
+    </div>
   )
 }
 

@@ -102,10 +102,10 @@ export function Clamp({
 
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || typeof ResizeObserver === 'undefined') return
     const measured = { el, setHeight }
     // The children too: the clamped box itself stops growing at its max-height.
-    const targets = [el, ...el.children]
+    const targets = el.children ? [el, ...el.children] : [el]
     for (const target of targets) {
       measuredBy.set(target, measured)
       observer().observe(target)
