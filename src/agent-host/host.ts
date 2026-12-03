@@ -152,6 +152,7 @@ import { readLegacyKettuOwners } from './artifacts/legacy-owners'
 import { PluginTemplates } from './artifacts/plugin-templates'
 import { ArtifactConsents } from './artifacts/runtime/consent'
 import type { DeclaredArtifact } from './artifacts/runtime/calls'
+import { ArtifactWriters } from './artifacts/writers'
 import { ArtifactData } from './artifacts/runtime/data'
 import { dbCapability } from './artifacts/runtime/db-capability'
 import {
@@ -711,6 +712,7 @@ export class AgentHost {
   readonly memory: MemoryService
   /** The artifacts' own data, which their pages and the agents read and write. */
   private readonly artifactData: ArtifactData
+  private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
   /** What the user allowed the artifacts' pages, and the questions asking for it. */
@@ -1662,6 +1664,16 @@ export class AgentHost {
         this.options.send({ type: 'host:artifacts-changed' })
       },
     })
+    this.artifactWriters = new ArtifactWriters({
+      store: this.artifacts,
+      log,
+      turn: (sessionId) => {
+        const turn = this.sessions.runningTurn(sessionId)
+        return turn === null
+          ? undefined
+          : { session: sessionId, current: () => this.sessions.runningTurn(sessionId) === turn }
+      },
+    })
     registerContentCapability({ store: this.artifacts, types: this.artifactTypes })
     const computer = options.computer ?? null
     this.computer = computer
@@ -1823,6 +1835,7 @@ export class AgentHost {
       },
       data: this.artifactData,
       store: this.artifacts,
+      writers: this.artifactWriters,
       types: this.artifactTypes,
       templates: new PluginTemplates({ resources: () => this.plugins.resources('templates'), log }),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
@@ -2201,6 +2214,8 @@ export class AgentHost {
       scratch: this.scratch,
       worktrees: this.worktrees,
       artifactAccount: () => this.artifacts.account(),
+      artifactWrite: (sessionId, write) =>
+        this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
       file: sessionsFile(options.userDataPath, log),
       runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
