@@ -20,8 +20,10 @@ export function useArtifactDrop(
   disabled: boolean,
 ): void {
   useEffect(() => {
-    const card = box.current?.closest<HTMLElement>('.ui-ccc__write') ?? box.current
-    if (!card || disabled) return
+    const field = box.current
+    // Test renderers hand the box a stand-in that is not a DOM element.
+    if (!field || typeof field.closest !== 'function' || disabled) return
+    const card = field.closest<HTMLElement>('.ui-ccc__write') ?? field
     let depth = 0
     const show = (on: boolean): void => {
       if (on) card.dataset.artifactDrop = i18n.t('composer:artifacts.dropToReference')
