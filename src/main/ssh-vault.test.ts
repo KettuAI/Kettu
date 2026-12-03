@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -118,6 +118,98 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     // Deleting bastion clears dangling jumpServerId on web.
     await vault.deleteServers([bastion.id])
     expect(vault.snapshot().servers.find((s) => s.id === web.id)?.jumpServerId).toBeUndefined()
+  })
+
+  it('persists Unicode SSH usernames across upsert, ssh-config discovery and batch import while rejecting unsafe ones', async () => {
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-test'),
+    })
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-test'),
+    })
+
+    const saved = await vault.upsertServer({
+      alias: 'win-dev',
+      host: '10.0.1.20',
+      username: '张三',
+      tier: 'standard',
+    })
+    expect(saved.username).toBe('张三')
+
+    for (const badUsername of [
+      '-oProxyCommand=id',
+      '张 三',
+      '张三\u0000',
+      'root;id',
+      'user@host',
+    ]) {
+      await expect(
+        vault.upsertServer({
+          alias: 'bad-host',
+          host: '10.0.1.21',
+          username: badUsername,
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(/Invalid username/)
+    }
+
+    // Reload from disk to verify UTF-8 persistence.
+    const reloaded = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-test'),
+    })
+    expect(reloaded.snapshot().servers.find((s) => s.alias === 'win-dev')?.username).toBe('张三')
+
+    // Discovery from ~/.ssh/config retains Unicode usernames and drops unsafe ones.
+    const fakeHome = join(dir, 'home')
+    await mkdir(join(fakeHome, '.ssh'), { recursive: true })
+    await writeFile(join(fakeHome, '.ssh', 'config'), 'Host win-cfg\nHost bad-cfg\n', 'utf8')
+    const discovered = await reloaded.discoverFromSshConfig({
+      home: fakeHome,
+      platform: 'linux',
+      resolve: async (alias) => {
+        if (alias === 'win-cfg') {
+          return { stdout: 'user 测试用户\nhostname 10.0.1.25\nport 22\n' }
+        }
+        return { stdout: 'user -oProxyCommand=id\nhostname 10.0.1.26\nport 22\n' }
+      },
+    })
+    expect(discovered).toEqual({
+      state: 'ok',
+      candidates: [
+        {
+          alias: 'win-cfg',
+          host: '10.0.1.25',
+          port: 22,
+          username: '测试用户',
+          groups: [],
+          tier: 'standard',
+          alreadyAdded: false,
+        },
+      ],
+    })
+
+    const imported = await reloaded.importServers([
+      ...(discovered.state === 'ok' ? discovered.candidates : []),
+      {
+        alias: 'bad-import',
+        host: '10.0.1.27',
+        port: 22,
+        username: '张 三',
+        groups: [],
+        tier: 'standard',
+      },
+    ])
+    expect(imported.imported.map((s) => [s.alias, s.username])).toEqual([['win-cfg', '测试用户']])
+    expect(imported.skipped).toEqual(['bad-import'])
   })
 
   it('appends and queries local SSH audit records in reverse chronological order', async () => {
