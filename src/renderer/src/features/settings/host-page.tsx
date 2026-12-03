@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, CloudIcon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
@@ -7,12 +7,14 @@ import {
   hostDisplayName,
   MAX_HOST_ADDRESSES,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshRoute,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,7 +30,16 @@ import { monthDay } from '@renderer/lib/format'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, SetButton, SetInput } from './controls'
+import {
+  CONFIRM,
+  ControlError,
+  DangerButton,
+  IconAction,
+  Pill,
+  Segmented,
+  SetButton,
+  SetInput,
+} from './controls'
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
 import {
   ChangeSshAddress,
@@ -41,6 +52,7 @@ import { openHostSettings } from './host-sections'
 import {
   changeHost,
   configuredRelay,
+  hostHasDualRelay,
   hostVersionText,
   isOlderHostVersion,
   mainRelayOrigin,
@@ -50,9 +62,19 @@ import {
   routeText,
 } from './host-text'
 import { HostLoadGroup } from './host-load'
-import { HostState, InlineHostName } from './hosts-section'
+import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
 import { DeviceTile, HostIcon } from './remote-parts'
-import { GroupLabel, GroupNote, ItemPageHeader, Notice, RowFrame, RowGroup, RowText } from './rows'
+import {
+  BlockLine,
+  GroupLabel,
+  GroupNote,
+  ItemPageHeader,
+  Notice,
+  RowFrame,
+  RowGroup,
+  RowShell,
+  RowText,
+} from './rows'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -108,7 +130,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const name = hostDisplayName(host)
   const original = host.displayName && host.displayName !== host.name ? host.name : null
   const version = useHostsStore((s) => s.status?.self.version ?? null)
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
+  const dualRelay = hostHasDualRelay(host, mainRelayUrl)
   const remoteVersion = host.version.trim()
   const pairedOlder = isOlderHostVersion(remoteVersion, version)
   const saveDisplayName = async (draft: string): Promise<string | null> => {
@@ -180,16 +204,30 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               </>
             ) : (
               <>
-                <Fact name={t('hosts.page.route')}>
-                  {host.connection.state === 'online'
-                    ? routeText(t, host)
-                    : t('hosts.page.notConnected')}
-                </Fact>
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.route')}
+                      description={
+                        host.connection.state === 'online'
+                          ? routeText(t, host, mainRelayUrl)
+                          : t('hosts.page.notConnected')
+                      }
+                    />
+                  }
+                >
+                  {host.connection.state === 'online' ? (
+                    <HostRoutePill host={host} showDual={false} />
+                  ) : (
+                    <Pill>{t('hosts.page.notConnected')}</Pill>
+                  )}
+                </RowFrame>
+                {dualRelay && <HostRelayPreferenceRow host={host} />}
                 <RowFrame
                   text={
                     <RowText
                       name={t('hosts.page.relay')}
-                      description={<ConfiguredRelayText host={host} />}
+                      description={<ConfiguredRelayPills host={host} />}
                     />
                   }
                 >
@@ -227,7 +265,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : t('hosts.page.addressesNote', { name })}
+              : dualRelay
+                ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
+                : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
         <section aria-label={t('hosts.page.self', { name })} className="k-group">
@@ -360,30 +400,97 @@ function DeviceNameField({ host }: { host: HostStatus }) {
   )
 }
 
-/** The relay configured for a non-SSH host, shown whether the host is online or offline. */
-function ConfiguredRelayText({ host }: { host: HostStatus }) {
+/**
+ * Per-host 3-way relay route preference shown only for hosts configured with both official
+ * and self-hosted relays: Auto / Prefer own / Official only.
+ */
+function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
+  const { t } = useTranslation('settings')
+  const name = hostDisplayName(host)
+  const persisted: HostRelayRoute = host.relayRoute ?? 'auto'
+  const [optimistic, setOptimistic] = useState<HostRelayRoute | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [seenHost, setSeenHost] = useState(persisted)
+  if (seenHost !== persisted) {
+    setSeenHost(persisted)
+    setOptimistic(null)
+  }
+  const value = optimistic ?? persisted
+
+  const choose = async (next: HostRelayRoute): Promise<void> => {
+    setError(null)
+    setOptimistic(next)
+    const failed = await changeHost(t, host, () => window.kettu.hosts.setRelayRoute(host.id, next))
+    if (failed) {
+      setOptimistic(null)
+      setError(failed)
+    }
+  }
+
+  const explain =
+    value === 'own'
+      ? t('hosts.page.relayPreference.noteOwn', { name })
+      : value === 'official'
+        ? t('hosts.page.relayPreference.noteOfficial')
+        : t('hosts.page.relayPreference.noteAuto')
+
+  return (
+    <RowShell id="relay-route">
+      <div className="k-block">
+        <BlockLine
+          text={
+            <RowText
+              name={t('hosts.page.relayPreference.name')}
+              description={t('hosts.page.relayPreference.description')}
+            />
+          }
+        >
+          <ControlError error={error} />
+          <Segmented<HostRelayRoute>
+            size="md"
+            label={t('hosts.page.relayPreference.name')}
+            value={value}
+            options={[
+              { value: 'auto', label: t('hosts.page.relayPreference.auto') },
+              { value: 'own', label: t('hosts.page.relayPreference.own') },
+              { value: 'official', label: t('hosts.page.relayPreference.official') },
+            ]}
+            onChange={(next) => void choose(next)}
+          />
+        </BlockLine>
+        <div className="k-inset k-inset--callout k-inset--info">
+          <Icon icon={Shield01Icon} size={15} />
+          <span>{explain}</span>
+        </div>
+      </div>
+    </RowShell>
+  )
+}
+
+/** Available relay channel pills for a non-SSH host; never leaks raw official relay domains/IPs. */
+function ConfiguredRelayPills({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const configured = configuredRelay(host, mainRelayUrl)
+  const pinned = Boolean(host.relay?.own?.pin)
   if (configured.kind === 'none') return t('hosts.via.noRelay')
-  if (configured.kind === 'kettu') return t('hosts.via.relay')
-  if (configured.kind === 'both') {
-    return (
-      <>
-        {t('hosts.via.bothRelays')} ·{' '}
-        <span data-selectable="" className="k-mono">
-          {configured.host}
-        </span>
-      </>
-    )
-  }
   return (
-    <>
-      {t('hosts.via.ownRelay')} ·{' '}
-      <span data-selectable="" className="k-mono">
-        {configured.host}
-      </span>
-    </>
+    <span className="k-relay-channels">
+      {(configured.kind === 'kettu' || configured.kind === 'both') && (
+        <Pill tone="success">
+          <Icon icon={CloudIcon} size={12} />
+          {t('hosts.page.channelOfficial')}
+        </Pill>
+      )}
+      {(configured.kind === 'own' || configured.kind === 'both') && (
+        <Pill tone="primary">
+          <Icon icon={Shield01Icon} size={12} />
+          {t(pinned ? 'hosts.page.channelOwnPinned' : 'hosts.page.channelOwn', {
+            host: configured.host,
+          })}
+        </Pill>
+      )}
+    </span>
   )
 }
 

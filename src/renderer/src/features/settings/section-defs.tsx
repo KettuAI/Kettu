@@ -111,13 +111,14 @@ import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
   AutoUpdateSshDaemonsSwitch,
+  ConnectPhoneButton,
   HostRow,
   HostsLoading,
   HostsNote,
   OtherAccountHosts,
   SelfRow,
 } from './hosts-section'
-import { ClientRelayNodesCard, ClientRelayNodesMeasureButton } from './client-relay-nodes'
+import { ClientRelayNodesSummary } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -1287,13 +1288,9 @@ function useWebHostsSection(): SectionDef {
   const measureRelays = useWebHostStore((s) => s.measureRelays)
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
-  const showRelayNodes =
-    isHosted && relayNodes !== null && (relayNodes.official.length > 0 || relayNodes.own.length > 0)
+  const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
   const relayNodesGroup = showRelayNodes
     ? group('relay-nodes', t('hosts.relayNodes.group'), {
-        actions: measureRelays ? (
-          <ClientRelayNodesMeasureButton onMeasure={measureRelays} />
-        ) : undefined,
         note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
       })
     : null
@@ -1329,11 +1326,12 @@ function useWebHostsSection(): SectionDef {
               group: relayNodesGroup,
               layout: 'custom' as const,
               render: () => (
-                <ClientRelayNodesCard
+                <ClientRelayNodesSummary
                   nodes={relayNodes}
                   onSelect={(next) => {
                     setRelayPreference?.(next)
                   }}
+                  onMeasure={measureRelays ?? undefined}
                 />
               ),
             },
@@ -1391,17 +1389,20 @@ function useDesktopHostsSection(): SectionDef {
   useEffect(() => {
     void loadHosts()
   }, [])
-  const hasRemoteHosts = (status?.hosts?.length ?? 0) > 0
-  const list = group('hosts', t('sections.hosts'), {
+  const hosts = status?.hosts
+  const hasRemoteHosts = (hosts?.length ?? 0) > 0
+  const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
+  const list = group('hosts', t('hosts.connectedGroup'), {
+    count: status ? 1 + (hosts?.length ?? 0) : undefined,
     actions: (
       <>
         {hasRemoteHosts && <CheckAllUpdatesButton />}
+        <ConnectPhoneButton />
         <AddHostButton />
       </>
     ),
     note: <HostsNote />,
   })
-  const hosts = status?.hosts
   const rows: RowDef[] = [
     {
       id: 'hosts',
@@ -1466,44 +1467,15 @@ function useDesktopHostsSection(): SectionDef {
       render: () => <HostsLoading />,
     })
   }
-  const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
-  rows.push({
-    id: 'auto-update-ssh-daemons',
-    setting: 'hosts.auto-update-ssh-daemons',
-    group: sshUpdates,
-    render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
-  })
-  const relayNodes = status?.relayNodes
-  if (relayNodes && (relayNodes.official.length > 0 || relayNodes.own.length > 0)) {
-    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'), {
-      actions: (
-        <ClientRelayNodesMeasureButton onMeasure={() => window.kettu.hosts.measureRelays()} />
-      ),
-      note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
-    })
-    rows.push({
-      id: 'relay-nodes',
-      setting: 'hosts.relay-nodes',
-      group: relayNodesGroup,
-      layout: 'custom',
-      render: () => (
-        <ClientRelayNodesCard
-          nodes={relayNodes}
-          preference={relayPreference}
-          onSelect={async (next) => {
-            await window.kettu.settings.update({ remote: { relayPreference: next } })
-          }}
-        />
-      ),
-    })
-  }
+  const found = discovered?.state === 'ok' ? discovered.hosts : []
+  const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
+  const accountTotal = found.length + computers.length
   const account = group('account-hosts', t('hosts.account.group'), {
+    count: accountTotal > 0 ? accountTotal : undefined,
     actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
     note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
   })
-  const found = discovered?.state === 'ok' ? discovered.hosts : []
-  const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
-  // The account's computers are found through the relay, which a self-hosted computer never uses.
+  // Placed directly below connected computers so 1-click account discovery is never buried.
   if (!cloudOff) {
     rows.push(
       {
@@ -1511,7 +1483,7 @@ function useDesktopHostsSection(): SectionDef {
         setting: 'hosts.account-hosts',
         group: account,
         layout: 'custom',
-        searchOnly: found.length + computers.length > 0,
+        searchOnly: accountTotal > 0,
         render: () => <AccountHostsState discovered={discovered} />,
       },
       ...found.map((host): RowDef => ({
@@ -1540,6 +1512,36 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <AccountComputerRow computer={computer} />,
       })),
     )
+  }
+  const relayNodes = status?.relayNodes
+  if (!cloudOff && relayNodes && relayNodes.official.length > 0) {
+    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
+    rows.push({
+      id: 'relay-nodes',
+      setting: 'hosts.relay-nodes',
+      group: relayNodesGroup,
+      layout: 'custom',
+      render: () => (
+        <ClientRelayNodesSummary
+          nodes={relayNodes}
+          preference={relayPreference}
+          onSelect={async (next) => {
+            await window.kettu.settings.update({ remote: { relayPreference: next } })
+          }}
+          onMeasure={() => window.kettu.hosts.measureRelays()}
+        />
+      ),
+    })
+  }
+  // Only render the SSH daemon auto-update switch when at least one SSH host exists.
+  if (hasSshHosts) {
+    const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
+    rows.push({
+      id: 'auto-update-ssh-daemons',
+      setting: 'hosts.auto-update-ssh-daemons',
+      group: sshUpdates,
+      render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
+    })
   }
   return {
     id: 'hosts',

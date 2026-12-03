@@ -1,5 +1,5 @@
-// Pairing with the account's other computers: the list in Settings › Hosts and Add host, and the
-// dialog that compares the code both screens show.
+// Pairing with the account's other computers: the list in Settings › Computers and the dialog
+// that compares the 6-digit code both screens show.
 
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -16,16 +16,17 @@ import type { HostPairingFailure, HostPairingState, HostStatus } from '@shared/r
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { signIn } from '@renderer/stores/account'
 import { connectTo, loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
-import { IconAction, Pill, SetButton, Skel, Spin } from './controls'
+import { Pill, SetButton, Skel } from './controls'
 import { Added } from './host-added'
 import { platformName } from './host-text'
 import { closeRequest } from './pair-close'
 import { DeviceTile, HostIcon } from './remote-parts'
-import { useDiscoveredHosts, useRereadDiscovered } from './use-discovered'
+import { useRereadDiscovered } from './use-discovered'
 import { EmptyRow, ItemLine, RowLine, RowText, Thing } from './rows'
 import {
   SettingsDialogBody,
@@ -34,19 +35,30 @@ import {
   SettingsDialogHeader,
 } from './settings-dialog'
 
-/** One of the account's hosts in Settings › Hosts, with Connect at its end. */
+/** One of the account's hosts in Settings › Computers, with one-click Connect at its end. */
 export function AccountHostRow({ host }: { host: DiscoveredHost }) {
   const { t } = useTranslation('settings')
   return (
     <div className="ui-sg-row">
       <Thing
         mark={<DeviceTile icon={<HostIcon platform={host.platform} />} />}
-        name={<span className="k-name">{host.name}</span>}
+        name={
+          <>
+            <span className="k-name">{host.name}</span>
+            <Pill tone="success">{t('hosts.account.available')}</Pill>
+          </>
+        }
       >
-        <ItemLine>{platformName(host.platform)}</ItemLine>
+        <ItemLine>
+          {[platformName(host.platform), t('hosts.account.discoveredViaOfficial')]
+            .filter(Boolean)
+            .join(' \u00b7 ')}
+        </ItemLine>
       </Thing>
       <span className="ui-sg-control">
         <SetButton
+          variant="primary"
+          size="sm"
           aria-label={t('hosts.account.connectTo', { name: host.name })}
           onClick={() => connectTo(host)}
         >
@@ -145,8 +157,14 @@ export function AccountHostsState({ discovered }: { discovered: DiscoveredHosts 
         }
       >
         <SetButton
-          loading={refresh.phase === 'turning'}
-          icon={<Icon icon={RefreshIcon} size={14} />}
+          disabled={refresh.phase === 'turning'}
+          icon={
+            refresh.phase === 'turning' ? (
+              <TurnDots phase="working" className="size-3" />
+            ) : (
+              <Icon icon={RefreshIcon} size={14} />
+            )
+          }
           onClick={() => void refresh.run(loadDiscovered)}
         >
           {t('hosts.add.retry')}
@@ -157,17 +175,19 @@ export function AccountHostsState({ discovered }: { discovered: DiscoveredHosts 
   return <EmptyRow title={t('hosts.account.empty.title')} hint={t('hosts.account.empty.body')} />
 }
 
-/** The account group's heading actions: list again, and the pairing dialog Connect opens. */
+/** The account group's heading actions: refresh button and the pairing dialog Connect opens. */
 export function AccountHostsActions({ signedOut }: { signedOut: boolean }) {
   const { t } = useTranslation('settings')
   const refresh = useRefresh()
   const listed = useHostsStore((s) => (s.discovered?.state === 'ok' ? s.discovered.hosts : null))
+  const refreshing = refresh.phase === 'turning'
   // Drawn only while Settings shows the list.
   useRereadDiscovered()
   return (
     <>
       {listed && listed.length > 1 && (
         <SetButton
+          size="sm"
           aria-label={t('hosts.account.connectAllLabel', { count: listed.length })}
           onClick={() => connectTo(listed)}
         >
@@ -175,90 +195,23 @@ export function AccountHostsActions({ signedOut }: { signedOut: boolean }) {
         </SetButton>
       )}
       {!signedOut && (
-        <IconAction
-          label={t('hosts.account.refresh')}
-          icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon}
-          busy={refresh.phase === 'turning'}
+        <SetButton
+          size="sm"
+          disabled={refreshing}
+          icon={
+            refreshing ? (
+              <TurnDots phase="working" className="size-3" />
+            ) : (
+              <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
+            )
+          }
           onClick={() => void refresh.run(loadDiscovered)}
-        />
+        >
+          {refreshing ? t('hosts.account.refreshing') : t('hosts.account.refresh')}
+        </SetButton>
       )}
       <ConnectHostDialog />
     </>
-  )
-}
-
-/**
- * The account's hosts at the top of Add host, once there are any; Connect pairs within the
- * dialog.
- */
-export function AccountHostsPicker({
-  onConnect,
-}: {
-  onConnect: (host: DiscoveredHost | DiscoveredHost[]) => void
-}) {
-  const { t } = useTranslation('settings')
-  const discovered = useDiscoveredHosts()
-  const now = useNow()
-  useRereadDiscovered()
-  if (discovered?.state !== 'ok') return null
-  const others = (discovered.computers ?? []).filter((computer) => computer.state !== 'added')
-  if (discovered.hosts.length === 0 && others.length === 0) return null
-  return (
-    <section aria-labelledby="account-hosts-label" className="kettu-sd__field">
-      <div className="flex items-center justify-between gap-3">
-        <h3 id="account-hosts-label" className="kettu-sd__label">
-          {t('hosts.account.group')}
-        </h3>
-        {discovered.hosts.length > 1 && (
-          <SetButton
-            aria-label={t('hosts.account.connectAllLabel', { count: discovered.hosts.length })}
-            onClick={() => onConnect(discovered.hosts)}
-          >
-            {t('hosts.account.connectAll')}
-          </SetButton>
-        )}
-      </div>
-      <ul className="kettu-sd__list kettu-sd__account">
-        {discovered.hosts.map((host) => (
-          <li key={host.relayId} className="kettu-sd__row">
-            <DeviceTile icon={<HostIcon platform={host.platform} />} />
-            <span className="ui-sg-label">
-              <b className="k-name">{host.name}</b>
-              <small>{platformName(host.platform)}</small>
-            </span>
-            <SetButton
-              aria-label={t('hosts.account.connectTo', { name: host.name })}
-              onClick={() => onConnect(host)}
-            >
-              {t('hosts.account.connect')}
-            </SetButton>
-          </li>
-        ))}
-        {others.map((computer) => (
-          <li key={`${computer.state}-${computer.name}`} className="kettu-sd__row">
-            <DeviceTile icon={<HostIcon platform={computer.platform} />} />
-            <span className="ui-sg-label">
-              <b className="k-name">{computer.name}</b>
-              <small>
-                {computer.state === 'remote_off'
-                  ? t('hosts.account.computer.remoteOffHint')
-                  : computer.lastSeenAt !== undefined
-                    ? t('hosts.account.computer.lastSeen', {
-                        ago: mediumAgo(computer.lastSeenAt, now),
-                      })
-                    : t('hosts.state.offline')}
-              </small>
-            </span>
-            {computer.state === 'remote_off' ? (
-              <Pill tone="warning">{t('hosts.account.computer.remoteOff')}</Pill>
-            ) : (
-              <Pill>{t('hosts.state.offline')}</Pill>
-            )}
-          </li>
-        ))}
-      </ul>
-      <span className="kettu-sd__or">{t('hosts.account.or')}</span>
-    </section>
   )
 }
 
@@ -510,7 +463,7 @@ export function AccountPairFlow({
         start={
           status && (
             <span role="status" className="kettu-sd__status">
-              <Spin />
+              <TurnDots phase="working" className="size-3" />
               {status}
             </span>
           )
@@ -750,7 +703,7 @@ export function AccountPairAllFlow({
         start={
           status && (
             <span role="status" className="kettu-sd__status">
-              <Spin />
+              <TurnDots phase="working" className="size-3" />
               {status}
             </span>
           )
@@ -821,19 +774,19 @@ function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void })
       ) : step.kind === 'failed' ? (
         <Pill tone="warning">{t('hosts.account.pairAll.state.failed')}</Pill>
       ) : (
-        <Spin />
+        <TurnDots phase="working" className="size-3" />
       )}
     </li>
   )
 }
 
-/** The six-digit code both screens show, in two groups of three; a spinner until it is known. */
+/** The six-digit code both screens show, in two groups of three; TurnDots until it is known. */
 export function PairCode({ code }: { code: string | null }) {
   const { t } = useTranslation('settings')
   if (code === null) {
     return (
       <div className="kettu-sd__code" data-pending="">
-        <Spin />
+        <TurnDots phase="working" className="size-3.5" />
       </div>
     )
   }

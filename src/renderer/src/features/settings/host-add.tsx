@@ -11,16 +11,15 @@ import {
 } from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
-import type { DiscoveredHost } from '@shared/remote/discovery'
 import type { HostPairingState, HostStatus, SshAddFailure, SshAddress } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { useCloudOff } from '@renderer/lib/cloud'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useAccountStore } from '@renderer/stores/account'
 import { openSettingsItem } from '@renderer/stores/view'
-import { LinkButton, Segmented, SetButton, Spin } from './controls'
-import { AccountHostsPicker, AccountPairAllFlow, AccountPairFlow, PairCode } from './host-account'
+import { LinkButton, Segmented, SetButton } from './controls'
+import { PairCode } from './host-account'
 import { Added } from './host-added'
 import { SshListBody, SshManualBody } from './host-add-ssh'
 import { closeRequest } from './pair-close'
@@ -117,9 +116,6 @@ function AddHostFlow({
   pairingRef: RefObject<boolean>
   onDone: (added: HostStatus | null) => void
 }) {
-  // One of the account's hosts, once its Connect was chosen.
-  const [account, setAccount] = useState<DiscoveredHost | DiscoveredHost[] | null>(null)
-  const cloudOff = useCloudOff()
   const [tab, setTab] = useState<AddHostTab>(sshTarget ? 'ssh' : 'link')
   const [step, setStep] = useState<AddHostStep>({ kind: 'paste', invalid: false })
   const [draft, setDraft] = useState('')
@@ -222,48 +218,12 @@ function AddHostFlow({
 
   // While machines are being added over SSH, a click outside keeps the dialog.
   useEffect(() => {
-    if (!account) pairingRef.current = ssh.busy
-  }, [account, ssh.busy, pairingRef])
+    pairingRef.current = ssh.busy
+  }, [ssh.busy, pairingRef])
 
-  if (account && !cloudOff) {
-    return (
-      <SettingsDialogContent finalFocus={finalFocus}>
-        {Array.isArray(account) ? (
-          <AccountPairAllFlow
-            hosts={account}
-            open={open}
-            activeRef={pairingRef}
-            onDone={onDone}
-            onBack={() => setAccount(null)}
-          />
-        ) : (
-          <AccountPairFlow
-            host={account}
-            open={open}
-            activeRef={pairingRef}
-            onDone={onDone}
-            onBack={() => setAccount(null)}
-          />
-        )}
-      </SettingsDialogContent>
-    )
-  }
-
-  const sshIdle = Object.keys(ssh.runs).length === 0 && ssh.manual.kind === 'enter'
-  const choosing = tab === 'ssh' ? sshIdle : step.kind === 'paste'
-  const tabs = (
-    <>
-      {choosing && !cloudOff && (
-        <AccountHostsPicker
-          onConnect={(host) => {
-            abandon()
-            setAccount(host)
-          }}
-        />
-      )}
-      <AddHostTabs tab={tab} onTab={setTab} />
-    </>
-  )
+  // Account-discovered computers live directly on Settings › Computers; this dialog handles only
+  // pairing links and SSH.
+  const tabs = <AddHostTabs tab={tab} onTab={setTab} />
   return (
     <SettingsDialogContent finalFocus={finalFocus}>
       {ssh.manual.kind === 'added' ? (
@@ -445,7 +405,7 @@ export function AddHostBody({
         start={
           (step.kind === 'connecting' || step.kind === 'confirm') && (
             <span role="status" className="kettu-sd__status">
-              <Spin />
+              <TurnDots phase="working" className="size-3" />
               {t(step.kind === 'connecting' ? 'hosts.add.connecting' : 'hosts.add.waiting')}
             </span>
           )

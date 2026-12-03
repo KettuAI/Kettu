@@ -190,21 +190,26 @@ export function Skel({ width, className }: { width: number | string; className?:
   return <span aria-hidden className={cn('k-skel', className)} style={{ width }} />
 }
 
-/** A state as a quiet badge: gray, green when it is fine, amber when it waits on the user. */
+/** A state as a quiet badge: gray, green when fine, blue for primary/recommended, amber for warning. */
 export function Pill({
   tone = 'neutral',
   className,
   children,
 }: {
-  tone?: 'neutral' | 'attention' | 'success' | 'warning'
+  tone?: 'neutral' | 'attention' | 'success' | 'warning' | 'primary'
   className?: string
   children: ReactNode
 }) {
+  const dataTone =
+    tone === 'success'
+      ? 'ok'
+      : tone === 'primary'
+        ? 'primary'
+        : tone === 'neutral'
+          ? undefined
+          : 'warn'
   return (
-    <span
-      className={cn('ui-ss-badge', className)}
-      data-tone={tone === 'success' ? 'ok' : tone === 'neutral' ? undefined : 'warn'}
-    >
+    <span className={cn('ui-ss-badge', className)} data-tone={dataTone}>
       {children}
     </span>
   )

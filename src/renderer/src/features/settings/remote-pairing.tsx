@@ -26,9 +26,10 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
-import { Segmented, SetButton, SettingSelect, Spin } from './controls'
+import { Segmented, SetButton, SettingSelect } from './controls'
 import { PairCode } from './host-account'
 import { closeRequest } from './pair-close'
 import { HOSTED_WEB_URL } from '@shared/remote/pairing'
@@ -97,7 +98,8 @@ export function PairDialog({
   )
 }
 
-function PairFlow({
+/** Local or scoped pairing flow: QR code + link while waiting, confirmation form once scanned. */
+export function PairFlow({
   open,
   confirmRef,
   onNewCode,
@@ -258,7 +260,7 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
           )}
           {!link && !end && (
             <div className="kettu-sd__qr-end">
-              <Spin />
+              <TurnDots phase="working" className="size-3.5" />
             </div>
           )}
         </div>
@@ -304,7 +306,7 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
       {!browserUnavailable && <LinkBox link={link} disabled={!waiting} />}
       {waiting && (
         <div className="kettu-sd__waiting">
-          <Spin />
+          <TurnDots phase="working" className="size-3" />
           <span role="status" className="kettu-sd__waiting-text">
             {t('remote.pair.waiting')}
           </span>

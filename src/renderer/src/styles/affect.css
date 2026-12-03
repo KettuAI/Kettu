@@ -4847,7 +4847,14 @@ li[data-row-exit='dust'] > * {
   background: var(--settings-warn-bg);
   color: var(--settings-warn-ink);
 }
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='primary'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 :is(.kettu-settings, .kettu-sd) .ui-ss-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   white-space: nowrap;
 }
 /* A state that only says all is well: a green dot and its words, not a pill. */
@@ -6261,6 +6268,96 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='high'] {
   color: var(--danger);
+}
+.kettu-sd__title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--callout > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--info {
+  background: color-mix(in srgb, var(--accent) 8%, var(--frame));
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--info > svg {
+  color: var(--accent);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--warn {
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--warn > svg {
+  color: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-channels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--frame);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip__dot[data-tone='ok'] {
+  background: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip__dot[data-tone='warn'] {
+  background: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-summary-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-modal-list {
+  max-height: min(380px, 48vh);
+  overflow-y: auto;
 }
 :is(.kettu-settings, .kettu-sd) .k-row-note {
   margin: -6px 12px 0 16px;
