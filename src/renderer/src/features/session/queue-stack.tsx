@@ -23,7 +23,6 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
   sessionReportFrom,
-  type Attachment,
   type FromSession,
   type FromSessionEnded,
   type QueuedPrompt,
@@ -31,7 +30,7 @@ import {
 } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -43,18 +42,13 @@ import { composerRunState } from './composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
 import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
+import { commitPendingQueueUndo, queuedAttachments, removeQueuedWithUndo } from './queue-undo'
 
 function promptText(item: QueuedPrompt): string {
   return item.content
     .map((c) => (c.type === 'text' ? c.text : c.ref.kind === 'link' ? c.ref.uri : ''))
     .join(' ')
     .trim()
-}
-
-function queuedAttachments(item: QueuedPrompt): Attachment[] {
-  return item.content.flatMap((c) =>
-    c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
-  )
 }
 
 /** Up to this many queued messages, each row takes up to two lines; past it, one line each. */
@@ -158,14 +152,17 @@ export function QueueStack({
     await host('sessions.unqueue', { sessionId, itemId: item.id })
     await Promise.all(
       queuedAttachments(item).map((attachment) =>
-        host('attachments.remove', { id: attachment.id }),
+        hostId === null
+          ? host('attachments.remove', { id: attachment.id })
+          : hostAt(hostId, 'attachments.remove', { id: attachment.id }),
       ),
     )
   }
-  const remove = (item: QueuedPrompt) => act(discard(item))
+  const remove = (item: QueuedPrompt) => act(removeQueuedWithUndo(sessionId, item, hostId))
   const removeAll = () => {
     const items = [...queue]
     setConfirming(false)
+    commitPendingQueueUndo(sessionId)
     act(
       (async () => {
         for (const item of items) await discard(item)

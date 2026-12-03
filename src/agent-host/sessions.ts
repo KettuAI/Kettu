@@ -1797,15 +1797,49 @@ function agentAddedNothing(
   })
 }
 
+/** Attachments referenced by one queued prompt. */
+export function promptAttachmentIds(item: Pick<QueuedPrompt, 'content'>): string[] {
+  return item.content.flatMap((c) =>
+    c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment.id] : [],
+  )
+}
+
+/**
+ * Picks where an unqueued prompt returns inside the live queue: before its former successor if
+ * still queued, else right after its former predecessor, else clamped to its original index.
+ */
+export function restoreQueueIndex(
+  queue: readonly Pick<QueuedPrompt, 'id'>[],
+  anchor: { index: number; beforeId: string | null; afterId: string | null },
+): number {
+  if (anchor.beforeId !== null) {
+    const beforeIndex = queue.findIndex((item) => item.id === anchor.beforeId)
+    if (beforeIndex !== -1) return beforeIndex
+  }
+  if (anchor.afterId !== null) {
+    const afterIndex = queue.findIndex((item) => item.id === anchor.afterId)
+    if (afterIndex !== -1) return afterIndex + 1
+  }
+  return Math.max(0, Math.min(anchor.index, queue.length))
+}
+
+/** Safety ceiling for an unqueued prompt held for undo if the renderer closes before discarding it. */
+const HELD_UNQUEUED_TTL_MS = 5 * 60_000
+
+interface HeldUnqueuedPrompt {
+  item: QueuedPrompt
+  index: number
+  beforeId: string | null
+  afterId: string | null
+  queuedBy?: string
+  queuedLanguage?: string
+  kettuMeta?: KettuQueuedMeta
+  timer: ReturnType<typeof setTimeout>
+}
+
 /** The attachments that sessions' queued prompts hold, which go with the sessions. */
 function queuedAttachments(records: readonly SessionRecord[]): string[] {
-  return records.flatMap((record) =>
-    (record.queue ?? []).flatMap((item) =>
-      item.content.flatMap((c) =>
-        c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment.id] : [],
-      ),
-    ),
-  )
+  return records.flatMap((record) => (record.queue ?? []).flatMap(promptAttachmentIds))
 }
 
 function entryHolds(entry: ThreadEntry, text: string): boolean {
@@ -2061,6 +2095,8 @@ export class SessionManager {
   }
   /** What the last clear of each session's side chat emptied, for its undo. */
   private readonly sideCleared = new Map<string, SideChatEntry[]>()
+  /** The most recently removed queued prompt per session held during its undo window. */
+  private readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
   /** Sessions whose outline titles are being written, and when the last failed for others. */
   private readonly titling = new Set<string>()
   private readonly summaryFailedAt = new Map<string, number>()
@@ -14279,19 +14315,103 @@ export class SessionManager {
     }
   }
 
-  async unqueue(sessionId: string, itemId: string): Promise<void> {
+  async unqueue(sessionId: string, itemId: string, holdForUndo = false): Promise<void> {
     const live = await this.revive(sessionId)
     const { queue } = live.thread.session
-    if (!queue.some((item) => item.id === itemId)) throw notFound(t('session.noQueued'))
+    const index = queue.findIndex((item) => item.id === itemId)
+    if (index === -1) throw notFound(t('session.noQueued'))
+    const item = queue[index]!
+    const queuedBy = live.queuedBy.get(itemId)
+    const queuedLanguage = live.queuedLanguages.get(itemId)
+    const meta = live.kettuQueued.get(itemId)
     live.queuedBy.delete(itemId)
     live.queuedLanguages.delete(itemId)
-    const meta = live.kettuQueued.get(itemId)
     live.kettuQueued.delete(itemId)
-    const rest = queue.filter((item) => item.id !== itemId)
+    const rest = queue.filter((queued) => queued.id !== itemId)
     this.update(live, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
     this.persist(live)
     this.touch(live.id)
+    if (holdForUndo) {
+      // Replacing an earlier held removal finalizes its attachment cleanup first.
+      void this.discardHeldUnqueued(sessionId)
+      const timer = setTimeout(() => {
+        void this.discardHeldUnqueued(sessionId, item.id)
+      }, HELD_UNQUEUED_TTL_MS)
+      timer.unref?.()
+      this.unqueuedUndo.set(sessionId, {
+        item,
+        index,
+        beforeId: queue[index + 1]?.id ?? null,
+        afterId: queue[index - 1]?.id ?? null,
+        ...(queuedBy !== undefined ? { queuedBy } : {}),
+        ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
+        ...(meta !== undefined ? { kettuMeta: meta } : {}),
+        timer,
+      })
+      return
+    }
     meta?.onDropped?.()
+  }
+
+  /**
+   * Restores a recently removed queued prompt to its original position. If the active turn already
+   * finished during the undo window, the queue is kept paused so the message is not sent unasked.
+   */
+  async restoreUnqueued(sessionId: string, itemId: string): Promise<{ restored: boolean }> {
+    this.assertRegistered(sessionId)
+    if (this.recordOf(sessionId).origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    this.refuseIfCannotSend(sessionId)
+    const held = this.unqueuedUndo.get(sessionId)
+    if (!held || held.item.id !== itemId) return { restored: false }
+    clearTimeout(held.timer)
+    this.unqueuedUndo.delete(sessionId)
+    if (held.kettuMeta?.due && !held.kettuMeta.due()) {
+      const ids = promptAttachmentIds(held.item)
+      held.kettuMeta.onDropped?.()
+      if (ids.length > 0) void this.deps.attachments?.release(ids)
+      return { restored: false }
+    }
+    const live = await this.revive(sessionId)
+    const { status, queue, queuePaused } = live.thread.session
+    if (queue.some((item) => item.id === held.item.id)) return { restored: true }
+    if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
+      const ids = promptAttachmentIds(held.item)
+      held.kettuMeta?.onDropped?.()
+      if (ids.length > 0) void this.deps.attachments?.release(ids)
+      throw busyError(status)
+    }
+    const insertAt = restoreQueueIndex(queue, held)
+    const nextQueue = [...queue.slice(0, insertAt), held.item, ...queue.slice(insertAt)]
+    if (held.queuedBy !== undefined) live.queuedBy.set(held.item.id, held.queuedBy)
+    if (held.queuedLanguage !== undefined)
+      live.queuedLanguages.set(held.item.id, held.queuedLanguage)
+    if (held.kettuMeta !== undefined) live.kettuQueued.set(held.item.id, held.kettuMeta)
+    const pause = queuePaused || (canSend(status) && !this.waitsForWorktree(live))
+    this.update(live, {
+      queue: nextQueue,
+      ...(pause ? { queuePaused: true } : {}),
+    })
+    this.persist(live)
+    this.touch(live.id)
+    return { restored: true }
+  }
+
+  /** Finalizes a held queued removal once its undo window closes or another action supersedes it. */
+  async discardUnqueued(sessionId: string, itemId: string): Promise<void> {
+    await this.discardHeldUnqueued(sessionId, itemId)
+  }
+
+  private async discardHeldUnqueued(sessionId: string, onlyItemId?: string): Promise<void> {
+    const held = this.unqueuedUndo.get(sessionId)
+    if (!held) return
+    if (onlyItemId !== undefined && held.item.id !== onlyItemId) return
+    clearTimeout(held.timer)
+    this.unqueuedUndo.delete(sessionId)
+    const ids = promptAttachmentIds(held.item)
+    held.kettuMeta?.onDropped?.()
+    if (ids.length > 0) await this.deps.attachments?.release(ids)
   }
 
   /**
@@ -21562,6 +21682,7 @@ export class SessionManager {
   /** Clears queued prompts and scheduled continuations on `sessionId`; returns cleared prompt count. */
   private clearQueuedForStop(sessionId: string): number {
     this.dropContinue(sessionId)
+    void this.discardHeldUnqueued(sessionId)
     const live = this.live.get(sessionId)
     if (!live) {
       const stored = this.records.get(sessionId)
@@ -22735,6 +22856,7 @@ export class SessionManager {
 
   private forget(sessionId: string, portIds?: readonly string[]): void {
     this.endSide([sessionId], true)
+    void this.discardHeldUnqueued(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const known = this.records.delete(sessionId) || this.lastSummaries.has(sessionId)
     this.lastSummaries.delete(sessionId)
@@ -23711,6 +23833,9 @@ export class SessionManager {
     for (const timer of this.continues.values()) clearTimeout(timer)
     this.continues.clear()
     this.continueRetries.clear()
+    for (const sessionId of [...this.unqueuedUndo.keys()]) {
+      void this.discardHeldUnqueued(sessionId)
+    }
     for (const run of this.sideRuns.values()) run.abort()
     this.sideRuns.clear()
     for (const run of this.suggestRuns.values()) run.abort()

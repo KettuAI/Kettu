@@ -11,7 +11,7 @@ import {
   type CSSProperties,
   type Ref,
 } from 'react'
-import { history, redo, standardKeymap, undo } from '@codemirror/commands'
+import { history, redo, standardKeymap, undo, undoDepth } from '@codemirror/commands'
 import {
   Annotation,
   Compartment,
@@ -35,6 +35,7 @@ import {
 import { markdownPreview } from './markdown-preview'
 import { insertComposerNewline, orderedListContinuationObserver } from './ordered-list'
 import { clampTriggerRect, type BoxRect } from './popover-position'
+import { undoQueuedRemoval } from '../queue-undo'
 
 export interface ComposerEditorHandle {
   /** Focuses the box with the editor's own selection, which a DOM focus would lose. */
@@ -347,7 +348,18 @@ export function ComposerEditor({
             // The composer sends or steers with these; where it does not, they type nothing.
             { key: 'Mod-Enter', run: () => true, shift: () => true },
             { key: 'Tab', run: takeSuggestion },
-            { key: 'Mod-z', run: undo, preventDefault: true },
+            {
+              key: 'Mod-z',
+              run: (view) => {
+                if (undo(view)) return true
+                // After removing the last queued item, focus returns to an empty composer; allow
+                // Mod+Z to undo the queued removal when the editor itself has no undo history.
+                return undoDepth(view.state) === 0 && view.state.doc.length === 0
+                  ? undoQueuedRemoval()
+                  : false
+              },
+              preventDefault: true,
+            },
             { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
             { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
             ...cjkWordKeymap,

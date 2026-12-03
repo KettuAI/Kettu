@@ -6935,7 +6935,12 @@ export class AgentHost {
       },
       'sessions.runCommand': (params, { portId, device }) =>
         this.runReplyCommand(params, portId, device),
-      'sessions.unqueue': ({ sessionId, itemId }) => sessions.unqueue(sessionId, itemId),
+      'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) =>
+        sessions.unqueue(sessionId, itemId, holdForUndo === true),
+      'sessions.restoreUnqueued': ({ sessionId, itemId }) =>
+        sessions.restoreUnqueued(sessionId, itemId),
+      'sessions.discardUnqueued': ({ sessionId, itemId }) =>
+        sessions.discardUnqueued(sessionId, itemId),
       'sessions.steer': ({ sessionId, itemId }) => sessions.steer(sessionId, itemId),
       'sessions.sendNow': ({ sessionId, itemId }) => sessions.sendNow(sessionId, itemId),
       'sessions.resumeQueue': ({ sessionId }) => sessions.resumeQueue(sessionId),

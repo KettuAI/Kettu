@@ -2440,6 +2440,39 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates sessions.unqueue holdForUndo and undo lifecycle requests', () => {
+    expect(posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1' })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: true }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+      holdForUndo: true,
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: false }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    rejects(() =>
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: 'yes' }),
+    )
+    expect(posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    expect(posix['sessions.discardUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    rejects(() => posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: '' }))
+    rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
+  })
+
   it("runs only a reply's code block that shows all it runs", () => {
     expect(
       posix['sessions.runCommand']({
