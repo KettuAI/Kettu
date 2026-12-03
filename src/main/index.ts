@@ -1859,6 +1859,7 @@ async function start(): Promise<void> {
     const appHidden = process.platform === 'darwin' && app.isHidden()
     const visible = !appHidden && appWindows().some((w) => w.isVisible() && !w.isMinimized())
     remoteHost.setClientPace(visible ? 0 : HIDDEN_REMOTE_PACE_MS)
+    deviceHost.setWindowsVisible(visible)
   }
   if (process.platform === 'darwin') {
     app.on('did-resign-active', syncRemotePace)
@@ -1957,6 +1958,7 @@ async function start(): Promise<void> {
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {
     remoteHost.setClientPace(HIDDEN_REMOTE_PACE_MS)
+    deviceHost.setWindowsVisible(false)
   }
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())

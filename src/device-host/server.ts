@@ -35,6 +35,11 @@ export class PortServer {
     return this.ports.size
   }
 
+  /** Whether a paired device has a port, whose screen the host cannot tell is shown. */
+  get servesDevices(): boolean {
+    return this.devices.size > 0
+  }
+
   attach(port: Port, windowId: number, device: PortDevice | null = null): void {
     const id = `${windowId}:${this.nextPort++}`
     this.ports.set(id, port)
