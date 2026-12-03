@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { BackgroundDots } from '@renderer/features/session/turn-dots'
 import { shortDuration } from '@renderer/lib/format'
 import { agentName } from '@renderer/stores/agents'
 import { sessionTitle } from '@renderer/stores/sessions'
@@ -13,7 +14,7 @@ import { OutputChip, RowMark, RowSub, RowTime, StepMark } from './parts'
 import { useRowFacts } from './use-row-facts'
 
 const FOR_YOU: readonly OverviewState[] = ['ready', 'you']
-const REST: readonly OverviewState[] = ['running', 'stopped']
+const REST: readonly OverviewState[] = ['running', 'waiting', 'stopped']
 
 /**
  * What is for the user, one at a time: the rows ready to take and those waiting for an answer on
@@ -134,7 +135,14 @@ function Detail({ row }: { row: OverviewRow }) {
           <RowSub facts={facts} inline />
         </p>
         <p className="k-ov-detail__now" data-state={row.state}>
-          {facts.now}
+          {row.state === 'waiting' ? (
+            <>
+              <BackgroundDots />
+              <span>{facts.now}</span>
+            </>
+          ) : (
+            facts.now
+          )}
         </p>
 
         {facts.outputs.length > 0 && (
