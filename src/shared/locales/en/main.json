@@ -206,6 +206,7 @@
     "starting": "Kettu is starting",
     "deviceNeedsName": "A device needs a name",
     "notProgram": "“{{path}}” is not a program that can be run",
+    "desktopAppProgram": "“{{path}}” is a desktop app, not a command-line program",
     "remoteAlwaysOn": "This host always serves remote access",
     "notFolder": "“{{path}}” is not a folder on this host",
     "noPublish": "This host does not publish",

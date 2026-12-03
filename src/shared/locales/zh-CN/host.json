@@ -487,7 +487,8 @@
       "exited": "{{name}} 已退出，退出码 {{code}}。{{detail}}",
       "exitedBare": "{{name}} 已退出，退出码 {{code}}",
       "fileNotFound": "找不到 {{file}}。",
-      "noVersion": "{{name}} --version 没有输出版本号。"
+      "noVersion": "{{name}} --version 没有输出版本号。",
+      "desktopApp": "{{file}} 是桌面应用，不是命令行程序。"
     },
     "unknownUsageReply": "厂商返回了无法识别的用量回复",
     "unknownAccountReply": "{{agent}} 返回了无法识别的账号回复",
@@ -528,6 +529,8 @@
     "uvxNotInstalled": "{{agent}} 尚未安装。请在「设置 › Harness」中安装。",
     "npmMissing": "Kettu 用 npm 安装 {{agent}}，但在 PATH 中找不到 npm。{{hint}}",
     "programUnusable": "为 {{agent}} 选择的程序（{{path}}）无法运行。",
+    "programDesktopApp": "为 {{agent}} 选择的程序（{{path}}）是桌面应用，不是命令行程序。",
+    "programDesktopAppCommand": "为 {{agent}} 选择的程序（{{path}}）是桌面应用，请改选 {{command}} 命令行程序。",
     "commandMissing": "在 PATH 中找不到 {{command}}。{{hint}}",
     "scriptMissing": "{{script}} 不存在。",
     "noRouter": "{{agent}} 要经 Kettu 的会话路由运行，但这个版本的 Kettu 缺少它。请重新安装 Kettu。",
@@ -567,6 +570,8 @@
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",
     "why": {
       "chosenUnusable": "{{path}} 不存在或不可执行",
+      "desktopApp": "{{path}} 是桌面应用，不是命令行程序",
+      "desktopAppCommand": "{{path}} 是桌面应用，请改选 {{command}} 命令行程序",
       "needsShell": "{{path}} 只能经 Shell 运行",
       "versionUnread": "{{command}} --version 出错：{{reason}}",
       "noRouter": "这个版本的 Kettu 缺少会话路由"

@@ -200,6 +200,7 @@
     "starting": "Kettu 正在启动",
     "deviceNeedsName": "设备需要一个名字",
     "notProgram": "“{{path}}”不是可以运行的程序",
+    "desktopAppProgram": "“{{path}}”是桌面应用，不是命令行程序",
     "remoteAlwaysOn": "这台电脑一直开着远程访问",
     "notFolder": "“{{path}}”不是这台电脑上的文件夹",
     "noPublish": "这台电脑不支持发布",
