@@ -87,6 +87,11 @@ export interface DeckState {
   focus: string | null
   /** What an earlier frame typed and could not save, to show again as typed. */
   kept?: DeckKept[]
+  /**
+   * An agent's call writing on the shown slide: the words it replaces and its words so far, which
+   * the viewer shows in their place until the write lands. Older viewers leave it out.
+   */
+  writing?: { from: string; to: string } | null
 }
 
 export type DeckDrive =

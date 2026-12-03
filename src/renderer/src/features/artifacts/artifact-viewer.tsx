@@ -1149,8 +1149,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const deckWriting = useMemo(() => {
     if (writerName === null) return null
     const slides = (writerPieces ?? []).flatMap((p) => (p.kind === 'slide' ? [p.number] : []))
-    return slides.length ? slides : null
-  }, [writerName, writerPieces])
+    if (slides.length) return slides
+    // A call that has written nothing yet holds only the slide it is writing, which the deck adds.
+    return writing?.place?.kind === 'slide' && !writerPieces?.length ? [] : null
+  }, [writerName, writerPieces, writing])
   const waitingFor = offline
     ? hostName
       ? t('viewer.offline.waiting', { host: hostName })
@@ -1178,7 +1180,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       ),
       writing:
         writer && latest && mark && writer.writing?.live && writer.writing.place?.kind === 'frame'
-          ? { frame: writer.writing.place.id }
+          ? { frame: writer.writing.place.id, session: writer.sessionId }
           : null,
       waitingFor,
       ask:
@@ -1315,6 +1317,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             actions={canvasActions}
             agents={latest ? agents : []}
             following={followingNow}
+            follow={agentFollow}
             onViewPage={(page) => void host('artifacts.view', { id, page }).catch(() => {})}
             sessionName={(session) => noteAuthor(agents, session, t('board.note.agent'))}
             reloads={artifact.reloads}
@@ -1537,6 +1540,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // it, or for a canvas of one file the frame in focus.
   let page: BarPage | null = null
   let chip: ReactNode = null
+  // The canvas page holding the frame an agent's call writes now.
+  const writingFrame = writing?.live && writing.place?.kind === 'frame' ? writing.place.id : null
+  const writingPage =
+    (writingFrame && doc?.pages.find((p) => p.id === writingFrame)?.canvas) || null
   if (showing && doc) {
     const at = Math.max(
       0,
@@ -1551,6 +1558,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
           index={at}
           count={doc.canvases.length}
           frame={state.opened ? (doc.pages.find((p) => p.id === state.opened)?.name ?? null) : null}
+          writer={
+            writer && writerMark && writingPage !== null && writingPage !== current.id
+              ? { name: writer.name, mark: writerMark }
+              : null
+          }
         />
       )
     }

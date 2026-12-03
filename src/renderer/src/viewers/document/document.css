@@ -217,6 +217,11 @@ html[data-embed] {
 .kd-agent-mark {
   display: inline-flex;
 }
+/* ProseMirror sets white-space: normal on every non-editable node. */
+.ProseMirror .kd-agent .kd-agent-flag,
+.ProseMirror .kd-agent .kd-agent-flag * {
+  white-space: nowrap;
+}
 .kd-agent-del {
   color: var(--text-tertiary);
   text-decoration: line-through;

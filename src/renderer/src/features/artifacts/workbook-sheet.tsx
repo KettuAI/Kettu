@@ -33,7 +33,8 @@ import { cellName, parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-s
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import { useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
@@ -94,6 +95,9 @@ function popLeft(x: number): string {
  * the dock. The frame reports the selection, where pinned cells lie, cells picked and how an edit
  * saves, and nothing it reports is more than data.
  */
+/** A value that reads as a number, which a cell aligns right. */
+const NUMBER_START = /^-?[\d.]/
+
 export function WorkbookSheet({
   id,
   url,
@@ -184,6 +188,11 @@ export function WorkbookSheet({
     const range = agentRange ? parseRange(agentRange) : null
     return range ? cellName({ row: range.r2, col: range.c2 }) : null
   }, [agentRange])
+  // What the call has written into the cell it is at so far, shown over it until the write lands.
+  const typedValue = useMemo(() => {
+    const typed = follow?.writing.live ? cellSoFar(follow.writing.text) : null
+    return typed && typed.cell === agentCell ? typed.value : null
+  }, [follow, agentCell])
 
   // Pins: the open threads on the sheet shown, numbered as their cards are.
   const numbered = useMemo(() => {
@@ -517,6 +526,20 @@ export function WorkbookSheet({
                       }}
                     />
                   )}
+                  {cell && typedValue !== null && (
+                    <span
+                      className="k-agf-typed"
+                      data-number={NUMBER_START.test(typedValue) || undefined}
+                      style={{
+                        left: cell.x,
+                        top: cell.y,
+                        width: cell.width,
+                        height: cell.height,
+                      }}
+                    >
+                      {typedValue}
+                    </span>
+                  )}
                   {cell && (
                     <>
                       <span
@@ -582,7 +605,7 @@ export function WorkbookSheet({
           ))}
           {follow?.writing.live && agentRange ? (
             <span className="awb-status k-agf-status" aria-live="polite">
-              <span aria-hidden className="k-vs-pulse" data-tone="writing" />
+              <TurnDots phase="working" />
               <span>
                 <Trans
                   t={t}

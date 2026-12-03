@@ -2,8 +2,11 @@ import { useCallback, useRef, type ReactNode } from 'react'
 import type { AgentId } from '@shared/agents'
 import type { ArtifactWriting } from '@shared/artifacts'
 
-/** Where the agent's place is from what the view shows; null while it cannot be told. */
-export type AgentSight = 'in' | 'above' | 'below' | null
+/**
+ * Where the agent's place is from what the view shows: in it, above or below it, or elsewhere, as
+ * on another page of a canvas; null while it cannot be told.
+ */
+export type AgentSight = 'in' | 'above' | 'below' | 'away' | null
 
 /**
  * An agent writing the artifact, as a view of one kind draws and follows it: what it writes and
@@ -52,7 +55,9 @@ export function useFollowScroll(follow: AgentFollow | null) {
 export function jsonWords(passage: string | null): string | null {
   if (!passage) return null
   let longest: string | null = null
-  for (const m of passage.matchAll(/"((?:[^"\\]|\\.)*)"(?!\s*:)/g)) {
+  for (const m of passage.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+    // A key is no words; skipping it here keeps the next string's quotes paired.
+    if (/^\s*:/.test(passage.slice(m.index + m[0].length))) continue
     let words: string
     try {
       words = JSON.parse(`"${m[1]}"`) as string
@@ -63,4 +68,35 @@ export function jsonWords(passage: string | null): string | null {
   }
   const found = (longest ?? (passage.includes('"') ? '' : passage)).replace(/\s+/g, ' ').trim()
   return found || null
+}
+
+/**
+ * The words of a JSON passage an agent is still writing, as `jsonWords` reads them, with a string
+ * cut where the passage ends read as far as it goes.
+ */
+export function jsonWordsSoFar(passage: string | null): string | null {
+  if (!passage) return null
+  const quotes = passage.match(/(?<!\\)"/g)?.length ?? 0
+  return jsonWords(quotes % 2 === 1 ? `${passage.replace(/\\+$/, '')}"` : passage)
+}
+
+/**
+ * The cell a workbook passage an agent is still writing is at, and the value it has written there
+ * so far, as text: the last cell named as a key, with its value or its `v`; null before any.
+ */
+export function cellSoFar(passage: string | null): { cell: string; value: string } | null {
+  if (!passage) return null
+  const keys = [...passage.matchAll(/"([A-Z]{1,3}[1-9]\d{0,6})"\s*:\s*/g)]
+  const last = keys.at(-1)
+  if (!last) return null
+  let rest = passage.slice(last.index + last[0].length)
+  if (rest.startsWith('{')) {
+    const v = /"v"\s*:\s*/.exec(rest)
+    if (!v) return { cell: last[1]!, value: '' }
+    rest = rest.slice(v.index + v[0].length)
+  }
+  const value = rest.startsWith('"')
+    ? (jsonWordsSoFar(/^"(?:[^"\\]|\\.)*"?/.exec(rest)?.[0] ?? '') ?? '')
+    : (/^[^,}\s]*/.exec(rest)?.[0] ?? '')
+  return { cell: last[1]!, value }
 }

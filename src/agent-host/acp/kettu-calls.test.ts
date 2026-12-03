@@ -13,6 +13,7 @@ import {
 import type { SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
 import { AcpConnection, inProcessTransport } from './connection'
+import { streamedWrite } from './kettu-calls'
 import opencodeCalls from './fixtures/opencode-kettu-tools.json'
 import opencodeErrors from './fixtures/opencode-script-errors.json'
 
@@ -219,5 +220,30 @@ describe("Kettu's calls named as Claude Code names them", () => {
       'mcp__kettu__remember',
       'mcp__kettu__set_plan',
     ])
+  })
+})
+
+describe('streamedWrite', () => {
+  const meta = (value: unknown) => ({
+    toolCallId: 'c1',
+    _meta: { 'kettu/streamedArguments': value },
+  })
+
+  it('reads the arguments that arrived so far', () => {
+    expect(
+      streamedWrite(meta({ tool: 'update_artifact', json: '{"id":"a', phase: 'delta' })),
+    ).toEqual({
+      kind: 'artifactWrite',
+      call: 'c1',
+      tool: 'update_artifact',
+      json: '{"id":"a',
+      phase: 'delta',
+    })
+  })
+
+  it('ignores updates without them or with a phase it does not know', () => {
+    expect(streamedWrite({ toolCallId: 'c1' })).toBeNull()
+    expect(streamedWrite(meta({ tool: 'update_artifact', json: '{}', phase: 'begun' }))).toBeNull()
+    expect(streamedWrite(meta({ tool: 'update_artifact', json: 3, phase: 'done' }))).toBeNull()
   })
 })

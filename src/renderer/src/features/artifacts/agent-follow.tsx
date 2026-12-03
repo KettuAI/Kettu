@@ -48,7 +48,7 @@ export function AgentFollowLayer({
       </>
     )
   }
-  if (!chip || (chip.sight !== 'above' && chip.sight !== 'below')) return null
+  if (!chip || chip.sight === null || chip.sight === 'in') return null
   return (
     <div className="k-agf-chip" role="status">
       <span aria-hidden className="k-agf-mark k-agf-mark--ink">
@@ -58,7 +58,7 @@ export function AgentFollowLayer({
         {chip.place ? (
           <Trans
             t={t}
-            i18nKey="viewer.follow.writingIn"
+            i18nKey={chip.sight === 'away' ? 'viewer.follow.writingOn' : 'viewer.follow.writingIn'}
             values={{ agent: chip.name, place: chip.place }}
             components={{ b: <b /> }}
           />
@@ -66,12 +66,14 @@ export function AgentFollowLayer({
           t('viewer.follow.writing', { agent: chip.name })
         )}
       </span>
-      <HugeiconsIcon
-        icon={chip.sight === 'above' ? ArrowUp01Icon : ArrowDown01Icon}
-        size={14}
-        strokeWidth={1.9}
-        className="k-agf-arrow"
-      />
+      {chip.sight !== 'away' && (
+        <HugeiconsIcon
+          icon={chip.sight === 'above' ? ArrowUp01Icon : ArrowDown01Icon}
+          size={14}
+          strokeWidth={1.9}
+          className="k-agf-arrow"
+        />
+      )}
       <span aria-hidden className="k-agf-sep" />
       <button type="button" className="k-agf-go" onClick={chip.onFollow}>
         {t('viewer.follow.follow')}

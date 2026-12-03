@@ -29,10 +29,11 @@ import { parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
 import type { ViewerConfig } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { useSource, type Loaded } from '../common/use-source'
-import { canSet, deckStyle, valueAt, withText, withValue, type TextPath } from './deck'
+import { canSet, deckStyle, textHolding, valueAt, withText, withValue, type TextPath } from './deck'
 import { applyChanges, type DeckChange } from './placement'
 import { usePlacing } from './placing'
 import { SlideView, type SlideEditing } from './slide'
+import { SlideWriting } from './slide-writing'
 import { Stage } from './stage'
 import { report, type DeckAsk } from './use-drive'
 
@@ -324,13 +325,21 @@ export function DrivenDeck({
       if (waiting.length !== moved.length) setMoved(waiting)
     }
   }
-  const shownDeck = useMemo(() => {
-    if (!deck) return deck
+  // An agent's words so far stand in the place of the words they replace.
+  const writing = state.writing ?? null
+  const [shownDeck, written] = useMemo(() => {
+    if (!deck) return [deck, null] as const
     let next = moved.length > 0 ? applyChanges(deck, moved) : deck
     for (const { path, text } of shownKept ?? [])
       if (hasText(next, path)) next = withText(next, path, text)
-    return next
-  }, [deck, shownKept, moved])
+    const at = writing ? textHolding(next, index, writing.from) : null
+    if (!at || !writing) return [next, null] as const
+    const was = valueAt(next, at) as string
+    next = withText(next, at, was.replace(writing.from, writing.to))
+    let kept = 0
+    while (kept < writing.from.length && writing.from[kept] === writing.to[kept]) kept++
+    return [next, { path: at, words: writing.to, kept }] as const
+  }, [deck, shownKept, moved, writing, index])
 
   const editing = useMemo<SlideEditing | null>(
     () =>
@@ -352,12 +361,16 @@ export function DrivenDeck({
     const places: DeckPlace[] = []
     const taken = new Map<Element, string>()
     for (const track of state.track.slice(0, DECK_TRACKED)) {
-      // `*` is an agent's element, of any tag, whose words hold the text.
+      // `*` is an agent's element, of any tag, whose words hold the text, or the words it is
+      // writing there now.
+      const writes = track.tag === '*' && writing ? writing.to.slice(0, DECK_TEXT_CHARS) : ''
       const found = elements.find((el) =>
         taken.has(el)
           ? false
           : track.tag === '*'
-            ? wordsOf(el).includes(track.text) || track.text.startsWith(wordsOf(el) || '\u0000')
+            ? wordsOf(el).includes(track.text) ||
+              track.text.startsWith(wordsOf(el) || '\u0000') ||
+              (writes !== '' && wordsOf(el).includes(writes))
             : el.tagName.toLowerCase() === track.tag && wordsOf(el).startsWith(track.text),
       )
       if (!found) continue
@@ -372,7 +385,7 @@ export function DrivenDeck({
     if (json === lastLayout.current) return
     lastLayout.current = json
     report(layout)
-  }, [deck, state.track, state.focus, version, index, size.width])
+  }, [deck, state.track, state.focus, writing, version, index, size.width])
   const frame = useRef(0)
   useLayoutEffect(() => {
     cancelAnimationFrame(frame.current)
@@ -464,12 +477,14 @@ export function DrivenDeck({
           onPointerUp={placing.onPointerUp}
           onPointerCancel={placing.onPointerUp}
         >
-          <SlideView
-            slide={preview?.index === index ? preview.slide : shownSlide!}
-            index={index}
-            editing={editing}
-            label={t('slides.slide', { number: index + 1 })}
-          />
+          <SlideWriting.Provider value={written}>
+            <SlideView
+              slide={preview?.index === index ? preview.slide : shownSlide!}
+              index={index}
+              editing={editing}
+              label={t('slides.slide', { number: index + 1 })}
+            />
+          </SlideWriting.Provider>
           {placing.overlay}
         </div>
       </Stage>

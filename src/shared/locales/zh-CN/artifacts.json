@@ -269,6 +269,7 @@
     "follow": {
       "writing": "{{agent}} 正在写",
       "writingIn": "{{agent}} 正在写 <b>{{place}}</b>",
+      "writingOn": "{{agent}} 正在写 <b>{{place}}</b>",
       "follow": "跟随",
       "following": "正在跟随 <b>{{agent}}</b>",
       "stop": "停止",
