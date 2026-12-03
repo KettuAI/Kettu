@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -62,7 +61,6 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { PlayElsewhere, UnsupportedReason } from '@renderer/features/session/media/local-media'
 import {
@@ -77,6 +75,8 @@ import { ZoomControls, type ZoomLevel } from '@renderer/features/session/media/z
 import type { Size } from '@renderer/features/session/media/zoom'
 import { toast } from '@renderer/components/ui/toast'
 import { agentName } from '@renderer/stores/agents'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   autoSaveFile,
   discardEdits,
@@ -99,12 +99,12 @@ import {
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
 import { ChangeBadge } from './change-badge'
-import { PreviewFileContext } from './file-refs'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
+import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
@@ -115,6 +115,7 @@ const CodeEditor = lazy(() => import('./code-editor'))
 const PdfStage = lazy(() => import('./pdf-viewer'))
 const WordStage = lazy(() => import('./word-viewer'))
 const SheetStage = lazy(() => import('./sheet-viewer'))
+const MarkdownReader = lazy(() => import('./markdown-reader'))
 
 /** The picture's controls and zoom, which its stage hands up to the header. */
 export interface Picture {
@@ -157,9 +158,7 @@ export function FilePreview({
   }, [])
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
-  const displayPath = file.root
-    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
-    : relPath
+  const displayPath = displayPathOf(file)
   const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
   const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
@@ -456,6 +455,14 @@ export function FilePreview({
   )
 }
 
+/** The file as the bar and a quote name it: under its folder's name when outside the project. */
+function displayPathOf(file: OpenFile): string {
+  const relPath = file.relativePath ?? file.path
+  return file.root
+    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
+    : relPath
+}
+
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path)
 
 /**
@@ -479,6 +486,8 @@ function passageIn(
   const body = root?.querySelector('.kp-doc__body')
   if (!body || !selection || selection.isCollapsed || selection.rangeCount === 0) return null
   if (!body.contains(selection.getRangeAt(0).commonAncestorContainer)) return null
+  const read = readerPassages.get(readerKey(projectPath, file.path))
+  if (read) return read
   const text = selection.toString().trim()
   return text ? { lines: null, text } : null
 }
@@ -753,13 +762,12 @@ function Body({
   }
   if (rendered(file, source)) {
     return (
-      <RenderedMarkdown
+      <FileReader
         key={`${projectPath}\0${panel}\0${file.path}`}
-        viewKey={`${projectPath}\0${panel}\0${file.path}`}
+        projectPath={projectPath}
+        panel={panel}
+        file={file}
         text={editedText(projectPath, file) ?? content.text}
-        // The agent's own folder is read without media, so its images stay text.
-        projectPath={file.agent ? null : fileRoot}
-        path={relPath}
       />
     )
   }
@@ -852,36 +860,81 @@ function BinaryFile({
   )
 }
 
-const markdownScroll = new Map<string, number>()
+/** The passage last selected in each file's reading view, by project and file. */
+const readerPassages = new Map<string, FilePassage>()
+const readerKey = (projectPath: string, path: string) => `${projectPath}\0${path}`
 
-function RenderedMarkdown({
-  viewKey,
-  text,
+/**
+ * A Markdown file in the document reader. Selected words are commented on straight to the panel's
+ * session as a message quoting the file, its lines and the words, or asked about in its composer.
+ */
+function FileReader({
   projectPath,
-  path,
+  panel,
+  file,
+  text,
 }: {
-  viewKey: string
+  projectPath: string
+  panel: string
+  file: OpenFile
   text: string
-  /** The project the file is in, whose images it shows; null for a file outside one. */
-  projectPath: string | null
-  path: string
 }) {
-  const box = useRef<HTMLDivElement>(null)
-  const preview = useMemo(() => (projectPath ? { projectPath, path } : null), [projectPath, path])
-  useLayoutEffect(() => {
-    if (box.current) box.current.scrollTop = markdownScroll.get(viewKey) ?? 0
-  }, [viewKey])
+  const { t } = useTranslation(['files', 'composer'])
+  const fileRoot = file.root ?? projectPath
+  const relPath = file.relativePath ?? file.path
+  const path = displayPathOf(file)
+  // The agent's own folder is read without media, so its images stay text.
+  const preview = useMemo(
+    () => (file.agent ? null : { projectPath: fileRoot, path: relPath }),
+    [file.agent, fileRoot, relPath],
+  )
+  const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
+  const availability = useNoteSendAvailability(sessionId)
+  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const agent = useMemo(() => {
+    if (!summary || !composerTarget || file.agent) return null
+    const hostId = hostOfPath(summary.projectPath)
+    return {
+      name: agentName(summary.agentId, hostId),
+      mark: <AgentMark agent={summary.agentId} size={14} hostId={hostId} />,
+    }
+  }, [summary, composerTarget, file.agent])
+  const key = readerKey(projectPath, file.path)
+  useEffect(() => () => void readerPassages.delete(key), [key])
   return (
-    <div
-      ref={box}
-      className="absolute inset-0 overflow-y-auto overscroll-contain px-6 py-5"
-      data-selectable=""
-      onScroll={(event) => markdownScroll.set(viewKey, event.currentTarget.scrollTop)}
-    >
-      <PreviewFileContext value={preview}>
-        <Markdown markdown={text} className="mx-auto max-w-[50em]" />
-      </PreviewFileContext>
-    </div>
+    <Suspense fallback={<Lines />}>
+      <MarkdownReader
+        viewKey={`${projectPath}\0${panel}\0${file.path}`}
+        text={text}
+        preview={preview}
+        path={path}
+        sessionId={sessionId}
+        agent={agent}
+        canComment={availability.canSend && !file.agent}
+        queued={availability.canSend && availability.mode === 'queue'}
+        onSelect={(passage) =>
+          passage ? readerPassages.set(key, passage) : readerPassages.delete(key)
+        }
+        onComment={async (passage, note) => {
+          if (!sessionId) throw new Error(t('note.disabled.noSession'))
+          const result = await sendFileSelectionNote({
+            sessionId,
+            path,
+            passage,
+            note,
+            optimistic: availability.canSend && availability.mode === 'send',
+          })
+          if (result.outcome === 'queued') toast(t('note.queuedToast'))
+        }}
+        onAsk={(passage) => {
+          if (!composerTarget) return
+          const missed = quoteInComposer(composerTarget, fileQuote(path, passage))
+          if (missed === 'no-composer') toast(t('tree.noComposer'))
+          else if (missed === 'full') toast(t('composer:attachments.limit'))
+        }}
+      />
+    </Suspense>
   )
 }
 

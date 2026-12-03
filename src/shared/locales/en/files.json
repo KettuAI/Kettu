@@ -170,12 +170,12 @@
     "openFullFile": "Open full file",
     "lineBadge": "L{{lines}}",
     "empty": "Empty file.",
-    "truncatedRange": "Showing lines {{start}}\u2013{{end}} of {{total, number}}",
+    "truncatedRange": "Showing lines {{start}}–{{end}} of {{total, number}}",
     "truncatedClipped": "Long lines clipped to fit preview",
     "folderTitle": "Folder",
     "folderDescription": "Folder reference. Click to open in the file manager.",
     "externalFileDescription": "File outside this project. Click to open.",
-    "imageDimensions": "{{width}} \u00d7 {{height}}",
+    "imageDimensions": "{{width}} × {{height}}",
     "mediaAudioTitle": "Audio file",
     "mediaVideoTitle": "Video file",
     "mediaDocumentTitle": "Document",
@@ -331,5 +331,14 @@
     "replace": "Replace",
     "skip": "Skip",
     "stop": "Stop uploading"
+  },
+  "reader": {
+    "callout": {
+      "note": "Note",
+      "tip": "Tip",
+      "important": "Important",
+      "warning": "Warning",
+      "caution": "Caution"
+    }
   }
 }
