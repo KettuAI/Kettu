@@ -998,6 +998,9 @@ export class ArtifactStore {
           return changes.sections.map(({ slug }) => ({ kind: 'section', slug: slug ?? '' }))
         case 'slides':
           return changes.slides.map(({ number }) => ({ kind: 'slide', number }))
+        case 'ranges':
+          // A workbook's cells move with the edits around them, so it is held whole.
+          return [{ kind: 'whole' }]
         case 'files': {
           // A canvas's or a typed artifact's other files are no piece of the user's to edit; a web
           // page is one piece.

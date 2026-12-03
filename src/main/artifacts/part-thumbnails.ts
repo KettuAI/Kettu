@@ -1,11 +1,12 @@
 // What a thumbnail of one part of a version shows and the name it is kept under: a canvas frame,
-// a slide, a document in one theme, or a web page's file. The name says what the image is drawn
-// from, so a part a new version leaves alone keeps its image.
+// a slide, a document in one theme, a workbook's sheet, or a web page's file. The name says what
+// the image is drawn from, so a part a new version leaves alone keeps its image.
 
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isHtmlPath } from '@shared/artifact-files'
+import { parseWorkbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, type ThumbnailPart } from '@shared/artifacts'
@@ -17,10 +18,14 @@ export interface Size {
   height: number
 }
 
-/** What a type's viewer draws for a part's thumbnail: one slide, or the document in one theme. */
+/**
+ * What a type's viewer draws for a part's thumbnail: one slide, the document in one theme, or one
+ * sheet of a workbook.
+ */
 export interface ViewerPart {
   slide?: number
   theme?: 'light' | 'dark'
+  sheet?: number
 }
 
 /** How a content file of this computer is named: its hash. */
@@ -105,6 +110,17 @@ export async function partPlan(
       kind: 'viewer',
       viewer: { theme: part.theme },
       name: digest(['document', found.key, type.format, part.theme, appVersion]),
+    }
+  }
+  if ('sheet' in part) {
+    if (type.name !== 'sheet') return null
+    const json = await text(CONTENT_ENTRIES.sheet)
+    const parsed = json === null ? null : parseWorkbook(json)
+    if (!parsed || !('book' in parsed) || !parsed.book.sheets[part.sheet]) return null
+    return {
+      kind: 'viewer',
+      viewer: { sheet: part.sheet },
+      name: digest(['sheet', found.key, type.format, part.sheet, appVersion]),
     }
   }
   if (type.name !== 'slides') return null

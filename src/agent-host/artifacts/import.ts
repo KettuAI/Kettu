@@ -1,5 +1,5 @@
-// Reads what the user chose to import as an artifact, an HTML file or a folder with an
-// `index.html`: its files, its title and its pages.
+// Reads what the user chose to import as an artifact, an HTML file, a folder with an
+// `index.html`, or an Excel or CSV file made into a sheet: its files, its title and its pages.
 
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -16,10 +16,18 @@ import {
 import { ARTIFACT_TITLE_CHARS, type ArtifactImportFailure } from '@shared/artifacts'
 import { CANVAS_FILE, CanvasError, missingPageFiles, parseCanvasDoc } from '@shared/canvas-doc'
 import { isCanvasOverview } from '@shared/canvas-overview'
+import { parseWorkbook, workbookText, csvWorkbook, type Workbook } from '@shared/artifact-sheet'
+import { CONTENT_ENTRIES, type ArtifactTypeName } from '@shared/artifact-types'
 import { countPages } from './pages'
 
 export type ImportRead =
-  | { files: { path: string; data: Uint8Array }[]; title: string; pages: number }
+  | {
+      files: { path: string; data: Uint8Array }[]
+      title: string
+      pages: number
+      /** The type it is made from, for a file a type converts. */
+      type?: ArtifactTypeName
+    }
   | { failed: Exclude<ArtifactImportFailure, 'unavailable'> }
 
 /** The entries a folder's walk looks at, files and folders, before it gives up. */
@@ -97,6 +105,8 @@ export async function readImport(chosen: string): Promise<ImportRead> {
   }
   // The file may have grown since the stat.
   if (bytes.length > DISK_FILE_BYTES) return { failed: 'too_large' }
+  const sheet = await readSheetFile(chosen, bytes)
+  if (sheet) return sheet
   const html = text(bytes)
   if (html === null) return { failed: 'not_utf8' }
   return {
@@ -192,5 +202,38 @@ async function readFolder(root: string): Promise<ImportRead> {
   } catch (error) {
     if (error instanceof CanvasError) return { failed: 'bad_canvas' }
     throw error
+  }
+}
+
+/**
+ * An Excel or CSV file as a sheet, its title its file name; null for any other file. A workbook
+ * made from it is checked as any write of one is.
+ */
+export async function readSheetFile(chosen: string, bytes: Uint8Array): Promise<ImportRead | null> {
+  const { name, ext } = path.parse(chosen)
+  const extension = ext.toLowerCase()
+  if (extension !== '.xlsx' && extension !== '.csv') return null
+  let book: Workbook
+  if (extension === '.csv') {
+    const csv = text(bytes)
+    if (csv === null) return { failed: 'not_utf8' }
+    book = csvWorkbook(csv, name)
+  } else {
+    try {
+      const { xlsxWorkbook } = await import('./types/xlsx')
+      book = await xlsxWorkbook(bytes)
+    } catch {
+      return { failed: 'unreadable' }
+    }
+  }
+  const written = workbookText(book)
+  if ('problems' in parseWorkbook(written)) return { failed: 'unreadable' }
+  const data = new TextEncoder().encode(written)
+  if (data.length > DISK_FILE_BYTES) return { failed: 'too_large' }
+  return {
+    files: [{ path: CONTENT_ENTRIES.sheet, data }],
+    title: importTitle('', name),
+    pages: 1,
+    type: 'sheet',
   }
 }

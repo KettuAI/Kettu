@@ -5,19 +5,22 @@
       "document": "文档",
       "slides": "幻灯片",
       "web": "页面",
-      "canvas": "画布"
+      "canvas": "画布",
+      "sheet": "表格"
     },
     "kindsPlural": {
       "document": "文档",
       "slides": "幻灯片",
       "web": "页面",
-      "canvas": "画布"
+      "canvas": "画布",
+      "sheet": "表格"
     },
     "askLine": {
       "document": "做一份文档 artifact：",
       "slides": "做一份幻灯片 artifact：",
       "web": "做一个网页 artifact：",
-      "canvas": "做一个多页的画布 artifact："
+      "canvas": "做一个多页的画布 artifact：",
+      "sheet": "做一份表格 artifact："
     },
     "filterMenu": "筛选：{{value}}",
     "agent": "智能体",
@@ -107,6 +110,10 @@
       "canvas": {
         "name": "画布",
         "line": "并排摆放的界面和流程"
+      },
+      "sheet": {
+        "name": "表格",
+        "line": "带公式的数字表格"
       }
     },
     "importLine": "或者导入你已有的页面",
@@ -148,7 +155,9 @@
       "docx": "导出为 Word…",
       "md": "导出为 Markdown…",
       "pptx": "导出为 PowerPoint…",
-      "pdf": "导出为 PDF…"
+      "pdf": "导出为 PDF…",
+      "xlsx": "导出为 Excel…",
+      "csv": "导出为 CSV…"
     },
     "rename": "重命名…",
     "versionHistory": "版本历史",
@@ -261,7 +270,8 @@
       "canvas": "打不开这个画布",
       "web": "打不开这个网页",
       "document": "打不开这个文档",
-      "slides": "打不开这套幻灯片"
+      "slides": "打不开这套幻灯片",
+      "sheet": "打不开这个表格"
     },
     "openVersion": "打开 v{{version}}",
     "repair": "交给 {{agent}} 去修",
@@ -305,7 +315,45 @@
     "nextChange": "下一处改动",
     "changeAt": "{{number}} / {{count}}",
     "changedAgain": "之后在 v{{version}} 又改过",
-    "seeThen": "查看 v{{version}} 当时的样子"
+    "seeThen": "查看 v{{version}} 当时的样子",
+    "tabs": "工作表",
+    "addSheet": "添加工作表",
+    "sum": "求和",
+    "average": "平均值",
+    "count": "计数",
+    "address": "单元格",
+    "formula": "公式",
+    "comment": "评论",
+    "filter": "筛选",
+    "format": {
+      "label": "数字格式",
+      "plain": "常规",
+      "number": "数字",
+      "currency": "货币",
+      "percent": "百分比"
+    },
+    "fill": {
+      "label": "填充",
+      "yellow": "黄色",
+      "green": "绿色",
+      "blue": "蓝色",
+      "red": "红色",
+      "gray": "灰色",
+      "none": "无填充"
+    },
+    "border": {
+      "label": "边框",
+      "border-all": "所有边框",
+      "border-outer": "外边框",
+      "border-bottom": "下边框",
+      "border-none": "无边框"
+    },
+    "bold": "加粗",
+    "italic": "斜体",
+    "merge": "合并单元格",
+    "sort": "排序",
+    "sortAsc": "升序排序",
+    "sortDesc": "降序排序"
   },
   "canvas": {
     "role": "画布",
@@ -740,7 +788,8 @@
     "frames_other": "改了 {{count}} 个画框",
     "files_other": "改了 {{count}} 个文件",
     "passages_other": "改了 {{count}} 段",
-    "slides_other": "改了 {{count}} 张"
+    "slides_other": "改了 {{count}} 张",
+    "cells_other": "改了 {{count}} 个单元格"
   },
   "pages": {
     "title": "页面",

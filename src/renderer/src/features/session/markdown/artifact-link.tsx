@@ -23,6 +23,7 @@ const PLACE_KIND = {
   section: 'document',
   slide: 'slides',
   file: 'web',
+  range: 'sheet',
 } as const
 
 /**

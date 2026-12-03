@@ -1556,6 +1556,11 @@
   color: var(--kind-slides);
 }
 
+.kb-mark[data-kind='sheet'] {
+  background: color-mix(in srgb, var(--kind-sheet-tint) 50%, transparent);
+  color: var(--kind-sheet);
+}
+
 .kb-mark[data-kind='web'] {
   background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
   color: var(--kind-web);

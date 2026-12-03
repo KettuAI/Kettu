@@ -128,6 +128,8 @@
   --color-kind-document-tint: var(--kind-document-tint);
   --color-kind-slides: var(--kind-slides);
   --color-kind-slides-tint: var(--kind-slides-tint);
+  --color-kind-sheet: var(--kind-sheet);
+  --color-kind-sheet-tint: var(--kind-sheet-tint);
   --color-warning: var(--warning);
   --color-warning-tint: var(--warning-tint);
   --color-link: var(--link);

@@ -12,6 +12,7 @@ import {
 } from '@shared/artifact-types'
 import { documentType } from './document'
 import { imageInfo } from './images'
+import { sheetType } from './sheet'
 import { slidesType } from './slides'
 
 /** A version's files as a type checks them: all its paths, its content's text, what changed. */
@@ -55,7 +56,7 @@ export interface TypePackage {
   exports: readonly ArtifactExportFormat[]
 }
 
-export const BUILT_IN_TYPES: readonly TypePackage[] = [documentType, slidesType]
+export const BUILT_IN_TYPES: readonly TypePackage[] = [documentType, slidesType, sheetType]
 
 /** The content of a typed artifact does not fit its format; `problems` says where and why. */
 export class ContentError extends Error {

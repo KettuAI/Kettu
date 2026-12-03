@@ -1,12 +1,14 @@
 // Links to an artifact and to a place in it, which the artifact tools give an agent to write in a
 // reply: `kettu://artifact/<id>`, then `/page/<id>` for a canvas page, `/frame/<id>` for a canvas
-// frame, `/section/<slug>` for a document's section, `/slide/<number>-<slug>` for a slide, or
-// `/file/<path>` for a web page's file. A page's and a frame's id never change, a section is named
-// by its heading and a slide by its title as well as its place, so a link written against one
-// version still finds its place in a later one. Everything needed to tell where a link goes is in
-// it, so a thread resolves it without asking the host.
+// frame, `/section/<slug>` for a document's section, `/slide/<number>-<slug>` for a slide,
+// `/file/<path>` for a web page's file, or `/range/<sheet>/<range>` for a workbook's cells. A
+// page's and a frame's id never change, a section is named by its heading, a slide by its title as
+// well as its place and a range by its sheet's name, so a link written against one version still
+// finds its place in a later one. Everything needed to tell where a link goes is in it, so a
+// thread resolves it without asking the host.
 
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
+import { isSheetName, parseRange } from './artifact-sheet'
 
 export const ARTIFACT_LINK_PREFIX = 'kettu://artifact/'
 
@@ -18,6 +20,8 @@ export type ArtifactPlace =
   | { kind: 'slide'; number: number; slug: string | null }
   /** One of a web page's HTML files, by its path in the artifact. */
   | { kind: 'file'; path: string }
+  /** A workbook's cells: a sheet by its name, and a range on it such as `B4:D6`. */
+  | { kind: 'range'; sheet: string; range: string }
 
 /** Where a link goes: the artifact, and the place in it, null for the whole of it. */
 export interface ArtifactLocation {
@@ -67,6 +71,8 @@ export function artifactLink(artifactId: string, place: ArtifactPlace | null = n
       return `${base}/section/${encodeURIComponent(place.slug)}`
     case 'slide':
       return `${base}/slide/${place.number}${place.slug ? `-${encodeURIComponent(place.slug)}` : ''}`
+    case 'range':
+      return `${base}/range/${encodeURIComponent(place.sheet)}/${place.range}`
   }
 }
 
@@ -91,6 +97,18 @@ export function parseArtifactLink(href: string): ArtifactLocation | null {
   if (parts[1] === 'file' && parts.length >= 3) {
     const path = filePath(parts.slice(2))
     return path === null ? null : { artifactId, place: { kind: 'file', path } }
+  }
+  if (parts[1] === 'range' && parts.length === 4) {
+    let sheet: string
+    try {
+      sheet = decodeURIComponent(parts[2]!)
+    } catch {
+      return null
+    }
+    const range = parts[3]!
+    return isSheetName(sheet) && parseRange(range) && /^[A-Z0-9:]+$/.test(range)
+      ? { artifactId, place: { kind: 'range', sheet, range } }
+      : null
   }
   if (parts.length !== 3) return null
   let value: string
@@ -130,6 +148,8 @@ export interface ArtifactOutline {
   /** From 1. */
   slides?: readonly { number: number; title: string | null }[]
   files?: readonly string[]
+  /** A workbook's sheets by name, in order. */
+  sheets?: readonly string[]
 }
 
 /** A place found in a version: what it is called there, and a slide's number in it. */
@@ -139,6 +159,7 @@ export type ResolvedPlace =
   | { kind: 'file'; path: string }
   | { kind: 'section'; slug: string; heading: string | null }
   | { kind: 'slide'; number: number; title: string | null }
+  | { kind: 'range'; sheet: string; range: string }
 
 /**
  * The place a link names in a version, by what it holds: a page or a frame by its id, a file by its
@@ -161,6 +182,10 @@ export function resolvePlace(place: ArtifactPlace, outline: ArtifactOutline): Re
     case 'section': {
       const section = outline.sections?.find((s) => s.slug === place.slug)
       return section ? { kind: 'section', slug: place.slug, heading: section.heading } : null
+    }
+    case 'range': {
+      const sheet = outline.sheets?.find((name) => name.toLowerCase() === place.sheet.toLowerCase())
+      return sheet ? { kind: 'range', sheet, range: place.range } : null
     }
     case 'slide': {
       const slides = outline.slides ?? []

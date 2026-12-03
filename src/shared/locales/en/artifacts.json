@@ -5,19 +5,22 @@
       "document": "Document",
       "slides": "Slides",
       "web": "Page",
-      "canvas": "Canvas"
+      "canvas": "Canvas",
+      "sheet": "Sheet"
     },
     "kindsPlural": {
       "document": "Documents",
       "slides": "Slide decks",
       "web": "Pages",
-      "canvas": "Canvases"
+      "canvas": "Canvases",
+      "sheet": "Sheets"
     },
     "askLine": {
       "document": "Make a document artifact: ",
       "slides": "Make a slide deck artifact: ",
       "web": "Make a web page artifact: ",
-      "canvas": "Make a canvas artifact with several pages: "
+      "canvas": "Make a canvas artifact with several pages: ",
+      "sheet": "Make a spreadsheet artifact: "
     },
     "filterMenu": "Filter: {{value}}",
     "agent": "Agent",
@@ -110,6 +113,10 @@
       "canvas": {
         "name": "Canvas",
         "line": "Screens and flows side by side"
+      },
+      "sheet": {
+        "name": "Spreadsheet",
+        "line": "A table of numbers, with formulas"
       }
     },
     "importLine": "Or bring in a page you already have",
@@ -157,7 +164,9 @@
       "docx": "Export as Word…",
       "md": "Export as Markdown…",
       "pptx": "Export as PowerPoint…",
-      "pdf": "Export as PDF…"
+      "pdf": "Export as PDF…",
+      "xlsx": "Export as Excel…",
+      "csv": "Export as CSV…"
     },
     "rename": "Rename…",
     "versionHistory": "Version history",
@@ -274,7 +283,8 @@
       "canvas": "Couldn't open this canvas",
       "web": "Couldn't open this page",
       "document": "Couldn't open this document",
-      "slides": "Couldn't open this deck"
+      "slides": "Couldn't open this deck",
+      "sheet": "Couldn't open this sheet"
     },
     "openVersion": "Open v{{version}}",
     "repair": "Ask {{agent}} to repair it",
@@ -321,7 +331,45 @@
     "nextChange": "Next change",
     "changeAt": "{{number}} / {{count}}",
     "changedAgain": "Changed again in v{{version}}",
-    "seeThen": "See v{{version}} as it was"
+    "seeThen": "See v{{version}} as it was",
+    "tabs": "Sheets",
+    "addSheet": "Add sheet",
+    "sum": "Sum",
+    "average": "Average",
+    "count": "Count",
+    "address": "Cell",
+    "formula": "Formula",
+    "comment": "Comment",
+    "filter": "Filter",
+    "format": {
+      "label": "Number format",
+      "plain": "Plain",
+      "number": "Number",
+      "currency": "Currency",
+      "percent": "Percent"
+    },
+    "fill": {
+      "label": "Fill",
+      "yellow": "Yellow",
+      "green": "Green",
+      "blue": "Blue",
+      "red": "Red",
+      "gray": "Gray",
+      "none": "No fill"
+    },
+    "border": {
+      "label": "Borders",
+      "border-all": "All borders",
+      "border-outer": "Outside borders",
+      "border-bottom": "Bottom border",
+      "border-none": "No borders"
+    },
+    "bold": "Bold",
+    "italic": "Italic",
+    "merge": "Merge cells",
+    "sort": "Sort",
+    "sortAsc": "Sort A to Z",
+    "sortDesc": "Sort Z to A"
   },
   "canvas": {
     "role": "Canvas",
@@ -773,7 +821,9 @@
     "passages_one": "{{count}} passage changed",
     "passages_other": "{{count}} passages changed",
     "slides_one": "{{count}} slide changed",
-    "slides_other": "{{count}} slides changed"
+    "slides_other": "{{count}} slides changed",
+    "cells_one": "{{count}} cell changed",
+    "cells_other": "{{count}} cells changed"
   },
   "pages": {
     "title": "Pages",
