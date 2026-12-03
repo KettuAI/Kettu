@@ -16,6 +16,7 @@ import {
 } from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import {
+  openBot,
   paneProjectPath,
   panelOf,
   shownLayoutSessions,
@@ -76,6 +77,17 @@ export function MainArea() {
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
+  // A Bot's current main chat lives on its page: opened from anywhere, it goes there.
+  const botOfShown = useSessionsStore((s) => {
+    if (main.kind !== 'session') return null
+    const summary = s.byId[main.sessionId]
+    return summary?.origin === 'bot_main' && !summary.archivedAt
+      ? (summary.bot?.botId ?? null)
+      : null
+  })
+  useEffect(() => {
+    if (botOfShown) openBot(botOfShown, { replace: true })
+  }, [botOfShown])
   const taskFolder = useTasksStore((s) => {
     if (main.kind !== 'task') return null
     const task = s.summaries[main.taskId]

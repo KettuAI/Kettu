@@ -155,7 +155,26 @@
     "unreachable": "Can't reach {{host}}. The work goes on there and its result comes back once it reconnects.",
     "interruptedResumed": "{{host}} slept or shut down and cut this work off; it resumed once.",
     "interruptedAgain": "{{host}} cut this work off again. Open it to carry on.",
-    "moveTo": "Move to"
+    "moveTo": "Move to",
+    "waitingYou": "Waiting for you",
+    "running": "Working",
+    "queued": "Queued",
+    "done": "Done",
+    "today_one": "<b>{{count}}</b> session today",
+    "today_other": "<b>{{count}}</b> sessions today",
+    "maxConcurrent_one": "Up to {{count}} at once",
+    "maxConcurrent_other": "Up to {{count}} at once",
+    "maxDaily_one": "{{count}} a day at most",
+    "maxDaily_other": "{{count}} a day at most",
+    "startsOnline": "Offline, starts once it is back",
+    "unreachableShort": "Can't reach {{host}}",
+    "interruptedAgainShort": "{{host}} cut it off again",
+    "hoursLeft_one": "Within {{count}} hour",
+    "hoursLeft_other": "Within {{count}} hours",
+    "minutes_one": "{{count}} min",
+    "minutes_other": "{{count}} min",
+    "hours_one": "{{count}} hour",
+    "hours_other": "{{count}} hours"
   },
   "channels": {
     "title": "Channel plugins",
@@ -477,6 +496,13 @@
       "role": "You are my CI on-call responder.\n\n- Diagnose failing builds or flaky tests on the computer where the repo lives.\n- Reproduce first, isolate root cause, then propose or dispatch a minimal fix with a regression test."
     }
   },
+  "page": {
+    "livesOn": "Lives on {{host}}",
+    "manage": "Manage",
+    "placeholder": "Give {{name}} a job, or ask about its work…",
+    "offline": "{{host}}, where {{name}} lives, is offline",
+    "back": "Back to {{name}}"
+  },
   "workbench": {
     "emptyTitle": "Start chatting with {{name}}",
     "emptyBody": "Plans and dispatches work across your projects and responds to connected channels.",
@@ -492,6 +518,8 @@
     "quickDispatchSubmit": "Dispatch",
     "quickDispatchNoTargets": "No authorized projects available for this Bot. Edit target settings first.",
     "isolatedWorkspace": "Isolated Bot workspace",
+    "space": "{{name}}'s space",
+    "levelHint": "What this chat may do in its own folder; work in projects follows their grants.",
     "mainHistory": "Earlier topics",
     "currentMainThread": "Current topic",
     "newMainThreadState": "Ready for a new topic",

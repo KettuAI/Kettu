@@ -264,7 +264,7 @@ function BarButton({
  * 面板收起时位于顶栏最右的侧边面板开关：打开上次标签或空面板列表，
  * 并聚合面板内不可见的提醒（侧聊新回答、Agent 新开页/设备、窄窗格折起的看板提醒）。
  */
-function SidePanelButton({
+export function SidePanelButton({
   panel,
   projectPath,
   hiddenTools = [],

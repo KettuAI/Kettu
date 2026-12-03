@@ -155,7 +155,26 @@
     "unreachable": "连不上 {{host}}。活在那台接着做，连回来后结果补回来。",
     "interruptedResumed": "{{host}} 睡眠或关机，活中断了；已经接着做了一次。",
     "interruptedAgain": "{{host}} 又把活中断了，打开它接着做。",
-    "moveTo": "换一台"
+    "moveTo": "换一台",
+    "waitingYou": "等你",
+    "running": "在做",
+    "queued": "排队",
+    "done": "做完",
+    "today_one": "今天开了 <b>{{count}}</b> 段会话",
+    "today_other": "今天开了 <b>{{count}}</b> 段会话",
+    "maxConcurrent_one": "同时最多 {{count}} 段",
+    "maxConcurrent_other": "同时最多 {{count}} 段",
+    "maxDaily_one": "一天上限 {{count}}",
+    "maxDaily_other": "一天上限 {{count}}",
+    "startsOnline": "离线，上线后自动开始",
+    "unreachableShort": "连不上 {{host}}",
+    "interruptedAgainShort": "{{host}} 又中断了",
+    "hoursLeft_one": "{{count}} 小时内",
+    "hoursLeft_other": "{{count}} 小时内",
+    "minutes_one": "{{count}} 分钟",
+    "minutes_other": "{{count}} 分钟",
+    "hours_one": "{{count}} 小时",
+    "hours_other": "{{count}} 小时"
   },
   "channels": {
     "title": "渠道插件",
@@ -477,6 +496,13 @@
       "role": "你是我的 CI 值班员。\n\n- 到对应仓库所在的电脑上复现并定位构建或测试失败原因。\n- 坚持先复现再修补，提交最小改动并附带回归测试。"
     }
   },
+  "page": {
+    "livesOn": "住在 {{host}}",
+    "manage": "管理",
+    "placeholder": "给 {{name}} 交代一件事，或问它手上的活…",
+    "offline": "{{name}} 住的 {{host}} 不在线",
+    "back": "回到 {{name}}"
+  },
   "workbench": {
     "emptyTitle": "开始和「{{name}}」对话",
     "emptyBody": "统筹跨项目工作会话，并自动响应已接入的外部渠道与定时任务。",
@@ -492,6 +518,8 @@
     "quickDispatchSubmit": "立即派发",
     "quickDispatchNoTargets": "该 Bot 暂无已授权的目标项目，请先在编辑页配置授权范围。",
     "isolatedWorkspace": "Bot 隔离工作空间",
+    "space": "{{name}} 的空间",
+    "levelHint": "这段对话在自己文件夹里能做的；到项目里干活按各自的授权。",
     "mainHistory": "以前的话题",
     "currentMainThread": "当前话题",
     "newMainThreadState": "等待开始新话题",

@@ -102,28 +102,35 @@ import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
   sessionId,
-  hideHeader = false,
+  header,
   archivedBar,
+  awayBar,
 }: {
   sessionId: string
-  /** Omits the standalone SessionHeader when embedded inside a host view such as BotWorkbench. */
-  hideHeader?: boolean
+  /** A top bar of the page that holds the session, such as a Bot's, in place of its own. */
+  header?: ReactNode
   /** Optional custom footer replacing the default ArchivedComposer when viewing archived sessions. */
   archivedBar?: ReactNode
+  /** What the composer's place says while the session's host is offline, in place of the default. */
+  awayBar?: ReactNode
 }) {
   const summary = useSessionsStore((s) => s.byId[sessionId])
   if (!summary) return null
-  return <SessionBody summary={summary} hideHeader={hideHeader} archivedBar={archivedBar} />
+  return (
+    <SessionBody summary={summary} header={header} archivedBar={archivedBar} awayBar={awayBar} />
+  )
 }
 
 function SessionBody({
   summary,
-  hideHeader,
+  header,
   archivedBar,
+  awayBar,
 }: {
   summary: SessionSummary
-  hideHeader: boolean
+  header?: ReactNode
   archivedBar?: ReactNode
+  awayBar?: ReactNode
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
@@ -354,7 +361,7 @@ function SessionBody({
 
   const stageRef = useRef<HTMLDivElement>(null)
   const phone = usePhoneWindow()
-  const boardHost = !hideHeader && summary.origin !== 'subagent'
+  const boardHost = summary.origin !== 'subagent'
 
   const boardAvailable = useViewStore((s) => boardHost && isBoardFloatingNow(s, sessionId, phone))
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
@@ -656,7 +663,7 @@ function SessionBody({
         className="ks-session relative flex h-full min-h-0 flex-col"
         {...drop.handlers}
       >
-        {!hideHeader && <SessionHeader summary={summary} session={session} />}
+        {header ?? <SessionHeader summary={summary} session={session} />}
         <div
           ref={stageRef}
           className="ks-session-stage relative flex min-h-0 flex-1"
@@ -691,7 +698,7 @@ function SessionBody({
                   />
                   <div className="flex flex-col">
                     {away ? (
-                      session && <HostAway host={away} inline />
+                      (awayBar ?? (session && <HostAway host={away} inline />))
                     ) : summary.origin === 'subagent' ? (
                       <SubagentBar summary={summary} session={session} />
                     ) : sessionIsArchived ? (
