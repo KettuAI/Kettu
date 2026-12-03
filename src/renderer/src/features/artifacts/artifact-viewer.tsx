@@ -1468,7 +1468,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             reloads={artifact.reloads}
             since={since}
             editor={latest ? (editor ?? undefined) : undefined}
-            band={pill !== null || comparing}
             before={earlier}
             stopped={artifact.stopped}
             onRestart={artifact.restart}
@@ -1583,7 +1582,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
     onSelect: () => setFollowing(followingNow === agent.sessionId ? null : agent.sessionId),
   }))
 
-  const [besideSlides, setBesideSlides] = useState<boolean | null>(null)
   // Waiting for the content: the shell shows, its cards hold placeholder rows.
   const opening = !showing && !states.error && !artifact.stopped
   const leftCard = useMemo(
@@ -1607,70 +1605,43 @@ export default function ArtifactViewer(place: ViewerPlace) {
               },
             }
           : null
-        : showing && isDeck && deck
+        : showing && docShown
           ? {
-              title: (
+              title: doc ? (
                 <>
-                  {t('deck.slides')}
-                  <small className="ads-count">{deck.slides.length}</small>
+                  {t('pages.title')}
+                  <small className="ads-count">
+                    {t('pages.heading', {
+                      pages: t('pages.chipTotal', { count: doc.canvases.length }),
+                      frames: t('pages.frames', { count: doc.pages.length }),
+                    })}
+                  </small>
                 </>
+              ) : (
+                t('pages.title')
               ),
-              // Open in the main area; beside a session it waits to be asked for there, whatever
-              // the main area last did with it.
-              byDefault: place.where === 'main',
-              open: place.where === 'main' ? state.left : besideSlides,
-              onOpenChange: (open: boolean) =>
-                place.where === 'main' ? setViewerState(id, { left: open }) : setBesideSlides(open),
+              width: PAGES_CARD_W,
+              pop: true,
+              // Open by default where there is more than one page or many frames to find.
+              byDefault: !!doc && (doc.canvases.length > 1 || doc.pages.length > 8),
+              open: state.left,
+              onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
             }
-          : showing && docShown
+          : opening && summary && kind !== 'web' && kind !== 'slides'
             ? {
-                title: doc ? (
-                  <>
-                    {t('pages.title')}
-                    <small className="ads-count">
-                      {t('pages.heading', {
-                        pages: t('pages.chipTotal', { count: doc.canvases.length }),
-                        frames: t('pages.frames', { count: doc.pages.length }),
-                      })}
-                    </small>
-                  </>
-                ) : (
-                  t('pages.title')
-                ),
-                width: PAGES_CARD_W,
-                pop: true,
-                // Open by default where there is more than one page or many frames to find.
-                byDefault: !!doc && (doc.canvases.length > 1 || doc.pages.length > 8),
+                title: kind === 'document' ? t('outline.title') : t('pages.title'),
+                // As each kind opens it once it shows, so nothing jumps when it does.
+                byDefault: kind === 'canvas' ? summary.canvas && summary.pages > 8 : false,
                 open: state.left,
                 onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
               }
-            : opening && summary && kind !== 'web'
-              ? {
-                  title:
-                    kind === 'document'
-                      ? t('outline.title')
-                      : kind === 'slides'
-                        ? t('deck.slides')
-                        : t('pages.title'),
-                  // As each kind opens it once it shows, so nothing jumps when it does.
-                  byDefault:
-                    kind === 'canvas'
-                      ? summary.canvas && summary.pages > 8
-                      : kind === 'slides'
-                        ? place.where === 'main'
-                        : false,
-                  open: state.left,
-                  onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
-                }
-              : null,
+            : null,
     [
       opening,
       summary,
       kind,
       showing,
       isDocument,
-      isDeck,
-      deck,
       docHeadings,
       rightKey,
       closeRight,
@@ -1678,7 +1649,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
       docShown,
       doc,
       state.left,
-      besideSlides,
       id,
       t,
     ],

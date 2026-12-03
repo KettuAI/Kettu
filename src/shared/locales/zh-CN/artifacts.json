@@ -985,9 +985,7 @@
     "previous": "上一页",
     "next": "下一页",
     "previousNamed": "上一页：{{name}}",
-    "nextNamed": "下一页：{{name}}",
-    "noChanged": "这一版没有改动的幻灯片",
-    "noComments": "还没有幻灯片有评论"
+    "nextNamed": "下一页：{{name}}"
   },
   "send": {
     "to": "发给",

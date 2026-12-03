@@ -458,11 +458,12 @@ function UpdateHostRelayFlow({
     })
     return () => {
       off()
+      // A counter, not a node: the cleanup is meant to bump its latest value.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       attempt.current++
       closeCurrent()
     }
     // One subscription for each opening.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   const start = (text: string): void => {

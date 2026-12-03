@@ -1022,9 +1022,7 @@
     "previous": "Previous slide",
     "next": "Next slide",
     "previousNamed": "Previous: {{name}}",
-    "nextNamed": "Next: {{name}}",
-    "noChanged": "No slide changed in this version",
-    "noComments": "No slide has comments"
+    "nextNamed": "Next: {{name}}"
   },
   "send": {
     "to": "To",

@@ -10,6 +10,7 @@ import {
   Folder01Icon,
   GitBranchIcon,
   GitForkIcon,
+  Layout3ColumnIcon,
   ShapesIcon,
   Task01Icon,
 } from '@hugeicons/core-free-icons'
@@ -71,7 +72,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   files: Folder01Icon,
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
-  board: DashboardSquare02Icon,
+  board: Layout3ColumnIcon,
   artifacts: DashboardSquare02Icon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
