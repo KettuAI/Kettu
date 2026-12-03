@@ -7,12 +7,17 @@ import {
   DECK_MAX_SLIDE,
   DECK_NOTES_CHARS,
   DECK_REPORT_EVENT,
+  parseDeckEdit,
   type DeckDrive,
+  type DeckEdit,
   type DeckReport,
   type DeckState,
 } from '@shared/artifact-runtime/deck-sheet'
 
-export type DeckAsk = { do: 'undo' | 'retry' } | { do: 'notes'; slide: number; text: string }
+export type DeckAsk =
+  | { do: 'undo' | 'retry' }
+  | { do: 'notes'; slide: number; text: string }
+  | { do: 'edit'; edit: DeckEdit }
 
 /** Only the window that holds the frame drives it. */
 function fromParent(event: MessageEvent): DeckDrive | null {
@@ -21,7 +26,8 @@ function fromParent(event: MessageEvent): DeckDrive | null {
   if (!data || typeof data !== 'object' || data.v !== RUNTIME_VERSION) return null
   return data.kind === 'select-deck' ||
     data.kind === 'select-deck-do' ||
-    data.kind === 'select-deck-notes'
+    data.kind === 'select-deck-notes' ||
+    data.kind === 'select-deck-edit'
     ? (data as DeckDrive)
     : null
 }
@@ -39,6 +45,9 @@ window.addEventListener('message', (event) => {
     for (const notify of changed) notify()
   } else if (drive.kind === 'select-deck-do') {
     if (drive.do === 'undo' || drive.do === 'retry') asked?.({ do: drive.do })
+  } else if (drive.kind === 'select-deck-edit') {
+    const edit = parseDeckEdit(drive.edit)
+    if (edit) asked?.({ do: 'edit', edit })
   } else if (
     Number.isSafeInteger(drive.slide) &&
     drive.slide >= 1 &&

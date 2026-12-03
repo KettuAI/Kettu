@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
-import { DECK_TRACKED, parseDeckReport } from './deck-sheet'
+import {
+  DECK_MAX_SLIDE,
+  DECK_PICTURE_BYTES,
+  DECK_TRACKED,
+  parseDeckEdit,
+  parseDeckReport,
+} from './deck-sheet'
 import { parseSelectMessage } from './page-messages'
 
 const message = (deck: unknown, extra: Record<string, unknown> = {}) => ({
@@ -100,5 +106,43 @@ describe("a slides viewer's report", () => {
     ).toBeNull()
     expect(parseSelectMessage(message(layout, { pin: 2 }))).toBeNull()
     expect(parseSelectMessage(message(layout, { typed: { text: 'Hi', done: true } }))).toBeNull()
+  })
+})
+
+describe('parseDeckEdit', () => {
+  it('takes the changes the window asks for, slides counted from 1', () => {
+    expect(parseDeckEdit({ op: 'insert', slide: 2, insert: 'ellipse' })).toEqual({
+      op: 'insert',
+      slide: 2,
+      insert: 'ellipse',
+    })
+    expect(parseDeckEdit({ op: 'add-slide', after: 0 })).toEqual({ op: 'add-slide', after: 0 })
+    expect(parseDeckEdit({ op: 'move-slide', slide: 3, to: 1 })).toEqual({
+      op: 'move-slide',
+      slide: 3,
+      to: 1,
+    })
+    const bytes = new Uint8Array([1, 2, 3])
+    expect(parseDeckEdit({ op: 'picture', slide: 1, bytes })).toEqual({
+      op: 'picture',
+      slide: 1,
+      bytes,
+    })
+  })
+
+  it('refuses anything else', () => {
+    for (const edit of [
+      null,
+      { op: 'insert', slide: 1, insert: 'chart' },
+      { op: 'insert', slide: 0, insert: 'text' },
+      { op: 'remove-slide', slide: 1.5 },
+      { op: 'move-slide', slide: 1, to: DECK_MAX_SLIDE + 1 },
+      { op: 'add-slide', after: -1 },
+      { op: 'picture', slide: 1, bytes: 'aGk=' },
+      { op: 'picture', slide: 1, bytes: new Uint8Array(DECK_PICTURE_BYTES + 1) },
+      { op: 'rename', slide: 1 },
+    ]) {
+      expect(parseDeckEdit(edit)).toBeNull()
+    }
   })
 })

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { LIMITS, parseDeck, type Deck, type Slide } from '@shared/artifact-slides'
 import {
+  LIMITS,
+  parseDeck,
+  type Deck,
+  type Slide,
+  type SlideElement,
+} from '@shared/artifact-slides'
+import {
+  base64Of,
   newElement,
   newSlide,
   pictureExtension,
@@ -46,7 +53,10 @@ describe('elements', () => {
   })
 
   it('refuses an element on a full slide, and takes one off', () => {
-    const element = newElement(deck('A'), { type: 'text', text: 'x' })
+    const element = newElement(deck('A'), { type: 'text', text: 'x' }) as Extract<
+      SlideElement,
+      { type: 'text' }
+    >
     const full: Deck = {
       slides: [{ layout: 'blank', elements: Array(LIMITS.elements).fill(element) }],
     }
@@ -118,5 +128,12 @@ describe('pictureExtension', () => {
     expect(pictureExtension(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('jpg')
     expect(pictureExtension(new TextEncoder().encode('GIF89a'))).toBe('gif')
     expect(pictureExtension(new TextEncoder().encode('<svg'))).toBeNull()
+  })
+})
+
+describe('base64Of', () => {
+  it('encodes bytes past one chunk as the platform does', () => {
+    const bytes = Uint8Array.from({ length: 0x8000 * 2 + 5 }, (_, i) => (i * 7) % 256)
+    expect(base64Of(bytes)).toBe(Buffer.from(bytes).toString('base64'))
   })
 })

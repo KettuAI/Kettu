@@ -90,7 +90,13 @@ describe('PowerPoint export of a deck made by hand', () => {
       bullets: true,
     })
     expect(holding('Box')).toMatchObject({ type: 'shape', shape: 'round-rect', fill: '#d9590f' })
-    expect(holding('Pro')).toMatchObject({ type: 'table', rows: [['Plan', 'Price'], ['Pro', '$9']] })
+    expect(holding('Pro')).toMatchObject({
+      type: 'table',
+      rows: [
+        ['Plan', 'Price'],
+        ['Pro', '$9'],
+      ],
+    })
     expect(elements.some((e) => e.type === 'image')).toBe(true)
     expect(slides[1]!.notes).toBe('Say it')
   })

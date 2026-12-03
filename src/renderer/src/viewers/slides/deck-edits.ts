@@ -154,3 +154,13 @@ export function pictureExtension(bytes: Uint8Array): 'png' | 'jpg' | 'gif' | nul
   if (starts(0x47, 0x49, 0x46, 0x38)) return 'gif'
   return null
 }
+
+/** Bytes as base64, as a picture goes to the host. */
+export function base64Of(bytes: Uint8Array): string {
+  let text = ''
+  const chunk = 0x8000
+  for (let at = 0; at < bytes.length; at += chunk) {
+    text += String.fromCharCode(...bytes.subarray(at, at + chunk))
+  }
+  return btoa(text)
+}
