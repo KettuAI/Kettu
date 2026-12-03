@@ -27,17 +27,21 @@ import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { TopBar } from '@renderer/features/shell/top-bar'
+import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { errorMessage } from '@renderer/lib/host'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { openBot, openBotEditor, openNewSession } from '@renderer/stores/view'
+import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotSettingsStyles } from './bot-settings-styles'
 import {
   mergeGrants,
   summaryOf,
-  useBotAgents,
+  useBotAgentChoices,
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
@@ -59,7 +63,7 @@ export default function NewBotPage({
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const targets = useBotTargets(home)
   const servers = useSshServers(home)
-  const agents = useBotAgents(home)
+  const agents = useBotAgentChoices(home)
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const others = useHostsStore(
     useShallow((s) => otherHosts(s).filter((h) => !isAway(h.connection))),
@@ -76,6 +80,13 @@ export default function NewBotPage({
   const [grants, setGrants] = useState<BotGrant[]>([])
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  // New session's default agent on the home host, on its own model, until the user picks another.
+  const hostDefault = useHostDefaultAgent(home)
+  const defaultAgent = useAgentsStore((s) => resolveHostDefaultAgent(home, s, hostDefault))
+  const [picked, setPicked] = useState<AgentChoice | null>(null)
+  const startAgent = agents.find((a) => a.id === defaultAgent) ?? agents[0]
+  const choice: AgentChoice | null =
+    picked ?? (startAgent ? { agentId: startAgent.id, model: null, effort: null } : null)
 
   const shownHandle = (handle.trim() || slugifyBotHandle(name)).toLowerCase()
   const handleOk = BOT_HANDLE_RE.test(shownHandle)
@@ -89,7 +100,7 @@ export default function NewBotPage({
     ? t('create.missingName')
     : !handleOk
       ? t('create.badHandle')
-      : agents.length === 0
+      : !choice
         ? t('create.noAgent')
         : null
 
@@ -107,8 +118,7 @@ export default function NewBotPage({
   const leave = () => openNewSession(null, null)
 
   const create = async () => {
-    if (problem || saving) return
-    const agent = agents[0]!
+    if (problem || saving || !choice) return
     setSaving(true)
     try {
       let bot = await createBot(
@@ -118,8 +128,9 @@ export default function NewBotPage({
           description: summaryOf(role),
           // An uploaded image is sent once the Bot exists; it starts on the default preset.
           avatar: avatar.kind === 'image' ? DEFAULT_AVATAR : avatar,
-          agentId: agent.id,
-          model: null,
+          agentId: choice.agentId,
+          model: choice.model,
+          effort: choice.effort,
           grants,
           limits,
           roleMarkdown: role,
@@ -246,6 +257,22 @@ export default function NewBotPage({
                     </button>
                   )}
                 />
+                {choice && (
+                  <>
+                    <span className="kbn-ident__dot" aria-hidden>
+                      ·
+                    </span>
+                    <AgentModelPicker
+                      hostId={home}
+                      owner={name.trim() || t('create.namePlaceholder')}
+                      value={choice}
+                      onChange={setPicked}
+                      side="bottom"
+                      align="start"
+                      className="kbn-ident__agent"
+                    />
+                  </>
+                )}
               </div>
             </div>
           </div>

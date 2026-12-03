@@ -1,13 +1,17 @@
 // The sidebar's Bots, each under the computer it lives on: with one host shown, a Bot group above
-// the projects; with several, each host's Bots over its projects. A Bot's row is the folder of its
-// work sessions.
+// the projects; with several, each host's Bots over its projects.
 
-import { useMemo, useState } from 'react'
-import { Add01Icon, ArrowRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
-import { AnimatePresence } from 'motion/react'
+import { useMemo, useState, type ReactNode } from 'react'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  MoreHorizontalIcon,
+  PauseIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { BotView } from '@shared/bots'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,31 +20,21 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { defaultUses, modelLists } from '@renderer/features/session/composer/model-list'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
-import { botsOn, useBotsStore } from '@renderer/stores/bots'
-import { botWorkTrees, sidebarRows, useSessionsStore } from '@renderer/stores/sessions'
-import {
-  openBot,
-  openBotEditor,
-  showAllRows,
-  THIS_COMPUTER,
-  useViewStore,
-} from '@renderer/stores/view'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
+import { openBot, openBotEditor, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { botRowLine, type BotLine, type BotLineHost } from './bot-row-line'
 import { collapsedFolderStatus } from './folder-status'
-import { GroupRenameHints } from './rename-hints'
-import { RenameScope } from './rename-scope'
-import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
 import { hasSessionIndicator, type RowStatus } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
 import { SortableGroup, SortableList } from './sortable-list'
-
-/** The sidebar's fold key of a Bot's row, which no folder's path can take. */
-function botGroup(botId: string): string {
-  return `bot:${botId}`
-}
 
 /** The fold key of the Bot group shown over one host's projects. */
 function botsGroup(hostId: string | null): string {
@@ -159,8 +153,8 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
 }
 
 /**
- * A Bot's row: its avatar, name and the most urgent status of its sessions; it opens the Bot, and
- * its arrow folds the work sessions hanging under it, which say nothing of where they run.
+ * A Bot's row: its avatar, its name and, under it, what it is doing now or the agent and model it
+ * runs; it opens the Bot. Its work sessions are the Bot's to run and never hang under it.
  */
 function BotRow({
   bot,
@@ -172,9 +166,6 @@ function BotRow({
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
-  const key = botGroup(bot.id)
-  const open = useViewStore((s) => !s.collapsedProjects[key])
-  const allShown = useViewStore((s) => !!s.allRowsShown[key])
   const current = useViewStore(
     (s) =>
       !s.settings.open &&
@@ -184,13 +175,14 @@ function BotRow({
   const viewing = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )
-  const shownId = useViewStore((s) => (s.main.kind === 'session' ? s.main.sessionId : null))
   const tree = useSessionsStore(useShallow((s) => botWorkTrees(s.byId).get(bot.id) ?? []))
-  const rows = useMemo(() => sidebarRows(tree, [], () => 0), [tree])
+  const requestsById = useBotsStore((s) => s.requestsById)
+  const line = useMemo(
+    () => botRowLine(bot, requestsOfBot(requestsById, bot.id)),
+    [bot, requestsById],
+  )
   const status = useMemo(() => botStatus(bot, tree, viewing, away), [bot, tree, viewing, away])
   const [moreOpen, setMoreOpen] = useState(false)
-  const toggle = () => toggleFold(key)
-  const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
   const setPaused = (paused: boolean) =>
     void useBotsStore
       .getState()
@@ -198,131 +190,183 @@ function BotRow({
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   const assign = t('bots:sidebar.assign', { name: bot.name })
   return (
-    <>
-      <div className="ui-as-chat-folder-row" data-has-tools="" data-menu={moreOpen || undefined}>
-        <button
-          ref={handleRef}
-          type="button"
-          data-sidebar-row=""
-          tabIndex={-1}
-          title={bot.name}
-          aria-current={current ? 'page' : undefined}
-          aria-expanded={rows.length > 0 ? open : undefined}
-          onClick={(event) => {
-            // A drag that ends on the row clicks it; its list opens the Bot then, if it was a press.
-            if (!event.defaultPrevented) openBot(bot.id)
-          }}
-          onKeyDown={(event) => {
-            if (event.defaultPrevented) return
-            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-              event.preventDefault()
-              setMoreOpen(true)
-            } else if (event.key === 'ArrowRight' && !open) toggle()
-            else if (event.key === 'ArrowLeft' && open) toggle()
-          }}
-          className={cn('ui-as-side__item ui-as-chat-folder', away && 'text-(--faint)!')}
-        >
-          <BotAvatar
-            avatar={bot.avatar}
-            name={bot.name}
-            botId={bot.id}
-            size={16}
-            status={bot.status}
-            surface="sidebar"
-            className={cn(away && 'opacity-50')}
-          />
-          <span className="ui-as-side__text">{bot.name}</span>
-          {rows.length > 0 && (
-            <span
-              className="ui-as-chat-folder__arrow"
-              aria-hidden
-              onClick={(event) => {
-                // The arrow folds the work sessions; the rest of the row opens the Bot.
-                event.preventDefault()
-                event.stopPropagation()
-                toggle()
-              }}
-            >
-              <Glyph icon={ArrowRight01Icon} size={13} />
-            </span>
-          )}
-          <RowEnd empty={!hasSessionIndicator(status, null)}>
-            <SessionIndicator status={status} expiring={null} />
-          </RowEnd>
-        </button>
-        <span className="ui-as-chat-row__tools">
-          <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('sidebar:row.moreFor', { title: bot.name })}
-                  title={t('sidebar:row.more')}
-                  className="ui-as-chat-row__tool"
-                />
-              }
-            >
-              <Glyph icon={MoreHorizontalIcon} size={15} />
-            </DropdownMenuTrigger>
-            {moreOpen && (
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem onClick={() => openBotEditor(bot.id)}>
-                  {t('bots:editBot')}
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={away} onClick={() => setPaused(!bot.paused)}>
-                  {bot.paused ? t('bots:resume') : t('bots:pause')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            )}
-          </DropdownMenu>
-          {!away && (
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={assign}
-              title={assign}
-              onClick={() => openBot(bot.id)}
-              className="ui-as-chat-row__tool"
-            >
-              <Glyph icon={Add01Icon} size={14} />
-            </button>
-          )}
+    <div
+      className="ui-as-chat-folder-row kettu-bot-row"
+      data-has-tools=""
+      data-menu={moreOpen || undefined}
+      data-away={away || undefined}
+    >
+      <button
+        ref={handleRef}
+        type="button"
+        data-sidebar-row=""
+        tabIndex={-1}
+        title={bot.name}
+        aria-current={current ? 'page' : undefined}
+        onClick={(event) => {
+          // A drag that ends on the row clicks it; its list opens the Bot then, if it was a press.
+          if (!event.defaultPrevented) openBot(bot.id)
+        }}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented) return
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault()
+            setMoreOpen(true)
+          }
+        }}
+        className="ui-as-side__item ui-as-chat-folder kettu-bot-row__item"
+      >
+        <BotAvatar
+          avatar={bot.avatar}
+          name={bot.name}
+          botId={bot.id}
+          size={28}
+          status={bot.status}
+          surface="sidebar"
+          // A paused Bot's avatar fades itself.
+          className={cn(away && !bot.paused && 'kettu-bot-row__avatar--dim')}
+        />
+        <span className="kettu-bot-row__text">
+          <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          <BotRowSub bot={bot} line={line} />
         </span>
-      </div>
-      {open && rows.length > 0 && (
-        <ul className="ui-as-chat-folder__chats">
-          <RenameScope value={key}>
-            <AnimatePresence initial={false}>
-              {limited.rows.map((row) =>
-                row.kind === 'session' ? (
-                  <SessionRow key={row.id} node={row.node} tabStopId={null} indent />
-                ) : null,
-              )}
-            </AnimatePresence>
-          </RenameScope>
-          {(limited.hidden > 0 || allShown) && rows.length > ROWS_SHOWN && (
-            <li className="flex">
+        <RowEnd empty={!hasSessionIndicator(status, null)}>
+          <SessionIndicator status={status} expiring={null} />
+        </RowEnd>
+      </button>
+      <span className="ui-as-chat-row__tools">
+        <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
+          <DropdownMenuTrigger
+            render={
               <button
                 type="button"
-                data-sidebar-row=""
                 tabIndex={-1}
-                onClick={() => showAllRows(key, !allShown)}
-                className="ui-as-side__item kettu-side-more"
-              >
-                <span className="ui-as-side__text">
-                  {allShown
-                    ? t('sidebar:list.showLess')
-                    : t('sidebar:list.showMore', { count: limited.hidden })}
-                </span>
-              </button>
-            </li>
+                aria-label={t('sidebar:row.moreFor', { title: bot.name })}
+                title={t('sidebar:row.more')}
+                className="ui-as-chat-row__tool"
+              />
+            }
+          >
+            <Glyph icon={MoreHorizontalIcon} size={15} />
+          </DropdownMenuTrigger>
+          {moreOpen && (
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onClick={() => openBotEditor(bot.id)}>
+                {t('bots:editBot')}
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={away} onClick={() => setPaused(!bot.paused)}>
+                {bot.paused ? t('bots:resume') : t('bots:pause')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
           )}
-          <GroupRenameHints scope={key} />
-        </ul>
-      )}
-    </>
+        </DropdownMenu>
+        {!away && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={assign}
+            title={assign}
+            onClick={() => openBot(bot.id)}
+            className="ui-as-chat-row__tool"
+          >
+            <Glyph icon={Add01Icon} size={14} />
+          </button>
+        )}
+      </span>
+    </div>
   )
+}
+
+/** The row's second line, its parts joined by dots; only the title of a piece of work shrinks. */
+function BotRowSub({ bot, line }: { bot: BotView; line: BotLine }) {
+  const { t } = useTranslation('bots')
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const model = useBotModelName(bot, home)
+  const parts: ReactNode[] = []
+  const word = (text: string, tone?: 'attention' | 'danger') => (
+    <span key={`w${parts.length}`} className="kettu-bot-row__part" data-tone={tone}>
+      {text}
+    </span>
+  )
+  const title = (text: string) => (
+    <span key={`t${parts.length}`} className="kettu-bot-row__part kettu-bot-row__part--title">
+      {text}
+    </span>
+  )
+  const withMark = (mark: ReactNode, text: string) => (
+    <span key={`m${parts.length}`} className="kettu-bot-row__part kettu-bot-row__marked">
+      <span className="kettu-bot-row__mark">{mark}</span>
+      {text}
+    </span>
+  )
+  const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
+  switch (line.kind) {
+    case 'needs':
+      parts.push(word(t('sidebar.line.needsYou'), 'attention'))
+      if (line.title) parts.push(title(line.title))
+      break
+    case 'failed':
+      parts.push(word(t('sidebar.line.failed'), 'danger'), title(line.title))
+      break
+    case 'working':
+      if (line.title) parts.push(word(t('sidebar.line.working')), title(line.title))
+      else if (line.working === 0 && line.queued === 0) parts.push(word(t('sidebar.line.working')))
+      else {
+        if (line.working > 0)
+          parts.push(word(t('sidebar.line.workingCount', { count: line.working })))
+        if (line.queued > 0) parts.push(word(t('sidebar.line.queuedCount', { count: line.queued })))
+      }
+      if (line.host) parts.push(withMark(hostMark(line.host), line.host.name))
+      break
+    case 'waiting-host':
+      parts.push(
+        withMark(hostMark(line.host), t('sidebar.line.waitingFor', { host: line.host.name })),
+      )
+      break
+    case 'done':
+      parts.push(word(t('sidebar.line.done')), title(line.title))
+      break
+    case 'paused':
+      parts.push(withMark(<Glyph icon={PauseIcon} size={12} />, t('sidebar.line.paused')))
+      break
+    case 'idle':
+      parts.push(withMark(<AgentMark agent={bot.agentId} hostId={home} size={12} />, model))
+      break
+  }
+  return (
+    <span className="kettu-bot-row__sub">
+      {parts.flatMap((part, i) =>
+        i === 0
+          ? [part]
+          : [
+              <span key={`s${i}`} aria-hidden className="kettu-bot-row__sep">
+                ·
+              </span>,
+              part,
+            ],
+      )}
+    </span>
+  )
+}
+
+/**
+ * The name of the model the Bot's main chat runs, as its agent's model menu calls it, with the
+ * agent's Default named by the model it stands for; the agent's own name while the options are
+ * not read or the model is not among them.
+ */
+function useBotModelName(bot: BotView, home: string | null): string {
+  const option = useAgentOptionsStore((s) =>
+    optionsOn(s, home)[bot.agentId]?.config.find((o) => o.category === 'model'),
+  )
+  const agentName = useAgentsStore((s) => agentsOn(s, home).byId[bot.agentId]?.name)
+  return useMemo(() => {
+    const wanted = bot.model ?? (typeof option?.value === 'string' ? option.value : undefined)
+    const lists = modelLists(option?.choices ?? [], wanted)
+    const chosen =
+      lists.chosen ?? lists.all.find((read) => wanted && read.choice.modelId === wanted) ?? null
+    if (!chosen) return agentName ?? bot.agentId
+    return (chosen.isDefault ? defaultUses(chosen, lists.all) : null) ?? chosen.name
+  }, [option, bot.model, bot.agentId, agentName])
 }
 
 /**

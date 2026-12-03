@@ -60,7 +60,6 @@ import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 
 const SettingsPage = lazy(() => import('@renderer/features/settings/settings-page'))
-const BotManageDialog = lazy(() => import('@renderer/features/bots/bot-manage-dialog'))
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
 const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
@@ -84,10 +83,6 @@ export function App() {
   // Settings stays mounted once loaded, so it closes with its own exit.
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   if (settingsOpen && !settingsLoaded) setSettingsLoaded(true)
-  // Loaded on first open and kept, so it can animate closed.
-  const botManageShown = useViewStore((s) => s.botManage !== null)
-  const [botManageOpen, setBotManageOpen] = useState(false)
-  if (botManageShown && !botManageOpen) setBotManageOpen(true)
   const pathAsked = usePathRequest((s) => s.asked !== null)
   const installMounted = useInstallWindow((s) => s.mounted)
   const [pathPicker, setPathPicker] = useState(false)
@@ -126,11 +121,6 @@ export function App() {
             {settingsLoaded && (
               <Suspense fallback={null}>
                 <SettingsPage />
-              </Suspense>
-            )}
-            {botManageOpen && (
-              <Suspense fallback={null}>
-                <BotManageDialog />
               </Suspense>
             )}
           </div>

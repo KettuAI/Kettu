@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowDown01Icon,
   BubbleChatAddIcon,
   Clock01Icon,
   Folder01Icon,
@@ -19,7 +18,6 @@ import { highestGrantLevel } from '@shared/bot-grants'
 import type { BotView } from '@shared/bots'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -71,16 +69,20 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   addSideTab,
   botPanel,
+  closeBotManage,
   openBotEditor,
   openBotManage,
   toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
+import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
+
+const BotSettings = lazy(() => import('./bot-settings'))
 
 /**
  * A Bot's page: its main chat on the standard composer, under a top bar of its own, with its work
@@ -102,6 +104,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
   const hostName = home?.name ?? selfName ?? webHostName ?? localName
   const [viewing, setViewing] = useState<string | null>(null)
+  const settingsPage = useViewStore((s) => (s.botManage?.botId === botId ? s.botManage.page : null))
   const [folder, setFolder] = useState<{ botId: string; path: string } | null>(null)
 
   useEffect(() => {
@@ -182,6 +185,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       projectPath={projectPath}
       viewing={viewing}
       onView={setViewing}
+      settingsShown={settingsPage !== null}
     />
   )
   const awayBar = offline ? (
@@ -200,7 +204,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   ) : undefined
 
   let content: ReactNode
-  if (viewing) {
+  if (settingsPage) {
+    content = (
+      <div className="ks-session relative flex h-full min-h-0 flex-col">
+        {topBar}
+        <Suspense fallback={null}>
+          <BotSettings botId={botId} page={settingsPage} />
+        </Suspense>
+      </div>
+    )
+  } else if (viewing) {
     content = (
       <SessionView
         key={viewing}
@@ -268,7 +281,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
 /**
  * The page's top bar: the Bot's avatar, name, handle and home computer, then New topic with the
- * earlier topics beside it, Manage and the side panel's button.
+ * earlier topics beside it, the settings toggle and the side panel's button.
  */
 export function BotTopBar({
   bot,
@@ -277,6 +290,7 @@ export function BotTopBar({
   projectPath,
   viewing,
   onView,
+  settingsShown = false,
 }: {
   bot: BotView
   hostName: string
@@ -284,6 +298,7 @@ export function BotTopBar({
   projectPath: string | null
   viewing: string | null
   onView: (sessionId: string | null) => void
+  settingsShown?: boolean
 }) {
   const { t } = useTranslation('bots')
   const resetMain = useBotsStore((s) => s.resetMain)
@@ -335,7 +350,7 @@ export function BotTopBar({
       </NoDrag>
       <span className="flex-1" />
       <NoDrag className="kbw-bar-actions">
-        {topics.length > 0 && (
+        {!settingsShown && topics.length > 0 && (
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger
@@ -392,7 +407,7 @@ export function BotTopBar({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {canStartNewTopic && (
+        {!settingsShown && canStartNewTopic && (
           <button
             type="button"
             disabled={resetting}
@@ -405,16 +420,22 @@ export function BotTopBar({
             <span className="@max-[520px]/top-bar:hidden">{t('resetMain')}</span>
           </button>
         )}
-        <button
-          type="button"
-          aria-label={t('page.manage')}
-          title={t('page.manage')}
-          className="kbw-bar-btn"
-          onClick={() => openBotManage(bot.id)}
-        >
-          <Glyph icon={Settings02Icon} size={14} />
-          <span className="@max-[520px]/top-bar:hidden">{t('page.manage')}</span>
-        </button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={t('page.settings')}
+                aria-pressed={settingsShown}
+                className="kbw-bar-icon"
+                onClick={() => (settingsShown ? closeBotManage() : openBotManage(bot.id))}
+              />
+            }
+          >
+            <Glyph icon={Settings02Icon} size={15} />
+          </TooltipTrigger>
+          <TooltipContent>{t('page.settings')}</TooltipContent>
+        </Tooltip>
         {projectPath && (
           <>
             <span aria-hidden className="kbw-bar-sep" />
@@ -495,6 +516,7 @@ export function BotEmptyComposer({
   const { t } = useTranslation('bots')
   const { t: tc } = useTranslation('composer')
   const sendMain = useBotsStore((s) => s.sendMain)
+  const updateBot = useBotsStore((s) => s.update)
   const storePending = useBotsStore((s) => s.pendingMain?.[bot.id] ?? null)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const gutter = useScrollbarGutter()
@@ -702,16 +724,16 @@ export function BotEmptyComposer({
                 approvalModes={[]}
                 models={[]}
                 modelSlot={
-                  <button
-                    type="button"
-                    onClick={() => openBotManage(bot.id, 'advanced')}
-                    title={t('editor.harness')}
-                    className="kbw-model-btn"
-                  >
-                    <AgentMark agent={bot.agentId} size={15} hostId={hostId} />
-                    <span className="kbw-model-btn__name">{bot.model || botAgentName}</span>
-                    <Glyph icon={ArrowDown01Icon} size={13} className="kbw-model-btn__chev" />
-                  </button>
+                  <AgentModelPicker
+                    hostId={hostId}
+                    owner={bot.name}
+                    value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
+                    onChange={(next) =>
+                      void updateBot(bot.id, next).catch((error: unknown) =>
+                        toast(errorMessage(error), undefined, { tone: 'warning' }),
+                      )
+                    }
+                  />
                 }
                 voice={false}
                 send={
