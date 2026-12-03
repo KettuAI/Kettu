@@ -657,6 +657,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
+  /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
+  private readonly agyPendingCompact = new Set<string>()
   /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
   private readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
   /** agy sessions resumed right after Kettu's own clean idle release, cleared after the first prompt. */
@@ -1295,7 +1297,24 @@ export class AcpConnection implements AgentConnection {
     if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
     }
-    target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
+    const replaying = target.context().replaying
+    const mapped = this.withAccess(sessionId, this.map(sessionId, update, target.context()))
+    target.apply(mapped)
+    if (
+      !replaying &&
+      this.prompting.has(sessionId) &&
+      update.sessionUpdate === 'notice' &&
+      update.severity === 'error'
+    ) {
+      const added = mapped.patches.find(
+        (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
+          patch.op === 'entry.add' && patch.entry.kind === 'notice',
+      )
+      const message = update.description ? `${update.title}: ${update.description}` : update.title
+      if (message.trim()) {
+        this.agyTurnNotice.set(sessionId, { id: added?.entry.id ?? null, message })
+      }
+    }
   }
 
   private deliver(sessionId: string, update: SessionUpdate): void {
@@ -1308,10 +1327,15 @@ export class AcpConnection implements AgentConnection {
       const replaying = target.context().replaying
       const isAgyWarning =
         this.agy &&
-        update.sessionUpdate === 'agent_message_chunk' &&
-        update.content.type === 'text' &&
-        parseAgyInlineWarning(update.content.text) !== null
-      if (!isAgyWarning) this.agyWait?.onUpdate(sessionId, update, replaying)
+        ((update.sessionUpdate === 'agent_message_chunk' &&
+          update.content.type === 'text' &&
+          parseAgyInlineWarning(update.content.text) !== null) ||
+          (update.sessionUpdate === 'notice' && update.severity === 'error'))
+      if (isAgyWarning) {
+        if (!replaying) this.agyWait?.onWarning(sessionId)
+      } else {
+        this.agyWait?.onUpdate(sessionId, update, replaying)
+      }
       this.ompWait?.onUpdate(sessionId, update, replaying)
       this.applyUpdate(sessionId, update, target)
       this.noteCommand(sessionId, update, target)
@@ -1420,6 +1444,7 @@ export class AcpConnection implements AgentConnection {
     this.ompWait?.forget(sessionId)
     this.agyWindows.delete(sessionId)
     this.agySuggestions.delete(sessionId)
+    this.agyPendingCompact.delete(sessionId)
     this.clearAgyCleanResume(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
@@ -1454,6 +1479,7 @@ export class AcpConnection implements AgentConnection {
     this.ompWait?.stop()
     this.agyWindows.clear()
     this.agySuggestions.clear()
+    this.agyPendingCompact.clear()
     for (const retry of this.agyNotFoundRetry.values()) retry.close()
     this.agyNotFoundRetry.clear()
     this.agyCleanResumes.clear()
@@ -1630,7 +1656,12 @@ export class AcpConnection implements AgentConnection {
             onWaitingChange: (sessionId, waiting, reason) => {
               const target = this.targets.get(sessionId)
               if (!target) return
-              if (waiting) this.flushAgySuggestionBoundary(sessionId, target, true)
+              if (waiting) {
+                this.flushAgySuggestionBoundary(sessionId, target, true)
+                if (this.agyPendingCompact.delete(sessionId) && compactsAgy(this.version)) {
+                  this.showCompaction(sessionId)
+                }
+              }
               const commands = this.agyCommands.get(sessionId)
               if (commands) {
                 const now = Date.now()
@@ -2076,6 +2107,7 @@ export class AcpConnection implements AgentConnection {
     this.ompWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
+    this.agyPendingCompact.delete(sessionId)
     this.agyNotFoundRetry.get(sessionId)?.close()
     this.agyNotFoundRetry.delete(sessionId)
     this.clearAgyCleanResume(sessionId)
@@ -2124,7 +2156,10 @@ export class AcpConnection implements AgentConnection {
       state.messageId = null
       state.pendingMarker = null
       state.hadReplyText = false
-      state.isCompact = sentCompact(prompt)
+      const isCompact = sentCompact(prompt)
+      state.isCompact = isCompact
+      if (isCompact) this.agyPendingCompact.add(sessionId)
+      else this.agyPendingCompact.delete(sessionId)
     }
     const promptToken = Symbol('prompt')
     this.prompting.set(sessionId, promptToken)
@@ -2147,6 +2182,7 @@ export class AcpConnection implements AgentConnection {
     let chunked: TokenTotals | null = null
     let called: TokenTotals | null = null
     let failed = false
+    let ranCompact = false
     let totalTokens: TokenTotals | null = null
     let totalModels: ModelTokens[] = []
     let nextPrompt: readonly PromptBlock[] = prompt
@@ -2299,6 +2335,7 @@ export class AcpConnection implements AgentConnection {
       throw error
     } finally {
       if (this.prompting.get(sessionId) === promptToken) {
+        ranCompact = this.agyPendingCompact.delete(sessionId)
         this.agyTurnNotice.delete(sessionId)
         this.agyNotFoundRetry.get(sessionId)?.close()
         this.agyNotFoundRetry.delete(sessionId)
@@ -2328,7 +2365,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
     if (this.agy && result.stopReason === 'end_turn' && compactsAgy(this.version)) {
-      if (sentCompact(prompt)) this.showCompaction(sessionId)
+      if (ranCompact) this.showCompaction(sessionId)
     }
     return result
   }
@@ -2595,7 +2632,15 @@ export class AcpConnection implements AgentConnection {
         this.agyNotFoundRetry.get(sessionId)?.noteProgress()
         this.agyWait?.onSteered(sessionId, before)
         const state = this.agySuggestions.get(sessionId)
-        if (state && !sentCompact(prompt)) state.isCompact = false
+        if (sentCompact(prompt)) {
+          this.agyPendingCompact.add(sessionId)
+          if (state) state.isCompact = true
+        } else {
+          if (this.agyPendingCompact.delete(sessionId) && compactsAgy(this.version)) {
+            this.showCompaction(sessionId)
+          }
+          if (state) state.isCompact = false
+        }
       }
       return outcome
     }
@@ -2622,6 +2667,7 @@ export class AcpConnection implements AgentConnection {
 
   async cancel(sessionId: string): Promise<void> {
     if (this.agy) {
+      this.agyPendingCompact.delete(sessionId)
       this.agyNotFoundRetry.get(sessionId)?.cancel()
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
     }

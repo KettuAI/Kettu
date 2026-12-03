@@ -191,6 +191,14 @@
       "title": "{{model}} is out of credit",
       "titleNoModel": "{{agent}}'s model provider is out of credit"
     },
+    "contextOverflow": {
+      "title": "Context window is full",
+      "description": "This session reached its context limit and cannot continue as is. Run /compact, switch to a model with a larger context window, or start a new session.",
+      "descriptionNoCompact": "This session reached its context limit and {{agent}} cannot compact it automatically. Switch to a model with a larger context window or start a new session.",
+      "descriptionCompactFailed": "This session reached its context limit and automatic compaction did not free enough room. Switch to a model with a larger context window or start a new session.",
+      "descriptionWithDetail": "{{guidance}}\n{{detail}}",
+      "compacting": "Context window reached its limit. Compacting context before continuing…"
+    },
     "turnFailed": "The turn failed",
     "archivedByAgent": "{{agent}} archived this session",
     "notArchivedByAgent": {
