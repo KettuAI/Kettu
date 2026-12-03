@@ -5,9 +5,9 @@
 // `_meta.antigravity.tier` in `initialize`:
 // `{ antigravity: { tier: { name: 'Google AI Pro', id: 'g1-pro-tier', upgradeUri } } }`.
 //
-// The limits: `agy acp` has no `/usage` command, so sending one over ACP runs a model turn. agy's
-// print mode handles read-only `/usage` locally with its own sign-in in 0 turns and 0 tokens:
-// `agy -p "/usage" --output-format json` returns `command.data.groups[]`, each with
+// The limits: `agy acp` has no `/usage` command, so sending one over ACP runs a model turn. agy
+// 1.5.22+ provides a standalone `agy usage --json` subcommand (older versions use print mode
+// `agy -p "/usage" --output-format json`), both returning `command.data.groups[]`, each with
 // `{ name, description: 'Models within this group: ...', buckets }` where each bucket holds
 // `{ window: 'weekly' | '5h', remaining_fraction, reset_time }`.
 
@@ -20,6 +20,9 @@ export const ANTIGRAVITY_TIER_VERSION = '1.5.9'
 
 /** The version agy's `/usage` reply was checked on; later ones keep it. */
 export const ANTIGRAVITY_USAGE_VERSION = '1.5.9'
+
+/** The version that added the standalone `agy usage --json` subcommand. */
+export const ANTIGRAVITY_USAGE_SUBCOMMAND_VERSION = '1.5.22'
 
 const answerTier = (meta: unknown) => object(object(object(meta)?.antigravity)?.tier)
 

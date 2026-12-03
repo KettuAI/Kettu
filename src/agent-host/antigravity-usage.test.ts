@@ -52,9 +52,10 @@ const usageReply = {
   },
 }
 
-function finished(stdout: string, overrides: Partial<ProgramRun> = {}): ProgramRun {
+function finished(stdout: string, overrides: Partial<ProgramRun> = {}, stderr = ''): ProgramRun {
   const output = new TextRing(16 * 1024)
   if (stdout) output.push(stdout)
+  if (stderr) output.push(stderr)
   return {
     code: 0,
     signal: null,
@@ -66,7 +67,10 @@ function finished(stdout: string, overrides: Partial<ProgramRun> = {}): ProgramR
   }
 }
 
-function deps(run: (options: ProgramOptions) => Promise<ProgramRun>): AntigravityUsageDeps {
+function deps(
+  run: (options: ProgramOptions) => Promise<ProgramRun>,
+  overrides: Partial<AntigravityUsageDeps> = {},
+): AntigravityUsageDeps {
   return {
     name: 'Google Antigravity',
     program: '/usr/local/bin/agy',
@@ -76,21 +80,25 @@ function deps(run: (options: ProgramOptions) => Promise<ProgramRun>): Antigravit
     platform: 'darwin',
     timeoutMs: 30_000,
     run,
+    ...overrides,
   }
 }
 
-describe('reading Google Antigravity plan limits with agy -p /usage', () => {
-  it('runs a single /usage invocation without /credits and parses quota groups', async () => {
+describe('reading Google Antigravity plan limits with agy usage', () => {
+  it('prefers standalone agy usage --json on 1.5.22+ and unknown versions and parses quota groups', async () => {
     const asked: ProgramOptions[] = []
     const read = await readAntigravityUsage(
-      deps(async (options) => {
-        asked.push(options)
-        return finished(JSON.stringify(usageReply))
-      }),
+      deps(
+        async (options) => {
+          asked.push(options)
+          return finished(JSON.stringify(usageReply))
+        },
+        { version: '1.5.23' },
+      ),
       NOW,
     )
     expect(asked).toHaveLength(1)
-    expect(asked[0]!.args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(asked[0]!.args).toEqual(['usage', '--json'])
     expect(asked[0]!.cwd).toBe('/data/agent-reports')
     expect(asked[0]!.env.HOME).toBe('/home/me')
     expect(asked[0]!.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
@@ -103,7 +111,47 @@ describe('reading Google Antigravity plan limits with agy -p /usage', () => {
     expect(read.balances).toEqual([])
   })
 
-  it('aborts immediately with auth_required when agy prompts to authenticate', async () => {
+  it('skips agy usage --json and calls agy -p /usage directly on versions below 1.5.22', async () => {
+    const asked: ProgramOptions[] = []
+    await readAntigravityUsage(
+      deps(
+        async (options) => {
+          asked.push(options)
+          return finished(JSON.stringify(usageReply))
+        },
+        { version: '1.5.21' },
+      ),
+      NOW,
+    )
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(asked[0]!.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
+  })
+
+  it('falls back from agy usage --json to agy -p /usage when the binary rejects the subcommand', async () => {
+    const asked: ProgramOptions[] = []
+    const read = await readAntigravityUsage(
+      deps(async (options) => {
+        asked.push(options)
+        if (options.args[0] === 'usage') {
+          return finished(
+            '',
+            { code: 2 },
+            'Error: unexpected argument "usage".\nPrompts are read only from -p/--print.\n',
+          )
+        }
+        return finished(JSON.stringify(usageReply))
+      }),
+      NOW,
+    )
+    expect(asked.map((call) => call.args)).toEqual([
+      ['usage', '--json'],
+      ['-p', '/usage', '--output-format', 'json'],
+    ])
+    expect(read.limits).toHaveLength(3)
+  })
+
+  it('aborts immediately with auth_required on both print-mode and agy usage sign-in prompts without falling back', async () => {
     let aborted = false
     await expect(
       readAntigravityUsage(
@@ -118,15 +166,51 @@ describe('reading Google Antigravity plan limits with agy -p /usage', () => {
       (error: unknown) => error instanceof AgentRequestError && error.kind === 'auth_required',
     )
     expect(aborted).toBe(true)
+
+    const asked: ProgramOptions[] = []
+    await expect(
+      readAntigravityUsage(
+        deps(
+          async (options) => {
+            asked.push(options)
+            const msg =
+              'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n'
+            options.onOutput?.(msg)
+            return finished('', { code: 1 }, msg)
+          },
+          { version: '1.5.23' },
+        ),
+        NOW,
+      ),
+    ).rejects.toSatisfy(
+      (error: unknown) => error instanceof AgentRequestError && error.kind === 'auth_required',
+    )
+    expect(asked).toHaveLength(1)
   })
 
-  it('surfaces agy error replies, timeouts, and non-JSON exits', async () => {
+  it('surfaces agy JSON error replies, CLI stderr errors, timeouts, and non-JSON exits without falling back', async () => {
     await expect(
       readAntigravityUsage(
         deps(async () => finished(JSON.stringify({ status: 'ERROR', error: 'quota unavailable' }))),
         NOW,
       ),
     ).rejects.toThrow('quota unavailable')
+
+    const apiKeyCalls: ProgramOptions[] = []
+    await expect(
+      readAntigravityUsage(
+        deps(async (options) => {
+          apiKeyCalls.push(options)
+          return finished(
+            '',
+            { code: 2 },
+            'error: usage is not available with a Gemini API key; see https://aistudio.google.com/usage\n',
+          )
+        }),
+        NOW,
+      ),
+    ).rejects.toThrow('usage is not available with a Gemini API key')
+    expect(apiKeyCalls).toHaveLength(1)
 
     await expect(
       readAntigravityUsage(
@@ -201,7 +285,7 @@ describe('reading Google Antigravity plan limits with agy -p /usage', () => {
       display: { command: asked[0]!.program, args: [...asked[0]!.args], env: {} },
     })
     expect(spawned).toEqual({
-      file: '"C:\\Program Files\\npm\\agy.cmd" -p /usage --output-format json',
+      file: '"C:\\Program Files\\npm\\agy.cmd" usage --json',
       args: [],
       shell: true,
     })
