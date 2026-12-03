@@ -443,7 +443,8 @@ export const artifacts: Scenario = async (turn) => {
   // One update_artifact whose arguments arrive in pieces, as Claude Code streams them, slowest in
   // the text it writes; the call runs once they are whole.
   const streamWrite = async (args: Record<string, unknown>): Promise<CallResult> => {
-    const toolCallId = `${server.name}-${turn.session.turns}-${++n}`
+    // Unique across sessions, as a real agent's call ids are: Kettu tells calls apart by them.
+    const toolCallId = `${turn.session.id}-${turn.session.turns}-${++n}`
     const json = JSON.stringify(args)
     const key = '"new_text":"'
     const writes = json.lastIndexOf(key) + key.length

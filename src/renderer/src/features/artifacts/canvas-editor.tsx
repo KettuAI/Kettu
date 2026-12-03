@@ -143,6 +143,8 @@ const SIDE = 48
 const LAND_TOP = 96
 const OPEN_SIDE = 32
 const OPEN_TOP = 24
+/** The view's top a followed frame is kept clear of, for the floating controls over it. */
+const FOLLOW_TOP = 56
 /** Room an opened frame keeps under a pill at the content's top. */
 const OPEN_PILL = 44
 const OPEN_BOTTOM = 72
@@ -624,15 +626,16 @@ export const CanvasEditor = memo(function CanvasEditor({
   )
 
   // The cards over the view's sides hide what lies under them, so a frame is brought out beside them.
+  // `under` keeps that much of the view's top clear as well, as for a frame's name and flag.
   const revealFrame = useCallback(
-    (box: Box) => {
+    (box: Box, under = 0) => {
       const at = camera.current
       const room = {
         width: Math.max(1, view.current.width - leftRoom - rightRoom),
-        height: view.current.height,
+        height: Math.max(1, view.current.height - under),
       }
-      const seen = reveal({ ...at, x: at.x - leftRoom }, box, room)
-      moveTo({ ...seen, x: seen.x + leftRoom })
+      const seen = reveal({ ...at, x: at.x - leftRoom, y: at.y - under }, box, room)
+      moveTo({ ...seen, x: seen.x + leftRoom, y: seen.y + under })
     },
     [moveTo, leftRoom, rightRoom],
   )
@@ -882,13 +885,15 @@ export const CanvasEditor = memo(function CanvasEditor({
 
   // A frame chosen on another page in the Pages card is brought into view once that page is in.
   const revealAsked = useRef<string | null>(null)
+  const revealUnder = useRef(0)
   useEffect(() => {
     const id = revealAsked.current
     if (!id || phase === 'out' || !measured) return
     const page = pages.find((p) => p.id === id)
     if (!page) return
     revealAsked.current = null
-    revealFrame(page)
+    revealFrame(page, revealUnder.current)
+    revealUnder.current = 0
   }, [pages, phase, measured, revealFrame])
 
   // Following an agent's write: each place the viewer asks for is brought into view, on its own
@@ -929,11 +934,12 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (!page) return
     if (page.canvas !== shownKey || (focused && focused !== page.id)) {
       revealAsked.current = page.id
+      revealUnder.current = FOLLOW_TOP
       setViewerState(artifactId, { page: page.canvas, selection: [], opened: null })
       return
     }
     const placed = pages.find((p) => p.id === page.id)
-    if (placed && !focused) revealFrame(placed)
+    if (placed && !focused) revealFrame(placed, FOLLOW_TOP)
     // Only a new ask moves the view; the frame's place alone does not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followReveal])
@@ -1086,7 +1092,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   const followedPage = followed ? agentPages.get(followed.sessionId) : undefined
   useEffect(() => {
     if (!followedPage || openedRef.current) return
-    revealFrame(followedPage)
+    revealFrame(followedPage, FOLLOW_TOP)
   }, [followedPage, revealFrame])
 
   /** A spot on the screen in canvas pixels. */
@@ -1249,7 +1255,15 @@ export const CanvasEditor = memo(function CanvasEditor({
   const faultOf = (p: { file: string }): number | null =>
     files.has(p.file) ? (failedFrames.get(p.file) ?? null) : null
   const faults = new Set(pages.filter((p) => faultOf(p) !== null).map((p) => p.id))
-  const writingMarks = states ? new Map([...states.held].map(([id, w]) => [id, w.mark])) : undefined
+  // The Pages card marks a frame the agent's call writes now with the turn's dots, else its mark.
+  const writingMarks = states
+    ? new Map(
+        [...states.held].map(([id, w]) => [
+          id,
+          states.writing?.frame === id ? <TurnDots phase="working" /> : w.mark,
+        ]),
+      )
+    : undefined
   const drawing = new Map<string, CanvasAgent>()
   for (const a of agents) {
     const p = agentPages.get(a.sessionId)

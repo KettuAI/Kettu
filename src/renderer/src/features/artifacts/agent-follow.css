@@ -1,9 +1,9 @@
 /* Follow: the chip that points at an agent writing out of sight, and the edge and bar while the
-   view follows it. Both sit over the content, above its dock. */
+   view follows it. Both sit over the content, above its dock, centred between the cards beside it. */
 .k-agf-chip,
 .k-agf-bar {
   position: absolute;
-  left: 50%;
+  left: calc(50% + (var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px)) / 2);
   bottom: 70px;
   z-index: 8;
   display: flex;
