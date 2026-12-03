@@ -32,6 +32,7 @@ import { useUpdates } from '@renderer/features/updates/use-updates'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useSameList } from '@renderer/lib/use-same-list'
 import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
 import { loadProjectRepositories } from '@renderer/stores/git'
 import { isMultiRepoProject } from '@renderer/stores/project-repos'
@@ -60,8 +61,7 @@ import {
   pinnedSummaries,
   pinnedTree,
   projectGroupSummaries,
-  projectSessionTree,
-  sessionTree,
+  groupSessionTree,
   sidebarRows,
   sidebarTabStop,
   type SessionNode,
@@ -540,15 +540,13 @@ function ProjectGroup({
   const projectPath = project?.path ?? null
   const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
   const summaries = useSessionsStore(
-    useShallow((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
+    useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
   const tree = useKeptNodes(
-    useMemo(() => {
-      const subset = Object.fromEntries(summaries.map((x) => [x.id, x]))
-      return project
-        ? projectSessionTree(subset, project, allProjects)
-        : sessionTree(subset, null, hostId)
-    }, [summaries, project, allProjects, hostId]),
+    useMemo(
+      () => groupSessionTree(summaries, project, hostId, allProjects),
+      [summaries, project, allProjects, hostId],
+    ),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
   const rows = useMemo(() => sidebarRows(tree, tasks, byActivity), [tree, tasks])

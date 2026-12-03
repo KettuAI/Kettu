@@ -58,9 +58,18 @@ export function startDeviceHost(
   let manager: DeviceManager | null = null
   let actions: AgentActions | null = null
   const running = new Map<string, AbortController>()
+  let windowsVisible = true
+
+  // Lists again every few seconds while a client may show the devices: a window while one shows,
+  // or a paired device, whose screen the host cannot see.
+  function syncPolling(): void {
+    const watched = !!server && server.size > 0 && (windowsVisible || server.servesDevices)
+    manager?.setPolling(watched)
+  }
 
   function init(message: Extract<MainToDeviceHost, { type: 'device-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
+    windowsVisible = message.windowsVisible !== false
     let env: Promise<Env> | null = null
     const loadEnv = (): Promise<Env> => {
       env ??= resolveShellEnvironment({
@@ -142,10 +151,10 @@ export function startDeviceHost(
           frame: await devices.frame(params.deviceId, params.sessionId),
         }),
       },
-      () => devices.setPolling(true),
+      syncPolling,
       (port) => {
         devices.portClosed(port)
-        if (server?.size === 0) devices.setPolling(false)
+        syncPolling()
       },
       warn,
     )
@@ -283,6 +292,13 @@ export function startDeviceHost(
         break
       case 'device-host:allow-devices':
         server?.setAllowDevices(message.allowed)
+        syncPolling()
+        break
+      case 'device-host:windows-visible':
+        windowsVisible = message.visible === true
+        syncPolling()
+        // What changed while no window showed is listed at once, not on the next tick.
+        if (windowsVisible && server && server.size > 0) void manager?.list().catch(() => undefined)
         break
       case 'device-host:locale':
         if (isLocale(message.locale)) setLocale(message.locale)

@@ -648,12 +648,16 @@ export type MainToDeviceHost =
       /** The packaged app's resources, which hold the helpers; null in development. */
       resourcesPath: string | null
       allowDevices: boolean
+      /** Whether a desktop window shows; the daemon, which has none, leaves it out. */
+      windowsVisible?: boolean
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
   | { type: 'device-host:connect'; windowId: number; device?: PortDevice }
   | { type: 'device-host:allow-devices'; allowed: boolean }
+  // Every desktop window was hidden or minimized, or one shows again.
+  | { type: 'device-host:windows-visible'; visible: boolean }
   | { type: 'device-host:locale'; locale: Locale }
   | { type: 'device-host:sessions-ended'; sessionIds: string[] }
   /** An agent's device tool call, which the agent host sent its parent. */
