@@ -290,10 +290,16 @@ export class RemoteArtifacts {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
   ): Promise<ArtifactExportResult> {
     let result: unknown
     try {
-      result = await this.deps.call(hostId, 'artifacts.export', { id, version, format })
+      result = await this.deps.call(hostId, 'artifacts.export', {
+        id,
+        version,
+        format,
+        ...(sheet !== undefined && { sheet }),
+      })
     } catch (error) {
       if (codeOf(error) === 'not_found') return { kind: 'not_found' }
       const message = (error as { message?: unknown } | null)?.message

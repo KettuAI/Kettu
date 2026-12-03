@@ -3,6 +3,7 @@ import {
   Add01Icon,
   ArrowExpandIcon,
   BorderAll02Icon,
+  ChartColumnIcon,
   Clock01Icon,
   Comment01Icon,
   FilterIcon,
@@ -112,6 +113,7 @@ export function WorkbookSheet({
   focusThread,
   endRef,
   follow = null,
+  onSheet,
 }: {
   id: string
   url: string
@@ -137,6 +139,8 @@ export function WorkbookSheet({
   endRef?: (el: HTMLElement | null) => void
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
+  /** The sheet shown, from 0, which a CSV export writes. */
+  onSheet?: (index: number) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
@@ -149,6 +153,7 @@ export function WorkbookSheet({
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
   const selectedRange = layout?.selection?.range ?? null
   const sheetName = sheets[sheet] ?? null
+  useEffect(() => onSheet?.(sheet), [onSheet, sheet])
 
   // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched.
   const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'ranges'
@@ -764,6 +769,9 @@ function BookDock({
   const borderItems: MenuItem[] = (
     ['border-all', 'border-outer', 'border-bottom', 'border-none'] as const
   ).map((f) => ({ label: t(`sheet.border.${f}`), onSelect: () => onFormat(f) }))
+  const chartItems: MenuItem[] = (
+    ['chart-column', 'chart-bar', 'chart-line', 'chart-area', 'chart-pie'] as const
+  ).map((f) => ({ label: t(`sheet.chart.${f}`), onSelect: () => onFormat(f) }))
   const menu = (
     label: string,
     icon: Parameters<typeof Icon>[0]['icon'],
@@ -840,6 +848,7 @@ function BookDock({
       { label: t('sheet.merge'), onSelect: () => onFormat('merge') },
       { label: t('sheet.sortAsc'), divider: true, onSelect: () => onFormat('sort-asc') },
       { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
+      ...chartItems.map((item, i) => (i === 0 ? { ...item, divider: true } : item)),
     ]
     return (
       <ViewerSlot slot="dock">
@@ -880,6 +889,7 @@ function BookDock({
         { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
       ])}
       <DockButton label={t('sheet.filter')} icon={FilterIcon} onClick={() => onFormat('filter')} />
+      {menu(t('sheet.chart.label'), ChartColumnIcon, chartItems)}
       <DockRule />
       {comment}
       {askButton}

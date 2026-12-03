@@ -428,7 +428,15 @@
     "merge": "Merge cells",
     "sort": "Sort",
     "sortAsc": "Sort A to Z",
-    "sortDesc": "Sort Z to A"
+    "sortDesc": "Sort Z to A",
+    "chart": {
+      "label": "Chart",
+      "chart-column": "Column chart",
+      "chart-bar": "Bar chart",
+      "chart-line": "Line chart",
+      "chart-area": "Area chart",
+      "chart-pie": "Pie chart"
+    }
   },
   "canvas": {
     "role": "Canvas",

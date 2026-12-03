@@ -210,6 +210,7 @@ import { TITLE_CHARS } from './session-tools'
 import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from './storage'
 import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
+import { SHEET_LIMITS } from '@shared/artifact-sheet'
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
@@ -4708,10 +4709,20 @@ export function createValidators(platform: Platform): Validators {
       if (!formats.has(format)) {
         throw invalidParams(`format must be one of ${[...formats].join(', ')}`)
       }
+      const sheet = o.sheet
+      if (
+        sheet !== undefined &&
+        (!Number.isSafeInteger(sheet) ||
+          (sheet as number) < 0 ||
+          (sheet as number) >= SHEET_LIMITS.sheets)
+      ) {
+        throw invalidParams(`sheet must be a sheet's index from 0 to ${SHEET_LIMITS.sheets - 1}`)
+      }
       return {
         id: artifactId(o),
         version: version(o, 'version'),
         format: format as ArtifactExportFormat,
+        ...(sheet !== undefined && { sheet: sheet as number }),
       }
     },
     // The host checks the answer's shape as it checks main's.

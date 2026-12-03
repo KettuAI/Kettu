@@ -5478,11 +5478,12 @@ export class AgentHost {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
   ): Promise<void> {
     let result: ArtifactExportResult
     try {
       const found = await this.artifacts.get(id, { version })
-      const files = await exportVersion(this.artifacts, found, format)
+      const files = await exportVersion(this.artifacts, found, format, sheet)
       result = { kind: 'exported', title: found.artifact.title, files }
     } catch (error) {
       if (error instanceof ArtifactError && error.reason === 'not_found') {
@@ -7447,10 +7448,10 @@ export class AgentHost {
           this.diagnostics.log(level, message),
         ).catch(() => {})
       },
-      'artifacts.export': async ({ id, version, format }) => {
+      'artifacts.export': async ({ id, version, format, sheet }) => {
         const found = await artifacts.read(id, { version })
         try {
-          const files = await exportVersion(artifacts, found, format)
+          const files = await exportVersion(artifacts, found, format, sheet)
           return {
             title: found.artifact.title,
             files: files.map((file) => ({ path: file.path, bytes: toArrayBuffer(file.bytes) })),

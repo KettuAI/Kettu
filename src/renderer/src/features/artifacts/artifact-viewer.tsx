@@ -202,6 +202,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // Where a sheet's formula bar keeps the mode, at its end.
   const [sheetEnd, setSheetEnd] = useState<HTMLElement | null>(null)
   const book = useWorkbook(id, isBook && shown ? shown.version : null)
+  const [bookSheet, setBookSheet] = useState(0)
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
   // An agent's newest version, which what it changed compares with the version before: a frame,
@@ -1407,6 +1408,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             focusThread={docFocus}
             endRef={setSheetEnd}
             follow={agentFollow}
+            onSheet={setBookSheet}
           />
         ) : isDocument ? (
           <DocumentSheet
@@ -1746,6 +1748,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           project={summary.scratch ? null : summary.project}
           projectFile={summary.projectFile ?? null}
           officeFile={summary.officeFile ?? null}
+          sheet={isBook ? bookSheet : undefined}
           onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
       ) : null,
@@ -1761,6 +1764,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             deletedAt: summary.deletedAt,
             type: summary.type,
             officeFile: summary.officeFile ?? null,
+            ...(isBook && { sheet: bookSheet }),
           },
           options: {
             onReload: artifact.reload,

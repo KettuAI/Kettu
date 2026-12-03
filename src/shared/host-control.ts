@@ -208,6 +208,8 @@ export type MainToHost =
       id: string
       version: number
       format: ArtifactExportFormat
+      /** For CSV, the sheet to write, from 0. */
+      sheet?: number
     }
   | { type: 'host:power'; state: 'suspend' | 'resume' }
   // The window's color mode, right after host:init at every start and whenever it changes.

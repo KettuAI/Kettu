@@ -54,6 +54,7 @@ export function ArtifactExport({
   project,
   projectFile,
   officeFile = null,
+  sheet,
   onDownloadPng,
 }: {
   id: string
@@ -69,6 +70,8 @@ export function ArtifactExport({
   projectFile: string | null
   /** The Office file of the project it was opened from, which it saves back to. */
   officeFile?: ArtifactOfficeFile | null
+  /** The workbook's sheet shown, from 0, which CSV writes. */
+  sheet?: number
   /** Saves a single page as an image, where a host can render it. */
   onDownloadPng?: () => void
 }) {
@@ -102,7 +105,12 @@ export function ArtifactExport({
         disabled: blocked,
         onSelect: () =>
           exportWith(title, () =>
-            window.kettu.artifacts.exportAs(artifactRefOf(id), version, format),
+            window.kettu.artifacts.exportAs(
+              artifactRefOf(id),
+              version,
+              format,
+              format === 'csv' ? sheet : undefined,
+            ),
           ),
       })
     }

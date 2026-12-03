@@ -161,7 +161,8 @@ const api: KettuApi = {
     openExternal: (id, version) => invoke('artifact:open-external', id, version),
     reveal: (id, version) => invoke('artifact:reveal', id, version),
     export: (id, version) => invoke('artifact:export', id, version),
-    exportAs: (id, version, format) => invoke('artifact:export-as', id, version, format),
+    exportAs: (id, version, format, sheet) =>
+      invoke('artifact:export-as', id, version, format, sheet ?? null),
     import: (project, kind) => invoke('artifact:import', project, kind),
     onSelected: onArtifactSelected,
     onPageError: onArtifactPageError,

@@ -461,8 +461,9 @@ export interface IpcInvokeContract {
     ]
     result: boolean
   }
+  // `sheet`: for CSV, the workbook's sheet to write, from 0; null for the first.
   'artifact:export-as': {
-    args: [id: string, version: number, format: ArtifactExportFormat]
+    args: [id: string, version: number, format: ArtifactExportFormat, sheet: number | null]
     result: string | false
   }
   // `project`: a registered project's folder, or null for No project.
@@ -855,9 +856,15 @@ export interface KettuApi {
     export(id: string, version: number): Promise<string | boolean>
     /**
      * Asks where to save a typed version in one of its type's formats, converted on the host:
-     * one file, or a folder for Markdown with pictures. Resolves as `export` does.
+     * one file, or a folder for Markdown with pictures. Resolves as `export` does. `sheet` is the
+     * workbook's sheet a CSV holds, from 0; the first when left out.
      */
-    exportAs(id: string, version: number, format: ArtifactExportFormat): Promise<string | boolean>
+    exportAs(
+      id: string,
+      version: number,
+      format: ArtifactExportFormat,
+      sheet?: number,
+    ): Promise<string | boolean>
     /**
      * Asks for an HTML file or a folder with an `index.html` and makes it an artifact in the
      * project, or in No project when null; null when the user cancelled.

@@ -96,3 +96,65 @@ describe('xlsx', () => {
     expect(await readSheetFile('/tmp/page.html', new Uint8Array())).toBeNull()
   })
 })
+
+describe('xlsx filters and charts', () => {
+  const book: Workbook = {
+    sheets: [
+      {
+        name: "Q4 'plan' and more",
+        cells: {
+          A1: 'Team',
+          B1: 'Oct',
+          C1: 'Nov',
+          A2: 'Desktop',
+          B2: 18400,
+          C2: 19100,
+          A3: 'iOS',
+          B3: 9600,
+          C3: { f: '=B3+100', v: 9700 },
+          A4: 'Web & more',
+          B4: 4200,
+          C4: 4300,
+        },
+        columns: { E: 120 },
+        filter: {
+          range: 'A1:C4',
+          columns: {
+            A: { values: ['Desktop', 'Web & more'], blank: true },
+            B: {
+              rules: [
+                { op: '>', value: 1000 },
+                { op: '<=', value: 'zz' },
+              ],
+              and: true,
+            },
+          },
+        },
+        charts: [
+          { type: 'column', data: 'A1:C4', at: 'E2', title: 'By month' },
+          { type: 'bar', data: 'A1:C3', at: 'E20', width: 360, height: 200, legend: false },
+          { type: 'line', data: 'A1:C3', at: 'K2', by: 'rows' },
+          { type: 'pie', data: 'A1:B4', at: 'K20' },
+        ],
+      },
+      { name: 'Notes', cells: { A1: 'x' }, charts: [{ type: 'area', data: 'A1:B3', at: 'D1' }] },
+    ],
+  }
+
+  it('round-trips a filter with its criteria and charts as charts', async () => {
+    const bytes = await workbookXlsx('Q4', book)
+    const back = await xlsxWorkbook(bytes)
+    expect('book' in parseWorkbook(JSON.stringify(back))).toBe(true)
+    expect(back.sheets[0]!.filter).toEqual(book.sheets[0]!.filter)
+    expect(back.sheets[0]!.charts).toEqual(book.sheets[0]!.charts)
+    expect(back.sheets[1]!.charts).toEqual(book.sheets[1]!.charts)
+  })
+
+  it('hides the rows the filter leaves out, so Excel shows them filtered', async () => {
+    const file = new ExcelJS.Workbook()
+    await file.xlsx.load((await workbookXlsx('Q4', book)) as unknown as ArrayBuffer)
+    const sheet = file.worksheets[0]!
+    expect([2, 3, 4].map((n) => sheet.getRow(n).hidden)).toEqual([false, true, false])
+    expect(sheet.autoFilter).toBe('A1:C4')
+  })
+})

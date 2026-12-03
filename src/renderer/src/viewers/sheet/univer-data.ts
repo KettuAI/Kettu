@@ -34,7 +34,12 @@ import {
   type BorderStyle,
   type CellStyle,
   type CellValue,
+  type FilterColumn,
+  type FilterOperator,
+  type FilterRule,
   type ResolvedCell,
+  type SheetChart,
+  type SheetFilter,
   type Workbook,
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
@@ -56,6 +61,109 @@ const BORDER_IN: Record<BorderStyle, BorderStyleTypes> = {
 }
 
 const SIDE_KEYS = { top: 't', right: 'r', bottom: 'b', left: 'l' } as const
+
+/** The resource the grid's filter plugin keeps every sheet's filter in, by sheet id. */
+const FILTER_RESOURCE = 'SHEET_FILTER_PLUGIN'
+
+const OPERATORS: Record<FilterOperator, string> = {
+  '=': 'equal',
+  '!=': 'notEqual',
+  '>': 'greaterThan',
+  '>=': 'greaterThanOrEqual',
+  '<': 'lessThan',
+  '<=': 'lessThanOrEqual',
+}
+
+interface GridFilterColumn {
+  colId: number
+  filters?: { blank?: true; filters?: string[] }
+  customFilters?: { and?: 1; customFilters: { val: string | number; operator?: string }[] }
+}
+
+interface GridFilter {
+  ref: { startRow: number; endRow: number; startColumn: number; endColumn: number }
+  filterColumns?: GridFilterColumn[]
+}
+
+function gridFilter(filter: SheetFilter): GridFilter | null {
+  const range = parseRange(filter.range)
+  if (!range) return null
+  const filterColumns: GridFilterColumn[] = []
+  for (const [letters, column] of Object.entries(filter.columns ?? {})) {
+    const colId = columnIndex(letters)
+    if (colId < 0) continue
+    filterColumns.push(
+      'values' in column
+        ? { colId, filters: { filters: column.values, ...(column.blank && { blank: true }) } }
+        : {
+            colId,
+            customFilters: {
+              ...(column.and && { and: 1 as const }),
+              customFilters: column.rules.map((rule) => ({
+                val: rule.value,
+                operator: OPERATORS[rule.op],
+              })),
+            },
+          },
+    )
+  }
+  return {
+    ref: { startRow: range.r1, endRow: range.r2, startColumn: range.c1, endColumn: range.c2 },
+    filterColumns: filterColumns.sort((a, b) => a.colId - b.colId),
+  }
+}
+
+function filterOf(value: unknown): SheetFilter | null {
+  const grid = value as Partial<GridFilter> | null
+  const ref = grid?.ref
+  if (
+    !ref ||
+    ![ref.startRow, ref.endRow, ref.startColumn, ref.endColumn].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    ) ||
+    ref.endRow >= SHEET_LIMITS.rows ||
+    ref.endColumn >= SHEET_LIMITS.columns
+  ) {
+    return null
+  }
+  const columns: Record<string, FilterColumn> = {}
+  for (const column of grid.filterColumns ?? []) {
+    if (
+      !Number.isSafeInteger(column.colId) ||
+      column.colId < ref.startColumn ||
+      column.colId > ref.endColumn
+    ) {
+      continue
+    }
+    const letters = columnName(column.colId)
+    if (column.filters) {
+      const values = (column.filters.filters ?? [])
+        .filter((v): v is string => typeof v === 'string' && v.length <= SHEET_LIMITS.filterValue)
+        .slice(0, SHEET_LIMITS.filterValues)
+      columns[letters] = column.filters.blank ? { values, blank: true } : { values }
+    } else if (column.customFilters) {
+      const rules: FilterRule[] = column.customFilters.customFilters.slice(0, 2).flatMap((f) => {
+        const op = (Object.keys(OPERATORS) as FilterOperator[]).find(
+          (key) => OPERATORS[key] === (f.operator ?? 'equal'),
+        )
+        const value = f.val
+        if (!op || (typeof value !== 'number' && typeof value !== 'string')) return []
+        if (typeof value === 'string' && value.length > SHEET_LIMITS.filterValue) return []
+        return [{ op, value }]
+      })
+      if (rules.length > 0) {
+        columns[letters] = column.customFilters.and ? { rules, and: true } : { rules }
+      }
+    }
+  }
+  const range = rangeName({
+    r1: ref.startRow,
+    c1: ref.startColumn,
+    r2: ref.endRow,
+    c2: ref.endColumn,
+  })
+  return Object.keys(columns).length > 0 ? { range, columns } : { range }
+}
 
 function styleData(style: CellStyle): IStyleData {
   const data: IStyleData = {}
@@ -175,10 +283,13 @@ export function sheetId(index: number): string {
 export function univerData(book: Workbook, face: string): Partial<IWorkbookData> {
   const sheets: Record<string, Partial<IWorksheetData>> = {}
   const order: string[] = []
+  const filters: Record<string, GridFilter> = {}
   book.sheets.forEach((sheet, index) => {
     const id = sheetId(index)
     order.push(id)
     sheets[id] = { ...sheetData(book, sheet, id), defaultStyle: { ff: face, fs: 10 } }
+    const filter = sheet.filter ? gridFilter(sheet.filter) : null
+    if (filter) filters[id] = filter
   })
   return {
     id: 'workbook',
@@ -187,6 +298,7 @@ export function univerData(book: Workbook, face: string): Partial<IWorkbookData>
     sheetOrder: order,
     styles: {},
     sheets,
+    resources: [{ name: FILTER_RESOURCE, data: JSON.stringify(filters) }],
   }
 }
 
@@ -275,12 +387,30 @@ function valueOf(data: ICellData): CellValue {
   return String(v).slice(0, SHEET_LIMITS.text)
 }
 
+function savedFilters(data: IWorkbookData): Record<string, unknown> {
+  const saved = data.resources?.find((r) => r.name === FILTER_RESOURCE)?.data
+  if (!saved) return {}
+  try {
+    const parsed = JSON.parse(saved) as unknown
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
 /**
  * The grid's saved data as a workbook, with the title of the workbook it was made from; `face`,
- * the font it gave every cell, is left out of the cells' styles.
+ * the font it gave every cell, is left out of the cells' styles. The grid draws no charts, so each
+ * sheet's are given by its id.
  */
-export function workbookOf(data: IWorkbookData, title: string | undefined, face: string): Workbook {
+export function workbookOf(
+  data: IWorkbookData,
+  title: string | undefined,
+  face: string,
+  charts: ReadonlyMap<string, SheetChart[]>,
+): Workbook {
   const styles = new Map<string, { name: string; style: CellStyle }>()
+  const filters = savedFilters(data)
   const named = data.styles ?? {}
   const sheets: WorkbookSheet[] = []
   let total = 0
@@ -349,6 +479,10 @@ export function workbookOf(data: IWorkbookData, title: string | undefined, face:
     if (ySplit > 0 || xSplit > 0) {
       out.freeze = { ...(ySplit > 0 && { rows: ySplit }), ...(xSplit > 0 && { columns: xSplit }) }
     }
+    const filter = filterOf(filters[id])
+    if (filter) out.filter = filter
+    const sheetCharts = charts.get(id)
+    if (sheetCharts && sheetCharts.length > 0) out.charts = sheetCharts
     sheets.push(out)
   }
   return {
