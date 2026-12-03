@@ -3,18 +3,19 @@
 
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
-import type { AgentInfo, CommandInfo, ModelInfo, ModelRef } from './protocol'
+import type { AgentInfo, CommandInfo, ModelInfo, ModelRef, SkillInfo } from './protocol'
 
 export const CONFIG = { model: 'model', effort: 'effort', mode: 'mode' } as const
 /** The effort of a model run without one of its variants. */
 export const DEFAULT_EFFORT = 'default'
 export const DEFAULT_MODE = 'build'
 
-/** What a folder offers: its models, the agents a session can run as, and its commands. */
+/** What a folder offers: its models, the agents a session can run as, its commands and its skills. */
 export interface Offer {
   models: ModelInfo[]
   agents: AgentInfo[]
   commands: CommandInfo[]
+  skills: SkillInfo[]
   /** The model a session without one of its own runs on. */
   defaultModel: ModelRef | null
 }
