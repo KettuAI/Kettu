@@ -603,3 +603,361 @@
 .kettu-sd textarea.kettu-sd__input.ui-sg-input.kbm-hook-instruction {
   min-height: 72px;
 }
+
+/* ---------- Bot Workbench (top bar & empty state) ---------- */
+
+.kbw-ident {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: clip;
+}
+.kbw-ident__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kbw-ident__handle {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--shell-faint);
+}
+.kbw-ident__dot {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-disabled);
+}
+.kbw-ident__home {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-ident__home:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbw-ident__home:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbw-ident__home > svg {
+  flex: none;
+  opacity: 0.85;
+}
+.kbw-ident__home > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Dedicated top-bar action row (kept separate from .kp-bar-tools, which uses gap: 2px for icon tools). */
+.kbw-bar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.kbw-bar-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-bar-btn > svg {
+  flex: none;
+  color: var(--icon-default);
+  transition: color var(--duration-fast) ease;
+}
+.kbw-bar-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbw-bar-btn:hover:not(:disabled) > svg {
+  color: var(--text-primary);
+}
+.kbw-bar-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbw-bar-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.kbw-bar-btn[aria-expanded='true'],
+.kbw-bar-btn[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.kbw-bar-btn[aria-expanded='true'] > svg,
+.kbw-bar-btn[aria-pressed='true'] > svg {
+  color: var(--text-primary);
+}
+.kbw-bar-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--icon-default);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-bar-icon:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbw-bar-icon:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbw-bar-icon[aria-expanded='true'],
+.kbw-bar-icon[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.kbw-bar-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+/* Hide the trailing divider automatically when SidePanelButton returns null (side panel open). */
+.kbw-bar-sep:last-child {
+  display: none;
+}
+@container top-bar (max-width: 520px) {
+  .kbw-bar-btn {
+    width: 28px;
+    padding: 0;
+  }
+}
+
+/* Empty Bot start screen: focused 600px column that shrinks cleanly when the side panel opens. */
+.kbw-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  overflow-y: auto;
+  padding: max(56px, calc(20vh - 12px)) clamp(16px, 4%, 32px) 48px;
+}
+.kbw-empty__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: var(--bot-empty-composer-w, 600px);
+}
+.kbw-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 480px;
+  margin-bottom: 22px;
+  text-align: center;
+}
+.kbw-hero__title {
+  margin: 14px 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 29px;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+.kbw-hero__desc {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  text-wrap: balance;
+}
+.kbw-hero__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.kbw-hero__meta-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-hero__meta-link:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbw-hero__meta-link:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbw-hero__meta-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 4px;
+}
+.kbw-hero__meta-dot {
+  color: var(--text-disabled);
+}
+.kbw-composer {
+  width: 100%;
+  max-width: var(--bot-empty-composer-w, 600px);
+}
+
+/* Unlayered rule scoped inside .kettu-composer so it wins over :where(.ui-ccc__body) button reset. */
+.kettu-composer .kbw-model-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: 240px;
+  padding: 0 7px 0 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ui-ccc-text);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-composer .kbw-model-btn:hover {
+  background: var(--ui-ccc-wash);
+  color: var(--ui-ccc-ink);
+}
+.kettu-composer .kbw-model-btn__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-composer .kbw-model-btn__chev {
+  flex: none;
+  color: var(--ui-ccc-muted);
+  opacity: 0.75;
+}
+
+/* Frameless starter links matching affectUI .ui-as-chip. */
+.kbw-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 6px;
+  width: 100%;
+  max-width: var(--bot-empty-composer-w, 600px);
+  margin-top: 14px;
+}
+.kbw-starter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-starter > svg {
+  flex: none;
+  color: var(--icon-default);
+  opacity: 0.85;
+  transition:
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.kbw-starter:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbw-starter:hover:not(:disabled) > svg {
+  color: var(--text-primary);
+  opacity: 1;
+}
+.kbw-starter:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbw-starter:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.kbw-starter > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbw-ident__home,
+  .kbw-bar-btn,
+  .kbw-bar-btn > svg,
+  .kbw-bar-icon,
+  .kbw-hero__meta-link,
+  .kettu-composer .kbw-model-btn,
+  .kbw-starter,
+  .kbw-starter > svg {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kbw-ident__home,
+:root[data-reduce-motion='always'] .kbw-bar-btn,
+:root[data-reduce-motion='always'] .kbw-bar-btn > svg,
+:root[data-reduce-motion='always'] .kbw-bar-icon,
+:root[data-reduce-motion='always'] .kbw-hero__meta-link,
+:root[data-reduce-motion='always'] .kettu-composer .kbw-model-btn,
+:root[data-reduce-motion='always'] .kbw-starter,
+:root[data-reduce-motion='always'] .kbw-starter > svg {
+  transition: none;
+}

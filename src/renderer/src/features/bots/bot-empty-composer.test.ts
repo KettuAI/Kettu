@@ -17,6 +17,7 @@ const {
   fromClipboardMock,
   toastMock,
   openBotEditorMock,
+  openBotManageMock,
   prepareImageMock,
   localStorageMap,
   platformState,
@@ -38,6 +39,7 @@ const {
     fromClipboardMock: vi.fn(),
     toastMock: vi.fn(),
     openBotEditorMock: vi.fn(),
+    openBotManageMock: vi.fn(),
     prepareImageMock: vi.fn(),
     localStorageMap: storage,
     platformState: { isWeb: false },
@@ -182,6 +184,7 @@ vi.mock('@renderer/stores/view', () => {
     useViewStore,
     shownSidePane: () => null,
     openBotEditor: (...args: unknown[]) => openBotEditorMock(...args),
+    openBotManage: (...args: unknown[]) => openBotManageMock(...args),
     openNewSession: vi.fn(),
     openArtifact: vi.fn(),
     openArtifactTab: vi.fn(),
@@ -259,6 +262,7 @@ vi.mock('@renderer/features/session/composer/editor', () => ({
 vi.mock('@renderer/components/affect/chat-composer', () => ({
   ChatComposer: (props: {
     field?: ReactNode
+    modelSlot?: ReactNode
     send?: ReactNode
     foot?: ReactNode
     addSections?: ComposerAddSection[]
@@ -280,6 +284,7 @@ vi.mock('@renderer/components/affect/chat-composer', () => ({
       'div',
       { 'data-chat-composer': '' },
       props.field,
+      createElement('div', { 'data-model-slot': '' }, props.modelSlot),
       createElement('div', { 'data-send-slot': '' }, props.send),
       props.foot,
     )
@@ -763,6 +768,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     fromClipboardMock.mockReset()
     toastMock.mockReset()
     openBotEditorMock.mockReset()
+    openBotManageMock.mockReset()
     prepareImageMock.mockReset()
 
     prepareImageMock.mockResolvedValue({
@@ -1165,5 +1171,45 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
         { type: 'ref', ref: { kind: 'attachment', attachment: webAttachment } },
       ],
     })
+  })
+
+  it('shows compact grant metadata, omits empty fallback boilerplate, and routes hero/model links to Manage', () => {
+    mount(
+      makeBot({
+        description: '   ',
+        model: 'opus-4.5',
+        grants: [
+          { kind: 'project', hostId: null, path: '/repo/a', level: 'read' },
+          { kind: 'project', hostId: null, path: '/repo/b', level: 'commands' },
+        ],
+      }),
+    )
+
+    expect(container.textContent).not.toContain('workbench.emptyBody')
+    expect(container.textContent).toContain('workbench.authorizedProjectCount:{"count":2}')
+    expect(container.textContent).toContain(
+      'workbench.maxGrantLevel:{"level":"grants.levels.commands"}',
+    )
+
+    const grantsBtn = findNodes(
+      container,
+      (node) => node.tagName === 'BUTTON' && node.getAttribute('class') === 'kbw-hero__meta-link',
+    )[0]
+    expect(grantsBtn).toBeDefined()
+    flushSync(() => {
+      grantsBtn!.dispatchEvent({ type: 'click' })
+    })
+    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'grants')
+
+    const modelBtn = findNodes(
+      container,
+      (node) => node.tagName === 'BUTTON' && node.getAttribute('class') === 'kbw-model-btn',
+    )[0]
+    expect(modelBtn).toBeDefined()
+    expect(modelBtn!.textContent).toContain('opus-4.5')
+    flushSync(() => {
+      modelBtn!.dispatchEvent({ type: 'click' })
+    })
+    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'advanced')
   })
 })
