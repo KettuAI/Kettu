@@ -10,15 +10,19 @@ import {
   type BotDraft,
   type BotView,
 } from '@shared/bots'
+import { CONTROL_WAIT_MS } from '@shared/control'
 import {
   BOT_TOOLS,
   BotTools,
   CREATE_BOT,
   DELETE_BOT,
   LIST_BOTS,
+  REQUEST_BOT_TARGET_ACCESS,
   UPDATE_BOT,
   type BotAnswer,
   type BotAsk,
+  type BotTargetAccessAnswer,
+  type BotTargetAccessAsk,
   type BotToolsDeps,
 } from './tools'
 
@@ -442,5 +446,203 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
       avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
     })
+  })
+})
+
+describe('request_bot_target_access post-turn survival and late-answer handoff (#3825)', () => {
+  function createTargetHarness() {
+    const bot = makeBotView({ mainSessionId: 'main-1' })
+    const asks: BotTargetAccessAsk[] = []
+    const applied: Array<{
+      decision: 'allow_once' | 'allow_permanent'
+      oneDispatch?: boolean
+      projectMode: string
+      projectPaths: string[]
+      level?: string
+    }> = []
+    const told: Array<{ sessionId: string; text: string }> = []
+    let resolveCard: ((answer: BotTargetAccessAnswer) => void) | null = null
+
+    const tools = new BotTools({
+      list: async () => ({ bots: [bot], requests: [], channels: [] }),
+      get: async () => bot,
+      findByHandle: () => bot,
+      create: async () => bot,
+      update: async () => bot,
+      delete: async () => undefined,
+      inspectTargetAccess: async ({ hostId, projectPath, reason, level }) => ({
+        kind: 'ask',
+        card: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          hostId,
+          hostName: hostId ?? 'win11',
+          platform: 'win32',
+          online: true,
+          alreadyAuthorizedHost: false,
+          requestedProjectPath: projectPath ?? null,
+          requestedProjectName: projectPath ? 'app' : null,
+          availableProjects: [{ path: 'C:\\repo\\app', name: 'app' }],
+          existingProjects: [],
+          reason,
+          level: level ?? 'read',
+        },
+      }),
+      applyTargetAccessGrant: async (params) => {
+        applied.push({
+          decision: params.decision,
+          oneDispatch: params.oneDispatch,
+          projectMode: params.projectMode,
+          projectPaths: params.projectPaths,
+          level: params.level,
+        })
+        return {
+          host: {
+            hostId: params.hostId,
+            name: params.hostId ?? 'win11',
+            platform: 'win32',
+            online: true,
+            self: params.hostId === null,
+            projects: [{ path: 'C:\\repo\\app', name: 'app' }],
+            agents: [],
+            load: null,
+          },
+          projectMode: params.projectMode,
+          unlockedProjects: [{ path: 'C:\\repo\\app', name: 'app' }],
+          level: params.level ?? 'read',
+        }
+      },
+      workOf: async () => [],
+      handoff: async () => ({ botSessionId: 'main-1', entryId: 'e1' }),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: (sid) => (sid === 'main-1' ? bot.id : null),
+      sessionAgent: () => 'codex',
+      agents: () => [makeAgent('codex')],
+      ask: () => null,
+      settle: () => {},
+      askTargetAccess: (_sessionId, ask) => {
+        asks.push(ask)
+        const answer = new Promise<BotTargetAccessAnswer>((resolve) => {
+          resolveCard = resolve
+        })
+        return { entryId: `target-${asks.length}`, answer }
+      },
+      tell: (sessionId, text) => {
+        told.push({ sessionId, text })
+      },
+    })
+
+    return {
+      tools,
+      asks,
+      applied,
+      told,
+      caller: { sessionId: 'main-1', project: 'C:\\bots\\dev' },
+      answer: (given: BotTargetAccessAnswer) => {
+        const fn = resolveCard
+        resolveCard = null
+        fn?.(given)
+      },
+    }
+  }
+
+  it('keeps the card alive past turnEnded, tells the session once answered, and lets later targets ask cleanly', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = createTargetHarness()
+      const firstCall = h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'write',
+        reason: 'Access win11 workspace',
+      })
+      await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS)
+      const waited = await firstCall
+      expect(waited.isError).toBeUndefined()
+      expect((waited.structuredContent as { outcome?: string }).outcome).toBe('waiting')
+      expect(h.asks).toHaveLength(1)
+
+      // Agent finishes its turn while waiting for the user; card stays open.
+      h.tools.turnEnded('main-1')
+      expect(h.told).toEqual([])
+
+      // User answers the card after the turn ended -> grant applies and session is told.
+      h.answer({
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['C:\\repo\\app'],
+        level: 'write',
+      })
+      await vi.waitFor(() => expect(h.told).toHaveLength(1))
+      expect(h.applied).toHaveLength(1)
+      expect(h.applied[0]).toMatchObject({ decision: 'allow_permanent', level: 'write' })
+      expect(h.told[0]!.sessionId).toBe('main-1')
+      expect(h.told[0]!.text).toContain('win11')
+
+      // Calling again with the same args during the woken turn returns the outcome without a duplicate card.
+      const repeated = await h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'write',
+        reason: 'Access win11 workspace',
+      })
+      expect((repeated.structuredContent as { outcome?: string }).outcome).toBe('allow_permanent')
+      expect(h.asks).toHaveLength(1)
+
+      // Requesting a different target after the earlier card settled is NOT blocked by the settled job.
+      const otherHost = h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-linux',
+        level: 'read',
+        reason: 'Inspect Linux logs',
+      })
+      await vi.waitFor(() => expect(h.asks).toHaveLength(2))
+      h.answer({ decision: 'decline' })
+      const declined = await otherHost
+      expect((declined.structuredContent as { outcome?: string }).outcome).toBe('decline')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('persists a session temporary grant (not oneDispatch-only) when a dispatch grant card is answered allow_once after turn end, and stays silent on session close', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = createTargetHarness()
+      const dispatchCall = h.tools.requestForDispatch(h.caller, {
+        hostId: null,
+        projectPath: 'C:\\repo\\app',
+        level: 'commands',
+        reason: 'Start "Fix bug"',
+      })
+      await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS)
+      expect(await dispatchCall).toMatchObject({ kind: 'not_granted', waiting: true })
+
+      h.tools.turnEnded('main-1')
+      h.answer({
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['C:\\repo\\app'],
+        level: 'commands',
+      })
+      await vi.waitFor(() => expect(h.told).toHaveLength(1))
+      // Late answer must store a session-scoped grant (oneDispatch omitted) so the woken retry works.
+      expect(h.applied[0]?.oneDispatch).toBeUndefined()
+
+      // Ending the woken turn clears the told job, and a card closed with `ended` never calls tell.
+      h.tools.turnEnded('main-1')
+      const nextCall = h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'read',
+        reason: 'Re-check access',
+      })
+      await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS)
+      await nextCall
+      h.tools.turnEnded('main-1')
+      h.answer({ decision: 'ended' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.told).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
