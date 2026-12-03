@@ -7,6 +7,7 @@ import {
   normalizeHostDisplayName,
   type ClientRelayNodes,
   type HostChangeFailure,
+  type HostRelayRoute,
   type HostStatus,
 } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -39,13 +40,12 @@ export type ConfiguredRelay =
 /** Resolves the runtime official relay origin from client relay nodes or build config. */
 export function mainRelayOrigin(relayNodes?: ClientRelayNodes | null): string | null {
   const official = relayNodes?.official
-  if (official && official.length > 0) {
-    return official.find((node) => node.id === 'main')?.url ?? official[0]!.url
-  }
+  const main = official?.find((node) => node.id === 'main')
+  if (main) return main.url
   if (typeof __KETTU_RELAY_URL__ === 'string' && __KETTU_RELAY_URL__) {
     return __KETTU_RELAY_URL__
   }
-  return null
+  return official?.[0]?.url ?? null
 }
 
 /**
@@ -108,6 +108,71 @@ export function routeName(
   if (connection.state !== 'online') return t('hosts.via.direct')
   if ('relay' in connection) return t(connection.own ? 'hosts.via.ownRelay' : 'hosts.via.relay')
   return isLocalHost(connection.address.host) ? t('hosts.via.lan') : t('hosts.via.direct')
+}
+
+export interface HostRouteBadgeInfo {
+  label: string
+  tone: 'success' | 'primary'
+  rtt: number | null
+}
+
+/**
+ * Compact route badge for an online host in Settings › Computers and its detail page.
+ * Official relays display localized region names only and never expose raw hostnames or IPs.
+ */
+export function hostRouteBadge(
+  t: TFunction<'settings'>,
+  host: Pick<HostStatus, 'ssh' | 'connection'>,
+  relayNodes?: ClientRelayNodes | null,
+): HostRouteBadgeInfo | null {
+  const { connection } = host
+  if (connection.state !== 'online') return null
+  if (host.ssh) return { label: t('hosts.via.ssh'), tone: 'success', rtt: null }
+  if (!('relay' in connection)) {
+    return {
+      label: isLocalHost(connection.address.host)
+        ? t('hosts.via.lanDirect')
+        : t('hosts.via.direct'),
+      tone: 'success',
+      rtt: null,
+    }
+  }
+  if (connection.own) {
+    const matchedOwn = relayNodes?.own.find((entry) => entry.origin === connection.relay)
+    return {
+      label: t('hosts.via.ownRelay'),
+      tone: 'primary',
+      rtt: matchedOwn?.rtt ?? null,
+    }
+  }
+  const matchedOfficial = relayNodes?.official.find((entry) => entry.url === connection.relay)
+  const locale = currentLocale()
+  const region =
+    localizedRegionName(connection.region, connection.regionNames, locale) ??
+    (matchedOfficial
+      ? matchedOfficial.id === 'main'
+        ? t('remote.relay.regionMain')
+        : localizedRegionName(matchedOfficial.name, matchedOfficial.names, locale)
+      : null)
+  return {
+    label: region ? t('hosts.via.officialShort', { region }) : t('hosts.via.officialRelay'),
+    tone: 'success',
+    rtt: matchedOfficial?.rtt ?? null,
+  }
+}
+
+/** Whether a non-SSH host has both official Kettu relay and self-hosted own relay configured. */
+export function hostHasDualRelay(
+  host: Pick<HostStatus, 'ssh' | 'relay' | 'connection'>,
+  mainRelayUrl?: string | null,
+): boolean {
+  if (host.ssh) return false
+  return configuredRelay(host, mainRelayUrl).kind === 'both'
+}
+
+/** Localized label for a per-host relay route preference. */
+export function hostRelayRouteLabel(t: TFunction<'settings'>, route: HostRelayRoute): string {
+  return t(`hosts.page.relayPreference.${route}`)
 }
 
 const SEP = ' \u00b7 '

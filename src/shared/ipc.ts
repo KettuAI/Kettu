@@ -38,6 +38,7 @@ import type {
 import type {
   HostPairingState,
   HostPairStart,
+  HostRelayRoute,
   HostsStatus,
   SshAddress,
   SshConfigHosts,
@@ -596,6 +597,11 @@ export interface IpcInvokeContract {
     args: [id: string, addresses: DirectAddress[]]
     result: 'unknown_host' | null
   }
+  // Per-host relay route preference ('auto', 'own', or 'official').
+  'hosts:set-relay-route': {
+    args: [id: string, route: HostRelayRoute]
+    result: 'unknown_host' | null
+  }
   // Forgets the host here; nothing changes on it.
   'hosts:remove': { args: [id: string]; result: 'unknown_host' | null }
   // Tries the hosts not connected now, without waiting for the next try.
@@ -1066,6 +1072,8 @@ export interface KettuApi {
     /** Sets or clears a local display name for a known host; null once saved, else why not. */
     setDisplayName(id: string, name: string | null): Promise<'unknown_host' | null>
     setAddresses(id: string, addresses: DirectAddress[]): Promise<'unknown_host' | null>
+    /** Sets the per-host relay route preference ('auto', 'own', or 'official'). */
+    setRelayRoute(id: string, route: HostRelayRoute): Promise<'unknown_host' | null>
     /** Forgets the host here; nothing changes on it. Null once forgotten, else why not. */
     remove(id: string): Promise<'unknown_host' | null>
     /** Tries the hosts not connected now, without waiting for the next try. */

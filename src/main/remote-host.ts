@@ -44,6 +44,7 @@ import {
   parseSshManageResult,
   type ClientRelayNodes,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshManageAction,
@@ -750,6 +751,12 @@ export class RemoteHost {
   setHostAddresses(id: string, addresses: DirectAddress[]): boolean {
     if (!this.hostList?.some((entry) => entry.id === id)) return false
     return this.host?.post({ type: 'remote-host:host-addresses', id, addresses }) ?? false
+  }
+
+  /** Sets the per-host relay route preference ('auto', 'own', or 'official'); false when unknown. */
+  setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:host-relay-route', id, route }) ?? false
   }
 
   /**

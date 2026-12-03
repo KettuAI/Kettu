@@ -4,15 +4,19 @@ import {
   ComputerIcon,
   Edit02Icon,
   LaptopIcon,
+  QrCodeIcon,
   UserSwitchIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
+import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -22,6 +26,9 @@ import { AddHostDialog } from './host-add'
 import {
   changeHost,
   connectionText,
+  hostHasDualRelay,
+  hostRelayRouteLabel,
+  hostRouteBadge,
   hostRowLine,
   hostVersionText,
   mainRelayOrigin,
@@ -29,10 +36,19 @@ import {
   platformName,
 } from './host-text'
 import { LoadColumns } from './host-load'
+import { closeRequest } from './pair-close'
+import { relayLatencyTier } from './relay-latency'
+import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { deviceShape } from './remote-text'
-import { ControlError, IconAction, Pill, SetButton, SettingSwitch, Spin } from './controls'
+import { ControlError, IconAction, Pill, SetButton, SettingSwitch } from './controls'
 import { GroupNote, ItemLine, ItemRow, Thing } from './rows'
+import {
+  SettingsDialogBody,
+  SettingsDialogContent,
+  SettingsDialogFooter,
+  SettingsDialogHeader,
+} from './settings-dialog'
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
   event.nativeEvent.isComposing || event.keyCode === 229
@@ -168,7 +184,124 @@ export function InlineHostName({
   )
 }
 
-/** Add host, at the end of the list's heading. */
+/**
+ * Secondary header action in Settings › Computers: directly opens the local Remote Access
+ * add-device QR modal, or guides enabling Remote Access first in a single seamless flow.
+ */
+export function ConnectPhoneButton() {
+  const { t } = useTranslation(['settings', 'common'])
+  const [open, setOpen] = useState(false)
+  const [round, setRound] = useState(0)
+  const [enabling, setEnabling] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<ConfirmHandle>(null)
+  const remoteEnabled = useSettingsStore((s) => s.settings.remote.enabled)
+  const remoteStatus = useRemoteStore((s) => s.status)
+
+  const handleOpen = (): void => {
+    setError(null)
+    setEnabling(false)
+    setRound((n) => n + 1)
+    setOpen(true)
+  }
+
+  const enableRemote = async (): Promise<void> => {
+    setEnabling(true)
+    setError(null)
+    try {
+      await window.kettu.settings.update({ remote: { enabled: true } })
+    } catch (err) {
+      setError(errorMessage(err))
+      setEnabling(false)
+    }
+  }
+
+  const ready = remoteEnabled && remoteStatus?.state === 'on'
+  const failed = remoteEnabled && remoteStatus?.state === 'failed'
+  const starting = (remoteEnabled || enabling) && !ready && !failed
+
+  return (
+    <>
+      <SetButton
+        ref={trigger}
+        variant="secondary"
+        icon={<Icon icon={QrCodeIcon} size={14} />}
+        onClick={handleOpen}
+      >
+        {t('hosts.connectPhone.button')}
+      </SetButton>
+      <HostScopeContext.Provider value={LOCAL_SCOPE}>
+        <Dialog
+          open={open}
+          onOpenChange={(next, details) => {
+            if (next) return setOpen(true)
+            const action = closeRequest(confirmRef.current !== null, details.reason)
+            if (action === 'reject') confirmRef.current?.reject()
+            else if (action === 'close') setOpen(false)
+          }}
+        >
+          {ready ? (
+            <PairFlow
+              key={round}
+              open={open}
+              confirmRef={confirmRef}
+              onNewCode={() => setRound((n) => n + 1)}
+              onDone={() => setOpen(false)}
+            />
+          ) : (
+            <SettingsDialogContent finalFocus={trigger} className="sm:max-w-115">
+              <SettingsDialogHeader title={t('hosts.connectPhone.title')}>
+                {t('hosts.connectPhone.description')}
+              </SettingsDialogHeader>
+              <SettingsDialogBody>
+                {starting && (
+                  <div role="status" className="kettu-sd__waiting">
+                    <TurnDots phase="working" className="size-3.5" />
+                    <span className="kettu-sd__waiting-text">
+                      {t('hosts.connectPhone.starting')}
+                    </span>
+                  </div>
+                )}
+                {failed && <p className="kettu-sd__error">{t('hosts.connectPhone.failed')}</p>}
+                {error && <p className="kettu-sd__error">{error}</p>}
+              </SettingsDialogBody>
+              <SettingsDialogFooter>
+                <DialogClose render={<SetButton size="md" variant="ghost" />}>
+                  {t('common:actions.cancel')}
+                </DialogClose>
+                {failed ? (
+                  <SetButton
+                    size="md"
+                    variant="primary"
+                    onClick={() => {
+                      setOpen(false)
+                      openSettings('remote')
+                    }}
+                  >
+                    {t('hosts.connectPhone.openRemote')}
+                  </SetButton>
+                ) : (
+                  <SetButton
+                    size="md"
+                    variant="primary"
+                    disabled={starting}
+                    icon={starting ? <TurnDots phase="working" className="size-3" /> : undefined}
+                    onClick={() => void enableRemote()}
+                  >
+                    {t('hosts.connectPhone.enableAction')}
+                  </SetButton>
+                )}
+              </SettingsDialogFooter>
+            </SettingsDialogContent>
+          )}
+        </Dialog>
+      </HostScopeContext.Provider>
+    </>
+  )
+}
+
+/** Add computer, at the end of the list's heading. */
 export function AddHostButton() {
   const { t } = useTranslation('settings')
   const keyFailed = useHostsStore((s) => s.status?.keyFailed === true)
@@ -186,6 +319,47 @@ export function AddHostButton() {
         {t('hosts.add.button')}
       </SetButton>
       <AddHostDialog open={open} onOpenChange={setOpen} finalFocus={trigger} />
+    </>
+  )
+}
+
+/** Compact live route pill for an online host, plus a Dual relay badge when both relays exist. */
+export function HostRoutePill({
+  host,
+  showDual = true,
+}: {
+  host: HostStatus
+  showDual?: boolean
+}) {
+  const { t } = useTranslation('settings')
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
+  const badge = hostRouteBadge(t, host, relayNodes)
+  const dual = showDual && hostHasDualRelay(host, mainRelayUrl)
+  if (!badge && !dual) return null
+  const tier = badge ? relayLatencyTier(badge.rtt) : null
+  const ms = tier !== null && badge?.rtt != null ? Math.round(badge.rtt) || 0 : null
+  return (
+    <>
+      {badge && (
+        <Pill tone={badge.tone}>
+          <span className="k-relay-node__status">
+            {badge.label}
+            {ms !== null && tier !== null && (
+              <>
+                {' '}
+                <span className="k-relay-node__sep" aria-hidden="true">
+                  ·
+                </span>{' '}
+                <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
+                  {t('remote.relay.rtt', { ms })}
+                </span>
+              </>
+            )}
+          </span>
+        </Pill>
+      )}
+      {dual && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
     </>
   )
 }
@@ -219,7 +393,7 @@ export function HostState({
   }
   return (
     <span className="k-end">
-      {state === 'connecting' && <Spin />}
+      {state === 'connecting' && <TurnDots phase="working" className="size-3" />}
       <Pill className={className}>{text}</Pill>
     </span>
   )
@@ -303,6 +477,13 @@ export function HostRow({ host }: { host: HostStatus }) {
   const selfVersion = useHostsStore((s) => s.status?.self.version ?? null)
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const displayName = hostDisplayName(host)
+  const dual = hostHasDualRelay(host, mainRelayUrl)
+  const routePrefNote =
+    dual && host.relayRoute && host.relayRoute !== 'auto'
+      ? hostRelayRouteLabel(t, host.relayRoute)
+      : null
+  const baseLine = hostRowLine(t, host, selfVersion, mainRelayUrl)
+  const line = [baseLine, routePrefNote].filter((part): part is string => !!part).join(' \u00b7 ')
   const saveDisplayName = async (draft: string): Promise<string | null> => {
     const next = nextHostDisplayName(host.displayName, host.name, draft)
     if (!next.changed) return null
@@ -320,13 +501,18 @@ export function HostRow({ host }: { host: HostStatus }) {
           placeholder={host.name}
           label={t('hosts.rename.host', { name: displayName })}
           className="k-host-title"
-          after={<HostFleetUpdatePill hostId={host.id} />}
+          after={
+            <>
+              <HostRoutePill host={host} />
+              <HostFleetUpdatePill hostId={host.id} />
+            </>
+          }
           onSave={saveDisplayName}
         />
       }
       right={<HostEnd host={host} />}
     >
-      <ItemLine>{hostRowLine(t, host, selfVersion, mainRelayUrl)}</ItemLine>
+      <ItemLine>{line}</ItemLine>
     </ItemRow>
   )
 }
@@ -353,7 +539,7 @@ export function OtherAccountHosts({ count }: { count: number }) {
 export function HostsLoading() {
   return (
     <div className="ui-sg-row">
-      <Spin />
+      <TurnDots phase="working" className="size-3.5" />
     </div>
   )
 }

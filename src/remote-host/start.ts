@@ -27,7 +27,12 @@ import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
-import { parseSshAddress, parseSshManageAction, type SshManageResult } from '@shared/remote/hosts'
+import {
+  isHostRelayRoute,
+  parseSshAddress,
+  parseSshManageAction,
+  type SshManageResult,
+} from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import { PUSH_URL } from '@shared/remote/push'
 import {
@@ -1381,6 +1386,11 @@ export function startRemoteHost(
       case 'remote-host:host-addresses':
         if (typeof message.id === 'string' && Array.isArray(message.addresses)) {
           withClient((c) => c.setAddresses(message.id, uniqueAddresses(message.addresses)))
+        }
+        break
+      case 'remote-host:host-relay-route':
+        if (typeof message.id === 'string' && isHostRelayRoute(message.route)) {
+          withClient((c) => c.setHostRelayRoute(message.id, message.route))
         }
         break
       case 'remote-host:remove-host':

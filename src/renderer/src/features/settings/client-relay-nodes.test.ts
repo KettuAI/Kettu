@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import enSettings from '@shared/locales/en/settings.json'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
 import type { ClientRelayNodes } from '@shared/remote/hosts'
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -25,7 +26,8 @@ vi.mock('react-i18next', async (importOriginal) => {
   }
 })
 
-import { ClientRelayNodesCard } from './client-relay-nodes'
+import { ClientRelayNodesCard, ClientRelayNodesSummary } from './client-relay-nodes'
+import { officialRelayPreference, summarizeOfficialRelay } from './relay-ui-model'
 import {
   RELAY_LATENCY_LOW_MAX_MS,
   RELAY_LATENCY_MEDIUM_MAX_MS,
@@ -93,8 +95,88 @@ describe('relayLatencyTier', () => {
   })
 })
 
-describe('ClientRelayNodesCard latency coloring', () => {
-  it('colors only the measured millisecond value while keeping In use and Standby status independent', () => {
+describe('official-only relay preference helpers and compact summary', () => {
+  it('normalizes legacy own-relay global preferences back to auto', () => {
+    expect(officialRelayPreference('auto')).toBe('auto')
+    expect(officialRelayPreference('official:sh-1')).toBe('official:sh-1')
+    expect(officialRelayPreference('own:https://relay.example.com')).toBe('auto')
+    expect(officialRelayPreference('invalid')).toBe('auto')
+  })
+
+  it('summarizes active or fastest official region in automatic mode and pinned region in manual mode', () => {
+    const nodes: ClientRelayNodes = {
+      preference: 'auto',
+      own: [{ origin: 'https://relay.home.example', rtt: 10, inUse: true }],
+      official: [
+        { id: 'bj-1', url: 'https://bj-1.relay.kettu.sh', name: 'Beijing', rtt: 37, inUse: false },
+        { id: 'sh-1', url: 'https://sh-1.relay.kettu.sh', name: 'Shanghai', rtt: 16, inUse: false },
+        { id: 'hk-1', url: 'https://hk-1.relay.kettu.sh', name: 'Hong Kong', rtt: 311, inUse: false },
+      ],
+    }
+
+    // Automatic picks fastest measured official node when none is currently inUse.
+    expect(summarizeOfficialRelay(nodes)).toEqual({
+      mode: 'auto',
+      activePreference: 'auto',
+      activeNode: nodes.official[1],
+    })
+
+    // Automatic prefers whichever official node is actively inUse.
+    const withInUse: ClientRelayNodes = {
+      ...nodes,
+      official: [
+        nodes.official[0]!,
+        nodes.official[1]!,
+        { ...nodes.official[2]!, inUse: true },
+      ],
+    }
+    expect(summarizeOfficialRelay(withInUse).activeNode?.id).toBe('hk-1')
+
+    // Manual official region pins to that region.
+    expect(summarizeOfficialRelay(nodes, 'official:bj-1')).toEqual({
+      mode: 'manual',
+      activePreference: 'official:bj-1',
+      activeNode: nodes.official[0],
+    })
+
+    // Legacy own-relay global preference falls back cleanly to automatic official routing.
+    expect(summarizeOfficialRelay(nodes, 'own:https://relay.home.example').mode).toBe('auto')
+  })
+
+  it('renders a single compact summary row with probe and Change region trigger and never leaks official domains or own relays', () => {
+    const nodes: ClientRelayNodes = {
+      preference: 'auto',
+      own: [{ origin: 'https://relay.home.example', rtt: 14, inUse: true }],
+      official: [
+        { id: 'sh-1', url: 'https://sh-1.relay.kettu.sh', name: 'Shanghai', rtt: 16, inUse: true },
+        { id: 'bj-1', url: 'https://bj-1.relay.kettu.sh', name: 'Beijing', rtt: 37, inUse: false },
+      ],
+    }
+
+    const html = renderToStaticMarkup(
+      createElement(ClientRelayNodesSummary, {
+        nodes,
+        onSelect: () => {},
+        onMeasure: async () => {},
+      }),
+    )
+
+    expect(html).toContain('Automatic')
+    expect(html).toContain('Shanghai')
+    expect(html).toContain('16 ms')
+    expect(html).toContain('Test speeds')
+    expect(html).toContain('Change region…')
+    // Must stay a compact 1-row summary (no inline radio list rendered before opening the modal).
+    expect(html).not.toContain('role="radiogroup"')
+    // Must never leak official hostnames/IPs or mix in own relays.
+    expect(html).not.toContain('sh-1.relay.kettu.sh')
+    expect(html).not.toContain('bj-1.relay.kettu.sh')
+    expect(html).not.toContain('relay.home.example')
+  })
+})
+
+describe('ClientRelayNodesCard official-only radio list and latency coloring', () => {
+  it('excludes own relays completely, shows Automatic (Recommended), and colors only official RTT values', () => {
     const nodes: ClientRelayNodes = {
       preference: 'auto',
       own: [
@@ -152,12 +234,33 @@ describe('ClientRelayNodesCard latency coloring', () => {
           rtt: null,
           inUse: true,
         },
+        {
+          id: 'us-1',
+          url: 'https://us-1.relay.kettu.sh',
+          name: 'Los Angeles',
+          rtt: 320,
+          inUse: true,
+        },
       ],
     }
 
     const html = renderToStaticMarkup(
       createElement(ClientRelayNodesCard, { nodes, onSelect: () => {} }),
     )
+
+    // Automatic row carries Recommended pill.
+    const autoRow = extractRow(html, 'Automatic')
+    expect(autoRow).toContain('Recommended')
+    expect(autoRow).toContain('aria-checked="true"')
+
+    // Own relays must NEVER appear in the global official relay radio list.
+    expect(html).not.toContain('relay.example.com')
+    expect(html).not.toContain('slow-own.example.com')
+
+    // Official raw hostnames must NEVER leak into the UI.
+    expect(html).not.toContain('bj-1.relay.kettu.sh')
+    expect(html).not.toContain('gz-1.relay.kettu.sh')
+    expect(html).not.toContain('hk-1.relay.kettu.sh')
 
     // In use with low latency: green status indicator (data-tone="ok") + low latency tier on ms only.
     const beijing = extractRow(html, 'Beijing')
@@ -168,10 +271,10 @@ describe('ClientRelayNodesCard latency coloring', () => {
     )
 
     // In use with high latency: connection pill stays green (data-tone="ok"), latency value is red (high).
-    const slowOwn = extractRow(html, 'slow-own.example.com')
-    expect(slowOwn).toContain('<span class="ui-ss-badge" data-tone="ok">')
-    expect(slowOwn).toContain('In use')
-    expect(slowOwn).toContain(
+    const losAngeles = extractRow(html, 'Los Angeles')
+    expect(losAngeles).toContain('<span class="ui-ss-badge" data-tone="ok">')
+    expect(losAngeles).toContain('In use')
+    expect(losAngeles).toContain(
       '<span class="k-num k-relay-node__latency" data-latency-tier="high">320 ms</span>',
     )
 
@@ -190,14 +293,6 @@ describe('ClientRelayNodesCard latency coloring', () => {
     expect(tokyo).not.toContain('data-tone=')
     expect(tokyo).toContain(
       '<span class="k-num k-relay-node__latency" data-latency-tier="medium">150 ms</span>',
-    )
-
-    // Own relay standby with medium latency follows the same rule.
-    const ownRelay = extractRow(html, 'relay.example.com')
-    expect(ownRelay).toContain('<span class="ui-ss-badge">')
-    expect(ownRelay).not.toContain('data-tone=')
-    expect(ownRelay).toContain(
-      '<span class="k-num k-relay-node__latency" data-latency-tier="medium">180 ms</span>',
     )
 
     // Standby with high latency: pill stays neutral, latency value is red (high).
@@ -257,6 +352,29 @@ describe('ClientRelayNodesCard latency coloring', () => {
       '<span class="k-num k-relay-node__latency" data-latency-tier="low">0 ms</span>',
     )
     expect(local).not.toContain('-0 ms')
+  })
+
+  it('keeps en and zh-CN official relay modal and routing copy synchronized', () => {
+    for (const locale of [
+      enSettings as Record<string, unknown>,
+      zhSettings as Record<string, unknown>,
+    ]) {
+      for (const key of [
+        'hosts.relayNodes.group',
+        'hosts.relayNodes.description',
+        'hosts.relayNodes.changeRegion',
+        'hosts.relayNodes.probing',
+        'hosts.relayNodes.reprobe',
+        'hosts.relayNodes.recommended',
+        'hosts.relayNodes.modalTitle',
+        'hosts.relayNodes.modalDescription',
+        'hosts.relayNodes.modalPerHostNote',
+      ]) {
+        const resolved = lookup(locale, key)
+        expect(resolved, `missing locale key "${key}"`).not.toBe(key)
+        expect(resolved.trim().length).toBeGreaterThan(0)
+      }
+    }
   })
 
   it('binds latency tiers to semantic CSS tokens in affect.css', () => {
