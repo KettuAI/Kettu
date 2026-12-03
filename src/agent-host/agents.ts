@@ -5382,14 +5382,18 @@ export class AgentManager {
   }
 
   /**
-   * Google Antigravity's quota groups, read via a single `agy -p "/usage"` call.
-   * Respects version gates and full multi-account file isolation:
+   * Google Antigravity's quota groups, read via `agy usage --json` (1.5.22+) with automatic
+   * fallback to `agy -p "/usage" --output-format json` on older CLI versions.
+   * Respects version gates, busy-session deferral, and full multi-account file isolation:
    * - Added isolated accounts run with `sanitizeAgyIsolatedEnv`, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
-   *   and `HOME`/`USERPROFILE` pointing at their own folder, and never spawn `agy -p` when no local
+   *   and `HOME`/`USERPROFILE` pointing at their own folder, and never spawn `agy` when no local
    *   token file is present or when `agy < 1.5.16`.
    * - The default account strips `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` so it continues reading the
-   *   system keyring, and probes sign-in via a hidden ACP session first when unknown so `agy -p`
-   *   never opens a browser window on a signed-out account.
+   *   system keyring, and probes sign-in via a hidden ACP session first when unknown so signed-out
+   *   accounts never trigger a browser window on older `agy` versions.
+   * - Non-forced reads stay deferred while sessions sharing the same account home are busy,
+   *   because `agy usage --json` still starts the embedded language server and runs startup
+   *   interrupted-conversation recovery (`antigravity-cli#1884`, verified on `agy 1.5.23`).
    */
   private async readAntigravityLimits(slot: Slot, force = false, probePlan = false): Promise<void> {
     await slot.h.binaryVersionAsked
@@ -5415,7 +5419,8 @@ export class AgentManager {
       await this.releaseAfterAntigravitySwitch(slot)
     }
     // Re-check after async preflight steps so a turn that began while waiting never collides with
-    // spawning `agy -p "/usage"` on the same account home (upstream antigravity-cli#1884).
+    // spawning `agy usage --json` / `agy -p "/usage"` on the same account home (upstream
+    // antigravity-cli#1884 still affects `agy usage --json` on 1.5.23).
     if (!force && this.antigravityBusy(slot)) {
       this.deferAntigravityLimits(slot)
       return
@@ -5454,8 +5459,8 @@ export class AgentManager {
     const baseEnv = { ...this.startEnv(slot), ...command.env }
     const env = ownHome ? withHome(baseEnv, ownHome, this.deps.platform) : baseEnv
     await mkdir(this.deps.reportsDir, { recursive: true })
-    // Re-check right before spawning `agy -p "/usage"` in case a session became busy while
-    // `askAntigravitySignIn` or `mkdir` was awaiting (upstream antigravity-cli#1884).
+    // Re-check right before spawning `agy usage --json` / `agy -p "/usage"` in case a session
+    // became busy while `askAntigravitySignIn` or `mkdir` was awaiting (antigravity-cli#1884).
     if (!force && this.antigravityBusy(slot)) {
       this.deferAntigravityLimits(slot)
       return
@@ -5472,6 +5477,7 @@ export class AgentManager {
           cwd: this.deps.reportsDir,
           platform: this.deps.platform,
           timeoutMs: 30_000,
+          version,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         },
         now,
