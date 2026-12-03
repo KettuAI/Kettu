@@ -3,6 +3,7 @@
 import type { Project } from '@shared/agent-host'
 import {
   WORKTREE_DEFAULT_REPO_LIMIT,
+  type BranchList,
   type GitStatus,
   type ProjectRepositorySource,
   type RepositorySummary,
@@ -133,4 +134,128 @@ export function resolveSelectedWorktreeRepos(
   return candidates
     .filter((item) => userPicked.some((picked) => sameRepoPath(picked, item.path)))
     .map((item) => item.path)
+}
+
+/**
+ * Looks up a live, non-unborn `GitStatus` for `repoPath` from the Git store map, tolerating path
+ * normalization differences (such as trailing slashes or Windows drive casing).
+ */
+export function findWorktreeStatus(
+  statusMap: Readonly<Record<string, GitStatus>> | undefined,
+  repoPath: string | null | undefined,
+): GitStatus | null {
+  if (!statusMap || !repoPath) return null
+  const direct = statusMap[repoPath]
+  if (direct) return direct.repo && direct.head.oid ? direct : null
+  for (const [key, status] of Object.entries(statusMap)) {
+    if (sameRepoPath(key, repoPath)) {
+      return status.repo && status.head.oid ? status : null
+    }
+  }
+  return null
+}
+
+/**
+ * Resolves which repository supplies the worktree base-branch list and default base:
+ * - Classic single-repository projects use `projectPath`.
+ * - Multi-repository projects resolve strictly from `selectedRepos` (never an unchecked
+ *   primary/root repository): `null` when none are checked, the sole checked repository when one
+ *   is checked, or the deepest checked repository containing `projectPath` (falling back to the
+ *   first checked repository) when multiple are checked.
+ */
+export function resolveWorktreeBaseRepo({
+  projectPath,
+  multiRepo,
+  selectedRepos,
+}: {
+  projectPath: string | null | undefined
+  multiRepo: boolean
+  selectedRepos: readonly string[]
+}): string | null {
+  if (!multiRepo) return projectPath || null
+  if (selectedRepos.length === 0) return null
+  if (selectedRepos.length === 1) return selectedRepos[0]!
+  if (projectPath) {
+    let best: string | null = null
+    let bestLen = -1
+    for (const repo of selectedRepos) {
+      if (isPathWithinRepo(projectPath, repo)) {
+        const len = normalizeRepoPathKey(repo).length
+        if (len > bestLen) {
+          best = repo
+          bestLen = len
+        }
+      }
+    }
+    if (best) return best
+  }
+  return selectedRepos[0]!
+}
+
+export interface WorktreeBaseInfo {
+  /** Default base branch name, detached commit oid, or `'HEAD'` when detached without a live oid. */
+  current: string | null
+  /** True when the default base is a detached HEAD commit rather than a named branch. */
+  detached: boolean
+}
+
+/**
+ * Resolves the default base ref for `repoPath` from live status, loaded `git.branches` data, or
+ * candidate summary metadata. Returns `{ current: null, detached: false }` when no target
+ * repository is active.
+ */
+export function resolveWorktreeBaseInfo({
+  repoPath,
+  status,
+  candidates,
+  list,
+}: {
+  repoPath: string | null
+  status: GitStatus | null
+  candidates?: readonly WorktreeRepoCandidate[]
+  list?: BranchList | null
+}): WorktreeBaseInfo {
+  if (!repoPath) return { current: null, detached: false }
+  if (status?.repo && status.head.oid) {
+    return {
+      current: status.head.branch ?? status.head.oid,
+      detached: !status.head.branch,
+    }
+  }
+  if (list) {
+    const currentBranch = list.branches.find((b) => b.current)
+    if (currentBranch) return { current: currentBranch.name, detached: false }
+    return { current: 'HEAD', detached: true }
+  }
+  const candidate = candidates?.find((item) => sameRepoPath(item.path, repoPath))
+  if (candidate?.branch) return { current: candidate.branch, detached: false }
+  return { current: 'HEAD', detached: true }
+}
+
+export interface WorktreeBaseGroup {
+  value: 'local' | 'remote'
+  items: string[]
+}
+
+/**
+ * Builds the local and remote branch groups shown in the worktree base picker, placing `current`
+ * first among local branches and keeping any custom picked `base` visible.
+ */
+export function buildWorktreeBaseGroups(
+  list: BranchList,
+  current: string | null,
+  base: string | null,
+): WorktreeBaseGroup[] {
+  const known = new Set<string>()
+  for (const b of list.branches) known.add(b.name)
+  for (const b of list.remoteBranches) known.add(b.name)
+  // The current branch or commit first, then the others by their last commit.
+  const local = list.branches.map((b) => b.name).filter((name) => name !== current)
+  if (current) local.unshift(current)
+  if (base && base !== current && !known.has(base)) local.push(base)
+  const remote = list.remoteBranches.map((b) => b.name).filter((name) => !local.includes(name))
+  return [
+    { value: 'local', items: local },
+    { value: 'remote', items: remote },
+  ]
 }

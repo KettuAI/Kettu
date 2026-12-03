@@ -2,14 +2,15 @@ import { useMemo } from 'react'
 import type { Project } from '@shared/agent-host'
 import type { GitStatus } from '@shared/git'
 import { useGitStore } from '@renderer/stores/git'
-import { collectWorktreeRepoCandidates, type WorktreeRepoCandidate } from './worktree-repos'
+import {
+  collectWorktreeRepoCandidates,
+  findWorktreeStatus,
+  type WorktreeRepoCandidate,
+} from './worktree-repos'
 
 /** The project's status when it can have a worktree: a repository with at least one commit. */
 export function useWorktreeStatus(projectPath: string): GitStatus | null {
-  return useGitStore((s) => {
-    const status = s.status[projectPath]
-    return status?.repo && status.head.oid ? status : null
-  })
+  return useGitStore((s) => findWorktreeStatus(s.status, projectPath))
 }
 
 /** Valid Git repositories in a multi-repo or plain-folder project eligible for a task-folder worktree. */
