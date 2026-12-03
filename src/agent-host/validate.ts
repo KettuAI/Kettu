@@ -4,11 +4,15 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 
 import { START_MODE_CHARS } from '@shared/agents'
 import {
+  isPinnedSessionSortMode,
+  isSessionSortMode,
   MAX_PINNED_MODELS,
+  MAX_SESSION_ORDER,
   THOUGHT_TRANSLATE_MAX_CHARS,
   type AgentInstallMethod,
   type HostMethod,
   type HostParams,
+  type PinnedSessionSortMode,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
 import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
@@ -2888,6 +2892,49 @@ export function createValidators(platform: Platform): Validators {
       return {
         path: absolutePath(o, 'path', platform),
         before: o.before === null ? null : absolutePath(o, 'before', platform),
+      }
+    },
+    'projects.setSessionSort': (params) => {
+      const o = fields(params)
+      const pinned = o.pinned === undefined ? undefined : flag(o, 'pinned')
+      const rawSort = o.sort
+      let sort: PinnedSessionSortMode
+      let path: string | null | undefined
+      if (pinned === true) {
+        if (o.path !== undefined) throw invalidParams('path must be omitted when pinned is true')
+        if (!isPinnedSessionSortMode(rawSort)) {
+          throw invalidParams('sort must be one of pin, activity, created, name, custom')
+        }
+        sort = rawSort
+      } else {
+        if (!isSessionSortMode(rawSort)) {
+          throw invalidParams('sort must be one of activity, created, name, custom')
+        }
+        sort = rawSort
+        path = o.path === null ? null : absolutePath(o, 'path', platform)
+      }
+      let order: string[] | undefined
+      if (o.order !== undefined) {
+        if (!Array.isArray(o.order) || o.order.length > MAX_SESSION_ORDER) {
+          throw invalidParams(`order must be an array of at most ${MAX_SESSION_ORDER} ids`)
+        }
+        const seen = new Set<string>()
+        order = []
+        for (const entry of o.order) {
+          if (typeof entry !== 'string' || entry.length === 0 || entry.length > 200) {
+            throw invalidParams('each order entry must be a non-empty string up to 200 chars')
+          }
+          if (!seen.has(entry)) {
+            seen.add(entry)
+            order.push(entry)
+          }
+        }
+      }
+      return {
+        ...(path !== undefined ? { path } : {}),
+        ...(pinned !== undefined ? { pinned } : {}),
+        sort,
+        ...(order !== undefined ? { order } : {}),
       }
     },
     'projects.noProject': none,

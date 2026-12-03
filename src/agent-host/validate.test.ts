@@ -761,6 +761,31 @@ describe('createValidators', () => {
     rejects(() => windows['projects.move']({ path: '/a', before: null }))
   })
 
+  it('validates session sort mode and custom order lists for project, No project, and Pinned groups', () => {
+    const setSort = posix['projects.setSessionSort']
+    expect(setSort({ path: '/repo', sort: 'created' })).toEqual({ path: '/repo', sort: 'created' })
+    expect(setSort({ path: '/repo', sort: 'custom', order: ['s2', 's1', 's2'] })).toEqual({
+      path: '/repo',
+      sort: 'custom',
+      order: ['s2', 's1'],
+    })
+    expect(setSort({ path: null, sort: 'name' })).toEqual({ path: null, sort: 'name' })
+    expect(setSort({ pinned: true, sort: 'pin' })).toEqual({ pinned: true, sort: 'pin' })
+    expect(setSort({ pinned: true, sort: 'custom', order: ['p1', 'p2'] })).toEqual({
+      pinned: true,
+      sort: 'custom',
+      order: ['p1', 'p2'],
+    })
+    rejects(() => setSort({ path: '/repo', sort: 'pin' }))
+    rejects(() => setSort({ path: null, sort: 'pin' }))
+    rejects(() => setSort({ pinned: true, path: '/repo', sort: 'custom' }))
+    rejects(() => setSort({ path: 'relative', sort: 'activity' }))
+    rejects(() => setSort({ path: '/repo', sort: 'invalid' }))
+    rejects(() => setSort({ path: '/repo', sort: 'custom', order: [''] }))
+    rejects(() => setSort({ path: '/repo', sort: 'custom', order: 's1' }))
+    rejects(() => windows['projects.setSessionSort']({ path: '/repo', sort: 'activity' }))
+  })
+
   it('validates display names and source folder lists when updating a project', () => {
     const update = posix['projects.update']
     expect(update({ path: '/a', name: 'My App', folders: ['/a', '/b'] })).toEqual({

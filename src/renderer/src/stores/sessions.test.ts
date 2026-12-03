@@ -15,9 +15,12 @@ import {
   projectGroupSummaries,
   projectSessionTree,
   projectSummaries,
+  reorderRowIds,
   sessionTree,
   sidebarTabStop,
+  sortedSidebarRows,
   useSessionsStore,
+  visibleOrder,
 } from './sessions'
 
 function makeSummary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -474,5 +477,97 @@ describe('groupSessionTree', () => {
     const list = projectGroupSummaries(byId, project('/proj/b'), null, [])
     const tree = groupSessionTree(list, project('/proj/b'), null, [])
     expect(tree.map((node) => node.summary.id)).toEqual(['elsewhere'])
+  })
+})
+
+describe('session sorting and reordering', () => {
+  const sA = makeSummary('s-a', { title: 'Beta', createdAt: 100, updatedAt: 500 })
+  const sB = makeSummary('s-b', { title: 'Alpha', createdAt: 300, updatedAt: 200 })
+  const sC = makeSummary('s-c', { title: 'Gamma', createdAt: 200, updatedAt: 400 })
+  const sNew = makeSummary('s-new', { title: 'Delta', createdAt: 900, updatedAt: 900 })
+  const byId = Object.fromEntries([sA, sB, sC].map((s) => [s.id, s]))
+  const nodes = sessionTree(byId, '/proj/a')
+
+  it('sorts rows by activity, created date, and natural name', () => {
+    expect(sortedSidebarRows(nodes, [], 'activity').map((r) => r.id)).toEqual(['s-a', 's-c', 's-b'])
+    expect(sortedSidebarRows(nodes, [], 'created').map((r) => r.id)).toEqual(['s-b', 's-c', 's-a'])
+    expect(sortedSidebarRows(nodes, [], 'name', undefined, 'top', 'en').map((r) => r.id)).toEqual([
+      's-b',
+      's-a',
+      's-c',
+    ])
+  })
+
+  it('keeps custom order stable on activity updates and places new sessions at the top for projects', () => {
+    const customOrder = ['s-c', 's-b', 's-a']
+    const updatedById = {
+      ...byId,
+      's-a': { ...sA, updatedAt: 9999 },
+      's-new': sNew,
+    }
+    const updatedNodes = sessionTree(updatedById, '/proj/a')
+    expect(
+      sortedSidebarRows(updatedNodes, [], 'custom', customOrder, 'top').map((r) => r.id),
+    ).toEqual(['s-new', 's-c', 's-b', 's-a'])
+  })
+
+  it('appends newly pinned rows at the bottom when the Pinned group uses custom sort', () => {
+    const p1 = makeSummary('p1', { pinnedAt: 10, updatedAt: 50 })
+    const p2 = makeSummary('p2', { pinnedAt: 20, updatedAt: 90 })
+    const p3 = makeSummary('p3', { pinnedAt: 30, updatedAt: 10 })
+    const pinNodes = pinnedTree({ p1, p2, p3 })
+    expect(
+      sortedSidebarRows(pinNodes, [], 'custom', ['p2', 'p1'], 'bottom').map((r) => r.id),
+    ).toEqual(['p2', 'p1', 'p3'])
+  })
+
+  it('computes reordered IDs and rejects invalid or no-op moves', () => {
+    expect(reorderRowIds(['a', 'b', 'c'], 'c', 'a', 'before')).toEqual(['c', 'a', 'b'])
+    expect(reorderRowIds(['a', 'b', 'c'], 'a', 'b', 'after')).toEqual(['b', 'a', 'c'])
+    expect(reorderRowIds(['a', 'b', 'c'], 'a', 'b', 'before')).toBeNull()
+    expect(reorderRowIds(['a', 'b', 'c'], 'b', 'a', 'after')).toBeNull()
+    expect(reorderRowIds(['a', 'b', 'c'], 'a', 'a', 'before')).toBeNull()
+    expect(reorderRowIds(['a', 'b', 'c'], 'missing', 'a', 'before')).toBeNull()
+  })
+
+  it('reflects project, No project, and Pinned sort modes in visibleOrder', () => {
+    const p1 = makeSummary('p1', { pinnedAt: 10, updatedAt: 100 })
+    const p2 = makeSummary('p2', { pinnedAt: 20, updatedAt: 300 })
+    const np1 = makeSummary('np1', {
+      scratch: true,
+      projectPath: '/tmp/1',
+      createdAt: 10,
+      updatedAt: 500,
+    })
+    const np2 = makeSummary('np2', {
+      scratch: true,
+      projectPath: '/tmp/2',
+      createdAt: 99,
+      updatedAt: 100,
+    })
+    const allById = { ...byId, p1, p2, np1, np2 }
+    const proj: Project = {
+      path: '/proj/a',
+      name: 'a',
+      missing: false,
+      lastOpenedAt: 0,
+      sessionSort: 'custom',
+      sessionOrder: ['s-c', 's-a', 's-b'],
+    }
+    const order = visibleOrder(
+      { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
+      allById,
+      [proj],
+      {},
+      {
+        '': {
+          pinnedAt: null,
+          sessionSort: 'created',
+          pinnedSessionSort: 'custom',
+          pinnedSessionOrder: ['p2', 'p1'],
+        },
+      },
+    )
+    expect(order).toEqual(['p2', 'p1', 'np2', 'np1', 's-c', 's-a', 's-b'])
   })
 })

@@ -10423,6 +10423,101 @@ button.kettu-ctx__part-row:focus-visible {
   margin-top: 10px;
 }
 
+/* Sidebar Pinned section header with hover-revealed sort menu button. */
+.kettu-pinned-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 0 4px;
+}
+.kettu-pinned-head > .kettu-side-label.ui-as-side__label {
+  margin: 0;
+}
+.kettu-pinned-sort {
+  flex: none;
+  margin: -4px 4px -4px 0;
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.ui-as-app[data-collapsed] .kettu-pinned-sort {
+  display: none;
+}
+.kettu-pinned-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pinned-sort {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-pinned-sort {
+    opacity: 1;
+  }
+}
+
+/* Sidebar session and task rows being dragged to reorder within their group. */
+.kettu-sort-row {
+  position: relative;
+}
+.kettu-sort-row[data-dragging] {
+  opacity: 0.4;
+}
+.kettu-sort-row[data-dragging] .ui-as-chat-row__tools {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+.kettu-sort-row[data-drop]::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  z-index: 10;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--shell-accent);
+  pointer-events: none;
+}
+.kettu-sort-row[data-drop]::before {
+  content: '';
+  position: absolute;
+  z-index: 11;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-accent);
+  pointer-events: none;
+}
+.kettu-sort-row[data-drop][data-indent]::after {
+  left: 28px;
+}
+.kettu-sort-row[data-drop][data-indent]::before {
+  left: 24px;
+}
+.kettu-sort-row[data-drop]:not([data-indent])::after {
+  left: 8px;
+}
+.kettu-sort-row[data-drop]:not([data-indent])::before {
+  left: 4px;
+}
+.kettu-sort-row[data-drop='before']::after {
+  top: -1px;
+}
+.kettu-sort-row[data-drop='before']::before {
+  top: -3px;
+}
+.kettu-sort-row[data-drop='after']::after {
+  bottom: -1px;
+}
+.kettu-sort-row[data-drop='after']::before {
+  bottom: -3px;
+}
+body[data-sidebar-sorting] .ui-as-chat-row > .ui-as-chat-row__tools,
+body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
+  mask-image: none !important;
+}
+
 /* Settings › Computers: CPU and memory at a row's end, lined up as the agents' plan usage. */
 :is(.kettu-settings, .kettu-sd) .k-load-cols {
   display: inline-flex;

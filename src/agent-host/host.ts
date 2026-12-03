@@ -6700,6 +6700,20 @@ export class AgentHost {
           projects.matchPrimary(path),
           before === null ? null : projects.matchPrimary(before),
         ),
+      'projects.setSessionSort': ({ path, pinned, sort, order }) => {
+        if (pinned) {
+          projects.setPinnedSessionSort(sort, order)
+          return
+        }
+        if (sort === 'pin') {
+          throw invalidParams('pin sort is only valid for the pinned group')
+        }
+        if (path === null || path === undefined) {
+          projects.setNoProjectSessionSort(sort, order)
+          return
+        }
+        projects.setSessionSort(projects.matchPrimary(path), sort, order)
+      },
       'projects.noProject': () => projects.noProject(),
       'projects.worktreeSettings': ({ path }) =>
         projects.worktreeSettings(projects.match(path).path),
