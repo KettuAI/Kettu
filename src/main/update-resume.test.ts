@@ -201,6 +201,8 @@ describe('update-resume manifest storage', () => {
         { sessionId: 's1', waitingForUser: false },
         { sessionId: 's2', waitingForUser: false },
         { sessionId: 's2', waitingForUser: true },
+        { sessionId: 's3', waitingForUser: false, waitingBackground: true },
+        { sessionId: 's3', waitingForUser: false },
       ],
     })
     expect(saved).toBe(true)
@@ -213,6 +215,7 @@ describe('update-resume manifest storage', () => {
       sessions: [
         { sessionId: 's1', waitingForUser: false },
         { sessionId: 's2', waitingForUser: true },
+        { sessionId: 's3', waitingForUser: false, waitingBackground: true },
       ],
     })
     expect(isFreshUpdateResume(parsed!, now + UPDATE_RESUME_MAX_AGE_MS)).toBe(true)

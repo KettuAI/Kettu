@@ -5737,3 +5737,287 @@ describe('Bot folder work restart and dropped report guards (#3753)', () => {
     expect(next.status).toBe('running')
   })
 })
+
+describe('Bot work host-restart reconciliation for waitingBackground, waiting_user, paused, and orphaned work (#3851)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let clock: number
+  let workStates: Map<string, BotWorkSessionState>
+  const managers: BotManager[] = []
+
+  function makeManager(): BotManager {
+    const bridge: BotSessionBridge = {
+      ...sessions.bridge,
+      workState: (sessionId) => workStates.get(sessionId) ?? null,
+    }
+    const made = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: bridge,
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 5,
+    })
+    managers.push(made)
+    return made
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3851-'))
+    sessions = makeFakeSessionBridge()
+    clock = 2_000_000
+    workStates = new Map()
+  })
+
+  afterEach(async () => {
+    for (const made of managers.splice(0)) await made.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('resumes waitingBackground bot_work once with a background prompt, and holds when paused or awaiting user approval', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await first.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+    })
+    await first.sendMain({ botId: bot.id, text: 'Monitor tasks' })
+
+    const bgReq = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Background job',
+      prompt: 'Run async checks',
+    })
+    const approvalReq = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Approval job',
+      prompt: 'Edit config after confirmation',
+    })
+    // Simulate crash right after approvalReq requested permission, before BotManager saved waiting_user.
+    expect(bgReq.status).toBe('running')
+    expect(approvalReq.status).toBe('running')
+    await first.dispose()
+
+    // Restart host: bgReq was interrupted while waitingBackground (even with a prior turn end),
+    // and approvalReq was interrupted while waitingForUser.
+    clock += 5_000
+    workStates.set(bgReq.sessionId!, {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock + 1_000,
+      workPending: false,
+      interrupted: { at: clock - 1_000, reason: 'restart', waitingBackground: true },
+    })
+    workStates.set(approvalReq.sessionId!, {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+      interrupted: { at: clock - 1_000, reason: 'crash', waitingForUser: true },
+    })
+
+    const second = makeManager()
+    await second.load()
+    await vi.waitFor(async () => {
+      const list = await second.workOf(bot.id)
+      expect(list.find((r) => r.id === bgReq.id)?.interruptions).toBe(1)
+      expect(list.find((r) => r.id === approvalReq.id)?.status).toBe('waiting_user')
+    })
+
+    const list2 = await second.workOf(bot.id)
+    const settledBg = list2.find((r) => r.id === bgReq.id)!
+    const settledApproval = list2.find((r) => r.id === approvalReq.id)!
+    expect(settledBg.status).toBe('running')
+    expect(settledBg.cutAt).toBeUndefined()
+    const bgSent = sessions.sent.filter((s) => s.sessionId === bgReq.sessionId)
+    expect(bgSent).toHaveLength(1)
+    expect(bgSent[0]!.text).toContain('waiting on background tasks or subagents')
+
+    // waitingForUser work must NEVER auto-resume; stays waiting_user even when opened or dismissed unfinished.
+    expect(settledApproval.status).toBe('waiting_user')
+    expect(settledApproval.interruptions).toBeUndefined()
+    expect(sessions.sent.some((s) => s.sessionId === approvalReq.sessionId)).toBe(false)
+
+    await second.onLocalSessionUpdate({
+      sessionId: approvalReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+      interrupted: { at: clock - 1_000, reason: 'crash', waitingForUser: true },
+    })
+    expect((await second.workOf(bot.id)).find((r) => r.id === approvalReq.id)?.status).toBe(
+      'waiting_user',
+    )
+
+    // Dismissing without finishing (lastTurnEndedAt === null) also keeps waiting_user rather than delivering.
+    await second.onLocalSessionUpdate({
+      sessionId: approvalReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+      interrupted: null,
+    })
+    expect((await second.workOf(bot.id)).find((r) => r.id === approvalReq.id)?.status).toBe(
+      'waiting_user',
+    )
+
+    // Explicit user resume transitions waiting_user -> running -> delivered cleanly.
+    await second.onLocalSessionUpdate({
+      sessionId: approvalReq.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+      interrupted: null,
+    })
+    expect((await second.workOf(bot.id)).find((r) => r.id === approvalReq.id)?.status).toBe(
+      'running',
+    )
+    clock += 1_000
+    await second.onLocalSessionUpdate({
+      sessionId: approvalReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      interrupted: null,
+    })
+    expect((await second.workOf(bot.id)).find((r) => r.id === approvalReq.id)?.status).toBe(
+      'delivered',
+    )
+
+    // Pause the Bot before another restart while a running work request is active: must wait_user without auto-resuming.
+    const pausedReq = await second.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Paused job',
+      prompt: 'Work before pause',
+    })
+    await second.setPaused(bot.id, true)
+    await second.dispose()
+
+    clock += 5_000
+    workStates.set(pausedReq.sessionId!, {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+      interrupted: { at: clock - 1_000, reason: 'restart' },
+    })
+    // Mark bgReq as finished so only pausedReq is cut off.
+    workStates.set(bgReq.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock + 500,
+      workPending: false,
+    })
+
+    const sentBeforeThird = sessions.sent.length
+    const third = makeManager()
+    await third.load()
+    await vi.waitFor(async () => {
+      const list = await third.workOf(bot.id)
+      expect(list.find((r) => r.id === pausedReq.id)?.status).toBe('waiting_user')
+    })
+    expect(
+      sessions.sent.slice(sentBeforeThird).some((s) => s.sessionId === pausedReq.sessionId),
+    ).toBe(false)
+  })
+
+  it('reconciles orphaned missing local sessions and settled waiting_user requests cleanly on startup', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await first.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    await first.sendMain({ botId: bot.id, text: 'Run work' })
+
+    const orphanRunning = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Orphan running',
+      prompt: 'Task 1',
+    })
+    const orphanWaiting = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Orphan waiting',
+      prompt: 'Task 2',
+    })
+    await first.onLocalSessionUpdate({
+      sessionId: orphanWaiting.sessionId!,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      lastTurnEndedAt: null,
+    })
+    expect((await first.workOf(bot.id)).find((r) => r.id === orphanWaiting.id)?.status).toBe(
+      'waiting_user',
+    )
+    await first.dispose()
+
+    // Neither session exists in SessionManager after restart (workStates is empty -> workState returns null).
+    clock += 5_000
+    const second = makeManager()
+    await second.load()
+    await vi.waitFor(async () => {
+      const list = await second.workOf(bot.id)
+      expect(list.find((r) => r.id === orphanRunning.id)?.status).toBe('failed')
+      expect(list.find((r) => r.id === orphanWaiting.id)?.status).toBe('failed')
+    })
+
+    // Both concurrency slots are freed immediately, so new work runs instead of queueing.
+    const fresh = await second.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fresh task',
+      prompt: 'Task 3',
+    })
+    expect(fresh.status).toBe('running')
+
+    // Put fresh into waiting_user, then restart with its session already completed cleanly before restart.
+    await second.onLocalSessionUpdate({
+      sessionId: fresh.sessionId!,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      lastTurnEndedAt: null,
+    })
+    await second.dispose()
+
+    clock += 5_000
+    workStates.set(fresh.sessionId!, {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock - 1_000,
+      workPending: false,
+    })
+
+    const third = makeManager()
+    await third.load()
+    await vi.waitFor(async () => {
+      expect((await third.workOf(bot.id)).find((r) => r.id === fresh.id)?.status).toBe('delivered')
+    })
+  })
+})

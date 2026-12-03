@@ -2697,6 +2697,7 @@ export class AgentHost {
             archivedAt: summary.archivedAt,
             workPending: summary.workPending === true,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            interrupted: summary.interrupted ?? null,
           })
           this.syncBotWorking()
         },
@@ -2878,6 +2879,7 @@ export class AgentHost {
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             workPending: summary.workPending === true,
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,

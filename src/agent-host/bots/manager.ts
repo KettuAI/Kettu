@@ -112,6 +112,7 @@ import type {
   BotHandoffDispatchRef,
   BotTargetAccessEntry,
   FromSession,
+  SessionInterrupted,
   UserContent,
 } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
@@ -183,6 +184,9 @@ const PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS = 3_000
 
 const RESUME_PROMPT =
   'The computer this session runs on went to sleep, shut down or lost its connection while you were working, which cut your turn off. Review the current state of the workspace, do not repeat side effects that already happened, then continue the task from where you left off.'
+
+const RESUME_BACKGROUND_PROMPT =
+  'The computer this session runs on went to sleep, shut down or lost its connection while you were waiting on background tasks or subagents. Check the current workspace and background work state, do not repeat side effects that already happened, and restart or continue any unfinished work.'
 
 /** Narrow interface over local SessionManager for clean unit testing. */
 export interface BotSessionBridge {
@@ -4598,6 +4602,7 @@ export class BotManager {
     archivedAt?: number | null
     workPending?: boolean
     lastTurnEndedAt?: number | null
+    interrupted?: SessionInterrupted | null
   }): Promise<void> {
     if (!this.loaded) return
     const mainBotId = this.botIdOfMainSession(update.sessionId)
@@ -4791,9 +4796,81 @@ export class BotManager {
       if (this.disposed) return
       const state = await this.readWorkState(request)
       if (this.disposed) return
-      if (!state || request.cutAt === undefined) continue
+      if (request.cutAt === undefined) continue
+      if (!state) {
+        if (
+          request.targetHostId === null &&
+          typeof this.deps.sessions.workState === 'function' &&
+          !this.hasOpenFolderWork(request.id)
+        ) {
+          await this.failMissingLocalWork(request)
+        }
+        continue
+      }
       await this.applySessionState(request, state)
     }
+    if (hostId === undefined || hostId === null) {
+      await this.reconcileLocalWaitingWork()
+    }
+  }
+
+  /**
+   * Reconciles local `waiting_user` work on startup or resume: fails orphaned requests whose
+   * session was deleted, syncs archived sessions, and settles turns that actually finished or
+   * failed before restart while keeping interrupted/waiting sessions paused for explicit action.
+   */
+  private async reconcileLocalWaitingWork(): Promise<void> {
+    if (this.disposed || typeof this.deps.sessions.workState !== 'function') return
+    const waiting = [...this.requests.values()].filter(
+      (r) =>
+        r.targetHostId === null &&
+        r.status === 'waiting_user' &&
+        r.archivedAt === null &&
+        r.sessionId !== null &&
+        !this.hasOpenFolderWork(r.id),
+    )
+    for (const request of waiting) {
+      if (this.disposed) return
+      if (request.status !== 'waiting_user' || request.archivedAt !== null || !request.sessionId) {
+        continue
+      }
+      const state = this.deps.sessions.workState(request.sessionId)
+      if (!state) {
+        await this.failMissingLocalWork(request)
+        continue
+      }
+      if (
+        state.archivedAt != null ||
+        state.status === 'running' ||
+        state.status === 'starting' ||
+        state.status === 'failed' ||
+        Boolean(state.error) ||
+        ((state.status === 'ready' || state.status === 'closed') &&
+          state.permissionCount === 0 &&
+          state.workPending !== true &&
+          state.interrupted == null &&
+          (request.interruptions ?? 0) <= 1 &&
+          state.lastTurnEndedAt !== null)
+      ) {
+        await this.applySessionState(request, state)
+      }
+    }
+  }
+
+  /** Settles an orphaned local Bot work request whose underlying session no longer exists. */
+  private async failMissingLocalWork(request: BotRequest): Promise<void> {
+    const bot = this.bots.get(request.botId)
+    if (!bot || BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null) return
+    const prevStatus = request.status
+    const now = this.now()
+    delete request.cutAt
+    delete request.reconnectedAt
+    request.status = 'failed'
+    request.error = 'Work session no longer exists.'
+    request.summary = null
+    request.endedAt = now
+    request.updatedAt = now
+    await this.finishRequest(bot, request, prevStatus)
   }
 
   private async readWorkState(request: BotRequest): Promise<BotWorkSessionState | null> {
@@ -4823,6 +4900,7 @@ export class BotManager {
       error?: string | null
       workPending?: boolean
       lastTurnEndedAt?: number | null
+      interrupted?: SessionInterrupted | null
     },
   ): Promise<boolean> {
     const working =
@@ -4831,6 +4909,7 @@ export class BotManager {
       update.status === 'awaiting_permission' ||
       update.workPending === true
     const failed = update.status === 'failed' || Boolean(update.error)
+    const sessionInterrupted = update.interrupted ?? null
     if (request.cutAt !== undefined) {
       const cutAt = request.cutAt
       if (working) {
@@ -4846,13 +4925,17 @@ export class BotManager {
       // An unknown end (an older computer) counts as cut only when the turn failed.
       const cutOff =
         failed ||
+        sessionInterrupted !== null ||
         ended === null ||
         (ended !== undefined && ended < cutAt && request.status === 'running')
       if (!cutOff) {
         delete request.cutAt
         return false
       }
-      await this.interrupt(request)
+      await this.interrupt(request, {
+        requireUser: sessionInterrupted?.waitingForUser === true,
+        waitingBackground: sessionInterrupted?.waitingBackground === true,
+      })
       return true
     }
     if (request.reconnectedAt !== undefined) {
@@ -4868,36 +4951,56 @@ export class BotManager {
   }
 
   /**
-   * Work its computer cut off resumes on its own once; cut off again, it waits for the user.
+   * Work its computer cut off resumes on its own once unless the Bot is paused or the turn was
+   * waiting for user approval; cut off again, it waits for the user.
    */
-  private async interrupt(request: BotRequest): Promise<void> {
+  private async interrupt(
+    request: BotRequest,
+    options: { requireUser?: boolean; waitingBackground?: boolean } = {},
+  ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
     const prevStatus = request.status
     delete request.cutAt
     delete request.reconnectedAt
-    request.interruptions = (request.interruptions ?? 0) + 1
+    const waitForUser =
+      options.requireUser === true ||
+      bot.paused ||
+      !request.sessionId ||
+      (request.interruptions ?? 0) >= 1
+    if (options.requireUser !== true && !bot.paused) {
+      request.interruptions = (request.interruptions ?? 0) + 1
+    }
     request.updatedAt = this.now()
-    if (request.interruptions > 1 || !request.sessionId) {
+    if (waitForUser) {
       request.status = 'waiting_user'
-      this.deps.log('info', `Bot work ${request.id} was cut off again; it waits for the user`)
+      this.deps.log(
+        'info',
+        options.requireUser
+          ? `Bot work ${request.id} was waiting for user approval when cut off; it waits for the user`
+          : bot.paused
+            ? `Bot work ${request.id} was cut off while Bot is paused; it waits for the user`
+            : `Bot work ${request.id} was cut off again; it waits for the user`,
+      )
     } else {
       request.status = 'running'
+      const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
       try {
         if (request.targetHostId === null) {
-          await this.deps.sessions.sendMessage(request.sessionId, [
-            { type: 'text', text: RESUME_PROMPT },
+          await this.deps.sessions.sendMessage(request.sessionId!, [
+            { type: 'text', text: resumeText },
           ])
         } else {
           const res = await this.callRemote({
             kind: 'send_session',
             hostId: request.targetHostId,
-            sessionId: request.sessionId,
-            text: RESUME_PROMPT,
+            sessionId: request.sessionId!,
+            text: resumeText,
           })
           if (!res.ok && res.code === 'offline') {
             // Gone again before it could resume: settled on the next return.
-            request.interruptions -= 1
+            request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
+            if (request.interruptions === 0) delete request.interruptions
             request.cutAt = this.now()
           } else if (!res.ok) {
             throw new Error(res.message)
@@ -5081,6 +5184,7 @@ export class BotManager {
       archivedAt?: number | null
       workPending?: boolean
       lastTurnEndedAt?: number | null
+      interrupted?: SessionInterrupted | null
     },
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
@@ -5114,10 +5218,17 @@ export class BotManager {
         update.status !== 'awaiting_permission' &&
         update.workPending !== true &&
         !this.hasOpenFolderWork(request.id)
-      // Cut off twice, it waits for the user until the session works again.
-      const doubleCutIdle =
-        request.status === 'waiting_user' && (request.interruptions ?? 0) > 1 && idle
-      if (!doubleCutIdle) {
+      // Cut off twice, still carrying an unresolved restart interruption, or idle without a
+      // finished turn: keep waiting for the user instead of falsely delivering unfinished work.
+      const interruptedIdle =
+        request.status === 'waiting_user' &&
+        idle &&
+        update.status !== 'failed' &&
+        !update.error &&
+        ((request.interruptions ?? 0) > 1 ||
+          update.interrupted != null ||
+          update.lastTurnEndedAt === null)
+      if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           // Needs you: never wake the Bot main conversation automatically.
           request.status = 'waiting_user'
@@ -5134,6 +5245,9 @@ export class BotManager {
           if (update.workPending || this.hasOpenFolderWork(request.id)) {
             // Its turn ended but what it started still runs: the work is not done yet.
             request.status = 'running'
+          } else if (update.interrupted != null) {
+            // Unresolved restart interruption while idle: wait for explicit user recovery.
+            request.status = 'waiting_user'
           } else if (update.error) {
             request.status = 'failed'
             request.error = update.error
@@ -5763,7 +5877,8 @@ export class BotManager {
           state.status === 'starting' ||
           state.status === 'awaiting_permission' ||
           state.permissionCount > 0 ||
-          state.workPending === true
+          state.workPending === true ||
+          state.interrupted != null
         : parent.sessionId !== null &&
           (this.deps.sessions.isSessionRunning(parent.sessionId) ||
             this.deps.sessions.isSessionWaiting?.(parent.sessionId) === true)
