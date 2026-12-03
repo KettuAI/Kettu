@@ -296,6 +296,8 @@ describe('SessionManager turn_end usage persistence and legacy hydration', () =>
         subagent: null,
         context: null,
         sideChat: null,
+        speed: null,
+        lastRequest: null,
       },
       entries: [
         { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Old prompt' }], at: 100 },

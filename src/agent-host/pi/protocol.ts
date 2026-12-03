@@ -102,6 +102,7 @@ export interface PiMessage {
   stopReason?: PiStopReason
   errorMessage?: string
   responseId?: string
+  durationMs?: number
   // toolResult
   toolCallId?: string
   toolName?: string

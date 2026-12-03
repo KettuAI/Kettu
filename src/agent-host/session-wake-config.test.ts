@@ -343,6 +343,8 @@ function createMemoryThreadStore() {
             subagent: null,
             context: null,
             sideChat: null,
+            speed: null,
+            lastRequest: null,
           },
         entries,
         setAside: change.setAside ?? existing?.setAside ?? [],

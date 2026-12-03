@@ -162,6 +162,8 @@ it('reads stored usages after pending writes for those sessions settle', async (
       subagent: null,
       context: null,
       sideChat: null,
+      speed: null,
+      lastRequest: null,
     },
   })
   expect(await store.usages(['s1', 's-missing'])).toEqual({

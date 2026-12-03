@@ -378,10 +378,12 @@ import type { LastRequest, OutsideReader } from './outside-sessions'
 import type { CacheTtlReader } from './prompt-cache'
 import type { ModelRequestsReader, RequestsTarget } from './model-requests/reader'
 import type {
+  LastRequest as SessionLastRequest,
   ModelRequestRaw,
   ModelRequestsOverview,
   ModelRequestsPage,
 } from '@shared/model-requests'
+import type { OutputSpeed } from '@shared/output-speed'
 import { missedCache, type IdleRelease } from './idle-release'
 import { isSleepToolEntry } from './interruptible-wait'
 import {
@@ -1278,6 +1280,8 @@ interface Live {
   contextUsageVersion: number
   /** Latest accepted disk breakdown, preserved across pending clears to detect stale pre-compaction reads. */
   lastBreakdown: ContextBreakdown | null
+  /** Latest completed main-thread request, preserved when checkpointing mid-request. */
+  lastCompletedRequest: SessionLastRequest | null
   /** The agent that asked for this session to be archived once its running turn ends. */
   archiveAfterTurn: string | null
   /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
@@ -6045,6 +6049,11 @@ export class SessionManager {
         break
       case 'session.update':
         if (changesStored(patch.changes)) live.sessionDirty = true
+        if ('lastRequest' in patch.changes) {
+          const next = patch.changes.lastRequest
+          if (next === null || next === undefined) live.lastCompletedRequest = null
+          else if (next.output !== null) live.lastCompletedRequest = next
+        }
         break
       case 'thread.reset':
         live.positions.clear()
@@ -6220,7 +6229,7 @@ export class SessionManager {
       (final &&
         live.thread.session.config.length > 0 &&
         !isSyntheticOnlyConfig(live.thread.session.config))
-        ? { session: storedSession(live.thread.session) }
+        ? { session: storedSession(live.thread.session, live.lastCompletedRequest) }
         : {}),
       ...(replace ? { replace: true } : {}),
       ...(blobs.length > 0 ? { blobs } : {}),
@@ -6593,6 +6602,7 @@ export class SessionManager {
             subagent,
             ...storedContext(page.session.context),
             ...storedSide(view, page.session.sideChat),
+            ...storedMetrics(page.session.speed, page.session.lastRequest),
           }
         : view,
       entries: page ? page.entries.map(settled) : [],
@@ -7179,6 +7189,7 @@ export class SessionManager {
       usageVersion: 0,
       contextUsageVersion: 0,
       lastBreakdown: null,
+      lastCompletedRequest: null,
       archiveAfterTurn: null,
       sendNext: false,
       sendNextInterSession: false,
@@ -12404,7 +12415,7 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
-    const { config, commands, usage, context, sideChat } = stored.session
+    const { config, commands, usage, context, sideChat, speed, lastRequest } = stored.session
     live.thread = {
       session: {
         ...live.thread.session,
@@ -12413,10 +12424,12 @@ export class SessionManager {
         usage,
         ...storedContext(context),
         ...storedSide(live.thread.session, sideChat),
+        ...storedMetrics(speed, lastRequest),
       },
       order,
       byId,
     }
+    live.lastCompletedRequest = lastRequest
     this.scheduleCheckpoint(live)
   }
 
@@ -17076,6 +17089,7 @@ export class SessionManager {
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
           live.keeper = null
+          this.update(live, { lastRequest: null })
           this.prepareReplay(live, connection)
         },
       )
@@ -23169,6 +23183,16 @@ function storedContext(breakdown: ContextBreakdown | null): Pick<SessionView, 'c
   if (!breakdown) return {}
   const key = `${breakdown.used}/${breakdown.size}`
   return { context: { key, breakdown, loading: false, error: null } }
+}
+
+function storedMetrics(
+  speed: OutputSpeed | null,
+  lastRequest: SessionLastRequest | null,
+): Pick<SessionView, 'speed' | 'lastRequest'> {
+  return {
+    ...(speed ? { speed } : {}),
+    ...(lastRequest ? { lastRequest } : {}),
+  }
 }
 
 /** The number in an entry id such as `e:12`, which the session's new ids count on from. */
