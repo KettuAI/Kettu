@@ -90,6 +90,8 @@ export class PageOverlay {
 
   /** Covers `at`'s page with `state`, making the overlay's view the first time. */
   show(at: OverlayParent, look: Omit<ControlOverlayState, 'width'>): void {
+    const hostWindow = this.deps.window()
+    const keepHostFocus = this.isHostRendererFocused(hostWindow)
     const view = this.view ?? this.create()
     const state = { ...look, width: this.widthOf(at) }
     // A page made again sits above it, so it is added again over the new one.
@@ -109,6 +111,8 @@ export class PageOverlay {
     // The keys a focused page would take go to the overlay, which holds them back.
     if (state.layout === 'full' && !covered && at.contents.isFocused()) {
       view.webContents.focus()
+    } else if (keepHostFocus) {
+      this.restoreHostFocus(hostWindow)
     }
   }
 
@@ -161,10 +165,17 @@ export class PageOverlay {
   hide(): void {
     this.clearHostWatch()
     if (!this.view || !this.at) return
+    const hostWindow = this.deps.window()
+    const keepHostFocus = this.isHostRendererFocused(hostWindow)
+    const wasFocused =
+      !this.view.webContents.isDestroyed() &&
+      typeof this.view.webContents.isFocused === 'function' &&
+      this.view.webContents.isFocused()
     this.dropStill()
     this.at.parent.removeChildView(this.view)
     this.at = null
     this.state = null
+    if (keepHostFocus || wasFocused) this.restoreHostFocus(hostWindow)
   }
 
   /** Dismisses any visible held-input bubble in the overlay. */
@@ -220,6 +231,7 @@ export class PageOverlay {
         nodeIntegration: false,
         webSecurity: true,
         spellcheck: false,
+        focusOnNavigation: false,
         additionalArguments: [`--kettu-system-locale=${this.deps.systemLocale}`],
       },
     })
@@ -240,6 +252,10 @@ export class PageOverlay {
       if (sessionId && this.deps.key(sessionId, input)) event.preventDefault()
     })
     contents.on('blur', () => this.dismissBubble())
+    contents.on('focus', () => {
+      if (this.at) return
+      this.restoreHostFocus(this.deps.window())
+    })
     const ownFrame = (frame: Electron.WebFrameMain | null): boolean =>
       frame !== null && frame === contents.mainFrame && frame.url === overlayEntry().url
     contents.ipc.handle(OVERLAY_CHANNELS.settings, (event) => {
@@ -364,5 +380,27 @@ export class PageOverlay {
     this.unbindHost?.()
     this.unbindHost = null
     this.hostWindow = null
+  }
+
+  private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {
+    if (!window || window.isDestroyed()) return false
+    if (typeof window.isFocused === 'function' && !window.isFocused()) return false
+    if (typeof window.webContents.isDestroyed === 'function' && window.webContents.isDestroyed()) {
+      return false
+    }
+    return true
+  }
+
+  private isHostRendererFocused(window: BrowserWindow | null): boolean {
+    if (!this.isHostWindowFocused(window)) return false
+    return typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()
+  }
+
+  private restoreHostFocus(window: BrowserWindow | null): void {
+    if (!this.isHostWindowFocused(window)) return
+    if (typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()) {
+      return
+    }
+    if (typeof window.webContents.focus === 'function') window.webContents.focus()
   }
 }

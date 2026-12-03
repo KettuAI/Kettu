@@ -87,6 +87,23 @@ export const THAW_PAINT_TIMEOUT_MS = 48
 /** How long a page may take to confirm its size before what waits on it goes on. */
 const SIZE_MS = 2_000
 
+/** Grace window pairing a user pointer/touch activation with the resulting WebContents focus event. */
+const USER_FOCUS_GRACE_MS = 250
+
+/**
+ * WebPreferences shared by every built-in browser tab and adopted popup. `focusOnNavigation: false`
+ * stops Electron's `ReadyToCommitNavigation` hook from calling `SetInitialFocus()` on reloads, HMR,
+ * or hidden-tab navigations while the user is typing in the main window.
+ */
+const BROWSER_WEB_PREFERENCES: Electron.WebPreferences = {
+  partition: BROWSER_PARTITION,
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  webSecurity: true,
+  focusOnNavigation: false,
+}
+
 /** Thrown when an operation requires a live desktop window to host browser views, but none exists. */
 export class NoBrowserWindowError extends Error {
   constructor(message = BROWSER_NO_WINDOW) {
@@ -166,6 +183,17 @@ interface Tab {
   annotateContextId: number | null
   /** Monotonic counter preventing stale async annotate enable calls from activating after disable. */
   annotateOp: number
+  /** Timestamp of the last non-injected user pointer or touch activation on this tab. */
+  lastUserInputAt: number
+  /** Pending deferred check returning unsolicited focus from this tab to the host window. */
+  focusRestoreTimer: ReturnType<typeof setTimeout> | null
+}
+
+/** Tracks whether a host window's own renderer (e.g. composer) currently owns keyboard focus. */
+interface HostFocusState {
+  rendererFocused: boolean
+  rendererFocusedAt: number
+  dispose(): void
 }
 
 /** A still of a page that its overlay draws over it while its screenshots are taken. */
@@ -230,6 +258,18 @@ interface Browser {
 export function isHeldMouse(type: string): boolean {
   return (
     type !== 'mouseMove' && type !== 'mouseEnter' && type !== 'mouseLeave' && type !== 'mouseWheel'
+  )
+}
+
+/** Input event types that represent an explicit user pointer or touch activation of a page. */
+export function isUserActivationInput(type: string): boolean {
+  return (
+    type === 'mouseDown' ||
+    type === 'contextMenu' ||
+    type === 'touchStart' ||
+    type === 'pointerDown' ||
+    type === 'gestureTapDown' ||
+    type === 'gestureTap'
   )
 }
 
@@ -397,6 +437,8 @@ export class BrowserViews {
   private lastBounds: BrowserBounds | null = null
   /** 桌面无可见窗口时按需创建的隐藏宿主窗口 */
   private hiddenHostWindow: BrowserWindow | null = null
+  /** Focus ownership tracked per visible host window so background/reloading views never steal focus. */
+  private readonly hostFocus = new WeakMap<BrowserWindow, HostFocusState>()
 
   constructor(private readonly deps: BrowserViewsDeps) {
     this.policy = new BrowserPolicy(this.browserSession, {
@@ -715,9 +757,7 @@ export class BrowserViews {
   /** 判断当前是否存在或可按需创建承载内置浏览器的宿主窗口 */
   hasWindow(): boolean {
     return (
-      this.visibleWindow() !== null ||
-      this.liveHiddenWindow() !== null ||
-      this.canCreateHidden()
+      this.visibleWindow() !== null || this.liveHiddenWindow() !== null || this.canCreateHidden()
     )
   }
 
@@ -738,10 +778,7 @@ export class BrowserViews {
 
   /** 当前是否允许按需创建后台隐藏宿主窗口 */
   private canCreateHidden(): boolean {
-    return (
-      typeof this.deps.ensureWindow === 'function' &&
-      (this.deps.canEnsureWindow?.() ?? true)
-    )
+    return typeof this.deps.ensureWindow === 'function' && (this.deps.canEnsureWindow?.() ?? true)
   }
 
   /** 创建或复用后台隐藏宿主窗口 */
@@ -794,17 +831,20 @@ export class BrowserViews {
    */
   attachWindow(window: BrowserWindow): void {
     if (window.isDestroyed()) return
+    this.syncHostFocus(window)
     let moved = false
-    for (const tab of this.tabs.values()) {
-      if (!tab.view || tab.hostWindow === window) continue
-      const prev = tab.hostWindow
-      if (prev && !prev.isDestroyed()) prev.contentView.removeChildView(tab.view)
-      window.contentView.addChildView(tab.view)
-      tab.hostWindow = window
-      this.place(tab)
-      this.setVisible(tab, this.isShown(tab))
-      moved = true
-    }
+    this.preservingHostFocus(window, () => {
+      for (const tab of this.tabs.values()) {
+        if (!tab.view || tab.hostWindow === window) continue
+        const prev = tab.hostWindow
+        if (prev && !prev.isDestroyed()) prev.contentView.removeChildView(tab.view)
+        tab.hostWindow = window
+        this.setVisible(tab, this.isShown(tab))
+        window.contentView.addChildView(tab.view)
+        this.place(tab)
+        moved = true
+      }
+    })
     if (this.hiddenHostWindow && this.hiddenHostWindow !== window) {
       this.disposeHiddenWindow()
     }
@@ -850,6 +890,8 @@ export class BrowserViews {
    * 可见窗口关闭后清理仍绑定在该窗口上的非驱动浏览器，保留已停靠在隐藏宿主窗口的后台会话。
    */
   detachWindow(closedWindow: BrowserWindow): void {
+    this.hostFocus.get(closedWindow)?.dispose()
+    this.hostFocus.delete(closedWindow)
     const hidden = this.liveHiddenWindow()
     for (const [sessionId, browser] of [...this.browsers]) {
       const keptInHidden =
@@ -1472,8 +1514,11 @@ export class BrowserViews {
       browser.frozen = false
       browser.frozenStill = null
       this.syncThrottling(browser)
-      this.present(browser)
-      this.syncOverlay()
+      this.syncHostFocus(this.visibleWindow())
+      this.preservingHostFocus(this.visibleWindow(), () => {
+        this.present(browser)
+        this.syncOverlay()
+      })
     } finally {
       endSubscription()
     }
@@ -1661,6 +1706,8 @@ export class BrowserViews {
       annotateToken: null,
       annotateContextId: null,
       annotateOp: 0,
+      lastUserInputAt: 0,
+      focusRestoreTimer: null,
     }
     this.tabs.set(tab.id, tab)
     browser.strip.add(tab.id, how)
@@ -1683,18 +1730,22 @@ export class BrowserViews {
   private present(browser: Browser): void {
     const selected = browser.strip.selected
     const visible = browser.shown && !browser.frozen && browser.framed
-    for (const tab of this.tabsOf(browser)) {
-      const on = visible && tab.id === selected
-      if (on) {
-        tab.lastShown = Date.now()
-        if (tab.released && !tab.view && tab.lastUrl) {
-          this.open(tab, tab.lastUrl)
-          continue
+    const window = this.visibleWindow()
+    this.syncHostFocus(window)
+    this.preservingHostFocus(window, () => {
+      for (const tab of this.tabsOf(browser)) {
+        const on = visible && tab.id === selected
+        if (on) {
+          tab.lastShown = Date.now()
+          if (tab.released && !tab.view && tab.lastUrl) {
+            this.open(tab, tab.lastUrl)
+            continue
+          }
+          this.place(tab)
         }
-        this.place(tab)
+        this.setVisible(tab, on)
       }
-      this.setVisible(tab, on)
-    }
+    })
   }
 
   /** Loads `url` in the tab, making its page when it has none, and waits for its end. */
@@ -1840,6 +1891,7 @@ export class BrowserViews {
   }
 
   private reloadTab(tab: Tab): void {
+    this.syncHostFocus(tab.hostWindow)
     void this.disableAnnotate(tab)
     tab.notice = null
     if (tab.view) tab.view.webContents.reload()
@@ -1851,6 +1903,7 @@ export class BrowserViews {
   private open(tab: Tab, url: string): void {
     void this.disableAnnotate(tab)
     const view = tab.view ?? this.create(tab)
+    this.syncHostFocus(tab.hostWindow)
     tab.lastUrl = url
     tab.lastTitle = null
     tab.notice = null
@@ -1882,21 +1935,16 @@ export class BrowserViews {
     this.releaseFor(tab)
     const view = adopt
       ? new WebContentsView({ webContents: adopt })
-      : new WebContentsView({
-          webPreferences: {
-            partition: BROWSER_PARTITION,
-            sandbox: true,
-            contextIsolation: true,
-            nodeIntegration: false,
-            webSecurity: true,
-          },
-        })
+      : new WebContentsView({ webPreferences: BROWSER_WEB_PREFERENCES })
     tab.view = view
     tab.hostWindow = window
     tab.released = false
-    window.contentView.addChildView(view)
-    this.place(tab)
-    this.setVisible(tab, this.isShown(tab))
+    this.syncHostFocus(window)
+    this.preservingHostFocus(window, () => {
+      this.setVisible(tab, this.isShown(tab))
+      window.contentView.addChildView(view)
+      this.place(tab)
+    })
     this.wire(tab, view)
     // A popup's page has its frame already; a new page takes its size once its renderer made it.
     tab.told = null
@@ -2249,12 +2297,136 @@ export class BrowserViews {
     this.overlay.dropStill()
   }
 
+  private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {
+    if (!window || window.isDestroyed() || window !== this.visibleWindow()) return false
+    if (typeof window.isFocused === 'function' && !window.isFocused()) return false
+    if (typeof window.webContents.isDestroyed === 'function' && window.webContents.isDestroyed()) {
+      return false
+    }
+    return true
+  }
+
+  private isHostRendererFocused(window: BrowserWindow | null): boolean {
+    if (!this.isHostWindowFocused(window)) return false
+    return typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()
+  }
+
+  private isContentsFocused(contents: WebContents | null): boolean {
+    if (!contents || contents.isDestroyed()) return false
+    return typeof contents.isFocused === 'function' && contents.isFocused()
+  }
+
+  /** Watches the visible host window's renderer focus transitions without leaking destroyed windows. */
+  private watchHostWindow(window: BrowserWindow): HostFocusState | null {
+    if (window.isDestroyed() || window !== this.visibleWindow()) return null
+    const existing = this.hostFocus.get(window)
+    if (existing) return existing
+    const contents = window.webContents
+    const rendererFocused = this.isHostRendererFocused(window)
+    const state: HostFocusState = {
+      rendererFocused,
+      rendererFocusedAt: rendererFocused ? Date.now() : 0,
+      dispose: () => {},
+    }
+    const onRendererFocus = (): void => {
+      state.rendererFocused = true
+      state.rendererFocusedAt = Date.now()
+    }
+    const onClosed = (): void => {
+      state.dispose()
+      this.hostFocus.delete(window)
+    }
+    if (typeof contents.on === 'function') contents.on('focus', onRendererFocus)
+    if (typeof window.once === 'function') window.once('closed', onClosed)
+    state.dispose = () => {
+      if (
+        !(typeof contents.isDestroyed === 'function' && contents.isDestroyed()) &&
+        typeof contents.off === 'function'
+      ) {
+        contents.off('focus', onRendererFocus)
+      }
+      if (!window.isDestroyed() && typeof window.off === 'function') {
+        window.off('closed', onClosed)
+      }
+    }
+    this.hostFocus.set(window, state)
+    return state
+  }
+
+  private syncHostFocus(window: BrowserWindow | null): void {
+    if (!window) return
+    const state = this.watchHostWindow(window)
+    if (state && this.isHostRendererFocused(window)) {
+      if (!state.rendererFocused) state.rendererFocusedAt = Date.now()
+      state.rendererFocused = true
+    }
+  }
+
+  /**
+   * Returns keyboard focus to the host window's renderer only while the host window itself is
+   * active, so background operations never steal OS focus from other applications.
+   */
+  private restoreHostFocus(window: BrowserWindow | null): void {
+    if (!this.isHostWindowFocused(window)) return
+    if (typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()) {
+      return
+    }
+    window.webContents.focus()
+  }
+
+  private preservingHostFocus(window: BrowserWindow | null, run: () => void): void {
+    const keep = this.isHostRendererFocused(window)
+    run()
+    if (keep) this.restoreHostFocus(window)
+  }
+
+  private clearFocusRestore(tab: Tab): void {
+    if (tab.focusRestoreTimer !== null) {
+      clearTimeout(tab.focusRestoreTimer)
+      tab.focusRestoreTimer = null
+    }
+  }
+
+  private isAgentControlled(tab: Tab): boolean {
+    return (
+      Boolean(this.deps.isInjecting?.(tab.id)) ||
+      (this.browsers.get(tab.sessionId)?.strip.agent === tab.id && this.agentDrives(tab.sessionId))
+    )
+  }
+
+  private noteUserActivation(tab: Tab): void {
+    if (!this.isShown(tab) || this.deps.isInjecting?.(tab.id) || this.holdsInput(tab)) return
+    tab.lastUserInputAt = Date.now()
+    this.clearFocusRestore(tab)
+    const hostState = tab.hostWindow ? this.hostFocus.get(tab.hostWindow) : undefined
+    if (hostState) hostState.rendererFocused = false
+  }
+
+  private shouldSuppressFocus(tab: Tab, focusAt: number): boolean {
+    if (!this.isShown(tab)) return true
+    if (this.isAgentControlled(tab)) return true
+    const hostState = tab.hostWindow ? this.hostFocus.get(tab.hostWindow) : undefined
+    if (!hostState?.rendererFocused) return false
+    if (tab.lastUserInputAt < hostState.rendererFocusedAt) return true
+    return focusAt - tab.lastUserInputAt > USER_FOCUS_GRACE_MS
+  }
+
   private setVisible(tab: Tab, visible: boolean): void {
-    if (!visible) this.dropCover(tab.id)
-    tab.view?.setVisible(visible)
+    if (!visible) {
+      this.dropCover(tab.id)
+      this.clearFocusRestore(tab)
+    }
+    const view = tab.view
+    if (!view) return
+    const hostWindow = tab.hostWindow
+    const keepHostFocus = this.isHostRendererFocused(hostWindow)
+    const wasTabFocused = !visible && this.isContentsFocused(this.contentsOf(tab))
+    view.setVisible(visible)
+    if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
   }
 
   private destroy(tab: Tab): void {
+    this.clearFocusRestore(tab)
     if (this.overlayTab === tab.id) {
       this.overlay.hide()
       this.overlayTab = null
@@ -2263,6 +2435,8 @@ export class BrowserViews {
     tab.frameSubscribers.clear()
     const view = tab.view
     const hostWindow = tab.hostWindow ?? this.visibleWindow()
+    const keepHostFocus = this.isHostRendererFocused(hostWindow)
+    const wasTabFocused = view ? this.isContentsFocused(view.webContents) : false
     tab.view = null
     tab.hostWindow = null
     tab.loading = false
@@ -2275,6 +2449,7 @@ export class BrowserViews {
     if (!view) return
     if (hostWindow && !hostWindow.isDestroyed()) hostWindow.contentView.removeChildView(view)
     if (!view.webContents.isDestroyed()) view.webContents.close()
+    if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
     this.deps.closed?.(tab.id)
     this.reclaimHiddenWindowIfIdle()
   }
@@ -2310,6 +2485,9 @@ export class BrowserViews {
       action: 'allow',
       // The popup stays when its opener tab closes, as in a browser.
       outlivesOpener: true,
+      overrideBrowserWindowOptions: {
+        webPreferences: BROWSER_WEB_PREFERENCES,
+      },
       createWindow: (options) => {
         const tab = this.addTab(browser, {
           after: opener.id,
@@ -2358,6 +2536,7 @@ export class BrowserViews {
     const contents = view.webContents
     const emit = () => this.emitTab(tab)
     contents.on('did-start-loading', () => {
+      this.syncHostFocus(tab.hostWindow)
       tab.loading = true
       emit()
     })
@@ -2378,6 +2557,7 @@ export class BrowserViews {
     })
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
+      this.syncHostFocus(tab.hostWindow)
       void this.disableAnnotate(tab, details.isSameDocument)
       tab.notice = null
       emit()
@@ -2491,17 +2671,45 @@ export class BrowserViews {
       }
     })
     contents.on('before-mouse-event', (event, mouse) => {
+      if (isUserActivationInput(mouse.type)) this.noteUserActivation(tab)
       if (!isHeldMouse(mouse.type) || !this.holdsInput(tab)) return
       event.preventDefault()
       if (mouse.type === 'mouseDown') this.held(tab, this.toOverlay(tab, mouse, 1))
+    })
+    contents.on('input-event', (_event, input) => {
+      if (isUserActivationInput(input.type)) this.noteUserActivation(tab)
+    })
+    contents.on('focus', () => {
+      if (tab.view?.webContents !== contents) return
+      const focusAt = Date.now()
+      const hostWindow = tab.hostWindow
+      if (!this.isHostWindowFocused(hostWindow)) return
+      if (!this.shouldSuppressFocus(tab, focusAt)) return
+      this.clearFocusRestore(tab)
+      // Defer one tick so a paired mouseDown/touchStart from the same native click cancels the
+      // restore and to avoid re-entering Chromium's focus manager synchronously.
+      tab.focusRestoreTimer = setTimeout(() => {
+        tab.focusRestoreTimer = null
+        if (tab.view?.webContents !== contents || contents.isDestroyed()) return
+        if (!this.isHostWindowFocused(hostWindow)) return
+        if (!this.shouldSuppressFocus(tab, focusAt)) return
+        if (typeof contents.isFocused === 'function' && !contents.isFocused()) return
+        this.restoreHostFocus(hostWindow)
+      }, 0)
+    })
+    contents.on('blur', () => {
+      this.clearFocusRestore(tab)
     })
     this.silenceDialogs(tab.id, contents)
     contents.once('destroyed', () => {
       // The view drops its contents once they are destroyed, so it is compared itself.
       if (tab.view !== view) return
+      this.clearFocusRestore(tab)
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.cancelFreeze(browser)
       const hostWindow = tab.hostWindow ?? this.visibleWindow()
+      const keepHostFocus = this.isHostRendererFocused(hostWindow)
+      const wasTabFocused = this.isContentsFocused(contents)
       if (hostWindow && !hostWindow.isDestroyed()) hostWindow.contentView.removeChildView(view)
       if (this.overlayTab === tab.id) {
         this.overlay.hide()
@@ -2518,6 +2726,7 @@ export class BrowserViews {
       tab.annotateToken = null
       tab.annotateContextId = null
       tab.annotateOp += 1
+      if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
       this.endNavigation(tab, { ok: false, error: 'The page closed.' })
       this.deps.closed?.(tab.id)
       // Nothing of Kettu's closed it, so the page did: `window.close()`.
