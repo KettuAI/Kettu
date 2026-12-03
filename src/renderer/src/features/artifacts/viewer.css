@@ -594,7 +594,7 @@
   flex: none;
 }
 .ui-as-popover.k-share__pop {
-  z-index: 40;
+  z-index: var(--layer-menu);
   display: grid;
   gap: 10px;
   width: 320px;
