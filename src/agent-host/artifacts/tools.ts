@@ -127,6 +127,8 @@ export interface ArtifactToolsDeps {
    * with, or null when the host saves no new document into its project.
    */
   documentCreated?(id: string): Promise<string | null>
+  /** Shows a write's place to the artifact's viewers while it runs; `settle` says how it ended. */
+  writers?: { called(sessionId: string, tool: string, input: unknown): (ok: boolean) => void }
 }
 
 // Schemas.
@@ -1156,9 +1158,13 @@ export class ArtifactTools {
 
   /** Serves a call; a refusal becomes a tool error, anything else a failure of the request. */
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
+    const settle = this.deps.writers?.called(caller.sessionId, name, input)
     try {
-      return await this.run(caller, name, input)
+      const result = await this.run(caller, name, input)
+      settle?.(result.isError !== true)
+      return result
     } catch (error) {
+      settle?.(false)
       if (error instanceof ToolError) return failure(error)
       if (error instanceof ArtifactError) return failure(await this.refusal(caller, error, input))
       // A canvas the live document refused, such as an operation that would break it.

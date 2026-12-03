@@ -97,6 +97,8 @@ import './canvas-editor.css'
 export interface CanvasStates {
   /** The frames an agent's running turn holds, which take no direct edit until it ends. */
   held: ReadonlyMap<string, { name: string; mark: ReactNode }>
+  /** The frame an agent's call is writing now, ringed in the writing color. */
+  writing?: { frame: string } | null
   /** What a frame not loaded says while the computer is offline, or null while it answers. */
   waitingFor: string | null
   /** Asking the agent: the whole canvas, or to repair a frame that cannot show; null for none. */
@@ -321,7 +323,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   actions,
   agents,
   following,
-  onFollowDone,
   onViewPage,
   sessionName,
   reloads,
@@ -354,7 +355,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   agents: readonly CanvasAgent[]
   /** The session whose agent the view follows. */
   following: string | null
-  onFollowDone: () => void
   /** The page in the middle of the view, for the others' faces. */
   onViewPage?: (page: string | null) => void
   /** The name of the session that drew a note. */
@@ -1245,6 +1245,7 @@ export const CanvasEditor = memo(function CanvasEditor({
                 data-working={writingPages.has(p.id) ? '' : undefined}
                 data-changed={changed.has(p.id) ? '' : undefined}
                 data-hover={hovered === p.id && !focused ? '' : undefined}
+                data-writing={states?.writing?.frame === p.id ? '' : undefined}
                 data-dim={focused && focused !== p.id ? '' : undefined}
                 style={
                   {
@@ -1597,14 +1598,6 @@ export const CanvasEditor = memo(function CanvasEditor({
             readOnly={readOnly}
           />
         </ViewerSlot>
-      )}
-      {following && followed && (
-        <FollowBanner
-          name={followed.name}
-          agentId={followed.agentId}
-          hostId={followed.hostId}
-          onStop={onFollowDone}
-        />
       )}
       {empty && !readOnly && (
         <StageNote
@@ -2133,28 +2126,5 @@ function PagerDock({
         <Kbd>Esc</Kbd>
       </DockButton>
     </ViewerSlot>
-  )
-}
-
-function FollowBanner({
-  name,
-  agentId,
-  hostId,
-  onStop,
-}: {
-  name: string
-  agentId: AgentId
-  hostId: string | null
-  onStop: () => void
-}) {
-  const { t } = useTranslation('artifacts')
-  return (
-    <div className="k-ce-banner k-ce-float">
-      <AgentMark agent={agentId} size={14} hostId={hostId} />
-      <span>{t('board.agent.following', { agent: name })}</span>
-      <button type="button" className="k-ce-tool" onClick={onStop}>
-        {t('board.agent.stop')}
-      </button>
-    </div>
   )
 }

@@ -797,6 +797,11 @@ export interface SessionManagerDeps {
   runningSessions?: JsonFile<RunningSessionsFile>
   /** Messages no session took, kept until a window takes them back. */
   returned: JsonFile<ReturnedFile>
+  /** Hands a streamed artifact write's arguments to the artifacts' viewers. */
+  artifactWrite?: (
+    sessionId: string,
+    write: Extract<MapperEffect, { kind: 'artifactWrite' }>,
+  ) => void
   /** The user's answers about each folder's own MCP servers; without them none start. */
   projectMcp?: ProjectMcpAnswers
   /**
@@ -7925,6 +7930,9 @@ export class SessionManager {
     const { agentId } = live.record
     const folder = workDir(live.record)
     switch (effect.kind) {
+      case 'artifactWrite':
+        this.deps.artifactWrite?.(live.record.id, effect)
+        break
       case 'limit':
         this.deps.agents.setLimit(agentId, effect.limit)
         break

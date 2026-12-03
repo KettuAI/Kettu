@@ -6,7 +6,9 @@ import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
+import type { ArtifactSession } from '@shared/artifacts'
 import { ArtifactStore } from './store'
+import { ArtifactWriters } from './writers'
 import type { PluginTemplate } from './plugin-templates'
 import { ArtifactTools, type Caller } from './tools'
 import { ArtifactTypes } from './types/registry'
@@ -867,6 +869,96 @@ describe('deleting a comment thread', () => {
     expect(comments.structuredContent).toMatchObject({
       threads: [expect.objectContaining({ thread: thread.id })],
     })
+  })
+})
+
+describe('where an agent is writing, as the viewers see it', () => {
+  let turn: object | null
+  let seen: ArtifactSession[][]
+  let writers: ArtifactWriters
+
+  beforeEach(() => {
+    turn = {}
+    seen = []
+    store = new ArtifactStore({
+      threads: threadsAt(dir),
+      contentDir: path.join(dir, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: (_, activity) => seen.push(activity.sessions),
+    })
+    const sessionTurn = (sessionId: string) =>
+      turn ? { session: sessionId, current: () => turn !== null } : undefined
+    writers = new ArtifactWriters({ store, log: () => {}, turn: sessionTurn })
+    tools = new ArtifactTools({
+      store,
+      sessionTitle: () => 'Session',
+      runningTurn: () => turn,
+      writers,
+    })
+  })
+
+  const latest = () => seen.at(-1)?.[0]?.writing
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 150))
+
+  it('shows a streamed edit in its section with its text so far, faded once it lands', async () => {
+    const md = '# Plan\n\nText.\n\n## Rollout\n\nShip behind the flag.\n'
+    const { value } = await call('create_artifact_from_type', {
+      type: 'document',
+      title: 'Plan',
+      files: [{ path: 'document.md', content: md }],
+    })
+    const id = value.id as string
+    store.stopUsing('s1')
+    await store.watch(id, 'port')
+    const args = `{"id":"${id}","base_version":1,"edits":[{"old_text":"behind the flag.","new_text":"behind the flag. Pinned ro`
+    writers.streamed('s1', 'tu1', 'update_artifact', args, 'delta')
+    await settled()
+    expect(latest()).toEqual({
+      call: 'tu1',
+      place: { kind: 'section', slug: 'rollout' },
+      path: 'document.md',
+      text: 'behind the flag. Pinned ro',
+      replacing: 'behind the flag.',
+      live: true,
+    })
+    writers.streamed('s1', 'tu1', 'update_artifact', `${args}ws"}]}`, 'done')
+    const { error } = await call('update_artifact', {
+      id,
+      base_version: 1,
+      edits: [{ old_text: 'behind the flag.', new_text: 'behind the flag. Pinned rows' }],
+    })
+    expect(error).toBeNull()
+    await settled()
+    expect(latest()).toMatchObject({
+      call: 'tu1',
+      text: 'behind the flag. Pinned rows',
+      live: false,
+    })
+    store.stopUsing('s1')
+    expect(seen.at(-1)).toEqual([])
+  })
+
+  it("places a whole call when it reaches Kettu, and takes a failed one's place away", async () => {
+    const id = await create({ html: '<p>hi</p>' })
+    store.stopUsing('s1')
+    await store.watch(id, 'port')
+    const input = { id, base_version: 1, edits: [{ old_text: 'hi', new_text: 'hello' }] }
+    const settle = writers.called('s1', 'update_artifact', input)
+    await settled()
+    expect(latest()).toMatchObject({
+      place: { kind: 'file', path: 'index.html' },
+      text: null,
+      live: true,
+    })
+    settle(false)
+    await settled()
+    expect(latest()).toBeUndefined()
+    // A call that already landed gets no live place from a read that comes after it.
+    writers.called('s1', 'update_artifact', input)(true)
+    await settled()
+    expect(latest()).toBeUndefined()
   })
 })
 

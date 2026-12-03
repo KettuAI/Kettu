@@ -611,6 +611,60 @@ div[data-callout='caution'] .kd-callout-head svg {
   color: var(--text-secondary);
 }
 
+.kd-prose:has(.kd-agent) > [data-writing] {
+  color: inherit;
+}
+
+/* The agent's cursor where it writes: a caret with its name flag, the words so far tinted. */
+.kd-agent-fresh {
+  border-radius: 3px;
+  background: var(--artifact-writing-tint);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.kd-agent-caret {
+  position: relative;
+  display: inline-block;
+  width: 2px;
+  height: 1.25em;
+  margin: 0 1px;
+  vertical-align: -0.24em;
+  border-radius: 1px;
+  background: var(--artifact-writing);
+  user-select: none;
+}
+.kd-agent-caret[data-idle] {
+  opacity: 0.45;
+}
+.kd-agent-flag {
+  position: absolute;
+  left: -1px;
+  bottom: calc(100% - 1px);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px 0 5px;
+  border-radius: 6px 6px 6px 1px;
+  background: var(--artifact-writing);
+  box-shadow: var(--elevation-float);
+  font: 600 11.5px/1 var(--font-sans);
+  color: var(--on-fill);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.kd-agent-mark {
+  display: inline-flex;
+}
+.kd-agent-del {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent);
+}
+
 /* Floating cards in the page: the `/` menu, a table's bar, a link's or a formula's field. */
 .kd-pop {
   position: absolute;

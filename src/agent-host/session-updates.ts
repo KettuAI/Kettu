@@ -119,6 +119,15 @@ export type MapperEffect =
   // The session's own thread sent a request to its model, which renews its prompt cache, with what
   // it read from and wrote to that cache when the agent says.
   | { kind: 'request'; cache?: RequestCache }
+  // A write to an artifact whose arguments stream: `json` is all of them that arrived so far.
+  // `failed` when the call was refused or failed.
+  | {
+      kind: 'artifactWrite'
+      call: string
+      tool: string
+      json: string
+      phase: 'delta' | 'done' | 'failed'
+    }
   // Signals that disk-backed context breakdown (such as agy SQLite) flushed for the latest step.
   | { kind: 'contextRefresh' }
   // An image replayed by `session/load`, whose bytes the session keeps in its thread store.

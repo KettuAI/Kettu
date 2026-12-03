@@ -44,6 +44,7 @@ import { createCodePlugin } from '@renderer/features/session/markdown/code-plugi
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { cn } from '@renderer/lib/utils'
 import { markReady } from '../common/boot'
+import { drawMark } from './agent-cursor'
 import { useSource } from '../common/use-source'
 import { caretBlock, caretMarks, runCommand, type CommandUi } from './commands'
 import {
@@ -54,6 +55,7 @@ import {
   redrawPictures,
   REMOTE,
   setMarks,
+  type AgentCursor,
   type Highlight,
   type Marks,
 } from './doc-plugins'
@@ -710,14 +712,25 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     let held: Marks['held'] = null
     const writing = state.writing ?? null
     if (writing && latest) {
-      if (writing.section === null) held = { from: 0, to: offsets.length, tag: writing.tag }
-      else {
+      const given = writing.cursor ?? null
+      const cursor: AgentCursor | null = given
+        ? {
+            mark: (into) => drawMark(given.agent, into),
+            name: given.name,
+            text: given.text,
+            replacing: given.replacing,
+            live: given.live,
+          }
+        : null
+      if (writing.section === null) {
+        held = { from: 0, to: offsets.length, tag: writing.tag, cursor }
+      } else {
         const section = sections.find((s) => s.slug === writing.section)
         if (section) {
           const from = indexAt(offsets, section.from)
           let to = offsets.findIndex((o) => o >= section.to)
           if (to < 0) to = offsets.length
-          if (from >= 0) held = { from, to, tag: writing.tag }
+          if (from >= 0) held = { from, to, tag: writing.tag, cursor }
         }
       }
     }
@@ -773,7 +786,15 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       if (place) places.push({ at, ...place })
     }
     const height = Math.ceil(page.current.getBoundingClientRect().height)
-    const layout: DocReport = { t: 'layout', version, height, headings, places }
+    const caret = page.current.querySelector('.kd-agent-caret')?.getBoundingClientRect()
+    const layout: DocReport = {
+      t: 'layout',
+      version,
+      height,
+      headings,
+      places,
+      ...(caret ? { agent: { y: caret.top + window.scrollY, height: caret.height } } : {}),
+    }
     let json = JSON.stringify(layout)
     // A long document's last headings go first, then its last places, to fit one message.
     while (
