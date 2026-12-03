@@ -13,14 +13,18 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
+  BOT_MAX_WEBHOOKS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  BOT_WEBHOOK_INSTRUCTION_CHARS,
+  BOT_WEBHOOK_NAME_CHARS,
   BOT_WORKING_STATUSES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
   botProjectBasename,
   checkBotExtraFolderSafety,
+  cleanBotWebhookUrl,
   computeBotStatus,
   defaultBotAuthorizedHosts,
   deriveLegacyTargetsFromAuthorizedHosts,
@@ -67,6 +71,8 @@ import {
   type BotTemporaryGrant,
   type BotUnassignedHostIndex,
   type BotView,
+  type BotWebhook,
+  type BotWebhookInput,
   type BotWorkSessionState,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
@@ -126,6 +132,16 @@ import {
   type BotPendingMainReply,
   type BotRuntimeState,
 } from './storage'
+import {
+  checkWebhookSignature,
+  newWebhookId,
+  newWebhookSecret,
+  signWebhookBody,
+  webhookData,
+  webhookPrompt,
+  type WebhookAnswer,
+  type WebhookCall,
+} from './webhooks'
 
 /** 支持按工具调用细粒度拦截，并将 Bot 主会话自动放行权限限定在专属 workspace 内的 Harness。 */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -145,6 +161,18 @@ const WAIT_HOST_MS = 24 * 60 * 60_000
 
 /** A turn failing this soon after its computer came back failed because of the cut. */
 const CUT_GRACE_MS = 2 * 60_000
+
+/** A webhook call is answered by then, before the connector's 10 seconds run out. */
+const WEBHOOK_ANSWER_MS = 7_000
+
+/** How long a Kettu signature is remembered, so the same signed call opens no second session. */
+const WEBHOOK_SEEN_MS = 10 * 60_000
+
+/** Waits before each further try of a callback; there are as many tries as waits plus one. */
+const WEBHOOK_CALLBACK_RETRY_MS = [2_000, 10_000]
+
+/** The most of a final reply a callback carries. */
+const WEBHOOK_RESULT_CHARS = 100_000
 
 const RESUME_PROMPT =
   'The computer this session runs on went to sleep, shut down or lost its connection while you were working, which cut your turn off. Review the current state of the workspace, do not repeat side effects that already happened, then continue the task from where you left off.'
@@ -262,6 +290,22 @@ export interface BotSessionBridge {
   ): void | Promise<void>
 }
 
+/** Where webhook entries' secrets are kept, their addresses, and how their results are posted. */
+export interface BotWebhookDeps {
+  /** An entry's secret from the key store; null without one. */
+  secret(entryId: string): string | null
+  /** Keeps or, with null, clears an entry's secret; settles once the key store holds it. */
+  setSecret(entryId: string, secret: string | null): Promise<void>
+  /** What an entry's address starts with; null while no Kettu account is signed in. */
+  baseUrl(): string | null
+  /** The set of entries changed, so the connector registers it again. */
+  changed(): void
+  /** Posts a result to a callback address. */
+  fetch: typeof fetch
+  /** Waits before further tries of a callback; tests shorten them. */
+  retryMs?: readonly number[]
+}
+
 export interface BotManagerDeps {
   userDataPath: string
   platform: Platform
@@ -295,6 +339,7 @@ export interface BotManagerDeps {
   memoryDir?(botId: string): string
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
+  webhooks?: BotWebhookDeps
 }
 
 export interface DispatchParams {
@@ -529,6 +574,43 @@ function mainTitleFromText(text: string | undefined, fallback: string): string {
   return compact.length <= 60 ? compact : `${compact.slice(0, 59).trimEnd()}…`
 }
 
+/** A header's value as one short token, or null for none. */
+function headerToken(value: string | undefined): string | null {
+  const text = value?.trim() ?? ''
+  return text.length > 0 && text.length <= 200 ? text : null
+}
+
+/** A webhook entry's fields with `input` applied over `current`, checked. */
+function webhookFields(
+  input: Partial<BotWebhookInput>,
+  current: BotWebhook | null,
+): Pick<BotWebhook, 'name' | 'instruction' | 'maxLevel' | 'callbackUrl'> {
+  const name = input.name !== undefined ? input.name.trim() : (current?.name ?? '')
+  if (!name || name.length > BOT_WEBHOOK_NAME_CHARS) {
+    throw invalidParams(`A webhook name must be 1 to ${BOT_WEBHOOK_NAME_CHARS} characters.`)
+  }
+  const instruction =
+    input.instruction !== undefined ? input.instruction.trim() : (current?.instruction ?? '')
+  if (!instruction || instruction.length > BOT_WEBHOOK_INSTRUCTION_CHARS) {
+    throw invalidParams(
+      `What to do when it fires must be 1 to ${BOT_WEBHOOK_INSTRUCTION_CHARS} characters.`,
+    )
+  }
+  const maxLevel = input.maxLevel ?? current?.maxLevel ?? 'read'
+  if (maxLevel !== 'read' && maxLevel !== 'write' && maxLevel !== 'commands') {
+    throw invalidParams('A webhook goes at most to read-write + commands.')
+  }
+  let callbackUrl = current?.callbackUrl ?? null
+  if (input.callbackUrl !== undefined) {
+    const text = input.callbackUrl?.trim() ?? ''
+    callbackUrl = text ? cleanBotWebhookUrl(text) : null
+    if (text && !callbackUrl) {
+      throw invalidParams('The callback address must be an http or https URL without a password.')
+    }
+  }
+  return { name, instruction, maxLevel, callbackUrl }
+}
+
 function normalizeScopeBasename(scope: string): string {
   const part = scope.split('/').pop() ?? scope
   return part.trim().toLowerCase()
@@ -596,6 +678,10 @@ export class BotManager {
     string,
     { since: number; timer: ReturnType<typeof setTimeout> | null }
   >()
+  /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
+  private readonly seenSignatures = new Map<string, number>()
+  /** Webhook work being started, by entry and key, which a call with the same key waits for. */
+  private readonly webhookStarts = new Map<string, Promise<void>>()
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log)
@@ -667,6 +753,7 @@ export class BotManager {
     void this.settleCutWork().catch((error: unknown) => {
       this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
     })
+    this.deps.webhooks?.changed()
   }
 
   /**
@@ -1034,6 +1121,7 @@ export class BotManager {
       todayCount,
       memoryCount,
       lastActivityAt,
+      webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
     }
   }
 
@@ -1462,6 +1550,10 @@ export class BotManager {
     }
     this.bots.delete(botId)
     this.roles.delete(botId)
+    if (bot.webhooks?.length) {
+      this.deps.webhooks?.changed()
+      for (const hook of bot.webhooks) this.forgetWebhookSecret(hook.id)
+    }
     for (const [portId, shownId] of this.shownBots.entries()) {
       if (shownId === botId) this.shownBots.delete(portId)
     }
@@ -1552,6 +1644,8 @@ export class BotManager {
       unread: false,
       updatedAt: this.now(),
     }
+    // Their secrets stay in the old computer's key store, so entries are made again here.
+    delete bot.webhooks
     const requests = bundle.requests
       .map((raw) => parseMovedRequest(raw))
       .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
@@ -2609,6 +2703,10 @@ export class BotManager {
     }
     if (!source || isOwnerBotSource(source.kind)) return { kind: 'owner' }
     if (source.kind === 'handoff') return { kind: 'handoff', callerLevel: 'read' }
+    if (source.kind === 'webhook') {
+      const hook = bot.webhooks?.find((item) => item.id === source.webhookId)
+      return { kind: 'external', maxLevel: hook?.maxLevel ?? 'read' }
+    }
     const binding = source.channelKey ? bot.channels?.[source.channelKey] : undefined
     return { kind: 'external', ...(binding?.maxLevel ? { maxLevel: binding.maxLevel } : {}) }
   }
@@ -2652,6 +2750,7 @@ export class BotManager {
             ? { channelShortLabel: parent.source.channelShortLabel }
             : {}),
           ...(parent.source.senderLabel ? { senderLabel: parent.source.senderLabel } : {}),
+          ...(parent.source.webhookId ? { webhookId: parent.source.webhookId } : {}),
         }
       : params.source
     const fromMain = !parent && (!source || source.kind === 'main')
@@ -3540,6 +3639,356 @@ export class BotManager {
   }
 
   // ---------------------------------------------------------------------------
+  // Webhook entries
+  // ---------------------------------------------------------------------------
+
+  /** Every webhook entry of this computer's Bots, which the connector routes here. */
+  webhookIds(): string[] {
+    if (!this.loaded) return []
+    const ids: string[] = []
+    for (const bot of this.bots.values()) {
+      for (const hook of bot.webhooks ?? []) ids.push(hook.id)
+    }
+    return ids
+  }
+
+  /** Sends every Bot to the clients again, as when the account webhook addresses need changes. */
+  async refreshViews(): Promise<void> {
+    if (!this.loaded) return
+    for (const bot of this.bots.values()) await this.emitBotChanged(bot)
+  }
+
+  private webhookStore(): BotWebhookDeps {
+    const store = this.deps.webhooks
+    if (!store) throw new HostError('unavailable', 'This computer cannot keep webhook entries.')
+    return store
+  }
+
+  /** What new addresses start with; webhook entries reach a computer only through an account. */
+  private webhookBase(): string {
+    const base = this.webhookStore().baseUrl()
+    if (!base) {
+      throw new HostError(
+        'unavailable',
+        'Sign in to a Kettu account on this computer to use webhook entries.',
+      )
+    }
+    return base
+  }
+
+  private findWebhook(entryId: string): { bot: Bot; hook: BotWebhook } | null {
+    for (const bot of this.bots.values()) {
+      const hook = bot.webhooks?.find((item) => item.id === entryId)
+      if (hook) return { bot, hook }
+    }
+    return null
+  }
+
+  private webhookOf(botId: string, webhookId: string): { bot: Bot; hook: BotWebhook } {
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const hook = bot.webhooks?.find((item) => item.id === webhookId)
+    if (!hook) throw notFound(`Webhook entry ${webhookId} not found`)
+    return { bot, hook }
+  }
+
+  /** Saves the Bot with its entries changed, from what it holds now, and registers the new set. */
+  private async changeWebhooks(
+    botId: string,
+    change: (hooks: BotWebhook[]) => BotWebhook[],
+  ): Promise<BotView> {
+    const current = this.bots.get(botId)
+    if (!current) throw notFound(`Bot ${botId} not found`)
+    const webhooks = change(current.webhooks ?? [])
+    const next: Bot = { ...current, updatedAt: this.now() }
+    if (webhooks.length > 0) next.webhooks = webhooks
+    else delete next.webhooks
+    await this.storage.saveBot(next, this.roles.get(botId) ?? '')
+    this.bots.set(botId, next)
+    this.deps.webhooks?.changed()
+    return this.emitBotChanged(next)
+  }
+
+  private forgetWebhookSecret(entryId: string): void {
+    void this.deps.webhooks?.setSecret(entryId, null).catch((error: unknown) => {
+      this.deps.log('warn', `Could not clear the secret of webhook ${entryId}: ${String(error)}`)
+    })
+  }
+
+  /** Adds a webhook entry; its secret is kept before the entry is, and shown only now. */
+  async createWebhook(
+    botId: string,
+    input: BotWebhookInput,
+  ): Promise<{ bot: BotView; webhookId: string; url: string; secret: string }> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const base = this.webhookBase()
+    if ((bot.webhooks?.length ?? 0) >= BOT_MAX_WEBHOOKS) {
+      throw invalidParams(`A Bot may have at most ${BOT_MAX_WEBHOOKS} webhook entries.`)
+    }
+    const fields = webhookFields(input, null)
+    const id = newWebhookId()
+    const secret = newWebhookSecret()
+    await this.webhookStore().setSecret(id, secret)
+    const now = this.now()
+    const hook: BotWebhook = { id, ...fields, createdAt: now, secretAt: now }
+    const view = await this.changeWebhooks(botId, (hooks) => [...hooks, hook])
+    this.deps.log('info', `Webhook entry ${id} added to bot ${botId}`)
+    return { bot: view, webhookId: id, url: `${base}${id}`, secret }
+  }
+
+  async updateWebhook(
+    botId: string,
+    webhookId: string,
+    changes: Partial<BotWebhookInput>,
+  ): Promise<BotView> {
+    await this.load()
+    const { hook } = this.webhookOf(botId, webhookId)
+    const fields = webhookFields(changes, hook)
+    return this.changeWebhooks(botId, (hooks) =>
+      hooks.map((item) => (item.id === webhookId ? { ...item, ...fields } : item)),
+    )
+  }
+
+  /** Makes a new secret for an entry, which the old one stops signing for at once. */
+  async rotateWebhookSecret(
+    botId: string,
+    webhookId: string,
+  ): Promise<{ bot: BotView; url: string; secret: string }> {
+    await this.load()
+    this.webhookOf(botId, webhookId)
+    const base = this.webhookBase()
+    const secret = newWebhookSecret()
+    await this.webhookStore().setSecret(webhookId, secret)
+    const now = this.now()
+    const view = await this.changeWebhooks(botId, (hooks) =>
+      hooks.map((item) => (item.id === webhookId ? { ...item, secretAt: now } : item)),
+    )
+    this.deps.log('info', `Webhook entry ${webhookId} got a new secret`)
+    return { bot: view, url: `${base}${webhookId}`, secret }
+  }
+
+  async removeWebhook(botId: string, webhookId: string): Promise<BotView> {
+    await this.load()
+    this.webhookOf(botId, webhookId)
+    const view = await this.changeWebhooks(botId, (hooks) =>
+      hooks.filter((item) => item.id !== webhookId),
+    )
+    this.forgetWebhookSecret(webhookId)
+    this.deps.log('info', `Webhook entry ${webhookId} removed from bot ${botId}`)
+    return view
+  }
+
+  /**
+   * Answers a call the connector forwarded: its signature checked with the entry's secret, then
+   * one work session per call, or the open one of a call with the same key. The answer comes
+   * within the connector's wait even while the session still starts; a later failure goes to
+   * the callback address.
+   */
+  async handleWebhookCall(call: WebhookCall): Promise<WebhookAnswer> {
+    await this.load()
+    const found = this.findWebhook(call.entryId)
+    if (!found) return { status: 'rejected', reason: 'No webhook entry has this address.' }
+    const { bot, hook } = found
+    const secret = this.deps.webhooks?.secret(hook.id) ?? null
+    if (!secret) {
+      return { status: 'rejected', reason: 'This entry has no secret; make a new one in Kettu.' }
+    }
+    const now = this.now()
+    const signed = checkWebhookSignature(call.headers, call.body, secret, now)
+    if (!signed) {
+      this.deps.log('warn', `Webhook ${hook.id}: call ${call.deliveryId} has no valid signature`)
+      return { status: 'invalid_signature' }
+    }
+    if (bot.paused) return { status: 'rejected', reason: `${bot.name} is paused.` }
+    let signature: string | null = null
+    if (signed === 'kettu') {
+      for (const [seen, until] of this.seenSignatures) {
+        if (until <= now) this.seenSignatures.delete(seen)
+      }
+      signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
+      // The same signed call again is taken once; one turned down may come again.
+      if (this.seenSignatures.has(signature)) return { status: 'accepted' }
+      this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
+    }
+    this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
+    const outcome = this.routeWebhookCall(bot, hook, call)
+      .catch((error: unknown): WebhookAnswer => {
+        if (error instanceof HostError && error.code === 'conflict') {
+          return { status: 'rate_limited' }
+        }
+        return { status: 'rejected', reason: (error as Error).message }
+      })
+      .then((answer) => {
+        if (signature && answer.status !== 'accepted') this.seenSignatures.delete(signature)
+        return answer
+      })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<WebhookAnswer>((resolve) => {
+      timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
+      timer.unref?.()
+    })
+    try {
+      return await Promise.race([outcome, deadline])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The open work of an entry that a call with this key joins. */
+  private openWebhookWork(botId: string, webhookId: string, key: string): BotRequest | undefined {
+    return [...this.requests.values()].find(
+      (r) =>
+        r.botId === botId &&
+        r.source.kind === 'webhook' &&
+        r.source.webhookId === webhookId &&
+        r.source.webhookKey === key &&
+        !r.parentRequestId &&
+        r.archivedAt === null &&
+        !BOT_TERMINAL_STATUSES.has(r.status),
+    )
+  }
+
+  private async routeWebhookCall(
+    bot: Bot,
+    hook: BotWebhook,
+    call: WebhookCall,
+  ): Promise<WebhookAnswer> {
+    const key = headerToken(call.headers['x-kettu-key'])
+    const githubDelivery = headerToken(call.headers['x-github-delivery'])
+    // GitHub sends a delivery again with the same id.
+    const dedupKey = githubDelivery ? `webhook:${hook.id}:${githubDelivery}` : null
+    if (
+      dedupKey &&
+      [...this.requests.values()].some((r) => r.dedupKey === dedupKey && r.status === 'delivered')
+    ) {
+      return { status: 'accepted' }
+    }
+    const slot = key ? `${hook.id}\n${key}` : null
+    const starting = slot ? this.webhookStarts.get(slot) : undefined
+    if (starting) await starting
+    const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
+    if (open) {
+      await this.joinWebhookWork(open, call, key)
+      return { status: 'accepted' }
+    }
+    const started = this.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: hook.name,
+      prompt: webhookPrompt({
+        bot,
+        role: (this.roles.get(bot.id) ?? '').trim(),
+        hook,
+        call,
+        key,
+      }),
+      ...(dedupKey ? { dedupKey } : {}),
+      source: {
+        kind: 'webhook',
+        webhookId: hook.id,
+        webhookKey: key,
+        deliveryId: call.deliveryId,
+        channelTitle: hook.name,
+        senderLabel: hook.name,
+      },
+    })
+    if (slot) {
+      const settled = started.then(
+        () => undefined,
+        () => undefined,
+      )
+      this.webhookStarts.set(slot, settled)
+      void settled.then(() => {
+        if (this.webhookStarts.get(slot) === settled) this.webhookStarts.delete(slot)
+      })
+    }
+    const request = await started
+    if (request.status === 'failed') {
+      void this.sendWebhookResult(bot, request)
+      return { status: 'rejected', reason: request.error ?? 'The work could not start.' }
+    }
+    return { status: 'accepted' }
+  }
+
+  /** Hands a call with the same key to the open work as data, or adds it to work yet to start. */
+  private async joinWebhookWork(
+    request: BotRequest,
+    call: WebhookCall,
+    key: string | null,
+  ): Promise<void> {
+    const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key)}`
+    if (request.sessionId) {
+      await this.sendToWorkSession(request.id, data)
+      return
+    }
+    request.prompt = `${request.prompt}\n\n${data}`
+    request.updatedAt = this.now()
+    await this.persistRequests()
+  }
+
+  /**
+   * Posts how the work of a call ended to the entry's callback address, signed like a call with
+   * the entry's secret; a few tries, then the failure is only logged.
+   */
+  private async sendWebhookResult(bot: Bot, request: BotRequest): Promise<void> {
+    const src = request.source
+    const store = this.deps.webhooks
+    const hook = bot.webhooks?.find((item) => item.id === src.webhookId)
+    if (!store || !hook?.callbackUrl) return
+    const secret = store.secret(hook.id)
+    if (!secret) return
+    const result = request.summary?.slice(0, WEBHOOK_RESULT_CHARS) ?? null
+    const body = Buffer.from(
+      JSON.stringify({
+        deliveryId: src.deliveryId ?? null,
+        entryId: hook.id,
+        key: src.webhookKey ?? null,
+        status: request.status === 'delivered' ? 'done' : request.status,
+        result,
+        error: request.error,
+        finishedAt: request.endedAt ?? this.now(),
+      }),
+      'utf8',
+    )
+    const target = URL.parse(hook.callbackUrl)?.host ?? 'the callback address'
+    const waits = store.retryMs ?? WEBHOOK_CALLBACK_RETRY_MS
+    for (let attempt = 0; ; attempt++) {
+      const timestamp = Math.floor(this.now() / 1000)
+      let problem: string
+      try {
+        const res = await store.fetch(hook.callbackUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-kettu-timestamp': String(timestamp),
+            'x-kettu-signature': signWebhookBody(secret, timestamp, body),
+          },
+          body: new Uint8Array(body),
+          signal: AbortSignal.timeout(10_000),
+        })
+        if (res.ok) return
+        problem = `HTTP ${res.status}`
+        // Only a server's failure or a busy one is worth another try.
+        if (res.status < 500 && res.status !== 429) attempt = waits.length
+      } catch (error) {
+        problem = (error as Error).message
+      }
+      if (attempt >= waits.length) {
+        this.deps.log(
+          'warn',
+          `Webhook ${hook.id}: could not post the result to ${target}: ${problem}`,
+        )
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, waits[attempt]))
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // External channel inbound routing & replies (D10)
   // ---------------------------------------------------------------------------
 
@@ -3801,6 +4250,10 @@ export class BotManager {
   /** Sends the completed external work outcome back to the originating plugin channel per policy. */
   private async deliverExternalOutcome(bot: Bot, request: BotRequest): Promise<void> {
     const src = request.source
+    if (src.kind === 'webhook' && !request.parentRequestId) {
+      await this.sendWebhookResult(bot, request)
+      return
+    }
     if (src.kind !== 'channel' || !src.channelKey || !src.chatId) return
 
     const binding = bot.channels?.[src.channelKey]

@@ -622,6 +622,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    botWebhookSecret: (entryId, value) =>
+      marketKeys.setBotWebhookSecret(entryId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     firstStart: (harnesses) => settings.firstStart(harnesses),
     pluginThemes: () => admin?.refreshThemes(),
     privateKey: identity.privateKey,

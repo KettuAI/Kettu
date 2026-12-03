@@ -32,6 +32,10 @@ import {
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_WEBHOOK_ID_RE,
+  BOT_WEBHOOK_INSTRUCTION_CHARS,
+  BOT_WEBHOOK_NAME_CHARS,
+  BOT_WEBHOOK_URL_CHARS,
   isBotAuthorizedHost,
   isBotGrant,
   isBotGrantLevel,
@@ -56,6 +60,7 @@ import {
   type BotMoveBundle,
   type BotMoveFile,
   type BotTargetAccessDecision,
+  type BotWebhookInput,
 } from '@shared/bots'
 import {
   parseSessionBrowserTabs,
@@ -1242,6 +1247,33 @@ function boundedText(o: Fields, key: string, max: number): string {
     throw invalidParams(`${key} must be a string of at most ${max} characters`)
   }
   return value
+}
+
+function webhookId(o: Fields): string {
+  const value = string(o, 'webhookId', 64)
+  if (!BOT_WEBHOOK_ID_RE.test(value)) throw invalidParams('webhookId must name a webhook entry')
+  return value
+}
+
+/** A webhook entry's fields; `partial` lets each be left out, as a change does. */
+function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInput> {
+  const o = fields(raw)
+  const out: Partial<BotWebhookInput> = {}
+  if (!partial || o.name !== undefined) out.name = string(o, 'name', BOT_WEBHOOK_NAME_CHARS)
+  if (!partial || o.instruction !== undefined) {
+    out.instruction = string(o, 'instruction', BOT_WEBHOOK_INSTRUCTION_CHARS)
+  }
+  if (o.maxLevel !== undefined) {
+    if (o.maxLevel !== 'read' && o.maxLevel !== 'write' && o.maxLevel !== 'commands') {
+      throw invalidParams('maxLevel must be read, write or commands')
+    }
+    out.maxLevel = o.maxLevel
+  }
+  if (o.callbackUrl !== undefined) {
+    out.callbackUrl =
+      o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
+  }
+  return out
 }
 
 /** Validates a Bot's whole list of grants. */
@@ -3782,6 +3814,29 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('channelKey must be a plugin Bot channel key')
       }
       return { channelKey }
+    },
+    'bots.webhookCreate': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        webhook: botWebhookInput(o.webhook, false) as BotWebhookInput,
+      }
+    },
+    'bots.webhookUpdate': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        webhookId: webhookId(o),
+        changes: botWebhookInput(o.changes, true),
+      }
+    },
+    'bots.webhookRotate': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), webhookId: webhookId(o) }
+    },
+    'bots.webhookRemove': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), webhookId: webhookId(o) }
     },
     'bots.workspaceList': (params) => {
       const o = fields(params)

@@ -5586,7 +5586,7 @@ export class SessionManager {
   isExternalBotSession(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     const kind = record?.bot?.sourceKind
-    return kind === 'channel' || kind === 'routine'
+    return kind === 'channel' || kind === 'routine' || kind === 'webhook'
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */

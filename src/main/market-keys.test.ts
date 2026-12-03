@@ -481,6 +481,45 @@ describe('the secrets of plugins in the key store', () => {
   })
 })
 
+describe('the secrets of webhook entries in the key store', () => {
+  const ENTRY = 'Wh0123456789abcdefABCD'
+  const SECRET = 'whsec_SECRET-value'
+
+  it('keeps a secret encrypted by entry, gives it to the agent host alone, and clears it', async () => {
+    const keys = await load()
+    await keys.setBotWebhookSecret(ENTRY, SECRET)
+    expect(pushed.at(-1)?.botWebhookSecrets).toEqual({ [ENTRY]: SECRET })
+    expect(await fileText()).not.toContain('SECRET')
+    expect((await load()).contentsForHost().botWebhookSecrets).toEqual({ [ENTRY]: SECRET })
+    expect(keys.state()).toEqual({})
+    await keys.setBotWebhookSecret(ENTRY, null)
+    expect(pushed.at(-1)?.botWebhookSecrets).toBeUndefined()
+    await expect(stat(marketKeysFile(dir))).rejects.toThrow()
+  })
+
+  it.each([
+    ['an id that is no entry', 'short', SECRET],
+    ['an id that is no string', 7, SECRET],
+    ['a value that is no string', ENTRY, 5],
+    ['an empty value', ENTRY, ''],
+    ['a value past 8 KB', ENTRY, 'x'.repeat(8193)],
+  ])('refuses %s and keeps nothing', async (_, id, value) => {
+    const keys = await load()
+    await expect(keys.setBotWebhookSecret(id, value)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(keys.contentsForHost().botWebhookSecrets).toBeUndefined()
+  })
+
+  it('refuses to keep one where the system cannot encrypt it', async () => {
+    const keys = await load({ cipher: cipher(false) })
+    await expect(keys.setBotWebhookSecret(ENTRY, SECRET)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(keys.contentsForHost().botWebhookSecrets).toBeUndefined()
+  })
+})
+
 describe('importing a discovered MCP server', () => {
   it('stores only the selected source in the key store and keeps values out of the library', async () => {
     const { McpDiscoveryService } = await import('../agent-host/marketplace/mcp-discovery')

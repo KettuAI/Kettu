@@ -599,3 +599,7 @@
   flex: none;
   border-radius: 5px;
 }
+/* A webhook's instruction is a sentence or two, shorter than the dialogs' usual text box */
+.kettu-sd textarea.kettu-sd__input.ui-sg-input.kbm-hook-instruction {
+  min-height: 72px;
+}
