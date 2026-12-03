@@ -5,6 +5,7 @@ import {
   forgetHostSessions,
   fromHost,
   fromHostEvent,
+  hintArtifactHost,
   learnArtifactHost,
   learnRoutineHost,
   routeOf,
@@ -69,6 +70,83 @@ describe('the host an artifact request goes to', () => {
     forgetHostSessions(HOST_A)
     expect(artifactHost(id(5))).toBeNull()
     expect(artifactHost(id(6))).toBe(HOST_B)
+  })
+
+  it('does not clear a remote artifact or mark it local when hinted with a null session host', () => {
+    // Already known remote artifact referenced while sessionHost is null (unsynced or local session).
+    learnArtifactHost(id(7), HOST_A)
+    hintArtifactHost(id(7), null)
+    expect(artifactHost(id(7))).toBe(HOST_A)
+    expect(artifactRefOf(id(7))).toBe(`${HOST_A}:${id(7)}`)
+
+    // Unknown remote artifact hinted with null before its host's list arrives must not be locked local.
+    hintArtifactHost(id(8), null)
+    expect(artifactHost(id(8))).toBeNull()
+    learnArtifactHost(id(8), HOST_A)
+    expect(artifactHost(id(8))).toBe(HOST_A)
+    expect(artifactRefOf(id(8))).toBe(`${HOST_A}:${id(8)}`)
+  })
+
+  it('hints an unknown remote artifact without overriding an already known owner', () => {
+    hintArtifactHost(id(9), HOST_A)
+    expect(artifactHost(id(9))).toBe(HOST_A)
+
+    // Cross-host reference from another remote host keeps the already known owner.
+    hintArtifactHost(id(9), HOST_B)
+    expect(artifactHost(id(9))).toBe(HOST_A)
+
+    // Authoritative ownership from a host list still updates an earlier hint.
+    learnArtifactHost(id(9), HOST_B)
+    expect(artifactHost(id(9))).toBe(HOST_B)
+
+    // Local artifacts confirmed on this computer ignore remote hints.
+    learnArtifactHost(id(10), null)
+    hintArtifactHost(id(10), HOST_A)
+    expect(artifactHost(id(10))).toBeNull()
+  })
+
+  it('hints artifact entries from remote snapshots and patches and learns promoted artifacts', () => {
+    const knownOnB = id(11)
+    const fromSnapshot = id(12)
+    const fromPatch = id(13)
+    const promoted = id(14)
+    learnArtifactHost(knownOnB, HOST_B)
+
+    fromHost(HOST_A, 'sessions.open', {
+      entries: [
+        { kind: 'artifact', id: 'e1', artifactId: fromSnapshot, title: 'A' },
+        { kind: 'artifact', id: 'e2', artifactId: knownOnB, title: 'B' },
+      ],
+    })
+    expect(artifactHost(fromSnapshot)).toBe(HOST_A)
+    expect(artifactHost(knownOnB)).toBe(HOST_B)
+
+    fromHostEvent(HOST_A, {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-art-patch',
+        seq: 1,
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'artifact',
+              id: 'e3',
+              artifactId: fromPatch,
+              title: 'Patched',
+              action: 'create',
+              version: 1,
+              writes: 1,
+              after: null,
+            },
+          },
+        ],
+      },
+    })
+    expect(artifactHost(fromPatch)).toBe(HOST_A)
+
+    fromHost(HOST_A, 'genui.promote', { artifactId: promoted })
+    expect(artifactHost(promoted)).toBe(HOST_A)
   })
 })
 

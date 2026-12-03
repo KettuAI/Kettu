@@ -121,6 +121,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     setView(base ? sent.current.reduce((doc, s) => applyLoose(doc, s.ops), base) : null)
   }, [])
 
+  const artifactHostId = artifactHost(id)
   useEffect(() => {
     if (!enabled || !connected) return
     let live = true
@@ -130,6 +131,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
         confirmed.current = next.doc
         sent.current = []
         setState(next)
+        setFailed(false)
         recompute()
       },
       () => {
@@ -159,7 +161,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
       live = false
       off()
     }
-  }, [id, enabled, connected, client, recompute, reads])
+  }, [id, enabled, connected, client, recompute, reads, artifactHostId])
 
   const send = useCallback(
     (ops: CanvasOp[]) => {

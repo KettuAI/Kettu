@@ -20,7 +20,7 @@ import {
 import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { useDark } from '@renderer/hooks/use-dark'
-import { host, learnArtifactHost, sessionHost } from '@renderer/lib/host'
+import { artifactRefOf, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
   artifactListShown,
@@ -58,8 +58,6 @@ export const ArtifactEntry = memo(function ArtifactEntry({
   entryId: string
 }) {
   const entry = useEntry(sessionId, entryId, 'artifact')
-  // A session's artifacts are kept where it runs, which every request for one goes by.
-  if (entry) learnArtifactHost(entry.artifactId, sessionHost(sessionId))
   const animation = useEntryAnimation(sessionId, entryId)
   const last = useThreadsStore((s) => {
     const state = s.replicas[sessionId]?.state
@@ -103,11 +101,12 @@ function useVersions(
   inView: boolean,
 ): VersionSummary[] | null {
   const [, setDone] = useState(0)
-  const versions = versionReads.get(id)?.versions ?? null
+  const ref = artifactRefOf(id)
+  const versions = versionReads.get(ref)?.versions ?? null
   const missing = version !== null && !versions?.some((v) => v.version === version)
   useEffect(() => {
     if (!inView || !missing) return
-    let read = versionReads.get(id)
+    let read = versionReads.get(ref)
     if (!read || read.head !== head) {
       const next = { head, versions: null as VersionSummary[] | null, done: Promise.resolve() }
       // A failed read leaves the card without its time, note and earlier version until the head
@@ -116,7 +115,7 @@ function useVersions(
         (versions) => void (next.versions = versions),
         () => undefined,
       )
-      rememberVersionRead(id, next)
+      rememberVersionRead(ref, next)
       read = next
     }
     let live = true
@@ -124,7 +123,7 @@ function useVersions(
     return () => {
       live = false
     }
-  }, [id, head, inView, missing])
+  }, [id, ref, head, inView, missing])
   return versions
 }
 
@@ -185,6 +184,13 @@ function EntryCard({
 }) {
   const { t } = useTranslation(['session', 'artifacts'])
   const card = useRef<HTMLDivElement>(null)
+  const agent = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const agentHost = useSessionsStore((s) => {
+    const session = s.byId[sessionId]
+    return session ? hostOfSession(session) : null
+  })
+  // Hint the session's remote host only when the artifact has no known owner yet.
+  hintArtifactHost(entry.artifactId, sessionHost(sessionId) ?? agentHost)
   const standing = useStanding(entry.artifactId)
   const summary = useArtifactsStore(
     (s) =>
@@ -193,11 +199,6 @@ function EntryCard({
       null,
   )
   const pressed = useViewStore((s) => artifactShown(s, sessionId, entry.artifactId))
-  const agent = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const agentHost = useSessionsStore((s) => {
-    const session = s.byId[sessionId]
-    return session ? hostOfSession(session) : null
-  })
   const inView = useInView(card)
   const accessible = standing === 'live' || standing === 'deleted'
   const versions = useVersions(

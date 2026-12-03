@@ -6,7 +6,7 @@ import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
 
 const artifactListShownMock = vi.fn()
-const learnArtifactHostMock = vi.fn()
+const hintArtifactHostMock = vi.fn()
 
 const mockArtifactsStore = create<{
   list: ArtifactSummary[] | null
@@ -40,7 +40,7 @@ vi.mock('@renderer/features/session/open-link', () => ({
 }))
 vi.mock('@renderer/features/shell/glyph', () => ({ Glyph: () => null }))
 vi.mock('@renderer/lib/host', () => ({
-  learnArtifactHost: (...args: unknown[]) => learnArtifactHostMock(...args),
+  hintArtifactHost: (...args: unknown[]) => hintArtifactHostMock(...args),
 }))
 vi.mock('@renderer/lib/use-now', () => ({ useNow: () => 0 }))
 vi.mock('@renderer/stores/artifacts', () => ({
@@ -206,7 +206,7 @@ let root: Root | null = null
 beforeEach(() => {
   ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   artifactListShownMock.mockReset()
-  learnArtifactHostMock.mockReset()
+  hintArtifactHostMock.mockReset()
 })
 
 afterEach(() => {

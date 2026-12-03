@@ -70,16 +70,33 @@ export async function partPlan(
   found: FoundContent,
   part: ThumbnailPart,
   appVersion: string,
+  ready?: (paths: readonly string[]) => Promise<void>,
 ): Promise<PartPlan | null> {
   const byPath = new Map(found.files.map((file) => [file.path, file]))
+  const ensureFiles = async (files: readonly ArtifactContentFile[]): Promise<void> => {
+    if (!ready) return
+    const paths = [
+      ...new Set(
+        files
+          .filter((file) => !CONTENT_FILE.test(path.basename(file.file)))
+          .map((file) => file.path),
+      ),
+    ]
+    if (paths.length > 0) await ready(paths)
+  }
   const text = async (filePath: string): Promise<string | null> => {
     const file = byPath.get(filePath)
-    return file ? readFile(file.file, 'utf8') : null
+    if (!file) return null
+    await ready?.([file.path])
+    return readFile(file.file, 'utf8')
   }
-  const sharedFiles = async (skip: string | null = null): Promise<string[]> => {
+  const sharedList = (skip: string | null = null): ArtifactContentFile[] =>
+    found.files
+      .filter((file) => !isHtmlPath(file.path) && file.path !== CANVAS_FILE && file.path !== skip)
+      .toSorted((a, b) => (a.path < b.path ? -1 : 1))
+  const sharedKeys = async (files: readonly ArtifactContentFile[]): Promise<string[]> => {
     const shared: string[] = []
-    for (const file of found.files.toSorted((a, b) => (a.path < b.path ? -1 : 1))) {
-      if (isHtmlPath(file.path) || file.path === CANVAS_FILE || file.path === skip) continue
+    for (const file of files) {
       shared.push(file.path, await contentKey(file))
     }
     return shared
@@ -88,6 +105,8 @@ export async function partPlan(
     // A web page alone: a canvas's frames and a type's content have parts of their own.
     const own = byPath.get(part.file)
     if (found.type || byPath.has(CANVAS_FILE) || !own || !isHtmlPath(part.file)) return null
+    const shared = sharedList()
+    await ensureFiles([own, ...shared])
     const size = { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
     return {
       kind: 'frame',
@@ -98,7 +117,7 @@ export async function partPlan(
         'file',
         part.file,
         await contentKey(own),
-        ...(await sharedFiles()),
+        ...(await sharedKeys(shared)),
       ]),
     }
   }
@@ -108,7 +127,8 @@ export async function partPlan(
     const page = parseCanvasDoc(json).pages.find((p) => p.id === part.frame)
     const own = page ? byPath.get(page.file) : undefined
     if (!page || !own) return null
-    const shared = await sharedFiles()
+    const shared = sharedList()
+    await ensureFiles([own, ...shared])
     const size = { width: page.width, height: page.height }
     return {
       kind: 'frame',
@@ -119,7 +139,7 @@ export async function partPlan(
         'frame',
         page.file,
         await contentKey(own),
-        ...shared,
+        ...(await sharedKeys(shared)),
         size.width,
         size.height,
       ]),
@@ -135,6 +155,8 @@ export async function partPlan(
         ? undefined
         : documentSections(markdown).find((s) => s.slug === part.section)
     if (markdown === null || !section) return null
+    const shared = sharedList(CONTENT_ENTRIES.document)
+    await ensureFiles(shared)
     // What it draws is the section and what follows it, with the pictures they may show.
     return {
       kind: 'viewer',
@@ -143,7 +165,7 @@ export async function partPlan(
         'section',
         part.section,
         markdown.slice(section.from),
-        ...(await sharedFiles(CONTENT_ENTRIES.document)),
+        ...(await sharedKeys(shared)),
         type.format,
         part.theme,
         appVersion,
@@ -176,14 +198,19 @@ export async function partPlan(
   const { deck } = parsed
   const slide = deck.slides[part.slide - 1]
   if (!slide) return null
-  const pictures: string[] = []
+  const pictureFiles: ArtifactContentFile[] = []
   const named = [
     ...Object.values(slide),
     ...(slide.elements ?? []).map((element) => (element.type === 'image' ? element.image : null)),
   ]
   for (const value of named) {
     const file = typeof value === 'string' ? byPath.get(value) : undefined
-    if (file) pictures.push(file.path, await contentKey(file))
+    if (file) pictureFiles.push(file)
+  }
+  await ensureFiles(pictureFiles)
+  const pictures: string[] = []
+  for (const file of pictureFiles) {
+    pictures.push(file.path, await contentKey(file))
   }
   return {
     kind: 'viewer',

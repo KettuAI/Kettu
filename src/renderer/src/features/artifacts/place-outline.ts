@@ -6,7 +6,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import type { ArtifactOutline } from '@shared/artifact-links'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
-import { host } from '@renderer/lib/host'
+import { artifactRefOf, host } from '@renderer/lib/host'
 
 /** About as many as a long thread links to; older ones are read again. */
 const KEPT = 100
@@ -67,7 +67,7 @@ export async function readPlaceOutline(
   version: number,
   kind: 'canvas' | 'document' | 'slides',
 ): Promise<ArtifactOutline | null> {
-  const key = `${id}:${version}:${kind}`
+  const key = `${artifactRefOf(id)}:${version}:${kind}`
   const kept = read.get(key)
   if (kept !== undefined) return kept
   const outline = await outlineOf(id, version, kind).catch(() => null)
@@ -87,7 +87,7 @@ export function usePlaceOutline(
   kind: 'canvas' | 'document' | 'slides' | null,
   enabled: boolean,
 ): ArtifactOutline | null | undefined {
-  const key = version !== null && kind ? `${id}:${version}:${kind}` : null
+  const key = version !== null && kind ? `${artifactRefOf(id)}:${version}:${kind}` : null
   const outline = useSyncExternalStore(subscribe, () => (key ? read.get(key) : undefined))
   useEffect(() => {
     if (!enabled || !key || read.has(key) || asked.has(key)) return

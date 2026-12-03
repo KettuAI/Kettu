@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import type { VersionSummary } from '@shared/artifacts'
-import { errorMessage, host } from '@renderer/lib/host'
+import { artifactHost, errorMessage, host } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 
 /** Every version, newest first, read again whenever the latest changes. */
@@ -18,6 +18,7 @@ export function useVersions(
     versions: null,
     error: null,
   })
+  const hostId = artifactHost(id)
   useEffect(() => {
     let live = true
     host('artifacts.versions', { id }).then(
@@ -27,7 +28,7 @@ export function useVersions(
     return () => {
       live = false
     }
-  }, [id, head])
+  }, [id, head, hostId])
   return read
 }
 

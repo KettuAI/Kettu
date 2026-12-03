@@ -53,7 +53,7 @@ let asking = 0
 const LOADING: Thumbnail = { state: 'loading' }
 
 function keyOf(artifact: Pick<ArtifactSummary, 'id' | 'version'>): string {
-  return `${artifact.id}:${artifact.version}`
+  return `${artifactRefOf(artifact.id)}:${artifact.version}`
 }
 
 function bytesOf(thumbnail: Thumbnail): number {
@@ -201,7 +201,8 @@ export function usePartThumbnail(
   part: ThumbnailPart,
   inView: boolean,
 ): Thumbnail {
-  const key = `${id}:${version}:${JSON.stringify(part)}`
+  const ref = artifactRefOf(id)
+  const key = `${ref}:${version}:${JSON.stringify(part)}`
   const thumbnail = useSyncExternalStore(
     (listener) => subscribeKey(key, listener),
     () => made.get(key)?.thumbnail ?? LOADING,
@@ -209,7 +210,7 @@ export function usePartThumbnail(
   useEffect(() => {
     if (!inView) return
     ask(key, id, async () => {
-      const src = await window.kettu.artifacts.partThumbnail(artifactRefOf(id), version, part)
+      const src = await window.kettu.artifacts.partThumbnail(ref, version, part)
       return src ? { state: 'ready', src, pages: null } : { state: 'failed' }
     })
     return () => drop(key)

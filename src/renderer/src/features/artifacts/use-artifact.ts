@@ -129,8 +129,9 @@ export function useArtifact(id: string, version: number | null) {
   const [stopped, setStopped] = useState(false)
   const [reloads, setReloads] = useState(0)
   const [announced, setAnnounced] = useState(0)
-  const lastRead = useRef<number | null>(null)
-  const lastShown = useRef<{ id: string; shown: ShownVersion } | null>(null)
+  const lastRead = useRef<{ ref: string; version: number } | null>(null)
+  const lastShown = useRef<{ ref: string; shown: ShownVersion } | null>(null)
+  const ref = artifactRefOf(id)
   const connected = useArtifactHostConnected(id)
   const summary = useSummary(id)
 
@@ -144,28 +145,35 @@ export function useArtifact(id: string, version: number | null) {
   useEffect(() => {
     let live = true
     let opened: string | null = null
-    window.kettu.artifacts.open(artifactRefOf(id)).then(
+    window.kettu.artifacts.open(ref).then(
       (result) => {
         if ('failed' in result) {
-          if (live) setOpenError(OPEN_ERRORS[result.failed])
+          if (live) {
+            setUrl(null)
+            setOpenError(OPEN_ERRORS[result.failed])
+          }
           return
         }
         opened = result.url
         if (live) {
           setUrl(result.url)
+          setOpenError(null)
           markArtifactOpened(id)
         } else void window.kettu.artifacts.close(result.url).catch(() => {})
       },
       (reason: unknown) => {
         console.error(`Could not open ${id}`, reason)
-        if (live) setOpenError('failed')
+        if (live) {
+          setUrl(null)
+          setOpenError('failed')
+        }
       },
     )
     return () => {
       live = false
       if (opened) void window.kettu.artifacts.close(opened).catch(() => {})
     }
-  }, [id, attempt])
+  }, [id, ref, attempt])
 
   // The latest version follows the agent's changes, announced before the lists are read again; an
   // earlier one stays as it is.
@@ -174,7 +182,14 @@ export function useArtifact(id: string, version: number | null) {
   useEffect(() => {
     if (!connected) return
     // The lists naming the version just read as the latest is no new version.
-    if (version === null && wanted !== null && lastRead.current === wanted) return
+    if (
+      version === null &&
+      wanted !== null &&
+      lastRead.current?.ref === ref &&
+      lastRead.current.version === wanted
+    ) {
+      return
+    }
     let live = true
     host('artifacts.read', wanted === null ? { id } : { id, version: wanted })
       .then(async (read) => {
@@ -195,9 +210,9 @@ export function useArtifact(id: string, version: number | null) {
           }
         }
         if (!live) return
-        lastRead.current = read.version
+        lastRead.current = { ref, version: read.version }
         const layout = doc ? docPages(doc) : layoutCanvas(parseCanvas(read.html))
-        const before = lastShown.current?.id === id ? lastShown.current.shown : null
+        const before = lastShown.current?.ref === ref ? lastShown.current.shown : null
         const next: ShownVersion = {
           version: read.version,
           title: read.title,
@@ -207,7 +222,7 @@ export function useArtifact(id: string, version: number | null) {
           paths,
           ...frameVersions(before, read.version, read.files),
         }
-        lastShown.current = { id, shown: next }
+        lastShown.current = { ref, shown: next }
         setShown(next)
         setReadError(null)
       })
@@ -218,7 +233,7 @@ export function useArtifact(id: string, version: number | null) {
     return () => {
       live = false
     }
-  }, [id, version, wanted, connected, attempt])
+  }, [id, ref, version, wanted, connected, attempt])
 
   // Watched again after the host restarts, which forgets every watch.
   useEffect(() => {
@@ -240,7 +255,7 @@ export function useArtifact(id: string, version: number | null) {
       setPresence(null)
       void host('artifacts.unwatch', { id }).catch(() => {})
     }
-  }, [id, connected, attempt])
+  }, [id, ref, connected, attempt])
 
   // The latest version on screen is seen, on the host, for every device of the owner's, once the
   // window is visible too, so a version that arrives in a hidden window still counts as new; a host
