@@ -106,6 +106,7 @@ export function WorkbookSheet({
   asked,
   onAsked,
   focusThread,
+  endRef,
 }: {
   id: string
   url: string
@@ -127,6 +128,8 @@ export function WorkbookSheet({
   onAsked: (seq: number) => void
   /** A thread chosen in the comments card, to go to and open. */
   focusThread: { thread: string; seq: number } | null
+  /** Takes the place at the formula bar's end where the viewer puts its mode. */
+  endRef?: (el: HTMLElement | null) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
@@ -364,6 +367,7 @@ export function WorkbookSheet({
           }
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' })}
           onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'undo' })}
+          endRef={endRef}
         />
         <div className="awb-grid">
           <ArtifactIframe
@@ -519,6 +523,7 @@ function FormulaBar({
   onInput,
   onRetry,
   onUndo,
+  endRef,
 }: {
   cell: string | null
   input: string
@@ -528,6 +533,7 @@ function FormulaBar({
   onInput: (text: string) => void
   onRetry: () => void
   onUndo: () => void
+  endRef?: (el: HTMLElement | null) => void
 }) {
   const { t } = useTranslation('artifacts')
   const [address, setAddress] = useState(cell ?? '')
@@ -595,6 +601,7 @@ function FormulaBar({
           </button>
         </span>
       )}
+      {endRef && <span ref={endRef} className="awb-fbar__end" />}
     </div>
   )
 }

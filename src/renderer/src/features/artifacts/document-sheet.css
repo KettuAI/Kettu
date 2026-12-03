@@ -239,3 +239,6 @@
 .ads-export__tile[data-format='pptx'] {
   background: var(--tile-powerpoint);
 }
+.ads-export__tile[data-format='xlsx'] {
+  background: var(--tile-excel);
+}

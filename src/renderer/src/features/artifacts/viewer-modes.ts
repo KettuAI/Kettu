@@ -11,6 +11,7 @@ export const KIND_MODES: Readonly<Record<ArtifactKind, readonly ViewerMode[]>> =
   canvas: ['view', 'comment', 'edit'],
   web: ['view', 'comment', 'edit'],
   slides: ['view', 'comment', 'edit'],
+  sheet: ['view', 'comment', 'edit'],
 }
 
 export function modesOf(kind: ArtifactKind | null): readonly ViewerMode[] {

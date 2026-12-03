@@ -12,6 +12,7 @@ import {
   LinkSquare02Icon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
@@ -191,6 +192,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const isDocument = !!shown && summary?.type === 'document'
   const isDeck = !!shown && summary?.type === 'slides'
   const isBook = !!shown && summary?.type === 'sheet'
+  // Where a sheet's formula bar keeps the mode, at its end.
+  const [sheetEnd, setSheetEnd] = useState<HTMLElement | null>(null)
   const book = useWorkbook(id, isBook && shown ? shown.version : null)
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
@@ -1274,6 +1277,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             asked={walkAsk?.sheet !== undefined || (walkAsk?.start && isBook) ? walkAsk : null}
             onAsked={askShown}
             focusThread={docFocus}
+            endRef={setSheetEnd}
           />
         ) : isDocument ? (
           <DocumentSheet
@@ -1671,6 +1675,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {showing && tools.overlay}
       </div>
       {pill && <ViewerSlot slot="pill">{pill}</ViewerSlot>}
+      {isBook && sheetEnd && createPortal(<ViewerCorner {...barProps} inline />, sheetEnd)}
       {opening && (
         <>
           <ViewerSlot slot="left">

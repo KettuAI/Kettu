@@ -101,10 +101,10 @@ export function ViewerBar(props: BarProps) {
 
 /**
  * What floats at the content's top right: the mode pill, and in the side panel More. A web page
- * has these in its bar instead.
+ * has these in its bar instead, and a sheet at the end of its formula bar, `inline`.
  */
-export function ViewerCorner(props: BarProps) {
-  if (props.kind === 'web') return null
+export function ViewerCorner({ inline = false, ...props }: BarProps & { inline?: boolean }) {
+  if (props.kind === 'web' || (props.kind === 'sheet' && !inline)) return null
   return (
     <>
       <Pill {...props} />

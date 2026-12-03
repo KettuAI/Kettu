@@ -4,6 +4,7 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   Copy01Icon,
+  Csv01Icon,
   Doc01Icon,
   Download04Icon,
   File02Icon,
@@ -11,6 +12,7 @@ import {
   Image01Icon,
   Pdf01Icon,
   PresentationBarChart01Icon,
+  Xls01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -30,6 +32,8 @@ import { useShell } from './viewer-shell-context'
 const FORMATS = {
   docx: { label: 'doc.export.word', icon: Doc01Icon },
   pptx: { label: 'export.powerpoint', icon: PresentationBarChart01Icon },
+  xlsx: { label: 'export.excel', icon: Xls01Icon },
+  csv: { label: 'export.csv', icon: Csv01Icon },
   pdf: { label: 'doc.export.pdf', icon: Pdf01Icon },
   md: { label: 'doc.export.markdown', icon: File02Icon },
 } as const satisfies Record<ArtifactExportFormat, { label: string; icon: IconSvgElement }>

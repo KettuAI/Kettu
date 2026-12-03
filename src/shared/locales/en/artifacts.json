@@ -319,6 +319,11 @@
           "comment": "Click anywhere on a slide to pin a comment.",
           "edit": "Select, move and resize elements, type into text. Every pause saves a version."
         },
+        "sheet": {
+          "view": "Select cells to read them and their formulas; nothing changes.",
+          "comment": "Click a cell or select a range to pin a comment.",
+          "edit": "Type into cells and formulas, format and sort. Every pause saves a version."
+        },
         "document": {
           "edit": "Type straight into the document. Every pause saves a version you can undo.",
           "view": "Read without changing anything. Select text to comment or ask the agent.",
@@ -333,7 +338,8 @@
         "document": "Ask an agent for a new document…",
         "slides": "Ask an agent for a new deck…",
         "web": "Ask an agent for a new web page…",
-        "canvas": "Ask an agent for a new canvas…"
+        "canvas": "Ask an agent for a new canvas…",
+        "sheet": "Ask an agent for a new spreadsheet…"
       }
     },
     "files": {
@@ -1045,6 +1051,8 @@
   },
   "export": {
     "powerpoint": "PowerPoint",
+    "excel": "Excel workbook",
+    "csv": "CSV",
     "files": "Files",
     "fileCount_one": "{{count}} file",
     "fileCount_other": "{{count}} files"
