@@ -105,6 +105,11 @@ export interface ArtifactSummary {
    * count. Null until they open it; absent from hosts that keep no such record.
    */
   seen?: number | null
+  /**
+   * The file of its project a document is kept in sync with, relative to the project; null when
+   * none, absent from hosts that keep no such record.
+   */
+  projectFile?: string | null
 }
 
 /** A session using an artifact now: its running turn read it, or changed it. */

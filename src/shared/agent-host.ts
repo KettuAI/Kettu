@@ -2854,6 +2854,16 @@ export interface HostContract {
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
+  // A document's version written into its project as `path`, a `.md` file relative to the
+  // project, with its pictures under `images/` beside it; `conflict` when a file is there and
+  // `replace` is false. With `sync`, every later version is written there too. The answer is the
+  // path written.
+  'artifacts.saveToProject': {
+    params: { id: string; version: number; path: string; sync: boolean; replace: boolean }
+    result: { path: string }
+  }
+  // Stops writing new versions to the file `projectFile` names; the file stays.
+  'artifacts.stopSync': { params: { id: string }; result: void }
   // Permanently only from Recently deleted.
   'artifacts.delete': { params: { id: string; permanently?: boolean }; result: void }
   'artifacts.undelete': { params: { id: string }; result: void }
@@ -3593,6 +3603,8 @@ export const HOST_METHODS = [
   'artifacts.versions',
   'artifacts.changes',
   'artifacts.rename',
+  'artifacts.saveToProject',
+  'artifacts.stopSync',
   'artifacts.delete',
   'artifacts.undelete',
   'artifacts.restoreVersion',

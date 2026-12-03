@@ -219,6 +219,7 @@ export function GeneralSwitch({
     | 'continueAfterLimit'
     | 'promptSuggestions'
     | 'agentPasswords'
+    | 'documentProjectFiles'
     | 'background'
   label: string
   disabled?: boolean

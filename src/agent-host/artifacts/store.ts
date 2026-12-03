@@ -86,6 +86,8 @@ export interface ArtifactStoreDeps {
   changed(): void
   /** A new version, for the ports watching the artifact. */
   version(portIds: Iterable<string>, id: string, version: number): void
+  /** A new version of an artifact, whoever made it and whether or not anyone watches it. */
+  versioned?(id: string, version: number): void
   activity(portIds: Iterable<string>, activity: ArtifactActivity): void
   /** Its comments changed, for the ports watching the artifact. */
   comments?(portIds: Iterable<string>, id: string): void
@@ -566,6 +568,7 @@ export class ArtifactStore {
     const ports = this.watches.get(id)
     if (ports) this.deps.version(ports.keys(), id, version)
     this.canvases.versioned(id)
+    this.deps.versioned?.(id, version)
   }
 
   /**

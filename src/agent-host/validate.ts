@@ -24,6 +24,7 @@ import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-type
 import { CanvasError, parseCanvasOps, type CanvasOp } from '@shared/canvas-doc'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
+import { projectFileProblem } from '@shared/artifact-project-file'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -4508,6 +4509,20 @@ export function createValidators(platform: Platform): Validators {
       }
       return { id: artifactId(o), title }
     },
+    'artifacts.saveToProject': (params) => {
+      const o = fields(params)
+      const path = o.path
+      const problem = typeof path === 'string' ? projectFileProblem(path) : 'must be a string'
+      if (problem !== null) throw invalidParams(`path ${problem}`)
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        path: path as string,
+        sync: flag(o, 'sync'),
+        replace: flag(o, 'replace'),
+      }
+    },
+    'artifacts.stopSync': artifact,
     'artifacts.delete': (params) => {
       const o = fields(params)
       const permanently = optionalFlag(o, 'permanently')
