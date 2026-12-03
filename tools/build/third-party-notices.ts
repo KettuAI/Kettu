@@ -32,6 +32,13 @@ const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?:[-._].*)?$/i
 const RULE = '='.repeat(80)
 const FILE_RULE = '-'.repeat(80)
 
+// Packages published before npm's `license` field without a LICENSE file in their tarball.
+// Keep this map exact (name@version) so new unattributed packages still fail the build.
+const KNOWN_LICENSES: Readonly<Record<string, string>> = {
+  // Transitive dep of exceljs -> unzipper -> binary; published in 2011 by James Halliday under MIT/X11.
+  'buffers@0.1.1': 'MIT',
+}
+
 /** The folder of the package a bundled module comes from, or null for the app's own code. */
 export function packageDirOf(id: string): string | null {
   const file = id
@@ -138,7 +145,7 @@ export function readNotice(dir: string): Notice {
     .map((entry) => entry.name)
     .sort()
     .map((file) => ({ name: file, text: readFileSync(path.join(dir, file), 'utf8').trim() }))
-  const license = licenseOf(pkg)
+  const license = licenseOf(pkg) ?? KNOWN_LICENSES[`${name}@${version}`] ?? null
   if (files.length === 0 && !license) {
     throw new Error(`${name}@${version} ships no license file and names no license`)
   }
