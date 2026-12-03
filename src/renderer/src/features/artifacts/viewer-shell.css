@@ -667,6 +667,23 @@ button.avs-bar__switch:hover,
   padding-right: 40px;
 }
 
+/* ---------- Open menus and popovers ---------- */
+
+/* Align inline affectUI popovers and their stacking ancestors with --layer-menu so menus opened
+   from the bar, corners, dock or pill stay above floating cards (.avs-card at z-index: 30). */
+.avs .ui-as-popover,
+.avs .ui-agc__face-tip {
+  z-index: var(--layer-menu);
+}
+.avs :is(.avs-top, .avs-head):has(.ui-as-popover),
+.avs .avs-top:has(.ui-agc__face:is(:hover, :focus-visible)) {
+  position: relative;
+  z-index: var(--layer-menu);
+}
+.avs :is(.avs-float, .avs-dock, .avs-pill):has(.ui-as-popover) {
+  z-index: var(--layer-menu);
+}
+
 /* ---------- The whole artifact's states ---------- */
 
 /* The pill's mark in place of its dot: a deletion's icon. */
