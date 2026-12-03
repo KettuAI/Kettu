@@ -697,4 +697,37 @@ describe('prepared session options across worktree switches and lifecycle', () =
       mode: 'dangerously-skip-permissions',
     })
   })
+
+  it('ignores an already-adopted sessions.prepare response without storing or discarding the live session (#3736)', async () => {
+    const discardCalls: string[] = []
+    let resolvePrepare!: (summary: SessionSummary) => void
+    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.prepare') {
+        return new Promise<SessionSummary>((resolve) => {
+          resolvePrepare = resolve
+        })
+      }
+      if (method === 'sessions.discard') {
+        discardCalls.push(String(params.sessionId))
+        return Promise.resolve(undefined)
+      }
+      return Promise.resolve(undefined)
+    })
+
+    prepareFor({ hostId: null, agentId: 'claude-code', projectPath: repo, parentId: null })
+    await vi.waitFor(() => expect(resolvePrepare).toBeDefined())
+
+    // Simulate sessions.create adopting the in-flight prepared session before sessions.prepare resolves:
+    // the resolved summary no longer has `prepared` metadata.
+    const adopted: SessionSummary = {
+      ...preparedSummary('live-adopted-1', 'claude-code', repo, claudeConfig('default')),
+      prepared: undefined,
+    }
+    resolvePrepare(adopted)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useAgentOptionsStore.getState().prepared?.summary ?? null).toBeNull()
+    expect(discardCalls).toEqual([])
+  })
 })

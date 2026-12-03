@@ -4929,6 +4929,123 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(remoteAfterFail.error).toBe(remoteBefore.error)
     expect(remoteAfterFail.updatedAt).toBe(remoteBefore.updatedAt)
   })
+
+  it('skips remote target probes for local-only Bots, bounds slow remote preambles, deduplicates main creation, and emits bot.changed after sendMessage (#3736)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3736-'))
+    const localSessions = makeFakeSessionBridge()
+    const order: string[] = []
+    let listTargetsCalls = 0
+    let nowMs = 10_000
+    let remoteMode: 'fast' | 'hang' = 'fast'
+    const remoteHost: BotHostTarget = {
+      hostId: 'remote-1',
+      name: 'Build Server',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+      load: null,
+    }
+    const localEvents: HostEvent[] = []
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          listTargetsCalls += 1
+          if (remoteMode === 'hang') {
+            return new Promise<BotRemoteAnswer>(() => {})
+          }
+          return { ok: true, data: [remoteHost] }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => {
+        localEvents.push(event)
+        if (event.type === 'bot.changed') {
+          order.push(`bot.changed:${event.bot.mainSessionId ?? 'null'}`)
+        }
+      },
+      log: () => {},
+      now: () => nowMs,
+      preambleRemoteTimeoutMs: 40,
+    })
+
+    try {
+      // 1. Local-only Bot preamble never queries remote hosts.
+      const localBot = await mgr.create({
+        name: 'Local Bot',
+        handle: 'localbot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'computer', hostId: null, level: 'write' }],
+      })
+      const localPreamble = await mgr.mainContextPreamble(localBot.id)
+      expect(localPreamble).toContain('MacBook')
+      expect(listTargetsCalls).toBe(0)
+
+      // 2. Remote-authorized Bot caches warm remote targets within TTL and falls back cleanly on timeout.
+      const remoteBot = await mgr.create({
+        name: 'Remote Bot',
+        handle: 'remotebot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'write' },
+          { kind: 'computer', hostId: 'remote-1', level: 'write' },
+        ],
+      })
+      const firstRemotePreamble = await mgr.mainContextPreamble(remoteBot.id)
+      expect(firstRemotePreamble).toContain('Build Server')
+      expect(listTargetsCalls).toBe(1)
+
+      // Within the 30s cache TTL, a second preamble reuses the warm cache with zero extra RPCs.
+      nowMs += 5_000
+      const cachedPreamble = await mgr.mainContextPreamble(remoteBot.id)
+      expect(cachedPreamble).toContain('Build Server')
+      expect(listTargetsCalls).toBe(1)
+
+      // Past TTL with a hanging remote bridge, preamble resolves within the timeout using cached targets.
+      nowMs += 35_000
+      remoteMode = 'hang'
+      const fallbackPreamble = await mgr.mainContextPreamble(remoteBot.id)
+      expect(fallbackPreamble).toContain('Build Server')
+      expect(listTargetsCalls).toBe(2)
+
+      // 3. Concurrent ensureMainSession calls deduplicate into a single createMainSession call.
+      let releaseCreate!: () => void
+      vi.mocked(localSessions.bridge.createMainSession).mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          releaseCreate = resolve
+        })
+        return { sessionId: 'main-dedup-1' }
+      })
+      const p1 = mgr.ensureMainSession(remoteBot.id, 'First')
+      const p2 = mgr.ensureMainSession(remoteBot.id, 'Second')
+      await vi.waitFor(() => expect(releaseCreate).toBeDefined())
+      releaseCreate()
+      const [id1, id2] = await Promise.all([p1, p2])
+      expect(id1).toBe('main-dedup-1')
+      expect(id2).toBe('main-dedup-1')
+      expect(localSessions.bridge.createMainSession).toHaveBeenCalledTimes(1)
+
+      // 4. First sendMain emits bot.changed only after sendMessage delivers the first prompt.
+      order.length = 0
+      vi.mocked(localSessions.bridge.sendMessage).mockImplementationOnce(async (sessionId) => {
+        order.push(`sendMessage:${sessionId}`)
+      })
+      const res = await mgr.sendMain({ botId: localBot.id, text: 'Hello Bot' })
+      expect(order).toEqual([`sendMessage:${res.sessionId}`, `bot.changed:${res.sessionId}`])
+      expect(localEvents.filter((e) => e.type === 'bot.changed').length).toBeGreaterThan(0)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('BotManager disposal and teardown (#3725)', () => {

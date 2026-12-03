@@ -36,6 +36,7 @@ let started = false
 /** Reads the icons and the default browser once, then follows the icons main records. */
 export function loadSiteIcons(): void {
   if (started) return
+  if (typeof window === 'undefined' || !window.kettu?.browser) return
   started = true
   // Events that come before the first read are applied on top of it.
   const early: SiteIconEvent[] = []
@@ -95,6 +96,7 @@ const ASK_GAP_MS = 30_000
  * sites and to its own wait after a failure.
  */
 export function requestSiteIcon(url: string): void {
+  if (typeof window === 'undefined' || !window.kettu?.browser) return
   const parsed = URL.parse(url)
   if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return
   const last = askedAt.get(parsed.origin)

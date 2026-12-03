@@ -110,6 +110,8 @@ export interface PendingSession {
   options: OptionValues | null
   /** The role New session chose, by its reference. */
   role?: string
+  /** Wall-clock timestamp when creation started, for the elapsed timer. */
+  startedAt: number
   error: { message: string; code: string | null } | null
 }
 
@@ -256,6 +258,7 @@ export async function createSession(
 ): Promise<void> {
   const hostId =
     projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
+  const startedAt = Date.now()
   usePendingSession.setState({
     pending: {
       paneId,
@@ -266,6 +269,7 @@ export async function createSession(
       prompt,
       options,
       ...(role ? { role } : {}),
+      startedAt,
       error: null,
     },
   })
@@ -362,6 +366,7 @@ export async function createSession(
         prompt,
         options,
         ...(role ? { role } : {}),
+        startedAt,
         error: { message: errorMessage(error), code: errorCode(error) },
       },
     })
@@ -497,6 +502,7 @@ export function startNewSession(
   worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   role: string | null = null,
   hostId: string | null = null,
+  paneId?: string | null,
 ): Promise<void> {
   const { main } = useViewStore.getState()
   const parent =
@@ -511,7 +517,7 @@ export function startNewSession(
         prompt,
         options,
         preparedId,
-        undefined,
+        paneId ?? undefined,
         null,
         role,
       )
@@ -522,7 +528,7 @@ export function startNewSession(
         prompt,
         options,
         preparedId,
-        undefined,
+        paneId ?? undefined,
         worktree,
         role,
         hostId,

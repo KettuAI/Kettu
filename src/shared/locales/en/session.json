@@ -924,6 +924,8 @@
     "installing": "Installing {{agent}}…",
     "installingSdk": "Installing Claude Agent SDK…",
     "starting": "Starting {{agent}}…",
+    "startingSession": "Starting session…",
+    "sending": "Sending…",
     "loading": "Loading the conversation…"
   },
   "failed": {

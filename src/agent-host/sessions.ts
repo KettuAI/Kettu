@@ -1011,6 +1011,10 @@ interface Prepared {
   opening: Promise<void>
   /** Its scratch folder was made for it, so it goes with it while still empty. */
   scratch: boolean
+  /** Whether `newSession` was launched with the harness full-access flag. */
+  fullAccess: boolean
+  /** Resolves once an in-flight `adopt` either claims this session or declines it. */
+  adopting: Promise<void> | null
   unwatch: (() => void) | null
 }
 
@@ -8664,20 +8668,20 @@ export class SessionManager {
     const roleTools = role ? this.deps.commands?.extra(params.agentId, role.needs) : undefined
     // A prepared session's agent already works in its folder (the project's or its parent's
     // worktree), so a new worktree starts anew, and it is attached already, so a command that
-    // names more tools or a role starts anew too.
-    if (
-      params.preparedId !== undefined &&
-      params.worktree === undefined &&
-      !commandTools &&
-      !role
-    ) {
+    // names more tools or a role starts anew too. When the user sends before `sessions.prepare`
+    // has answered the window, adopt the matching in-flight prepared session for this port instead
+    // of launching a duplicate cold session concurrently.
+    const preparedCandidate =
+      !commandTools && !role ? this.preparedCandidateForCreate(params, portId) : null
+    if (preparedCandidate) {
       const adopted = await this.adopt({
         agentId: params.agentId,
-        preparedId: params.preparedId,
+        preparedId: preparedCandidate.preparedId,
         parentId: params.parentId,
         prompt,
         device: params.device,
         language: params.language,
+        ...(preparedCandidate.explicit ? {} : { options: params.options }),
       })
       if (adopted) return adopted
     }
@@ -9232,7 +9236,10 @@ export class SessionManager {
       this.noteRefused(portId, params, error)
       throw error
     }
-    if (slot.next === live) {
+    if (live.prepared?.adopting) {
+      await live.prepared.adopting
+    }
+    if (slot.next === live && live.prepared) {
       const previous = slot.current
       slot.current = live
       slot.next = null
@@ -9262,7 +9269,7 @@ export class SessionManager {
   /** Removes a prepared session that was not adopted; one already adopted or gone is left. */
   async discard(sessionId: string): Promise<void> {
     const live = this.live.get(sessionId)
-    if (live?.prepared) await this.dropPrepared(live)
+    if (live?.prepared && !live.prepared.adopting) await this.dropPrepared(live)
   }
 
   private slotOf(portId: string): PreparedSlot {
@@ -9341,6 +9348,8 @@ export class SessionManager {
       notices: [],
       opening: Promise.resolve(),
       scratch: params.projectPath === null && params.parentId === undefined,
+      fullAccess: false,
+      adopting: null,
       unwatch: null,
     }
     live.prepared = prepared
@@ -9385,7 +9394,9 @@ export class SessionManager {
         ...initialInherited,
         ...picks,
       }
-      if (this.startsInFullAccess(live, initialWanted)) {
+      const startsFullAccess = this.startsInFullAccess(live, initialWanted)
+      if (live.prepared) live.prepared.fullAccess = startsFullAccess
+      if (startsFullAccess) {
         attach = { ...attach, fullAccess: true }
       }
       if (gone()) throw removedWhileStarting()
@@ -9568,6 +9579,52 @@ export class SessionManager {
   }
 
   /**
+   * Resolves the prepared session to adopt for `sessions.create`: the explicit `preparedId` when
+   * supplied, or the window's matching in-flight/ready prepared session for the same agent, folder
+   * and parent when the first send races ahead of `sessions.prepare`'s response.
+   */
+  private preparedCandidateForCreate(
+    params: {
+      agentId: AgentId
+      projectPath: string | null
+      parentId?: string
+      preparedId?: string
+      worktree?: { base: string; branch?: string; repositories?: string[] }
+      startedBy?: string
+      from?: FromSession
+      scope?: PermissionScope
+      bot?: BotSessionRef
+    },
+    portId?: string,
+  ): { preparedId: string; explicit: boolean } | null {
+    if (params.worktree !== undefined) return null
+    if (params.preparedId !== undefined) {
+      return { preparedId: params.preparedId, explicit: true }
+    }
+    if (
+      portId === undefined ||
+      params.bot !== undefined ||
+      params.scope !== undefined ||
+      params.startedBy !== undefined ||
+      params.from !== undefined
+    ) {
+      return null
+    }
+    const slot = this.preparedSlots.get(portId)
+    if (!slot) return null
+    const key = preparedKey({
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+    })
+    const candidate = slot.next ?? (slot.stale ? null : slot.current)
+    if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
+      return null
+    }
+    return { preparedId: candidate.id, explicit: false }
+  }
+
+  /**
    * The first send's session: the window's prepared one, with the values it was set to, or the
    * one opening in its place when the agent's settings changed. Null when none is ready to use,
    * so the caller creates the session afresh.
@@ -9580,6 +9637,7 @@ export class SessionManager {
     prompt: UserContent[] | undefined
     device?: FromDevice
     language?: string
+    options?: Record<string, string | boolean>
   }): Promise<SessionSummary | null> {
     const asked = this.live.get(params.preparedId)
     if (!asked?.prepared || asked.record.agentId !== params.agentId) return null
@@ -9587,38 +9645,83 @@ export class SessionManager {
     const { portId, key } = asked.prepared
     const slot = this.preparedSlots.get(portId)
     const live = slot?.stale && slot.next?.prepared?.key === key ? slot.next : asked
-    try {
-      await live.prepared?.opening
-    } catch {
-      return null
+    if (!live.prepared || live.prepared.adopting) return null
+    let finishAdopting!: () => void
+    const adopting = new Promise<void>((resolve) => {
+      finishAdopting = resolve
+    })
+    const preparedRef = live.prepared
+    preparedRef.adopting = adopting
+    let settled = false
+    const releaseAdopting = () => {
+      if (settled) return
+      settled = true
+      if (preparedRef.adopting === adopting) preparedRef.adopting = null
+      finishAdopting()
     }
-    await this.configQueues.get(live.id)
-    if (!live.prepared || this.live.get(live.id) !== live || !live.connection) return null
-    if (live.thread.session.status !== 'ready') return null
-    if (live.record.parentId !== null) {
-      const parent =
-        this.live.get(live.record.parentId)?.record ?? this.records.get(live.record.parentId)
-      if (!parent) return null
-      const expected = parent.worktree?.path ?? null
-      const actual = live.record.worktree?.path ?? null
+    try {
+      try {
+        await preparedRef.opening
+      } catch {
+        return null
+      }
+      await this.configQueues.get(live.id)
+      if (!live.prepared || this.live.get(live.id) !== live || !live.connection) return null
+      if (live.thread.session.status !== 'ready') return null
+      const requestedOptions = params.options ?? {}
       if (
-        (expected === null) !== (actual === null) ||
-        (expected !== null && actual !== null && !samePath(expected, actual, this.deps.platform))
+        Object.keys(requestedOptions).length > 0 &&
+        this.startsInFullAccess(live, requestedOptions) !== live.prepared.fullAccess
       ) {
         return null
       }
-      if (live.record.worktree?.removed !== undefined) return null
-    }
-    const prepared = live.prepared
-    live.prepared = null
-    prepared.unwatch?.()
-    if (slot) {
-      for (const other of [slot.current, slot.next]) {
-        if (other && other !== live) void this.dropPrepared(other)
+      if (live.record.parentId !== null) {
+        const parent =
+          this.live.get(live.record.parentId)?.record ?? this.records.get(live.record.parentId)
+        if (!parent) return null
+        const expected = parent.worktree?.path ?? null
+        const actual = live.record.worktree?.path ?? null
+        if (
+          (expected === null) !== (actual === null) ||
+          (expected !== null && actual !== null && !samePath(expected, actual, this.deps.platform))
+        ) {
+          return null
+        }
+        if (live.record.worktree?.removed !== undefined) return null
       }
-      this.preparedSlots.delete(portId)
+      const prepared = live.prepared
+      live.prepared = null
+      prepared.unwatch?.()
+      if (slot) {
+        for (const other of [slot.current, slot.next]) {
+          if (other && other !== live) void this.dropPrepared(other)
+        }
+        this.preparedSlots.delete(portId)
+      }
+      this.deps.prepared?.remove(live.record.agentId, live.record.acpSessionId)
+      releaseAdopting()
+    } finally {
+      releaseAdopting()
     }
-    this.deps.prepared?.remove(live.record.agentId, live.record.acpSessionId)
+    const requestedOptions = params.options ?? {}
+    const ownConfig = live.thread.session.config
+    const changedOptions: Record<string, string | boolean> = {}
+    for (const [id, value] of Object.entries(requestedOptions)) {
+      const resolved = resolveStartOption(ownConfig, id, value)
+      if (!resolved || resolved.option.value !== resolved.value) {
+        changedOptions[id] = value
+      }
+    }
+    const cachedConfig =
+      Object.keys(changedOptions).length > 0
+        ? (this.deps.options?.get(live.record.agentId)?.config ?? [])
+        : []
+    if (Object.keys(changedOptions).length > 0) {
+      await this.applyStartOptions(live, live.connection, changedOptions, {
+        stop: () => live.closing || !live.connection || live.connection.isClosed,
+      })
+      if (live.closing || this.live.get(live.id) !== live) throw removedWhileStarting()
+    }
     const { projectPath } = live.record
     if (!this.deps.scratch.contains(projectPath)) await this.deps.projects.add(projectPath)
     const projectOwner =
@@ -9645,6 +9748,9 @@ export class SessionManager {
           params.language,
         )
       : null
+    if (live.connection?.isClosed) {
+      this.update(live, { status: 'closed' })
+    }
     this.save(live)
     this.touch(live.id)
     if (prompt && entryId) {
@@ -9654,6 +9760,52 @@ export class SessionManager {
           entryId,
           ...(params.device ? { device: params.device } : {}),
           portId,
+        }
+      } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
+        const finalConfig = live.thread.session.config
+        const wanted = Object.entries(changedOptions).flatMap(([id, value]): ConfigOption[] => {
+          const resolved = resolveStartOption(finalConfig, id, value)
+          if (resolved) return [{ ...resolved.option, value: resolved.value }]
+          const fallback =
+            ownConfig.find(
+              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
+            ) ??
+            cachedConfig.find(
+              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
+            )
+          return fallback ? [{ ...fallback, value }] : []
+        })
+        const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
+          subject: 'start',
+          held: true,
+        })
+        if (!notice) {
+          this.startTurn(live, prompt, now, entryId, portId)
+        } else {
+          this.emit(live, [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: this.nextId(live),
+                ...notice,
+                after: agentEntryBefore(live.thread),
+              },
+            },
+          ])
+          this.update(live, {
+            queue: [
+              {
+                id: randomUUID(),
+                content: prompt,
+                at: now,
+                ...(params.device ? { device: params.device } : {}),
+              },
+              ...live.thread.session.queue,
+            ],
+            queuePaused: true,
+          })
+          this.persist(live)
         }
       } else {
         this.startTurn(live, prompt, now, entryId, portId)

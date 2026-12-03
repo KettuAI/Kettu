@@ -174,6 +174,12 @@ const WEBHOOK_CALLBACK_RETRY_MS = [2_000, 10_000]
 /** The most of a final reply a callback carries. */
 const WEBHOOK_RESULT_CHARS = 100_000
 
+/** How long remote host target discovery results stay warm for Bot main-session preambles. */
+const REMOTE_TARGETS_TTL_MS = 30_000
+
+/** Cap on remote host discovery during Bot main-session startup so slow peers cannot stall the first turn. */
+const PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS = 3_000
+
 const RESUME_PROMPT =
   'The computer this session runs on went to sleep, shut down or lost its connection while you were working, which cut your turn off. Review the current state of the workspace, do not repeat side effects that already happened, then continue the task from where you left off.'
 
@@ -335,6 +341,8 @@ export interface BotManagerDeps {
   minuteMs?: number
   /** How long work waits for an offline computer before it expires; tests shorten it. */
   waitHostMs?: number
+  /** Maximum wait for remote target discovery while building a Bot main-session preamble; tests shorten it. */
+  preambleRemoteTimeoutMs?: number
   /** The folder of a Bot's own memory layer, which moves with it. */
   memoryDir?(botId: string): string
   /** Shows a system notification about a Bot's work, opening its main conversation. */
@@ -525,6 +533,20 @@ function targetPolicy(bot: Bot): BotTargetPolicy {
   return { authorizedHosts: authorizedHostsFromGrants(bot.grants) }
 }
 
+/** Whether a Bot's permanent or temporary grants reference any paired remote computer. */
+function botAuthorizesRemoteHost(
+  bot: Pick<Bot, 'grants'>,
+  temporary: readonly BotTemporaryGrant[],
+): boolean {
+  for (const grant of bot.grants) {
+    if (grant.kind !== 'ssh' && grant.hostId !== null) return true
+  }
+  for (const grant of temporary) {
+    if (grant.hostId !== null) return true
+  }
+  return false
+}
+
 /** Checks whether a local agent's subscription quota reached the 90% unattended safeguard. */
 function highPlanUsage(agent: AgentStatus | undefined): string | null {
   if (!agent || agent.limits.length === 0) return null
@@ -659,6 +681,10 @@ export class BotManager {
   private readonly botWrites = new Map<string, Promise<void>>()
   /** Cached remote host targets from the latest query. */
   private remoteTargetsCache: BotHostTarget[] = []
+  private remoteTargetsCacheAt = 0
+  /** Deduplicates concurrent `ensureMainSession` calls per Bot and tracks reset/delete generations. */
+  private readonly mainSessionOpening = new Map<string, Promise<string>>()
+  private readonly mainSessionGen = new Map<string, number>()
   private remoteEventsNeeded = false
   private loaded = false
   /** Serializes atomic writes to bots-requests.json and bots-handoffs.json to prevent .tmp races. */
@@ -1475,6 +1501,7 @@ export class BotManager {
       next.agentId = changes.agentId
       if (changes.model === undefined) next.model = null
       if (changes.effort === undefined) next.effort = null
+      this.invalidateMainSessionOpening(botId)
       if (next.mainSessionId) {
         await this.retireMainSession(next.mainSessionId)
         next.mainSessionId = null
@@ -1581,6 +1608,7 @@ export class BotManager {
     this.unattendedLimitNoticed.delete(botId)
     this.mainTurnQueues.delete(botId)
     this.mainTurnArmed.delete(botId)
+    this.invalidateMainSessionOpening(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
     for (const handoff of botHandoffs) {
       await this.settleHandoff(
@@ -1845,8 +1873,30 @@ export class BotManager {
     }
   }
 
+  private applyRemoteTargets(rawRemotes: BotHostTarget[], markFresh = true): BotHostTarget[] {
+    const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
+    const remotes = rawRemotes.map((remote) => {
+      if (!remote.online && remote.projects.length === 0) {
+        const cached = prevById.get(remote.hostId)
+        if (cached && cached.projects.length > 0) {
+          return { ...remote, projects: cached.projects }
+        }
+      }
+      return remote
+    })
+    this.remoteTargetsCache = remotes
+    if (markFresh) {
+      this.remoteTargetsCacheAt = this.now()
+    }
+    return remotes
+  }
+
   /** Discovers the local Home Host and every paired remote host. */
-  private async discoverAllTargets(): Promise<BotHostTarget[]> {
+  private async discoverAllTargets(options?: {
+    skipRemote?: boolean
+    allowCached?: boolean
+    remoteTimeoutMs?: number
+  }): Promise<BotHostTarget[]> {
     await this.load()
     // Count all listed active sessions on this host so local and remote `load.workingSessions`
     // share the same definition (starting, running, or awaiting_permission sessions).
@@ -1876,20 +1926,45 @@ export class BotManager {
         })),
       load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
     }
-    const remoteRes = await this.callRemote({ kind: 'list_targets' })
+    if (options?.skipRemote) {
+      return [selfTarget]
+    }
+    if (
+      options?.allowCached &&
+      this.remoteTargetsCacheAt > 0 &&
+      this.now() - this.remoteTargetsCacheAt < REMOTE_TARGETS_TTL_MS
+    ) {
+      return [selfTarget, ...this.remoteTargetsCache]
+    }
+    const remoteCall = this.callRemote({ kind: 'list_targets' })
+    let remoteRes: BotRemoteAnswer | null
+    if (options?.remoteTimeoutMs && options.remoteTimeoutMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      remoteRes = await Promise.race([
+        remoteCall,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), options.remoteTimeoutMs)
+          timer.unref?.()
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+      if (remoteRes === null) {
+        // Let the slow remote probe settle in the background and refresh the cache if it succeeds.
+        void remoteCall
+          .then((late) => {
+            if (late.ok && Array.isArray(late.data)) {
+              this.applyRemoteTargets(late.data as BotHostTarget[])
+            }
+          })
+          .catch(() => {})
+        return [selfTarget, ...this.remoteTargetsCache]
+      }
+    } else {
+      remoteRes = await remoteCall
+    }
     const rawRemotes =
       remoteRes.ok && Array.isArray(remoteRes.data) ? (remoteRes.data as BotHostTarget[]) : []
-    const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
-    const remotes = rawRemotes.map((remote) => {
-      if (!remote.online && remote.projects.length === 0) {
-        const cached = prevById.get(remote.hostId)
-        if (cached && cached.projects.length > 0) {
-          return { ...remote, projects: cached.projects }
-        }
-      }
-      return remote
-    })
-    this.remoteTargetsCache = remotes
+    const remotes = this.applyRemoteTargets(rawRemotes, remoteRes.ok)
     return [selfTarget, ...remotes]
   }
 
@@ -1916,6 +1991,7 @@ export class BotManager {
   async listTargetsForBot(
     botId: string,
     sessionId?: string,
+    discoverOptions?: { skipRemote?: boolean; allowCached?: boolean; remoteTimeoutMs?: number },
   ): Promise<{
     bot: Bot
     authorized: BotHostTarget[]
@@ -1923,7 +1999,7 @@ export class BotManager {
     unassignedHosts: BotUnassignedHostIndex[]
     temporaryGrants: BotTemporaryGrant[]
   }> {
-    const allTargets = await this.discoverAllTargets()
+    const allTargets = await this.discoverAllTargets(discoverOptions)
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     const grants = this.getTemporaryGrants(bot.id, sessionId)
@@ -2421,26 +2497,55 @@ export class BotManager {
     }
   }
 
+  private invalidateMainSessionOpening(botId: string): void {
+    this.mainSessionGen.set(botId, (this.mainSessionGen.get(botId) ?? 0) + 1)
+    this.mainSessionOpening.delete(botId)
+  }
+
   /** Ensures the Bot's physically isolated main conversation session exists. */
-  async ensureMainSession(botId: string, initialTitle?: string): Promise<string> {
+  async ensureMainSession(
+    botId: string,
+    initialTitle?: string,
+    options?: { emit?: boolean },
+  ): Promise<string> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     if (bot.mainSessionId) return bot.mainSessionId
+    const existing = this.mainSessionOpening.get(botId)
+    if (existing) return existing
 
-    const workspaceDir = await this.storage.ensureWorkspace(botId)
-    const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(bot.agentId))
-    const { sessionId } = await this.deps.sessions.createMainSession({
-      bot,
-      workspaceDir,
-      workspaceScoped,
-      title: mainTitleFromText(initialTitle, bot.name),
-    })
-    const updated: Bot = { ...bot, mainSessionId: sessionId, updatedAt: this.now() }
-    await this.writeBot(botId, () => this.storage.saveBot(updated, this.roles.get(botId) ?? ''))
-    this.bots.set(botId, updated)
-    await this.emitBotChanged(updated)
-    return sessionId
+    const gen = this.mainSessionGen.get(botId) ?? 0
+    const opening = (async () => {
+      const workspaceDir = await this.storage.ensureWorkspace(botId)
+      const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(bot.agentId))
+      const { sessionId } = await this.deps.sessions.createMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped,
+        title: mainTitleFromText(initialTitle, bot.name),
+      })
+      const latest = this.bots.get(botId)
+      if (!latest || (this.mainSessionGen.get(botId) ?? 0) !== gen) {
+        await this.retireMainSession(sessionId).catch(() => {})
+        throw notFound(`Bot ${botId} main session was reset while starting`)
+      }
+      const updated: Bot = { ...latest, mainSessionId: sessionId, updatedAt: this.now() }
+      this.bots.set(botId, updated)
+      await this.persistBot(botId)
+      if (options?.emit !== false) {
+        await this.emitBotChanged(updated)
+      }
+      return sessionId
+    })()
+    this.mainSessionOpening.set(botId, opening)
+    try {
+      return await opening
+    } finally {
+      if (this.mainSessionOpening.get(botId) === opening) {
+        this.mainSessionOpening.delete(botId)
+      }
+    }
   }
 
   /** Archives the current main conversation and resets it while keeping ROLE.md and memory. */
@@ -2448,6 +2553,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    this.invalidateMainSessionOpening(botId)
     if (bot.mainSessionId) {
       this.clearTemporaryGrantsForSession(bot.mainSessionId)
       await this.retireMainSession(bot.mainSessionId)
@@ -2477,7 +2583,12 @@ export class BotManager {
   /** Builds the system preamble injected into a Bot's main conversation. */
   private async buildMainContextPreamble(bot: Bot): Promise<string> {
     const role = (this.roles.get(bot.id) ?? '').trim()
-    const info = await this.listTargetsForBot(bot.id, bot.mainSessionId ?? undefined)
+    const temporary = this.getTemporaryGrants(bot.id, bot.mainSessionId ?? undefined)
+    const info = await this.listTargetsForBot(bot.id, bot.mainSessionId ?? undefined, {
+      skipRemote: !botAuthorizesRemoteHost(bot, temporary),
+      allowCached: true,
+      remoteTimeoutMs: this.deps.preambleRemoteTimeoutMs ?? PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
+    })
     const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id) : ''
     const activeWork = [...this.requests.values()]
       .filter(
@@ -2576,7 +2687,8 @@ export class BotManager {
       }
     }
     const openingText = params.text.trim() || firstText || firstAttachmentName
-    const sessionId = await this.ensureMainSession(bot.id, openingText)
+    const hadMain = Boolean(bot.mainSessionId)
+    const sessionId = await this.ensureMainSession(bot.id, openingText, { emit: false })
     this.unattendedRounds.set(bot.id, 0)
     this.unattendedLimitNoticed.delete(bot.id)
 
@@ -2584,7 +2696,15 @@ export class BotManager {
       this.enqueueMainTurn(bot.id, sessionId, { kind: 'other' })
     }
     this.mainTurnArmed.add(bot.id)
-    await this.deps.sessions.sendMessage(sessionId, blocks)
+    try {
+      await this.deps.sessions.sendMessage(sessionId, blocks)
+    } catch (error) {
+      if (!hadMain) {
+        const latest = this.bots.get(bot.id)
+        if (latest) await this.emitBotChanged(latest).catch(() => {})
+      }
+      throw error
+    }
     const view = await this.emitBotChanged(this.bots.get(bot.id)!)
     return { sessionId, bot: view }
   }
@@ -4514,6 +4634,7 @@ export class BotManager {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId ? { ...t, online: true } : t,
       )
+      this.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
       await this.startWaitingFor(event.hostId)
       return
