@@ -60,6 +60,7 @@ export default function NewBotPage({
   const targets = useBotTargets(home)
   const servers = useSshServers(home)
   const agents = useBotAgents(home)
+  const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const others = useHostsStore(
     useShallow((s) => otherHosts(s).filter((h) => !isAway(h.connection))),
   )
@@ -80,7 +81,9 @@ export default function NewBotPage({
   const handleOk = BOT_HANDLE_RE.test(shownHandle)
   const homeName =
     targets.find((h) => h.hostId === null)?.name ??
-    (home === null ? t('thisComputer') : (others.find((h) => h.id === home)?.name ?? ''))
+    (home === null
+      ? (selfName ?? t('thisComputer'))
+      : (others.find((h) => h.id === home)?.name ?? ''))
   const displayName = name.trim() || t('create.namePlaceholder')
   const problem = !name.trim()
     ? t('create.missingName')
@@ -133,7 +136,7 @@ export default function NewBotPage({
   }
 
   const homes: { id: string | null; name: string; platform?: string }[] = [
-    { id: null, name: home === null ? homeName : t('thisComputer') },
+    { id: null, name: home === null ? homeName : (selfName ?? t('thisComputer')) },
     ...others.map((h) => ({ id: h.id, name: h.name, platform: h.platform })),
   ]
 

@@ -3823,6 +3823,7 @@ export type HostEvent =
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
+  | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
   // To the port of the desktop app that sent the turn: a call for its main to run on the session's
   // page, answered by `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }

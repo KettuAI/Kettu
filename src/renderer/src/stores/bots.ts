@@ -121,6 +121,8 @@ interface BotsStore {
   channels: BotChannelView[]
   channelGrace: BotChannelGraceMap
   targets: BotHostTarget[]
+  /** The home host `targets` was fetched from, null being this computer. */
+  targetsHome: string | null
   /** Cached custom image avatar data URLs keyed by `${botId}:${file}`. */
   avatars: Record<string, string>
   /** This computer's read, as the rest of the window waits for it. */
@@ -131,6 +133,8 @@ interface BotsStore {
   load(hostId?: string | null): Promise<void>
   /** Reads the computers a Bot can work on, as the home host named sees them. */
   refreshTargets(home?: string | null): Promise<BotHostTarget[]>
+  /** Updates cached target display names in place when the matching home host's names change. */
+  syncTargetNames(home: string | null, names: ReadonlyMap<string | null, string>): void
   checkFolder(
     hostId: string | null,
     path: string,
@@ -279,6 +283,8 @@ function seenFrom(home: string | null, request: BotRequest): BotRequest {
   return connectsTo(target) ? request : { ...request, targetHostId: null }
 }
 
+let targetsSeq = 0
+
 export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
   homes: {},
@@ -286,6 +292,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   channels: [],
   channelGrace: {},
   targets: [],
+  targetsHome: null,
   avatars: {},
   loaded: false,
   error: null,
@@ -330,13 +337,28 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   async refreshTargets(home = null) {
+    const seq = ++targetsSeq
     try {
       const res = await hostAt(home, 'bots.listTargets', undefined)
-      set({ targets: res.targets })
+      if (seq === targetsSeq) set({ targets: res.targets, targetsHome: home })
       return res.targets
     } catch {
       return get().targets
     }
+  },
+
+  syncTargetNames(home, names) {
+    set((state) => {
+      if (state.targetsHome !== home || state.targets.length === 0) return state
+      let changed = false
+      const next = state.targets.map((target) => {
+        const updated = names.get(target.hostId)?.trim()
+        if (!updated || updated === target.name) return target
+        changed = true
+        return { ...target, name: updated }
+      })
+      return changed ? { targets: next } : state
+    })
   },
 
   async checkFolder(hostId, path, home = null) {

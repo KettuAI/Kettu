@@ -1308,7 +1308,7 @@ export class Hosts {
 
   /** The name devices show for this computer: the owner's, or the system's. */
   private hostName(): string {
-    return this.settings().remote.name ?? this.options.hostName
+    return this.settings().remote.name?.trim() || this.options.hostName
   }
 
   private initHostName(): string {

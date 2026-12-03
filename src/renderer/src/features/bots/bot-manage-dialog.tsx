@@ -149,8 +149,8 @@ function useSave(botId: string) {
 function useHomeName(botId: string): string {
   const { t } = useTranslation('bots')
   const home = useBotsStore((s) => s.homes[botId] ?? null)
-  const targets = useBotsStore((s) => s.targets)
-  const local = targets.find((h) => h.hostId === null)?.name
+  const targets = useBotsStore((s) => ((s.targetsHome ?? null) === home ? s.targets : null))
+  const local = targets?.find((h) => h.hostId === null)?.name
   return local ?? (home === null ? t('thisComputer') : '')
 }
 
@@ -688,25 +688,20 @@ function AdvancedPage({
   const removeBot = useBotsStore((s) => s.remove)
   const moveHome = useBotsStore((s) => s.moveHome)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
-  const target = useBotsStore((s) => s.targets.find((h) => h.hostId === null))
+  const targets = useBotsStore((s) => s.targets)
+  const target = targets.find((h) => h.hostId === null)
+  const homes = useMemo(() => targets.filter((h) => h.hostId !== null && h.online), [targets])
   const requestsById = useBotsStore((s) => s.requestsById)
   const sessionsById = useSessionsStore((s) => s.byId)
   const [storage, setStorage] = useState<{ path: string; bytes: number } | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [keepSessions, setKeepSessions] = useState(true)
   const [deleting, setDeleting] = useState(false)
-  const [homes, setHomes] = useState<BotHostTarget[]>([])
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
 
   useEffect(() => {
-    let live = true
-    void refreshTargets(home).then((list) => {
-      if (live) setHomes(list.filter((h) => h.hostId !== null && h.online))
-    })
-    return () => {
-      live = false
-    }
+    void refreshTargets(home)
   }, [home, refreshTargets])
 
   useEffect(() => {

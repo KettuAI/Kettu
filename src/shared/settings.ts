@@ -651,6 +651,7 @@ export interface SettingsPatch {
 /** The part of the settings the agent host receives. */
 export interface HostSettings {
   locale: Locale // the language of the text the host writes for the user
+  hostName?: string | null // custom name for this computer (`remote.name`); null falls back to OS hostname
   initialSetupDone: boolean // the first start has run, so the host does not offer it again
   agents: SettingsFile['agents']
   addedAgents: AddedAgent[]

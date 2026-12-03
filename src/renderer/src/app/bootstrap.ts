@@ -1,5 +1,6 @@
 import { isActivelyRunning, type HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -293,6 +294,13 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.channelsChanged':
       if (hostId === null) useBotsStore.getState().receiveChannels(event.channels)
       return
+    case 'bot.targetsChanged': {
+      const bots = useBotsStore.getState()
+      if (bots.targets.length > 0 && bots.targetsHome === hostId) {
+        void bots.refreshTargets(hostId)
+      }
+      return
+    }
     case 'task.changed':
       useTasksStore.getState().receive(event.task, hostId)
       return
@@ -538,6 +546,15 @@ function showFront(again = false): void {
   }
 }
 
+function remoteHostNamesKey(hosts: readonly HostStatus[] | null): string {
+  if (!hosts || hosts.length === 0) return ''
+  return hosts
+    .filter((host) => !host.removed)
+    .map((host) => `${host.id}\0${hostDisplayName(host)}`)
+    .sort()
+    .join('\n')
+}
+
 let wasDisconnected = false
 
 /**
@@ -674,6 +691,24 @@ export function bootstrap(): Promise<unknown> {
     useHostsStore.subscribe((state, previous) => {
       if (waitingSessions.size > 0 && state.status !== previous.status) {
         closeUnlistedPanes(waitingSessions)
+      }
+      if (state.status !== null && previous.status !== null) {
+        const selfNameChanged = state.status.self.name !== previous.status.self.name
+        const remoteNamesChanged =
+          remoteHostNamesKey(state.status.hosts) !== remoteHostNamesKey(previous.status.hosts)
+        if (selfNameChanged || remoteNamesChanged) {
+          const bots = useBotsStore.getState()
+          if (bots.targets.length > 0 && bots.targetsHome === null) {
+            const names = new Map<string | null, string>()
+            const selfName = state.status.self.name.trim()
+            if (selfName) names.set(null, selfName)
+            for (const known of state.status.hosts ?? []) {
+              names.set(known.id, hostDisplayName(known))
+            }
+            bots.syncTargetNames(null, names)
+            if (remoteNamesChanged) void bots.refreshTargets(null)
+          }
+        }
       }
     })
     initBrowser()

@@ -1256,7 +1256,7 @@ export class AgentHost {
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
     })
     this.sshTools = new SshTools({
-      hostName: () => os.hostname() || 'This computer',
+      hostName: () => this.localHostName() || 'This computer',
       vault: () => this.sshVault,
       secrets: () => this.sshSecrets,
       sessionMode: (sessionId) => this.sessions.sshSessionMode(sessionId),
@@ -1817,7 +1817,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       platform,
       hostId: () => os.hostname(),
-      hostName: () => os.hostname(),
+      hostName: () => this.localHostName(),
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
       localWorkingSessions: () => this.sessions.countWorkingSessions(),
@@ -2823,7 +2823,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       platform,
       homeDir: options.homeDir ?? os.homedir(),
-      hostName: () => os.hostname(),
+      hostName: () => this.localHostName(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
       projects: () => this.projects.list(),
@@ -3074,7 +3074,7 @@ export class AgentHost {
         ),
       remote: {
         selfHostId: () => os.hostname(),
-        selfHostName: () => os.hostname(),
+        selfHostName: () => this.localHostName(),
         call: (call) => this.hostBridgeCall(call),
         onEventsNeeded: (needed) => {
           this.tasksNeedBridgeEvents = needed
@@ -3711,10 +3711,19 @@ export class AgentHost {
     this.fileWatches.dropPort(portId)
   }
 
+  /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
+  private localHostName(): string {
+    return this.settings.hostName?.trim() || os.hostname()
+  }
+
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.settings
+    const previousHostName = this.localHostName()
     this.settings = next
+    if (this.localHostName() !== previousHostName) {
+      this.bots.hostNameChanged()
+    }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.pluginEvent('app.locale', { locale: next.locale })

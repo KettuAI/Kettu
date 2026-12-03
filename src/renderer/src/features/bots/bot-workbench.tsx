@@ -65,6 +65,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useHostsStore, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { archivedBotMainSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   addSideTab,
   botPanel,
@@ -96,7 +97,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const offline = !!home && isAway(home.connection)
   const localName = useLocalHostLabel(t('thisComputer'))
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
-  const hostName = home?.name ?? selfName ?? localName
+  const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
+  const hostName = home?.name ?? selfName ?? webHostName ?? localName
   const [viewing, setViewing] = useState<string | null>(null)
   const [folder, setFolder] = useState<{ botId: string; path: string } | null>(null)
 

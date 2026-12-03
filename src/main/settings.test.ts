@@ -22,6 +22,7 @@ import {
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  reachesHost,
   terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
@@ -2660,5 +2661,24 @@ describe('curated Figma MCP migration (#3464)', () => {
       headers: [],
       oauth: { flow: 'browser' },
     })
+  })
+})
+
+describe('custom computer name propagation to HostSettings', () => {
+  it('passes trimmed remote.name in hostSettings, falls back to null when unset/blank, and reaches the host', () => {
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').hostName).toBeNull()
+
+    const renamed = mergeSettings(DEFAULT_SETTINGS, { remote: { name: 'My-PC' } })
+    expect(hostSettings(renamed, 'en').hostName).toBe('My-PC')
+
+    const padded = structuredClone(DEFAULT_SETTINGS)
+    padded.remote.name = '  Studio Mac  '
+    expect(hostSettings(padded, 'en').hostName).toBe('Studio Mac')
+
+    const blank = structuredClone(DEFAULT_SETTINGS)
+    blank.remote.name = '   '
+    expect(hostSettings(blank, 'en').hostName).toBeNull()
+
+    expect(reachesHost(new Set(['remote']))).toBe(true)
   })
 })
