@@ -45,6 +45,8 @@ export interface TerminalInfo {
   control: SurfaceControl
   /** What its program waits for the user to type: a password, or nothing known. */
   waiting: 'password' | null
+  /** Last localhost address with a port seen in output, scanned by the terminal host. */
+  localUrl?: string | null
 }
 
 export interface TerminalContract {
@@ -139,6 +141,8 @@ export interface TerminalsApi {
     method: M,
     params: TerminalParams<M>,
   ): Promise<TerminalResult<M>>
+  /** Fire-and-forget call for high-frequency messages such as input and flow-control acks. */
+  notify?<M extends TerminalMethod>(method: M, params: TerminalParams<M>): void
   onEvent(listener: (event: TerminalEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void

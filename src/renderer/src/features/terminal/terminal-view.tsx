@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BubbleChatIcon,
+  ClipboardIcon,
   Copy01Icon,
   Eraser01Icon,
   ReloadIcon,
+  Search01Icon,
   TextSelectionIcon,
-  ClipboardIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
@@ -31,7 +32,8 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import { useViewStore } from '@renderer/stores/view'
-import { terminalCopyShortcut, terminalPasteShortcut } from './terminal-keys'
+import { terminalCopyShortcut, terminalFindShortcut, terminalPasteShortcut } from './terminal-keys'
+import { TerminalSearchBar } from './terminal-search-bar'
 import {
   askAboutSelection,
   copySelection,
@@ -57,6 +59,11 @@ function useAsk(): { label: string; agentId: AgentId | null; hostId: string | nu
   }
 }
 
+/** Whether any panel or split resize handle is actively being dragged. */
+function isDraggingResizeHandle(): boolean {
+  return document.querySelector('[data-slot="resizable-handle"][data-separator="active"]') !== null
+}
+
 /**
  * A terminal's screen. Two show at once while the panel is split; only the focused one takes the
  * keyboard, and only when the user opened, started or picked it.
@@ -69,12 +76,25 @@ export function TerminalView({
   focused?: boolean
 }) {
   const { t } = useTranslation(['terminal', 'common'])
+  const screenRef = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const [instance, setInstance] = useState<Instance | null>(null)
   const [selection, setSelection] = useState<{ x: number; y: number } | null>(null)
+  const selectionRef = useRef<{ x: number; y: number } | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchInit, setSearchInit] = useState({ query: '', seq: 0 })
   const stopped = terminal.stale
   const ask = useAsk()
   const ctrlCopyPaste = useSettingsStore((s) => s.settings.terminal.ctrlCopyPaste)
+
+  const openSearch = useCallback((inst: Instance | null) => {
+    if (!inst) return
+    const selected = inst.term.hasSelection() ? inst.term.getSelection().trim() : ''
+    const singleLine =
+      selected && !selected.includes('\n') && selected.length <= 120 ? selected : ''
+    setSearchOpen(true)
+    setSearchInit((prev) => ({ query: singleLine, seq: prev.seq + 1 }))
+  }, [])
 
   useEffect(() => {
     const target = container.current
@@ -99,14 +119,38 @@ export function TerminalView({
     useTerminalsStore.setState({ focusing: null })
   }, [instance, focused, wanted])
 
-  // Fit while the panel is resized, at most every 50 ms.
+  // Fit on resize; defer reflow while a panel/split handle is dragged and snap immediately on release.
   useEffect(() => {
     const el = container.current
     if (!el || !instance) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let waitingPointerUp = false
+
+    const fitAfterDrag = () => {
+      waitingPointerUp = false
+      clearTimeout(timer)
+      fitNow(instance)
+    }
+
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
-      timer = setTimeout(() => fitNow(instance), 50)
+      const dragging = isDraggingResizeHandle()
+      if (dragging && !waitingPointerUp) {
+        waitingPointerUp = true
+        window.addEventListener('pointerup', fitAfterDrag, { once: true })
+        window.addEventListener('pointercancel', fitAfterDrag, { once: true })
+      }
+      timer = setTimeout(
+        () => {
+          if (waitingPointerUp) {
+            waitingPointerUp = false
+            window.removeEventListener('pointerup', fitAfterDrag)
+            window.removeEventListener('pointercancel', fitAfterDrag)
+          }
+          fitNow(instance)
+        },
+        dragging ? 180 : 50,
+      )
     })
     observer.observe(el)
     // The side panel marks its glide while it opens or closes, and no fit happens until it ends.
@@ -116,36 +160,113 @@ export function TerminalView({
     if (area) glide.observe(area, { attributes: true, attributeFilter: ['data-glide'] })
     return () => {
       clearTimeout(timer)
+      if (waitingPointerUp) {
+        window.removeEventListener('pointerup', fitAfterDrag)
+        window.removeEventListener('pointercancel', fitAfterDrag)
+      }
       observer.disconnect()
       glide.disconnect()
     }
   }, [instance])
 
-  // The Ask button sits at the end of the selection.
+  // Hide the mouse pointer while typing inside the terminal and reveal it once moved.
+  useEffect(() => {
+    const screen = screenRef.current
+    if (!screen) return
+    let hidden = false
+    let originX = 0
+    let originY = 0
+    const show = () => {
+      if (!hidden) return
+      hidden = false
+      delete screen.dataset.typing
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.key === 'Shift' ||
+        e.key === 'Control' ||
+        e.key === 'Alt' ||
+        e.key === 'Meta' ||
+        e.key === 'Escape'
+      ) {
+        return
+      }
+      if (!hidden) {
+        hidden = true
+        screen.dataset.typing = ''
+      }
+    }
+    const onPointerMove = (e: PointerEvent) => {
+      if (!hidden) {
+        originX = e.clientX
+        originY = e.clientY
+        return
+      }
+      if (Math.hypot(e.clientX - originX, e.clientY - originY) > 4) {
+        originX = e.clientX
+        originY = e.clientY
+        show()
+      }
+    }
+    screen.addEventListener('keydown', onKeyDown, true)
+    screen.addEventListener('pointermove', onPointerMove, { passive: true })
+    screen.addEventListener('pointerdown', show, { passive: true })
+    screen.addEventListener('pointerleave', show, { passive: true })
+    return () => {
+      show()
+      screen.removeEventListener('keydown', onKeyDown, true)
+      screen.removeEventListener('pointermove', onPointerMove)
+      screen.removeEventListener('pointerdown', show)
+      screen.removeEventListener('pointerleave', show)
+    }
+  }, [])
+
+  // The Ask button sits at the end of the selection; skip work during scroll when nothing is selected.
   useEffect(() => {
     if (!instance) return
     const { term } = instance
     const update = () => {
+      const hasSel = term.hasSelection()
+      if (!hasSel) {
+        if (selectionRef.current !== null) {
+          selectionRef.current = null
+          setSelection(null)
+        }
+        return
+      }
       const position = term.getSelectionPosition()
       const el = container.current
-      if (!position || !term.hasSelection() || !el) {
-        setSelection(null)
+      if (!position || !el) {
+        if (selectionRef.current !== null) {
+          selectionRef.current = null
+          setSelection(null)
+        }
         return
       }
       const cellWidth = el.clientWidth / term.cols
       const cellHeight = el.clientHeight / term.rows
       const row = position.end.y - term.buffer.active.viewportY
       if (row < 0 || row >= term.rows) {
-        setSelection(null)
+        if (selectionRef.current !== null) {
+          selectionRef.current = null
+          setSelection(null)
+        }
         return
       }
-      setSelection({
+      const next = {
         x: el.offsetLeft + Math.min(el.clientWidth - 140, position.end.x * cellWidth),
         y: el.offsetTop + (row + 1) * cellHeight,
-      })
+      }
+      selectionRef.current = next
+      setSelection(next)
     }
     const a = term.onSelectionChange(update)
-    const b = term.onScroll(update)
+    const b = term.onScroll(() => {
+      if (selectionRef.current !== null || term.hasSelection()) update()
+    })
     return () => {
       a.dispose()
       b.dispose()
@@ -155,9 +276,11 @@ export function TerminalView({
   useEffect(
     () =>
       onAppEvent((event) => {
-        if (event.kind === 'ask-selection' && instance) askAboutSelection(instance)
+        if (!instance || !focused) return
+        if (event.kind === 'ask-selection') askAboutSelection(instance)
+        else if (event.kind === 'find-in-terminal') openSearch(instance)
       }),
-    [instance],
+    [instance, focused, openSearch],
   )
 
   const exited = terminal.exitCode !== null
@@ -165,8 +288,18 @@ export function TerminalView({
   return (
     <>
       <ContextMenu>
-        <ContextMenuTrigger render={<div className="kp-tscreen" data-terminal="" />}>
+        <ContextMenuTrigger
+          render={<div ref={screenRef} className="kp-tscreen" data-terminal="" />}
+        >
           <div ref={container} className="kp-tscreen__xterm" />
+          {searchOpen && instance && (
+            <TerminalSearchBar
+              instance={instance}
+              initialQuery={searchInit.query}
+              openSeq={searchInit.seq}
+              onClose={() => setSearchOpen(false)}
+            />
+          )}
           {selection && instance && (
             <button
               type="button"
@@ -194,6 +327,11 @@ export function TerminalView({
             <PaneIcon icon={ClipboardIcon} size={16} />
             {t('view.paste')}
             <ContextMenuShortcut>{terminalPasteShortcut(isMac, ctrlCopyPaste)}</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => openSearch(instance)}>
+            <PaneIcon icon={Search01Icon} size={16} />
+            {t('view.find')}
+            <ContextMenuShortcut>{terminalFindShortcut(isMac)}</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onClick={() => instance?.term.selectAll()}>
             <PaneIcon icon={TextSelectionIcon} size={16} />

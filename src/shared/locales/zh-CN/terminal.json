@@ -45,6 +45,7 @@
     "askAgent": "询问 {{agent}}",
     "askGeneric": "询问智能体",
     "paste": "粘贴",
+    "find": "查找",
     "selectAll": "全选",
     "clear": "清屏",
     "stopped": "终端意外停止",
@@ -62,5 +63,16 @@
     "stripNoAgent": "<b>在这里输入密码，按回车</b> · 输入时不显示",
     "label": "{{agent}} 请你在 <b>{{terminal}}</b> 输入密码",
     "go": "前往输入"
+  },
+  "search": {
+    "label": "在终端中查找",
+    "placeholder": "查找…",
+    "noResults": "无结果",
+    "invalidRegex": "正则无效",
+    "matchCase": "区分大小写",
+    "regex": "使用正则表达式",
+    "previous": "上一个匹配项",
+    "next": "下一个匹配项",
+    "close": "关闭查找"
   }
 }

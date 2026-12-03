@@ -158,6 +158,8 @@ interface Terminal {
   typed: ((ok: boolean) => void) | null
   tail: string // the latest output, for the line the cursor waits on
   lastOutputAt: number
+  lastFlushAt: number
+  lastPasswordCheckKey: string | null
   quietTimer: NodeJS.Timeout | null
   quietSeq: number // bumped by each output, so a password check that output overtook is dropped
 }
@@ -278,6 +280,7 @@ export class TerminalManager {
         agentAllowed: false,
         control: { kind: 'idle' },
         waiting: null,
+        localUrl: null,
       },
       cwd,
       shell,
@@ -302,6 +305,8 @@ export class TerminalManager {
       typed: null,
       tail: '',
       lastOutputAt: this.now(),
+      lastFlushAt: 0,
+      lastPasswordCheckKey: null,
       quietTimer: null,
       quietSeq: 0,
     }
@@ -359,6 +364,8 @@ export class TerminalManager {
     if (this.controls.holdsInput(id) && data !== CTRL_C && terminal.info.waiting !== 'password') {
       return
     }
+    // User input may trigger a fresh password prompt with identical text (e.g. wrong password retry).
+    terminal.lastPasswordCheckKey = null
     terminal.pty?.write(data)
   }
 
@@ -738,6 +745,7 @@ export class TerminalManager {
       owner: null,
       agentAllowed: false,
       waiting: null,
+      localUrl: null,
     })
     delete terminal.info.agentAsks
     // The new shell is the user's: no agent started it, and the user allowed none to use it yet.
@@ -745,6 +753,9 @@ export class TerminalManager {
     terminal.agentCommand = false
     terminal.shellProcess = null
     terminal.program = null
+    terminal.lastFlushAt = 0
+    terminal.lastPasswordCheckKey = null
+    terminal.scanner.reset()
     terminal.flow = new FlowControl()
     terminal.devices = new DeviceFlow()
     await this.spawn(terminal)
@@ -848,7 +859,18 @@ export class TerminalManager {
       terminal.shellProcess = foregroundName(terminal.pty) ?? ''
     }
     terminal.pending += data
-    terminal.batchTimer ??= setTimeout(() => this.flush(terminal), TERMINAL_FLOW.batchMs)
+    if (terminal.batchTimer !== null) return
+    const elapsed = this.now() - terminal.lastFlushAt
+    if (elapsed >= TERMINAL_FLOW.batchMs) {
+      // Flush immediately after an idle gap so keystroke echo has zero batching latency;
+      // continuous bursts arriving within the window coalesce into a single flush.
+      this.flush(terminal)
+    } else {
+      terminal.batchTimer = setTimeout(
+        () => this.flush(terminal),
+        Math.max(1, TERMINAL_FLOW.batchMs - elapsed),
+      )
+    }
   }
 
   private flush(terminal: Terminal): void {
@@ -857,8 +879,14 @@ export class TerminalManager {
     const data = terminal.pending
     if (data.length === 0) return
     terminal.pending = ''
+    terminal.lastFlushAt = this.now()
     terminal.replay.append(data)
+    const prevUrl = terminal.scanner.localUrl
     terminal.scanner.scan(data)
+    if (terminal.scanner.localUrl !== prevUrl) {
+      terminal.info.localUrl = terminal.scanner.localUrl
+      this.options.sink.info(this.view(terminal))
+    }
     this.outputArrived(terminal, data)
     if (terminal.ports.size > 0) {
       const windows: string[] = []
@@ -897,15 +925,21 @@ export class TerminalManager {
   private async checkPassword(terminal: Terminal): Promise<void> {
     const { pty } = terminal
     const seq = terminal.quietSeq
+    if (!pty || terminal.info.exitCode !== null || terminal.info.waiting === 'password') return
+    // Full-screen TUI apps (vim, htop, less, interactive CLIs) never read canonical passwords.
+    if (terminal.scanner.alternateScreen) return
     // A prompt leaves the cursor after its words; a program that printed whole lines asks nothing.
     const line = plainTail(terminal.tail.slice(terminal.tail.lastIndexOf('\n') + 1), 1)
-    if (!pty || terminal.info.exitCode !== null || !line) return
+    if (!line) return
     let waits: boolean
     if (this.options.platform === 'win32') {
       waits = looksLikePasswordPrompt(line)
     } else {
       this.refreshInfo(terminal)
       if (!terminal.info.busy || !this.options.ttyModes) return
+      const key = `${terminal.program ?? ''}\0${line}`
+      if (terminal.lastPasswordCheckKey === key) return
+      terminal.lastPasswordCheckKey = key
       const modes = await this.options.ttyModes(pty)
       waits = modes !== null && readsPassword(modes)
     }

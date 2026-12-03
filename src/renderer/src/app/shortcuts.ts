@@ -164,6 +164,16 @@ export function useKeyboardShortcuts(): void {
       ) {
         return run(event, () => emitAppEvent({ kind: 'add-attachments' }))
       }
+      // Finding in the focused terminal (Cmd+F on macOS, Ctrl+Shift+F on Windows/Linux).
+      if (
+        key === 'f' &&
+        inTerminal &&
+        (isMac ? !event.shiftKey : event.shiftKey) &&
+        !view.settings.open &&
+        !layerOpen()
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'find-in-terminal' }))
+      }
       // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
       // the key when they were used last, and Settings has its own search.
       if (

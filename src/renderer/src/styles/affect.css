@@ -2451,11 +2451,174 @@ li[data-row-exit='dust'] > * {
   position: relative;
   flex: 1;
   min-height: 0;
-  padding: 12px 16px;
+  padding: 10px 8px 10px 14px;
+}
+.kp-tscreen[data-typing],
+.kp-tscreen[data-typing] .xterm,
+.kp-tscreen[data-typing] .xterm-screen {
+  cursor: none !important;
 }
 .kp-tscreen__xterm {
   width: 100%;
   height: 100%;
+}
+/* Native-feeling slim overlay scrollbar and clean surface framing for xterm.js. */
+.kp-tscreen .xterm {
+  height: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+.kp-tscreen .xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 8px !important;
+  right: 0 !important;
+  background: transparent !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 2px !important;
+  width: 4px !important;
+  border-radius: 999px !important;
+  transition:
+    width 120ms ease,
+    left 120ms ease,
+    background-color 120ms ease;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  left: 1px !important;
+  width: 6px !important;
+}
+/* Subtle OSC 133 command marker rendered in the left gutter without shifting cells. */
+.kp-tscreen .kp-term-mark {
+  pointer-events: none;
+}
+.kp-tscreen .kp-term-mark::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+.kp-tscreen .kp-term-mark[data-state='ok']::before {
+  background: var(--pane-live);
+  opacity: 0.55;
+}
+.kp-tscreen .kp-term-mark[data-state='error']::before {
+  background: var(--danger);
+  opacity: 0.9;
+}
+/* Floating find bar inside the terminal viewport. */
+.kp-tsearch {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 20px);
+  height: 30px;
+  padding: 0 5px 0 8px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-popover);
+  color: var(--text-primary);
+  font-size: 12px;
+  animation: kp-rise 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.kp-tsearch__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+.kp-tsearch__input {
+  flex: 1 1 112px;
+  width: 112px;
+  min-width: 52px;
+  max-width: 156px;
+  height: 22px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 22px;
+}
+.kp-tsearch__input::placeholder {
+  color: var(--text-placeholder);
+}
+.kp-tsearch__input[data-invalid] {
+  color: var(--danger);
+}
+.kp-tsearch__count {
+  flex: none;
+  padding: 0 3px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kp-tsearch__count[data-empty],
+.kp-tsearch__count[data-invalid] {
+  color: var(--danger);
+}
+.kp-tsearch__toggles,
+.kp-tsearch__nav {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kp-tsearch__sep {
+  flex: none;
+  width: var(--hairline);
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+.kp-tsearch__toggle,
+.kp-tsearch__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+.kp-tsearch__toggle:hover,
+.kp-tsearch__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-tsearch__toggle[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.kp-tsearch__btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 .kp-texit {
   display: flex;

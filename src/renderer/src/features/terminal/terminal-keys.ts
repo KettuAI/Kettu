@@ -30,6 +30,8 @@ export interface TerminalKeyActions {
   copy(): void
   paste(): void
   askSelection(): void
+  openSearch?(): void
+  jumpCommand?(direction: 'prev' | 'next'): boolean
   notifyHeld(): void
   now?: () => number
 }
@@ -76,6 +78,34 @@ export function createTerminalKeyController(actions: TerminalKeyActions): Termin
         event.preventDefault()
         actions.askSelection()
         return false
+      }
+      // Terminal find: Cmd+F on macOS, Ctrl+Shift+F on Windows/Linux (leaving Ctrl+F to the shell).
+      if (
+        actions.openSearch &&
+        event.code === 'KeyF' &&
+        !event.altKey &&
+        (actions.isMac
+          ? event.metaKey && !event.ctrlKey && !event.shiftKey
+          : event.ctrlKey && event.shiftKey && !event.metaKey)
+      ) {
+        event.preventDefault()
+        actions.openSearch()
+        return false
+      }
+      // OSC 133 command jump: Cmd+Up/Down on macOS, Ctrl+Shift+Up/Down on Windows/Linux.
+      if (
+        actions.jumpCommand &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+        !event.altKey &&
+        (actions.isMac
+          ? event.metaKey && !event.ctrlKey && !event.shiftKey
+          : event.ctrlKey && event.shiftKey && !event.metaKey)
+      ) {
+        const direction = event.key === 'ArrowUp' ? 'prev' : 'next'
+        if (actions.jumpCommand(direction)) {
+          event.preventDefault()
+          return false
+        }
       }
       if (actions.isMac) return !event.metaKey
       if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
@@ -152,4 +182,9 @@ export function terminalCopyShortcut(mac: boolean, ctrlCopyPaste: boolean): stri
 export function terminalPasteShortcut(mac: boolean, ctrlCopyPaste: boolean): string {
   if (mac) return '\u2318V'
   return ctrlCopyPaste ? 'Ctrl+V' : 'Ctrl+Shift+V'
+}
+
+/** Label shown for the Find item in the terminal context menu. */
+export function terminalFindShortcut(mac: boolean): string {
+  return mac ? '\u2318F' : 'Ctrl+Shift+F'
 }
