@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { UpdateConfirmationRequest, UpdateStatus } from './updates'
 import {
+  blocksLocalRestart,
   compareFleetVersions,
   deriveFleetNode,
   deriveFleetSummary,
+  evaluateRestartSession,
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  FLEET_RESTART_SESSION_TTL_MS,
   FLEET_RESTART_TIMEOUT_MS,
   shouldAutoConfirmRemote,
   type FleetNodeInput,
@@ -239,5 +243,304 @@ describe('fleet-updates pure model', () => {
     expect(waiting.busyTerminals).toBe(1)
     expect(waiting.canTrigger).toBe(false)
     expect(waiting.inPrimaryList).toBe(true)
+  })
+
+  it('converges an online host stuck on the old version out of restarting on timeout or reconnect', () => {
+    // 1. Legacy/foreground SSH host staying online on old version converges to failed past 90s.
+    const sshGrace = deriveFleetNode(
+      baseInput({
+        hasSsh: true,
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: false },
+        currentVersion: '0.1.44',
+        status: null,
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: false,
+        },
+        now: 30_000,
+      }),
+    )
+    expect(sshGrace.phase).toBe('restarting')
+    expect(sshGrace.restartTimedOut).toBe(false)
+
+    const sshOnlineTimedOut = deriveFleetNode(
+      baseInput({
+        hasSsh: true,
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: false },
+        currentVersion: '0.1.44',
+        status: null,
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: false,
+        },
+        now: 1000 + FLEET_RESTART_TIMEOUT_MS,
+      }),
+    )
+    expect(sshOnlineTimedOut.phase).toBe('failed')
+    expect(sshOnlineTimedOut.error).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+    expect(sshOnlineTimedOut.restartTimedOut).toBe(false)
+    expect(sshOnlineTimedOut.canTrigger).toBe(true)
+
+    // 2. Host that disconnected and reconnected still on the old version fails immediately.
+    const sshReconnectedSame = deriveFleetNode(
+      baseInput({
+        hasSsh: true,
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: false },
+        currentVersion: '0.1.44',
+        status: null,
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        now: 15_000,
+      }),
+    )
+    expect(sshReconnectedSame.phase).toBe('failed')
+    expect(sshReconnectedSame.error).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+    expect(sshReconnectedSame.canTrigger).toBe(true)
+
+    // 3. Remote-admin host reconnecting in idle/available on the old version fails immediately.
+    const adminReconnectedIdle = deriveFleetNode(
+      baseInput({
+        currentVersion: '0.1.44',
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: true },
+        status: baseStatus({
+          current: '0.1.44',
+          state: { kind: 'idle', checkedAt: 12_000 },
+          phase: 'idle',
+        }),
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        now: 15_000,
+      }),
+    )
+    expect(adminReconnectedIdle.phase).toBe('failed')
+    expect(adminReconnectedIdle.error).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+    expect(adminReconnectedIdle.canTrigger).toBe(true)
+
+    // 4. Remote-admin host stuck online reporting phase='restarting' past 90s (and past TTL) fails.
+    const stuckRestartingStatus = baseStatus({
+      current: '0.1.44',
+      state: { kind: 'ready', version: '0.1.45' },
+      phase: 'restarting',
+    })
+    for (const now of [
+      1000 + FLEET_RESTART_TIMEOUT_MS,
+      1000 + FLEET_RESTART_SESSION_TTL_MS + 5_000,
+    ]) {
+      const stuck = deriveFleetNode(
+        baseInput({
+          currentVersion: '0.1.44',
+          hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: true },
+          status: stuckRestartingStatus,
+          restartSession: {
+            fromVersion: '0.1.44',
+            targetVersion: '0.1.45',
+            startedAt: 1000,
+            sawDisconnect: false,
+          },
+          now,
+        }),
+      )
+      expect(stuck.phase).toBe('failed')
+      expect(stuck.error).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+      expect(stuck.restartTimedOut).toBe(false)
+    }
+
+    // 5. Transient disconnect blip while still actively restarting within 90s stays restarting.
+    const blip = deriveFleetNode(
+      baseInput({
+        currentVersion: '0.1.44',
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: true },
+        status: stuckRestartingStatus,
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        now: 20_000,
+      }),
+    )
+    expect(blip.phase).toBe('restarting')
+    expect(blip.restartTimedOut).toBe(false)
+  })
+
+  it('converges a genuinely upgraded host to updated even before completedToVersion is recorded', () => {
+    const upgraded = deriveFleetNode(
+      baseInput({
+        currentVersion: '0.1.45',
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: true },
+        status: baseStatus({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'restarting',
+        }),
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        now: 25_000,
+      }),
+    )
+    expect(upgraded.phase).toBe('updated')
+    expect(upgraded.currentVersion).toBe('0.1.45')
+    expect(upgraded.updatedFrom).toBe('0.1.44')
+    expect(upgraded.restartTimedOut).toBe(false)
+    expect(
+      evaluateRestartSession({
+        session: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        currentVersion: '0.1.45',
+        hostInfo: null,
+        status: null,
+        online: true,
+        sshUpdateState: null,
+        now: 25_000,
+      }),
+    ).toEqual({ kind: 'completed', toVersion: '0.1.45' })
+  })
+
+  it('does not permanently block local restart on timed-out, failed, or TTL-expired remote restarts', () => {
+    const selfReady = deriveFleetNode(
+      baseInput({
+        id: null,
+        name: 'MacBook Pro',
+        isSelf: true,
+        connection: null,
+        status: baseStatus({ state: { kind: 'ready', version: '0.1.45' }, phase: 'ready' }),
+        inBatch: true,
+      }),
+    )
+
+    // Offline remote past 90s timeout: stays attention-flagged but no longer blocks local restart.
+    const offlineTimedOut = deriveFleetNode(
+      baseInput({
+        id: 'h1',
+        connection: { state: 'offline' },
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        now: 1000 + FLEET_RESTART_TIMEOUT_MS + 1000,
+      }),
+    )
+    expect(offlineTimedOut.phase).toBe('restarting')
+    expect(offlineTimedOut.restartTimedOut).toBe(true)
+    expect(blocksLocalRestart(offlineTimedOut.phase, offlineTimedOut.restartTimedOut)).toBe(false)
+
+    const summaryTimedOut = deriveFleetSummary([selfReady, offlineTimedOut], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(summaryTimedOut.shouldHoldSelfRestart).toBe(false)
+    expect(summaryTimedOut.overallPhase).toBe('attention')
+    expect(summaryTimedOut.counts.needsAttention).toBe(1)
+    expect(summaryTimedOut.counts.failed).toBe(0)
+
+    // Offline remote past hard 15m TTL: expires cleanly to offline/skipped and promotes self_ready.
+    const offlineExpired = deriveFleetNode(
+      baseInput({
+        id: 'h1',
+        connection: { state: 'offline' },
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: true,
+        },
+        now: 1000 + FLEET_RESTART_SESSION_TTL_MS + 1000,
+      }),
+    )
+    expect(offlineExpired.phase).toBe('skipped')
+    expect(offlineExpired.skipReason).toBe('offline')
+    expect(offlineExpired.restartTimedOut).toBe(false)
+
+    const summaryExpired = deriveFleetSummary([selfReady, offlineExpired], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(summaryExpired.shouldHoldSelfRestart).toBe(false)
+    expect(summaryExpired.overallPhase).toBe('self_ready')
+
+    // Online remote stalled past 90s: fails cleanly without double-counting attention + failed.
+    const onlineStalled = deriveFleetNode(
+      baseInput({
+        id: 'h1',
+        currentVersion: '0.1.44',
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: false },
+        hasSsh: true,
+        status: null,
+        restartSession: {
+          fromVersion: '0.1.44',
+          targetVersion: '0.1.45',
+          startedAt: 1000,
+          sawDisconnect: false,
+        },
+        now: 1000 + FLEET_RESTART_TIMEOUT_MS + 1000,
+      }),
+    )
+    const summaryStalled = deriveFleetSummary([selfReady, onlineStalled], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(summaryStalled.shouldHoldSelfRestart).toBe(false)
+    expect(summaryStalled.overallPhase).toBe('attention')
+    expect(summaryStalled.counts.failed).toBe(1)
+    expect(summaryStalled.counts.needsAttention).toBe(0)
+  })
+
+  it('does not offer an uncompletable SSH update when selfVersion does not exceed the remote daemon', () => {
+    const beforeSelfUpgrade = deriveFleetNode(
+      baseInput({
+        id: 'cpu-dev',
+        platform: 'linux',
+        currentVersion: '0.1.44',
+        hasSsh: true,
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: false },
+        status: null,
+        fleetLatestVersion: '0.1.45',
+        selfVersion: '0.1.44',
+      }),
+    )
+    expect(beforeSelfUpgrade.canTrigger).toBe(false)
+    expect(beforeSelfUpgrade.phase).toBe('skipped')
+    expect(beforeSelfUpgrade.skipReason).toBe('old_daemon')
+    expect(beforeSelfUpgrade.manualCommand).toBe('kettu update')
+
+    const afterSelfUpgrade = deriveFleetNode(
+      baseInput({
+        id: 'cpu-dev',
+        platform: 'linux',
+        currentVersion: '0.1.44',
+        hasSsh: true,
+        hostInfo: { ...baseInput().hostInfo!, version: '0.1.44', updates: false },
+        status: null,
+        fleetLatestVersion: '0.1.45',
+        selfVersion: '0.1.45',
+      }),
+    )
+    expect(afterSelfUpgrade.channel).toBe('ssh')
+    expect(afterSelfUpgrade.phase).toBe('available')
+    expect(afterSelfUpgrade.targetVersion).toBe('0.1.45')
+    expect(afterSelfUpgrade.canTrigger).toBe(true)
   })
 })
