@@ -590,13 +590,10 @@ const ROLE: Schema = {
 }
 const MODE_INFO = object({ id: { type: 'string' }, name: { type: 'string' } }, ['id', 'name'])
 const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
+// Kept short: start_session is a core tool under a tool-declaration budget; retryOfArg checks it.
 const RETRY_OF: Schema = {
   type: 'string',
-  minLength: 1,
-  maxLength: ID_CHARS,
-  description:
-    'Bot work only: request id of earlier work this redoes (a retry or another review round). ' +
-    'Earlier attempts are marked superseded; only this one counts as the result.',
+  description: 'Bot work: request id this redoes; older tries are superseded',
 }
 const REPORT: Schema = {
   type: 'boolean',
