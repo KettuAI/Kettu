@@ -115,6 +115,14 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   REQUEST_BOT_TARGET_ACCESS,
 ])
 
+/** A request's place in its task, when it redoes earlier work or was redone. */
+function attemptMeta(request: BotRequest): string[] {
+  return [
+    ...(request.attempt ? [`task=${request.taskId}`, `attempt=${request.attempt}`] : []),
+    ...(request.supersededBy ? [`superseded_by=${request.supersededBy} (not the result)`] : []),
+  ]
+}
+
 export function isBotToolName(name: string): boolean {
   return NAMES.has(name)
 }
@@ -1094,6 +1102,7 @@ export class BotTools {
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        ...attemptMeta(req),
         ...(req.sessionId ? [`session=${req.sessionId}`] : []),
         ...(req.branch ? [`branch=${req.branch}`] : []),
       ].join(', ')
@@ -1140,7 +1149,8 @@ export class BotTools {
         : r.summary
           ? ` — ${r.summary.slice(0, 140)}`
           : ''
-      return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status})${tail}`
+      const meta = [`status=${r.status}`, ...attemptMeta(r)].join(', ')
+      return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
     return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
   }

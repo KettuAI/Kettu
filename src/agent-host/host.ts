@@ -1997,6 +1997,7 @@ export class AgentHost {
             ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
             ...(once ? { once } : {}),
             worktree: params.worktree === true,
+            ...(params.retryOf ? { retryOf: params.retryOf } : {}),
             ...(params.fromFolderWork
               ? { parentSessionId: params.sourceSessionId }
               : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
