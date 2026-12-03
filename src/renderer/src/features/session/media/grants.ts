@@ -1,5 +1,5 @@
 import { createContext } from 'react'
-import type { MediaOpenResult } from '@shared/media'
+import { sameMediaGrant, type MediaGrant, type MediaOpenResult } from '@shared/media'
 import { host } from '@renderer/lib/host'
 
 /**
@@ -12,35 +12,355 @@ export const SessionIdContext = createContext<string | null>(null)
 /** The entry being rendered, by which the viewer knows its media. */
 export const EntryIdContext = createContext<string | null>(null)
 
+export interface OpenMediaOptions {
+  /** Force a new grant and adopt its URL even if metadata matches (e.g. after a 404 or Retry). */
+  fresh?: boolean
+  /** Re-check disk state even without a prior invalidation, keeping the current grant if unchanged. */
+  revalidate?: boolean
+}
+
+export interface MediaUpdateMeta {
+  /** True when the grant came from a forced renewal rather than a routine revalidation. */
+  forced: boolean
+}
+
+export type MediaListener = (result: MediaOpenResult, meta: MediaUpdateMeta) => void
+
 const MAX_GRANTS = 500
-const granted = new Map<string, Promise<MediaOpenResult>>()
+/** Coalesces rapid bursts of tool completions or file watcher events before background revalidation. */
+const REVALIDATE_DEBOUNCE_MS = 120
+
+interface GrantEntry {
+  projectPath: string
+  path: string
+  sessionId: string
+  /** Last settled grant, kept across invalidations to compare versions and avoid flicker. */
+  grant: MediaGrant | null
+  /** Last settled result for an actively subscribed path, to detect missing <-> granted transitions. */
+  lastResult: MediaOpenResult | null
+  /** Invalidation version at which the last settled result was fetched. */
+  version: number
+  /** Monotonic sequence number of the latest outgoing request for this key. */
+  latestRequestId: number
+  /** Active in-flight `media.open` request, if any. */
+  inFlight: { version: number; promise: Promise<MediaOpenResult> } | null
+}
+
+interface SubscribedTarget {
+  projectPath: string
+  path: string
+  sessionId: string
+}
+
+const entries = new Map<string, GrantEntry>()
+const subscribers = new Map<string, Set<MediaListener>>()
+const subscribedTargets = new Map<string, SubscribedTarget>()
+const projectListeners = new Map<string, Set<() => void>>()
+
+let versionCounter = 0
+let globalVersion = 0
+const projectVersions = new Map<string, number>()
+const sessionVersions = new Map<string, number>()
+let nextRequestId = 0
+
+const pendingRevalidateKeys = new Set<string>()
+const pendingProjectNotifications = new Set<string>()
+let revalidateTimer: ReturnType<typeof setTimeout> | null = null
+
+function grantKey(sessionId: string, projectPath: string, path: string): string {
+  return `${sessionId}\0${projectPath}\0${path}`
+}
+
+function effectiveVersion(sessionId: string, projectPath: string): number {
+  return Math.max(
+    globalVersion,
+    projectVersions.get(projectPath) ?? 0,
+    sessionVersions.get(sessionId) ?? 0,
+  )
+}
+
+function touchEntry(key: string, entry: GrantEntry): void {
+  entries.delete(key)
+  entries.set(key, entry)
+  for (const old of entries.keys()) {
+    if (entries.size <= MAX_GRANTS) break
+    if (subscribers.has(old)) continue
+    entries.delete(old)
+  }
+  for (const old of entries.keys()) {
+    if (entries.size <= MAX_GRANTS) break
+    entries.delete(old)
+  }
+}
+
+function notifySubscribers(key: string, result: MediaOpenResult, forced: boolean): void {
+  const listeners = subscribers.get(key)
+  if (!listeners || listeners.size === 0) return
+  for (const listener of [...listeners]) listener(result, { forced })
+}
+
+function flushRevalidations(): void {
+  revalidateTimer = null
+  const keys = [...pendingRevalidateKeys]
+  pendingRevalidateKeys.clear()
+  const projects = [...pendingProjectNotifications]
+  pendingProjectNotifications.clear()
+
+  for (const projectPath of projects) {
+    const listeners = projectListeners.get(projectPath)
+    if (!listeners) continue
+    for (const listener of [...listeners]) listener()
+  }
+
+  for (const key of keys) {
+    const target = subscribedTargets.get(key)
+    if (!target) continue
+    const targetVersion = effectiveVersion(target.sessionId, target.projectPath)
+    const entry = entries.get(key)
+    if (entry && entry.version >= targetVersion) continue
+    if (entry?.inFlight && entry.inFlight.version >= targetVersion) continue
+    void openMedia(target.projectPath, target.path, target.sessionId).catch(() => {})
+  }
+}
+
+function scheduleFlush(): void {
+  if (pendingRevalidateKeys.size === 0 && pendingProjectNotifications.size === 0) return
+  if (revalidateTimer !== null) clearTimeout(revalidateTimer)
+  revalidateTimer = setTimeout(flushRevalidations, REVALIDATE_DEBOUNCE_MS)
+}
+
+/** Returns the cached grant only when it is still current for the latest invalidation version. */
+export function peekMedia(
+  projectPath: string,
+  path: string,
+  sessionId: string,
+): MediaOpenResult | null {
+  const entry = entries.get(grantKey(sessionId, projectPath, path))
+  if (!entry?.grant) return null
+  return entry.version >= effectiveVersion(sessionId, projectPath)
+    ? { kind: 'granted', grant: entry.grant }
+    : null
+}
 
 /**
- * The host's answer for an image the thread names. A grant is kept for the run, so a reply that
- * renders again reuses it; anything else is asked again, since the file may appear meanwhile.
- * `fresh` asks again anyway, for a grant main has dropped.
+ * Subscribes a mounted media preview to grant updates for `(sessionId, projectPath, path)`.
+ * Returns the unsubscribe callback.
+ */
+export function subscribeMedia(
+  projectPath: string,
+  path: string,
+  sessionId: string,
+  listener: MediaListener,
+): () => void {
+  const key = grantKey(sessionId, projectPath, path)
+  let set = subscribers.get(key)
+  if (!set) {
+    set = new Set()
+    subscribers.set(key, set)
+    subscribedTargets.set(key, { projectPath, path, sessionId })
+  }
+  set.add(listener)
+  return () => {
+    const current = subscribers.get(key)
+    if (!current) return
+    current.delete(listener)
+    if (current.size > 0) return
+    subscribers.delete(key)
+    subscribedTargets.delete(key)
+    pendingRevalidateKeys.delete(key)
+    const entry = entries.get(key)
+    if (entry && entry.grant === null && entry.inFlight === null) entries.delete(key)
+    if (
+      pendingRevalidateKeys.size === 0 &&
+      pendingProjectNotifications.size === 0 &&
+      revalidateTimer !== null
+    ) {
+      clearTimeout(revalidateTimer)
+      revalidateTimer = null
+    }
+  }
+}
+
+/**
+ * Subscribes a Files-pane preview (such as an embedded Markdown image) to project invalidations.
+ */
+export function subscribeProjectMediaInvalidation(
+  projectPath: string,
+  listener: () => void,
+): () => void {
+  let set = projectListeners.get(projectPath)
+  if (!set) {
+    set = new Set()
+    projectListeners.set(projectPath, set)
+  }
+  set.add(listener)
+  return () => {
+    const current = projectListeners.get(projectPath)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) {
+      projectListeners.delete(projectPath)
+      pendingProjectNotifications.delete(projectPath)
+      if (
+        pendingRevalidateKeys.size === 0 &&
+        pendingProjectNotifications.size === 0 &&
+        revalidateTimer !== null
+      ) {
+        clearTimeout(revalidateTimer)
+        revalidateTimer = null
+      }
+    }
+  }
+}
+
+/** Marks media cached for `sessionId` stale and schedules background revalidation of mounted previews. */
+export function invalidateMediaForSession(sessionId: string): void {
+  sessionVersions.set(sessionId, ++versionCounter)
+  for (const [key, target] of subscribedTargets) {
+    if (target.sessionId === sessionId) pendingRevalidateKeys.add(key)
+  }
+  scheduleFlush()
+}
+
+/** Marks media cached under `projectPath` stale and schedules revalidation of mounted previews. */
+export function invalidateMediaForProject(projectPath: string): void {
+  projectVersions.set(projectPath, ++versionCounter)
+  for (const [key, target] of subscribedTargets) {
+    if (target.projectPath === projectPath) pendingRevalidateKeys.add(key)
+  }
+  if (projectListeners.has(projectPath)) pendingProjectNotifications.add(projectPath)
+  scheduleFlush()
+}
+
+/** Marks all cached media stale (for example on window focus or host reconnect). */
+export function invalidateAllMedia(): void {
+  globalVersion = ++versionCounter
+  for (const key of subscribedTargets.keys()) pendingRevalidateKeys.add(key)
+  for (const projectPath of projectListeners.keys()) pendingProjectNotifications.add(projectPath)
+  scheduleFlush()
+}
+
+/** Drops cached media entries and invalidation tracking for a removed session. */
+export function forgetSessionMedia(sessionId: string): void {
+  sessionVersions.delete(sessionId)
+  for (const [key, entry] of entries) {
+    if (entry.sessionId === sessionId) entries.delete(key)
+  }
+  for (const [key, target] of subscribedTargets) {
+    if (target.sessionId === sessionId) pendingRevalidateKeys.delete(key)
+  }
+}
+
+/**
+ * The host's answer for a media file the thread names. A grant is reused until an invalidation
+ * occurs or `fresh`/`revalidate` asks to check disk again; when a revalidation sees the file is
+ * unchanged, the previous grant and URL are kept so mounted previews do not flicker or reload.
  */
 export function openMedia(
   projectPath: string,
   path: string,
   sessionId: string,
-  fresh = false,
+  options: boolean | OpenMediaOptions = false,
 ): Promise<MediaOpenResult> {
-  const key = `${sessionId}\0${projectPath}\0${path}`
-  const kept = fresh ? undefined : granted.get(key)
-  if (kept) return kept
-  const request = host('media.open', { projectPath, path, sessionId })
-  granted.delete(key)
-  request.then(
-    (result) => {
-      if (result.kind !== 'granted') return
-      granted.set(key, request)
-      for (const old of granted.keys()) {
-        if (granted.size <= MAX_GRANTS) break
-        granted.delete(old)
+  const fresh = typeof options === 'boolean' ? options : Boolean(options.fresh)
+  const revalidate = typeof options === 'boolean' ? false : Boolean(options.revalidate)
+  const key = grantKey(sessionId, projectPath, path)
+  const targetVersion = effectiveVersion(sessionId, projectPath)
+  let entry = entries.get(key)
+
+  if (!fresh && !revalidate && entry) {
+    if (entry.grant !== null && entry.version >= targetVersion) {
+      touchEntry(key, entry)
+      return Promise.resolve({ kind: 'granted', grant: entry.grant })
+    }
+    if (entry.inFlight && entry.inFlight.version >= targetVersion) {
+      return entry.inFlight.promise
+    }
+  }
+  if (!fresh && revalidate && entry?.inFlight && entry.inFlight.version >= targetVersion) {
+    return entry.inFlight.promise
+  }
+
+  if (!entry) {
+    entry = {
+      projectPath,
+      path,
+      sessionId,
+      grant: null,
+      lastResult: null,
+      version: -1,
+      latestRequestId: 0,
+      inFlight: null,
+    }
+    touchEntry(key, entry)
+  }
+
+  const requestId = ++nextRequestId
+  entry.latestRequestId = requestId
+  const requestVersion = targetVersion
+
+  const promise = host('media.open', { projectPath, path, sessionId }).then(
+    (result): MediaOpenResult => {
+      const current = entries.get(key) ?? entry
+      if (current.inFlight?.promise === promise) current.inFlight = null
+      if (current.latestRequestId !== requestId) {
+        return current.grant ? { kind: 'granted', grant: current.grant } : result
       }
+
+      const prevGrant = current.grant
+      const prevResult = current.lastResult
+      current.version = requestVersion
+
+      if (result.kind === 'granted') {
+        if (!fresh && prevGrant !== null && sameMediaGrant(prevGrant, result.grant)) {
+          const kept: MediaOpenResult = { kind: 'granted', grant: prevGrant }
+          current.lastResult = kept
+          touchEntry(key, current)
+          return kept
+        }
+        current.grant = result.grant
+        current.lastResult = result
+        touchEntry(key, current)
+        if (fresh || prevGrant === null || !sameMediaGrant(prevGrant, result.grant)) {
+          notifySubscribers(key, result, fresh)
+        }
+        return result
+      }
+
+      current.grant = null
+      current.lastResult = result
+      if (!subscribers.has(key)) entries.delete(key)
+      if (prevGrant !== null || (prevResult !== null && prevResult.kind !== result.kind)) {
+        notifySubscribers(key, result, fresh)
+      }
+      return result
     },
-    () => {},
+    (error) => {
+      const current = entries.get(key)
+      if (current?.inFlight?.promise === promise) current.inFlight = null
+      throw error
+    },
   )
-  return request
+
+  entry.inFlight = { version: requestVersion, promise }
+  return promise
+}
+
+/** Clears cached grants, subscribers, and timers; intended for tests. */
+export function clearMediaGrantCache(): void {
+  entries.clear()
+  subscribers.clear()
+  subscribedTargets.clear()
+  projectListeners.clear()
+  projectVersions.clear()
+  sessionVersions.clear()
+  pendingRevalidateKeys.clear()
+  pendingProjectNotifications.clear()
+  if (revalidateTimer !== null) {
+    clearTimeout(revalidateTimer)
+    revalidateTimer = null
+  }
+  versionCounter = 0
+  globalVersion = 0
+  nextRequestId = 0
 }

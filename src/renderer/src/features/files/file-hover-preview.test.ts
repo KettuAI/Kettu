@@ -8,6 +8,7 @@ import {
   clearFilePreviewCache,
   FILE_PREVIEW_CACHE_TTL_MS,
   getCachedFilePreview,
+  invalidateFilePreviewCache,
   previewSourceKey,
   readFilePreview,
   type FilePreviewSource,
@@ -257,6 +258,104 @@ describe('file-hover-cache deduplication and TTL behavior', () => {
     const recovered = await readFilePreview(projectSource, { fetcher })
     expect(recovered.kind).toBe('text')
     expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('evicts cached previews on invalidateFilePreviewCache and discards stale in-flight reads', async () => {
+    const clock = 5_000
+    const projectA: FilePreviewSource = {
+      kind: 'project',
+      projectPath: '/work/a',
+      path: 'qa-1.jpg',
+    }
+    const projectB: FilePreviewSource = {
+      kind: 'project',
+      projectPath: '/work/b',
+      path: 'qa-1.jpg',
+    }
+    const agentFile: FilePreviewSource = {
+      kind: 'agent',
+      sessionId: 'sess-1',
+      path: '/agent/note.md',
+    }
+
+    const mediaV1: FileContent = {
+      kind: 'media',
+      path: 'qa-1.jpg',
+      grant: {
+        url: 'kettu-media://aaaaaaaaaaaaaaaaaaaaaaaaaa/qa-1.jpg?v=1',
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        size: 100,
+        mtimeMs: 1,
+        version: 'v1',
+      },
+    }
+    const mediaV2: FileContent = {
+      kind: 'media',
+      path: 'qa-1.jpg',
+      grant: {
+        url: 'kettu-media://bbbbbbbbbbbbbbbbbbbbbbbbbb/qa-1.jpg?v=2',
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        size: 120,
+        mtimeMs: 2,
+        version: 'v2',
+      },
+    }
+    const noteContent: FileContent = {
+      kind: 'text',
+      path: '/agent/note.md',
+      size: 4,
+      text: 'note',
+      version: 'n1',
+      editable: false,
+    }
+
+    const fetcher = vi.fn(async (src: FilePreviewSource) => {
+      if (src.kind === 'agent') return noteContent
+      return mediaV1
+    })
+
+    await readFilePreview(projectA, { fetcher, now: () => clock })
+    await readFilePreview(projectB, { fetcher, now: () => clock })
+    await readFilePreview(agentFile, { fetcher, now: () => clock })
+
+    // Scoped invalidation evicts only projectA without touching projectB or agentFile.
+    invalidateFilePreviewCache({ projectPath: '/work/a' })
+    expect(getCachedFilePreview(projectA, clock)).toBeNull()
+    expect(getCachedFilePreview(projectB, clock)).toEqual(mediaV1)
+    expect(getCachedFilePreview(agentFile, clock)).toEqual(noteContent)
+
+    // An in-flight read started before invalidation must not repopulate the cache with stale data.
+    let resolveStale!: (value: FileContent) => void
+    const slowFetcher = vi.fn(
+      () =>
+        new Promise<FileContent>((resolve) => {
+          resolveStale = resolve
+        }),
+    )
+    const stalePromise = readFilePreview(projectA, { fetcher: slowFetcher, now: () => clock })
+    invalidateFilePreviewCache({ projectPath: '/work/a' })
+    resolveStale(mediaV1)
+    await stalePromise
+    expect(getCachedFilePreview(projectA, clock)).toBeNull()
+
+    // Subsequent read fetches the updated version and caches it.
+    const freshFetcher = vi.fn(async () => mediaV2)
+    expect(await readFilePreview(projectA, { fetcher: freshFetcher, now: () => clock })).toEqual(
+      mediaV2,
+    )
+    expect(getCachedFilePreview(projectA, clock)).toEqual(mediaV2)
+
+    // Session-scoped invalidation clears agent files for that session.
+    invalidateFilePreviewCache({ sessionId: 'sess-1' })
+    expect(getCachedFilePreview(agentFile, clock)).toBeNull()
+    expect(getCachedFilePreview(projectA, clock)).toEqual(mediaV2)
+
+    // Global invalidation clears everything.
+    invalidateFilePreviewCache()
+    expect(getCachedFilePreview(projectA, clock)).toBeNull()
+    expect(getCachedFilePreview(projectB, clock)).toBeNull()
   })
 
   it('evicts the least recently used entries once cache count exceeds capacity', async () => {

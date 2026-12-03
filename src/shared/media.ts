@@ -123,6 +123,10 @@ export interface MediaGrant {
   kind: MediaKind
   mimeType: MediaType // from the first bytes, never the name
   size: number // bytes
+  /** Last modified time on disk (ms), when known. */
+  mtimeMs?: number
+  /** Opaque content/stat fingerprint that changes when the file is overwritten in place. */
+  version?: string
   width?: number // pixels, when the header holds them
   height?: number
   /** Too large for this client to show; it offers the file for saving instead. */
@@ -146,6 +150,10 @@ export interface MediaFile {
   kind: MediaKind
   mimeType: MediaType // from the first bytes, never the name
   size: number // bytes
+  /** Last modified time on disk (ms), when known. */
+  mtimeMs?: number
+  /** Opaque content/stat fingerprint that changes when the file is overwritten in place. */
+  version?: string
   width?: number // pixels, when the header holds them
   height?: number
 }
@@ -174,6 +182,37 @@ export function mediaUrlToken(url: string): string | null {
 
 export function mediaUrl(token: string, name: string, mtimeMs: number): string {
   return `${MEDIA_SCHEME}://${token}/${encodeURIComponent(name)}?v=${Math.trunc(mtimeMs)}`
+}
+
+/** A media URL without its scheme/host or web `/media/<token>` prefix. */
+export function mediaUrlVersion(url: string): string {
+  if (url.startsWith('/media/')) return url.replace(/^\/media\/[^/]+/, '')
+  return url.replace(/^[^:]*:\/\/[^/]*/, '')
+}
+
+/**
+ * A version key for a grant that stays equal across re-grants of an unchanged file and changes
+ * when the file is overwritten in place.
+ */
+export function mediaGrantVersion(grant: MediaGrant): string {
+  if (grant.version !== undefined) return `${grant.mimeType}\0${grant.version}`
+  if (grant.mtimeMs !== undefined) {
+    return `${grant.mimeType}\0${grant.size}\0${grant.mtimeMs}\0${grant.width ?? ''}\0${grant.height ?? ''}`
+  }
+  return `${grant.mimeType}\0${grant.size}\0${grant.width ?? ''}\0${grant.height ?? ''}\0${mediaUrlVersion(grant.url)}`
+}
+
+/** Whether two grants describe the same unchanged version of a file on disk. */
+export function sameMediaGrant(a: MediaGrant, b: MediaGrant): boolean {
+  return (
+    a.kind === b.kind &&
+    a.mimeType === b.mimeType &&
+    a.size === b.size &&
+    a.width === b.width &&
+    a.height === b.height &&
+    Boolean(a.tooLarge) === Boolean(b.tooLarge) &&
+    mediaGrantVersion(a) === mediaGrantVersion(b)
+  )
 }
 
 /** The most bytes of carried media main takes for one copy or save. */

@@ -8,7 +8,7 @@ import type { DeviceFileContent, FileContent } from '@shared/files'
 import type { MediaGrant, MediaOpenResult } from '@shared/media'
 import type { MediaReadParams, MediaReadResult } from '@shared/remote/streams'
 import type { HostLink } from '@shared/remote/link'
-import { holdBlob, releaseBlob } from '@renderer/lib/media-blobs'
+import { blobOf, holdBlob, releaseBlob } from '@renderer/lib/media-blobs'
 import { MEDIA_PATH, mediaToken, PART_BYTES, type Part, type PartAsk } from './media-ranges'
 
 /** Blob URLs kept alive; older ones are revoked, and a view that still shows one asks again. */
@@ -30,6 +30,15 @@ const SAVE_FRAME_MS = 60_000
 
 const urls = new Map<string, number>()
 let totalBlobBytes = 0
+
+interface CachedBlob {
+  url: string
+  version: string
+  mimeType: string
+  size: number
+}
+
+const blobsByFile = new Map<string, CachedBlob>()
 
 type ReadResult =
   | (Omit<Extract<MediaReadResult, { kind: 'granted' }>, 'bytes'> & { bytes: ArrayBuffer })
@@ -62,6 +71,9 @@ function keep(url: string, size: number): void {
     totalBlobBytes -= oldestSize
     URL.revokeObjectURL(oldest)
     releaseBlob(oldest)
+    for (const [key, entry] of blobsByFile) {
+      if (entry.url === oldest) blobsByFile.delete(key)
+    }
   }
 }
 
@@ -179,11 +191,14 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   if (about.kind !== 'granted') return about
   const { media } = about
   const token = remember({ params, name: media.name, mimeType: media.mimeType, size: media.size })
+  const versionStamp = Math.trunc(media.mtimeMs ?? media.size)
   const shown: MediaGrant = {
-    url: `${MEDIA_PATH}${token}/${encodeURIComponent(media.name)}`,
+    url: `${MEDIA_PATH}${token}/${encodeURIComponent(media.name)}?v=${versionStamp}`,
     kind: media.kind,
     mimeType: media.mimeType,
     size: media.size,
+    ...(media.mtimeMs === undefined ? {} : { mtimeMs: media.mtimeMs }),
+    ...(media.version === undefined ? {} : { version: media.version }),
     ...(media.width === undefined ? {} : { width: media.width }),
     ...(media.height === undefined ? {} : { height: media.height }),
   }
@@ -192,6 +207,21 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   const tooLarge = media.size > MAX_MEDIA_BYTES && (!streamed || media.kind === 'image')
   if (tooLarge) return { kind: 'granted', grant: { ...shown, tooLarge: true } }
   if (streamed) return { kind: 'granted', grant: shown }
+  // Without a service worker, reuse a still-held Blob URL when the file's version is unchanged
+  // so revalidation avoids re-downloading the whole file.
+  const blobKey = `${params.sessionId ?? ''}\0${params.projectPath}\0${params.path}`
+  const cachedBlob = blobsByFile.get(blobKey)
+  if (
+    cachedBlob &&
+    blobOf(cachedBlob.url) &&
+    media.version !== undefined &&
+    cachedBlob.version === media.version &&
+    cachedBlob.mimeType === media.mimeType &&
+    cachedBlob.size === media.size
+  ) {
+    keep(cachedBlob.url, cachedBlob.size)
+    return { kind: 'granted', grant: { ...shown, url: cachedBlob.url } }
+  }
   const read = (await link.request('media.read', params)) as ReadResult
   if (read.kind !== 'granted') return read
   if (read.media.size > MAX_MEDIA_BYTES) {
@@ -201,7 +231,26 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   const url = URL.createObjectURL(blob)
   keep(url, blob.size)
   holdBlob(url, blob)
-  return { kind: 'granted', grant: { ...shown, url, size: read.media.size } }
+  if (read.media.version !== undefined) {
+    blobsByFile.set(blobKey, {
+      url,
+      version: read.media.version,
+      mimeType: read.media.mimeType,
+      size: read.media.size,
+    })
+  } else {
+    blobsByFile.delete(blobKey)
+  }
+  return {
+    kind: 'granted',
+    grant: {
+      ...shown,
+      url,
+      size: read.media.size,
+      ...(read.media.mtimeMs === undefined ? {} : { mtimeMs: read.media.mtimeMs }),
+      ...(read.media.version === undefined ? {} : { version: read.media.version }),
+    },
+  }
 }
 
 /**
