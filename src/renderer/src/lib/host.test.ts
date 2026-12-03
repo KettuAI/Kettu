@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   artifactHost,
   artifactRefOf,
+  botHost,
+  botWorkspaceHost,
   forgetHostSessions,
   fromHost,
   fromHostEvent,
   hintArtifactHost,
   learnArtifactHost,
+  learnBotHost,
+  learnBotWorkspaceHost,
   learnRoutineHost,
   routeOf,
   routineHost,
@@ -782,5 +786,177 @@ describe('project update and multi-folder host path qualification', () => {
         added?.op === 'entry.add' && (added.entry as { projectPath?: string }).projectPath,
       ).toBe(onHost(HOST_A, '/work/other'))
     }
+  })
+})
+
+describe('remote Bot memory and workspace routing', () => {
+  it('routes bot-scoped and project-scoped memory requests to their owning host', () => {
+    const remoteBot = 'bot-mem-remote-1'
+    const localBot = 'bot-mem-local-1'
+    learnBotHost(remoteBot, HOST_B)
+    learnBotHost(localBot, null)
+
+    // Remote Bot memory operations route via nested params.scope.botId.
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: remoteBot } })).toBe(HOST_B)
+    expect(
+      routeOf('memory.save', {
+        scope: { layer: 'bot', botId: remoteBot },
+        id: null,
+        draft: { title: 'Note', description: 'Desc', body: 'Body' },
+      }),
+    ).toBe(HOST_B)
+    expect(
+      routeOf('memory.remove', { scope: { layer: 'bot', botId: remoteBot }, id: 'note-1' }),
+    ).toBe(HOST_B)
+
+    // Local Bot memory and global memory stay on this computer, even if a remote host claims the id.
+    expect(learnBotHost(localBot, HOST_B)).toBe(false)
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: localBot } })).toBeNull()
+    expect(routeOf('memory.list', { scope: { layer: 'global' } })).toBeNull()
+
+    // Project-scoped memory routes by qualified project path and strips the host prefix in toHost.
+    const qualifiedProject = onHost(HOST_A, '/srv/app')
+    const projectScope = { layer: 'project' as const, project: qualifiedProject }
+    expect(routeOf('memory.list', { scope: projectScope })).toBe(HOST_A)
+    expect(
+      routeOf('memory.save', {
+        scope: projectScope,
+        id: null,
+        draft: { title: 'Style', description: 'Rules', body: 'Details' },
+      }),
+    ).toBe(HOST_A)
+    expect(routeOf('memory.remove', { scope: projectScope, id: 'style' })).toBe(HOST_A)
+    expect(routeOf('memory.moveToGlobal', { project: qualifiedProject, id: 'style' })).toBe(HOST_A)
+
+    expect(toHost('memory.list', { scope: projectScope }, 0)).toEqual({
+      scope: { layer: 'project', project: '/srv/app' },
+    })
+    expect(toHost('memory.moveToGlobal', { project: qualifiedProject, id: 'style' }, 0)).toEqual({
+      project: '/srv/app',
+      id: 'style',
+    })
+    // Settings passes already-unqualified host-native paths via hostAt; toHost leaves them intact.
+    expect(toHost('memory.list', { scope: { layer: 'project', project: '/srv/app' } }, 0)).toEqual({
+      scope: { layer: 'project', project: '/srv/app' },
+    })
+
+    // Forgetting HOST_B drops its Bot memory routes without affecting HOST_A.
+    learnBotHost('bot-mem-host-a', HOST_A)
+    forgetHostSessions(HOST_B)
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: remoteBot } })).toBeNull()
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: 'bot-mem-host-a' } })).toBe(
+      HOST_A,
+    )
+  })
+
+  it('learns remote Bot workspaces from bots.workspaceList, bot_main sessions, and workspace requests', () => {
+    const botFromList = 'bot-ws-list-1'
+    const wsFromList = '/root/.local/share/kettu/bots/bot-ws-list-1/workspace'
+
+    // bots.workspaceList keeps displayPath host-native while learning the workspace route.
+    const wsRes = fromHost(HOST_B, 'bots.workspaceList', {
+      botId: botFromList,
+      displayPath: wsFromList,
+      currentPath: '',
+      entries: [],
+      totalBytes: 0,
+    })
+    expect(wsRes).toMatchObject({ botId: botFromList, displayPath: wsFromList })
+    expect(botHost(botFromList)).toBe(HOST_B)
+    expect(botWorkspaceHost(wsFromList)).toBe(HOST_B)
+    expect(botWorkspaceHost(`${wsFromList}/`)).toBe(HOST_B)
+    expect(botWorkspaceHost(`${wsFromList}/drafts`)).toBe(HOST_B)
+    // Sibling prefix collision must not match.
+    expect(botWorkspaceHost(`${wsFromList}-other`)).toBeNull()
+
+    // All files.* operations on both raw and qualified Bot workspace paths route to HOST_B.
+    for (const target of [wsFromList, onHost(HOST_B, wsFromList)]) {
+      expect(routeOf('files.list', { projectPath: target })).toBe(HOST_B)
+      expect(routeOf('files.watch', { projectPath: target })).toBe(HOST_B)
+      expect(routeOf('files.unwatch', { projectPath: target })).toBe(HOST_B)
+      expect(routeOf('files.listFolder', { projectPath: target, path: 'drafts' })).toBe(HOST_B)
+      expect(routeOf('files.read', { projectPath: target, path: 'notes.md' })).toBe(HOST_B)
+      expect(
+        routeOf('files.write', {
+          projectPath: target,
+          path: 'notes.md',
+          text: 'hi',
+          version: 'v1',
+        }),
+      ).toBe(HOST_B)
+      expect(routeOf('files.search', { projectPath: target, query: 'todo' })).toBe(HOST_B)
+      expect(routeOf('files.create', { projectPath: target, path: 'new.md', kind: 'file' })).toBe(
+        HOST_B,
+      )
+      expect(routeOf('files.rename', { projectPath: target, from: 'a.md', to: 'b.md' })).toBe(
+        HOST_B,
+      )
+      expect(routeOf('files.copy', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
+        HOST_B,
+      )
+      expect(routeOf('files.delete', { projectPath: target, paths: ['a.md'] })).toBe(HOST_B)
+      expect(
+        routeOf('attachments.add', { source: { projectPath: target, path: 'notes.md' } }),
+      ).toBe(HOST_B)
+      expect(routeOf('media.open', { projectPath: target, path: 'chart.png' })).toBe(HOST_B)
+      expect(toHost('files.read', { projectPath: target, path: 'notes.md' }, 0)).toEqual({
+        projectPath: wsFromList,
+        path: 'notes.md',
+      })
+    }
+
+    // bot_main sessions qualify projectPath AND learn both the Bot host and raw workspace path.
+    const botFromSession = 'bot-ws-session-1'
+    const wsFromSession = '/home/ops/.local/share/kettu/bots/bot-ws-session-1/workspace'
+    const sessions = fromHost(HOST_B, 'sessions.list', [
+      {
+        id: 'sess-bot-main-1',
+        agentId: 'codex',
+        projectPath: wsFromSession,
+        origin: 'bot_main',
+        bot: { botId: botFromSession, role: 'main' },
+      },
+    ]) as { projectPath: string }[]
+    expect(sessions[0]?.projectPath).toBe(onHost(HOST_B, wsFromSession))
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: botFromSession } })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: wsFromSession })).toBe(HOST_B)
+    expect(routeOf('files.read', { projectPath: wsFromSession, path: 'plan.md' })).toBe(HOST_B)
+
+    // Remote workspace BotRequest also teaches the raw workspace path.
+    const botFromReq = 'bot-ws-req-1'
+    const wsFromReq = 'C:\\Users\\Ops\\AppData\\Roaming\\Kettu\\bots\\bot-ws-req-1\\workspace'
+    fromHost(HOST_A, 'bots.list', {
+      bots: [{ id: botFromReq, handle: 'ops', mainSessionId: null }],
+      requests: [
+        {
+          id: 'req-ws-1',
+          botId: botFromReq,
+          prompt: 'Summarize',
+          workspace: true,
+          targetHostId: null,
+          projectPath: wsFromReq,
+        },
+      ],
+      channels: [],
+    })
+    expect(
+      routeOf('files.read', {
+        projectPath: 'c:/users/ops/appdata/roaming/kettu/bots/bot-ws-req-1/workspace/sub',
+        path: 'out.md',
+      }),
+    ).toBe(HOST_A)
+
+    // Local Bot workspaces stay local even if a remote host claims the same path.
+    const localBot = 'bot-ws-local-1'
+    const localWs = '/Users/me/Library/Application Support/Kettu/bots/bot-ws-local-1/workspace'
+    learnBotWorkspaceHost(localBot, localWs, null)
+    learnBotWorkspaceHost('bot-spoofed', localWs, HOST_B)
+    expect(routeOf('files.list', { projectPath: localWs })).toBeNull()
+
+    // Forgetting HOST_B clears its Bot workspaces without affecting HOST_A.
+    forgetHostSessions(HOST_B)
+    expect(routeOf('files.list', { projectPath: wsFromList })).toBeNull()
+    expect(routeOf('files.read', { projectPath: wsFromSession, path: 'plan.md' })).toBeNull()
+    expect(routeOf('files.list', { projectPath: wsFromReq })).toBe(HOST_A)
   })
 })

@@ -38,6 +38,8 @@ import {
   ensureFiles,
   filesChanged,
   loadFiles,
+  notePanel,
+  openFile,
   readIgnoredFolder,
   refreshWatchedFiles,
   rewatchFiles,
@@ -45,6 +47,8 @@ import {
   watchFiles,
 } from './files'
 import { receiveGitStatus, useGitStore } from './git'
+import { useSessionsStore } from './sessions'
+import { botPanel, openBot, useViewStore } from './view'
 
 function listOf(
   paths: string[],
@@ -347,5 +351,78 @@ describe('files store multi-directory refresh and cache invalidation', () => {
     await Promise.all([p1, p2])
     await flushMicrotasks()
     expect(calls).toBe(1)
+  })
+
+  it('opens files in a remote Bot side panel via openFile both with and without a main session', async () => {
+    const remoteHost = 'b'.repeat(32)
+    const workspace = `kettu-host:${remoteHost}:/root/.local/share/kettu/bots/bot-remote-1/workspace`
+    hostMock.mockImplementation(
+      async (method: string, params: { projectPath?: string; path?: string }) => {
+        if (method === 'files.read') {
+          return {
+            kind: 'text',
+            path: params.path ?? '',
+            size: 5,
+            text: 'hello',
+            version: 'v1',
+            editable: true,
+          }
+        }
+        return undefined
+      },
+    )
+
+    // 1. Remote Bot before its first main session: SidePanelArea notes bot:<botId> -> workspace.
+    const preMainPanel = botPanel('bot-remote-1')
+    openBot('bot-remote-1')
+    useViewStore.setState({ botPagePanel: { botId: 'bot-remote-1', panel: preMainPanel } })
+    notePanel(preMainPanel, workspace)
+
+    openFile(workspace, 'notes.md', null, { preview: true })
+    await flushMicrotasks()
+    expect(hostMock).toHaveBeenCalledWith('files.read', {
+      projectPath: workspace,
+      path: 'notes.md',
+    })
+    expect(useFilesStore.getState().open[workspace]?.map((f) => f.path)).toEqual(['notes.md'])
+
+    // Unrelated project must not hijack the Bot's side panel.
+    hostMock.mockClear()
+    openFile('/local/other-project', 'secret.txt', null, { preview: true })
+    await flushMicrotasks()
+    expect(hostMock).not.toHaveBeenCalled()
+
+    // 2. Remote Bot with a main session and closed side panel (clicking a file link in chat).
+    const mainSessionId = 'sess-remote-bot-main'
+    useSessionsStore.setState({
+      byId: {
+        [mainSessionId]: {
+          id: mainSessionId,
+          agentId: 'codex',
+          projectPath: workspace,
+          title: 'Remote Bot',
+          status: 'ready',
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'bot_main',
+          bot: { botId: 'bot-remote-1', role: 'main' },
+          permissionCount: 0,
+          archivedAt: null,
+          pinnedAt: null,
+        } as never,
+      },
+    })
+    useViewStore.setState({ botPagePanel: { botId: 'bot-remote-1', panel: mainSessionId } })
+
+    openFile(workspace, 'report.md', 12, { preview: true })
+    await flushMicrotasks()
+    expect(hostMock).toHaveBeenCalledWith('files.read', {
+      projectPath: workspace,
+      path: 'report.md',
+    })
+    expect(
+      useViewStore.getState().sideDocs[mainSessionId]?.some((tab) => tab.id === 'report.md'),
+    ).toBe(true)
   })
 })

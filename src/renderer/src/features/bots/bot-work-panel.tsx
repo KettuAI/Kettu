@@ -485,7 +485,8 @@ function WorkRow({
 
 function MemoryTab({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
-  const memoryChanges = useMemoryChanges(null)
+  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryChanges = useMemoryChanges(home)
   const [entries, setEntries] = useState<MemoryEntry[]>([])
   const [query, setQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -517,7 +518,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
     return () => {
       cancelled = true
     }
-  }, [bot.id, memoryChanges])
+  }, [bot.id, home, memoryChanges])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -544,7 +545,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
       setBody('')
       setAdding(false)
       await loadEntries()
-      await useBotsStore.getState().load()
+      await useBotsStore.getState().load(home)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
@@ -556,7 +557,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
     try {
       await host('memory.remove', { scope: { layer: 'bot', botId: bot.id }, id })
       await loadEntries()
-      await useBotsStore.getState().load()
+      await useBotsStore.getState().load(home)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }

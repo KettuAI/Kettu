@@ -94,7 +94,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const mainSummary = useSessionsStore((s) =>
     bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
   )
-  const homeHostId = botHost(botId)
+  const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId)
   const home = useOtherHost(homeHostId)
   const offline = !!home && isAway(home.connection)
   const localName = useLocalHostLabel(t('thisComputer'))
@@ -146,7 +146,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     let stale = false
     listWorkspace(botId)
       .then((list) => {
-        if (!stale) setFolder({ botId, path: onHost(homeHostId, list.displayPath) })
+        if (!stale) {
+          setFolder({ botId, path: onHost(homeHostId ?? botHost(botId), list.displayPath) })
+        }
       })
       .catch(() => {})
     return () => {
