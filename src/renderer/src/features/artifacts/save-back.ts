@@ -1,9 +1,9 @@
 // Saving an artifact back to the Office file it was opened from: asked first unless the user said
-// not to for that file, and kept in sync from then on when asked.
+// not to for that file, or when the file changed outside Kettu, and kept in sync when asked.
 
 import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
 
@@ -20,7 +20,10 @@ export function saveBack(
   }
   void host('artifacts.saveBack', { id, version, sync }).then(
     ({ path }) => toast(i18n.t(`artifacts:saveBack.${sync ? 'syncing' : 'saved'}`, { path })),
-    (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+    (error: unknown) =>
+      errorCode(error) === 'conflict'
+        ? askArtifactDialog({ kind: 'saveBack', id, version, file, sync, changed: true })
+        : toast(errorMessage(error), undefined, { tone: 'warning' }),
   )
 }
 

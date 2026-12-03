@@ -22,6 +22,7 @@ import type { DeviceAccessDecision } from './device-agent'
 import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
+import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
 import type {
   ArtifactContent,
@@ -2877,10 +2878,17 @@ export interface HostContract {
     params: { projectPath: string; path: string; sync: boolean }
     result: { id: string }
   }
+  // What an Office file of the project at `projectPath` holds, counted by the conversion
+  // `artifacts.openOfficeFile` runs, so the user sees what comes in before it is opened.
+  'artifacts.officeSummary': {
+    params: { projectPath: string; path: string }
+    result: OfficeSummary
+  }
   // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
-  // `ask` change how later saves go where given. The answer is the path written.
+  // `ask` change how later saves go where given. The answer is the path written. A file changed
+  // outside Kettu since it was opened or last written is `conflict` unless `replace`.
   'artifacts.saveBack': {
-    params: { id: string; version: number; sync?: boolean; ask?: boolean }
+    params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
     result: { path: string }
   }
   // Permanently only from Recently deleted.
@@ -3626,6 +3634,7 @@ export const HOST_METHODS = [
   'artifacts.saveToProject',
   'artifacts.stopSync',
   'artifacts.openOfficeFile',
+  'artifacts.officeSummary',
   'artifacts.saveBack',
   'artifacts.delete',
   'artifacts.undelete',

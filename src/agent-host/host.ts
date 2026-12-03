@@ -20,7 +20,8 @@ import {
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
-import { officeFormatOf } from '@shared/artifact-office-file'
+import { officeSummary } from './artifacts/office-summary'
+import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
@@ -1662,6 +1663,8 @@ export class AgentHost {
         (await exportVersion(this.artifacts, found, format))[0]!.bytes,
       write: (project, relative, bytes, replace) =>
         this.filesCall(project, (root) => this.files.save(root, relative, bytes, replace)),
+      stamp: (project, relative) =>
+        this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),
       changed: () => {
         this.hub.broadcast({ type: 'artifacts.changed' })
@@ -5545,8 +5548,10 @@ export class AgentHost {
     file: string,
     sync: boolean,
   ): Promise<{ id: string }> {
-    const { root, bytes } = await this.filesCall(projectPath, async (root) => ({
+    const { root, bytes, stamp } = await this.filesCall(projectPath, async (root) => ({
       root,
+      // Taken before the read, so a write that lands during it still counts as a change.
+      stamp: await this.files.fileStamp(root, file),
       bytes: await this.files.fileBytes(root, file, DISK_FILE_BYTES),
     }))
     const read =
@@ -5576,9 +5581,22 @@ export class AgentHost {
       id,
       file,
       sync,
+      stamp,
       officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
     )
     return { id }
+  }
+
+  /** What an Office file of a project holds, read on the host that has it, its path checked. */
+  private async officeFileSummary(projectPath: string, file: string): Promise<OfficeSummary> {
+    const bytes = await this.filesCall(projectPath, (root) =>
+      this.files.fileBytes(root, file, DISK_FILE_BYTES),
+    )
+    try {
+      return await officeSummary(file, bytes)
+    } catch {
+      throw invalidParams(t('artifacts.officeUnreadable', { path: file }))
+    }
   }
 
   /** Promotes an inline GenUI card into a standalone versioned project Artifact (idempotent). */
@@ -7424,7 +7442,9 @@ export class AgentHost {
       },
       'artifacts.openOfficeFile': ({ projectPath, path: file, sync }) =>
         this.openOfficeFile(projectPath, file, sync),
-      'artifacts.saveBack': async ({ id, version, sync, ask }) => {
+      'artifacts.officeSummary': ({ projectPath, path: file }) =>
+        this.officeFileSummary(projectPath, file),
+      'artifacts.saveBack': async ({ id, version, sync, ask, replace }) => {
         await artifacts.reaches(id)
         return {
           path: await this.artifactProjectFiles.saveBack({
@@ -7432,6 +7452,7 @@ export class AgentHost {
             version,
             ...(sync !== undefined && { sync }),
             ...(ask !== undefined && { ask }),
+            ...(replace !== undefined && { replace }),
           }),
         }
       },

@@ -40,3 +40,44 @@ export interface ArtifactOfficeFile {
   /** Saving back asks before it replaces the file. */
   ask: boolean
 }
+
+/**
+ * What an Office file holds, counted by the conversion that opens it: what comes in, what becomes
+ * a picture or a table, and what is left out.
+ */
+export type OfficeSummary =
+  | {
+      format: 'docx'
+      headings: number
+      tables: number
+      pictures: number
+      /** Pictures of kinds a document cannot show. */
+      droppedPictures: number
+      /** It has headers or footers. */
+      headers: boolean
+      comments: number
+      /** It has tracked changes. */
+      changes: boolean
+    }
+  | {
+      format: 'pptx'
+      slides: number
+      pictures: number
+      /** Slides with speaker notes. */
+      notes: number
+      /** Elements brought in as pictures. */
+      asPictures: number
+      /** Charts brought in as tables of their numbers. */
+      asTables: number
+      dropped: number
+    }
+  | {
+      format: 'xlsx'
+      sheets: number
+      formulas: number
+      merges: number
+      charts: number
+      droppedCharts: number
+      droppedPictures: number
+    }
+  | { format: 'csv'; rows: number; columns: number }

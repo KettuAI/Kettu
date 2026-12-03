@@ -70,8 +70,17 @@ describe('createValidators', () => {
       sync: true,
       ask: false,
     })
+    expect(back({ id, version: 2, replace: true })).toEqual({ id, version: 2, replace: true })
     rejects(() => back({ id: 'nope', version: 2 }))
     rejects(() => back({ id, version: 2, ask: 'no' }))
+    rejects(() => back({ id, version: 2, replace: 1 }))
+    const summary = posix['artifacts.officeSummary']
+    expect(summary({ projectPath: '/p', path: 'deck.pptx' })).toEqual({
+      projectPath: '/p',
+      path: 'deck.pptx',
+    })
+    rejects(() => summary({ projectPath: '/p', path: '../deck.pptx' }))
+    rejects(() => summary({ projectPath: '/p', path: 'deck.key' }))
   })
 
   it('takes nothing for the idle sessions’ rule, which the host decides alone', () => {

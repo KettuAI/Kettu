@@ -410,6 +410,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'artifacts.saveToProject': HOST_MS,
   'artifacts.stopSync': HOST_MS,
   'artifacts.openOfficeFile': HOST_MS,
+  'artifacts.officeSummary': HOST_MS,
   'artifacts.saveBack': HOST_MS,
   'artifacts.delete': HOST_MS,
   'artifacts.undelete': HOST_MS,

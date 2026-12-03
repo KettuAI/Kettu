@@ -73,7 +73,15 @@ export type ArtifactDialog =
   // A document's version written into its project, whose folder `project` is; `synced` is the
   // file it is kept in sync with already.
   // A version written over the Office file the artifact was opened from; `sync` keeps it so.
-  | { kind: 'saveBack'; id: string; version: number; file: ArtifactOfficeFile; sync: boolean }
+  | {
+      kind: 'saveBack'
+      id: string
+      version: number
+      file: ArtifactOfficeFile
+      sync: boolean
+      /** The file changed outside Kettu since it was opened or last written. */
+      changed?: boolean
+    }
   | {
       kind: 'saveToProject'
       id: string

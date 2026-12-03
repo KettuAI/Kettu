@@ -34,12 +34,24 @@ export interface CsvShape {
   crlf: boolean
 }
 
+/** A file as it was on disk, to tell whether something else wrote it since. */
+export interface FileStamp {
+  /** Modified time in milliseconds. */
+  mtime: number
+  size: number
+}
+
 /** The Office file of its project an artifact was opened from. */
 export interface OfficeLink extends ArtifactOfficeFile {
   /** When it was opened. */
   at: number
   /** For a CSV file. */
   csv?: CsvShape
+  /**
+   * The file when it was opened or Kettu last wrote it; absent from links made before it was
+   * kept, whose next save writes without asking.
+   */
+  stamp?: FileStamp
 }
 
 export interface ProjectFilesData {
@@ -68,6 +80,18 @@ function nthName(file: string, n: number): string {
 const isTime = (at: unknown): at is number =>
   typeof at === 'number' && Number.isSafeInteger(at) && at >= 0
 
+const isStamp = (value: unknown): value is FileStamp =>
+  isRecord(value) &&
+  typeof value.mtime === 'number' &&
+  Number.isFinite(value.mtime) &&
+  value.mtime >= 0 &&
+  isTime(value.size)
+
+/** Whether the file on disk is still the one Kettu last saw; a gone file counts as changed. */
+export function sameStamp(kept: FileStamp, now: FileStamp | null): boolean {
+  return now !== null && now.size === kept.size && now.mtime === kept.mtime
+}
+
 export function parseProjectFilesData(data: Record<string, unknown>): ProjectFilesData | string {
   if (!isRecord(data.synced)) return '"synced" must be an object'
   const synced: Record<string, SyncedFile> = {}
@@ -81,7 +105,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
   const office: Record<string, OfficeLink> = {}
   for (const [id, value] of Object.entries(isRecord(data.office) ? data.office : {})) {
     if (!ARTIFACT_ID.test(id) || !isRecord(value)) continue
-    const { path: file, format, at, sync, ask, csv } = value
+    const { path: file, format, at, sync, ask, csv, stamp } = value
     if (typeof file !== 'string' || officeFileProblem(file) !== null) continue
     if (!(OFFICE_FORMATS as readonly unknown[]).includes(format) || !isTime(at)) continue
     if (typeof sync !== 'boolean' || typeof ask !== 'boolean') continue
@@ -92,6 +116,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
       sync,
       ask,
       ...(isRecord(csv) && { csv: { bom: csv.bom === true, crlf: csv.crlf === true } }),
+      ...(isStamp(stamp) && { stamp: { mtime: stamp.mtime, size: stamp.size } }),
     }
   }
   return { version: 1, synced, office }
@@ -131,6 +156,8 @@ export interface ProjectFilesDeps {
    * `conflict`.
    */
   write(project: string, relative: string, bytes: Uint8Array, replace: boolean): Promise<void>
+  /** The file at `relative` in the project at `project` as it is on disk; null when it is gone. */
+  stamp(project: string, relative: string): Promise<FileStamp | null>
   /** Whether `project` is a scratch folder, which has no project to save into. */
   scratch(project: string): boolean
   /** Which file an artifact keeps in sync changed. */
@@ -194,7 +221,13 @@ export class ArtifactProjectFiles {
    * Links an artifact just made from the Office file at `file` of its project to it. Saving back
    * asks first; with `sync`, every later version is written to it.
    */
-  async link(id: string, file: string, sync: boolean, csv?: CsvShape): Promise<void> {
+  async link(
+    id: string,
+    file: string,
+    sync: boolean,
+    stamp: FileStamp | null,
+    csv?: CsvShape,
+  ): Promise<void> {
     const problem = officeFileProblem(file)
     if (problem) throw new HostError('invalid_params', `path ${problem}`)
     const path = normalizeProjectFile(file)
@@ -206,26 +239,30 @@ export class ArtifactProjectFiles {
       sync,
       ask: true,
       ...(format === 'csv' && csv && { csv }),
+      ...(stamp && { stamp }),
     })
   }
 
   /**
    * Writes `version` to the Office file the artifact was opened from, in that file's format, and
-   * takes on `sync` and `ask` where given. Returns the path written.
+   * takes on `sync` and `ask` where given. A file changed outside Kettu since it was opened or
+   * last written is `conflict`, and left as it is, unless `replace`. Returns the path written.
    */
   async saveBack(input: {
     id: string
     version: number
     sync?: boolean
     ask?: boolean
+    replace?: boolean
   }): Promise<string> {
     await this.ready
     const link = this.data.office?.[input.id]
     if (!link) throw new HostError('invalid_params', 'The artifact was not opened from a file')
     const found = await this.deps.read(input.id, input.version)
-    await this.queue(input.id, () => this.writeOffice(found, link))
-    const next = { ...link, sync: input.sync ?? link.sync, ask: input.ask ?? link.ask }
-    if (next.sync !== link.sync || next.ask !== link.ask) await this.setOffice(input.id, next)
+    await this.queue(input.id, () => this.writeOffice(input.id, found, input.replace === true))
+    const now = this.data.office?.[input.id] ?? link
+    const next = { ...now, sync: input.sync ?? now.sync, ask: input.ask ?? now.ask }
+    if (next.sync !== now.sync || next.ask !== now.ask) await this.setOffice(input.id, next)
     return link.path
   }
 
@@ -291,12 +328,17 @@ export class ArtifactProjectFiles {
         : this.queue(id, async () => {
             const now = this.data.office?.[id]
             if (!now?.sync || now.path !== link.path) return
-            await this.writeOffice(await this.deps.read(id, version), now)
-          }).catch((error: unknown) => {
+            await this.writeOffice(id, await this.deps.read(id, version), false)
+          }).catch(async (error: unknown) => {
             this.deps.log(
               'warn',
               `Could not write ${id} v${version} to ${link.path}: ${(error as Error).message}`,
             )
+            // Changed outside Kettu: syncing stops, so the next save asks instead of replacing it.
+            const now = this.data.office?.[id]
+            if (error instanceof HostError && error.code === 'conflict' && now?.sync) {
+              await this.setOffice(id, { ...now, sync: false })
+            }
           })
       const kept = this.data.synced[id]
       if (!kept) return office
@@ -349,16 +391,34 @@ export class ArtifactProjectFiles {
     }
   }
 
-  private async writeOffice(found: FoundVersion, link: OfficeLink): Promise<void> {
+  /** Read inside the artifact's queue, so the stamp is the one the last write left. */
+  private async writeOffice(id: string, found: FoundVersion, replace: boolean): Promise<void> {
+    const link = this.data.office?.[id]
+    if (!link) throw new HostError('invalid_params', 'The artifact was not opened from a file')
     if (found.type?.name !== OFFICE_TYPES[link.format]) {
       throw new HostError(
         'invalid_params',
         `Only a ${OFFICE_TYPES[link.format]} is saved as .${link.format}`,
       )
     }
+    const project = found.artifact.project
+    if (!replace && link.stamp) {
+      const now = await this.deps.stamp(project, link.path)
+      if (!sameStamp(link.stamp, now)) {
+        throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
+      }
+    }
     let bytes = await this.deps.office(found, link.format)
     if (link.format === 'csv') bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
-    await this.deps.write(found.artifact.project, link.path, bytes, true)
+    await this.deps.write(project, link.path, bytes, true)
+    const stamp = await this.deps.stamp(project, link.path).catch(() => null)
+    const latest = this.data.office?.[id]
+    if (latest && latest.path === link.path) {
+      const next: OfficeLink = { ...latest }
+      if (stamp) next.stamp = stamp
+      else delete next.stamp
+      await this.setOffice(id, next)
+    }
   }
 
   private async setOffice(id: string, link: OfficeLink): Promise<void> {

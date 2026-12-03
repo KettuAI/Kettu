@@ -950,6 +950,24 @@ export class FilesService {
   }
 
   /**
+   * The modified time and size of the file at `relativePath`, which must be in the project; null
+   * when nothing is there.
+   */
+  async fileStamp(
+    root: string,
+    relativePath: string,
+  ): Promise<{ mtime: number; size: number } | null> {
+    const relative = this.normalize(relativePath)
+    try {
+      const info = await this.fileStat(await this.resolveInside(root, relative), relative)
+      return { mtime: info.mtimeMs, size: info.size }
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') return null
+      throw error
+    }
+  }
+
+  /**
    * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
    * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
    */

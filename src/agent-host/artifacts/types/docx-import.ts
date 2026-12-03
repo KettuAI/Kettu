@@ -4,7 +4,7 @@
 // kinds a document cannot show are left out and counted. Loaded with the first import.
 
 import mammoth from 'mammoth'
-import { imageInfo } from './images'
+import { imageInfo } from '@shared/image-info'
 
 /** The parts of mammoth's document tree the mapping reads. */
 export type DocxElement =
