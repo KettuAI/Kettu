@@ -441,7 +441,9 @@ export class FakeRelays {
   readonly fetchJson = async (
     url: string,
     token: string | null = null,
+    pinOrSignal?: string | AbortSignal,
   ): Promise<{ status: number; body: unknown }> => {
+    if (typeof pinOrSignal === 'string' && pinOrSignal) this.pins.set(url, pinOrSignal)
     const path = new URL(url).pathname
     if (path === '/v1/hosts') return this.relay(url).listHosts(token)
     if (path === '/v1') return { status: 200, body: this.relay(url).info() }

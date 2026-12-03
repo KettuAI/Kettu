@@ -99,7 +99,13 @@ import { HostPage } from './host-page'
 import { HostPicker } from './host-picker'
 import { AutoUpdateSshDaemonsSwitch, HostRow, SelfRow } from './hosts-section'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
-import { hostRowLine, isOlderHostVersion, nextHostDisplayName } from './host-text'
+import {
+  configuredRelay,
+  hostRowLine,
+  isOlderHostVersion,
+  mainRelayOrigin,
+  nextHostDisplayName,
+} from './host-text'
 import {
   localHostLabel,
   nextLocalHostName,
@@ -448,5 +454,33 @@ describe('Settings > Computers list and detail version & alias display', () => {
     const detailHtml = renderToStaticMarkup(createElement(HostPage, { id: sshHost.id }))
     expect(detailHtml).toContain('Will update to 0.1.40 once running sessions and terminals finish')
     useFleetUpdatesStore.setState({ legacySshWaiting: {} })
+  })
+
+  it('classifies official vs own relay using runtime relay origin instead of hardcoded RELAY_URL', () => {
+    const customMain = 'https://relay.staging.example.com'
+    const host = {
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: [customMain, 'https://hk.staging.example.com'],
+      },
+      connection: { state: 'offline' as const },
+    }
+    expect(configuredRelay(host, customMain)).toEqual({ kind: 'kettu' })
+    expect(
+      configuredRelay(
+        {
+          ...host,
+          relay: { ...host.relay, own: { url: 'https://own.corp.internal' } },
+        },
+        customMain,
+      ),
+    ).toEqual({ kind: 'both', host: 'own.corp.internal' })
+    expect(
+      mainRelayOrigin({
+        preference: 'auto',
+        official: [{ id: 'main', url: customMain, rtt: 12, inUse: true }],
+        own: [],
+      }),
+    ).toBe(customMain)
   })
 })

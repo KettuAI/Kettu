@@ -1312,6 +1312,7 @@ async function start(): Promise<void> {
         apply: (own) => settings.useOwnRelay(own),
         changed: () => {
           remoteHost.relayChanged()
+          remoteHost.directChanged()
           remoteChanged()
         },
         check: checkRelayHere,
@@ -1344,7 +1345,7 @@ async function start(): Promise<void> {
     },
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
-    direct: () => effectiveDirect(settings.get(), accountInUse()),
+    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKey !== null),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     openPort: (device) => agentHost.connectDevice(device),

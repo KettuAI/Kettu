@@ -105,13 +105,15 @@ async function fetchRelayInfo(url: string, pin?: string): Promise<unknown> {
   return jsonOf(response.text)
 }
 
-/** Reads JSON from a relay, with the relay's token as a bearer token when given. */
+/** Reads JSON from a relay, with the relay's token as a bearer token and optional cert pin. */
 async function fetchRelayJson(
   url: string,
   token?: string,
+  pin?: string,
 ): Promise<{ status: number; body: unknown }> {
   const response = await relayRequest(url, {
     headers: token ? { authorization: `Bearer ${token}` } : {},
+    ...(pin ? { pin } : {}),
     timeoutMs: RELAY_HOSTS_TIMEOUT_MS,
   })
   return { status: response.status, body: jsonOf(response.text) }
@@ -1030,12 +1032,18 @@ export function startRemoteHost(
         relayToken = typeof message.token === 'string' ? message.token : null
         relayOnlyToken = relayToken && typeof message.relay === 'string' ? message.relay : null
         const now = relayCredential()
+        // Only broadcast relayMoved when official relay availability actually toggled (signed in
+        // <-> signed out), never on periodic relay token refreshes.
+        const officialAvailabilityChanged =
+          relayEnabled && relayUrl !== null && (had !== null) !== (now !== null)
         withRunning(() => regions?.update())
         withServing((current) => {
           // Only the official relay takes account/relay tokens; the own relay keeps its own key.
           current.relay.current?.setToken(relayEnabled ? now : null)
           applyDiscovery(current)
-          if (ownRelay) void current.server.relayMoved(nextRelay(current))
+          if (ownRelay && officialAvailabilityChanged) {
+            void current.server.relayMoved(nextRelay(current))
+          }
         })
         // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
         if (!had && now) withRunning(() => client?.resume())

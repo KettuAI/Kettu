@@ -422,32 +422,27 @@ export interface HostRegionsInput {
   draining?: ReadonlySet<string>
   /** Measured host-to-region round trip in milliseconds, used to rank automatic region picks. */
   hostRtt?: (region: ListedRegion) => number | null
-  /** Explicit host-selected region ids; when non-empty, overrides automatic selection. */
+  /**
+   * Legacy manual host-selected region ids; ignored so host region planning stays purely automatic
+   * and never fights with device preferences.
+   */
   selected?: readonly string[] | null
 }
 
 /**
- * Where a host signs in: the main relay always, then either the explicitly selected active regions
- * in order (manual mode, up to MAX_REGIONS total), or the fastest OWN_REGIONS active regions of
- * its own list by measured hostRtt (falling back to list order) followed by those its devices
- * prefer, at most MAX_REGIONS in all.
+ * Where a host signs in: the main relay always, then the fastest OWN_REGIONS active regions of its
+ * own list by measured hostRtt (falling back to list order) followed by those its devices prefer,
+ * at most MAX_REGIONS in all. Planning is always automatic so host and client preferences never
+ * conflict.
  */
 export function hostRegions(input: HostRegionsInput): RelayRegion[] {
-  const { main, own, preferred, draining, hostRtt, selected } = input
+  const { main, own, preferred, draining, hostRtt } = input
   const listedMain = own.regions.find((region) => region.url === main)
   const picked: RelayRegion[] = [{ id: listedMain?.id ?? 'main', url: main }]
   const usable = (region: ListedRegion): boolean =>
     region.state === 'active' &&
     !draining?.has(region.url) &&
     !picked.some((kept) => kept.url === region.url || kept.id === region.id)
-  if (selected && selected.length > 0) {
-    for (const id of selected) {
-      if (picked.length === MAX_REGIONS) break
-      const region = own.regions.find((entry) => entry.id === id)
-      if (region && usable(region)) picked.push(asRelay(region))
-    }
-    return picked
-  }
   const ownCandidates = own.regions
     .map((region, order) => ({
       region,

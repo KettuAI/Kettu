@@ -24,6 +24,7 @@ import {
   connectionText,
   hostRowLine,
   hostVersionText,
+  mainRelayOrigin,
   nextHostDisplayName,
   platformName,
 } from './host-text'
@@ -300,6 +301,7 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
 export function HostRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const selfVersion = useHostsStore((s) => s.status?.self.version ?? null)
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const displayName = hostDisplayName(host)
   const saveDisplayName = async (draft: string): Promise<string | null> => {
     const next = nextHostDisplayName(host.displayName, host.name, draft)
@@ -324,7 +326,7 @@ export function HostRow({ host }: { host: HostStatus }) {
       }
       right={<HostEnd host={host} />}
     >
-      <ItemLine>{hostRowLine(t, host, selfVersion)}</ItemLine>
+      <ItemLine>{hostRowLine(t, host, selfVersion, mainRelayUrl)}</ItemLine>
     </ItemRow>
   )
 }

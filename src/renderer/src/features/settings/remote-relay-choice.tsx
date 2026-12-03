@@ -72,7 +72,10 @@ export function RelayCard() {
   const dualRelay = useHostHas('dualRelay') !== false
   const keptKeyEnd = useKeptKeyEnd()
   const [editing, setEditing] = useState<FormMode | null>(null)
-  const [confirm, setConfirm] = useState<{ target: 'official' | 'own' } | null>(null)
+  const [confirm, setConfirm] = useState<{
+    target: 'official' | 'own'
+    leavesNone: boolean
+  } | null>(null)
   const [apply, error] = useApply()
   const deviceCount = useRemoteStore((s) => s.status?.devices.length ?? 0)
   const offlineCount = useRemoteStore((s) => {
@@ -105,9 +108,11 @@ export function RelayCard() {
       applyOfficial(true)
       return
     }
-    const willLeaveNone = dualRelay ? !ownSetting : true
-    if (willLeaveNone && deviceCount > 0) {
-      setConfirm({ target: 'official' })
+    const leavesNone = dualRelay ? !ownSetting : true
+    // Warn when turning off the last relay (all paired devices) or when offline devices exist
+    // (they may only know the official relay being turned off).
+    if ((leavesNone && deviceCount > 0) || (!leavesNone && offlineCount > 0)) {
+      setConfirm({ target: 'official', leavesNone })
       return
     }
     applyOfficial(false)
@@ -127,9 +132,10 @@ export function RelayCard() {
       setEditing(null)
       return
     }
-    const willLeaveNone = dualRelay ? !officialChecked : true
-    if (willLeaveNone && deviceCount > 0) {
-      setConfirm({ target: 'own' })
+    const leavesNone = dualRelay ? !officialChecked : true
+    // Warn when turning off the last relay or when offline devices may only know the own relay.
+    if ((leavesNone && deviceCount > 0) || (!leavesNone && offlineCount > 0)) {
+      setConfirm({ target: 'own', leavesNone })
       return
     }
     setEditing(null)
@@ -222,7 +228,7 @@ export function RelayCard() {
           <RowShell>
             <OwnRelayForm
               mode={editing}
-              offlineCount={officialChecked ? 0 : offlineCount}
+              offlineCount={offlineCount}
               onCancel={() => setEditing(null)}
               onDone={() => setEditing(null)}
             />
@@ -235,15 +241,36 @@ export function RelayCard() {
         <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>
           <AlertDialogContent className={CONFIRM}>
             <AlertDialogHeader>
-              <AlertDialogTitle>{t('remote.relay.confirm.offTitle')}</AlertDialogTitle>
+              <AlertDialogTitle>
+                {confirm?.leavesNone === false
+                  ? t(
+                      confirm.target === 'own'
+                        ? 'remote.relay.confirm.kettuTitle'
+                        : 'remote.relay.confirm.ownOnlyTitle',
+                    )
+                  : t('remote.relay.confirm.offTitle')}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                {t('remote.relay.confirm.offBody', { count: deviceCount, ...onHost })}
+                {confirm?.leavesNone === false
+                  ? t(
+                      confirm.target === 'own'
+                        ? 'remote.relay.confirm.kettuBody'
+                        : 'remote.relay.confirm.ownOnlyBody',
+                      { count: offlineCount, ...onHost },
+                    )
+                  : t('remote.relay.confirm.offBody', { count: deviceCount, ...onHost })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
               <AlertDialogAction onClick={() => settle(true)}>
-                {t('remote.relay.confirm.offConfirm')}
+                {confirm?.leavesNone === false
+                  ? t(
+                      confirm.target === 'own'
+                        ? 'remote.relay.confirm.kettuConfirm'
+                        : 'remote.relay.confirm.ownOnlyConfirm',
+                    )
+                  : t('remote.relay.confirm.offConfirm')}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

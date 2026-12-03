@@ -387,6 +387,33 @@ describe('HostClient relay preference routing and credential isolation', () => {
       [SH, 120],
       [MAIN, 220],
     ])
+
+    // Per-host relayRoute: 'own' overrides global official preference and locks to OWN.
+    t.client.setRelayPreference('official:sh-1')
+    expect(t.client.setHostRelayRoute(t.host.id, 'own')).toBe(true)
+    expect(t.client.preferredRelayUrl(t.host.relay, t.host.id)).toBe(OWN)
+    expect(t.client.regionRoutes(t.host.relay, t.host.id).map((r) => r.url)).toEqual([
+      OWN,
+      SH,
+      HK,
+      MAIN,
+    ])
+
+    // Per-host relayRoute: 'official' overrides global own preference and places own last.
+    t.client.setRelayPreference(`own:${OWN}`)
+    t.client.setOwnRelay(t.host.id, { url: OWN, hostRtt: 10 })
+    expect(t.client.setHostRelayRoute(t.host.id, 'official')).toBe(true)
+    expect(t.client.preferredRelayUrl(t.host.relay, t.host.id)).toBe(HK)
+    expect(t.client.regionRoutes(t.host.relay, t.host.id).map((r) => r.url)).toEqual([
+      HK,
+      SH,
+      MAIN,
+      OWN,
+    ])
+
+    // Clearing back to 'auto' restores global preference.
+    expect(t.client.setHostRelayRoute(t.host.id, 'auto')).toBe(true)
+    expect(t.client.preferredRelayUrl(t.host.relay, t.host.id)).toBe(OWN)
   })
 
   it(

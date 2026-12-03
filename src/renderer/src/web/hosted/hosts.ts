@@ -114,14 +114,17 @@ export function relayDial(
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     const access = await token()
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
-    if (!access) {
+    // Asked after the token, which says which relays may get it.
+    const endpoints = regions.endpoints(relay.id, named)
+    // When signed out, still allow dialing any usable tokenless own-relay endpoint on a dual-relay host.
+    const usable = access ? endpoints : endpoints.filter((endpoint) => endpoint.token === null)
+    if (!access && usable.length === 0) {
       missed('signed_out')
       throw new RelayMiss('signed_out')
     }
     let joined: Transport | null = null
     const result = await dialRelay({
-      // Asked after the token, which says which relays may get it.
-      relays: regions.endpoints(relay.id, named),
+      relays: usable,
       id: relay.id,
       token: access,
       openSocket: (url) => new WebSocket(url),

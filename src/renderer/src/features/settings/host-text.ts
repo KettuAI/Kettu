@@ -5,6 +5,7 @@ import { addressText, isLocalHost } from '@shared/remote/address'
 import {
   hostDisplayName,
   normalizeHostDisplayName,
+  type ClientRelayNodes,
   type HostChangeFailure,
   type HostStatus,
 } from '@shared/remote/hosts'
@@ -35,15 +36,31 @@ export type ConfiguredRelay =
   | { kind: 'both'; host: string }
   | { kind: 'none' }
 
+/** Resolves the runtime official relay origin from client relay nodes or build config. */
+export function mainRelayOrigin(relayNodes?: ClientRelayNodes | null): string | null {
+  const official = relayNodes?.official
+  if (official && official.length > 0) {
+    return official.find((node) => node.id === 'main')?.url ?? official[0]!.url
+  }
+  if (typeof __KETTU_RELAY_URL__ === 'string' && __KETTU_RELAY_URL__) {
+    return __KETTU_RELAY_URL__
+  }
+  return null
+}
+
 /**
  * The relays configured for a non-SSH host, whether it is online or offline: the Kettu relay,
  * the owner's own relay, both alongside each other, or none (direct only).
  */
-export function configuredRelay(host: Pick<HostStatus, 'relay' | 'connection'>): ConfiguredRelay {
+export function configuredRelay(
+  host: Pick<HostStatus, 'relay' | 'connection'>,
+  mainRelayUrl?: string | null,
+): ConfiguredRelay {
   const { connection, relay } = host
   if (relay) {
-    const own = hostOwnRelay(relay, RELAY_URL)
-    const hasOfficial = relay.urls.some((url) => trustedRelay(url, RELAY_URL))
+    const main = mainRelayUrl || mainRelayOrigin() || RELAY_URL
+    const own = hostOwnRelay(relay, main)
+    const hasOfficial = relay.urls.some((url) => trustedRelay(url, main))
     if (own && hasOfficial) return { kind: 'both', host: relayHostName(own.url) }
     if (own) return { kind: 'own', host: relayHostName(own.url) }
     if (hasOfficial) return { kind: 'kettu' }
@@ -64,11 +81,12 @@ export function configuredRelay(host: Pick<HostStatus, 'relay' | 'connection'>):
 export function routeText(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'connection' | 'ssh' | 'relay'>,
+  mainRelayUrl?: string | null,
 ): string {
   if (host.ssh) return t('hosts.via.sshAt', { target: host.ssh.target })
   const { connection } = host
   if (connection.state !== 'online') {
-    const configured = configuredRelay(host)
+    const configured = configuredRelay(host, mainRelayUrl)
     if (configured.kind === 'both') return t('hosts.via.bothRelaysAt', { host: configured.host })
     if (configured.kind === 'own') return t('hosts.via.ownRelayAt', { host: configured.host })
     if (configured.kind === 'kettu') return t('hosts.via.relay')
@@ -139,20 +157,27 @@ export function hostRowLine(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'name' | 'displayName' | 'version' | 'connection' | 'ssh' | 'relay'>,
   selfVersion?: string | null,
+  mainRelayUrl?: string | null,
 ): string {
   const original = host.displayName && host.displayName !== host.name ? host.name : null
   const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
-  return [original, routeText(t, host), version].filter((part): part is string => !!part).join(SEP)
+  return [original, routeText(t, host, mainRelayUrl), version]
+    .filter((part): part is string => !!part)
+    .join(SEP)
 }
 
 /** The line under a host's name for search indexing: original hostname (if aliased), system, version, and route. */
-export function hostLine(t: TFunction<'settings'>, host: HostStatus): string {
+export function hostLine(
+  t: TFunction<'settings'>,
+  host: HostStatus,
+  mainRelayUrl?: string | null,
+): string {
   const original = host.displayName && host.displayName !== host.name ? host.name : null
   return [
     original,
     platformName(host.platform),
     hostVersionText(t, host.version),
-    routeText(t, host),
+    routeText(t, host, mainRelayUrl),
   ]
     .filter((part): part is string => !!part)
     .join(SEP)

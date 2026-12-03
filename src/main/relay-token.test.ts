@@ -94,6 +94,63 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
+  it('keeps a 12h relay token across hourly access refreshes and transient offline blips until actual expiry', async () => {
+    const TWELVE_HOURS = 12 * HOUR
+    let offlineAccess = false
+    let failExchange = false
+    let accessCount = 0
+    let relayCount = 0
+    const sent: [string | null, string | null][] = []
+    const exchange = vi.fn(async (): Promise<Expiring> => {
+      if (failExchange) throw new Error('offline')
+      return { token: `relay-${++relayCount}`, expiresAt: Date.now() + TWELVE_HOURS }
+    })
+    const token = new RelayToken({
+      current: async () => {
+        if (offlineAccess) return null
+        return { token: `access-${++accessCount}`, expiresAt: Date.now() + HOUR }
+      },
+      exchange,
+      signedIn: () => true,
+      needed: () => true,
+      send: (access, relay) => sent.push([access, relay]),
+    })
+    await token.ready()
+    expect(sent).toEqual([['access-1', 'relay-1']])
+    expect(exchange).toHaveBeenCalledTimes(1)
+
+    // At 1h, access token expires transiently while offline: must NOT wipe the valid 12h relay token.
+    offlineAccess = true
+    failExchange = true
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(sent).toHaveLength(1)
+
+    // 60s later access token recovers, exchange still fails: existing 12h relay token is still fresh
+    // so exchange is not even needed and regional nodes stay active.
+    offlineAccess = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent.at(-1)).toEqual(['access-2', 'relay-1'])
+    expect(exchange).toHaveBeenCalledTimes(1)
+
+    // Advance to the 10-minute renewal window (11h50m total) while exchange is offline: keeps relay-1
+    // until it actually expires at 12h (not dropping 30s early).
+    await vi.advanceTimersByTimeAsync(TWELVE_HOURS - HOUR - 60_000 - RELAY_TOKEN_RENEW_MS)
+    expect(sent.at(-1)?.[1]).toBe('relay-1')
+    expect(exchange.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+    await vi.advanceTimersByTimeAsync(RELAY_TOKEN_RENEW_MS - 5_000)
+    expect(sent.at(-1)?.[1]).toBe('relay-1')
+
+    // At exact expiry (12h), falls back to access token until exchange recovers.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent.at(-1)?.[1]).toBeNull()
+
+    failExchange = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent.at(-1)?.[1]).toBe('relay-2')
+    token.stop()
+  })
+
   it('hands on neither once signed out', async () => {
     let signedIn = true
     const sent: [string | null, string | null][] = []
