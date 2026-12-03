@@ -64,6 +64,10 @@ import { RefChip, SentAttachments, UserContentView } from './user-content'
 export interface EntryProps {
   sessionId: string
   entryId: string
+  /** True when the beta semantic rail links this agent entry before trailing tool or git work. */
+  interim?: boolean
+  /** True during the live transition when this reply shifts right onto the beta rail. */
+  interimAnimate?: boolean
 }
 
 export const UserEntry = memo(function UserEntry({
@@ -177,7 +181,12 @@ const NO_SOURCES: AnswerSource[] = []
  * An agent message, on affectUI's AI Answer: while it streams, the turn's dots and "Writing" hang
  * under its last line and fold away once it is written.
  */
-export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: EntryProps) {
+export const AgentEntry = memo(function AgentEntry({
+  sessionId,
+  entryId,
+  interim = false,
+  interimAnimate = false,
+}: EntryProps) {
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
@@ -207,6 +216,8 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       data-selectable=""
       data-agent-message=""
       data-entry-id={entryId}
+      data-interim={interim ? 'true' : undefined}
+      data-interim-animate={interim && interimAnimate ? 'true' : undefined}
     >
       <AIAnswer
         sources={NO_SOURCES}
@@ -497,11 +508,11 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
   const entry = useEntry(sessionId, entryId, 'git')
   const animation = useEntryAnimation(sessionId, entryId)
   if (!entry) return null
-  const line = 'flex min-h-6 items-center gap-2 text-ui text-muted-foreground'
+  const line = 'ks-git-node flex min-h-6 items-center gap-2 text-ui text-muted-foreground'
   switch (entry.event) {
     case 'commit':
       return (
-        <div className={cn('flex flex-col', animation)}>
+        <div className={cn('ks-git-event flex flex-col', animation)}>
           {entry.commits.map((c) => (
             <div key={c.oid} className={line}>
               <HugeiconsIcon
@@ -523,7 +534,7 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
             </div>
           ))}
           {entry.more > 0 && (
-            <div className={cn(line, 'pl-[22px]')}>
+            <div className="ks-git-more flex min-h-6 items-center gap-2 pl-[22px] text-ui text-muted-foreground">
               {t('gitEvent.moreCommits', { count: entry.more })}
             </div>
           )}
@@ -531,7 +542,7 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
       )
     case 'push':
       return (
-        <div className={cn(line, animation)}>
+        <div className={cn('ks-git-event', line, animation)}>
           <HugeiconsIcon
             icon={ArrowUp02Icon}
             strokeWidth={1.9}
@@ -554,7 +565,7 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
       )
     case 'branch':
       return (
-        <div className={cn(line, animation)}>
+        <div className={cn('ks-git-event', line, animation)}>
           <HugeiconsIcon
             icon={GitBranchIcon}
             strokeWidth={1.9}
@@ -574,7 +585,7 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
       )
     case 'pull_request':
       return (
-        <div className={cn(line, animation)}>
+        <div className={cn('ks-git-event', line, animation)}>
           <HugeiconsIcon
             icon={GitPullRequestIcon}
             strokeWidth={1.9}

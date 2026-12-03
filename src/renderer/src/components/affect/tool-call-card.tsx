@@ -704,15 +704,21 @@ const ToolCardTime = memo(function ToolCardTime({
   }, [active, startedAt, measuredRef]);
 
   const shown = !time ? null : status === "running" ? (ms ?? 0) : (duration ?? measuredRef.current);
+  if (status === "error") {
+    return (
+      <>
+        <span className="ui-tcc__time">{failedLabel}</span>
+        {shown != null && <span className="ui-tcc__elapsed">{formatMs(shown, false)}</span>}
+      </>
+    );
+  }
   return (
     <span className="ui-tcc__time">
-      {status === "error"
-        ? failedLabel
-        : status === "cancelled"
-          ? cancelledLabel
-          : shown != null
-            ? formatMs(shown, status === "running")
-            : null}
+      {status === "cancelled"
+        ? cancelledLabel
+        : shown != null
+          ? formatMs(shown, status === "running")
+          : null}
     </span>
   );
 });

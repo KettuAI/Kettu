@@ -184,9 +184,11 @@ import {
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
+  TimelineRail,
   WorktreeLocation,
   Zoom,
 } from './sections'
+import { Pill } from './controls'
 import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
 import { ThemeTiles } from './theme-section'
@@ -381,6 +383,13 @@ export function useConversationSection(): SectionDef {
         setting: 'conversation.guided-questions',
         group: group('question', t('conversation.groups.question')),
         render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+      },
+      {
+        id: 'timeline-rail',
+        setting: 'conversation.timeline-rail',
+        group: group('timeline', t('conversation.groups.timeline')),
+        badge: <Pill tone="attention">{t('conversation.timelineRail.beta')}</Pill>,
+        render: () => <TimelineRail label={t('conversation.timelineRail.name')} />,
       },
     ],
   }

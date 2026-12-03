@@ -150,7 +150,15 @@ export function Group({
 /** A row as a group's card draws it: its words beside its control. */
 export function Row({ row }: { row: RowDef }) {
   const words = rowText(row)
-  const text = <RowText name={words.name} description={row.rich ?? words.description} />
+  const name = row.badge ? (
+    <span className="k-row-title">
+      <span className="k-name">{words.name}</span>
+      {row.badge}
+    </span>
+  ) : (
+    words.name
+  )
+  const text = <RowText name={name} description={row.rich ?? words.description} />
   if (row.layout === 'block') {
     return (
       <RowShell id={row.id}>

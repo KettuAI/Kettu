@@ -230,7 +230,8 @@
   "conversation": {
     "groups": {
       "board": "Board",
-      "question": "Questions"
+      "question": "Questions",
+      "timeline": "Timeline"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -251,6 +252,12 @@
       "name": "Auto-advance and review questions",
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
+    },
+    "timelineRail": {
+      "name": "Semantic timeline rail",
+      "beta": "Beta",
+      "description": "Color-code left rail nodes in restrained two-tone blue and red with hollow Git rings, insert collapsed steps directly onto the main trunk, and connect intermediate assistant replies.",
+      "keywords": "timeline rail beta semantic color dot git branch commit intermediate reply"
     }
   },
   "appearance": {
@@ -726,7 +733,7 @@
     },
     "openLinksIn": {
       "name": "Open links in",
-      "description": "Where links in an agent’s reply open. {{mod}}-click uses the other one. Local addresses always open in the session browser.",
+      "description": "Where links in an agent’s reply open. {{mod}}-click uses the other one.",
       "keywords": "link url browser open default chrome safari session",
       "defaultBrowser": "Default browser",
       "session": "Session browser",

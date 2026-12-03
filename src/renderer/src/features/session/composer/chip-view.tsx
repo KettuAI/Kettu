@@ -6,6 +6,7 @@ import {
   ComputerTerminal01Icon,
   SmartPhone01Icon,
   GlobalIcon,
+  LinkSquare02Icon,
   PlugSocketIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
@@ -24,9 +25,13 @@ import {
   useReferenceData,
 } from '@renderer/features/git/gh-reference-data'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { loadReference, referenceSummaryOf, useGitStore } from '@renderer/stores/git'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
+import { defaultDestination } from '../link-open'
+import { useLinkSessionId } from '../open-link'
 import { shortLinkPath, type Chip } from './chips'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -79,6 +84,19 @@ export function ChipView({
   )
 }
 
+/** Trailing icon matching where clicking a link chip opens (session browser vs external browser). */
+function ChipLinkTail({ url }: { url: string }) {
+  const sessionId = useLinkSessionId()
+  const thread = useSettingsStore((s) => s.settings.thread)
+  const destination = defaultDestination(url, thread, { session: sessionId !== null && !isWeb })
+  return (
+    <Glyph
+      icon={destination === 'session' ? BrowserIcon : LinkSquare02Icon}
+      className="size-3 shrink-0 text-tertiary"
+    />
+  )
+}
+
 /** The site's icon where Kettu's browser recorded one, which is never fetched for a chip. */
 function SiteIcon({ url }: { url: string }) {
   const icon = useSiteIcon(url)
@@ -109,6 +127,7 @@ function ReferenceBody({ reference }: { reference: GitHubReference }) {
         <span className="font-medium">{shortReference(reference, repo)}</span>
         {title && <span className="ml-1.5 text-tertiary">{title}</span>}
       </span>
+      <ChipLinkTail url={reference.url} />
     </>
   )
 }
@@ -119,8 +138,8 @@ function LinkBody({ chip }: { chip: Extract<Chip, { kind: 'link' }> }) {
   return (
     <>
       {chip.local ? (
-        <span className="grid size-3.5 shrink-0 place-items-center rounded-sm bg-control-on-tint text-control-on">
-          <Glyph icon={BrowserIcon} className="size-2.25" />
+        <span className="grid size-3.5 shrink-0 place-items-center rounded-sm bg-[color-mix(in_srgb,var(--thread-fox)_14%,transparent)] text-(--thread-fox)">
+          <Glyph icon={GlobalIcon} className="size-2.5" />
         </span>
       ) : (
         <SiteIcon url={chip.url} />
@@ -129,6 +148,7 @@ function LinkBody({ chip }: { chip: Extract<Chip, { kind: 'link' }> }) {
         <span className="font-medium">{chip.host}</span>
         <span className="text-secondary">{shortLinkPath(chip.host, chip.path)}</span>
       </span>
+      <ChipLinkTail url={chip.url} />
     </>
   )
 }

@@ -50,6 +50,9 @@
   --thread-fox-halo: color-mix(in srgb, var(--thread-fox) 18%, transparent);
   /* The timeline under a run's line: its rail and the dots of finished steps. */
   --thread-rail: color-mix(in srgb, var(--control-on) 50%, var(--bg-app));
+  --thread-rail-error: color-mix(in srgb, var(--danger) 54%, var(--bg-app));
+  --thread-rail-neutral: color-mix(in srgb, var(--text-tertiary) 36%, var(--bg-app));
+  --thread-rail-neutral-dot: color-mix(in srgb, var(--text-tertiary) 62%, var(--bg-app));
   --thread-add: var(--ansi-green);
   --thread-del: #dc2626;
   --thread-done: #22a06b;
@@ -825,6 +828,9 @@
     --thread-fox: var(--send);
     --thread-fox-halo: color-mix(in srgb, var(--thread-fox) 24%, transparent);
     --thread-rail: color-mix(in srgb, var(--control-on) 70%, var(--bg-app));
+    --thread-rail-error: color-mix(in srgb, var(--danger) 68%, var(--bg-app));
+    --thread-rail-neutral: color-mix(in srgb, var(--text-tertiary) 36%, var(--bg-app));
+    --thread-rail-neutral-dot: color-mix(in srgb, var(--text-tertiary) 62%, var(--bg-app));
     --thread-add: var(--ansi-green);
     --thread-del: #f87171;
     --thread-done: #3fbf86;
@@ -1301,6 +1307,9 @@
   --thread-fox: var(--send);
   --thread-fox-halo: color-mix(in srgb, var(--thread-fox) 24%, transparent);
   --thread-rail: color-mix(in srgb, var(--control-on) 70%, var(--bg-app));
+  --thread-rail-error: color-mix(in srgb, var(--danger) 68%, var(--bg-app));
+  --thread-rail-neutral: color-mix(in srgb, var(--text-tertiary) 36%, var(--bg-app));
+  --thread-rail-neutral-dot: color-mix(in srgb, var(--text-tertiary) 62%, var(--bg-app));
   --thread-add: var(--ansi-green);
   --thread-del: #f87171;
   --thread-done: #3fbf86;

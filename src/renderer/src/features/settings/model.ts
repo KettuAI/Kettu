@@ -53,6 +53,8 @@ export interface RowDef {
   params?: Record<string, unknown>
   /** The description as the row shows it, when it marks up more than text, such as keys. */
   rich?: ReactNode
+  /** Optional pill rendered beside the row name, such as a beta marker. */
+  badge?: ReactNode
   /** Consecutive rows with the same group show under its label. */
   group?: GroupDef
   /**

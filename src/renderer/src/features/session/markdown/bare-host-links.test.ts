@@ -246,8 +246,13 @@ describe('Markdown rendering of bare host:port addresses (#2864)', () => {
   })
 
   it('produces URLs compatible with link-open routing, local classification, and bare display', () => {
-    const prefs: LinkPrefs = {
+    const browserPrefs: LinkPrefs = {
       openLinksIn: 'browser',
+      confirmLinks: true,
+      alwaysOpenIn: {},
+    }
+    const sessionPrefs: LinkPrefs = {
+      openLinksIn: 'session',
       confirmLinks: true,
       alwaysOpenIn: {},
     }
@@ -255,15 +260,19 @@ describe('Markdown rendering of bare host:port addresses (#2864)', () => {
     const loopback = bareHostUrl('127.0.0.1:4173')!
     expect(isBareLink('127.0.0.1:4173', loopback)).toBe(true)
     expect(isLocalLink(loopback)).toBe(true)
-    expect(planLinkOpen(loopback, prefs, { session: true }, false, false)).toEqual({
-      destination: 'session',
-      ask: false,
-    })
-    expect(planLinkOpen(loopback, prefs, { session: true }, false, true)).toEqual({
+    expect(planLinkOpen(loopback, browserPrefs, { session: true }, false, false)).toEqual({
       destination: 'browser',
       ask: false,
     })
-    expect(planLinkOpen(loopback, prefs, { session: false }, false, false)).toEqual({
+    expect(planLinkOpen(loopback, browserPrefs, { session: true }, false, true)).toEqual({
+      destination: 'session',
+      ask: false,
+    })
+    expect(planLinkOpen(loopback, sessionPrefs, { session: true }, false, false)).toEqual({
+      destination: 'session',
+      ask: false,
+    })
+    expect(planLinkOpen(loopback, browserPrefs, { session: false }, false, false)).toEqual({
       destination: 'browser',
       ask: true,
     })
@@ -272,7 +281,11 @@ describe('Markdown rendering of bare host:port addresses (#2864)', () => {
       const url = bareHostUrl(local)!
       expect(isBareLink(local, url)).toBe(true)
       expect(isLocalLink(url)).toBe(true)
-      expect(planLinkOpen(url, prefs, { session: true }, false, false)).toEqual({
+      expect(planLinkOpen(url, browserPrefs, { session: true }, false, false)).toEqual({
+        destination: 'browser',
+        ask: false,
+      })
+      expect(planLinkOpen(url, sessionPrefs, { session: true }, false, false)).toEqual({
         destination: 'session',
         ask: false,
       })
@@ -281,11 +294,11 @@ describe('Markdown rendering of bare host:port addresses (#2864)', () => {
     const lan = bareHostUrl('192.168.1.20:4173/status?ready=1#check')!
     expect(isBareLink('192.168.1.20:4173/status?ready=1#check', lan)).toBe(true)
     expect(isLocalLink(lan)).toBe(false)
-    expect(planLinkOpen(lan, prefs, { session: true }, false, false)).toEqual({
+    expect(planLinkOpen(lan, browserPrefs, { session: true }, false, false)).toEqual({
       destination: 'browser',
       ask: true,
     })
-    expect(planLinkOpen(lan, prefs, { session: true }, true, false)).toEqual({
+    expect(planLinkOpen(lan, browserPrefs, { session: true }, true, false)).toEqual({
       destination: 'browser',
       ask: false,
     })

@@ -831,8 +831,41 @@
 .ui-tcc-group[data-open] > .ui-tcc-group__top > .ui-tcc__trail {
   display: none;
 }
+.ks-tool-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
 .ks-tool-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--thread-muted);
+}
+.ks-tool-stats {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.ks-diff-num {
+  display: inline-grid;
+  align-items: baseline;
+  justify-items: end;
+}
+.ks-diff-num__out,
+.ks-diff-num__in {
+  grid-area: 1 / 1;
+}
+.ks-diff-num__out {
+  opacity: 0;
+  pointer-events: none;
 }
 .ks-tool-add {
   color: var(--thread-add);
@@ -841,6 +874,11 @@
   color: var(--thread-del);
 }
 .ks-tool-target {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 12px;
 }
@@ -956,6 +994,11 @@
   font-size: 11px;
   line-height: 18px;
 }
+.ks-thread .ui-tcc[data-status='error'] .ui-tcc__elapsed {
+  color: var(--ui-tcc-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
 /* A running step's words in ink, dimmed by a band that sweeps across each of them: the card's glint,
    which moves by transforms alone, lays a copy of the words in the sheet's color over them, as
    opaque as takes the ink to the faint color. */
@@ -963,7 +1006,13 @@
   position: relative;
   color: var(--ui-tcc-ink);
 }
-.ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary * {
+.ks-thread
+  .ui-tcc[data-status='running']
+  .ui-tcc__summary
+  :not(.ks-tool-add, .ks-tool-del, .ks-tool-add *, .ks-tool-del *) {
+  color: inherit;
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint * {
   color: inherit;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint {
@@ -1002,6 +1051,9 @@
   }
   & :is(.ui-tcc__main, .ui-tcc__summary) {
     flex: 0 1 auto;
+  }
+  &:has(.ks-tool-stats) :is(.ui-tcc__main, .ui-tcc__summary) {
+    flex: 1 1 0;
   }
   & .ui-tcc__name {
     flex-shrink: 0;
@@ -1542,6 +1594,106 @@
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
   & .ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
   & .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > *,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-interim='true']::before,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-interim='true']::after,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true']::before,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true']::after,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group
+    > .ui-tcc-group__top,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group
+    > .ui-tcc-group__top::after,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group[data-open]
+    > .ui-tcc-group__top::before,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group[data-open]
+    .ui-tcc-group__list::before,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group[data-open]
+    .ui-tcc-group__list
+    > .ui-tcc:last-child::before,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+    .ui-tcc
+    > :is(.ui-tcc__top, .ui-tcc__body),
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+    .ui-tcc[data-open]::after,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+    .ui-tcc
+    > .ui-tcc__top::after,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-permission-wrap,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    .ks-permission-wrap::after,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    .ks-permission-wrap:has(+ .ui-tcc)::before,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true'][data-rail-next]
+    .ks-permission-entry
+    > .ui-tcc::before,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-permission-wrap::before,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true'][data-rail-card='true']
+    > .ks-rail-card
+    > *,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true'][data-rail-card='true']
+    > .ks-rail-card::after,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    :is(.ks-git-node, .ks-git-more),
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-git-node::after,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    .ks-answer[data-interim-animate='true']
+    .markdown
+    > .markdown-chunk
+    > *,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    .ks-answer[data-interim-animate='true']
+    .markdown
+    > .markdown-chunk
+    > *::after,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-follow]::before,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-follow]::after,
+  & .ks-thread[data-timeline-rail='beta'] [data-rail-follow] > *,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-follow][data-rail-next]
+    > .ui-tcc-group[data-open]
+    .ui-tcc-group__list
+    > .ui-tcc:last-child::before,
+  &
+    .ks-thread[data-timeline-rail='beta']
+    [data-rail-follow][data-rail-next]
+    .ks-permission-entry
+    > .ui-tcc::before,
+  & .ks-thread[data-timeline-rail='beta'] .ks-answer[data-interim-animate='true'] > .mt-2,
   & .ks-fold-in,
   & .ks-compaction-summary {
     animation: none;
@@ -1554,6 +1706,861 @@
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
   & .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
     transition: none;
+  }
+}
+
+/* [beta] Semantic timeline rail: restrained two-tone blue/red + hollow blue Git rings, folded
+   group dots that remain on expansion while child steps join the 8 px main trunk, and intermediate
+   assistant replies that shift right only after trailing work arrives. */
+.ks-thread[data-timeline-rail='beta'] {
+  --ks-rail-x: 8px;
+  --ks-gutter: 26px;
+}
+
+.ks-thread[data-timeline-rail='beta']
+  :where([data-slot='message-scroller-item'][data-rail-chain='true']) {
+  position: relative;
+  --ks-item-pt: 0px;
+  --ks-first-dot-y: 15px;
+  --ks-rail-head: var(--thread-rail);
+  --ks-rail-curr: var(--thread-rail);
+  --ks-rail-prev: var(--thread-rail);
+  --ks-rail-next: var(--thread-rail);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-pt='6'] {
+  --ks-item-pt: 0.375rem;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-pt='14'] {
+  --ks-item-pt: 0.875rem;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-pt='22'] {
+  --ks-item-pt: 22px;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-run-last] {
+  --ks-first-dot-y: 16px;
+}
+.ks-thread[data-timeline-rail='beta'] :is([data-rail-git='true'], [data-rail-interim='true']) {
+  --ks-first-dot-y: 12px;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-permission='true'] {
+  --ks-first-dot-y: 28px;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-permission='true']:has(.ui-prc__ask) {
+  --ks-first-dot-y: 22px;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-card='true'] {
+  --ks-first-dot-y: 22px;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-head='error'] {
+  --ks-rail-head: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-head='neutral'] {
+  --ks-rail-head: var(--thread-rail-neutral);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-tail='error'] {
+  --ks-rail-curr: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-tail='neutral'] {
+  --ks-rail-curr: var(--thread-rail-neutral);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-prev='error'] {
+  --ks-rail-prev: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-prev='neutral'] {
+  --ks-rail-prev: var(--thread-rail-neutral);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-next='error'] {
+  --ks-rail-next: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-next='neutral'] {
+  --ks-rail-next: var(--thread-rail-neutral);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-run-last='error']:has(> .ui-tcc-group[data-open]) {
+  --ks-rail-curr: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-run-last='error']:has(> .ui-tcc-group[data-open])
+  + [data-rail-prev] {
+  --ks-rail-prev: var(--thread-rail-error);
+}
+
+/* Outer rail segments bridging the 0 px seam between adjacent MessageScrollerItems. */
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true'][data-rail-prev]:not([data-rail-interim='true'])::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true'][data-rail-next]:not([data-rail-interim='true']):not(
+    :has(> .ui-tcc-group[data-open])
+  ):not(:has(.ks-permission-wrap + .ui-tcc))::after,
+.ks-thread[data-timeline-rail='beta'] [data-rail-interim='true']::before,
+.ks-thread[data-timeline-rail='beta'] [data-rail-interim='true'][data-rail-next]::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  z-index: 1;
+  width: 1.5px;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true'][data-rail-prev]:not([data-rail-interim='true'])::before {
+  top: 0;
+  height: calc(var(--ks-item-pt) + var(--ks-first-dot-y));
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--ks-rail-prev) 50%, var(--ks-rail-head)) 0%,
+    var(--ks-rail-head) 82%
+  );
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true'][data-rail-next]:not([data-rail-interim='true']):not(
+    :has(> .ui-tcc-group[data-open])
+  ):not(:has(.ks-permission-wrap + .ui-tcc))::after {
+  top: calc(var(--ks-item-pt) + var(--ks-first-dot-y));
+  bottom: 0;
+  background: linear-gradient(
+    to bottom,
+    var(--ks-rail-curr) 0%,
+    var(--ks-rail-curr) calc(100% - 14px),
+    color-mix(in srgb, var(--ks-rail-curr) 50%, var(--ks-rail-next)) 100%
+  );
+}
+
+/* Intermediate AgentEntry rail: pure neutral through every paragraph dot, transitioning only at top
+   and after the final paragraph dot. */
+.ks-thread[data-timeline-rail='beta'] [data-rail-interim='true']:not([data-rail-prev])::before {
+  top: calc(var(--ks-item-pt) + 12px);
+  bottom: 11px;
+  background: var(--thread-rail-neutral);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-interim='true'][data-rail-prev]::before {
+  top: 0;
+  bottom: 11px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--ks-rail-prev) 50%, var(--thread-rail-neutral)) 0%,
+    var(--thread-rail-neutral) calc(var(--ks-item-pt) + 12px),
+    var(--thread-rail-neutral) 100%
+  );
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-interim='true'][data-rail-next]::after {
+  top: auto;
+  bottom: 0;
+  height: 11px;
+  background: linear-gradient(
+    to bottom,
+    var(--thread-rail-neutral) 0%,
+    color-mix(in srgb, var(--thread-rail-neutral) 50%, var(--ks-rail-next)) 100%
+  );
+}
+
+/* Folded & expanded RunGroups stay on the 8 px outer trunk, retaining the group header dot. */
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group
+  > .ui-tcc-group__top {
+  position: relative;
+  z-index: 2;
+  margin-left: calc(var(--ks-gutter) - 6px);
+  max-width: calc(100% - var(--ks-gutter) + 6px);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group
+  > .ui-tcc-group__top::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-running]:not([data-open])
+  > .ui-tcc-group__top::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-open]
+  > .ui-tcc-group__top::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group
+  > .ui-tcc-group__top::after {
+  z-index: 3;
+  top: 12px;
+  left: calc(var(--ks-rail-x) - 4px - var(--ks-gutter) + 6px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-running]:not([data-open])
+  > .ui-tcc-group__top::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-running]:not([data-open])
+  > .ui-tcc-group__top::before {
+  top: 11px;
+  left: calc(var(--ks-rail-x) - 5px - var(--ks-gutter) + 6px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-running]:not([data-open])
+  > .ui-tcc-group__top::before {
+  z-index: 1;
+  animation: ks-step-pulse 1.6s var(--ease-out-quint) infinite;
+}
+
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-open]
+  > .ui-tcc-group__top::before {
+  --ks-first-step: var(--thread-rail);
+  z-index: 1;
+  top: 16px;
+  bottom: 0;
+  left: calc(var(--ks-rail-x) - 0.75px - var(--ks-gutter) + 6px);
+  width: 1.5px;
+  border-radius: 1px;
+  background: linear-gradient(
+    to bottom,
+    var(--thread-rail) 0%,
+    color-mix(in srgb, var(--thread-rail) 50%, var(--ks-first-step)) 100%
+  );
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-open]:has(.ui-tcc-group__list > .ui-tcc:first-child[data-status='error'])
+  > .ui-tcc-group__top::before {
+  --ks-first-step: var(--thread-rail-error);
+}
+
+.ks-thread[data-timeline-rail='beta'] .ui-tcc-group__list {
+  position: relative;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  height: 17px;
+  border-radius: 1px;
+  pointer-events: none;
+  --ks-first-step: var(--thread-rail);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--thread-rail) 50%, var(--ks-first-step)) 0%,
+    var(--ks-first-step) 82%
+  );
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list:has(> .ui-tcc:first-child[data-status='error'])::before {
+  --ks-first-step: var(--thread-rail-error);
+}
+
+/* Child steps (in both chained and isolated expanded runs) & standalone chained steps align to
+   --ks-gutter and share semantic dots with opaque 2.5 px halos. */
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ui-tcc {
+  --ks-card-x: calc(var(--ks-gutter) - 10px);
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)
+  > .ui-tcc__top::after,
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)[data-status='running']
+  > .ui-tcc__top::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)
+  > .ui-tcc__top::after {
+  z-index: 3;
+  top: 11px;
+  left: calc(var(--ks-rail-x) - 4px - var(--ks-card-x));
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)[data-status='error']
+  > .ui-tcc__top::after {
+  background: var(--ui-tcc-red);
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)[data-status='cancelled']
+  > .ui-tcc__top::after {
+  background: var(--ui-tcc-faint);
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)[data-status='running']
+  > .ui-tcc__top::after,
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)[data-status='running']
+  > .ui-tcc__top::before {
+  top: 10px;
+  left: calc(var(--ks-rail-x) - 5px - var(--ks-card-x));
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc)[data-status='running']
+  > .ui-tcc__top::before {
+  z-index: 1;
+  animation: ks-step-pulse 1.6s var(--ease-out-quint) infinite;
+}
+.ks-thread[data-timeline-rail='beta']
+  :is([data-rail-chain='true'] .ui-tcc, .ui-tcc-group__list > .ui-tcc).ks-step-git:not(
+    [data-status='error'],
+    [data-status='running']
+  )
+  > .ui-tcc__top::after {
+  top: 10.5px;
+  left: calc(var(--ks-rail-x) - 4.5px - var(--ks-card-x));
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--control-on);
+  background: var(--bg-app);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+}
+
+/* Smooth fixed-distance transitions between steps inside an expanded RunGroup (keeps tall
+   auto-expanded details/full cards crisp instead of smearing gradients across hundreds of px). */
+.ks-thread[data-timeline-rail='beta'] .ui-tcc-group__list > .ui-tcc:not(:last-child)::before {
+  --ks-step-curr: var(--thread-rail);
+  --ks-step-next: var(--thread-rail);
+  background: linear-gradient(
+    to bottom,
+    var(--ks-step-curr) 0%,
+    var(--ks-step-curr) max(0px, calc(100% - 22px)),
+    var(--ks-step-next) max(0px, calc(100% - 6px)),
+    var(--ks-step-next) 100%
+  );
+}
+.ks-thread[data-timeline-rail='beta']
+  .ui-tcc-group__list
+  > .ui-tcc[data-status='error']:not(:last-child)::before {
+  --ks-step-curr: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta']
+  .ui-tcc-group__list
+  > .ui-tcc:has(+ .ui-tcc[data-status='error']):not(:last-child)::before {
+  --ks-step-next: var(--thread-rail-error);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-next]
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list
+  > .ui-tcc:last-child::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 15px;
+  bottom: 0;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: 1px;
+  pointer-events: none;
+  --ks-step-curr: var(--thread-rail);
+  background: linear-gradient(
+    to bottom,
+    var(--ks-step-curr) 0%,
+    var(--ks-step-curr) calc(100% - 14px),
+    color-mix(in srgb, var(--ks-step-curr) 50%, var(--ks-rail-next)) 100%
+  );
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-next]
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list
+  > .ui-tcc:last-child[data-status='error']::before {
+  --ks-step-curr: var(--thread-rail-error);
+}
+
+/* PermissionEntry in the chain: card aligns with open StepCards (16 px) beside the 8 px trunk. */
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-permission-wrap {
+  position: relative;
+  z-index: 2;
+  margin-left: calc(var(--ks-gutter) - 10px);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-permission-wrap::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-permission-wrap:has(.ui-prc__ask)::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-permission-wrap:has(+ .ui-tcc)::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-permission-wrap::after {
+  z-index: 3;
+  top: calc(var(--ks-first-dot-y) - 4px);
+  left: calc(var(--ks-rail-x) - 4px - var(--ks-gutter) + 10px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ks-rail-head);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-permission-wrap:has(.ui-prc__ask)::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-permission-wrap:has(.ui-prc__ask)::before {
+  top: calc(var(--ks-first-dot-y) - 5px);
+  left: calc(var(--ks-rail-x) - 5px - var(--ks-gutter) + 10px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-permission-wrap:has(.ui-prc__ask)::before {
+  z-index: 1;
+  animation: ks-step-pulse 1.6s var(--ease-out-quint) infinite;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-permission-wrap:has(+ .ui-tcc)::before {
+  z-index: 1;
+  top: var(--ks-first-dot-y);
+  bottom: -29px;
+  left: calc(var(--ks-rail-x) - 0.75px - var(--ks-gutter) + 10px);
+  width: 1.5px;
+  border-radius: 1px;
+  background: linear-gradient(
+    to bottom,
+    var(--ks-rail-head) 0%,
+    var(--ks-rail-head) max(0px, calc(100% - 22px)),
+    var(--ks-rail-curr) max(0px, calc(100% - 6px)),
+    var(--ks-rail-curr) 100%
+  );
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true'][data-rail-next]
+  .ks-permission-entry
+  > .ui-tcc::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 15px;
+  bottom: 0;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--ks-rail-curr) 0%,
+    var(--ks-rail-curr) calc(100% - 14px),
+    color-mix(in srgb, var(--ks-rail-curr) 50%, var(--ks-rail-next)) 100%
+  );
+}
+
+/* Mid-turn artifact, subagent, and interactive cards on the rail: align with open StepCards (16 px)
+   beside a solid neutral dot on the 8 px trunk, keeping the wrapper mounted across live chain
+   promotion so previews and card state never remount. */
+.ks-thread[data-timeline-rail='beta'] [data-rail-card='true'] > .ks-rail-card {
+  position: relative;
+  z-index: 2;
+  padding-left: calc(var(--ks-gutter) - 10px);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-card='true'] > .ks-rail-card:not(:empty)::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: calc(var(--ks-first-dot-y) - 4px);
+  left: calc(var(--ks-rail-x) - 4px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail-neutral-dot);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+  pointer-events: none;
+}
+
+/* GitEventEntry: hollow blue rings with opaque center & halo. */
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-git-event {
+  position: relative;
+  z-index: 2;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-git-node {
+  position: relative;
+  padding-left: var(--ks-gutter);
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-git-node::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: 7.5px;
+  left: calc(var(--ks-rail-x) - 4.5px);
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--control-on);
+  border-radius: 50%;
+  background: var(--bg-app);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+  pointer-events: none;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain='true']
+  .ks-git-node:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  bottom: -12px;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--thread-rail);
+  pointer-events: none;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-git-more {
+  padding-left: calc(var(--ks-gutter) + 22px);
+}
+
+/* Intermediate AgentEntry blocks: opaque hollow neutral gray rings & 4-step end->interim transition. */
+.ks-thread[data-timeline-rail='beta'] .ks-answer[data-interim='true'] {
+  position: relative;
+  z-index: 2;
+}
+.ks-thread[data-timeline-rail='beta']
+  .ks-answer[data-interim='true']
+  .markdown
+  > .markdown-chunk
+  > :not([data-media-block]:empty) {
+  position: relative;
+  padding-left: var(--ks-gutter);
+}
+.ks-thread[data-timeline-rail='beta']
+  .ks-answer[data-interim='true']
+  .markdown
+  > .markdown-chunk
+  > [data-block-frame] {
+  padding-left: 0;
+  margin-left: var(--ks-gutter);
+}
+.ks-thread[data-timeline-rail='beta'] .ks-answer[data-interim='true'] > .mt-2 {
+  padding-left: var(--ks-gutter);
+}
+.ks-thread[data-timeline-rail='beta']
+  .ks-answer[data-interim='true']
+  .markdown
+  > .markdown-chunk
+  > :not([data-media-block]:empty)::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: calc(0.825em - 4.5px);
+  left: calc(var(--ks-rail-x) - 4.5px);
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--thread-rail-neutral-dot);
+  border-radius: 50%;
+  background: var(--bg-app);
+  box-shadow: 0 0 0 2.5px var(--bg-app);
+  pointer-events: none;
+}
+.ks-thread[data-timeline-rail='beta']
+  .ks-answer[data-interim='true']
+  .markdown
+  > .markdown-chunk
+  > [data-block-frame]::after {
+  top: 10px;
+  left: calc(var(--ks-rail-x) - 4.5px - var(--ks-gutter));
+}
+
+.ks-thread[data-timeline-rail='beta']
+  .ks-answer[data-interim-animate='true']
+  .markdown
+  > .markdown-chunk
+  > :not([data-media-block]:empty) {
+  animation: ks-interim-slide 220ms var(--ease-out-quint) var(--ks-blk-delay, 0ms) both;
+  &:nth-child(2) {
+    --ks-blk-delay: 35ms;
+  }
+  &:nth-child(3) {
+    --ks-blk-delay: 70ms;
+  }
+  &:nth-child(4) {
+    --ks-blk-delay: 105ms;
+  }
+  &:nth-child(n + 5) {
+    --ks-blk-delay: 130ms;
+  }
+}
+.ks-thread[data-timeline-rail='beta']
+  .ks-answer[data-interim-animate='true']
+  .markdown
+  > .markdown-chunk
+  > :not([data-media-block]:empty)::after {
+  animation: ks-step-pop 180ms var(--ease-out-quint) calc(170ms + var(--ks-blk-delay, 0ms)) both;
+}
+.ks-thread[data-timeline-rail='beta'] .ks-answer[data-interim-animate='true'] > .mt-2 {
+  animation: ks-interim-slide 220ms var(--ease-out-quint) 70ms both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-interim='true']:has(> .ks-answer[data-interim-animate='true'])::before {
+  transform-origin: top;
+  animation: ks-step-draw 120ms var(--ease-out-quint) 240ms both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-interim='true']:has(> .ks-answer[data-interim-animate='true'])::after {
+  transform-origin: top;
+  animation: ks-step-draw 110ms var(--ease-out-quint) 290ms both;
+}
+
+/* Live isolated -> chained transition for a lone tool, folded/expanded run, permission, or git
+   event: slide right by its exact offset, pop dot at 8 px, then draw the connecting rail down
+   before any newly arrived downstream items appear. */
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+  .ui-tcc
+  > :is(.ui-tcc__top, .ui-tcc__body) {
+  --ks-slide-x: calc(-1 * var(--ks-gutter));
+  transition: none;
+  animation: ks-interim-slide 220ms var(--ease-out-quint) both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+  .ui-tcc[data-open]
+  > :is(.ui-tcc__top, .ui-tcc__body),
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+  .ui-tcc[data-open]::after {
+  --ks-slide-x: calc(10px - var(--ks-gutter));
+  transition: none;
+  animation: ks-interim-slide 220ms var(--ease-out-quint) both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  > .ui-tcc-group
+  > .ui-tcc-group__top {
+  --ks-slide-x: calc(6px - var(--ks-gutter));
+  animation: ks-interim-slide 220ms var(--ease-out-quint) both;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-permission-wrap {
+  --ks-slide-x: calc(10px - var(--ks-gutter));
+  animation: ks-interim-slide 220ms var(--ease-out-quint) both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true'][data-rail-card='true']
+  > .ks-rail-card
+  > * {
+  --ks-slide-x: calc(10px - var(--ks-gutter));
+  animation: ks-interim-slide 220ms var(--ease-out-quint) both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  :is(.ks-git-node, .ks-git-more) {
+  --ks-slide-x: calc(-1 * var(--ks-gutter));
+  animation: ks-interim-slide 220ms var(--ease-out-quint) both;
+}
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  > .ui-tcc-group
+  > .ui-tcc-group__top::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+  .ui-tcc
+  > .ui-tcc__top::after,
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-permission-wrap::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true'][data-rail-card='true']
+  > .ks-rail-card:not(:empty)::after,
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-git-node::after {
+  animation: ks-step-pop 180ms var(--ease-out-quint) 170ms both;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true']::before,
+.ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true']::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  .ks-permission-wrap:has(+ .ui-tcc)::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true'][data-rail-next]
+  .ks-permission-entry
+  > .ui-tcc::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  > .ui-tcc-group[data-open]
+  > .ui-tcc-group__top::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-chain-animate='true']
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list
+  > .ui-tcc:last-child::before {
+  transform-origin: top;
+  animation: ks-step-draw 160ms var(--ease-out-quint) 240ms both;
+}
+
+/* Newly arrived downstream items wait hidden until the promoted upstream item's dot pops and its
+   connecting rail draws down to meet them, then catch the line and reveal in order. */
+.ks-thread[data-timeline-rail='beta'] [data-rail-follow='1'] {
+  --ks-follow-line-delay: 360ms;
+  --ks-follow-body-delay: 420ms;
+  --ks-follow-tail-delay: 480ms;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-follow='2'] {
+  --ks-follow-line-delay: 560ms;
+  --ks-follow-body-delay: 620ms;
+  --ks-follow-tail-delay: 680ms;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-follow='3'] {
+  --ks-follow-line-delay: 720ms;
+  --ks-follow-body-delay: 780ms;
+  --ks-follow-tail-delay: 840ms;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-follow]::before {
+  transform-origin: top;
+  animation: ks-step-draw 120ms var(--ease-out-quint) var(--ks-follow-line-delay, 360ms) both;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-follow] > * {
+  animation: ks-rail-follow-in 240ms var(--ease-out-quint) var(--ks-follow-body-delay, 420ms) both;
+}
+.ks-thread[data-timeline-rail='beta'] [data-rail-follow]::after,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-follow][data-rail-next]
+  > .ui-tcc-group[data-open]
+  .ui-tcc-group__list
+  > .ui-tcc:last-child::before,
+.ks-thread[data-timeline-rail='beta']
+  [data-rail-follow][data-rail-next]
+  .ks-permission-entry
+  > .ui-tcc::before {
+  transform-origin: top;
+  animation: ks-step-draw 120ms var(--ease-out-quint) var(--ks-follow-tail-delay, 480ms) both;
+}
+
+@keyframes ks-interim-slide {
+  from {
+    transform: translateX(var(--ks-slide-x, -26px));
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes ks-rail-follow-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ks-thread[data-timeline-rail='beta'] [data-rail-interim='true']::before,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-interim='true']::after,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true']::before,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true']::after,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group
+    > .ui-tcc-group__top,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group
+    > .ui-tcc-group__top::after,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group[data-open]
+    > .ui-tcc-group__top::before,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group[data-open]
+    .ui-tcc-group__list::before,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    > .ui-tcc-group[data-open]
+    .ui-tcc-group__list
+    > .ui-tcc:last-child::before,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+    .ui-tcc
+    > :is(.ui-tcc__top, .ui-tcc__body),
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+    .ui-tcc[data-open]::after,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']:not(:has(> .ui-tcc-group))
+    .ui-tcc
+    > .ui-tcc__top::after,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-permission-wrap,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-permission-wrap::after,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    .ks-permission-wrap:has(+ .ui-tcc)::before,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true'][data-rail-next]
+    .ks-permission-entry
+    > .ui-tcc::before,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-chain='true'] .ks-permission-wrap::before,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true'][data-rail-card='true']
+    > .ks-rail-card
+    > *,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true'][data-rail-card='true']
+    > .ks-rail-card::after,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-chain-animate='true']
+    :is(.ks-git-node, .ks-git-more),
+  .ks-thread[data-timeline-rail='beta'] [data-rail-chain-animate='true'] .ks-git-node::after,
+  .ks-thread[data-timeline-rail='beta']
+    .ks-answer[data-interim-animate='true']
+    .markdown
+    > .markdown-chunk
+    > *,
+  .ks-thread[data-timeline-rail='beta']
+    .ks-answer[data-interim-animate='true']
+    .markdown
+    > .markdown-chunk
+    > *::after,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-follow]::before,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-follow]::after,
+  .ks-thread[data-timeline-rail='beta'] [data-rail-follow] > *,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-follow][data-rail-next]
+    > .ui-tcc-group[data-open]
+    .ui-tcc-group__list
+    > .ui-tcc:last-child::before,
+  .ks-thread[data-timeline-rail='beta']
+    [data-rail-follow][data-rail-next]
+    .ks-permission-entry
+    > .ui-tcc::before,
+  .ks-thread[data-timeline-rail='beta'] .ks-answer[data-interim-animate='true'] > .mt-2 {
+    animation: none;
   }
 }
 

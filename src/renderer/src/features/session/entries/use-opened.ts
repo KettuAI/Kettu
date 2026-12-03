@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { AutoExpandDepth, AutoExpandTools, ThoughtExpandMode } from '@shared/settings'
+import {
+  DEFAULT_SETTINGS,
+  type AutoExpandDepth,
+  type AutoExpandTools,
+  type ThoughtExpandMode,
+} from '@shared/settings'
 import type { ThreadEntry } from '@shared/thread'
 import type { ToolCallStatus } from '@renderer/components/affect/tool-call-card'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -17,9 +22,9 @@ export interface ThreadExpandPrefs {
 export function useThreadExpandPrefs(): ThreadExpandPrefs {
   return useSettingsStore(
     useShallow((s) => ({
-      autoExpandTools: s.settings.thread.autoExpandTools,
-      autoExpandDepth: s.settings.thread.autoExpandDepth,
-      thoughtExpand: s.settings.thread.thoughtExpand,
+      autoExpandTools: s.settings.thread.autoExpandTools ?? DEFAULT_SETTINGS.thread.autoExpandTools,
+      autoExpandDepth: s.settings.thread.autoExpandDepth ?? DEFAULT_SETTINGS.thread.autoExpandDepth,
+      thoughtExpand: s.settings.thread.thoughtExpand ?? DEFAULT_SETTINGS.thread.thoughtExpand,
     })),
   )
 }

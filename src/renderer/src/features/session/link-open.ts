@@ -99,9 +99,8 @@ export function otherDestination(destination: LinkDestination): LinkDestination 
 }
 
 /**
- * Where a plain click opens a link: a local address in the session's browser, a remembered site
- * where it was sent, else the setting's place, the default browser for Ask. Outside a session
- * only the default browser is offered.
+ * Where a plain click opens a link: a remembered site where it was sent, else the setting's
+ * place, the default browser for Ask. Outside a session only the default browser is offered.
  */
 export function defaultDestination(
   url: string,
@@ -109,7 +108,6 @@ export function defaultDestination(
   context: LinkContext,
 ): LinkDestination {
   if (!context.session) return 'browser'
-  if (isLocalLink(url)) return 'session'
   return (
     rememberedDestination(url, prefs.alwaysOpenIn) ??
     (prefs.openLinksIn === 'session' ? 'session' : 'browser')
@@ -118,9 +116,9 @@ export function defaultDestination(
 
 /**
  * Whether the "Open link?" dialog asks first: always for an address with a user name or a
- * password, never for a local address in a session, and otherwise unless the site was remembered,
- * while the setting is Ask, or while "Ask before opening a site for the first time" is on and the
- * site is not `known`, that is, never opened from Kettu.
+ * password, never when the site was remembered, while the setting is Ask, or else never for a
+ * local address in a session and otherwise while "Ask before opening a site for the first time" is
+ * on and the site is not `known`, that is, never opened from Kettu.
  */
 export function asksBeforeOpening(
   url: string,
@@ -129,9 +127,9 @@ export function asksBeforeOpening(
   known: boolean,
 ): boolean {
   if (hasUserinfo(url)) return true
-  if (context.session && isLocalLink(url)) return false
   if (rememberedDestination(url, prefs.alwaysOpenIn)) return false
   if (prefs.openLinksIn === 'ask' && context.session) return true
+  if (context.session && isLocalLink(url)) return false
   return prefs.confirmLinks && !known
 }
 

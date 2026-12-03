@@ -229,7 +229,8 @@
   "conversation": {
     "groups": {
       "board": "看板",
-      "question": "问答"
+      "question": "问答",
+      "timeline": "时间线"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -250,6 +251,12 @@
       "name": "单选自动推进并汇总确认",
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
+    },
+    "timelineRail": {
+      "name": "语义时间线主干与中间回复串联",
+      "beta": "Beta",
+      "description": "开启后左侧时间线采用克制两色与空心 Git 节点，展开折叠组时向主干直接插入步骤圆点，并将触发后续工具的中间回复平滑连入时间线。",
+      "keywords": "时间线 语义 主干 圆点 中间回复 Git 测试版 beta timeline rail"
     }
   },
   "appearance": {
@@ -724,7 +731,7 @@
     },
     "openLinksIn": {
       "name": "链接打开方式",
-      "description": "智能体回复中的链接在哪里打开。按住 {{mod}} 点击则用另一种方式。本地地址始终在会话浏览器中打开。",
+      "description": "智能体回复中的链接在哪里打开。按住 {{mod}} 点击则用另一种方式。",
       "keywords": "链接 网址 浏览器 打开 默认 会话 link url browser open default session",
       "defaultBrowser": "默认浏览器",
       "session": "会话浏览器",

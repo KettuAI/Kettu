@@ -357,9 +357,9 @@ export function PermissionEntry({
     <div
       ref={ref}
       data-entry-id={entry.id}
-      className={cn('flex min-w-0 flex-col gap-3.5', className)}
+      className={cn('ks-permission-entry flex min-w-0 flex-col gap-3.5', className)}
     >
-      <div ref={root} className="min-w-0">
+      <div ref={root} className="ks-permission-wrap min-w-0">
         <PermissionRequest
           className="ks-permission"
           agent={{

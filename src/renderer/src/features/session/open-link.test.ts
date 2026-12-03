@@ -448,7 +448,7 @@ describe('session link routing helper (#2848)', () => {
     expect(openLink.useLinkConfirmStore.getState().request?.open).toBe(false)
   })
 
-  it('respects per-host alwaysOpenIn rules and localhost-in-session-browser without asking', async () => {
+  it('respects per-host alwaysOpenIn rules for both external and local hosts without asking', async () => {
     const { env, openLink, sessionsStore, settingsStore } = await setupEnv('desktop')
 
     sessionsStore.useSessionsStore.setState({
@@ -471,7 +471,7 @@ describe('session link routing helper (#2848)', () => {
     expect(openLink.useLinkConfirmStore.getState().request).toBeNull()
 
     openLink.openSessionLink(LOCAL_URL, 'sess-1')
-    expect(env.browserOpenLink).toHaveBeenCalledWith('sess-1', LOCAL_URL)
+    expect(env.windowOpen).toHaveBeenCalledWith(LOCAL_URL, '_blank', 'noreferrer')
     expect(env.browserNavigate).not.toHaveBeenCalled()
     expect(openLink.useLinkConfirmStore.getState().request).toBeNull()
   })
@@ -556,12 +556,13 @@ describe('terminal and git toast link routing (#2848)', () => {
     ).toBe(false)
     expect(env.browserOpenLink).not.toHaveBeenCalled()
 
-    // Mod+Click on localhost opens directly in the terminal's session browser without asking.
+    // Mod+Click on localhost follows settings (external browser when openLinksIn is 'browser') without first-visit prompt.
     expect(
       xtermRegistry.openTerminalLink('term-1', { metaKey: true, ctrlKey: false }, LOCAL_URL),
     ).toBe(true)
-    expect(env.browserOpenLink).toHaveBeenCalledWith('sess-term', LOCAL_URL)
+    expect(env.windowOpen).toHaveBeenCalledWith(LOCAL_URL, '_blank', 'noreferrer')
     expect(openLink.useLinkConfirmStore.getState().request).toBeNull()
+    env.windowOpen.mockClear()
 
     // Mod+Click in session mode uses owner.sessionId when terminal.sessionId is absent.
     settingsStore.useSettingsStore.setState((s) => ({
