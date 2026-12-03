@@ -7842,7 +7842,8 @@ describe('SessionManager workflow model inheritance', () => {
     })
 
     // Reloaded/closed source session restores both model and effort from the persisted thread,
-    // and still falls back to record.model if the thread store is unavailable.
+    // and still preserves both via persisted record.config even when the thread store is
+    // unavailable (falling back to record.model for legacy records without record.config).
     sessions.shutdown()
     await sessions.flush()
     const { sessions: reloaded } = manager({}, { agents, options: optionsStore, threads })
@@ -7855,6 +7856,7 @@ describe('SessionManager workflow model inheritance', () => {
     await withoutThreads.load()
     expect(await withoutThreads.workflowOptions(main.id, 'claude-code')).toEqual({
       model: 'opus',
+      effort: 'high',
     })
     expect(await reloaded.workflowOptions('missing-session', 'claude-code')).toEqual({})
     await optionsStore.flush()
