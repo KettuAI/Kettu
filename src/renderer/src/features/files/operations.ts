@@ -3,7 +3,8 @@
 
 import { toast } from '@renderer/components/ui/toast'
 import { emitAppEvent } from '@renderer/app/events'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import {
@@ -12,7 +13,9 @@ import {
   loadFiles,
   openFile,
   useFilesStore,
+  type FileClipboard,
 } from '@renderer/stores/files'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { hostFilePath, isLocalProject as isLocalProjectFor } from './file-location'
 import { folderOf, joinPath, nameOf, outermost } from './paths'
 
@@ -107,20 +110,100 @@ export async function copyEntries(
   }
 }
 
-/** Keeps the paths for a paste in the same project; a cut moves them when pasted. */
-export function putOnClipboard(projectPath: string, paths: readonly string[], cut: boolean): void {
-  if (paths.length === 0) return
-  useFilesStore.setState({ clipboard: { projectPath, paths: outermost(paths), cut } })
+type ResolvedHostId = { ok: true; hostId: string | null } | { ok: false }
+
+function normalizeHostId(hostId: unknown): ResolvedHostId {
+  if (hostId === null) return { ok: true, hostId: null }
+  if (typeof hostId !== 'string') return { ok: false }
+  const trimmed = hostId.trim()
+  return trimmed.length > 0 ? { ok: true, hostId: trimmed } : { ok: false }
 }
 
-/** Whether something cut or copied in this project waits to be pasted. */
-export const canPaste = (projectPath: string): boolean =>
-  useFilesStore.getState().clipboard?.projectPath === projectPath
+function resolveClipboardHost(projectPath: string, explicitHostId?: string | null): ResolvedHostId {
+  const fromPath = hostOfPath(projectPath)
+  if (fromPath !== null) {
+    if (explicitHostId !== undefined) {
+      const explicit = normalizeHostId(explicitHostId)
+      if (!explicit.ok || explicit.hostId !== fromPath) return { ok: false }
+    }
+    return { ok: true, hostId: fromPath }
+  }
+  if (explicitHostId !== undefined) return normalizeHostId(explicitHostId)
+  const fromBotWorkspace = botWorkspaceHost(projectPath)
+  if (fromBotWorkspace !== null) return { ok: true, hostId: fromBotWorkspace }
+  if (isWeb) {
+    const webHost = useWebHostStore.getState?.().host
+    if (!webHost) return { ok: true, hostId: null }
+    return normalizeHostId(webHost.id)
+  }
+  return { ok: true, hostId: null }
+}
+
+/**
+ * The host owning `projectPath` for file clipboard isolation: the path's `kettu-host:` prefix,
+ * an explicit host id, a learned remote Bot workspace host, the connected web host, or null for
+ * this computer.
+ */
+export function clipboardHostId(
+  projectPath: string,
+  explicitHostId?: string | null,
+): string | null {
+  const resolved = resolveClipboardHost(projectPath, explicitHostId)
+  return resolved.ok ? resolved.hostId : null
+}
+
+/**
+ * Whether `clipboard` belongs to the same host and project as `projectPath`. Cross-host entries
+ * never match even when their host-native paths collide.
+ */
+export function clipboardMatchesProject(
+  clipboard: FileClipboard | null,
+  projectPath: string,
+  hostId?: string | null,
+): clipboard is FileClipboard {
+  if (!clipboard) return false
+  const source = normalizeHostId(clipboard.hostId)
+  if (!source.ok) return false
+  const sourcePathHost = hostOfPath(clipboard.projectPath)
+  if (sourcePathHost !== null && sourcePathHost !== source.hostId) return false
+  const target = resolveClipboardHost(projectPath, hostId)
+  if (!target.ok) return false
+  if (source.hostId !== target.hostId) return false
+  return hostPath(clipboard.projectPath) === hostPath(projectPath)
+}
+
+/** Keeps the paths for a paste in the same project and host; a cut moves them when pasted. */
+export function putOnClipboard(
+  projectPath: string,
+  paths: readonly string[],
+  cut: boolean,
+  hostId?: string | null,
+): void {
+  if (paths.length === 0) return
+  const resolved = resolveClipboardHost(projectPath, hostId)
+  if (!resolved.ok) return
+  useFilesStore.setState({
+    clipboard: {
+      hostId: resolved.hostId,
+      projectPath,
+      paths: outermost(paths),
+      cut,
+    },
+  })
+}
+
+/** Whether something cut or copied in this project and host waits to be pasted. */
+export const canPaste = (projectPath: string, hostId?: string | null): boolean =>
+  clipboardMatchesProject(useFilesStore.getState().clipboard, projectPath, hostId)
 
 /** Pastes what was cut or copied into `folder`: a cut moves once, a copy copies each time. */
-export async function pasteInto(projectPath: string, folder: string): Promise<string[]> {
+export async function pasteInto(
+  projectPath: string,
+  folder: string,
+  hostId?: string | null,
+): Promise<string[]> {
   const clipboard = useFilesStore.getState().clipboard
-  if (!clipboard || clipboard.projectPath !== projectPath) return []
+  if (!clipboardMatchesProject(clipboard, projectPath, hostId)) return []
   if (!clipboard.cut) return copyEntries(projectPath, clipboard.paths, folder)
   useFilesStore.setState({ clipboard: null })
   return moveEntries(projectPath, clipboard.paths, folder)
@@ -134,6 +217,7 @@ export async function deleteEntries(
   projectPath: string,
   paths: readonly string[],
   permanently: boolean,
+  hostId?: string | null,
 ): Promise<'done' | 'no-trash' | 'failed'> {
   const outer = outermost(paths)
   try {
@@ -146,7 +230,10 @@ export async function deleteEntries(
   }
   closeRemoved(projectPath, outer)
   const clipboard = useFilesStore.getState().clipboard
-  if (clipboard?.projectPath === projectPath && clipboard.paths.some((p) => outer.includes(p))) {
+  if (
+    clipboardMatchesProject(clipboard, projectPath, hostId) &&
+    clipboard.paths.some((p) => outer.includes(p))
+  ) {
     useFilesStore.setState({ clipboard: null })
   }
   await loadFiles(projectPath, { queue: true })

@@ -59,6 +59,7 @@ import {
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { panelSession } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { DeletePrompt, type Deleting } from './delete-prompt'
@@ -69,6 +70,7 @@ import { FileTypeIcon } from './file-type-icon'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { mentionPaths, useComposerTarget } from './mention-lines'
 import {
+  clipboardMatchesProject,
   copyEntries,
   copyPaths,
   createEntry,
@@ -341,8 +343,10 @@ export function FileTree({
     if (toReadKey === '') return
     for (const folder of toReadKey.split('\0')) void readFolder(projectPath, folder)
   }, [projectPath, toReadKey])
+  const webHostId = useWebHostStore((s) => (isWeb ? (s.host?.id ?? null) : null))
+  const targetHostId = isWeb ? webHostId : undefined
   const clipboard = useFilesStore((s) =>
-    s.clipboard?.projectPath === projectPath ? s.clipboard : null,
+    clipboardMatchesProject(s.clipboard, projectPath, targetHostId) ? s.clipboard : null,
   )
   const cut = useMemo(() => new Set(clipboard?.cut ? clipboard.paths : []), [clipboard])
   const terminal = useTerminalAllowed(projectPath)
@@ -461,7 +465,7 @@ export function FileTree({
     const asked = deleting
     setDeleting(null)
     if (!confirmed || !asked) return
-    const outcome = await deleteEntries(projectPath, asked.paths, asked.permanently)
+    const outcome = await deleteEntries(projectPath, asked.paths, asked.permanently, targetHostId)
     if (outcome === 'no-trash') setDeleting({ ...asked, permanently: true })
     else if (outcome === 'done') setSelected(NO_PATHS)
   }
@@ -490,7 +494,7 @@ export function FileTree({
 
   const paste = async (folder: string) => {
     if (!clipboard) return
-    const arrived = await pasteInto(projectPath, folder)
+    const arrived = await pasteInto(projectPath, folder, targetHostId)
     showPaths(arrived, clipboard.cut ? movesOf(clipboard.paths, folder, arrived) : [])
   }
 
@@ -635,7 +639,7 @@ export function FileTree({
       )
     }
     if (plainMod && (event.code === 'KeyC' || event.code === 'KeyX') && targets.length > 0) {
-      return run(() => putOnClipboard(projectPath, targets, event.code === 'KeyX'))
+      return run(() => putOnClipboard(projectPath, targets, event.code === 'KeyX', targetHostId))
     }
     if (plainMod && event.code === 'KeyV' && clipboard) {
       return run(() => void paste(folderFor(focused, focused !== null && isFolder(focused))))
@@ -934,12 +938,16 @@ export function FileTree({
           {menuTargets.length > 0 && (
             <>
               <ContextMenuSeparator />
-              <ContextMenuItem onClick={() => putOnClipboard(projectPath, menuTargets, true)}>
+              <ContextMenuItem
+                onClick={() => putOnClipboard(projectPath, menuTargets, true, targetHostId)}
+              >
                 <PaneIcon icon={Scissor01Icon} size={16} />
                 {t('tree.cut')}
                 {shortcut('Mod+X')}
               </ContextMenuItem>
-              <ContextMenuItem onClick={() => putOnClipboard(projectPath, menuTargets, false)}>
+              <ContextMenuItem
+                onClick={() => putOnClipboard(projectPath, menuTargets, false, targetHostId)}
+              >
                 <PaneIcon icon={Copy01Icon} size={16} />
                 {t('tree.copy')}
                 {shortcut('Mod+C')}

@@ -19,6 +19,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
 import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { clearHostFileClipboard } from '@renderer/stores/files'
 import { forgetHostGit } from '@renderer/stores/git'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -95,6 +96,7 @@ function forget(hostId: string): void {
   forgetHostAgentOptions(hostId)
   forgetHostGit(hostId)
   clearHostSessionBrowserTabs(hostId)
+  clearHostFileClipboard(hostId)
 }
 
 async function readLists(hostId: string): Promise<void> {
