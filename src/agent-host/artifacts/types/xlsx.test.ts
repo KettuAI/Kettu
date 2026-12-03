@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import ExcelJS from 'exceljs'
-import { parseWorkbook, resolveCells, type Workbook } from '@shared/artifact-sheet'
+import {
+  parseSheetResults,
+  parseWorkbook,
+  resolveCells,
+  sheetCsv,
+  withResults,
+  type Workbook,
+} from '@shared/artifact-sheet'
 import { readSheetFile } from '../import'
 import { workbookXlsx, xlsxWorkbook } from './xlsx'
 
@@ -156,5 +163,37 @@ describe('xlsx filters and charts', () => {
     const sheet = file.worksheets[0]!
     expect([2, 3, 4].map((n) => sheet.getRow(n).hidden)).toEqual([false, true, false])
     expect(sheet.autoFilter).toBe('A1:C4')
+  })
+
+  it('writes computed formula results into exported xlsx and csv when the workbook has none', async () => {
+    const raw: Workbook = {
+      sheets: [
+        {
+          name: 'Q4',
+          cells: {
+            A1: 'Team',
+            B1: 'Total',
+            A2: 'Desktop',
+            B2: 18400,
+            A3: 'iOS',
+            B3: 9600,
+            A4: 'Sum',
+            B4: '=SUM(B2:B3)',
+          },
+        },
+      ],
+    }
+    const worked = parseSheetResults([{ B4: 28000, B2: 99999 }], raw)
+    expect(worked).toEqual([{ B4: 28000 }])
+    const book = withResults(raw, worked!)
+    const bytes = await workbookXlsx('Q4', book)
+    const file = new ExcelJS.Workbook()
+    await file.xlsx.load(bytes as unknown as ArrayBuffer)
+    expect(file.worksheets[0]!.getCell('B4').result).toBe(28000)
+    expect(file.worksheets[0]!.getCell('B4').formula).toBe('SUM(B2:B3)')
+    const back = await xlsxWorkbook(bytes)
+    const total = resolveCells(back, back.sheets[0]!).find((c) => c.row === 3 && c.col === 1)
+    expect(total).toMatchObject({ formula: '=SUM(B2:B3)', value: 28000 })
+    expect(sheetCsv(book, book.sheets[0]!)).toContain('Sum,28000')
   })
 })

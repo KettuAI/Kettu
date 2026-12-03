@@ -291,6 +291,7 @@ export class RemoteArtifacts {
     version: number,
     format: ArtifactExportFormat,
     sheet?: number,
+    results?: unknown,
   ): Promise<ArtifactExportResult> {
     let result: unknown
     try {
@@ -299,6 +300,7 @@ export class RemoteArtifacts {
         version,
         format,
         ...(sheet !== undefined && { sheet }),
+        ...(results !== undefined && { results }),
       })
     } catch (error) {
       if (codeOf(error) === 'not_found') return { kind: 'not_found' }

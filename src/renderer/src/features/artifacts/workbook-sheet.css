@@ -163,8 +163,9 @@
   box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
-/* The pill sits in the formula bar: centred over it where wide, and in place of the formula
-   between the address and the mode where it is not, so it never covers either. */
+/* The pill sits in the formula bar: centred over it where wide, in place of the formula between
+   the address and the mode at middle width, and under the formula bar where narrow so it keeps its
+   width and never covers the mode pill. */
 .awb-fbar {
   position: relative;
 }
@@ -179,7 +180,7 @@
 .awb-fbar__pill:empty {
   display: none;
 }
-.avs:not([data-tier='wide']) .awb-fbar__pill {
+.avs[data-tier='middle'] .awb-fbar__pill {
   position: relative;
   top: auto;
   left: auto;
@@ -193,8 +194,12 @@
   margin-top: 4px;
   transform: none;
 }
-.avs:not([data-tier='wide']) .awb-fbar:has(.awb-fbar__pill:not(:empty)) :is(.awb-fx, .awb-formula) {
+.avs[data-tier='middle'] .awb-fbar:has(.awb-fbar__pill:not(:empty)) :is(.awb-fx, .awb-formula) {
   display: none;
+}
+.avs[data-tier='narrow'] .awb-fbar__pill {
+  top: 50px;
+  max-width: calc(100% - 16px);
 }
 .awb-fbar__pill > .avs-pill__in {
   min-width: 0;
@@ -202,7 +207,7 @@
 }
 
 /* The dock clears the sheet tabs. */
-.avs-content:has(> .awb) > .avs-dock {
+.avs-content:has(.awb) > .avs-dock {
   bottom: calc(52px + var(--avs-content-b));
 }
 

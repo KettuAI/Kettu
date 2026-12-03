@@ -27,6 +27,8 @@ import {
   SHEET_LIMITS,
   type CellAt,
   type CellRange,
+  type CellValue,
+  type SheetResults,
   type ChartData,
   type ChartType,
   type SheetChart,
@@ -79,6 +81,7 @@ export class Grid {
   private book: FWorkbook | null = null
   private title: string | undefined
   private loading = 0
+  private disposed = false
   private highlights: IDisposable[] = []
   /** Each sheet's charts by its id, which the grid keeps no record of. */
   private charts = new Map<string, SheetChart[]>()
@@ -151,8 +154,11 @@ export class Grid {
     const hover = (api.Event as unknown as Record<string, string>).CellHover
     if (hover) {
       this.listeners.push(
-        api.addEvent(hover as never, ((params: { row: number; column: number }) =>
-          this.events.hovered({ row: params.row, col: params.column })) as never),
+        api.addEvent(
+          hover as never,
+          ((params: { row: number; column: number }) =>
+            this.events.hovered({ row: params.row, col: params.column })) as never,
+        ),
       )
     }
     this.listeners.push(
@@ -200,13 +206,23 @@ export class Grid {
   }
 
   dispose(): void {
-    for (const listener of this.listeners) listener.dispose()
+    if (this.disposed) return
+    this.disposed = true
+    this.book = null
+    for (const listener of this.listeners) {
+      try {
+        listener.dispose()
+      } catch {
+        // Already torn down with the unit.
+      }
+    }
+    this.listeners.length = 0
     this.clearHighlights()
     this.univer.dispose()
   }
 
   setDark(dark: boolean): void {
-    this.api.toggleDarkMode(dark)
+    if (!this.disposed) this.api.toggleDarkMode(dark)
   }
 
   setEditable(editable: boolean): void {
@@ -267,6 +283,7 @@ export class Grid {
       const at = parseCell(chart.at)
       if (!at) return []
       const rect = this.cellRect(sheet, at.row, at.col)
+      if (!rect) return []
       const data = chartData(chart, (cell) => this.valueAt(sheet, cell), hidden)
       return [
         {
@@ -294,18 +311,16 @@ export class Grid {
     const rows = sheet.getFrozenRows()
     const columns = sheet.getFrozenColumns()
     if (rows <= 0 && columns <= 0) return null
+    const rowRect = rows > 0 ? this.cellRect(sheet, rows - 1, 0) : null
+    const colRect = columns > 0 ? this.cellRect(sheet, 0, columns - 1) : null
     return {
       rows,
       columns,
-      bottom: rows > 0 ? this.cellRect(sheet, rows - 1, 0).bottom : -Infinity,
-      right: columns > 0 ? this.cellRect(sheet, 0, columns - 1).right : -Infinity,
+      bottom: rowRect ? rowRect.bottom : -Infinity,
+      right: colRect ? colRect.right : -Infinity,
     }
   }
 
-  /**
-   * Where a cell lies in the page: the grid gives a cell's place before any scroll, so the scroll
-   * of the pane it is in, past the frozen rows and columns, is taken off.
-   */
   /**
    * The sheet's scroll; null before its view is drawn and after it is gone, when the grid's scroll
    * service, which belongs to the view, is not there to ask and nothing has scrolled.
@@ -332,25 +347,33 @@ export class Grid {
     }
   }
 
+  /**
+   * Where a cell lies in the page: the grid gives a cell's place before any scroll, so the scroll
+   * of the pane it is in, past the frozen rows and columns, is taken off; null before the view is
+   * ready or after it is torn down.
+   */
   private cellRect(
     sheet: FWorksheet,
     row: number,
     col: number,
-  ): { left: number; top: number; right: number; bottom: number } {
-    const at = (r: number, c: number) =>
-      (sheet.getRange(r, c) as unknown as { getCellRect(): DOMRect }).getCellRect()
+  ): { left: number; top: number; right: number; bottom: number } | null {
+    const at = (r: number, c: number) => {
+      try {
+        return (sheet.getRange(r, c) as unknown as { getCellRect(): DOMRect }).getCellRect()
+      } catch {
+        return null
+      }
+    }
     const rect = at(row, col)
+    if (!rect) return null
     const state = this.scrollOf(sheet)
     if (!state) return rect
     const origin = at(0, 0)
-    const dx =
-      col >= sheet.getFrozenColumns()
-        ? at(0, state.sheetViewStartColumn).left - origin.left + state.offsetX
-        : 0
-    const dy =
-      row >= sheet.getFrozenRows()
-        ? at(state.sheetViewStartRow, 0).top - origin.top + state.offsetY
-        : 0
+    if (!origin) return rect
+    const startCol = col >= sheet.getFrozenColumns() ? at(0, state.sheetViewStartColumn) : null
+    const startRow = row >= sheet.getFrozenRows() ? at(state.sheetViewStartRow, 0) : null
+    const dx = startCol ? startCol.left - origin.left + state.offsetX : 0
+    const dy = startRow ? startRow.top - origin.top + state.offsetY : 0
     return {
       left: rect.left - dx,
       top: rect.top - dy,
@@ -434,8 +457,16 @@ export class Grid {
     const at = parseRange(range)
     if (!sheet || !at) return
     sheet.getRange(range).activate()
-    if (scroll)
-      (sheet as unknown as { scrollToCell(r: number, c: number): void }).scrollToCell(at.r1, at.c1)
+    if (scroll) {
+      try {
+        ;(sheet as unknown as { scrollToCell(r: number, c: number): void }).scrollToCell(
+          at.r1,
+          at.c1,
+        )
+      } catch {
+        // The view's scroll controller is not registered before the first render.
+      }
+    }
   }
 
   selection(): BookSelection | null {
@@ -508,7 +539,8 @@ export class Grid {
   /** A cell's text in `book` on the sheet named `name`, formatted as it shows; '' when empty. */
   static shownIn(book: Workbook, name: string, at: CellAt): string {
     const sheet = book.sheets.find((s) => s.name.toLowerCase() === name.toLowerCase())
-    const cell = sheet && resolveCells(book, sheet).find((c) => c.row === at.row && c.col === at.col)
+    const cell =
+      sheet && resolveCells(book, sheet).find((c) => c.row === at.row && c.col === at.col)
     if (!cell) return ''
     const value = cell.value
     if (value === null) return cell.formula ?? ''
@@ -528,6 +560,7 @@ export class Grid {
     if (!sheet || !at) return null
     const first = this.cellRect(sheet, at.r1, at.c1)
     const last = this.cellRect(sheet, at.r2, at.c2)
+    if (!first || !last) return null
     const frame = container.getBoundingClientRect()
     const box = {
       x: first.left,
@@ -561,7 +594,13 @@ export class Grid {
   }
 
   private clearHighlights(): void {
-    for (const highlight of this.highlights) highlight.dispose()
+    for (const highlight of this.highlights) {
+      try {
+        highlight.dispose()
+      } catch {
+        // The render unit is already gone when the viewer closes.
+      }
+    }
     this.highlights = []
   }
 
@@ -672,6 +711,39 @@ export class Grid {
   hasFilter(): boolean {
     const sheet = this.sheet() as unknown as { getFilter(): unknown } | null
     return !!sheet?.getFilter()
+  }
+
+  /**
+   * Waits until the formula engine applied its results to what `load` showed, at most `ms`; a
+   * workbook without formulas has nothing to wait for.
+   */
+  async settled(book: Workbook, ms: number): Promise<void> {
+    const formulas = book.sheets.some((sheet) =>
+      Object.values(sheet.cells).some((cell) =>
+        typeof cell === 'string'
+          ? cell.startsWith('=')
+          : typeof cell === 'object' && cell !== null && cell.f !== undefined,
+      ),
+    )
+    if (!formulas) return
+    await this.api
+      .getFormula()
+      .onCalculationResultApplied(ms)
+      .catch(() => {})
+  }
+
+  /** Each sheet's formula cells' results as the engine worked them out, by A1 address. */
+  formulaResults(book: Workbook): SheetResults {
+    return book.sheets.map((sheet, index) => {
+      const fsheet = this.book?.getSheetBySheetId(sheetId(index)) ?? null
+      const out: Record<string, CellValue> = {}
+      if (!fsheet) return out
+      for (const cell of resolveCells(book, sheet)) {
+        if (cell.formula === null) continue
+        out[cellName(cell)] = this.valueAt(fsheet, cell)
+      }
+      return out
+    })
   }
 
   /** Every sheet's shown text by cell, for a print; `used` the cells with content. */

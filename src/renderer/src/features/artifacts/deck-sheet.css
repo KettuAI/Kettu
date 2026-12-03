@@ -477,9 +477,28 @@
   height: calc(74px / (var(--adk-ratio, 16 / 9)));
 }
 
-/* The change bar stands over the slide's stage, right of the rail (RAIL_W), not over the viewer. */
+/* The change bar stands over the slide's stage, right of the rail (RAIL_W), not over the viewer.
+   Where wide it leaves room on both sides for the floating mode pill; at middle width it drops
+   under the mode pill so it never covers it. */
 .avs-content:has(.adk-rail[data-layout='rail']) > .avs-pill {
   left: calc(var(--avs-chrome-l) + var(--avs-content-l) + 172px);
+  max-width: calc(
+    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
+      172px - 16px
+  );
+}
+.avs[data-tier='wide']
+  .avs-content:has(.adk-rail[data-layout='rail']):has(.avs-float--end .avs-mode)
+  > .avs-pill {
+  max-width: calc(
+    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
+      172px - 360px
+  );
+}
+.avs[data-tier='middle']
+  .avs-content:has(.adk-rail[data-layout='rail']):has(.avs-float--end .avs-mode)
+  > .avs-pill {
+  top: 52px;
   max-width: calc(
     100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
       172px - 16px

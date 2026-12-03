@@ -36,6 +36,8 @@ import { report, useDrive, type BookAsk } from './use-drive'
 
 /** How long edits rest before they are saved as a version. */
 const SAVE_AFTER_MS = 900
+/** The longest a print waits for the formula engine's results. */
+const SETTLE_MS = 5_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
 
@@ -500,7 +502,13 @@ function DrivenBook({
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [layout])
-  useEffect(() => () => clearTimeout(run.current.timer), [])
+  useEffect(
+    () => () => {
+      clearTimeout(run.current.timer)
+      cancelAnimationFrame(sendLayout.current)
+    },
+    [],
+  )
 
   return (
     <div className="relative h-full">
@@ -596,9 +604,17 @@ function PrintBook({ config }: { config: ViewerConfig }) {
   useEffect(() => {
     if (!grid || parsed === null || parsed === 'invalid') return
     grid.load(parsed, 0, null)
-    // The formula engine settles before the shown values are read.
-    const timer = setTimeout(() => setSheets(grid.shownSheets(parsed)), 300)
-    return () => clearTimeout(timer)
+    let live = true
+    // The formula engine's results are applied before the shown values are read, and left on the
+    // root for an export, which writes them beside the formulas.
+    void grid.settled(parsed, SETTLE_MS).then(() => {
+      if (!live) return
+      document.documentElement.dataset.results = JSON.stringify(grid.formulaResults(parsed))
+      setSheets(grid.shownSheets(parsed))
+    })
+    return () => {
+      live = false
+    }
   }, [grid, parsed])
   useLayoutEffect(() => {
     if (sheets) void markReady()

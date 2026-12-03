@@ -1537,7 +1537,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
         {/* A document's and a sheet's own capsules ask, with or without a session beside them; a
             deck's asks the agent beside it, so this is its Ask only without one. */}
-        {typed && latest && summary && !isDocument && !isBook && !(isDeck && sheetAgent) && (
+        {typed && latest && summary && !isDocument && !isBook && !(isDeck && target) && (
           <AskDock onAsk={() => tools.askWhole()} />
         )}
       </>
