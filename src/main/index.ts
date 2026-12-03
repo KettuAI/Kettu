@@ -1109,6 +1109,7 @@ async function start(): Promise<void> {
             archivedAt: s.archivedAt,
             workPending: s.workPending === true,
             lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
+            ...(s.interrupted ? { interrupted: s.interrupted } : {}),
           })
         }
         if (wantsBridge) {

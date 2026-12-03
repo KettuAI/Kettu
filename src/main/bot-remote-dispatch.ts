@@ -319,6 +319,8 @@ export async function readRemoteBotSessionState(params: {
     error: lastTurnError(summary.lastTurn),
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     workPending: summary.workPending === true,
+    ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+    ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
   return { ok: true, data: state }
 }

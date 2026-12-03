@@ -1544,7 +1544,7 @@ describe('the host files', () => {
     const crashMarked: SessionRecord = {
       ...session,
       id: 's3',
-      interrupted: { at: 1_764_200_000_200, reason: 'crash' },
+      interrupted: { at: 1_764_200_000_200, reason: 'crash', waitingBackground: true },
     }
     expect(parseSessionsFile({ sessions: [updateMarked, restartMarked, crashMarked] })).toEqual({
       version: 1,
@@ -1561,6 +1561,7 @@ describe('the host files', () => {
               at: 100,
               reason: 'restart',
               waitingForUser: false,
+              waitingBackground: false,
               fromVersion: '',
             },
           },
@@ -1615,13 +1616,19 @@ describe('the host files', () => {
       sessions: [
         { sessionId: 's1', startedAt: 1_764_199_900_000, waitingForUser: false },
         { sessionId: 's2', startedAt: 1_764_199_950_000, waitingForUser: true },
+        {
+          sessionId: 's3',
+          startedAt: 1_764_199_970_000,
+          waitingForUser: false,
+          waitingBackground: true,
+        },
       ],
     }
     store.save(doc)
     await store.flush()
     expect(await runningSessionsFile(dir, log).load()).toEqual(doc)
 
-    // Deduplicates repeated IDs (preferring waitingForUser=true and newer startedAt) and skips bad entries.
+    // Deduplicates repeated IDs (preferring waitingForUser=true, waitingBackground=true, and newer startedAt) and skips bad entries.
     expect(
       parseRunningSessionsFile({
         updatedAt: 5_000,
@@ -1629,7 +1636,9 @@ describe('the host files', () => {
         sessions: [
           { sessionId: 's1', startedAt: 1_000, waitingForUser: false },
           { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
-          { sessionId: 's2', startedAt: -5, waitingForUser: false },
+          { sessionId: 's2', startedAt: -5, waitingForUser: false, waitingBackground: false },
+          { sessionId: 's3', startedAt: 1_500, waitingForUser: false, waitingBackground: true },
+          { sessionId: 's3', startedAt: 3_000, waitingForUser: false },
           { sessionId: '', startedAt: 1_000, waitingForUser: false },
           { sessionId: 'x'.repeat(257), startedAt: 1_000, waitingForUser: false },
           { sessionId: 'bad-flag', startedAt: 1_000, waitingForUser: 'true' },
@@ -1643,6 +1652,7 @@ describe('the host files', () => {
       sessions: [
         { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
         { sessionId: 's2', startedAt: 5_000, waitingForUser: false },
+        { sessionId: 's3', startedAt: 3_000, waitingForUser: false, waitingBackground: true },
       ],
     })
 

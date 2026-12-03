@@ -18,6 +18,7 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
+import type { SessionInterrupted } from './thread'
 
 /** Eight flagship origami character presets (never reuse underlying agent vendor logos). */
 export const BOT_AVATAR_PRESETS = [
@@ -874,6 +875,8 @@ export type BotRemoteEvent =
       workPending?: boolean
       /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
+      /** Persisted host-restart interruption marker on the session, when unresolved. */
+      interrupted?: SessionInterrupted | null
     }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
@@ -884,6 +887,7 @@ export interface BotWorkSessionState {
   lastTurnEndedAt: number | null
   workPending: boolean
   archivedAt?: number | null
+  interrupted?: SessionInterrupted | null
 }
 
 /** A file of a Bot's folder or memory carried to its new home computer. */

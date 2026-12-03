@@ -1394,10 +1394,24 @@ const CONTINUE_PROMPT =
 const RETRY_CONTINUE_PROMPT =
   'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.'
 
+/** Origins eligible for host-restart interrupted-session capture, reconciliation, and explicit resume. */
+function isRecoverableInterruptedOrigin(origin: SessionRecord['origin']): boolean {
+  return origin === 'user' || origin === 'bot_main' || origin === 'bot_work'
+}
+
 /** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
 function interruptedResumePrompt(interrupted: SessionInterrupted): string {
   if (interrupted.waitingForUser) {
     return 'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.'
+  }
+  if (interrupted.waitingBackground) {
+    if (interrupted.reason === 'update') {
+      return 'Kettu restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+    }
+    if (interrupted.reason === 'crash') {
+      return 'Kettu exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+    }
+    return 'Kettu restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
   }
   if (interrupted.reason === 'update') {
     return 'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
@@ -8026,6 +8040,7 @@ export class SessionManager {
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.refreshRelease(live)
+        this.syncRunningSnapshot()
         break
       case 'scheduled':
         live.scheduled = effect.jobs
@@ -15423,6 +15438,7 @@ export class SessionManager {
       })
       this.persist(live)
       this.touch(live.id)
+      this.syncRunningSnapshot()
       if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live, true)
       else void this.drainWaitingQueue(live)
       return
@@ -15445,6 +15461,7 @@ export class SessionManager {
       updatedAt: now,
     })
     this.touch(live.id)
+    this.syncRunningSnapshot()
   }
 
   /**
@@ -22783,16 +22800,17 @@ export class SessionManager {
   }
 
   /**
-   * Local user sessions actively executing work right now. Excludes archived sessions, prepared
-   * drafts, unsaved sessions, user-cancelled turns, workflow/routine/subagent sessions, and idle
-   * sessions only holding background commands or scheduled timers.
+   * Local recoverable sessions (user, Bot main, and Bot work) actively executing work, awaiting
+   * user approval, or waiting on background tasks/subagents right now. Excludes archived sessions,
+   * prepared drafts, unsaved sessions, user-cancelled turns, workflow/routine/subagent sessions,
+   * and idle ready sessions only holding finished-turn background shell commands.
    */
   activeRunningSnapshots(): RunningSessionSnapshot[] {
     const out: RunningSessionSnapshot[] = []
     for (const live of this.live.values()) {
       if (
         !live.saved ||
-        live.record.origin !== 'user' ||
+        !isRecoverableInterruptedOrigin(live.record.origin) ||
         live.prepared !== null ||
         live.closing ||
         live.removing ||
@@ -22811,14 +22829,17 @@ export class SessionManager {
         (hasActiveTurn &&
           (status === 'awaiting_permission' || this.blockingWaitingCount(live) > 0)) ||
         subagentWaiting
-      const activeRunning =
-        (status === 'running' && waitingBackground !== true && hasActiveTurn) ||
-        (status === 'running' && waitingBackground === true && subagentRunning)
-      if (!waitingForUser && !activeRunning) continue
+      const activeForeground = status === 'running' && waitingBackground !== true && hasActiveTurn
+      const activeBackground =
+        (status === 'running' && waitingBackground === true) ||
+        (!activeForeground && subagentRunning)
+      if (!waitingForUser && !activeForeground && !activeBackground) continue
+      const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
       out.push({
         sessionId: live.id,
         startedAt: turnStartedAt ?? live.turn?.startedAt ?? this.now(),
         waitingForUser,
+        ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
       })
     }
     out.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
@@ -22826,14 +22847,17 @@ export class SessionManager {
   }
 
   /**
-   * Local user sessions actively executing work right now that an immediate update restart would
-   * interrupt.
+   * Local recoverable sessions actively executing work or waiting on background tasks/subagents
+   * right now that an immediate update restart would interrupt.
    */
   interruptedByUpdate(): UpdateResumeSession[] {
-    return this.activeRunningSnapshots().map(({ sessionId, waitingForUser }) => ({
-      sessionId,
-      waitingForUser,
-    }))
+    return this.activeRunningSnapshots().map(
+      ({ sessionId, waitingForUser, waitingBackground }) => ({
+        sessionId,
+        waitingForUser,
+        ...(waitingBackground ? { waitingBackground: true } : {}),
+      }),
+    )
   }
 
   private stopRunningHeartbeat(): void {
@@ -22873,7 +22897,11 @@ export class SessionManager {
 
     const key = JSON.stringify({
       gracefulShutdown,
-      sessions: sessions.map((item) => [item.sessionId, item.waitingForUser]),
+      sessions: sessions.map((item) => [
+        item.sessionId,
+        item.waitingForUser,
+        Boolean(item.waitingBackground),
+      ]),
     })
     if (!options.force && !gracefulShutdown) {
       if (key === this.lastRunningSnapshotKey) return
@@ -22907,10 +22935,12 @@ export class SessionManager {
       const reason: SessionInterruptedReason = previous.gracefulShutdown ? 'restart' : 'crash'
       const at = previous.updatedAt > 0 ? previous.updatedAt : now
       for (const item of previous.sessions) {
+        const waitingBackground = !item.waitingForUser && item.waitingBackground === true
         candidates.set(item.sessionId, {
           at,
           reason,
           ...(item.waitingForUser ? { waitingForUser: true } : {}),
+          ...(waitingBackground ? { waitingBackground: true } : {}),
         })
       }
     }
@@ -22931,10 +22961,14 @@ export class SessionManager {
       for (const item of normalizeUpdateResumeSessions(pendingUpdate.sessions)) {
         const existing = candidates.get(item.sessionId)
         const waitingForUser = item.waitingForUser || existing?.waitingForUser === true
+        const waitingBackground =
+          !waitingForUser &&
+          (item.waitingBackground === true || existing?.waitingBackground === true)
         candidates.set(item.sessionId, {
           at: updateAt,
           reason: 'update',
           ...(waitingForUser ? { waitingForUser: true } : {}),
+          ...(waitingBackground ? { waitingBackground: true } : {}),
           ...(fromVersion ? { fromVersion } : {}),
         })
       }
@@ -22945,7 +22979,7 @@ export class SessionManager {
       const record = this.records.get(sessionId)
       if (
         !record ||
-        record.origin !== 'user' ||
+        !isRecoverableInterruptedOrigin(record.origin) ||
         this.isArchived(record) ||
         this.isProjectArchived(record)
       ) {
@@ -23026,7 +23060,7 @@ export class SessionManager {
   ): Promise<{ resumed: boolean }> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
-    if (record.origin !== 'user') {
+    if (!isRecoverableInterruptedOrigin(record.origin)) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
     this.refuseIfCannotSend(sessionId)
