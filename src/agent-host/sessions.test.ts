@@ -6445,6 +6445,87 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       },
     ])
   })
+
+  it('drops echoed side-chat instruction text from fork and native suggestion routes', async () => {
+    const repo = path.join(dir, 'repo-side-echo')
+    await mkdir(repo, { recursive: true })
+    let target: SessionTarget | null = null
+    let collectedPrompt = ''
+    let removedFork = false
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: (_acpId: string, next: SessionTarget) => {
+        target = next
+      },
+      unregister: () => {
+        target = null
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-main', config: [] }),
+      forkSession: async () => ({ sessionId: 'acp-fork', config: [] }),
+      collect: async (_sessionId: string, prompt: string) => {
+        collectedPrompt = prompt
+        // Simulates an agent that quotes the first line of the fork prompt (side-chat instructions).
+        return [`> ${prompt.split('\n')[0]}\n\nHere is a full reply.`]
+      },
+      removeHidden: async () => {
+        removedFork = true
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'opencode' as const,
+      kettu: true,
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          forkSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'OpenCode',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, settings: { promptSuggestions: true } })
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'opencode',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Check the tests' }],
+    })
+    await vi.waitFor(() => expect(removedFork).toBe(true))
+    expect(collectedPrompt).toContain('You are in a side conversation, not the main thread.')
+    expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
+
+    // Native suggestion effects carrying side-chat instruction text are dropped too.
+    target!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'suggestion',
+          text: 'You are in a side conversation, not the main thread. The user asks a quick question beside the session; its main agent keeps working and is not interrupted.',
+        },
+      ],
+    })
+    expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
+  })
 })
 
 describe('missing-session recovery boundaries', () => {

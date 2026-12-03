@@ -77,12 +77,17 @@ export function forkPrompt(ask: Pick<SideQuestion, 'question' | 'history'>): str
 }
 
 /** For a hidden session given carried context instead of the session's own history. */
-const HIDDEN_INSTRUCTIONS = [
+export const HIDDEN_INSTRUCTIONS = [
   "Kettu asks you a side question about one of the user's sessions with a coding agent. You are " +
     'not that agent and do not take the session over.',
   'Answer from the conversation below, directly and briefly, without tools. If answering needs ' +
     'reading files or running commands, say so and suggest asking in the session itself.',
 ].join('\n')
+
+/** Reminder placed before every side-chat turn so a fork never re-runs the session's own work. */
+export const SIDE_TURN_REMINDER =
+  'The session may still be running. Nothing above is yours to run or finish again; a step ' +
+  'shown as interrupted is still running there.'
 
 /** The question as the agent gets it, with the passage it is about quoted before it. */
 export function questionText(question: string, quote: string | null): string {
@@ -122,10 +127,7 @@ export function sideTurnText(ask: Pick<SideQuestion, 'question' | 'history'>): s
     const earlier = ask.history.map((turn) => `Q: ${turn.question}\nA: ${turn.answer}`)
     parts.push(`<earlier_side_questions>\n${earlier.join('\n\n')}\n</earlier_side_questions>`)
   }
-  parts.push(
-    'The session may still be running. Nothing above is yours to run or finish again; a step ' +
-      'shown as interrupted is still running there.',
-  )
+  parts.push(SIDE_TURN_REMINDER)
   parts.push(`Side question:\n${ask.question}`)
   return parts.join('\n\n')
 }
