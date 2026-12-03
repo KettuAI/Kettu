@@ -49,6 +49,7 @@ import {
   type DocHeading,
   type DocReport,
   type DocState,
+  type DocWriting,
   outlineHeadings,
 } from '@shared/artifact-runtime/document-sheet'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
@@ -57,6 +58,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
 import { ArtifactIframe } from './artifact-iframe'
+import { useFollowScroll, type AgentFollow } from './agent-follow'
 import {
   dropUnsaved,
   keepUnsaved,
@@ -86,6 +88,8 @@ const LAND = 64
 /** What the caret keeps clear of: the controls at the top and the capsule at the foot. */
 const CARET_TOP = 64
 const CARET_BOTTOM = 96
+/** The foot of the sheet the dock and the Follow chip cover. */
+const DOCK_ROOM = 96
 /** The room between two pins on one block. */
 const PIN_GAP = 28
 /** The most a comment opened under a block is wide. */
@@ -154,6 +158,7 @@ export function DocumentSheet({
   onHeadings,
   focusThread,
   writing = null,
+  follow = null,
   byline,
   onComments,
   onTyped,
@@ -181,8 +186,10 @@ export function DocumentSheet({
   onHeadings: (count: number) => void
   /** A thread chosen in the comments card, to open under its block and scroll to. */
   focusThread: { thread: string; seq: number } | null
-  /** An agent writing it: the section's slug, or null for all of it, and the tag's words. */
-  writing?: { section: string | null; tag: string } | null
+  /** An agent writing it: the section it holds, the tag's words and its cursor. */
+  writing?: DocWriting | null
+  /** The agent writing it, for Follow. */
+  follow?: AgentFollow | null
   /** The line under the title. */
   byline: string[]
   /** Opens or closes the comments card. */
@@ -466,7 +473,10 @@ export function DocumentSheet({
     return slug
   }, [outline, view, picked])
   const scrollFrame = useRef(0)
+  const followScroll = useFollowScroll(follow)
+  const movedByUser = followScroll.moved
   const onScroll = useCallback(() => {
+    movedByUser()
     cancelAnimationFrame(scrollFrame.current)
     scrollFrame.current = requestAnimationFrame(() => {
       const sc = scroller.current
@@ -477,7 +487,7 @@ export function DocumentSheet({
         end: sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4,
       })
     })
-  }, [])
+  }, [movedByUser])
   useEffect(() => {
     const sc = scroller.current
     if (!sc) return
@@ -515,6 +525,37 @@ export function DocumentSheet({
       }),
     [reduce],
   )
+  // The agent's cursor: whether it is in sight, and in sight again whenever Follow asks.
+  const agentAt = layout?.agent ?? null
+  const writingSection = writing?.section ?? null
+  const sectionName = writingSection
+    ? (layout?.headings.find((h) => h.slug === writingSection)?.text ?? null)
+    : null
+  const onSight = follow?.onSight
+  useEffect(() => {
+    if (!onSight) return
+    if (!agentAt || view.height === 0) return onSight(null, sectionName)
+    const sight =
+      agentAt.y + agentAt.height < view.top
+        ? 'above'
+        : agentAt.y > view.top + view.height - DOCK_ROOM
+          ? 'below'
+          : 'in'
+    onSight(sight, sectionName)
+  }, [onSight, agentAt, view.top, view.height, sectionName])
+  const revealSeq = follow?.reveal ?? 0
+  const agentY = agentAt?.y ?? null
+  const markRevealed = followScroll.revealed
+  useEffect(() => {
+    const sc = scroller.current
+    if (!revealSeq || agentY === null || !sc) return
+    markRevealed()
+    sc.scrollTo({
+      top: Math.max(0, agentY - sc.clientHeight / 3),
+      behavior: reduce ? 'auto' : 'smooth',
+    })
+  }, [revealSeq, agentY, reduce, markRevealed])
+
   const goTo = (heading: DocHeading) => {
     const sc = scroller.current
     if (sc) {

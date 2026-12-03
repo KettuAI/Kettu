@@ -10115,6 +10115,12 @@ button.kettu-ctx__part-row:focus-visible {
   --ui-agc-flag: var(--agent-flag);
   --ui-agc-flag-ink: var(--agent-flag-ink);
 }
+/* On an artifact an agent is the writing orange, so blue stays the user's and what changed. */
+.avs .ui-agc.ui-agc {
+  --ui-agc-agent: var(--artifact-writing);
+  --ui-agc-flag: var(--artifact-writing);
+  --ui-agc-flag-ink: var(--on-fill);
+}
 
 /* The answer stops its motion under the system's reduced motion only; the app's own Reduce motion
    setting stops it too. */

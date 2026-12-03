@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useRef, type ReactNode } from 'react'
 import { ArrowDown01Icon, ArrowUp01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
-import type { ArtifactPlace } from '@shared/artifact-links'
 import type { ArtifactWriting } from '@shared/artifacts'
 import type { AgentId } from '@shared/agents'
 import './agent-follow.css'
@@ -24,8 +23,8 @@ export interface AgentFollow {
   following: boolean
   /** Changes when the view should bring the agent's place into sight. */
   reveal: number
-  /** The view says whether the place is in sight. */
-  onSight: (sight: AgentSight) => void
+  /** The view says whether the place is in sight, and what the place is called there. */
+  onSight: (sight: AgentSight, label: string | null) => void
   /** The user moved the view themselves, which stops following. */
   onMoved: () => void
 }
@@ -50,122 +49,77 @@ export function useFollowScroll(follow: AgentFollow | null) {
   return { revealed, moved }
 }
 
-/** What the place is called in the chip, such as a section's heading; null when unknown. */
-export function placeLabel(
-  place: ArtifactPlace | null,
-  names: { section?: (slug: string) => string | null; frame?: (id: string) => string | null },
-): string | null {
-  if (!place) return null
-  switch (place.kind) {
-    case 'section':
-      return names.section?.(place.slug) ?? null
-    case 'slide':
-      return String(place.number)
-    case 'frame':
-      return names.frame?.(place.id) ?? null
-    case 'page':
-      return null
-    case 'file':
-      return place.path
-    case 'range':
-      return `${place.sheet} › ${place.range}`
-  }
-}
-
 /**
- * The agent's place out of sight: a chip at the foot that says where it writes and follows it;
- * while following, an orange edge around the content and a bar that stops it.
+ * While the view follows an agent: an orange edge around the content and a bar that stops it.
+ * Else, with the place of the agent writing out of sight: a chip at the foot that says where it
+ * writes and follows it.
  */
 export function AgentFollowLayer({
-  follow,
-  sight,
-  place,
-  onFollow,
+  following,
+  chip,
 }: {
-  follow: AgentFollow
-  sight: AgentSight
-  place: string | null
-  onFollow: () => void
+  following: { name: string; mark: ReactNode; onStop: () => void } | null
+  chip: {
+    name: string
+    mark: ReactNode
+    place: string | null
+    sight: AgentSight
+    onFollow: () => void
+  } | null
 }) {
   const { t } = useTranslation('artifacts')
-  if (follow.following) {
+  if (following) {
     return (
       <>
         <div aria-hidden className="k-agf-edge" />
         <div className="k-agf-bar" role="status">
           <span aria-hidden className="k-agf-mark">
-            {follow.mark}
+            {following.mark}
           </span>
-          <span>
+          <span className="k-agf-words">
             <Trans
               t={t}
               i18nKey="viewer.follow.following"
-              values={{ agent: follow.name }}
+              values={{ agent: following.name }}
               components={{ b: <b /> }}
             />
           </span>
           <span aria-hidden className="k-agf-sep" />
-          <button type="button" className="k-agf-stop" onClick={follow.onMoved}>
+          <button type="button" className="k-agf-stop" onClick={following.onStop}>
             {t('viewer.follow.stop')}
           </button>
         </div>
       </>
     )
   }
-  if (sight !== 'above' && sight !== 'below') return null
+  if (!chip || (chip.sight !== 'above' && chip.sight !== 'below')) return null
   return (
     <div className="k-agf-chip" role="status">
       <span aria-hidden className="k-agf-mark k-agf-mark--ink">
-        {follow.mark}
+        {chip.mark}
       </span>
       <span className="k-agf-words">
-        {place ? (
+        {chip.place ? (
           <Trans
             t={t}
             i18nKey="viewer.follow.writingIn"
-            values={{ agent: follow.name, place }}
+            values={{ agent: chip.name, place: chip.place }}
             components={{ b: <b /> }}
           />
         ) : (
-          t('viewer.follow.writing', { agent: follow.name })
+          t('viewer.follow.writing', { agent: chip.name })
         )}
       </span>
       <HugeiconsIcon
-        icon={sight === 'above' ? ArrowUp01Icon : ArrowDown01Icon}
+        icon={chip.sight === 'above' ? ArrowUp01Icon : ArrowDown01Icon}
         size={14}
         strokeWidth={1.9}
         className="k-agf-arrow"
       />
       <span aria-hidden className="k-agf-sep" />
-      <button type="button" className="k-agf-go" onClick={onFollow}>
+      <button type="button" className="k-agf-go" onClick={chip.onFollow}>
         {t('viewer.follow.follow')}
       </button>
     </div>
   )
-}
-
-/**
- * The viewer's Follow state for an artifact: on when the user clicks Follow or opens it from a
- * card of a write in progress, off once they move the view or the agent stops writing.
- */
-export function useFollowState(writing: ArtifactWriting | null, startFollowing: boolean) {
-  const [following, setFollowing] = useState(startFollowing)
-  const [reveal, setReveal] = useState(0)
-  const [sight, setSight] = useState<AgentSight>(null)
-  const live = !!writing?.live
-  const placeKey = writing ? JSON.stringify([writing.call, writing.place, writing.path]) : null
-  // Following ends with the turn's writing.
-  useEffect(() => {
-    if (!writing) setFollowing(false)
-  }, [writing])
-  // While following, each new place is brought into sight.
-  useEffect(() => {
-    if (following && placeKey) setReveal((n) => n + 1)
-  }, [following, placeKey])
-  const follow = useCallback(() => {
-    setFollowing(true)
-    setReveal((n) => n + 1)
-  }, [])
-  const stop = useCallback(() => setFollowing(false), [])
-  return { following: following && !!writing, live, reveal, sight, setSight, follow, stop }
 }
