@@ -118,6 +118,7 @@ const PdfStage = lazy(() => import('./pdf-viewer'))
 const WordStage = lazy(() => import('./word-viewer'))
 const SheetStage = lazy(() => import('./sheet-viewer'))
 const MarkdownReader = lazy(() => import('./markdown-reader'))
+const SelectionActions = lazy(() => import('./selection-actions'))
 
 /** The picture's controls and zoom, which its stage hands up to the header. */
 export interface Picture {
@@ -748,6 +749,7 @@ function Body({
         key={`${content.path}\0${mediaVersion(content.grant.url)}`}
         projectPath={projectPath}
         panel={panel}
+        file={file}
         path={file.path}
         grant={content.grant}
         onPicture={onPicture}
@@ -885,15 +887,35 @@ function FileReader({
   file: OpenFile
   text: string
 }) {
-  const { t } = useTranslation(['files', 'composer'])
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
-  const path = displayPathOf(file)
   // The agent's own folder is read without media, so its images stay text.
   const preview = useMemo(
     () => (file.agent ? null : { projectPath: fileRoot, path: relPath }),
     [file.agent, fileRoot, relPath],
   )
+  const send = usePassageSend(projectPath, panel, file)
+  return (
+    <Suspense fallback={<Lines />}>
+      <MarkdownReader
+        viewKey={`${projectPath}\0${panel}\0${file.path}`}
+        text={text}
+        preview={preview}
+        sessionId={send.sessionId}
+        {...send.actions}
+      />
+    </Suspense>
+  )
+}
+
+/**
+ * What words selected in a file's reading view do: commented on straight to the panel's session
+ * as a message quoting the file and the words, or asked about in its composer. The passage last
+ * selected is kept for the pane's own reference button and shortcut.
+ */
+function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
+  const { t } = useTranslation(['files', 'composer'])
+  const path = displayPathOf(file)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const availability = useNoteSendAvailability(sessionId)
@@ -908,40 +930,34 @@ function FileReader({
   }, [summary, composerTarget, file.agent])
   const key = readerKey(projectPath, file.path)
   useEffect(() => () => void readerPassages.delete(key), [key])
-  return (
-    <Suspense fallback={<Lines />}>
-      <MarkdownReader
-        viewKey={`${projectPath}\0${panel}\0${file.path}`}
-        text={text}
-        preview={preview}
-        path={path}
-        sessionId={sessionId}
-        agent={agent}
-        canComment={availability.canSend && !file.agent}
-        queued={availability.canSend && availability.mode === 'queue'}
-        onSelect={(passage) =>
-          passage ? readerPassages.set(key, passage) : readerPassages.delete(key)
-        }
-        onComment={async (passage, note) => {
-          if (!sessionId) throw new Error(t('note.disabled.noSession'))
-          const result = await sendFileSelectionNote({
-            sessionId,
-            path,
-            passage,
-            note,
-            optimistic: availability.canSend && availability.mode === 'send',
-          })
-          if (result.outcome === 'queued') toast(t('note.queuedToast'))
-        }}
-        onAsk={(passage) => {
-          if (!composerTarget) return
-          const missed = quoteInComposer(composerTarget, fileQuote(path, passage))
-          if (missed === 'no-composer') toast(t('tree.noComposer'))
-          else if (missed === 'full') toast(t('composer:attachments.limit'))
-        }}
-      />
-    </Suspense>
-  )
+  return {
+    sessionId,
+    actions: {
+      path,
+      agent,
+      canComment: availability.canSend && !file.agent,
+      queued: availability.canSend && availability.mode === 'queue',
+      onSelect: (passage: FilePassage | null) =>
+        passage ? readerPassages.set(key, passage) : readerPassages.delete(key),
+      onComment: async (passage: FilePassage, note: string) => {
+        if (!sessionId) throw new Error(t('note.disabled.noSession'))
+        const result = await sendFileSelectionNote({
+          sessionId,
+          path,
+          passage,
+          note,
+          optimistic: availability.canSend && availability.mode === 'send',
+        })
+        if (result.outcome === 'queued') toast(t('note.queuedToast'))
+      },
+      onAsk: (passage: FilePassage) => {
+        if (!composerTarget) return
+        const missed = quoteInComposer(composerTarget, fileQuote(path, passage))
+        if (missed === 'no-composer') toast(t('tree.noComposer'))
+        else if (missed === 'full') toast(t('composer:attachments.limit'))
+      },
+    },
+  }
 }
 
 export function Lines() {
@@ -963,17 +979,20 @@ export function Lines() {
 function FileDocument({
   projectPath,
   panel,
+  file,
   path,
   grant,
   onPicture,
 }: {
   projectPath: string
   panel: string
+  file: OpenFile
   path: string
   grant: MediaGrant
   onPicture: (path: string, picture: Picture | null) => void
 }) {
   const { t } = useTranslation('files')
+  const send = usePassageSend(projectPath, panel, file)
   const [renewed, setRenewed] = useState(false)
   const [failure, setFailure] = useState<'encrypted' | 'damaged' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -1020,8 +1039,16 @@ function FileDocument({
   }
   return (
     <Suspense fallback={<Lines />}>
-      {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
-      {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
+      {kind === 'pdf' && (
+        <SelectionActions {...send.actions}>
+          <PdfStage {...stage} path={path} onPicture={onPicture} />
+        </SelectionActions>
+      )}
+      {kind === 'word' && (
+        <SelectionActions {...send.actions}>
+          <WordStage {...stage} path={path} onPicture={onPicture} />
+        </SelectionActions>
+      )}
       {kind === 'sheet' && <SheetStage {...stage} />}
     </Suspense>
   )

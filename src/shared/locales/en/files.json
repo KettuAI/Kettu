@@ -344,6 +344,7 @@
   "office": {
     "readOnly": "Read-only",
     "hint": "Open as {{kind}} to change it.",
+    "hintSelect": "Select to comment or ask; open as {{kind}} to change it.",
     "hintCsv": "Open as sheet to edit it in a grid.",
     "kind": {
       "document": "document",

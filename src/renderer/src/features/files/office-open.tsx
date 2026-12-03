@@ -85,7 +85,9 @@ export function OfficeOpenBar({
         </span>
       )}
       <span className="kp-office__hint">
-        {format === 'csv' ? t('office.hintCsv') : t('office.hint', { kind: kindName })}
+        {format === 'csv'
+          ? t('office.hintCsv')
+          : t(format === 'docx' ? 'office.hintSelect' : 'office.hint', { kind: kindName })}
       </span>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger

@@ -330,6 +330,7 @@
   "office": {
     "readOnly": "只读",
     "hint": "要修改，作为{{kind}}打开。",
+    "hintSelect": "选中文字可以评论或提问；要修改，作为{{kind}}打开。",
     "hintCsv": "作为表格打开，就能在表格里编辑。",
     "kind": {
       "document": "文档",
