@@ -23,7 +23,6 @@ import {
 } from '@shared/marketplace'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { mediumAgo } from '@renderer/lib/format'
@@ -39,16 +38,9 @@ import { setServerOn } from './actions'
 import { CommunityListingPage, CommunityPreviewPage } from './community'
 import { ConnectButton } from './connect'
 import { AgentsDialog, KeysDialog, UninstallDialog } from './dialogs'
+import { useAgentName, useChoosableAgents, useConnectFlow, useConnectionText } from './hooks'
+import { InstallButton } from './install'
 import {
-  useAgentName,
-  useChoosableAgents,
-  useConnectFlow,
-  useConnectionText,
-  useInstalling,
-} from './hooks'
-import { CatalogInstallConfirmation } from './install'
-import {
-  asksFirst,
   catalogEntry,
   findListing,
   itemKey,
@@ -266,25 +258,6 @@ function RelatedRow({ server, tab }: { server: CatalogServer; tab: MarketplaceTa
       onOpen={open}
       end={<AddButton server={server} onOpen={open} />}
     />
-  )
-}
-
-/** Install, at once or through the install form when the server asks for values. */
-export function InstallButton({ server }: { server: CatalogServer }) {
-  const { t } = useTranslation('marketplace')
-  const [open, setOpen] = useState(false)
-  const busy = useInstalling(server.id)
-  return (
-    <>
-      <Button loading={busy} onClick={() => setOpen(true)}>
-        {busy
-          ? t('install.installing')
-          : asksFirst(server.spec)
-            ? t('row.setUp')
-            : t('row.install')}
-      </Button>
-      <CatalogInstallConfirmation server={server} open={open} setOpen={setOpen} />
-    </>
   )
 }
 

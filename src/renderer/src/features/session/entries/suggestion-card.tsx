@@ -43,7 +43,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { ConnectButton } from '@renderer/features/marketplace/connect'
 import { useConnection } from '@renderer/features/marketplace/hooks'
-import { InstallButton } from '@renderer/features/marketplace/listing'
+import { InstallButton } from '@renderer/features/marketplace/install'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
