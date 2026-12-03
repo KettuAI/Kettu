@@ -169,9 +169,10 @@ export class RemoteRegions {
       main: options.main,
       keys: options.keys,
       saved,
-      fetchList: async (url, etag) => {
+      fetchList: async (url, etag, pin) => {
         const response = await relayRequest(url, {
           headers: etag ? { 'if-none-match': etag } : {},
+          ...(pin ? { pin } : {}),
           timeoutMs: REQUEST_TIMEOUT_MS,
         })
         return {
@@ -179,6 +180,23 @@ export class RemoteRegions {
           etag: response.header('etag'),
           body: jsonOf(response.text),
         }
+      },
+      fallbackUrls: () => {
+        const regions = (this.source.list?.regions ?? []).filter(
+          (region) => region.state === 'active' && region.url !== options.main,
+        )
+        return regions
+          .map((region, order) => ({ region, order, rtt: this.times.rtt(region) }))
+          .sort((a, b) => {
+            if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) return a.rtt - b.rtt
+            if (a.rtt === null && b.rtt !== null) return 1
+            if (a.rtt !== null && b.rtt === null) return -1
+            return a.order - b.order
+          })
+          .map(({ region }) => ({
+            url: region.url,
+            ...(region.pin ? { pin: region.pin } : {}),
+          }))
       },
       save: (next) => files.regions.save({ version: 1, saved: next }),
       changed: () => this.listChanged(),
@@ -320,7 +338,9 @@ export class RemoteRegions {
 
   /** What the main relay offers is known: the list to read, and where the tokens may go. */
   private featuresRead(): void {
-    if (this.running && this.features?.includes(REGIONS_FEATURE)) this.source.start()
+    if (this.running && (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null)) {
+      this.source.start()
+    }
     this.replan()
   }
 
@@ -601,17 +621,30 @@ export class RemoteRegions {
     }
     const own = this.source.list
     if (!own) return null
+    const ownById = new Map(
+      own.regions
+        .filter((region) => region.state === 'active')
+        .map((region) => [region.id, region]),
+    )
     const newest = this.source.serial.current
     const preferred = [...this.preferences.values()]
-      .filter((preference) => preference.serial >= newest)
       .sort((a, b) => b.seenAt - a.seenAt)
-      .flatMap((preference) => preference.regions)
+      .flatMap((preference) =>
+        preference.ids.flatMap((id) => {
+          // Resolve against the host's current verified list first so unrelated serial bumps do
+          // not wipe 30-day offline device preferences (and always pick up rotated URLs/pins).
+          const current = ownById.get(id)
+          if (current) return [current]
+          if (preference.serial < newest) return []
+          const forwarded = preference.regions.find((region) => region.id === id)
+          return forwarded ? [forwarded] : []
+        }),
+      )
     return hostRegions({
       main: this.options.main,
       own,
       preferred,
       hostRtt: (region) => this.hostRtt(region),
-      selected: this.selectedRegions,
     })
   }
 
@@ -713,6 +746,41 @@ export class RemoteRegions {
   ranked(hostId: string): RankedRegion[] | null {
     if (this.options.relayToken() === null) return null
     return this.devices.ranked(hostId)
+  }
+
+  /**
+   * Active official regions from the verified signed list (including bare-IP pinned nodes with
+   * their verified pins), sorted non-drained first, then measured device RTT ascending, then list
+   * order. Empty while no relay token is held so access tokens never go to pinned IP nodes.
+   */
+  activeRegions(): RankedRegion[] {
+    if (!this.listUsable) return []
+    const list = this.source.list
+    if (!list) return []
+    const entries = list.regions
+      .filter((region) => region.state === 'active')
+      .map((region, order) => ({
+        region: {
+          id: region.id,
+          url: region.url,
+          ...(region.name !== undefined ? { name: region.name } : {}),
+          ...(region.names ? { names: region.names } : {}),
+          ...(region.pin ? { pin: region.pin } : {}),
+          rtt: this.times.rtt(region),
+        } satisfies RankedRegion,
+        drained: this.devices.isDrained(region.url),
+        order,
+      }))
+    entries.sort((a, b) => {
+      if (a.drained !== b.drained) return a.drained ? 1 : -1
+      const x = a.region.rtt
+      const y = b.region.rtt
+      if (x !== null && y !== null && x !== y) return x - y
+      if (x === null && y !== null) return 1
+      if (x !== null && y === null) return -1
+      return a.order - b.order
+    })
+    return entries.map(({ region }) => region)
   }
 
   /** What this device tells a host: its fastest regions, once timed; only with a relay token. */

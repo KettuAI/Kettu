@@ -44,10 +44,10 @@ const NOTICE_KEY = 'kettu.notice'
 const RELAY_TIMEOUT_MS = 15_000
 
 /** This relay, the page's own origin, which is the only one it dials. */
-const origin = location.origin
+const pageOrigin = (): string => (typeof location !== 'undefined' ? location.origin : '')
 
 /** The hosts are kept apart for each relay a browser opened the page of. */
-const recordKey = `relay:${origin}`
+const recordKey = (): string => `relay:${pageOrigin()}`
 
 function localStore(): Storage | null {
   try {
@@ -67,15 +67,21 @@ function takeNotice(): PairingNotice {
   }
 }
 
+/** Whether a host's relay (official/legacy `urls` or dual-relay `own`) targets `targetOrigin`. */
+export function isRelayAtOrigin(relay: HostRelay, targetOrigin: string): boolean {
+  const normalized = relayOrigin(targetOrigin) ?? targetOrigin
+  if (relay.own && relayOrigin(relay.own.url) === normalized) return true
+  return relay.urls.some((url) => relayOrigin(url) === normalized)
+}
+
 /** Whether a host's relay is this one, the only relay this page reaches. */
-const throughHere = (relay: HostRelay): boolean =>
-  relay.urls.some((url) => relayOrigin(url) === origin)
+const throughHere = (relay: HostRelay): boolean => isRelayAtOrigin(relay, pageOrigin())
 
 /** Dials the host through this relay; a relay the owner runs takes no token. */
 function dialHere(relay: HostRelay): Dial {
   return async () => {
     const result = await dialRelay({
-      relays: [origin],
+      relays: [pageOrigin()],
       id: relay.id,
       token: null,
       openSocket: (url) => new WebSocket(url),
@@ -95,7 +101,7 @@ export async function startRelayPage(base: RelayPageBase): Promise<void> {
     location.pathname === BROWSER_PAIRING_PATH ? parseBrowserPairingLink(location.href) : null
   const [device, hosts] = await Promise.all([
     loadDevice().catch(() => null),
-    loadHosts(recordKey).catch((): AccountHosts => ({ hosts: [], current: null })),
+    loadHosts(recordKey()).catch((): AccountHosts => ({ hosts: [], current: null })),
   ])
   const host = currentHost(hosts)
   if (payload || !host || !device) return showPairing(base, device, hosts, payload)
@@ -146,7 +152,7 @@ async function showPairing(
     const next = withHost(hosts, added)
     const kept: WebDevice = { key, host: null }
     await saveDevice(kept)
-    await saveHosts(recordKey, next)
+    await saveHosts(recordKey(), next)
     void keepStorage()
     // The code is spent; the address alone opens the app from now on.
     history.replaceState(null, '', '/')
@@ -170,7 +176,7 @@ async function showApp(
   let shown = host
   const keep = (next: AccountHosts): void => {
     kept = next
-    void saveHosts(recordKey, next).catch((error: unknown) =>
+    void saveHosts(recordKey(), next).catch((error: unknown) =>
       console.error('Could not keep the hosts', error),
     )
   }

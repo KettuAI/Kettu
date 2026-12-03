@@ -195,10 +195,19 @@ export class RelayToken {
       let relay: Expiring | null = null
       let failed = false
       if (access && this.options.exchange) {
-        relay = await this.options.exchange(access.token).catch(() => {
-          failed = true
-          return null
-        })
+        const checkNow = this.now()
+        const existingFresh =
+          this.relay !== null &&
+          this.relay.token !== refused &&
+          this.relay.expiresAt - checkNow > RELAY_TOKEN_RENEW_MS
+        if (existingFresh) {
+          relay = this.relay
+        } else {
+          relay = await this.options.exchange(access.token).catch(() => {
+            failed = true
+            return null
+          })
+        }
       }
       this.reading = null
       if (this.stopped) return
@@ -208,22 +217,19 @@ export class RelayToken {
         this.send(null, null)
         return
       }
+      const now = this.now()
       if (!access) {
-        this.relay = null
+        if (this.relay && (this.relay.token === refused || this.relay.expiresAt <= now)) {
+          this.relay = null
+        }
         this.pendingRefused = null
-        // Service could not be reached: keep `sentCredential` as what the remote host still holds
-        // so a later 4401 once the network returns still triggers recovery.
+        // Service could not be reached: keep `sentCredential` and any non-expired relay token
+        // so a later retry or 4401 once the network returns still recovers cleanly.
         return this.schedule(RETRY_MS, refused)
       }
-      const now = this.now()
-      // Without a new relay token, keep the one sent before while it lasts unless it was just
-      // refused; else fall back to the access token, which the main relay alone still takes.
-      if (
-        failed &&
-        this.relay &&
-        this.relay.token !== refused &&
-        this.relay.expiresAt - now > MIN_WAIT_MS
-      ) {
+      // Without a new relay token, keep the one sent before until it actually expires unless it
+      // was just refused; else fall back to the access token, which the main relay alone takes.
+      if (failed && this.relay && this.relay.token !== refused && this.relay.expiresAt > now) {
         relay = this.relay
       }
       this.relay = relay
@@ -232,7 +238,9 @@ export class RelayToken {
         access.expiresAt - now,
         relay ? relay.expiresAt - RELAY_TOKEN_RENEW_MS - now : Infinity,
       )
-      this.schedule(failed ? RETRY_MS : Math.max(MIN_WAIT_MS, renew))
+      const retryWait =
+        failed && relay ? Math.min(RETRY_MS, Math.max(1, relay.expiresAt - now)) : RETRY_MS
+      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, renew))
       const pending = this.pendingRefused
       this.pendingRefused = null
       if (pending !== null && pending === this.sentCredential?.token) {

@@ -53,8 +53,10 @@ import {
 } from '@shared/remote/host-admin'
 import {
   hostDisplayName,
+  parseClientRelayNodes,
   parseHostPairingState,
   parseHostStatus,
+  type ClientRelayNodes,
   type HostPairingState,
   type HostStatus as KnownHostStatus,
   type SshAddress,
@@ -254,6 +256,7 @@ export class Hosts {
   private readonly pluginHost: PluginHost
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
+  private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
   private nextHostPair = 1
@@ -273,6 +276,8 @@ export class Hosts {
   private sentLocale: Locale
   /** The relay, as the remote host was last told, in JSON. */
   private sentRelay: string | null = null
+  /** The client relay preference, as the remote host was last told. */
+  private sentRelayPreference: string | null = null
   private resetting: Promise<void> | null = null
   private sshPort: number | null
   /** The direct settings the remote host was last given, as JSON. */
@@ -567,6 +572,13 @@ export class Hosts {
       onMessage: (message) => this.receiveRemote(message),
       onExit: () => {
         this.setRemoteStatus(null)
+        if (this.relayNodesState) {
+          this.relayNodesState = {
+            ...this.relayNodesState,
+            official: this.relayNodesState.official.map((node) => ({ ...node, inUse: false })),
+            own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
+          }
+        }
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -683,18 +695,29 @@ export class Hosts {
   relayChanged(): void {
     const relay = this.relayInit()
     const sent = JSON.stringify(relay)
-    if (sent === this.sentRelay) return
-    if (
-      this.remote.post({
-        type: 'remote-host:relay',
-        enabled: relay.enabled,
-        own: relay.own,
-        regions: relay.regions,
-      })
-    ) {
-      this.sentRelay = sent
+    if (sent !== this.sentRelay) {
+      if (
+        this.remote.post({
+          type: 'remote-host:relay',
+          enabled: relay.enabled,
+          own: relay.own,
+          regions: relay.regions,
+        })
+      ) {
+        this.sentRelay = sent
+      }
     }
+    this.directChanged()
     for (const listener of [...this.statusListeners]) listener()
+  }
+
+  /** Tells the remote host when the client-side relay preference changed; each start reads it. */
+  relayPreferenceChanged(): void {
+    const preference = this.settings().remote.relayPreference
+    if (preference === this.sentRelayPreference) return
+    if (this.remote.post({ type: 'remote-host:relay-preference', preference })) {
+      this.sentRelayPreference = preference
+    }
   }
 
   /** The account the remote host was last told of, which each start reads anew. */
@@ -984,6 +1007,7 @@ export class Hosts {
       this.directChanged()
       this.terminalChanged()
       this.relayChanged()
+      this.relayPreferenceChanged()
       this.discoverableChanged()
       const name = this.hostName()
       if (name !== this.sentHostName && this.remote.post({ type: 'remote-host:host-name', name })) {
@@ -1101,9 +1125,14 @@ export class Hosts {
     this.remote.post({ type: 'remote-host:pair-answer', codeId, add, name })
   }
 
-  /** 返回本 daemon 当前已配对的出向远端主机列表。 */
+  /** Outbound paired hosts reported by the remote host. */
   knownHosts(): KnownHostStatus[] {
     return [...this.remoteHosts]
+  }
+
+  /** Client-side relay selection snapshot from the remote host, when reported. */
+  relayNodes(): ClientRelayNodes | undefined {
+    return this.relayNodesState
   }
 
   /** 统计已配对且未移除的出向远端主机总数与当前在线数。 */
@@ -1260,10 +1289,11 @@ export class Hosts {
     return this.remoteStatus?.direct ?? null
   }
 
-  /** The direct connections as the remote host applies them, held on while no relay is used. */
+  /** The direct connections as the remote host applies them, held on while no relay is usable. */
   private direct(): DirectSettings {
     const { direct, relay, ownRelayEnabled, ownRelay } = this.settings().remote
-    const relayUsed = (relay && this.options.signedIn()) || (ownRelayEnabled && ownRelay !== null)
+    const hasOwn = ownRelayEnabled && ownRelay !== null && this.options.accessKey() !== null
+    const relayUsed = (relay && this.options.signedIn()) || hasOwn
     return relayUsed ? direct : { ...direct, enabled: true }
   }
 
@@ -1539,11 +1569,14 @@ export class Hosts {
   private initRelay(): RelayInit {
     const relay = this.relayInit()
     this.sentRelay = JSON.stringify(relay)
+    const preference = this.settings().remote.relayPreference
+    this.sentRelayPreference = preference
     return {
       url: this.options.relayUrl,
       enabled: relay.enabled,
       own: relay.own,
       regions: relay.regions,
+      preference,
       token: this.token,
       relayToken: this.relayToken,
       ...(this.relayKey ? { key: this.relayKey } : {}),
@@ -1620,6 +1653,10 @@ export class Hosts {
               return host ? [host] : []
             })
           : []
+        if (message.relayNodes !== undefined) {
+          const parsedNodes = parseClientRelayNodes(message.relayNodes)
+          if (parsedNodes) this.relayNodesState = parsedNodes
+        }
         this.setRemoteHosts(parsed)
         break
       }

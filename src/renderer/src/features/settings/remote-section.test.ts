@@ -303,6 +303,15 @@ describe('Remote access settings UI trust boundary', () => {
       expect(html).toContain('Change…')
       expect(html).toContain('Replace…')
       expect(html).not.toContain('can only be changed on')
+      // Host-side relay regions are automatic and read-only (no manual checkboxes or radios).
+      const regionsRow = html.slice(
+        html.indexOf('data-setting-row="relay-regions"'),
+        html.indexOf('data-setting-row="own-relay"'),
+      )
+      expect(regionsRow).toContain('Guangzhou')
+      expect(regionsRow).not.toContain('role="checkbox"')
+      expect(regionsRow).not.toContain('role="radio"')
+      expect(regionsRow).toContain('Test speed')
 
       const deviceHtml = renderDevicePage(localScope, OTHER_DEVICE_ID)
       expect(deviceHtml).toContain('Remove')
@@ -313,10 +322,11 @@ describe('Remote access settings UI trust boundary', () => {
       const scope = makeScope('remote-mac', makeHostInfo({ remoteSwitch: true }))
       const html = renderRemoteSection(scope)
 
-      // Host name remains editable and official relay regions stay measurable/selectable.
+      // Host name remains editable and official relay regions stay readable/measurable (read-only).
       expect(html).toContain('value="Studio Mac"')
       expect(html).toContain('Guangzhou')
-      expect(html).toContain('role="checkbox"')
+      expect(html).not.toContain('role="checkbox"')
+      expect(html).not.toContain('role="radio"')
 
       // Security-sensitive controls are strictly read-only: no switches, no pairing, no reset, no direct/own-relay editors.
       expect(html).not.toContain('role="switch"')

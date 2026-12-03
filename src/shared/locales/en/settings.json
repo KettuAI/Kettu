@@ -2265,7 +2265,7 @@
       "computer": {
         "added": "Added",
         "remoteOff": "Remote access off",
-        "remoteOffHint": "Remote access is off on it, or it is hidden from this account’s devices. Turn it on in its Settings › Remote access.",
+        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote access.",
         "lastSeen": "Last seen {{ago}}"
       },
       "refresh": "Refresh",
@@ -2758,6 +2758,12 @@
         "kettuBody_web_one": "1 offline device won’t automatically follow the switch to the Kettu relay. It will need a direct connection to {{host}} on the same network, or a new pairing link pasted on that device.",
         "kettuBody_web_other": "{{count}} offline devices won’t automatically follow the switch to the Kettu relay. They will need a direct connection to {{host}} on the same network, or a new pairing link pasted on each device.",
         "kettuConfirm": "Switch to Kettu relay",
+        "ownOnlyTitle": "Turn off the Kettu relay?",
+        "ownOnlyBody_one": "1 offline device may only know the Kettu relay and won’t follow automatically. It will need a direct connection to this computer on the same network, or a new pairing link pasted on that device.",
+        "ownOnlyBody_other": "{{count}} offline devices may only know the Kettu relay and won’t follow automatically. They will need a direct connection to this computer on the same network, or a new pairing link pasted on each device.",
+        "ownOnlyBody_web_one": "1 offline device may only know the Kettu relay and won’t follow automatically. It will need a direct connection to {{host}} on the same network, or a new pairing link pasted on that device.",
+        "ownOnlyBody_web_other": "{{count}} offline devices may only know the Kettu relay and won’t follow automatically. They will need a direct connection to {{host}} on the same network, or a new pairing link pasted on each device.",
+        "ownOnlyConfirm": "Turn off Kettu relay",
         "offlineTitle_one": "1 offline device won’t follow automatically",
         "offlineTitle_other": "{{count}} offline devices won’t follow automatically",
         "offlineBody_one": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to this computer on the same network, or a new pairing link pasted on the device.",

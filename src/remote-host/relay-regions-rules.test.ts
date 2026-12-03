@@ -18,13 +18,15 @@ const answers = vi.hoisted(() => ({
   pingRtt: {} as Record<string, number>,
   pings: [] as string[],
   onPing: null as ((url: string) => Promise<void> | void) | null,
+  failMain: false,
+  regionRequests: [] as { url: string; pin?: string }[],
 }))
 
 vi.mock('./relay-net', () => ({
   jsonOf: (text: string) => JSON.parse(text) as unknown,
   relayRequest: async (
     url: string,
-    request: { method?: string; headers?: Record<string, string>; body?: string },
+    request: { method?: string; headers?: Record<string, string>; body?: string; pin?: string },
   ) => {
     const { origin, pathname } = new URL(url)
     const reply = (status: number, body: unknown = null) => ({
@@ -32,10 +34,16 @@ vi.mock('./relay-net', () => ({
       header: (name: string) => (name === 'etag' ? '"42"' : null),
       text: JSON.stringify(body),
     })
+    if (answers.failMain && origin === vectors.regions.main) {
+      throw new Error('main relay unreachable')
+    }
     if (pathname === '/v1') {
       return reply(200, { relay: 'kettu', protocol: 1, regions: [], features: answers.features })
     }
-    if (pathname === '/v1/regions') return reply(200, answers.signedList ?? vectors.regions.signed)
+    if (pathname === '/v1/regions') {
+      answers.regionRequests.push({ url, pin: request.pin })
+      return reply(200, answers.signedList ?? vectors.regions.signed)
+    }
     if (pathname === '/v1/ping') {
       answers.pings.push(origin)
       await answers.onPing?.(origin)
@@ -103,6 +111,8 @@ afterEach(async () => {
   answers.pingRtt = {}
   answers.pings.length = 0
   answers.onPing = null
+  answers.failMain = false
+  answers.regionRequests.length = 0
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -232,6 +242,87 @@ describe('the remote host’s relay regions', () => {
     // the device to send it again from its own newer list.
     await t.regions.preferred(OTHER, { type: 'relay.prefer', regions: [], list: signedList(44) })
     expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+  })
+
+  it('preserves offline device preferences across unrelated serial bumps when still active in own list', async () => {
+    const LA = 'https://la-1.relay.kettu.sh'
+    const HK = 'https://hk-1.relay.kettu.sh'
+    const GZ = 'https://203.0.113.8:7443'
+    const SH = 'https://203.0.113.7:7443'
+    const PIN_OLD = vectors.regions.list.regions[1]!.pin!
+    const PIN_NEW = 'Q'.repeat(43)
+    const now = Date.now()
+
+    const list10 = signedList(10, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'la-1', name: 'Los Angeles', url: LA, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+      { id: 'gz-1', name: 'Guangzhou', url: GZ, pin: PIN_OLD, state: 'active' },
+      { id: 'sh-1', name: 'Shanghai', url: SH, pin: PIN_OLD, state: 'active' },
+    ])
+    answers.signedList = list10
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      now: () => now,
+    })
+    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'la-1', 'hk-1'])
+
+    // Offline phone prefers gz-1 (with old pin on serial 10).
+    await t.regions.preferred(DEVICE, { type: 'relay.prefer', regions: ['gz-1'], list: list10 })
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'la-1', 'hk-1', 'gz-1'])
+
+    // Host refreshes to serial 11: unrelated node added and gz-1 rotated its certificate pin,
+    // while sh-1 became a probe region.
+    answers.signedList = signedList(11, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'la-1', name: 'Los Angeles', url: LA, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+      { id: 'gz-1', name: 'Guangzhou', url: GZ, pin: PIN_NEW, state: 'active' },
+      { id: 'sh-1', name: 'Shanghai', url: SH, pin: PIN_NEW, state: 'probe' },
+      { id: 'tyo-1', name: 'Tokyo', url: 'https://tyo-1.relay.kettu.sh', state: 'active' },
+    ])
+    await t.regions.source.refresh()
+
+    // gz-1 survives the serial bump and picks up the rotated pin from own.regions.
+    const latest = t.plans.at(-1)!
+    expect(latest.map((r) => r.id)).toEqual(['main', 'la-1', 'hk-1', 'gz-1'])
+    expect(latest.find((r) => r.id === 'gz-1')?.pin).toBe(PIN_NEW)
+
+    // activeRegions() returns verified active regions with pins only while relayToken is held.
+    expect(t.regions.activeRegions().find((r) => r.id === 'gz-1')?.pin).toBe(PIN_NEW)
+    expect(t.regions.activeRegions().some((r) => r.id === 'sh-1')).toBe(false)
+    t.setRelayToken(null)
+    expect(t.regions.activeRegions()).toEqual([])
+  })
+
+  it('refreshes the signed region list from cached pinned regional nodes when main is unreachable', async () => {
+    const SH = 'https://203.0.113.7:7443'
+    const PIN = vectors.regions.list.regions[1]!.pin!
+    const now = Date.now()
+    const list42 = signedList(42, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'sh-1', name: 'Shanghai', url: SH, pin: PIN, state: 'active' },
+    ])
+    answers.signedList = list42
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      now: () => now,
+    })
+    await expect.poll(() => t.regions.source.list?.serial).toBe(42)
+
+    // Now main becomes unreachable and serial bumps to 43 on the regional node.
+    answers.failMain = true
+    answers.regionRequests.length = 0
+    answers.signedList = signedList(43, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'sh-1', name: 'Shanghai', url: SH, pin: PIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: 'https://hk-1.relay.kettu.sh', state: 'active' },
+    ])
+    await t.regions.source.refresh()
+    expect(t.regions.source.list?.serial).toBe(43)
+    expect(answers.regionRequests).toContainEqual({ url: `${SH}/v1/regions`, pin: PIN })
   })
 
   it('reports the day before once, with the relay token, to a main relay that takes reports', async () => {
@@ -372,11 +463,10 @@ describe('the remote host’s relay regions', () => {
       'zh-CN': '广州',
     })
 
-    // Manual selection overrides automatic RTT picks and keeps main as baseline.
+    // Legacy manual selection is ignored so host planning stays automatic and never fights clients.
     t.regions.setSelectedRegions(['hk-1'])
-    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1'])
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'gz-1', 'sh-1'])
 
-    // Clearing manual selection returns to automatic mode.
     t.regions.setSelectedRegions(null)
     expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'gz-1', 'sh-1'])
 

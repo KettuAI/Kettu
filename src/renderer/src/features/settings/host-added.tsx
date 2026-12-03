@@ -2,7 +2,8 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
-import { changeHost, platformName, routeName, routeText } from './host-text'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { changeHost, mainRelayOrigin, platformName, routeName, routeText } from './host-text'
 import { SetButton } from './controls'
 import { DeviceTile, HostIcon } from './remote-parts'
 import {
@@ -35,6 +36,7 @@ export function Added({
   onDone: () => void
 }) {
   const { t } = useTranslation('settings')
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const displayName = hostDisplayName(host)
   const [name, setName] = useState(host.deviceName)
   const [busy, setBusy] = useState(false)
@@ -63,7 +65,7 @@ export function Added({
               {[
                 platformName(host.platform),
                 host.version.trim() ? t('hosts.version', { version: host.version.trim() }) : null,
-                updated ? routeText(t, host) : routeName(t, host),
+                updated ? routeText(t, host, mainRelayUrl) : routeName(t, host),
               ]
                 .filter((part): part is string => !!part)
                 .join(' \u00b7 ')}

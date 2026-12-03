@@ -194,7 +194,7 @@ describe('the regions a host signs in to', () => {
     ).toEqual(['main', 'gz-1', 'la-1'])
   })
 
-  it('uses explicit selected regions in manual mode without device preference overrides', () => {
+  it('ignores legacy host selected regions so automatic planning never blocks device preferences', () => {
     const own: RegionList = {
       serial: 1,
       issuedAt: 1000,
@@ -210,44 +210,65 @@ describe('the regions a host signs in to', () => {
       ],
       stun: [],
     }
-    const manual = hostRegions({
+    // Even when legacy `selected` is passed, planning stays purely automatic: main + fastest
+    // OWN_REGIONS + device preferred regions up to MAX_REGIONS.
+    const picked = hostRegions({
       main: MAIN,
       own,
-      preferred: [region('hk-1'), region('bj-1')],
+      preferred: [region('gz-1'), region('bj-1')],
       draining: new Set(['https://bj-1.relay.kettu.sh']),
-      hostRtt: (r) => (r.id === 'hk-1' ? 10 : 90),
-      selected: ['main', 'gz-1', 'bj-1', 'probe-1', 'missing', 'sh-1', 'gz-1'],
+      hostRtt: (r) => (r.id === 'hk-1' ? 10 : r.id === 'sh-1' ? 20 : 90),
+      selected: ['r1', 'r2'],
     })
-    expect(manual.map((r) => r.id)).toEqual(['main', 'gz-1', 'sh-1'])
+    expect(picked.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1', 'gz-1'])
 
-    // Caps manual selection at MAX_REGIONS (8 total including main).
+    // Caps total regions at MAX_REGIONS (8 including main).
     const capped = hostRegions({
       main: MAIN,
       own,
-      preferred: [],
-      selected: ['gz-1', 'sh-1', 'hk-1', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6'],
+      preferred: ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'gz-1'].map((id) => region(id)),
+      hostRtt: (r) => (r.id === 'hk-1' ? 10 : r.id === 'sh-1' ? 20 : 90),
     })
-    expect(capped.map((r) => r.id)).toEqual([
-      'main',
-      'gz-1',
-      'sh-1',
-      'hk-1',
-      'r1',
-      'r2',
-      'r3',
-      'r4',
-    ])
+    expect(capped.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1', 'r1', 'r2', 'r3', 'r4', 'r5'])
+  })
+})
 
-    // Empty or null selection falls back to automatic mode.
-    expect(
-      hostRegions({
-        main: MAIN,
-        own,
-        preferred: [],
-        hostRtt: (r) => (r.id === 'gz-1' ? 15 : r.id === 'sh-1' ? 20 : 100),
-        selected: [],
-      }).map((r) => r.id),
-    ).toEqual(['main', 'gz-1', 'sh-1'])
+describe('RegionSource fallback fetching', () => {
+  it('falls back to cached regional nodes with verified pins and rejects forged fallback lists', async () => {
+    const SH = 'https://203.0.113.7:7443'
+    const HK = 'https://hk-1.relay.kettu.sh'
+    const PIN = v.list.regions[1]!.pin!
+    const requests: { url: string; etag: string | null; pin?: string }[] = []
+    let changed = 0
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      fallbackUrls: () => [{ url: HK }, { url: SH, pin: PIN }],
+      fetchList: async (url, etag, pin) => {
+        requests.push({ url, etag, pin })
+        if (url.startsWith(MAIN)) throw new Error('main blocked')
+        if (url.startsWith(HK)) {
+          // Return an invalid signature from the first fallback: must be rejected.
+          return { status: 200, etag: null, body: v.refused.badSignature }
+        }
+        return { status: 200, etag: '"42"', body: v.signed }
+      },
+      changed: () => {
+        changed++
+      },
+      log: () => {},
+    })
+    source.start()
+    await source.refresh()
+    source.stop()
+
+    expect(requests).toEqual([
+      { url: `${MAIN}/v1/regions`, etag: null, pin: undefined },
+      { url: `${HK}/v1/regions`, etag: null, pin: undefined },
+      { url: `${SH}/v1/regions`, etag: null, pin: PIN },
+    ])
+    expect(source.list).toEqual(v.list)
+    expect(changed).toBe(1)
   })
 })
 

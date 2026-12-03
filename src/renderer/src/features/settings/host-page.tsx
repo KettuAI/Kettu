@@ -43,6 +43,7 @@ import {
   configuredRelay,
   hostVersionText,
   isOlderHostVersion,
+  mainRelayOrigin,
   nextHostDisplayName,
   platformName,
   routeName,
@@ -362,7 +363,8 @@ function DeviceNameField({ host }: { host: HostStatus }) {
 /** The relay configured for a non-SSH host, shown whether the host is online or offline. */
 function ConfiguredRelayText({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
-  const configured = configuredRelay(host)
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const configured = configuredRelay(host, mainRelayUrl)
   if (configured.kind === 'none') return t('hosts.via.noRelay')
   if (configured.kind === 'kettu') return t('hosts.via.relay')
   if (configured.kind === 'both') {

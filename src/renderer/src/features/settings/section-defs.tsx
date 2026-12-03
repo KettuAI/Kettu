@@ -100,7 +100,7 @@ import { GroupNote, PageHeader } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
 import { BringSignInsRow, BroughtMoreRow, BroughtSiteRow } from './sign-ins-rows'
 import { HostPage } from './host-page'
-import { hostLine, platformName, webHostLine } from './host-text'
+import { hostLine, mainRelayOrigin, platformName, webHostLine } from './host-text'
 import {
   AccountComputerRow,
   AccountHostRow,
@@ -1437,7 +1437,10 @@ function useDesktopHostsSection(): SectionDef {
     ...(hosts ?? []).map((host): RowDef => ({
       id: host.id,
       setting: 'hosts.hosts',
-      item: { name: hostDisplayName(host), description: hostLine(t, host) },
+      item: {
+        name: hostDisplayName(host),
+        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes)),
+      },
       group: list,
       layout: 'custom',
       render: () => <HostRow host={host} />,

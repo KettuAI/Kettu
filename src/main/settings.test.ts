@@ -1341,7 +1341,7 @@ describe('the relay a host uses', () => {
     expect(() => withOwnRelay(before, { url: 'https://relay.kettu.sh', pin: null })).toThrow()
   })
 
-  it('holds direct connections on with no relay active, and frees them with either relay', () => {
+  it('holds direct connections on with no usable relay active, and frees them with either usable relay', () => {
     const on = structuredClone(DEFAULT_SETTINGS)
     on.remote.enabled = true
     on.remote.direct.enabled = false
@@ -1349,11 +1349,21 @@ describe('the relay a host uses', () => {
       effectiveDirect(
         { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: false } },
         true,
+        false,
       ).enabled,
     ).toBe(true)
     expect(
       effectiveDirect(
         { ...on, remote: { ...on.remote, relay: true, ownRelayEnabled: false } },
+        false,
+        false,
+      ).enabled,
+    ).toBe(true)
+    // Own relay configured and enabled, but missing its access key: direct MUST stay held on.
+    expect(
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
+        false,
         false,
       ).enabled,
     ).toBe(true)
@@ -1362,10 +1372,19 @@ describe('the relay a host uses', () => {
         { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
         false,
       ).enabled,
+    ).toBe(true)
+    // Own relay with its access key present unlocks turning off direct TCP even when signed out.
+    expect(
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
+        false,
+        true,
+      ).enabled,
     ).toBe(false)
     expect(
       effectiveDirect(
         { ...on, remote: { ...on.remote, relay: true, ownRelayEnabled: true, ownRelay: own } },
+        true,
         true,
       ).enabled,
     ).toBe(false)

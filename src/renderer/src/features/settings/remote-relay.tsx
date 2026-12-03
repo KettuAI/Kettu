@@ -1,15 +1,13 @@
 // The relay in Settings › Remote access: its part of the status line, each region of the Kettu
-// relay, speed testing and manual node selection, and the direct connections' switch.
+// relay, speed testing, and the direct connections' switch.
 
 import { useState } from 'react'
 import { AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { MAX_REGIONS } from '@shared/remote/relay'
 import type { RelayRegionStatus } from '@shared/remote/relay-host'
 import { localizedRegionName } from '@shared/remote/relay-regions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -108,16 +106,15 @@ export function DiscoverableSwitch({ label }: { label: string }) {
 }
 
 /**
- * Official relay regions with live status, measured RTT, and automatic vs. manual host selection.
+ * Official relay regions with live status and measured RTT. Host-side region selection is always
+ * automatic so hosts and clients never fight over regions; this list is strictly read-only on
+ * local, remote, and web scopes (speed probing remains available via `MeasureRelays`).
  * Strictly renders localized region labels and never exposes underlying domains, IPs, or ports.
  */
 export function RelayRegions() {
-  const { useRemoteStore, useSettingsStore } = useHostScope()
+  const { useRemoteStore } = useHostScope()
   const { t, i18n } = useTranslation('settings')
   const relay = useRemoteStore((s) => s.status?.relay)
-  const selected = useSettingsStore((s) => s.settings.remote.relayRegions)
-  const canSelect = useHostHas('relayMeasure') !== false
-  const [apply, error] = useApply()
 
   if (relay?.state !== 'on') {
     return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
@@ -130,120 +127,21 @@ export function RelayRegions() {
     return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
   }
 
-  const mainNode = nodes.find((entry) => entry.id === 'main')
-  const regionalNodes = nodes.filter((entry) => entry.id !== 'main')
-  const selectable = canSelect && regionalNodes.length > 0
-  const isAutomatic = selected === null || selected.length === 0
-  const maxManual = MAX_REGIONS - 1
-
-  const toggleRegion = (id: string): void => {
-    if (isAutomatic) {
-      apply({ remote: { relayRegions: [id] } })
-      return
-    }
-    if (selected.includes(id)) {
-      const next = selected.filter((item) => item !== id)
-      apply({ remote: { relayRegions: next.length > 0 ? next : null } })
-      return
-    }
-    if (selected.length >= maxManual) return
-    apply({ remote: { relayRegions: [...selected, id] } })
-  }
-
   const regionLabel = (entry: RelayRegionStatus): string =>
     entry.id === 'main'
       ? t('remote.relay.regionMain')
       : (localizedRegionName(entry.name, entry.names, i18n.language) ??
         t('remote.relay.region', { id: entry.id.toUpperCase() }))
 
-  if (!selectable) {
-    return (
-      <ul className="k-inset k-list">
-        {nodes.map((entry) => (
-          <li key={entry.url} className="k-list__row">
-            <span className="k-list__name">{regionLabel(entry)}</span>
-            <RegionPill relay={entry} />
-          </li>
-        ))}
-      </ul>
-    )
-  }
-
   return (
-    <>
-      <ControlError error={error} wrap />
-      <ul className="k-inset k-list k-relay-nodes">
-        <li className="k-relay-node-item">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={isAutomatic}
-            className="k-list__row k-relay-node"
-            data-selected={isAutomatic || undefined}
-            onClick={() => {
-              if (!isAutomatic) apply({ remote: { relayRegions: null } })
-            }}
-          >
-            <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
-              {isAutomatic && <Icon icon={Tick02Icon} size={11} />}
-            </span>
-            <span className="k-relay-node__text">
-              <span className="k-list__name">{t('remote.relay.auto.name')}</span>
-              <span className="k-relay-node__sub">{t('remote.relay.auto.description')}</span>
-            </span>
-          </button>
+    <ul className="k-inset k-list">
+      {nodes.map((entry) => (
+        <li key={entry.url} className="k-list__row">
+          <span className="k-list__name">{regionLabel(entry)}</span>
+          <RegionPill relay={entry} />
         </li>
-        {mainNode && (
-          <li key={mainNode.url} className="k-relay-node-item">
-            <div className="k-list__row k-relay-node k-relay-node--static">
-              <span className="k-relay-node__check k-relay-node__check--locked" aria-hidden>
-                <Icon icon={Tick02Icon} size={11} />
-              </span>
-              <span className="k-relay-node__text">
-                <span className="k-list__name">{regionLabel(mainNode)}</span>
-                <span className="k-relay-node__sub">{t('remote.relay.alwaysOn')}</span>
-              </span>
-              <RegionPill relay={mainNode} />
-            </div>
-          </li>
-        )}
-        {regionalNodes.map((entry) => {
-          const checked = !isAutomatic && selected.includes(entry.id)
-          const atLimit = !isAutomatic && !checked && selected.length >= maxManual
-          const button = (
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={checked}
-              disabled={atLimit}
-              className="k-list__row k-relay-node"
-              data-selected={checked || undefined}
-              onClick={() => toggleRegion(entry.id)}
-            >
-              <span className="k-relay-node__check" aria-hidden>
-                {checked && <Icon icon={Tick02Icon} size={11} />}
-              </span>
-              <span className="k-list__name">{regionLabel(entry)}</span>
-              <RegionPill relay={entry} />
-            </button>
-          )
-          return (
-            <li key={entry.url} className="k-relay-node-item">
-              {atLimit ? (
-                <Tooltip>
-                  <TooltipTrigger render={<span className="k-relay-node__wrap">{button}</span>} />
-                  <TooltipContent>
-                    {t('remote.relay.maxSelected', { max: maxManual })}
-                  </TooltipContent>
-                </Tooltip>
-              ) : (
-                button
-              )}
-            </li>
-          )
-        })}
-      </ul>
-    </>
+      ))}
+    </ul>
   )
 }
 
