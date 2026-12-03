@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -21,6 +21,7 @@ export function PageChip({
   index,
   count,
   frame,
+  writer,
 }: {
   pageId: string
   name: string
@@ -28,6 +29,8 @@ export function PageChip({
   count: number
   /** The frame opened at reading size, by its name. */
   frame: string | null
+  /** The agent writing on another page, whose mark the chip carries. */
+  writer?: { name: string; mark: ReactNode } | null
 }) {
   const { t } = useTranslation('artifacts')
   const left = useShell().leftCard
@@ -89,6 +92,11 @@ export function PageChip({
           </span>
         ) : (
           <span className="k-pchip__count">{countText}</span>
+        )}
+        {writer && (
+          <span className="k-pchip__writer" title={writer.name}>
+            {writer.mark}
+          </span>
         )}
         <Icon icon={ArrowDown01Icon} size={12} />
       </button>

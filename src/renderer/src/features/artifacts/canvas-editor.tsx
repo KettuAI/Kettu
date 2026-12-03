@@ -90,15 +90,20 @@ import { NOTE_COLOR_VAR } from './canvas-tools'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { useFailedFrames } from './frame-failures'
-import { PieceFault, StageNote, WriterTag } from './viewer-states'
+import { PieceFault, StageNote } from './viewer-states'
+import type { AgentFollow } from './agent-follow-model'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import './canvas-editor.css'
 
 /** What the viewer knows of the canvas besides its document: who writes which frame, and more. */
 export interface CanvasStates {
   /** The frames an agent's running turn holds, which take no direct edit until it ends. */
   held: ReadonlyMap<string, { name: string; mark: ReactNode }>
-  /** The frame an agent's call is writing now, ringed in the writing color. */
-  writing?: { frame: string } | null
+  /**
+   * The frame an agent's call is writing now, ringed in the writing color, and the session writing
+   * it, whose flag stands for it there in place of its pointer.
+   */
+  writing?: { frame: string; session?: string } | null
   /** What a frame not loaded says while the computer is offline, or null while it answers. */
   waitingFor: string | null
   /** Asking the agent: the whole canvas, or to repair a frame that cannot show; null for none. */
@@ -333,6 +338,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   comments,
   compare = null,
   states = null,
+  follow = null,
 }: {
   artifactId: string
   url: string
@@ -376,6 +382,8 @@ export const CanvasEditor = memo(function CanvasEditor({
   /** The version an agent wrote and the one before it, which a frame it changed compares with. */
   compare?: { before: number; after: number } | null
   states?: CanvasStates | null
+  /** The agent writing a frame, which the view tells the place of and follows when asked. */
+  follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
   const doc = canvas.doc
@@ -452,6 +460,8 @@ export const CanvasEditor = memo(function CanvasEditor({
   const layers = useRef<HTMLDivElement[]>([])
   const camera = useRef<Camera>({ x: 0, y: 0, z: 1 })
   const view = useRef<Size>({ width: 0, height: 0 })
+  /** Tells the viewer where the frame an agent writes lies from the view; set once pages are laid out. */
+  const tellSight = useRef<() => void>(() => {})
   const fitted = useRef(false)
   const [measured, setMeasured] = useState(false)
   const atFit = useRef(false)
@@ -545,6 +555,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       ground.style.setProperty('--ce-dots-y', `${y % gap}px`)
     }
     controls.publish({ zoom: z, fitted: atFit.current })
+    tellSight.current()
     syncLive()
     editor?.recomputeAnchor()
   }, [controls, syncLive, artifactId, shownKey, editor])
@@ -880,6 +891,55 @@ export const CanvasEditor = memo(function CanvasEditor({
     revealFrame(page)
   }, [pages, phase, measured, revealFrame])
 
+  // Following an agent's write: each place the viewer asks for is brought into view, on its own
+  // page when it is on another; and the viewer is told where the frame lies, for its chip.
+  const writingFrame = follow?.writing.place?.kind === 'frame' ? follow.writing.place.id : null
+  const onSight = follow?.onSight
+  tellSight.current = () => {
+    if (!onSight) return
+    const page = writingFrame ? doc?.pages.find((p) => p.id === writingFrame) : undefined
+    if (!doc || !page) return onSight(null, null)
+    if (page.canvas !== shownKey) {
+      return onSight('away', doc.canvases.find((c) => c.id === page.canvas)?.name ?? null)
+    }
+    const placed = pages.find((p) => p.id === page.id)
+    if (focused || !placed || !measured) {
+      return onSight(!focused || focused === page.id ? 'in' : 'away', page.name)
+    }
+    const { x, y, z } = camera.current
+    const { width, height } = view.current
+    const box = { left: x + placed.x * z, top: y + placed.y * z }
+    const right = box.left + placed.width * z
+    const bottom = box.top + placed.height * z
+    const sight =
+      bottom < top
+        ? 'above'
+        : box.top > height
+          ? 'below'
+          : right < leftRoom || box.left > width - rightRoom
+            ? 'away'
+            : 'in'
+    onSight(sight, page.name)
+  }
+  useEffect(() => tellSight.current(), [writingFrame, shownKey, pages, focused, measured, onSight])
+  const followReveal = follow?.reveal ?? ''
+  useEffect(() => {
+    if (!followReveal || !writingFrame || !doc) return
+    const page = doc.pages.find((p) => p.id === writingFrame)
+    if (!page) return
+    if (page.canvas !== shownKey || (focused && focused !== page.id)) {
+      revealAsked.current = page.id
+      setViewerState(artifactId, { page: page.canvas, selection: [], opened: null })
+      return
+    }
+    const placed = pages.find((p) => p.id === page.id)
+    if (placed && !focused) revealFrame(placed)
+    // Only a new ask moves the view; the frame's place alone does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followReveal])
+  const followMoved = useRef(follow?.onMoved)
+  followMoved.current = follow?.following ? follow.onMoved : undefined
+
   // Reload loads every live page again, in place.
   const [mountedAt] = useState(reloads)
   useEffect(() => {
@@ -902,6 +962,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (!el) return
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault()
+      followMoved.current?.()
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.current.height : 1
       const current = camera.current
       const zooming = event.ctrlKey || event.metaKey
@@ -1128,6 +1189,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (!held.moved && Math.hypot(sx - held.sx, sy - held.sy) > DRAG_SLOP) {
       held.moved = true
       setPanning(true)
+      followMoved.current?.()
       if (focused) {
         leaveInPlace.current = true
         setFocused(null)
@@ -1358,13 +1420,6 @@ export const CanvasEditor = memo(function CanvasEditor({
                   width: p.width,
                 }}
               >
-                {states?.held.get(p.id) && (
-                  <WriterTag
-                    className="k-ce-label__writer"
-                    mark={states.held.get(p.id)!.mark}
-                    name={states.held.get(p.id)!.name}
-                  />
-                )}
                 <span className="k-ce-label__name">{p.name}</span>
                 {hovered === p.id && !acted && (
                   <span className="k-ce-label__size">{`${p.width} × ${p.height}`}</span>
@@ -1393,6 +1448,12 @@ export const CanvasEditor = memo(function CanvasEditor({
                       setSelection([p.id])
                       toggleTweaks(true)
                     }}
+                  />
+                )}
+                {states?.held.get(p.id) && (
+                  <FrameFlag
+                    writer={states.held.get(p.id)!}
+                    live={states.writing?.frame === p.id}
                   />
                 )}
               </div>
@@ -1476,7 +1537,7 @@ export const CanvasEditor = memo(function CanvasEditor({
           <div className="ui-agc k-ce-agents">
             {agents.map((agent) => {
               const at = pointerAt(agent)
-              if (!at) return null
+              if (!at || states?.writing?.session === agent.sessionId) return null
               return (
                 <div key={agent.sessionId}>
                   {at.box && agent.doing === 'write' && (
@@ -2126,5 +2187,27 @@ function PagerDock({
         <Kbd>Esc</Kbd>
       </DockButton>
     </ViewerSlot>
+  )
+}
+
+/**
+ * The name flag of the agent writing a frame, on the frame's top right edge after its label's
+ * marks: the turn's dots while its call writes the frame, its mark and name.
+ */
+function FrameFlag({
+  writer,
+  live,
+}: {
+  writer: { name: string; mark: ReactNode }
+  live: boolean
+}) {
+  return (
+    <span className="k-agf-flag k-ce-label__flag" data-idle={live ? undefined : ''}>
+      {live && <TurnDots phase="working" className="text-(--on-fill)" />}
+      <span aria-hidden className="k-agf-mark">
+        {writer.mark}
+      </span>
+      {writer.name}
+    </span>
   )
 }

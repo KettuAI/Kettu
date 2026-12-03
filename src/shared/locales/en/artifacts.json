@@ -282,6 +282,7 @@
     "follow": {
       "writing": "{{agent}} is writing",
       "writingIn": "{{agent}} is writing in <b>{{place}}</b>",
+      "writingOn": "{{agent}} is writing on <b>{{place}}</b>",
       "follow": "Follow",
       "following": "Following <b>{{agent}}</b>",
       "stop": "Stop",

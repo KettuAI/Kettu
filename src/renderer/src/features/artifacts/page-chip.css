@@ -173,3 +173,16 @@
   background: var(--bg-selected);
   color: var(--text-primary);
 }
+
+/* An agent writing on another page: its mark in a ring of the writing color. */
+.k-pchip__writer {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 1.5px var(--artifact-writing);
+  color: var(--artifact-writing);
+}

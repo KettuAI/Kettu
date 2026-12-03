@@ -801,14 +801,30 @@
   animation: none;
 }
 
-/* An agent writing a frame: its edge and its tag in the one orange. */
-.k-ce-label__writer {
+/* An agent writing a frame: its flag hangs on the frame's top right edge, after the label's marks,
+   at the screen's size; it shows even where the frame is too narrow for its name. */
+.k-ce-label > .k-ce-label__flag {
+  position: relative;
+  align-self: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0 -2px -3px auto;
+  gap: 5px;
+  border-radius: 6px 6px 0 0;
+  box-shadow: none;
+  visibility: visible;
+  zoom: var(--unscale);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-ce-label > .k-ce-label__mark ~ .k-ce-label__flag,
+.k-ce-label > .k-ce-label__changed ~ .k-ce-label__flag,
+.k-ce-label > .k-ce-acts ~ .k-ce-label__flag {
+  margin-left: 0;
+}
+.k-ce-label__flag .k-agf-mark :is(svg, img) {
   flex: none;
-  height: calc(18px * var(--unscale));
-  padding: 0 calc(6px * var(--unscale)) 0 calc(4px * var(--unscale));
-  border-radius: calc(5px * var(--unscale));
-  font-size: calc(11px * var(--unscale));
-  gap: calc(3px * var(--unscale));
 }
 /* A frame that cannot show: its words at the screen's size over its place, or only the mark. */
 .k-ce-fault {

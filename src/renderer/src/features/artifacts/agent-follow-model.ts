@@ -2,8 +2,11 @@ import { useCallback, useRef, type ReactNode } from 'react'
 import type { AgentId } from '@shared/agents'
 import type { ArtifactWriting } from '@shared/artifacts'
 
-/** Where the agent's place is from what the view shows; null while it cannot be told. */
-export type AgentSight = 'in' | 'above' | 'below' | null
+/**
+ * Where the agent's place is from what the view shows: in it, above or below it, or elsewhere, as
+ * on another page of a canvas; null while it cannot be told.
+ */
+export type AgentSight = 'in' | 'above' | 'below' | 'away' | null
 
 /**
  * An agent writing the artifact, as a view of one kind draws and follows it: what it writes and
