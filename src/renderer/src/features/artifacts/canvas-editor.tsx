@@ -43,7 +43,6 @@ import {
 import { AgentCursorStyles, AgentPointer } from '@renderer/components/affect/agent-cursors'
 import { Dropdown } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
@@ -98,8 +97,8 @@ import './canvas-editor.css'
 export interface CanvasStates {
   /** The frames an agent's running turn holds, which take no direct edit until it ends. */
   held: ReadonlyMap<string, { name: string; mark: ReactNode }>
-  /** The frame an agent's call is writing now, flagged with its name. */
-  writing?: { frame: string; name: string; mark: ReactNode } | null
+  /** The frame an agent's call is writing now, ringed in the writing color. */
+  writing?: { frame: string } | null
   /** What a frame not loaded says while the computer is offline, or null while it answers. */
   waitingFor: string | null
   /** Asking the agent: the whole canvas, or to repair a frame that cannot show; null for none. */
@@ -1315,7 +1314,6 @@ export const CanvasEditor = memo(function CanvasEditor({
                     </span>
                   </div>
                 )}
-                {states?.writing?.frame === p.id && <WritingFlag writing={states.writing} />}
               </div>
             )
           })}
@@ -2128,18 +2126,5 @@ function PagerDock({
         <Kbd>Esc</Kbd>
       </DockButton>
     </ViewerSlot>
-  )
-}
-
-/** The flag at a frame's top right while an agent's call writes it: its mark, name and dots. */
-function WritingFlag({ writing }: { writing: { name: string; mark: ReactNode } }) {
-  return (
-    <span className="k-ce-agflag" data-unscaled="">
-      <span aria-hidden className="k-ce-agflag__mark">
-        {writing.mark}
-      </span>
-      {writing.name}
-      <TurnDots phase="working" className="k-ce-agflag__dots text-(--on-fill)" />
-    </span>
   )
 }

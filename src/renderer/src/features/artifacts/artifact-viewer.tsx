@@ -1060,7 +1060,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         following={
           followed
             ? {
-                name: followed.name,
+                name: agentName(followed.agentId, followed.hostId),
                 mark: (
                   <AgentMark
                     agent={followed.agentId}
@@ -1164,7 +1164,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       ),
       writing:
         writer && latest && mark && writer.writing?.live && writer.writing.place?.kind === 'frame'
-          ? { frame: writer.writing.place.id, name: writer.name, mark }
+          ? { frame: writer.writing.place.id }
           : null,
       waitingFor,
       ask:
