@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseDeck, type Deck, type SlideElement } from '@shared/artifact-slides'
-import { htmlText, mapPresentation, pptxDeck, type PptxPresentation } from './pptx-import'
+import { htmlText, mapPresentation, type PptxPresentation } from '@shared/pptx-deck'
+import { pptxDeck } from './pptx-import'
 import { slidesPptx } from './pptx'
 
 const PNG = Buffer.from(

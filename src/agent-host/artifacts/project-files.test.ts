@@ -1,11 +1,11 @@
-import { mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { FilesService } from '../files'
 import type { Exec } from '../git/exec'
 import { tempFolder } from '../testing/temp'
-import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData } from './project-files'
+import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData, sameStamp } from './project-files'
 import type { FoundVersion } from './store'
 
 const ID = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
@@ -59,6 +59,7 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
           : `${format} v${version.version.version}`,
       ),
     write: (root, relative, bytes, replace) => files.save(root, relative, bytes, replace),
+    stamp: (root, relative) => files.fileStamp(root, relative),
     scratch: () => options.scratch ?? false,
     changed: () => changed.push(1),
   })
@@ -67,7 +68,10 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
     texts.set(head, text)
     await store.versioned(ID, head)
   }
-  return { base, project, outside, files, store, newVersion, changed }
+  /** Links the file at `file`, which must be there, as opening it does. */
+  const open = async (file: string, sync: boolean) =>
+    store.link(ID, file, sync, await files.fileStamp(project, file))
+  return { base, project, outside, files, store, newVersion, changed, open }
 }
 
 describe('projectFileProblem', () => {
@@ -177,6 +181,7 @@ describe('ArtifactProjectFiles', () => {
       markdown: async () => [],
       office: async () => new Uint8Array(),
       write: async () => {},
+      stamp: async () => null,
       scratch: () => false,
       changed: () => {},
     })
@@ -201,7 +206,7 @@ describe('Office files', () => {
   it('saves a version back over the file it was opened from, in its format', async () => {
     const { project, store, newVersion } = await setup({ type: 'sheet' })
     await writeFile(path.join(project, 'budget.xlsx'), 'original')
-    await store.link(ID, 'budget.xlsx', false)
+    await store.link(ID, 'budget.xlsx', false, null)
     expect(await store.office(ID)).toEqual({
       path: 'budget.xlsx',
       format: 'xlsx',
@@ -218,7 +223,7 @@ describe('Office files', () => {
 
   it('writes every new version once kept in sync, until syncing stops', async () => {
     const { project, store, newVersion } = await setup({ type: 'slides' })
-    await store.link(ID, 'decks/q4.pptx', true)
+    await store.link(ID, 'decks/q4.pptx', true, null)
     await newVersion('ignored')
     expect(await readFile(path.join(project, 'decks/q4.pptx'), 'utf8')).toBe('pptx v2')
     await store.stop(ID)
@@ -229,7 +234,7 @@ describe('Office files', () => {
 
   it('refuses a version of another type than the file holds', async () => {
     const { store } = await setup({ type: 'sheet' })
-    await store.link(ID, 'notes.docx', false)
+    await store.link(ID, 'notes.docx', false, null)
     await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({
       code: 'invalid_params',
     })
@@ -240,10 +245,10 @@ describe('Office files', () => {
     await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({
       code: 'invalid_params',
     })
-    await expect(store.link(ID, '../budget.xlsx', false)).rejects.toMatchObject({
+    await expect(store.link(ID, '../budget.xlsx', false, null)).rejects.toMatchObject({
       code: 'invalid_params',
     })
-    await expect(store.link(ID, 'budget.txt', false)).rejects.toMatchObject({
+    await expect(store.link(ID, 'budget.txt', false, null)).rejects.toMatchObject({
       code: 'invalid_params',
     })
   })
@@ -251,21 +256,82 @@ describe('Office files', () => {
   it('writes a CSV file back with the BOM and line ends it had', async () => {
     const plain = await setup({ type: 'sheet' })
     const lf = Buffer.from('a,b\n1,2\n')
-    await plain.store.link(ID, 'data.csv', false, csvShapeOf(lf))
+    await plain.store.link(ID, 'data.csv', false, null, csvShapeOf(lf))
     await plain.store.saveBack({ id: ID, version: 1 })
     expect(await readFile(path.join(plain.project, 'data.csv'), 'utf8')).toBe('v1,b\n1,2\n')
     const excel = await setup({ type: 'sheet' })
     const crlf = Buffer.from('\uFEFFa,b\r\n1,2\r\n')
-    await excel.store.link(ID, 'data.csv', false, csvShapeOf(crlf))
+    await excel.store.link(ID, 'data.csv', false, null, csvShapeOf(crlf))
     await excel.store.saveBack({ id: ID, version: 1 })
     expect(await readFile(path.join(excel.project, 'data.csv'), 'utf8')).toBe(
       '\uFEFFv1,b\r\n1,2\r\n',
     )
   })
 
+  it('asks before replacing a file changed outside Kettu since it was opened', async () => {
+    const { project, store, newVersion, open } = await setup({ type: 'sheet' })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'original')
+    await open('budget.xlsx', false)
+    await writeFile(file, 'edited in Excel')
+    await utimes(file, new Date(), new Date(Date.now() + 5_000))
+    await newVersion('ignored')
+    await expect(store.saveBack({ id: ID, version: 2 })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(await readFile(file, 'utf8')).toBe('edited in Excel')
+    expect(await store.saveBack({ id: ID, version: 2, replace: true })).toBe('budget.xlsx')
+    expect(await readFile(file, 'utf8')).toBe('xlsx v2')
+    // Kettu's own write is the file it now knows.
+    await newVersion('ignored')
+    await store.saveBack({ id: ID, version: 3 })
+    expect(await readFile(file, 'utf8')).toBe('xlsx v3')
+  })
+
+  it('counts a file deleted outside Kettu as changed', async () => {
+    const { project, store, open } = await setup({ type: 'sheet' })
+    await writeFile(path.join(project, 'budget.xlsx'), 'original')
+    await open('budget.xlsx', false)
+    await rm(path.join(project, 'budget.xlsx'))
+    await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+  })
+
+  it('stops syncing rather than replace a file changed outside Kettu', async () => {
+    const { project, store, newVersion, open } = await setup({ type: 'slides' })
+    const file = path.join(project, 'q4.pptx')
+    await writeFile(file, 'original')
+    await open('q4.pptx', true)
+    await newVersion('ignored')
+    expect(await readFile(file, 'utf8')).toBe('pptx v2')
+    await writeFile(file, 'edited in PowerPoint')
+    await utimes(file, new Date(), new Date(Date.now() + 5_000))
+    await newVersion('ignored')
+    expect(await readFile(file, 'utf8')).toBe('edited in PowerPoint')
+    expect((await store.office(ID))?.sync).toBe(false)
+  })
+
+  it('writes a link kept before stamps without asking', async () => {
+    const { project, store } = await setup({ type: 'sheet' })
+    await writeFile(path.join(project, 'budget.xlsx'), 'original')
+    await store.link(ID, 'budget.xlsx', false, null)
+    await writeFile(path.join(project, 'budget.xlsx'), 'edited')
+    expect(await store.saveBack({ id: ID, version: 1 })).toBe('budget.xlsx')
+    expect(await readFile(path.join(project, 'budget.xlsx'), 'utf8')).toBe('xlsx v1')
+  })
+
+  it('compares a stamp by size and modified time', () => {
+    const kept = { mtime: 1_700_000_000_123.5, size: 10 }
+    expect(sameStamp(kept, { ...kept })).toBe(true)
+    expect(sameStamp(kept, { ...kept, size: 11 })).toBe(false)
+    expect(sameStamp(kept, { ...kept, mtime: kept.mtime + 1 })).toBe(false)
+    expect(sameStamp(kept, null)).toBe(false)
+  })
+
   it('keeps links across a restart and drops ones that do not parse', async () => {
     const { base, store } = await setup({ type: 'sheet' })
-    await store.link(ID, 'budget.xlsx', true)
+    await store.link(ID, 'budget.xlsx', true, { mtime: 5.5, size: 3 })
     await store.flush()
     const saved = JSON.parse(
       await readFile(path.join(base, 'state', 'artifact-project-files.json'), 'utf8'),
@@ -281,6 +347,14 @@ describe('Office files', () => {
           sync: true,
           ask: true,
         },
+        art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6: {
+          path: 'y.xlsx',
+          format: 'xlsx',
+          at: 1,
+          sync: false,
+          ask: true,
+          stamp: { mtime: 'soon', size: 3 },
+        },
         art_01J9Z3K4V5W6X7Y8Z9A0B1C2D5: {
           path: 'x.xlsx',
           format: 'exe',
@@ -291,8 +365,20 @@ describe('Office files', () => {
       },
     })
     expect(parsed).toMatchObject({
-      office: { [ID]: { path: 'budget.xlsx', format: 'xlsx', sync: true, ask: true } },
+      office: {
+        [ID]: {
+          path: 'budget.xlsx',
+          format: 'xlsx',
+          sync: true,
+          ask: true,
+          stamp: { mtime: 5.5, size: 3 },
+        },
+      },
     })
-    expect(Object.keys((parsed as { office: object }).office)).toEqual([ID])
+    expect(Object.keys((parsed as { office: object }).office)).toEqual([
+      ID,
+      'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6',
+    ])
+    expect(parsed).not.toHaveProperty(['office', 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6', 'stamp'])
   })
 })

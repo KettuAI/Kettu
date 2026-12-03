@@ -4536,15 +4536,24 @@ export function createValidators(platform: Platform): Validators {
         sync: flag(o, 'sync'),
       }
     },
+    'artifacts.officeSummary': (params) => {
+      const o = fields(params)
+      const path = relativePath(o, 'path', platform)
+      const problem = officeFileProblem(path)
+      if (problem !== null) throw invalidParams(`path ${problem}`)
+      return { projectPath: absolutePath(o, 'projectPath', platform), path }
+    },
     'artifacts.saveBack': (params) => {
       const o = fields(params)
       const sync = optionalFlag(o, 'sync')
       const ask = optionalFlag(o, 'ask')
+      const replace = optionalFlag(o, 'replace')
       return {
         id: artifactId(o),
         version: version(o, 'version'),
         ...(sync === undefined ? {} : { sync }),
         ...(ask === undefined ? {} : { ask }),
+        ...(replace === undefined ? {} : { replace }),
       }
     },
     'artifacts.delete': (params) => {

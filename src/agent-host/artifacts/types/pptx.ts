@@ -18,7 +18,7 @@ import {
   type TextStyle,
 } from '@shared/artifact-slides'
 import { t } from '../../i18n'
-import { imageInfo } from './images'
+import { imageInfo } from '@shared/image-info'
 
 /** The slide's width in inches; its height follows the deck's aspect. */
 const WIDTH = 10
