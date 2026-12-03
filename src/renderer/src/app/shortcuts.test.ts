@@ -613,4 +613,39 @@ describe('useKeyboardShortcuts Mod+P routing for the Files workspace', () => {
 
     expect(harness.events).toEqual([])
   })
+
+  it('triggers terminal find with Cmd+F on macOS and Ctrl+Shift+F on Windows/Linux without intercepting Ctrl+F', async () => {
+    harness = await mountShortcuts('darwin')
+    const macTerm = harness.doc.createElement('div')
+    macTerm.setAttribute('data-terminal', 'term-mac')
+    const macInput = harness.doc.createElement('input')
+    macTerm.appendChild(macInput)
+    harness.doc.body.appendChild(macTerm)
+    harness.doc.activeElement = macInput
+
+    const macFind = harness.dispatchKey(makeKeyEvent({ key: 'f', code: 'KeyF', metaKey: true }))
+    expect(macFind.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([{ kind: 'find-in-terminal', terminalId: 'term-mac' }])
+
+    harness.cleanup()
+    harness = await mountShortcuts('linux')
+    const linuxTerm = harness.doc.createElement('div')
+    linuxTerm.setAttribute('data-terminal', 'term-linux')
+    const linuxInput = harness.doc.createElement('input')
+    linuxTerm.appendChild(linuxInput)
+    harness.doc.body.appendChild(linuxTerm)
+    harness.doc.activeElement = linuxInput
+
+    // Plain Ctrl+F must remain untouched for the shell.
+    const rawCtrlF = harness.dispatchKey(makeKeyEvent({ key: 'f', code: 'KeyF', ctrlKey: true }))
+    expect(rawCtrlF.defaultPrevented).toBe(false)
+    expect(harness.events).toEqual([])
+
+    // Ctrl+Shift+F focuses/opens find for the active terminal (even from inside the find bar).
+    const linuxFind = harness.dispatchKey(
+      makeKeyEvent({ key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true }),
+    )
+    expect(linuxFind.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([{ kind: 'find-in-terminal', terminalId: 'term-linux' }])
+  })
 })

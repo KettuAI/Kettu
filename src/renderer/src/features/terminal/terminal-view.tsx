@@ -182,6 +182,7 @@ export function TerminalView({
       delete screen.dataset.typing
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('.kp-tsearch')) return
       if (
         e.metaKey ||
         e.ctrlKey ||
@@ -276,11 +277,16 @@ export function TerminalView({
   useEffect(
     () =>
       onAppEvent((event) => {
-        if (!instance || !focused) return
-        if (event.kind === 'ask-selection') askAboutSelection(instance)
-        else if (event.kind === 'find-in-terminal') openSearch(instance)
+        if (!instance) return
+        if (event.kind === 'ask-selection') {
+          if (focused) askAboutSelection(instance)
+        } else if (event.kind === 'find-in-terminal') {
+          if (event.terminalId ? event.terminalId === terminal.id : focused) {
+            openSearch(instance)
+          }
+        }
       }),
-    [instance, focused, openSearch],
+    [instance, focused, openSearch, terminal.id],
   )
 
   const exited = terminal.exitCode !== null
@@ -289,7 +295,7 @@ export function TerminalView({
     <>
       <ContextMenu>
         <ContextMenuTrigger
-          render={<div ref={screenRef} className="kp-tscreen" data-terminal="" />}
+          render={<div ref={screenRef} className="kp-tscreen" data-terminal={terminal.id} />}
         >
           <div ref={container} className="kp-tscreen__xterm" />
           {searchOpen && instance && (
