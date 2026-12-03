@@ -1023,6 +1023,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       parts.push(day.format(shownEntry.createdAt))
     }
     parts.push(t('viewer.version', { version: shown.version }))
+    if (summary.projectFile) parts.push(t('doc.byline.synced', { path: summary.projectFile }))
     return parts
   }, [isDocument, shown, summary, shownEntry, authorSession, t, i18n.language])
   const docWriting = useMemo(() => {
@@ -1658,6 +1659,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
           version={shown.version}
           files={shown.files}
           type={summary.type}
+          project={summary.scratch ? null : summary.project}
+          projectFile={summary.projectFile ?? null}
           onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
       ) : null,
