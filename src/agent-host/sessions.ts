@@ -552,6 +552,13 @@ import { buildTurnUsage, recordRows } from './usage/record'
 /** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
 const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex'])
 
+/** Harnesses that keep one full CLI process per live session and share the idle process budget. */
+const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
+  'claude-code',
+  'antigravity',
+  'codebuddy',
+])
+
 /** What a step may do without asking until it reports: edit and run commands in its folder. */
 const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
 
@@ -11747,14 +11754,15 @@ export class SessionManager {
         Math.max(0, due - now),
       )
     }
-    if (this.deps.idleRelease && harnessOf(live.record.agentId) === 'claude-code') {
+    if (this.deps.idleRelease && PER_SESSION_IDLE_HARNESSES.has(harnessOf(live.record.agentId))) {
       this.checkIdleLimitSoon()
     }
   }
 
   /**
    * When an idle session lets its agent go, and why; null while nothing ends it for idleness.
-   * Claude Code's follow the idle rule, the others `timings`.
+   * Claude Code's follow the idle rule; per-session CLI harnesses also tighten under memory
+   * pressure, while the rest follow `timings`.
    */
   private releaseAt(live: Live, now: number): { due: number; why: string } | null {
     if (live.releaseAfterIdle !== null) {
@@ -11768,14 +11776,26 @@ export class SessionManager {
     const idle = this.deps.idleRelease
     const harness = harnessOf(live.record.agentId)
     if (!idle || harness !== 'claude-code') {
-      if (harness === 'antigravity') {
+      if (harness === 'antigravity' || harness === 'codebuddy') {
         const rule = idle?.rule()
         if (rule?.now) return { due: now, why: 'memory critical' }
-        let due = front ? idleSince + releaseShownMs : hiddenFrom + releaseHiddenMs
-        let why = front ? 'idle in view' : 'out of view'
-        // 单个 agy 进程累计跑完多个子代理且当前完全空闲时，提前触发热回收清堆；
-        // 会话界面保持不动，下次发消息再以 session/resume 拉起干净进程。
-        if (live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents) {
+        const tight = idle?.memoryState() === 'tight' && rule
+        const shownMs = tight ? Math.min(releaseShownMs, rule.inView * MINUTE) : releaseShownMs
+        const hiddenMs = tight
+          ? Math.min(releaseHiddenMs, rule.outOfView * MINUTE)
+          : releaseHiddenMs
+        let due = front ? idleSince + shownMs : hiddenFrom + hiddenMs
+        let why = front
+          ? tight && shownMs < releaseShownMs
+            ? 'memory tight'
+            : 'idle in view'
+          : 'out of view'
+        // Recycle a long-lived agy process once it has completed enough subagents and sits idle;
+        // the session stays open in the UI and resumes in a clean process on the next prompt.
+        if (
+          harness === 'antigravity' &&
+          live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents
+        ) {
           const recycleDue = idleSince + this.timings.releaseAgySubagentMs
           if (recycleDue < due) {
             due = recycleDue
@@ -11815,11 +11835,11 @@ export class SessionManager {
     return idle.guard.holds(live.harnessVersion)
   }
 
-  /** A Claude Code session whose agent runs and is idle, which the idle limit counts. */
+  /** A per-session CLI session whose agent runs and is idle, which the idle limit counts. */
   private idleProcess(live: Live): boolean {
     return (
       live.record.origin !== 'subagent' &&
-      harnessOf(live.record.agentId) === 'claude-code' &&
+      PER_SESSION_IDLE_HARNESSES.has(harnessOf(live.record.agentId)) &&
       live.saved &&
       !live.prepared &&
       !live.closing &&
@@ -11861,7 +11881,13 @@ export class SessionManager {
     })
     for (const live of idle) {
       if (over <= 0) break
-      if (this.cacheGuarded(live) && (cacheExpiresAt(live) ?? 0) > now) continue
+      if (
+        harnessOf(live.record.agentId) === 'claude-code' &&
+        this.cacheGuarded(live) &&
+        (cacheExpiresAt(live) ?? 0) > now
+      ) {
+        continue
+      }
       over--
       this.release(live, 'over limit')
     }
