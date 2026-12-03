@@ -239,6 +239,21 @@ mv "$package" "$target"
 staged=1
 
 if [ "$service" = 1 ]; then
+  if [ "$os" = linux ]; then
+    # Non-interactive SSH shells often omit the systemd user bus variables even when the user
+    # manager is running under /run/user/<uid>.
+    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+      uid=$(id -u 2>/dev/null || true)
+      if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
+        XDG_RUNTIME_DIR="/run/user/$uid"
+        export XDG_RUNTIME_DIR
+      fi
+    fi
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR%/}/bus" ]; then
+      DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/}/bus"
+      export DBUS_SESSION_BUS_ADDRESS
+    fi
+  fi
   # Set up the service before switching ~/.local/bin/kettu so a failed upgrade rolls back cleanly.
   if "$target/bin/kettu" service install; then
     activate
