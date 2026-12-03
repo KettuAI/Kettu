@@ -19,8 +19,10 @@ import {
 } from '@shared/control'
 import { isNeverOpened } from './policy'
 
-/** The outline an agent reads, before its "… N more lines" marker. */
+/** The outline an agent reads, before its "... N more lines" marker. */
 export const MAX_SNAPSHOT_LINES = 2_000
+/** The longest text snippet a single outline line carries before an ellipsis. */
+export const MAX_TEXT_LENGTH = 1_000
 /** How long the network stays quiet before a page counts as settled. */
 export const QUIET_MS = 500
 /** The longest a page is waited for after an action. */
@@ -188,7 +190,7 @@ interface PageState {
 }
 
 // Accessibility node, as Accessibility.getFullAXTree reports it.
-interface AXNode {
+export interface AXNode {
   nodeId: string
   ignored?: boolean
   role?: { value?: string }
@@ -212,7 +214,6 @@ export interface Outline {
 const ROLE_NAMES: Record<string, string> = {
   RootWebArea: 'page',
   StaticText: 'text',
-  InlineTextBox: 'text',
   TextField: 'textbox',
   SearchBox: 'searchbox',
   CheckBox: 'checkbox',
@@ -264,8 +265,50 @@ const ACTIONABLE = new Set([
   'textfield',
 ])
 
-// Wrappers that add nothing an agent needs; their children take their place.
-const TRANSPARENT = new Set(['none', 'presentation', 'generic', 'ignored', 'paragraph'])
+// Wrappers that add nothing an agent needs when they hold a single child.
+const TRANSPARENT = new Set(['', 'none', 'presentation', 'generic', 'ignored'])
+
+// Wrapper and inline text-formatting roles that carry no meaning without text or children.
+const PRUNE_WHEN_EMPTY = new Set([
+  ...TRANSPARENT,
+  'paragraph',
+  'strong',
+  'emphasis',
+  'code',
+  'pre',
+  'blockquote',
+  'mark',
+  'deletion',
+  'insertion',
+  'subscript',
+  'superscript',
+  'time',
+  'labeltext',
+])
+
+// Roles whose accessible name comes from descendant text, so matching StaticText repeats them.
+const NAMED_FROM_CONTENTS = new Set([
+  'button',
+  'link',
+  'heading',
+  'tab',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'option',
+  'menulistoption',
+  'treeitem',
+  'checkbox',
+  'radio',
+  'switch',
+  'cell',
+  'gridcell',
+  'columnheader',
+  'rowheader',
+  'listmarker',
+  'tooltip',
+  'labeltext',
+])
 
 // Roles that hold other elements, so their line ends in a colon.
 const CONTAINERS = new Set([
@@ -314,8 +357,111 @@ function clean(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+function truncate(text: string, max = MAX_TEXT_LENGTH): string {
+  if (text.length <= max) return text
+  const chars = [...text]
+  if (chars.length <= max) return text
+  return `${chars
+    .slice(0, max - 1)
+    .join('')
+    .trimEnd()}…`
+}
+
 function quoted(text: string): string {
   return `"${clean(text).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+type OutlineItem =
+  | { kind: 'text'; text: string }
+  | {
+      kind: 'element'
+      role: string
+      label: string
+      suffix: string
+      backendDOMNodeId?: number
+      children: OutlineItem[]
+    }
+
+type CollectedItem =
+  | { kind: 'space' }
+  | { kind: 'text'; raw: string; mergeable: boolean }
+  | Extract<OutlineItem, { kind: 'element' }>
+
+function isCoveredText(covered: readonly string[], text: string): boolean {
+  if (covered.length === 0) return false
+  const needle = text.toLowerCase()
+  return covered.some((entry) => entry.includes(needle))
+}
+
+function childCoveredFor(
+  role: string,
+  name: string,
+  rawValue: unknown,
+  inherited: readonly string[],
+): readonly string[] {
+  if (role === 'iframe') return []
+  if (role === 'textbox' || role === 'searchbox') {
+    const covered: string[] = []
+    if (name !== '') covered.push(name.toLowerCase())
+    if (typeof rawValue === 'string') {
+      const cleaned = clean(rawValue)
+      if (cleaned !== '') covered.push(cleaned.toLowerCase())
+    }
+    return covered
+  }
+  if (NAMED_FROM_CONTENTS.has(role) && name !== '') {
+    return [name.toLowerCase()]
+  }
+  return inherited
+}
+
+function nodeSuffix(props: ReadonlyMap<string, unknown>, rawValue: unknown, role: string): string {
+  let suffix = ''
+  for (const [prop, label] of Object.entries(STATES)) {
+    const value = props.get(prop)
+    if (value === undefined || value === false || value === 'false') continue
+    if (prop === 'level') suffix += ` [level=${String(value)}]`
+    else if (value === true || value === 'true') suffix += ` [${label}]`
+    else suffix += ` [${label}=${String(value)}]`
+  }
+  if (props.get('disabled') === true) suffix += ' [disabled]'
+  if (
+    typeof rawValue === 'string' &&
+    rawValue !== '' &&
+    (role === 'textbox' || role === 'searchbox' || role === 'combobox')
+  ) {
+    suffix += ` [value=${quoted(rawValue.slice(0, 80))}]`
+  }
+  return suffix
+}
+
+function mergeCollected(items: readonly CollectedItem[]): OutlineItem[] {
+  const out: OutlineItem[] = []
+  let pending = ''
+  const flush = (): void => {
+    const text = clean(pending)
+    pending = ''
+    if (text !== '') out.push({ kind: 'text', text })
+  }
+  for (const item of items) {
+    if (item.kind === 'space') {
+      if (pending !== '') pending += ' '
+      continue
+    }
+    if (item.kind === 'text' && item.mergeable) {
+      pending += item.raw
+      continue
+    }
+    flush()
+    if (item.kind === 'text') {
+      const text = clean(item.raw)
+      if (text !== '') out.push({ kind: 'text', text })
+    } else {
+      out.push(item)
+    }
+  }
+  flush()
+  return out
 }
 
 /** The outline of a page's accessibility tree, with a ref on every element an agent can act on. */
@@ -327,58 +473,104 @@ export function buildOutline(nodes: readonly AXNode[]): Outline {
   const lines: string[] = []
   const seen = new Set<string>()
 
-  const walk = (node: AXNode, depth: number): void => {
-    if (seen.has(node.nodeId)) return
+  const collect = (node: AXNode, covered: readonly string[]): CollectedItem[] => {
+    if (seen.has(node.nodeId)) return []
     seen.add(node.nodeId)
+    const rawRole = node.role?.value ?? ''
+    // InlineTextBox splits a StaticText by visual line breaks and always repeats its text.
+    if (rawRole === 'InlineTextBox') return []
+    if (rawRole === 'LineBreak') return [{ kind: 'space' }]
     const children = (node.childIds ?? [])
       .map((id) => byId.get(id))
       .filter((child): child is AXNode => !!child)
     const role = roleOf(node)
-    const name = clean(node.name?.value ?? '')
     if (node.ignored) {
-      for (const child of children) walk(child, depth)
-      return
+      return children.flatMap((child) => collect(child, covered))
     }
     // The page itself heads the outline, which outlineText writes.
-    if (role === 'page' && node.role?.value === 'RootWebArea') {
-      for (const child of children) walk(child, depth)
-      return
+    if (role === 'page' && rawRole === 'RootWebArea') {
+      return children.flatMap((child) => collect(child, covered))
     }
-    // A text node repeats its container's words; the container already says them.
-    if (node.role?.value === 'StaticText') return
-    if (node.role?.value === 'InlineTextBox') return
-    const transparent = TRANSPARENT.has(role) && name === ''
-    if (transparent && children.length === 1) {
-      walk(children[0]!, depth)
-      return
+    const rawName = node.name?.value ?? ''
+    const name = clean(rawName)
+    if (rawRole === 'StaticText') {
+      if (name === '') return [{ kind: 'space' }]
+      if (isCoveredText(covered, name)) return []
+      return [{ kind: 'text', raw: rawName, mergeable: true }]
     }
-    let line = `${'  '.repeat(depth)}- ${role}`
-    if (name !== '') line += ` ${quoted(name)}`
-    else if (node.description?.value && clean(node.description.value) !== '')
-      line += ` ${quoted(node.description.value)}`
+    const description = clean(node.description?.value ?? '')
+    const label = name !== '' ? name : description
     const props = new Map((node.properties ?? []).map((p) => [p.name, p.value?.value]))
-    for (const [prop, label] of Object.entries(STATES)) {
-      const value = props.get(prop)
-      if (value === undefined || value === false || value === 'false') continue
-      if (prop === 'level') line += ` [level=${String(value)}]`
-      else if (value === true || value === 'true') line += ` [${label}]`
-      else line += ` [${label}=${String(value)}]`
+    const rawValue = props.get('valuetext') ?? node.value?.value
+    const suffix = nodeSuffix(props, rawValue, role)
+    const actionable = ACTIONABLE.has(role)
+    const hasMetadata = label !== '' || suffix !== '' || actionable
+    const childCovered = childCoveredFor(role, name, rawValue, covered)
+    const emittedChildren = mergeCollected(
+      children.flatMap((child) => collect(child, childCovered)),
+    )
+
+    if (!hasMetadata && emittedChildren.length === 0 && PRUNE_WHEN_EMPTY.has(role)) {
+      return []
     }
-    if (props.get('disabled') === true) line += ' [disabled]'
-    const value = props.get('valuetext') ?? node.value?.value
-    if (typeof value === 'string' && value !== '' && (role === 'textbox' || role === 'combobox'))
-      line += ` [value=${quoted(value.slice(0, 80))}]`
-    if (ACTIONABLE.has(role) && node.backendDOMNodeId !== undefined) {
-      const ref = `e${refs.size + 1}`
-      refs.set(ref, node.backendDOMNodeId)
-      line += ` [ref=${ref}]`
+    if (!hasMetadata && TRANSPARENT.has(role) && emittedChildren.length === 1) {
+      const only = emittedChildren[0]!
+      // Keep unwrapped text from distinct generic containers separate rather than fusing words.
+      if (only.kind === 'text') return [{ kind: 'text', raw: only.text, mergeable: false }]
+      return [only]
     }
-    if (CONTAINERS.has(role) && children.length > 0) line += ':'
-    lines.push(line)
-    for (const child of children) walk(child, depth + 1)
+    if (
+      label === '' &&
+      !actionable &&
+      !CONTAINERS.has(role) &&
+      emittedChildren.length === 1 &&
+      emittedChildren[0]!.kind === 'text'
+    ) {
+      return [
+        {
+          kind: 'element',
+          role,
+          label: emittedChildren[0]!.text,
+          suffix,
+          backendDOMNodeId: node.backendDOMNodeId,
+          children: [],
+        },
+      ]
+    }
+    return [
+      {
+        kind: 'element',
+        role,
+        label,
+        suffix,
+        backendDOMNodeId: node.backendDOMNodeId,
+        children: emittedChildren,
+      },
+    ]
   }
 
-  for (const root of roots) walk(root, 0)
+  const render = (items: readonly OutlineItem[], depth: number): void => {
+    const indent = '  '.repeat(depth)
+    for (const item of items) {
+      if (item.kind === 'text') {
+        lines.push(`${indent}- text ${quoted(truncate(item.text))}`)
+        continue
+      }
+      let line = `${indent}- ${item.role}`
+      if (item.label !== '') line += ` ${quoted(truncate(item.label))}`
+      line += item.suffix
+      if (ACTIONABLE.has(item.role) && item.backendDOMNodeId !== undefined) {
+        const ref = `e${refs.size + 1}`
+        refs.set(ref, item.backendDOMNodeId)
+        line += ` [ref=${ref}]`
+      }
+      if (CONTAINERS.has(item.role) && item.children.length > 0) line += ':'
+      lines.push(line)
+      render(item.children, depth + 1)
+    }
+  }
+
+  render(mergeCollected(roots.flatMap((root) => collect(root, []))), 0)
 
   const more = Math.max(0, lines.length - MAX_SNAPSHOT_LINES)
   return { lines: more > 0 ? lines.slice(0, MAX_SNAPSHOT_LINES) : lines, refs, more }
