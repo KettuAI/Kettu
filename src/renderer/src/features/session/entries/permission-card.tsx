@@ -31,6 +31,7 @@ import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { codeSpans, labelText, respondToPermission, toolLabel } from './helpers'
+import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { ContentBlock, ToolMedia } from './tool-parts'
@@ -329,7 +330,8 @@ export function PermissionEntry({
         </div>,
       )
     }
-    entry.content.forEach((content, i) =>
+    entry.content.forEach((content, i) => {
+      if (command && isCommandEcho(content, command)) return
       more.push(
         <ContentBlock
           key={`content:${i}`}
@@ -339,8 +341,8 @@ export function PermissionEntry({
           content={content}
           projectPath={projectPath}
         />,
-      ),
-    )
+      )
+    })
     if (media.length > 0) {
       more.push(<ToolMedia key="media" sessionId={sessionId} entryId={entry.id} media={media} />)
     }

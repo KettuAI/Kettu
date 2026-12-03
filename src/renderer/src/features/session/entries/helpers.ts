@@ -3,7 +3,6 @@ import {
   entryMessageId,
   isDiffContentItem,
   toolContentItems,
-  type AnyToolContent,
   type DiffContentItem,
   type FormValues,
   type FromDevice,
@@ -22,9 +21,10 @@ import { useTerminalsStore } from '@renderer/stores/terminals'
 import { nameHints } from '../project-names'
 import { agyLabel, type AgentSessionName } from './agy-tools'
 import { mcpLabel, type CallNames } from './mcp-tools'
+import { commandOutput, extractCommandContent } from './shell'
 import { stopReasonText } from './turn-end'
 
-export { stopReasonText }
+export { commandOutput, extractCommandContent, stopReasonText }
 
 /**
  * Brings a card that waits for the user into view while its thread follows the end. A reader
@@ -177,23 +177,6 @@ export function codeSpans(name: string): { text: string; code: boolean }[] {
   const parts = name.split('`')
   if (parts.length % 2 === 0) return [{ text: name, code: false }]
   return parts.map((text, i) => ({ text, code: i % 2 === 1 })).filter((part) => part.text !== '')
-}
-
-const FENCED = /^(`{3,})[^\n`]*\n([\s\S]*?)\n?\1$/
-
-/**
- * What a command printed, when its result is one fenced block of text, as agents send a shell's
- * output; null for anything else, which shows as Markdown.
- */
-export function commandOutput(content: readonly AnyToolContent[]): string | null {
-  const first = content[0]
-  if (first?.type !== 'markdown') return null
-  const match = FENCED.exec(first.markdown.trim())
-  if (!match) return null
-  const [, fence, body] = match
-  // A fence as long inside would have closed the block there.
-  if (body!.split('\n').some((line) => line.trimStart().startsWith(fence!))) return null
-  return body!
 }
 
 /** A run of completed lookups as one line: "Read a.ts, b.ts and 2 more · Searched 3 times". */
