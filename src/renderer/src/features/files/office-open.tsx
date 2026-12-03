@@ -33,7 +33,7 @@ export function OfficeOpenBar({
   path: string
   format: OfficeFormat
 }) {
-  const { t } = useTranslation(['files', 'common'])
+  const { t, i18n } = useTranslation(['files', 'common'])
   const kind = OFFICE_TYPES[format]
   const kindName = t(`office.kind.${kind}`)
   const file = nameOf(path)
@@ -50,7 +50,7 @@ export function OfficeOpenBar({
     summary === 'reading'
       ? null
       : summary
-        ? summaryRows(t, summary)
+        ? summaryRows(t, i18n.language, summary)
         : {
             keeps: t(`office.keeps.${format}`, { returnObjects: true }) as readonly string[],
             loses: [t(`office.loses.${format}`)],
@@ -99,7 +99,9 @@ export function OfficeOpenBar({
       <span className="kp-office__hint">
         {format === 'csv'
           ? t('office.hintCsv')
-          : t(format === 'docx' ? 'office.hintSelect' : 'office.hint', { kind: kindName })}
+          : t(format === 'docx' || format === 'pptx' ? 'office.hintSelect' : 'office.hint', {
+              kind: kindName,
+            })}
       </span>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
@@ -241,8 +243,10 @@ type CountKey =
 /** The card's lines for what comes in and for what is converted or left out. */
 function summaryRows(
   t: TFunction<['files', 'common']>,
+  language: string,
   summary: OfficeSummary,
 ): { keeps: string[]; loses: string[] } {
+  const list = new Intl.ListFormat(language, { type: 'conjunction' })
   const n = (key: CountKey, count: number) => t(`office.count.${key}`, { count })
   const keeps: string[] = []
   const loses: string[] = []
@@ -251,14 +255,13 @@ function summaryRows(
   }
   switch (summary.format) {
     case 'docx':
-      keeps.push(
-        t('office.count.docxKeeps', {
-          headings: n('headings', summary.headings),
-          tables: n('tables', summary.tables),
-          pictures: n('pictures', summary.pictures),
-        }),
-        t('office.count.docxText'),
-      )
+      {
+        const parts = (['headings', 'tables', 'pictures'] as const)
+          .filter((key) => summary[key] > 0)
+          .map((key) => n(key, summary[key]))
+        if (parts.length > 0) keeps.push(list.format(parts))
+      }
+      keeps.push(t('office.count.docxText'))
       lose('docxDropped', summary.droppedPictures)
       if (summary.headers) loses.push(t('office.count.docxHeaders'))
       lose('docxComments', summary.comments)
@@ -267,12 +270,12 @@ function summaryRows(
       break
     case 'pptx':
       keeps.push(
-        summary.pictures > 0
-          ? t('office.count.pptxPictures', {
-              slides: n('slides', summary.slides),
-              pictures: n('pictures', summary.pictures),
-            })
-          : t('office.count.pptxKeeps', { slides: n('slides', summary.slides) }),
+        t('office.count.pptxKeeps', {
+          items: list.format([
+            n('slides', summary.slides),
+            ...(summary.pictures > 0 ? [n('pictures', summary.pictures)] : []),
+          ]),
+        }),
       )
       if (summary.notes > 0) keeps.push(n('pptxNotes', summary.notes))
       lose('pptxAsPictures', summary.asPictures)

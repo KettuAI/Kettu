@@ -36,9 +36,11 @@ export function workbookCounts(book: Workbook): {
     merges += sheet.merges?.length ?? 0
     charts += sheet.charts?.length ?? 0
     for (const cell of Object.values(sheet.cells)) {
-      if (typeof cell === 'string' ? cell.startsWith('=') : typeof cell?.f === 'string') {
-        formulas++
-      }
+      const formula =
+        typeof cell === 'string'
+          ? cell.startsWith('=')
+          : typeof cell === 'object' && cell !== null && typeof cell.f === 'string'
+      if (formula) formulas++
     }
   }
   return { sheets: book.sheets.length, formulas, merges, charts }
