@@ -180,3 +180,32 @@
   width: 6px;
   height: 6px;
 }
+
+/* A canvas frame an agent's call writes: a 2 px edge and its flag at the top right. */
+.k-ce-page[data-working][data-writing] {
+  overflow: visible;
+  box-shadow:
+    0 0 0 calc(2px * var(--unscale)) var(--artifact-writing),
+    var(--elevation-page-drop);
+}
+.k-ce-agflag {
+  position: absolute;
+  right: calc(-2px * var(--unscale));
+  bottom: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px 0 5px;
+  border-radius: 6px 6px 0 0;
+  background: var(--artifact-writing);
+  font: 600 11.5px/1 var(--font-sans);
+  color: var(--on-fill);
+  white-space: nowrap;
+  transform: scale(var(--unscale));
+  transform-origin: bottom right;
+  pointer-events: none;
+}
+.k-ce-agflag__mark {
+  display: inline-flex;
+}

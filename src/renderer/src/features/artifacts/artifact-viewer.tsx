@@ -1030,6 +1030,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     <AgentMark agent={writer.agentId} size={13} hostId={writer.hostId} mono dot={null} />
   ) : null
   const writerSession = writer?.sessionId ?? null
+  const onPageFile = useCallback((file: string | null) => setViewerState(id, { file }), [id])
   const agentFollow = useMemo((): AgentFollow | null => {
     if (!writer || !writing || !latest || !writerMark) return null
     return {
@@ -1143,11 +1144,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
     return {
       held: new Map(
         writer && latest && mark
-          ? (writer.pieces ?? []).flatMap((piece) =>
-              piece.kind === 'frame' ? [[piece.id, { name: writer.name, mark }] as const] : [],
-            )
+          ? [
+              ...(writer.pieces ?? []).flatMap((piece) =>
+                piece.kind === 'frame' ? [[piece.id, { name: writer.name, mark }] as const] : [],
+              ),
+              ...(writer.writing?.place?.kind === 'frame'
+                ? [[writer.writing.place.id, { name: writer.name, mark }] as const]
+                : []),
+            ]
           : [],
       ),
+      writing:
+        writer && latest && mark && writer.writing?.live && writer.writing.place?.kind === 'frame'
+          ? { frame: writer.writing.place.id, name: writer.name, mark }
+          : null,
       waitingFor,
       ask:
         target && summary
@@ -1478,7 +1488,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             agent={sheetAgent}
             writer={writer && latest && writerMark ? { name: writer.name, mark: writerMark } : null}
             file={state.file}
-            onFile={(file) => setViewerState(id, { file })}
+            onFile={onPageFile}
+            follow={agentFollow}
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
@@ -1684,6 +1695,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
           count: htmlFiles.length,
           items: htmlFiles.map((file) => ({
             label: file,
+            description:
+              writing?.live && writing.place?.kind === 'file' && writing.place.path === file
+                ? t('viewer.writing.row')
+                : undefined,
             checked: file === currentFile,
             onSelect: () => setViewerState(id, { file: file === ARTIFACT_ENTRY ? null : file }),
           })),

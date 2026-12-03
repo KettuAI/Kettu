@@ -43,6 +43,7 @@ import {
 import { AgentCursorStyles, AgentPointer } from '@renderer/components/affect/agent-cursors'
 import { Dropdown } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
@@ -97,6 +98,8 @@ import './canvas-editor.css'
 export interface CanvasStates {
   /** The frames an agent's running turn holds, which take no direct edit until it ends. */
   held: ReadonlyMap<string, { name: string; mark: ReactNode }>
+  /** The frame an agent's call is writing now, flagged with its name. */
+  writing?: { frame: string; name: string; mark: ReactNode } | null
   /** What a frame not loaded says while the computer is offline, or null while it answers. */
   waitingFor: string | null
   /** Asking the agent: the whole canvas, or to repair a frame that cannot show; null for none. */
@@ -1245,6 +1248,7 @@ export const CanvasEditor = memo(function CanvasEditor({
                 data-working={writingPages.has(p.id) ? '' : undefined}
                 data-changed={changed.has(p.id) ? '' : undefined}
                 data-hover={hovered === p.id && !focused ? '' : undefined}
+                data-writing={states?.writing?.frame === p.id ? '' : undefined}
                 data-dim={focused && focused !== p.id ? '' : undefined}
                 style={
                   {
@@ -1313,6 +1317,7 @@ export const CanvasEditor = memo(function CanvasEditor({
                     </span>
                   </div>
                 )}
+                {states?.writing?.frame === p.id && <WritingFlag writing={states.writing} />}
               </div>
             )
           })}
@@ -1597,14 +1602,6 @@ export const CanvasEditor = memo(function CanvasEditor({
             readOnly={readOnly}
           />
         </ViewerSlot>
-      )}
-      {following && followed && (
-        <FollowBanner
-          name={followed.name}
-          agentId={followed.agentId}
-          hostId={followed.hostId}
-          onStop={onFollowDone}
-        />
       )}
       {empty && !readOnly && (
         <StageNote
@@ -2136,25 +2133,15 @@ function PagerDock({
   )
 }
 
-function FollowBanner({
-  name,
-  agentId,
-  hostId,
-  onStop,
-}: {
-  name: string
-  agentId: AgentId
-  hostId: string | null
-  onStop: () => void
-}) {
-  const { t } = useTranslation('artifacts')
+/** The flag at a frame's top right while an agent's call writes it: its mark, name and dots. */
+function WritingFlag({ writing }: { writing: { name: string; mark: ReactNode } }) {
   return (
-    <div className="k-ce-banner k-ce-float">
-      <AgentMark agent={agentId} size={14} hostId={hostId} />
-      <span>{t('board.agent.following', { agent: name })}</span>
-      <button type="button" className="k-ce-tool" onClick={onStop}>
-        {t('board.agent.stop')}
-      </button>
-    </div>
+    <span className="k-ce-agflag" data-unscaled="">
+      <span aria-hidden className="k-ce-agflag__mark">
+        {writing.mark}
+      </span>
+      {writing.name}
+      <TurnDots phase="working" className="k-ce-agflag__dots text-(--on-fill)" />
+    </span>
   )
 }

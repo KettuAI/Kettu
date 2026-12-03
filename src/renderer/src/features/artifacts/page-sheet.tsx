@@ -33,6 +33,7 @@ import { framePageUrl, type ShownVersion } from './use-artifact'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { WriterTag } from './viewer-states'
+import { useFollowScroll, type AgentFollow } from './agent-follow'
 import './page-sheet.css'
 
 /** The ground around the sheet, the band a pill takes above it and the room the dock takes. */
@@ -92,6 +93,7 @@ export function PageSheet({
   writer,
   file,
   onFile,
+  follow = null,
 }: {
   id: string
   url: string
@@ -115,6 +117,8 @@ export function PageSheet({
   /** The HTML file on screen, null for the entry: asked for, or reached by a link in the page. */
   file: string | null
   onFile: (file: string | null) => void
+  /** The agent writing it, for Follow. */
+  follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
   const root = useRef<HTMLDivElement>(null)
@@ -160,6 +164,37 @@ export function PageSheet({
   }
   // What the page reported belongs to the load it came from: another load starts with none.
   useEffect(() => clearPageErrors(origin), [origin, src, reloads, load.seq, stopped])
+
+  // Follow: the file the agent writes, when it is not the one on screen, shows the chip, and a
+  // reveal opens it.
+  const agentPlace = follow?.writing.place
+  const agentFile = agentPlace?.kind === 'file' ? agentPlace.path : null
+  const onScreen = file ?? ARTIFACT_ENTRY
+  const onSight = follow?.onSight
+  useEffect(() => {
+    if (!onSight) return
+    onSight(agentFile === null ? null : agentFile === onScreen ? 'in' : 'below', agentFile)
+  }, [onSight, agentFile, onScreen])
+  const revealSeq = follow?.reveal ?? 0
+  const followScroll = useFollowScroll(follow)
+  const markRevealed = followScroll.revealed
+  const agentAt = useRef(agentFile)
+  useEffect(() => {
+    agentAt.current = agentFile
+  })
+  useEffect(() => {
+    const at = agentAt.current
+    if (!revealSeq || at === null) return
+    markRevealed()
+    onFile(at === ARTIFACT_ENTRY ? null : at)
+  }, [revealSeq, markRevealed, onFile])
+  const movedByUser = followScroll.moved
+  const lastFile = useRef(onScreen)
+  useEffect(() => {
+    if (lastFile.current === onScreen) return
+    lastFile.current = onScreen
+    movedByUser()
+  }, [onScreen, movedByUser])
 
   const g = geometry(room || 1280, width, band)
   const fill = width === 'fill'
