@@ -61,7 +61,7 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-/** 窗口时长排序权重：短窗口排左（前）、长窗口排右（后），未知或额外用量排最后 */
+/** Duration rank for sorting windows inside a group: longer windows first, unknown or untimed last. */
 function windowSortOrder(parts: WindowParts): number {
   switch (parts.kind) {
     case 'minutes':
@@ -81,7 +81,7 @@ function windowSortOrder(parts: WindowParts): number {
     case 'annual':
       return 365 * DAY
     default:
-      return Number.POSITIVE_INFINITY
+      return -1
   }
 }
 
@@ -108,7 +108,7 @@ interface ParsedEntry {
 
 function sortEntries(entries: readonly ParsedEntry[]): ParsedEntry[] {
   return [...entries].sort(
-    (a, b) => windowSortOrder(a.parts) - windowSortOrder(b.parts) || a.index - b.index,
+    (a, b) => windowSortOrder(b.parts) - windowSortOrder(a.parts) || a.index - b.index,
   )
 }
 
