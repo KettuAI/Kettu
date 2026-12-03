@@ -112,6 +112,7 @@ export function WorkbookSheet({
   focusThread,
   endRef,
   follow = null,
+  onSheet,
 }: {
   id: string
   url: string
@@ -137,6 +138,8 @@ export function WorkbookSheet({
   endRef?: (el: HTMLElement | null) => void
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
+  /** The sheet shown, from 0, which a CSV export writes. */
+  onSheet?: (index: number) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
@@ -149,6 +152,7 @@ export function WorkbookSheet({
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
   const selectedRange = layout?.selection?.range ?? null
   const sheetName = sheets[sheet] ?? null
+  useEffect(() => onSheet?.(sheet), [onSheet, sheet])
 
   // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched.
   const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'ranges'

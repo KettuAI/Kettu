@@ -3473,3 +3473,23 @@ describe('worktree requests', () => {
     )
   })
 })
+
+describe('artifact export requests', () => {
+  it('takes the sheet a CSV holds, within a workbook', () => {
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(posix['artifacts.export']({ id, version: 2, format: 'csv' })).toEqual({
+      id,
+      version: 2,
+      format: 'csv',
+    })
+    expect(posix['artifacts.export']({ id, version: 2, format: 'csv', sheet: 3 })).toEqual({
+      id,
+      version: 2,
+      format: 'csv',
+      sheet: 3,
+    })
+    for (const sheet of [-1, 1.5, 64, '1', null]) {
+      rejects(() => posix['artifacts.export']({ id, version: 2, format: 'csv', sheet }))
+    }
+  })
+})

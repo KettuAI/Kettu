@@ -1408,11 +1408,11 @@ async function start(): Promise<void> {
         : remoteArtifacts.runtime(hostId, id, message, answer)
     },
     viewersDir: join(__dirname, '../viewers'),
-    exportVersion: (ref, version, format) => {
+    exportVersion: (ref, version, format, sheet) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
-        ? agentHost.artifactExport(id, version, format)
-        : remoteArtifacts.exportVersion(hostId, id, version, format)
+        ? agentHost.artifactExport(id, version, format, sheet)
+        : remoteArtifacts.exportVersion(hostId, id, version, format, sheet)
     },
   })
   await artifacts.install(session.defaultSession)

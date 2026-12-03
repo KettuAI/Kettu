@@ -116,6 +116,8 @@ export interface MenuTarget {
   type?: ArtifactTypeName | null
   /** The Office file of its project it was opened from, which it saves back to. */
   officeFile?: ArtifactOfficeFile | null
+  /** The workbook's sheet shown in the viewer, from 0, which CSV writes. */
+  sheet?: number
 }
 
 export interface MenuOptions {
@@ -213,7 +215,12 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
             disabled: blocked,
             run: () =>
               exportWith(target.title, () =>
-                window.kettu.artifacts.exportAs(artifactRefOf(target.id), target.version, format),
+                window.kettu.artifacts.exportAs(
+                  artifactRefOf(target.id),
+                  target.version,
+                  format,
+                  format === 'csv' ? target.sheet : undefined,
+                ),
               ),
           }
         })

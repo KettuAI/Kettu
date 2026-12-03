@@ -30,6 +30,7 @@ import { WINDOW_PROXY } from './policy'
 import { serveArtifacts, type ArtifactSource } from './protocol'
 import { parseLayout, parsePage, parseSize, THUMBNAIL_PARTITION, Thumbnails } from './thumbnails'
 import { ViewerFiles } from './viewers'
+import { SHEET_LIMITS } from '@shared/artifact-sheet'
 
 const MAX_URL_CHARS = 2_048
 const NAME_CHARS = 200
@@ -90,6 +91,7 @@ export interface ArtifactsDeps {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
   ): Promise<ArtifactExportResult>
 }
 
@@ -283,14 +285,23 @@ export class Artifacts {
     id: unknown,
     version: unknown,
     format: unknown,
+    sheet: unknown,
   ): Promise<string | false> {
+    if (
+      sheet !== null &&
+      (!Number.isSafeInteger(sheet) ||
+        (sheet as number) < 0 ||
+        (sheet as number) >= SHEET_LIMITS.sheets)
+    ) {
+      throw new Error('sheet must be a sheet index or null')
+    }
     return this.files.exportAs(window, id, version, format, async (wanted, _type, as) => {
       if (as === 'pdf') {
         return [
           { path: 'slides.pdf', bytes: await this.thumbnails.print(wanted.id, wanted.version) },
         ]
       }
-      return this.converted(wanted.id, wanted.version, as)
+      return this.converted(wanted.id, wanted.version, as, (sheet as number | null) ?? undefined)
     })
   }
 
@@ -308,8 +319,9 @@ export class Artifacts {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
   ): Promise<ExportedFile[]> {
-    const result = await this.deps.exportVersion(id, version, format)
+    const result = await this.deps.exportVersion(id, version, format, sheet)
     if (result.kind === 'not_found') throw new Error(t('artifacts.notFound'))
     if (result.kind === 'failed')
       throw new Error(t('artifacts.exportFailed', { reason: result.message }))

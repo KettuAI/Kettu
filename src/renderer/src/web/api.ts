@@ -386,8 +386,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([read.html], { type: 'text/html' }), `${read.title || id}.html`)
         return true
       },
-      exportAs: (id, version, format) =>
-        exportAs(link, id, version, format, () => admin('artifacts.printPdf', { id, version })),
+      exportAs: (id, version, format, sheet) =>
+        exportAs(link, id, version, format, sheet, () =>
+          admin('artifacts.printPdf', { id, version }),
+        ),
       import: () => unsupported('import an artifact'),
       onBlocked: never,
       onStopped: never,

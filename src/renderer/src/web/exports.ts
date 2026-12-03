@@ -47,6 +47,7 @@ export async function exportAs(
   id: string,
   version: number,
   format: ArtifactExportFormat,
+  sheet: number | undefined,
   printPdf: () => Promise<string>,
 ): Promise<boolean> {
   if (format === 'pdf') {
@@ -55,7 +56,12 @@ export async function exportAs(
     downloadFile(new Blob([bytes], { type: EXPORT_TYPES.pdf }), `${safeName(title, id)}.pdf`)
     return true
   }
-  const { title, files } = (await link.request('artifacts.export', { id, version, format })) as {
+  const { title, files } = (await link.request('artifacts.export', {
+    id,
+    version,
+    format,
+    ...(sheet !== undefined && { sheet }),
+  })) as {
     title: string
     files: { path: string; bytes: ArrayBuffer }[]
   }
