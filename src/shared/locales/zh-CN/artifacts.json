@@ -233,7 +233,6 @@
       "publish": "发布后打开"
     },
     "backToLatest": "回到最新",
-    "showPages": "显示所有页面",
     "chat": "对话",
     "modes": {
       "label": "模式",
@@ -437,7 +436,8 @@
     "fold": "收起你的修改",
     "showRun_other": "展开这 {{count}} 处改动",
     "restoreNote": "恢复会把之前的版本再写成最新的一版，中间的都还在。",
-    "restored": "已把 v{{version}} 恢复为 v{{made}}"
+    "restored": "已把 v{{version}} 恢复为 v{{made}}",
+    "converted": "已转换成页面"
   },
   "share": {
     "open": "分享",
@@ -842,7 +842,7 @@
   },
   "pages": {
     "title": "页面",
-    "heading": "{{pages}} 个页面 · {{frames}}",
+    "heading": "{{pages}} · {{frames}}",
     "frames": "{{count}} 个画框",
     "search": "查找画框",
     "find": "查找画框…",
@@ -855,7 +855,15 @@
     "frames_one": "{{count}} 个画框",
     "noMatch": "没有与“{{query}}”匹配的画面",
     "noChanged": "这个版本没有改动画面",
-    "noComments": "没有画面有评论"
+    "noComments": "没有画面有评论",
+    "chipTotal_other": "{{count}} 个页面",
+    "chipTotal_one": "{{count}} 个页面",
+    "chipPlace": "{{at}}/{{count}}",
+    "chipLabel": "页面 {{page}}，{{where}}",
+    "converted": "已转换成页面。",
+    "convertedText": "{{pages}}、{{frames}}，里面的内容没有改动。",
+    "undoConvert": "撤销",
+    "closeNote": "关闭"
   },
   "frame": {
     "open": "打开",
@@ -864,7 +872,10 @@
     "count": "{{count}} 个画框",
     "back": "返回页面",
     "backShort": "返回",
-    "count_one": "{{count}} 个画框"
+    "count_one": "{{count}} 个画框",
+    "copyLink": "复制链接",
+    "linkCopied": "已复制 {{name}} 的链接",
+    "more": "{{name}} 的更多操作"
   },
   "reading": {
     "fit": {

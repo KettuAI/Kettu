@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowShrink01Icon,
+  Cancel01Icon,
   Delete02Icon,
+  Layers01Icon,
   MinusSignIcon,
   PlusSignIcon,
   RotateLeft01Icon,
@@ -20,6 +22,7 @@ import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
+import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -118,7 +121,8 @@ import {
   useWriter,
   type Writer,
 } from './use-present-agents'
-import { useVersions } from './use-versions'
+import { useVersions, versionNote } from './use-versions'
+import { PageChip } from './page-chip'
 import { canvasContent, useViewerTools, type ToolContent } from './viewer-tools'
 import {
   PageCrumb,
@@ -346,6 +350,22 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [latest, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
+  // A canvas in the earlier format of one HTML file turns into a canvas document the first time it
+  // opens, once: a version that already did, and was undone, stays as it is.
+  const [converted, setConverted] = useState<{ from: number; to: number } | null>(null)
+  const [undoingConvert, setUndoingConvert] = useState(false)
+  const convertAsked = useRef(false)
+  useEffect(() => {
+    if (!latest || !legacyCanvas || !liveCanvas.legacy || !versions || convertAsked.current) return
+    convertAsked.current = true
+    if (versions.some((v) => v.note === CANVAS_SPLIT_NOTE)) return
+    host('artifacts.canvasConvert', { id }).then(
+      (made) => {
+        if (made.from !== null) setConverted({ from: made.from, to: made.version })
+      },
+      (reason: unknown) => console.error('An old canvas was not converted', reason),
+    )
+  }, [id, latest, legacyCanvas, liveCanvas.legacy, versions])
   // Where this device is in it, kept on its host for the next time a list opens it: a canvas page
   // with its camera or the frame open on it, a slide, a web page's file. Only once it landed, so the
   // place it shows first is never kept over the one it lands on.
@@ -1387,27 +1407,26 @@ export default function ArtifactViewer(place: ViewerPlace) {
     )
   }
 
-  // The page on screen after the title, for a canvas: a document's page, or the frame in focus.
+  // The page on screen after the title, for a canvas: a document's page with the frame opened on
+  // it, or for a canvas of one file the frame in focus.
   let page: BarPage | null = null
+  let chip: ReactNode = null
   if (showing && doc) {
-    const current = doc.canvases.find((c) => c.id === state.page) ?? doc.canvases[0]
+    const at = Math.max(
+      0,
+      doc.canvases.findIndex((c) => c.id === state.page),
+    )
+    const current = doc.canvases[at]
     if (current) {
-      page = {
-        name: current.name,
-        items: [
-          ...doc.canvases.map((c) => ({
-            label: c.name,
-            shortcut: String(doc.pages.filter((p) => p.canvas === c.id).length),
-            checked: c.id === current.id,
-            onSelect: () => setViewerState(id, { page: c.id, selection: [], opened: null }),
-          })),
-          {
-            label: t('viewer.showPages'),
-            divider: true,
-            onSelect: () => setViewerState(id, { left: true }),
-          },
-        ],
-      }
+      chip = (
+        <PageChip
+          pageId={current.id}
+          name={current.name}
+          index={at}
+          count={doc.canvases.length}
+          frame={state.opened ? (doc.pages.find((p) => p.id === state.opened)?.name ?? null) : null}
+        />
+      )
     }
   } else if (showing && pageName && shown?.canvas && canvasState.focused !== null) {
     const count = shown.canvas.pages.length
@@ -1494,12 +1513,21 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
           : showing && docShown
             ? {
-                title: doc
-                  ? t('pages.heading', {
-                      pages: doc.canvases.length,
-                      frames: t('pages.frames', { count: doc.pages.length }),
-                    })
-                  : t('pages.title'),
+                title: doc ? (
+                  <>
+                    {t('pages.title')}
+                    <small className="ads-count">
+                      {t('pages.heading', {
+                        pages: t('pages.chipTotal', { count: doc.canvases.length }),
+                        frames: t('pages.frames', { count: doc.pages.length }),
+                      })}
+                    </small>
+                  </>
+                ) : (
+                  t('pages.title')
+                ),
+                width: PAGES_CARD_W,
+                pop: true,
                 // Open by default where there is more than one page or many frames to find.
                 byDefault: !!doc && (doc.canvases.length > 1 || doc.pages.length > 8),
                 open: state.left,
@@ -1667,7 +1695,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       right={right}
       expanded={maximized}
       corner={<ViewerCorner {...barProps} />}
-      start={page ? <PageCrumb page={page} /> : null}
+      start={chip ?? (page ? <PageCrumb page={page} /> : null)}
     >
       <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
         {showing && <AgentCursorStyles />}
@@ -1675,6 +1703,26 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {showing && tools.overlay}
       </div>
       {pill && <ViewerSlot slot="pill">{pill}</ViewerSlot>}
+      {converted && latest && doc && (
+        <ConvertedNote
+          pages={doc.canvases.length}
+          frames={doc.pages.length}
+          undoing={undoingConvert}
+          onUndo={() => {
+            setUndoingConvert(true)
+            restoreVersion(id, converted.from, converted.to)
+              .then(
+                () => {
+                  setConverted(null)
+                  liveCanvas.reload()
+                },
+                (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+              )
+              .finally(() => setUndoingConvert(false))
+          }}
+          onClose={() => setConverted(null)}
+        />
+      )}
       {isBook && sheetEnd && createPortal(<ViewerCorner {...barProps} inline />, sheetEnd)}
       {opening && (
         <>
@@ -1737,8 +1785,52 @@ export default function ArtifactViewer(place: ViewerPlace) {
   )
 }
 
+/** Said once after an old canvas was converted to pages; Undo restores the version before. */
+function ConvertedNote({
+  pages,
+  frames,
+  undoing,
+  onUndo,
+  onClose,
+}: {
+  pages: number
+  frames: number
+  undoing: boolean
+  onUndo: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation('artifacts')
+  return (
+    <div role="status" className="k-cv-note">
+      <Icon icon={Layers01Icon} size={15} />
+      <span>
+        <b>{t('pages.converted')}</b>{' '}
+        {t('pages.convertedText', {
+          pages: t('pages.chipTotal', { count: pages }),
+          frames: t('pages.frames', { count: frames }),
+        })}
+      </span>
+      <span aria-hidden className="k-cv-note__rule" />
+      <button type="button" className="k-cv-note__undo" disabled={undoing} onClick={onUndo}>
+        {t('pages.undoConvert')}
+      </button>
+      <button
+        type="button"
+        className="k-cv-note__close"
+        aria-label={t('pages.closeNote')}
+        title={t('pages.closeNote')}
+        onClick={onClose}
+      >
+        <Icon icon={Cancel01Icon} size={14} />
+      </button>
+    </div>
+  )
+}
+
 /** The room the pill and the dock take over a canvas of one file, which its fit keeps clear. */
 const PILL_ROOM = 56
+/** The Pages card of a canvas document, a little wider than the other kinds' left cards. */
+const PAGES_CARD_W = 290
 const DOCK_ROOM = 48
 
 /**
@@ -1791,8 +1883,10 @@ function Pill({
 
 /** " · 52 min ago · Three onboarding directions", after "Version 1 of 3". */
 function EarlierRest({ createdAt, note }: { createdAt: number; note: string | null }) {
+  const { t } = useTranslation('artifacts')
   const now = useNow()
-  return <span>{` · ${longAgo(createdAt, now)}${note ? ` · ${note}` : ''}`}</span>
+  const said = versionNote(note, t)
+  return <span>{` · ${longAgo(createdAt, now)}${said ? ` · ${said}` : ''}`}</span>
 }
 
 /** " · just now", after "Deleted". */
@@ -1900,10 +1994,10 @@ function OpeningDock({ kind }: { kind: 'canvas' | 'document' | 'web' }) {
   )
   return (
     <ViewerSlot slot="dock">
-      {kind !== 'web' && left && (
+      {kind === 'document' && left && (
         <>
           <DockButton
-            label={t(kind === 'canvas' ? 'pages.title' : 'outline.title')}
+            label={t('outline.title')}
             icon={SidebarLeftIcon}
             pressed={left.shown}
             onClick={() => left.setShown(!left.shown)}

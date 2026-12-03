@@ -428,6 +428,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'artifacts.setParams': HOST_MS,
   'artifacts.canvas': HOST_MS,
   'artifacts.canvasOps': HOST_MS,
+  'artifacts.canvasConvert': HOST_MS,
   'artifacts.runtime': NONE,
   'artifacts.consent': HOST_MS,
   'artifacts.consents': HOST_MS,

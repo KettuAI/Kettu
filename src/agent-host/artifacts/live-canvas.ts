@@ -178,6 +178,20 @@ export class LiveCanvases {
   }
 
   /**
+   * Converts an old canvas into the canvas format as a new version, once, when a client opens it;
+   * `from` is the version it was converted from, null when it already was a canvas document.
+   */
+  convert(id: string): Promise<{ version: number; from: number | null }> {
+    return this.serial(id, async () => {
+      const live = await this.load(id)
+      if (live) return { version: live.version, from: null }
+      const from = (await this.store.get(id)).artifact.head
+      const split = await this.split(id)
+      return { version: split.version, from }
+    })
+  }
+
+  /**
    * Applies a client's operations as the user's: they show at once to every client, and become a
    * version once the canvas has been quiet. Returns the sequence number they took.
    */

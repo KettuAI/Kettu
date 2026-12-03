@@ -14,7 +14,7 @@ import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { artifactSharing, useArtifactRecord } from './artifact-host'
 import { changeLine } from './change-words'
 import { CardHead } from './tool-parts'
-import { useAuthor } from './use-versions'
+import { useAuthor, versionNote } from './use-versions'
 
 /** The most rows whose changes are read. */
 const READ_ROWS = 40
@@ -261,8 +261,8 @@ function VersionRow({
       </span>
       <span className="k-vt-ver__text">
         <span className="k-vt-ver__top">
-          <b title={title ?? version.note ?? author(version.author)}>
-            {title ?? version.note ?? author(version.author)}
+          <b title={title ?? versionNote(version.note, t) ?? author(version.author)}>
+            {title ?? versionNote(version.note, t) ?? author(version.author)}
           </b>
           {current && (
             <span className="k-vt-tag" data-tone="info">
