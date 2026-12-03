@@ -813,8 +813,8 @@ describe('BotManager & BotTools', () => {
       log: () => {},
       reportDebounceMs: 10,
     })
-    await reloaded.load()
     try {
+      await reloaded.load()
       const migratedEmpty = await reloaded.get('bot-legacy0001')
       const migratedList = await reloaded.get('bot-legacy0002')
       expect(migratedEmpty.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
@@ -1102,8 +1102,11 @@ describe('BotManager & BotTools', () => {
       emit: () => {},
       log: () => {},
     })
-    expect(await headlessManager.revealWorkspace(bot.id)).toEqual({ ok: false })
-    await headlessManager.dispose()
+    try {
+      expect(await headlessManager.revealWorkspace(bot.id)).toEqual({ ok: false })
+    } finally {
+      await headlessManager.dispose()
+    }
 
     // 5. workspaceClean：删除单条软链接只删链接本身绝不伤及外部文件；删除单文件与清空根目录保留 workspace/ 本身
     expect(await manager.cleanWorkspace(bot.id, 'escape-dir')).toEqual({ removed: 1 })
@@ -2640,79 +2643,87 @@ describe('BotManager & BotTools', () => {
       }
     })
 
-    const bot = await localManager.create({
-      name: 'Memory Bot',
-      handle: 'membot',
-      agentId: 'claude-code',
-    })
-    const { sessionId: mainId } = await localManager.sendMain({ botId: bot.id, text: 'Hello' })
-    expect(bot.memoryCount).toBe(0)
+    try {
+      const bot = await localManager.create({
+        name: 'Memory Bot',
+        handle: 'membot',
+        agentId: 'claude-code',
+      })
+      const { sessionId: mainId } = await localManager.sendMain({ botId: bot.id, text: 'Hello' })
+      expect(bot.memoryCount).toBe(0)
 
-    const waitForBotEventCount = async (minCount: number) => {
-      for (let i = 0; i < 40; i++) {
-        const count = localEvents.filter(
-          (e) => e.type === 'bot.changed' && e.bot.id === bot.id,
-        ).length
-        if (count >= minCount) return
-        await new Promise((r) => setTimeout(r, 5))
+      const waitForBotEventCount = async (minCount: number) => {
+        for (let i = 0; i < 40; i++) {
+          const count = localEvents.filter(
+            (e) => e.type === 'bot.changed' && e.bot.id === bot.id,
+          ).length
+          if (count >= minCount) return
+          await new Promise((r) => setTimeout(r, 5))
+        }
       }
+
+      localEvents.length = 0
+      localSessions.dirtyMainSessions.length = 0
+
+      // Adding a Bot-scoped memory updates bot.memoryCount and emits bot.changed immediately.
+      const saved = await memory.save(
+        { layer: 'bot', botId: bot.id },
+        null,
+        {
+          title: 'Build host',
+          description: 'Prefer Linux box',
+          body: 'Use Linux Build Box for CI.',
+        },
+        { agentId: 'claude-code', sessionId: mainId },
+      )
+      await waitForBotEventCount(1)
+      const afterSave = localEvents
+        .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
+        .at(-1)
+      expect(afterSave?.bot.memoryCount).toBe(1)
+      expect(localSessions.dirtyMainSessions).toContain(mainId)
+
+      // Undoing outside a turn end also recomputes bot.memoryCount back to 0 and emits bot.changed.
+      localEvents.length = 0
+      expect(await memory.undo(saved.undo)).toBe('undone')
+      await waitForBotEventCount(1)
+      const afterUndo = localEvents
+        .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
+        .at(-1)
+      expect(afterUndo?.bot.memoryCount).toBe(0)
+
+      // Removing a Bot memory directly also decrements bot.memoryCount.
+      const saved2 = await memory.save(
+        { layer: 'bot', botId: bot.id },
+        null,
+        { title: 'Release note style', description: 'Keep concise', body: 'Two sentences max.' },
+        { agentId: null, sessionId: null },
+      )
+      await waitForBotEventCount(2)
+      localEvents.length = 0
+      await memory.remove({ layer: 'bot', botId: bot.id }, saved2.entry.id, {
+        agentId: null,
+        sessionId: null,
+      })
+      await waitForBotEventCount(1)
+      const afterRemove = localEvents
+        .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
+        .at(-1)
+      expect(afterRemove?.bot.memoryCount).toBe(0)
+
+      // Non-Bot memory changes must not trigger bot.changed for this Bot.
+      localEvents.length = 0
+      await memory.save(
+        { layer: 'global' },
+        null,
+        { title: 'Global note', description: 'User preference', body: 'Short answers.' },
+        { agentId: null, sessionId: null },
+      )
+      await new Promise((r) => setTimeout(r, 20))
+      expect(localEvents.filter((e) => e.type === 'bot.changed')).toHaveLength(0)
+    } finally {
+      await localManager.dispose()
     }
-
-    localEvents.length = 0
-    localSessions.dirtyMainSessions.length = 0
-
-    // Adding a Bot-scoped memory updates bot.memoryCount and emits bot.changed immediately.
-    const saved = await memory.save(
-      { layer: 'bot', botId: bot.id },
-      null,
-      { title: 'Build host', description: 'Prefer Linux box', body: 'Use Linux Build Box for CI.' },
-      { agentId: 'claude-code', sessionId: mainId },
-    )
-    await waitForBotEventCount(1)
-    const afterSave = localEvents
-      .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
-      .at(-1)
-    expect(afterSave?.bot.memoryCount).toBe(1)
-    expect(localSessions.dirtyMainSessions).toContain(mainId)
-
-    // Undoing outside a turn end also recomputes bot.memoryCount back to 0 and emits bot.changed.
-    localEvents.length = 0
-    expect(await memory.undo(saved.undo)).toBe('undone')
-    await waitForBotEventCount(1)
-    const afterUndo = localEvents
-      .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
-      .at(-1)
-    expect(afterUndo?.bot.memoryCount).toBe(0)
-
-    // Removing a Bot memory directly also decrements bot.memoryCount.
-    const saved2 = await memory.save(
-      { layer: 'bot', botId: bot.id },
-      null,
-      { title: 'Release note style', description: 'Keep concise', body: 'Two sentences max.' },
-      { agentId: null, sessionId: null },
-    )
-    await waitForBotEventCount(2)
-    localEvents.length = 0
-    await memory.remove({ layer: 'bot', botId: bot.id }, saved2.entry.id, {
-      agentId: null,
-      sessionId: null,
-    })
-    await waitForBotEventCount(1)
-    const afterRemove = localEvents
-      .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
-      .at(-1)
-    expect(afterRemove?.bot.memoryCount).toBe(0)
-
-    // Non-Bot memory changes must not trigger bot.changed for this Bot.
-    localEvents.length = 0
-    await memory.save(
-      { layer: 'global' },
-      null,
-      { title: 'Global note', description: 'User preference', body: 'Short answers.' },
-      { agentId: null, sessionId: null },
-    )
-    await new Promise((r) => setTimeout(r, 20))
-    expect(localEvents.filter((e) => e.type === 'bot.changed')).toHaveLength(0)
   })
 
   it('computes local BotHostTarget.load.workingSessions from host-wide active sessions (#3272)', async () => {
@@ -2732,16 +2743,20 @@ describe('BotManager & BotTools', () => {
       log: () => {},
     })
 
-    // With no dispatched Bot requests, an active Bot main thread or regular session still reports workingSessions.
-    hostWorkingCount = 2
-    const targetsRunning = await localManager.listTargets()
-    const selfRunning = targetsRunning.find((t) => t.self)
-    expect(selfRunning?.load?.workingSessions).toBe(2)
+    try {
+      // With no dispatched Bot requests, an active Bot main thread or regular session still reports workingSessions.
+      hostWorkingCount = 2
+      const targetsRunning = await localManager.listTargets()
+      const selfRunning = targetsRunning.find((t) => t.self)
+      expect(selfRunning?.load?.workingSessions).toBe(2)
 
-    hostWorkingCount = 0
-    const targetsIdle = await localManager.listTargets()
-    const selfIdle = targetsIdle.find((t) => t.self)
-    expect(selfIdle?.load?.workingSessions).toBe(0)
+      hostWorkingCount = 0
+      const targetsIdle = await localManager.listTargets()
+      const selfIdle = targetsIdle.find((t) => t.self)
+      expect(selfIdle?.load?.workingSessions).toBe(0)
+    } finally {
+      await localManager.dispose()
+    }
   })
 
   it('forwards structured image and file attachments on the initial sendMain turn and rejects empty prompts (#3221)', async () => {
@@ -2860,8 +2875,11 @@ describe('BotManager & BotTools', () => {
       emit: () => {},
       log: () => {},
     })
-    expect((await reloadedUnread.get(bot.id)).unread).toBe(true)
-    await reloadedUnread.dispose()
+    try {
+      expect((await reloadedUnread.get(bot.id)).unread).toBe(true)
+    } finally {
+      await reloadedUnread.dispose()
+    }
 
     // User opens the Bot -> unread clears, main session is marked read, and cleared state persists.
     await manager.show(bot.id, 'port-1')
@@ -2879,8 +2897,11 @@ describe('BotManager & BotTools', () => {
       emit: () => {},
       log: () => {},
     })
-    expect((await reloadedCleared.get(bot.id)).unread).toBe(false)
-    await reloadedCleared.dispose()
+    try {
+      expect((await reloadedCleared.get(bot.id)).unread).toBe(false)
+    } finally {
+      await reloadedCleared.dispose()
+    }
 
     // Leaving the Bot followed by an unarmed idle summary update must NOT re-mark it unread.
     await manager.show(null, 'port-1')
@@ -3186,8 +3207,8 @@ describe('BotManager & BotTools', () => {
       })
 
     const extraMgr = makeExtraManager()
-    await extraMgr.load()
     try {
+      await extraMgr.load()
       // 1. Local checkFolder verifies real folders, rejects missing/files, expands ~, and blocks symlink escapes.
       const okLocal = await extraMgr.checkFolder({ hostId: null, path: '~/Documents/notes' })
       expect(okLocal).toMatchObject({
@@ -3443,8 +3464,8 @@ describe('BotManager & BotTools', () => {
       await writeFile(botJsonPath, JSON.stringify(rawBot, null, 2), 'utf8')
 
       const reloadedMgr = makeExtraManager()
-      await reloadedMgr.load()
       try {
+        await reloadedMgr.load()
         const reloaded = await reloadedMgr.get(bot.id)
         const localAuth = reloaded.authorizedHosts?.find((h) => h.hostId === null)
         expect(localAuth?.extraFolders?.map((f) => ({ path: f.path, access: f.access }))).toEqual([
@@ -3452,10 +3473,10 @@ describe('BotManager & BotTools', () => {
           { path: dataDir, access: 'write' },
         ])
       } finally {
-        reloadedMgr.dispose()
+        await reloadedMgr.dispose()
       }
     } finally {
-      extraMgr.dispose()
+      await extraMgr.dispose()
     }
   })
 })
@@ -4348,6 +4369,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         [req.id, 'macbook', 'delivered'],
       ])
     } finally {
+      await source.dispose()
+      await target.dispose()
       await rm(otherDir, { recursive: true, force: true })
     }
   })
@@ -4905,5 +4928,142 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(remoteAfterFail.endedAt).toBe(remoteBefore.endedAt)
     expect(remoteAfterFail.error).toBe(remoteBefore.error)
     expect(remoteAfterFail.updatedAt).toBe(remoteBefore.updatedAt)
+  })
+})
+
+describe('BotManager disposal and teardown (#3725)', () => {
+  it('stops in-flight background queue drain from writing to state/ after dispose()', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3725-'))
+    const sessions = makeFakeSessionBridge()
+    let releaseSecondWork: ((result: { sessionId: string; branch: string | null }) => void) | null =
+      null
+    let secondWorkStarted!: () => void
+    const secondWorkGate = new Promise<void>((resolve) => {
+      secondWorkStarted = resolve
+    })
+    const origCreateWork = sessions.bridge.createWorkSession
+    let workCalls = 0
+    sessions.bridge.createWorkSession = async (params) => {
+      workCalls++
+      if (workCalls === 1) return origCreateWork(params)
+      secondWorkStarted()
+      return new Promise((resolve) => {
+        releaseSecondWork = resolve
+      })
+    }
+
+    const localManager = new BotManager({
+      userDataPath: dir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await localManager.load()
+      const bot = await localManager.create({
+        name: 'Drain Bot',
+        handle: 'drainbot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 1 },
+      })
+      const first = await localManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'First',
+        prompt: 'First',
+      })
+      const second = await localManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Second',
+        prompt: 'Second',
+      })
+      expect(second.status).toBe('queued')
+
+      // Completing the first request kicks off drainQueue() in the background.
+      await localManager.onLocalSessionUpdate({
+        sessionId: first.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await secondWorkGate
+
+      // Dispose finishes and the test removes the temp folder while drainQueue() is still suspended.
+      await localManager.dispose()
+      await rm(dir, { recursive: true, force: true })
+
+      // When the suspended work creation resolves afterward, nothing may write back into state/.
+      releaseSecondWork!({ sessionId: 'work-late', branch: null })
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await localManager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('flushes runtime state once across concurrent dispose() calls without firing report timers', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3725-rt-'))
+    const sessions = makeFakeSessionBridge()
+    const localManager = new BotManager({
+      userDataPath: dir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 1,
+    })
+
+    try {
+      await localManager.load()
+      const bot = await localManager.create({
+        name: 'Flush Bot',
+        handle: 'flushbot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+      })
+      await localManager.sendMain({ botId: bot.id, text: 'Start' })
+      const req = await localManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Check',
+        prompt: 'Check',
+      })
+      const sentBefore = sessions.sent.length
+      await localManager.onLocalSessionUpdate({
+        sessionId: req.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      // Concurrent dispose() calls must all wait for the runtime flush and cancel the 1ms report timer.
+      await Promise.all([localManager.dispose(), localManager.dispose()])
+      const runtime = JSON.parse(
+        await readFile(path.join(dir, 'state', 'bots-runtime.json'), 'utf8'),
+      ) as { pendingReports: Record<string, string[]> }
+      expect(runtime.pendingReports[bot.id]).toEqual([req.id])
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(sessions.sent.length).toBe(sentBefore)
+    } finally {
+      await localManager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

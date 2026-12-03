@@ -667,6 +667,8 @@ export class BotManager {
   private runtimeWrite: Promise<void> = Promise.resolve()
   private runtimeTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
+  private disposePromise: Promise<void> | null = null
+  private readonly retryCancels = new Set<() => void>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
   private readonly folderReported = new Set<string>()
   /** Fires when the soonest work waiting for a computer expires. */
@@ -711,13 +713,14 @@ export class BotManager {
 
   /** Loads persisted Bots, dispatch ledger, in-flight handoffs, and external channel adapters. */
   async load(): Promise<void> {
-    if (this.loaded) return
+    if (this.loaded || this.disposed) return
     const [storedBots, storedRequests, storedHandoffs, runtime] = await Promise.all([
       this.storage.loadAllBots(),
       this.storage.loadRequests(),
       this.storage.loadHandoffs(),
       this.storage.loadRuntime(),
     ])
+    if (this.disposed) return
     this.bots.clear()
     this.roles.clear()
     for (const item of storedBots) {
@@ -737,8 +740,10 @@ export class BotManager {
     this.restoreRuntime(runtime)
     this.loaded = true
     await this.reconcileLoadedHandoffs()
+    if (this.disposed) return
     this.syncRemoteEventsNeeded()
     await this.channels.load()
+    if (this.disposed) return
     this.markCutAtStart()
     for (const request of this.requests.values()) this.syncClock(request)
     this.armWaitExpiry()
@@ -829,12 +834,14 @@ export class BotManager {
     if (!this.loaded || this.disposed || this.runtimeTimer) return
     this.runtimeTimer = setTimeout(() => {
       this.runtimeTimer = null
+      if (this.disposed) return
       void this.saveRuntimeNow()
     }, RUNTIME_SAVE_MS)
     this.runtimeTimer.unref?.()
   }
 
-  private saveRuntimeNow(): Promise<void> {
+  private saveRuntimeNow(options?: { force?: boolean }): Promise<void> {
+    if (this.disposed && !options?.force) return this.runtimeWrite
     const snapshot = this.runtimeSnapshot()
     const run = () => this.storage.saveRuntime(snapshot)
     this.runtimeWrite = this.runtimeWrite.then(run, run).catch((error: unknown) => {
@@ -857,11 +864,16 @@ export class BotManager {
 
   /** Clears debounce timers and stops external channel adapters on host shutdown. */
   async dispose(): Promise<void> {
+    this.disposePromise ??= this.doDispose()
+    return this.disposePromise
+  }
+
+  private async doDispose(): Promise<void> {
     this.disposed = true
+    const flushRuntime = this.runtimeTimer !== null && this.loaded
     if (this.runtimeTimer) {
       clearTimeout(this.runtimeTimer)
       this.runtimeTimer = null
-      if (this.loaded) await this.saveRuntimeNow()
     }
     for (const clock of this.clocks.values()) if (clock.timer) clearTimeout(clock.timer)
     this.clocks.clear()
@@ -869,6 +881,11 @@ export class BotManager {
     this.waitTimer = null
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
+    for (const cancel of this.retryCancels) cancel()
+    this.retryCancels.clear()
+    if (flushRuntime) {
+      void this.saveRuntimeNow({ force: true })
+    }
     this.pendingReports.clear()
     this.pendingMainReplies.clear()
     this.temporaryGrants.clear()
@@ -877,13 +894,30 @@ export class BotManager {
     this.mainTurnQueues.clear()
     this.mainTurnArmed.clear()
     this.shownBots.clear()
-    await Promise.all([
-      ...[...this.botWrites.values()].map((write) => write.catch(() => {})),
-      this.requestsWrite.catch(() => {}),
-      this.handoffsWrite.catch(() => {}),
-      this.runtimeWrite.catch(() => {}),
-      this.channels.dispose(),
-    ])
+    await Promise.all([this.drainWrites(), this.channels.dispose()])
+  }
+
+  /** Waits until every in-flight state and Bot config write has settled on disk. */
+  private async drainWrites(): Promise<void> {
+    while (true) {
+      const botWrites = [...this.botWrites.values()]
+      const botWritesSet = new Set(botWrites)
+      const requestsWrite = this.requestsWrite
+      const handoffsWrite = this.handoffsWrite
+      const runtimeWrite = this.runtimeWrite
+      await Promise.all([
+        ...botWrites.map((write) => write.catch(() => {})),
+        requestsWrite.catch(() => {}),
+        handoffsWrite.catch(() => {}),
+        runtimeWrite.catch(() => {}),
+      ])
+      const unchanged =
+        this.requestsWrite === requestsWrite &&
+        this.handoffsWrite === handoffsWrite &&
+        this.runtimeWrite === runtimeWrite &&
+        [...this.botWrites.values()].every((write) => botWritesSet.has(write))
+      if (unchanged) return
+    }
   }
 
   /** Reports which Bot workbench a client port currently shows (null when viewing another page). */
@@ -929,19 +963,23 @@ export class BotManager {
     return false
   }
 
-  private persistBot(botId: string): Promise<void> {
+  private writeBot(botId: string, write: () => Promise<void>): Promise<void> {
     const prev = this.botWrites.get(botId) ?? Promise.resolve()
-    const run = async () => {
-      const latest = this.bots.get(botId)
-      if (!latest) return
-      await this.storage.saveBot(latest, this.roles.get(botId) ?? '')
-    }
-    const next = prev.then(run, run)
+    if (this.disposed) return prev.catch(() => {})
+    const next = prev.then(write, write)
     this.botWrites.set(botId, next)
     void next.finally(() => {
       if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
     })
     return next
+  }
+
+  private persistBot(botId: string): Promise<void> {
+    return this.writeBot(botId, async () => {
+      const latest = this.bots.get(botId)
+      if (!latest) return
+      await this.storage.saveBot(latest, this.roles.get(botId) ?? '')
+    })
   }
 
   private async setBotUnread(
@@ -1166,6 +1204,7 @@ export class BotManager {
   private syncClock(request: BotRequest): void {
     const clock = this.clocks.get(request.id)
     const working =
+      !this.disposed &&
       request.status === 'running' &&
       request.cutAt === undefined &&
       request.archivedAt === null &&
@@ -1194,6 +1233,7 @@ export class BotManager {
 
   /** Stops time-limited work that used up its working time, and records why. */
   private async reachTimeLimit(requestId: string): Promise<void> {
+    if (this.disposed) return
     const request = this.requests.get(requestId)
     const bot = request ? this.bots.get(request.botId) : undefined
     if (!request || !bot || request.status !== 'running') return
@@ -1223,6 +1263,7 @@ export class BotManager {
         )
       }
     }
+    if (this.disposed) return
     this.deps.log('info', `Bot work ${request.id} stopped at its time limit`)
     await this.finishRequest(bot, request, prevStatus)
   }
@@ -1244,6 +1285,7 @@ export class BotManager {
   }
 
   private persistRequests(): Promise<void> {
+    if (this.disposed) return this.requestsWrite.catch(() => {})
     this.syncRemoteEventsNeeded()
     for (const request of this.requests.values()) this.syncClock(request)
     this.armWaitExpiry()
@@ -1260,6 +1302,7 @@ export class BotManager {
   }
 
   private persistHandoffs(): Promise<void> {
+    if (this.disposed) return this.handoffsWrite.catch(() => {})
     const run = () => this.storage.saveHandoffs([...this.handoffs.values()])
     const next = this.handoffsWrite.then(run, run)
     this.handoffsWrite = next
@@ -1386,7 +1429,7 @@ export class BotManager {
       createdAt: now,
       updatedAt: now,
     }
-    await this.storage.saveBot(bot, roleMarkdown)
+    await this.writeBot(bot.id, () => this.storage.saveBot(bot, roleMarkdown))
     this.bots.set(bot.id, bot)
     this.roles.set(bot.id, roleMarkdown)
     await this.channels.syncAll()
@@ -1459,7 +1502,7 @@ export class BotManager {
         ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS)
         : (this.roles.get(botId) ?? '')
     next.updatedAt = this.now()
-    await this.storage.saveBot(next, roleMarkdown)
+    await this.writeBot(botId, () => this.storage.saveBot(next, roleMarkdown))
     this.bots.set(botId, next)
     this.roles.set(botId, roleMarkdown)
     if (retiredMain) {
@@ -1653,7 +1696,9 @@ export class BotManager {
       .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
       .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
 
-    await this.storage.saveBot(bot, bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS))
+    await this.writeBot(bot.id, () =>
+      this.storage.saveBot(bot, bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)),
+    )
     await writeMoveFiles(this.storage.workspaceDir(bot.id), bundle.workspace)
     const memoryDir = this.deps.memoryDir?.(bot.id)
     if (memoryDir && bundle.memory.length > 0) await writeMoveFiles(memoryDir, bundle.memory)
@@ -1728,7 +1773,7 @@ export class BotManager {
       channels: normalizeBotChannels(currentChannels),
       updatedAt: this.now(),
     }
-    await this.storage.saveBot(next, this.roles.get(bot.id) ?? '')
+    await this.writeBot(bot.id, () => this.storage.saveBot(next, this.roles.get(bot.id) ?? ''))
     this.bots.set(bot.id, next)
     await this.channels.syncAll()
     return this.emitBotChanged(next)
@@ -2109,7 +2154,7 @@ export class BotManager {
         grants: normalizeBotGrants([...bot.grants, ...raised]),
         updatedAt: this.now(),
       }
-      await this.storage.saveBot(next, this.roles.get(bot.id) ?? '')
+      await this.writeBot(bot.id, () => this.storage.saveBot(next, this.roles.get(bot.id) ?? ''))
       this.bots.set(bot.id, next)
       if (next.mainSessionId) {
         this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
@@ -2392,7 +2437,7 @@ export class BotManager {
       title: mainTitleFromText(initialTitle, bot.name),
     })
     const updated: Bot = { ...bot, mainSessionId: sessionId, updatedAt: this.now() }
-    await this.storage.saveBot(updated, this.roles.get(botId) ?? '')
+    await this.writeBot(botId, () => this.storage.saveBot(updated, this.roles.get(botId) ?? ''))
     this.bots.set(botId, updated)
     await this.emitBotChanged(updated)
     return sessionId
@@ -3204,6 +3249,7 @@ export class BotManager {
       request.error = error instanceof Error ? error.message : String(error)
       request.endedAt = this.now()
     }
+    if (this.disposed) return request
     request.updatedAt = this.now()
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
@@ -3732,7 +3778,7 @@ export class BotManager {
     const next: Bot = { ...current, updatedAt: this.now() }
     if (webhooks.length > 0) next.webhooks = webhooks
     else delete next.webhooks
-    await this.storage.saveBot(next, this.roles.get(botId) ?? '')
+    await this.writeBot(botId, () => this.storage.saveBot(next, this.roles.get(botId) ?? ''))
     this.bots.set(botId, next)
     this.deps.webhooks?.changed()
     return this.emitBotChanged(next)
@@ -3986,6 +4032,7 @@ export class BotManager {
     const target = URL.parse(hook.callbackUrl)?.host ?? 'the callback address'
     const waits = store.retryMs ?? WEBHOOK_CALLBACK_RETRY_MS
     for (let attempt = 0; ; attempt++) {
+      if (this.disposed) return
       const timestamp = Math.floor(this.now() / 1000)
       let problem: string
       try {
@@ -4006,6 +4053,7 @@ export class BotManager {
       } catch (error) {
         problem = (error as Error).message
       }
+      if (this.disposed) return
       if (attempt >= waits.length) {
         this.deps.log(
           'warn',
@@ -4013,8 +4061,25 @@ export class BotManager {
         )
         return
       }
-      await new Promise((resolve) => setTimeout(resolve, waits[attempt]))
+      if (!(await this.sleepUntilDisposed(waits[attempt]!))) return
     }
+  }
+
+  private sleepUntilDisposed(ms: number): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const done = (completed: boolean) => {
+        this.retryCancels.delete(cancel)
+        resolve(completed)
+      }
+      const timer = setTimeout(() => done(true), ms)
+      timer.unref?.()
+      const cancel = () => {
+        clearTimeout(timer)
+        done(false)
+      }
+      this.retryCancels.add(cancel)
+    })
   }
 
   // ---------------------------------------------------------------------------
@@ -4278,6 +4343,7 @@ export class BotManager {
 
   /** Sends the completed external work outcome back to the originating plugin channel per policy. */
   private async deliverExternalOutcome(bot: Bot, request: BotRequest): Promise<void> {
+    if (this.disposed) return
     const src = request.source
     if (src.kind === 'webhook' && !request.parentRequestId) {
       await this.sendWebhookResult(bot, request)
@@ -4311,7 +4377,7 @@ export class BotManager {
         meta: `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`,
       },
     )
-    if (sent) {
+    if (sent && !this.disposed) {
       request.source = { ...request.source, repliedAt: this.now() }
       request.updatedAt = this.now()
       await this.persistRequests()
@@ -4499,6 +4565,7 @@ export class BotManager {
    * `hostId` is undefined), which settles each: still working, finished, or interrupted.
    */
   private async settleCutWork(hostId?: string | null): Promise<void> {
+    if (this.disposed) return
     const cut = [...this.requests.values()].filter(
       (r) =>
         r.cutAt !== undefined &&
@@ -4506,7 +4573,9 @@ export class BotManager {
         (hostId === undefined || r.targetHostId === hostId),
     )
     for (const request of cut) {
+      if (this.disposed) return
       const state = await this.readWorkState(request)
+      if (this.disposed) return
       if (!state || request.cutAt === undefined) continue
       await this.applySessionState(request, state)
     }
@@ -4693,8 +4762,10 @@ export class BotManager {
 
   /** Work that waited a day for its computer expires, with one notification each. */
   private async expireWaiting(): Promise<void> {
+    if (this.disposed) return
     const now = this.now()
     for (const request of [...this.requests.values()]) {
+      if (this.disposed) return
       if (request.status !== 'waiting_host') continue
       const since = request.waitingSince ?? request.updatedAt
       if (now - since < this.waitHostMs()) continue
@@ -4966,16 +5037,18 @@ export class BotManager {
   }
 
   private armReportTimer(botId: string): void {
-    if (this.reportTimers.has(botId)) return
+    if (this.disposed || this.reportTimers.has(botId)) return
     const delay = this.deps.reportDebounceMs ?? REPORT_DEBOUNCE_MS
     const timer = setTimeout(() => {
       this.reportTimers.delete(botId)
+      if (this.disposed) return
       void this.flushMainReports(botId)
     }, delay)
     this.reportTimers.set(botId, timer)
   }
 
   private async flushMainReports(botId: string): Promise<void> {
+    if (this.disposed) return
     const items = this.pendingReports.get(botId)
     this.pendingReports.delete(botId)
     if (!items || items.length === 0) return
@@ -5053,6 +5126,7 @@ export class BotManager {
       exclusiveHandoff.phase = 'awaiting_summary'
       exclusiveHandoff.updatedAt = this.now()
       await this.persistHandoffs()
+      if (this.disposed) return
       this.enqueueMainTurn(bot.id, bot.mainSessionId, {
         kind: 'handoff_summary',
         handoffId: exclusiveHandoff.id,
@@ -5065,6 +5139,7 @@ export class BotManager {
           { kettu: true },
         )
       } catch (error: unknown) {
+        if (this.disposed) return
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
         this.removeHandoffFromMainQueue(bot.id, exclusiveHandoff.id)
         await this.settleHandoffFromRequests(exclusiveHandoff)
@@ -5077,9 +5152,11 @@ export class BotManager {
     // Multiple handoffs (or unrelated work items) finished in the same batch: settle each ready
     // handoff from its own linked work requests so summaries never leak across source sessions.
     for (const handoff of readyHandoffs) {
+      if (this.disposed) return
       await this.settleHandoffFromRequests(handoff)
     }
 
+    if (this.disposed) return
     this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
     await this.deps.sessions
@@ -5092,6 +5169,7 @@ export class BotManager {
 
   /** Starts the next queued request(s) for a Bot whenever concurrency slots open up. */
   private async drainQueue(botId: string): Promise<void> {
+    if (this.disposed) return
     const bot = this.bots.get(botId)
     if (!bot || bot.paused) return
     const queued = [...this.requests.values()]
@@ -5099,8 +5177,10 @@ export class BotManager {
       .sort((a, b) => a.createdAt - b.createdAt)
     if (queued.length === 0) return
     const allTargets = await this.discoverAllTargets()
+    if (this.disposed) return
     const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
+      if (this.disposed) return
       if (!this.hasConcurrencySlot(freshBot)) break
       if (next.workspace) {
         await this.launchRequest(bot, next)
@@ -5131,6 +5211,7 @@ export class BotManager {
           try {
             next.projectPath = await this.assertLocalExtraFolderSafeAtDispatch(verdict.project.path)
           } catch (error) {
+            if (this.disposed) return
             next.status = 'failed'
             next.error = error instanceof Error ? error.message : String(error)
             next.endedAt = this.now()
@@ -5142,6 +5223,7 @@ export class BotManager {
             await this.reconcileHandoffsForRequest(next, { allowSettle: true })
             continue
           }
+          if (this.disposed) return
         } else {
           next.projectPath = verdict.project.path
         }
