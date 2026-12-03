@@ -1028,9 +1028,13 @@ describe('BotManager & BotTools', () => {
     // 1. workspaceList：文件夹优先、忽略逃逸软链接、递归总字节数准确
     const rootList = await manager.listWorkspace(bot.id)
     expect(rootList.botId).toBe(bot.id)
-    expect(rootList.displayPath).toBe(
-      await realpath(path.join(tmpDir, 'bots', bot.id, 'workspace')),
+    const canonicalWorkspace = await realpath(path.join(tmpDir, 'bots', bot.id, 'workspace'))
+    expect(rootList.displayPath).toBe(canonicalWorkspace)
+    expect(await manager.isWorkspaceDir(canonicalWorkspace)).toBe(true)
+    expect(await manager.isWorkspaceDir(await realpath(path.join(tmpDir, 'bots', bot.id)))).toBe(
+      false,
     )
+    expect(await manager.isWorkspaceDir(await realpath(outsideDir))).toBe(false)
     expect(rootList.currentPath).toBe('')
     expect(rootList.entries.map((e) => `${e.kind}:${e.name}`)).toEqual([
       'folder:inbox',

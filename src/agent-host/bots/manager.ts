@@ -116,6 +116,7 @@ import type {
 } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
+import { canonicalizePath, samePath } from '../paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
 import { BotChannelManager, type BotChannelPluginTransport } from './channels/manager'
@@ -1110,6 +1111,19 @@ export class BotManager {
       else roots.push(...once.projectPaths)
     }
     return [...new Set(roots)]
+  }
+
+  /** Whether `canonical` is the workspace directory of any Bot on this host. */
+  async isWorkspaceDir(canonical: string): Promise<boolean> {
+    await this.load()
+    for (const bot of this.bots.values()) {
+      const dir = this.storage.workspaceDir(bot.id)
+      const resolved = await canonicalizePath(dir, this.deps.platform, realpath).catch(() => null)
+      if (resolved !== null && samePath(canonical, resolved, this.deps.platform)) {
+        return true
+      }
+    }
+    return false
   }
 
   /** 列出 Bot 专属工作域（workspace/）中的目录与文件。 */

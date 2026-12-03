@@ -6,12 +6,14 @@ import type { FileContent, FolderList } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
 import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
 import { useGitStore } from './git'
 import { isPathWithinRepo } from './project-repos'
 import { useProjectsStore } from './projects'
+import { useSessionsStore } from './sessions'
 import {
   changeDocs,
   closeDoc,
@@ -24,6 +26,8 @@ import {
   panelOf,
   shownDoc,
   shownFileTab,
+  shownPanel,
+  taskPanel,
   useViewStore,
   type DocTab,
   type OpenDocOptions,
@@ -521,13 +525,27 @@ function heldElsewhere(projectPath: string, key: string, except: string): boolea
   )
 }
 
-/** The side panel in view, when the pane in focus works in `projectPath`. */
+/** The side panel in view, when the active view works in `projectPath`. */
 function panelIn(projectPath: string): string | null {
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
+  if (state.main.kind === 'bot') {
+    const panel = shownPanel(state, projects)
+    if (!panel) return null
+    if (panelProjects.get(panel) === projectPath) return panel
+    const summary = useSessionsStore.getState().byId[panel]
+    return summary && sessionFolder(summary) === projectPath ? panel : null
+  }
+  if (state.main.kind === 'task') {
+    const panel = taskPanel(state.main.taskId)
+    return panelProjects.get(panel) === projectPath ? panel : null
+  }
   const view = focusedPane(state.layout).view
-  return paneProjectPath(view, state.projectPath, projects) === projectPath
-    ? panelOf(view, state.projectPath, projects)
+  const panel = panelOf(view, state.projectPath, projects)
+  if (!panel) return null
+  return paneProjectPath(view, state.projectPath, projects) === projectPath ||
+    panelProjects.get(panel) === projectPath
+    ? panel
     : null
 }
 

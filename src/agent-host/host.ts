@@ -6362,7 +6362,12 @@ export class AgentHost {
     ) {
       return
     }
-    await this.projects.matchOpen(canonical)
+    try {
+      await this.projects.matchOpen(canonical)
+    } catch (error) {
+      if (await this.bots.isWorkspaceDir(canonical)) return
+      throw error
+    }
   }
 
   /** A registered project, a scratch folder or a session's worktree, canonical; git runs nowhere else. */
