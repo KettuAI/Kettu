@@ -1,20 +1,16 @@
-// A Bot's Manage dialog, in Settings' frame: Profile, Grants, Entries and Advanced, each change
-// applied as it is made.
+// A Bot's settings, shown in the main area in place of its chat: Profile, Grants, Entries and
+// Advanced, each change applied as it is made.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
-  Add01Icon,
-  Cancel01Icon,
-  Key01Icon,
-  MoreHorizontalIcon,
-  Plug01Icon,
-  Settings01Icon,
-  UserIcon,
-} from '@hugeicons/core-free-icons'
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { Add01Icon, ArrowLeft01Icon, Edit02Icon, LaptopIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  BOT_AVATAR_PRESETS,
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
@@ -29,8 +25,6 @@ import {
 import { pluginText } from '@shared/plugins'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Dialog, DialogPortal } from '@renderer/components/ui/dialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,55 +36,45 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Checkbox } from '@renderer/components/ui/checkbox'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { toast } from '@renderer/components/ui/toast'
 import { openPlugin } from '@renderer/features/marketplace/plugin-hooks'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
 import {
   DangerButton,
   SetButton,
-  SetInput,
   SettingSelect,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
-import { EmptyRow, PageHeader, RowFrame, RowGroup, RowText } from '@renderer/features/settings/rows'
+import { EmptyRow, RowFrame, RowGroup, RowText } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
 import { storageBytes } from '@renderer/lib/format'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { countBotHistoricalSessions, useBotsStore } from '@renderer/stores/bots'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   closeBotManage,
+  openBotManage,
   openMarketplace,
   openNewSession,
   openRoutine,
-  useViewStore,
   type BotManagePage,
 } from '@renderer/stores/view'
+import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
-import { buildBotModelChoices, resolveBotModelChoice } from './bot-model-choices'
 import { BotSettingsStyles } from './bot-settings-styles'
-import {
-  mergeGrants,
-  summaryOf,
-  useBotAgents,
-  useBotTargets,
-  useSshServers,
-} from './bot-page-model'
+import { mergeGrants, summaryOf, useBotTargets, useSshServers } from './bot-page-model'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import { WebhookRows } from './webhook-entries'
 import './bot-pages.css'
 
-const PAGES: { id: BotManagePage; icon: typeof UserIcon }[] = [
-  { id: 'profile', icon: UserIcon },
-  { id: 'grants', icon: Key01Icon },
-  { id: 'entries', icon: Plug01Icon },
-  { id: 'advanced', icon: Settings01Icon },
-]
+const PAGES: BotManagePage[] = ['profile', 'grants', 'entries', 'advanced']
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -98,37 +82,81 @@ function isEditable(target: EventTarget | null): boolean {
   return el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
 }
 
-export default function BotManageDialog() {
-  const shown = useViewStore((s) => s.botManage)
+/**
+ * A Bot's settings in the main area, in its page's place under its top bar: back to the chat, the
+ * Bot's identity edited in place, and Profile, Grants, Entries and Advanced as line tabs. Each
+ * change is applied as it is made.
+ */
+export default function BotSettings({ botId, page }: { botId: string; page: BotManagePage }) {
+  const { t } = useTranslation('bots')
+  const bot = useBotsStore((s) => s.byId[botId])
+  const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const homeName = useHomeName(botId)
+  // The home host's computers, so grants name them and the add popover lists them.
+  const targets = useBotTargets(home)
+
+  // Esc goes back to the chat, unless a field is being typed in or a menu, popover or dialog is
+  // open; a tooltip does not count.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isEditable(event.target)) return
+      if (Object.keys(useOverlayStore.getState().dismissible).length > 0) return
+      if (Object.keys(useBackLayersStore.getState().layers).length > 0) return
+      event.preventDefault()
+      closeBotManage()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  if (!bot) {
+    return (
+      <div className="kbs-scroll">
+        <div className="kettu-settings__page kbm-missing">
+          <p>{t('manage.missing')}</p>
+        </div>
+      </div>
+    )
+  }
+  const titles: Record<BotManagePage, string> = {
+    profile: t('manage.pages.profile'),
+    grants: t('manage.pages.grants'),
+    entries: t('manage.pages.entries'),
+    advanced: t('manage.pages.advanced'),
+  }
   return (
-    <Dialog
-      open={shown !== null}
-      trackHistory={false}
-      onOpenChange={(next, details) => {
-        if (next) return
-        // Esc leaves a field being typed in alone.
-        if (details.reason === 'escape-key' && isEditable(details.event.target)) {
-          details.cancel()
-          return
-        }
-        closeBotManage()
-      }}
-    >
-      <DialogPortal>
-        <DialogPrimitive.Backdrop
-          data-overlay-layer=""
-          className="kettu-settings-scrim app-region-no-drag"
-        />
-        <DialogPrimitive.Popup
-          data-overlay-layer=""
-          data-settings-dialog=""
-          className="ui-as kettu-settings app-region-no-drag"
-        >
-          <BotSettingsStyles />
-          {shown && <ManageContent botId={shown.botId} page={shown.page} />}
-        </DialogPrimitive.Popup>
-      </DialogPortal>
-    </Dialog>
+    <div className="kbs-scroll">
+      <BotSettingsStyles />
+      <div className="kettu-settings kbs">
+        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
+          <button type="button" className="kbs-back" onClick={closeBotManage}>
+            <Icon icon={ArrowLeft01Icon} size={15} />
+            {t('manage.backToChat')}
+          </button>
+          <BotIdentity bot={bot} homeName={homeName} />
+          <Tabs value={page} onValueChange={(next) => openBotManage(botId, next as BotManagePage)}>
+            <div className="kbs-tabbar">
+              <TabsList variant="line" aria-label={t('manage.title', { name: bot.name })}>
+                {PAGES.map((id) => (
+                  <TabsTrigger key={id} value={id}>
+                    {titles[id]}
+                    {id === 'grants' && bot.grants.length > 0 && (
+                      <span className="kbs-tabs__count">{bot.grants.length}</span>
+                    )}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </div>
+            <TabsContent value={page} key={page}>
+              {page === 'profile' && <ProfilePage bot={bot} />}
+              {page === 'grants' && <GrantsPage bot={bot} home={home} targets={targets} />}
+              {page === 'entries' && <EntriesPage bot={bot} home={home} />}
+              {page === 'advanced' && <AdvancedPage bot={bot} home={home} homeName={homeName} />}
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -149,90 +177,14 @@ function useSave(botId: string) {
 function useHomeName(botId: string): string {
   const { t } = useTranslation('bots')
   const home = useBotsStore((s) => s.homes[botId] ?? null)
-  const targets = useBotsStore((s) => s.targets)
-  const local = targets.find((h) => h.hostId === null)?.name
+  const targets = useBotsStore((s) => ((s.targetsHome ?? null) === home ? s.targets : null))
+  const local = targets?.find((h) => h.hostId === null)?.name
   return local ?? (home === null ? t('thisComputer') : '')
 }
 
-function ManageContent({ botId, page }: { botId: string; page: BotManagePage }) {
-  const { t } = useTranslation('bots')
-  const bot = useBotsStore((s) => s.byId[botId])
-  const home = useBotsStore((s) => s.homes[botId] ?? null)
-  const homeName = useHomeName(botId)
-  // The home host's computers, so grants name them and the add popover lists them.
-  const targets = useBotTargets(home)
-
-  if (!bot) {
-    return (
-      <div className="kettu-settings__page kbm-missing">
-        <p>{t('manage.missing')}</p>
-      </div>
-    )
-  }
-  const titles: Record<BotManagePage, string> = {
-    profile: t('manage.pages.profile'),
-    grants: t('manage.pages.grants'),
-    entries: t('manage.pages.entries'),
-    advanced: t('manage.pages.advanced'),
-  }
-  return (
-    <>
-      <nav aria-label={t('manage.title', { name: bot.name })} className="kettu-settings__nav">
-        <div className="kettu-settings__head kbm-head">
-          <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={36} />
-          <span className="kbm-head__text">
-            <DialogPrimitive.Title className="kettu-settings__title kbm-head__title">
-              {bot.name}
-            </DialogPrimitive.Title>
-            <span className="kbm-head__sub">
-              {t('manage.sub', { handle: bot.handle, host: homeName })}
-            </span>
-          </span>
-        </div>
-        <div className="kettu-settings__list">
-          <div className="kettu-settings__group">
-            {PAGES.map(({ id, icon }) => (
-              <button
-                key={id}
-                type="button"
-                aria-current={id === page ? 'page' : undefined}
-                className="ui-as-side__item"
-                onClick={() => useViewStore.setState({ botManage: { botId, page: id } })}
-              >
-                <Icon icon={icon} size={15} />
-                <span className="ui-as-side__text">{titles[id]}</span>
-                {id === 'grants' && bot.grants.length > 0 && (
-                  <span className="ui-as-side__count">{bot.grants.length}</span>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-      </nav>
-      <div className="kettu-settings__page">
-        <button
-          type="button"
-          className="ui-as-icon-btn kettu-settings__close"
-          aria-label={t('manage.close')}
-          onClick={closeBotManage}
-        >
-          <Icon icon={Cancel01Icon} size={16} />
-        </button>
-        <div key={page} className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
-          <section aria-label={titles[page]}>
-            {page === 'profile' && <ProfilePage bot={bot} title={titles.profile} />}
-            {page === 'grants' && (
-              <GrantsPage bot={bot} home={home} targets={targets} title={titles.grants} />
-            )}
-            {page === 'entries' && <EntriesPage bot={bot} home={home} title={titles.entries} />}
-            {page === 'advanced' && (
-              <AdvancedPage bot={bot} home={home} homeName={homeName} title={titles.advanced} />
-            )}
-          </section>
-        </div>
-      </div>
-    </>
-  )
+/** A page's one line under the tabs, in place of its own title. */
+function Lede({ children }: { children: ReactNode }) {
+  return <p className="ui-as-page-sub k-page-sub kbs-lede">{children}</p>
 }
 
 function Group({
@@ -255,16 +207,17 @@ function Group({
   )
 }
 
-// ---------- Profile ----------
-
-function ProfilePage({ bot, title }: { bot: BotView; title: string }) {
+/**
+ * The Bot's identity, as New Bot shows it, on every tab: the avatar, whose pencil opens the avatar
+ * picker, the name large and the handle, each edited in place, and the computer it lives on.
+ */
+function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const [name, setName] = useState(bot.name)
   const [handle, setHandle] = useState(bot.handle)
-  const [role, setRole] = useState(bot.roleMarkdown)
-  const [moreOpen, setMoreOpen] = useState(false)
+  const [avatarOpen, setAvatarOpen] = useState(false)
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
 
   const saveName = () => {
@@ -283,117 +236,112 @@ function ProfilePage({ bot, title }: { bot: BotView; title: string }) {
       if (!ok) setHandle(bot.handle)
     })
   }
+  const blurOnEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+  }
+
+  return (
+    <div className="kbn kbs-ident">
+      <div className="kbn-ident">
+        <span className="ui-as-anchor">
+          <button
+            type="button"
+            className="kbn-ident__avatar"
+            aria-label={t('create.changeAvatar')}
+            aria-haspopup="dialog"
+            aria-expanded={avatarOpen}
+            onClick={() => setAvatarOpen((o) => !o)}
+          >
+            <BotAvatar
+              avatar={bot.avatar}
+              name={bot.name}
+              botId={bot.id}
+              imageDataUrl={upload?.previewUrl ?? null}
+              size={56}
+            />
+            <span className="kbn-ident__edit" aria-hidden>
+              <Icon icon={Edit02Icon} size={11} />
+            </span>
+          </button>
+          <Popover
+            open={avatarOpen}
+            onClose={() => setAvatarOpen(false)}
+            className="ui-as-menu kbn-avatar-pop"
+          >
+            <div className="kbn-avatar-pop__body">
+              <AvatarPicker
+                value={bot.avatar}
+                name={bot.name}
+                botId={bot.id}
+                pendingUpload={upload}
+                onChange={(avatar: BotAvatarSpec) => {
+                  if (avatar.kind !== 'image') void save({ avatar })
+                }}
+                onUploadReady={(ready) => {
+                  setUpload(ready)
+                  if (!ready) return
+                  uploadAvatar(bot.id, ready.mimeType, ready.dataBase64).catch((error: unknown) =>
+                    toast(errorMessage(error), undefined, { tone: 'warning' }),
+                  )
+                }}
+              />
+            </div>
+          </Popover>
+        </span>
+        <div className="kbn-ident__names">
+          <input
+            className="kbn-ident__name"
+            value={name}
+            maxLength={BOT_NAME_CHARS}
+            spellCheck={false}
+            autoComplete="off"
+            aria-label={t('manage.name')}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={saveName}
+            onKeyDown={blurOnEnter}
+          />
+          <div className="kbn-ident__meta">
+            <label className="kbn-ident__handle">
+              @
+              <input
+                value={handle}
+                maxLength={32}
+                spellCheck={false}
+                autoComplete="off"
+                aria-label={t('manage.handle')}
+                onChange={(e) => setHandle(e.target.value.replace(/^@/, '').toLowerCase())}
+                onBlur={saveHandle}
+                onKeyDown={blurOnEnter}
+              />
+            </label>
+            <span className="kbn-ident__dot" aria-hidden>
+              ·
+            </span>
+            <span className="kbs-home">
+              <Icon icon={LaptopIcon} size={14} />
+              {t('create.livesOn', { host: homeName })}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------- Profile ----------
+
+function ProfilePage({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  const [role, setRole] = useState(bot.roleMarkdown)
   const saveRole = () => {
     if (role === bot.roleMarkdown) return
     void save({ roleMarkdown: role, description: summaryOf(role) })
   }
-  const pickAvatar = (avatar: BotAvatarSpec) => {
-    if (avatar.kind === 'image') return
-    void save({ avatar })
-  }
-
   return (
     <>
-      <PageHeader title={title}>{t('manage.profileSub')}</PageHeader>
+      <Lede>{t('manage.profileSub')}</Lede>
       <div className="k-groups">
-        <Group label={t('manage.identity')}>
-          <RowGroup>
-            <RowFrame text={<RowText name={t('manage.avatar')} />}>
-              <span className="kbm-avatars">
-                {BOT_AVATAR_PRESETS.map((preset) => {
-                  const palette = bot.avatar.kind === 'image' ? 'fox' : bot.avatar.palette
-                  const on = bot.avatar.kind === 'preset' && bot.avatar.preset === preset
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      className="kbm-avatar"
-                      aria-pressed={on}
-                      title={t(`avatar.presets.${preset}`)}
-                      aria-label={t(`avatar.presets.${preset}`)}
-                      onClick={() => pickAvatar({ kind: 'preset', preset, palette })}
-                    >
-                      <BotAvatar
-                        avatar={{ kind: 'preset', preset, palette }}
-                        name={bot.name}
-                        size={28}
-                      />
-                    </button>
-                  )
-                })}
-                <span className="ui-as-anchor">
-                  <button
-                    type="button"
-                    className="kbm-avatar kbm-avatar--more"
-                    aria-label={t('manage.moreAvatars')}
-                    aria-haspopup="dialog"
-                    aria-expanded={moreOpen}
-                    aria-pressed={bot.avatar.kind !== 'preset'}
-                    onClick={() => setMoreOpen((o) => !o)}
-                  >
-                    {bot.avatar.kind === 'preset' ? (
-                      <Icon icon={MoreHorizontalIcon} size={16} />
-                    ) : (
-                      <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={28} />
-                    )}
-                  </button>
-                  <Popover
-                    open={moreOpen}
-                    onClose={() => setMoreOpen(false)}
-                    align="end"
-                    className="ui-as-menu kbn-avatar-pop"
-                  >
-                    <div className="kbn-avatar-pop__body">
-                      <AvatarPicker
-                        value={bot.avatar}
-                        name={bot.name}
-                        botId={bot.id}
-                        pendingUpload={upload}
-                        onChange={pickAvatar}
-                        onUploadReady={(ready) => {
-                          setUpload(ready)
-                          if (!ready) return
-                          uploadAvatar(bot.id, ready.mimeType, ready.dataBase64).catch(
-                            (error: unknown) =>
-                              toast(errorMessage(error), undefined, { tone: 'warning' }),
-                          )
-                        }}
-                      />
-                    </div>
-                  </Popover>
-                </span>
-              </span>
-            </RowFrame>
-            <RowFrame text={<RowText name={t('manage.name')} />}>
-              <SetInput
-                className="kbm-input"
-                value={name}
-                maxLength={BOT_NAME_CHARS}
-                aria-label={t('manage.name')}
-                onChange={(e) => setName(e.target.value)}
-                onBlur={saveName}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur()
-                }}
-              />
-            </RowFrame>
-            <RowFrame
-              text={<RowText name={t('manage.handle')} description={t('manage.handleHint')} />}
-            >
-              <SetInput
-                className="kbm-input kbm-input--mono"
-                value={`@${handle}`}
-                maxLength={33}
-                aria-label={t('manage.handle')}
-                onChange={(e) => setHandle(e.target.value.replace(/^@/, '').toLowerCase())}
-                onBlur={saveHandle}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur()
-                }}
-              />
-            </RowFrame>
-          </RowGroup>
-        </Group>
         <Group label={t('create.role')}>
           <RoleEditor
             value={role}
@@ -413,12 +361,10 @@ function GrantsPage({
   bot,
   home,
   targets,
-  title,
 }: {
   bot: BotView
   home: string | null
   targets: ReturnType<typeof useBotTargets>
-  title: string
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
@@ -440,7 +386,7 @@ function GrantsPage({
   )
   return (
     <>
-      <PageHeader title={title}>{t('manage.grantsSub', { name: bot.name })}</PageHeader>
+      <Lede>{t('manage.grantsSub', { name: bot.name })}</Lede>
       <div className="k-groups">
         <Group label={t('manage.projectsAndComputers')}>
           <GrantsCard>
@@ -493,7 +439,7 @@ function GrantsPage({
 const CHANNEL_LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
 type ChannelLevel = (typeof CHANNEL_LEVELS)[number]
 
-function EntriesPage({ bot, home, title }: { bot: BotView; home: string | null; title: string }) {
+function EntriesPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t, i18n } = useTranslation('bots')
   const scope = home === null ? LOCAL_SCOPE : hostScope(home)
   const handoffOn = scope.useSettingsStore((s) => s.settings.bots.allowAgentHandoff)
@@ -512,7 +458,7 @@ function EntriesPage({ bot, home, title }: { bot: BotView; home: string | null; 
 
   return (
     <>
-      <PageHeader title={title}>{t('manage.entriesSub', { name: bot.name })}</PageHeader>
+      <Lede>{t('manage.entriesSub', { name: bot.name })}</Lede>
       <div className="k-groups">
         <Group label={t('manage.you')}>
           <RowGroup>
@@ -671,42 +617,33 @@ function AdvancedPage({
   bot,
   home,
   homeName,
-  title,
 }: {
   bot: BotView
   home: string | null
   homeName: string
-  title: string
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
-  const agents = useBotAgents(home)
-  const options = useAgentOptionsStore((s) => optionsOn(s, home)[bot.agentId])
   const setPaused = useBotsStore((s) => s.setPaused)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const removeBot = useBotsStore((s) => s.remove)
   const moveHome = useBotsStore((s) => s.moveHome)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
-  const target = useBotsStore((s) => s.targets.find((h) => h.hostId === null))
+  const targets = useBotsStore((s) => s.targets)
+  const target = targets.find((h) => h.hostId === null)
+  const homes = useMemo(() => targets.filter((h) => h.hostId !== null && h.online), [targets])
   const requestsById = useBotsStore((s) => s.requestsById)
   const sessionsById = useSessionsStore((s) => s.byId)
   const [storage, setStorage] = useState<{ path: string; bytes: number } | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [keepSessions, setKeepSessions] = useState(true)
   const [deleting, setDeleting] = useState(false)
-  const [homes, setHomes] = useState<BotHostTarget[]>([])
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
 
   useEffect(() => {
-    let live = true
-    void refreshTargets(home).then((list) => {
-      if (live) setHomes(list.filter((h) => h.hostId !== null && h.online))
-    })
-    return () => {
-      live = false
-    }
+    void refreshTargets(home)
   }, [home, refreshTargets])
 
   useEffect(() => {
@@ -721,16 +658,7 @@ function AdvancedPage({
     }
   }, [bot.id, listWorkspace])
 
-  const modelChoices = useMemo(() => buildBotModelChoices(options), [options])
-  const model = resolveBotModelChoice(options, modelChoices, bot.model ?? '')
-  const levelOption =
-    (bot.model ? options?.levels[bot.model] : undefined) ??
-    options?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
-  const efforts = (levelOption?.choices ?? []).map((c) => ({ value: c.value, label: c.name }))
   const sessionCount = countBotHistoricalSessions(bot.id, sessionsById, requestsById)
-  const agentChoices = agents.some((a) => a.id === bot.agentId)
-    ? agents
-    : [...agents, { id: bot.agentId, name: bot.agentId } as (typeof agents)[number]]
 
   const remove = async () => {
     if (deleting) return
@@ -774,52 +702,28 @@ function AdvancedPage({
 
   return (
     <>
-      <PageHeader title={title}>{t('manage.advancedSub')}</PageHeader>
+      <Lede>{t('manage.advancedSub')}</Lede>
       <div className="k-groups">
         <Group label={t('manage.mainChat')}>
           <RowGroup>
             <RowFrame
               text={
                 <RowText
-                  name={t('manage.agent')}
+                  name={t('manage.agentAndModel')}
                   description={t('manage.agentHint', { name: bot.name })}
                 />
               }
             >
-              <SettingSelect
-                label={t('manage.agent')}
-                value={bot.agentId}
-                options={agentChoices.map((a) => ({
-                  value: a.id,
-                  label: a.name,
-                  icon: <AgentMark agent={a.id} size={14} hostId={home} />,
-                }))}
-                onChange={(agentId) => void save({ agentId })}
+              <AgentModelPicker
+                hostId={home}
+                owner={bot.name}
+                value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
+                onChange={(next) => void save(next)}
+                side="bottom"
+                align="end"
+                className="kbs-agent-field"
               />
             </RowFrame>
-            {modelChoices.length > 0 && (
-              <RowFrame text={<RowText name={t('manage.model')} />}>
-                <SettingSelect
-                  label={t('manage.model')}
-                  value={model?.value ?? ''}
-                  options={[
-                    { value: '', label: t('manage.defaultModel') },
-                    ...modelChoices.map((c) => ({ value: c.value, label: c.name })),
-                  ]}
-                  onChange={(value) => void save({ model: value || null, effort: null })}
-                />
-              </RowFrame>
-            )}
-            {efforts.length > 0 && (
-              <RowFrame text={<RowText name={t('manage.effort')} />}>
-                <SettingSelect
-                  label={t('manage.effort')}
-                  value={bot.effort ?? ''}
-                  options={[{ value: '', label: t('manage.defaultEffort') }, ...efforts]}
-                  onChange={(value) => void save({ effort: value || null })}
-                />
-              </RowFrame>
-            )}
           </RowGroup>
         </Group>
         <Group label={t('manage.home')}>

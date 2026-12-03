@@ -48,6 +48,7 @@
     "askAgent": "Ask {{agent}}",
     "askGeneric": "Ask the agent",
     "paste": "Paste",
+    "find": "Find",
     "selectAll": "Select all",
     "clear": "Clear",
     "stopped": "Terminal stopped unexpectedly",
@@ -65,5 +66,16 @@
     "stripNoAgent": "<b>Type the password here and press Enter</b> · It stays hidden as you type",
     "label": "{{agent}} needs you to type a password in <b>{{terminal}}</b>",
     "go": "Type password"
+  },
+  "search": {
+    "label": "Find in terminal",
+    "placeholder": "Find…",
+    "noResults": "No results",
+    "invalidRegex": "Invalid regex",
+    "matchCase": "Match case",
+    "regex": "Use regular expression",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close find"
   }
 }

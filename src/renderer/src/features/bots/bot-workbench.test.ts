@@ -77,8 +77,8 @@ describe('BotWorkbench native shell & design system alignment', () => {
   })
 
   it('subscribes the Memory tab to memory.changed (#3306)', () => {
-    expect(panel).toContain('useMemoryChanges(null)')
-    expect(panel).toContain('[bot.id, memoryChanges]')
+    expect(panel).toContain('useMemoryChanges(home)')
+    expect(panel).toContain('[bot.id, home, memoryChanges]')
   })
 
   it('wires PromptBox, attachment pipeline, file drop overlay, and standard add menu in the Bot initial empty composer (#3221)', () => {

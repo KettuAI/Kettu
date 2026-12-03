@@ -59,6 +59,8 @@ function makeMemoryThreadStore() {
                 subagent: null,
                 context: null,
                 sideChat: null,
+                speed: null,
+                lastRequest: null,
               },
               entries: new Map<string, { pos: number; entry: ThreadEntry }>(),
             }
@@ -92,7 +94,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     name: 'Coordinator',
     handle: 'coord',
     description: '',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'antigravity',
     model: null,
     effort: null,

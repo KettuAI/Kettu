@@ -78,6 +78,19 @@ elif other=$(command -v kettu 2> /dev/null) && [ -n "$other" ]; then
 fi
 
 if [ -n "$kettu" ]; then
+  if [ "$(uname -s)" = Linux ]; then
+    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+      uid=$(id -u 2>/dev/null || true)
+      if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
+        XDG_RUNTIME_DIR="/run/user/$uid"
+        export XDG_RUNTIME_DIR
+      fi
+    fi
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR%/}/bus" ]; then
+      DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/}/bus"
+      export DBUS_SESSION_BUS_ADDRESS
+    fi
+  fi
   # 卸载前尽力登出账号以归还设备额度；离线或未登录时不阻断卸载流程。
   "$kettu" logout > /dev/null 2>&1 || true
   "$kettu" service uninstall || fail 'Could not remove the service; nothing else was removed'

@@ -144,6 +144,7 @@ import {
   type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
+import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
 import { checkRelayHere } from '../remote-host/relay-net'
@@ -845,7 +846,7 @@ async function start(): Promise<void> {
       }),
   })
   hostRef.current = agentHost
-  const hostName = (): string => settings.get().remote.name ?? hostname()
+  const hostName = (): string => settings.get().remote.name?.trim() || hostname()
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
@@ -927,7 +928,7 @@ async function start(): Promise<void> {
   })
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
   const relayToken = new RelayToken({
-    current: () => account.currentToken(),
+    current: (refused) => account.currentToken(refused),
     exchange: async () =>
       (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? account.relayToken() : null,
     signedIn: accountInUse,
@@ -1108,6 +1109,7 @@ async function start(): Promise<void> {
             archivedAt: s.archivedAt,
             workPending: s.workPending === true,
             lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
+            ...(s.interrupted ? { interrupted: s.interrupted } : {}),
           })
         }
         if (wantsBridge) {
@@ -1311,6 +1313,7 @@ async function start(): Promise<void> {
         apply: (own) => settings.useOwnRelay(own),
         changed: () => {
           remoteHost.relayChanged()
+          remoteHost.directChanged()
           remoteChanged()
         },
         check: checkRelayHere,
@@ -1333,6 +1336,7 @@ async function start(): Promise<void> {
       })
     },
     relayTokenReady: () => relayToken.ready(),
+    relayUnauthorized: (token) => relayToken.unauthorized(token),
     deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {
@@ -1342,7 +1346,7 @@ async function start(): Promise<void> {
     },
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
-    direct: () => effectiveDirect(settings.get(), accountInUse()),
+    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKey !== null),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     openPort: (device) => agentHost.connectDevice(device),
@@ -1507,6 +1511,7 @@ async function start(): Promise<void> {
     )
   }
   let windowsSessionEnd: WindowsSessionEndWatcher | null = null
+  let clockJump: ClockJumpWatcher | null = null
   quit = new QuitFlow({
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
@@ -1521,6 +1526,7 @@ async function start(): Promise<void> {
     clearUpdateResume: () => clearUpdateResume(userDataPath),
     shutDown: async () => {
       browserTabsReporter.dispose()
+      clockJump?.stop()
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
@@ -1950,10 +1956,19 @@ async function start(): Promise<void> {
     idleSleepBlocker.setOnBattery(false)
     if (process.platform === 'win32') agentHost.battery(false)
   })
-  powerMonitor.on('resume', () => {
+  const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
+    relayToken.resume()
     remoteHost.resume()
+  }
+  clockJump = watchClockJump((jumpMs) => {
+    log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
+    resumeConnections()
+  })
+  powerMonitor.on('resume', () => {
+    clockJump?.reset()
+    resumeConnections()
   })
 
   agentHost.start()

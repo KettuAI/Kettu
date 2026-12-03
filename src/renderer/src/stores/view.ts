@@ -299,7 +299,7 @@ interface ViewStore {
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
-  /** A Bot's Manage dialog and the page it shows, over whatever the window shows. Not persisted. */
+  /** A Bot's settings and the tab they show, in its page's place while that Bot is shown. Not persisted. */
   botManage: { botId: string; page: BotManagePage } | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
   botPagePanel: { botId: string; panel: string } | null
@@ -1213,31 +1213,32 @@ export function openRoutine(
 
 /** Opens the workbench view for a specific Bot. */
 export function openBot(botId: string, { replace = false }: { replace?: boolean } = {}): void {
+  // A Bot opens on its chat, never on the settings it was left on.
   const open = () =>
     useViewStore.setState((s) => ({
       main: { kind: 'bot', botId },
+      botManage: null,
       settings: { ...s.settings, open: false },
     }))
   if (replace) inPlace(open)
   else open()
 }
 
-/** The pages of a Bot's Manage dialog. */
+/** The tabs of a Bot's settings. */
 export type BotManagePage = 'profile' | 'grants' | 'entries' | 'advanced'
 
-/** Opens a Bot's Manage dialog on `page`, Profile unless given. */
+/** Shows a Bot's page with its settings on `page`, Profile unless given. */
 export function openBotManage(botId: string, page: BotManagePage = 'profile'): void {
-  useViewStore.setState((s) => ({
-    botManage: { botId, page },
-    settings: { ...s.settings, open: false },
-  }))
+  const { main, settings } = useViewStore.getState()
+  if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
+  useViewStore.setState({ botManage: { botId, page } })
 }
 
 export function closeBotManage(): void {
   useViewStore.setState({ botManage: null })
 }
 
-/** New Bot on `hostId` for a null botId, or the Manage dialog of an existing Bot. */
+/** New Bot on `hostId` for a null botId, or the settings of an existing Bot. */
 export function openBotEditor(
   botId: string | null,
   {

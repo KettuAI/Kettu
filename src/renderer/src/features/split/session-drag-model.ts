@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useId, useMemo } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { create } from 'zustand'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -17,11 +17,25 @@ import {
   type Place,
 } from './layout'
 
-// Dragging a session into the split: rows of the sidebar and session panes' titles carry a
-// session, the panes report the room they take, and the drop goes where the pointer is.
+import {
+  commitSidebarReorder,
+  isPointOverSidebar,
+  reorderTargetUnderPointer,
+  setSidebarReorderState,
+  useSidebarReorderStore,
+} from './sidebar-reorder'
+
+// Dragging a session into the split or reordering a row within its sidebar group:
+// sidebar rows carry both a session (for split view) and a group/row identity (for in-group
+// reordering), switching seamlessly by pointer region.
 
 export interface SessionDragData {
-  sessionId: string
+  /** Session ID when the dragged row represents a session that can open in a split pane. */
+  sessionId?: string
+  /** Row ID inside a sortable sidebar group (session ID or task ID). */
+  rowId?: string
+  /** Sidebar group key identifying the registered sortable list, when reorderable. */
+  groupKey?: string
   /** The pane the drag starts in, for a pane's title; none for a sidebar row. */
   paneId?: string
 }
@@ -52,11 +66,14 @@ interface SessionDragStore {
   dragging: SessionDragData | null
   /** Where the drop would go, and the room the hint covers, in the window's coordinates. */
   drop: { place: Place; box: Box } | null
+  /** True while a sidebar-sortable drag stays inside the sidebar (hides the floating split chip). */
+  overSidebar: boolean
 }
 
 export const useSessionDragStore = create<SessionDragStore>()(() => ({
   dragging: null,
   drop: null,
+  overSidebar: false,
 }))
 
 const rectOf = (element: Element): Box => {
@@ -67,7 +84,7 @@ const rectOf = (element: Element): Box => {
 /** The pane the dragged session shows in: the pane whose title it is, or its row's session's. */
 function fromPane(layout: Layout, data: SessionDragData): string | null {
   if (data.paneId) return findPane(layout, data.paneId) ? data.paneId : null
-  return paneWithSession(layout, data.sessionId)?.id ?? null
+  return data.sessionId ? (paneWithSession(layout, data.sessionId)?.id ?? null) : null
 }
 
 /**
@@ -101,6 +118,7 @@ export function placeUnderPointer(
   data: SessionDragData,
   point: { x: number; y: number },
 ): { place: Place; box: Box } | null {
+  if (!data.sessionId) return null
   const { layout, visiblePanes } = useViewStore.getState()
   if (!splitElement) return null
   const from = fromPane(layout, data)
@@ -118,16 +136,41 @@ export function placeUnderPointer(
 
 /** The view a dragged session opens, for its drop. */
 export function viewOf(data: SessionDragData): PaneView | null {
+  if (!data.sessionId) return null
   const summary = useSessionsStore.getState().byId[data.sessionId]
   return summary
     ? { kind: 'session', sessionId: summary.id, projectPath: summary.projectPath }
     : null
 }
 
-/** A sidebar row as a drag source, which a press still clicks. */
-export function useSessionDragSource(sessionId: string, disabled = false) {
-  const data = useMemo<SessionDragData>(() => ({ sessionId }), [sessionId])
-  return useDraggable({ id: `session:${sessionId}`, data, disabled })
+/** A sidebar session row as a drag source, supporting both in-group reorder and split-view drop. */
+export function useSessionDragSource(sessionId: string, disabled = false, sortGroupKey?: string) {
+  // A session can appear in more than one sidebar group at once (such as Needs you and its
+  // project), so each mounted row needs its own draggable id in SplitDragProvider.
+  const instanceId = useId()
+  const data = useMemo<SessionDragData>(
+    () => (sortGroupKey ? { sessionId, rowId: sessionId, groupKey: sortGroupKey } : { sessionId }),
+    [sessionId, sortGroupKey],
+  )
+  return useDraggable({ id: `session:${sessionId}:${instanceId}`, data, disabled })
+}
+
+/** A sidebar workflow task row as a drag source for in-group reordering. */
+export function useTaskDragSource(
+  taskId: string,
+  sortGroupKey: string | undefined,
+  disabled = false,
+) {
+  const instanceId = useId()
+  const data = useMemo<SessionDragData>(
+    () => (sortGroupKey ? { rowId: taskId, groupKey: sortGroupKey } : {}),
+    [taskId, sortGroupKey],
+  )
+  return useDraggable({
+    id: `task:${taskId}:${instanceId}`,
+    data,
+    disabled: disabled || !sortGroupKey,
+  })
 }
 
 /** A session pane's title as a drag source, for moving the pane. */
@@ -136,22 +179,56 @@ export function usePaneDragSource(paneId: string, sessionId: string, disabled = 
   return useDraggable({ id: `pane:${paneId}`, data, disabled })
 }
 
-/** Opens the drag: the chip shows, the browser pane takes its still, and the hint finds its pane. */
+function updateDragPointer(data: SessionDragData, point: { x: number; y: number }): void {
+  const drop = placeUnderPointer(data, point)
+  if (drop) {
+    setSidebarReorderState(
+      data.groupKey && data.rowId ? { groupKey: data.groupKey, rowId: data.rowId } : null,
+      null,
+    )
+    useSessionDragStore.setState({ dragging: data, drop, overSidebar: false })
+    return
+  }
+  if (data.groupKey && data.rowId) {
+    const overSidebar = isPointOverSidebar(data.groupKey, point)
+    const target = overSidebar ? reorderTargetUnderPointer(data.groupKey, data.rowId, point) : null
+    setSidebarReorderState({ groupKey: data.groupKey, rowId: data.rowId }, target)
+    useSessionDragStore.setState({ dragging: data, drop: null, overSidebar })
+    return
+  }
+  setSidebarReorderState(null, null)
+  useSessionDragStore.setState({ dragging: data, drop: null, overSidebar: false })
+}
+
+/** Opens the drag: tracks sidebar reordering while inside the sidebar, or split drop over panes. */
 export function dragStarted(data: SessionDragData, point: { x: number; y: number }): void {
-  useSessionDragStore.setState({ dragging: data, drop: placeUnderPointer(data, point) })
+  updateDragPointer(data, point)
   useOverlayStore.getState().set(DRAG_LAYER, true)
+  if (typeof document !== 'undefined' && data.groupKey) {
+    document.body.dataset.sidebarSorting = ''
+  }
 }
 
 export function dragMoved(point: { x: number; y: number }): void {
   const { dragging } = useSessionDragStore.getState()
   if (!dragging) return
-  useSessionDragStore.setState({ drop: placeUnderPointer(dragging, point) })
+  updateDragPointer(dragging, point)
 }
 
-/** Ends the drag with the drop it made, or with nothing when it was canceled or left the panes. */
+/** Ends the drag, committing a sidebar reorder if active, or returning a split drop to apply. */
 export function dragEnded(canceled: boolean): { data: SessionDragData; place: Place } | null {
   const { dragging, drop } = useSessionDragStore.getState()
-  useSessionDragStore.setState({ dragging: null, drop: null })
+  const reorderTarget = useSidebarReorderStore.getState().target
+  useSessionDragStore.setState({ dragging: null, drop: null, overSidebar: false })
+  setSidebarReorderState(null, null)
   useOverlayStore.getState().set(DRAG_LAYER, false)
-  return !canceled && dragging && drop ? { data: dragging, place: drop.place } : null
+  if (typeof document !== 'undefined') {
+    delete document.body.dataset.sidebarSorting
+  }
+  if (canceled || !dragging) return null
+  if (reorderTarget) {
+    commitSidebarReorder(reorderTarget)
+    return null
+  }
+  return drop ? { data: dragging, place: drop.place } : null
 }

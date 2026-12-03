@@ -4,11 +4,15 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 
 import { START_MODE_CHARS } from '@shared/agents'
 import {
+  isPinnedSessionSortMode,
+  isSessionSortMode,
   MAX_PINNED_MODELS,
+  MAX_SESSION_ORDER,
   THOUGHT_TRANSLATE_MAX_CHARS,
   type AgentInstallMethod,
   type HostMethod,
   type HostParams,
+  type PinnedSessionSortMode,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
 import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
@@ -41,7 +45,7 @@ import {
   isBotAuthorizedHost,
   isBotGrant,
   isBotGrantLevel,
-  isBotAvatar,
+  normalizeBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
   isBotSessionRef,
@@ -1258,6 +1262,14 @@ function webhookId(o: Fields): string {
   return value
 }
 
+/** Highest grant level an external entry (webhook or channel) may reach. */
+function externalMaxLevel(value: unknown): Exclude<BotGrantLevel, 'full'> {
+  if (value !== 'read' && value !== 'write' && value !== 'commands') {
+    throw invalidParams('maxLevel must be read, write or commands')
+  }
+  return value
+}
+
 /** A webhook entry's fields; `partial` lets each be left out, as a change does. */
 function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInput> {
   const o = fields(raw)
@@ -1266,12 +1278,7 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
   if (!partial || o.instruction !== undefined) {
     out.instruction = string(o, 'instruction', BOT_WEBHOOK_INSTRUCTION_CHARS)
   }
-  if (o.maxLevel !== undefined) {
-    if (o.maxLevel !== 'read' && o.maxLevel !== 'write' && o.maxLevel !== 'commands') {
-      throw invalidParams('maxLevel must be read, write or commands')
-    }
-    out.maxLevel = o.maxLevel
-  }
+  if (o.maxLevel !== undefined) out.maxLevel = externalMaxLevel(o.maxLevel)
   if (o.callbackUrl !== undefined) {
     out.callbackUrl =
       o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
@@ -1302,9 +1309,8 @@ function botDraft(value: unknown): BotDraft {
   }
   const description =
     o.description === undefined ? undefined : boundedText(o, 'description', BOT_DESCRIPTION_CHARS)
-  if (o.avatar !== undefined && !isBotAvatar(o.avatar)) {
-    throw invalidParams('avatar is invalid')
-  }
+  const avatar = o.avatar === undefined ? undefined : normalizeBotAvatar(o.avatar)
+  if (avatar === null) throw invalidParams('avatar is invalid')
   if (
     o.authorizedHosts !== undefined &&
     (!Array.isArray(o.authorizedHosts) ||
@@ -1355,7 +1361,7 @@ function botDraft(value: unknown): BotDraft {
     name,
     handle,
     ...(description === undefined ? {} : { description }),
-    ...(o.avatar === undefined ? {} : { avatar: o.avatar }),
+    ...(avatar ? { avatar } : {}),
     agentId: agentId(o),
     ...(o.model === undefined ? {} : { model: o.model === null ? null : string(o, 'model', 200) }),
     ...(o.effort === undefined
@@ -1413,8 +1419,9 @@ function botChanges(value: unknown): BotChanges {
     changes.description = boundedText(o, 'description', BOT_DESCRIPTION_CHARS)
   }
   if (o.avatar !== undefined) {
-    if (!isBotAvatar(o.avatar)) throw invalidParams('avatar is invalid')
-    changes.avatar = o.avatar
+    const avatar = normalizeBotAvatar(o.avatar)
+    if (!avatar) throw invalidParams('avatar is invalid')
+    changes.avatar = avatar
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
   if (o.model !== undefined) {
@@ -2887,6 +2894,49 @@ export function createValidators(platform: Platform): Validators {
         before: o.before === null ? null : absolutePath(o, 'before', platform),
       }
     },
+    'projects.setSessionSort': (params) => {
+      const o = fields(params)
+      const pinned = o.pinned === undefined ? undefined : flag(o, 'pinned')
+      const rawSort = o.sort
+      let sort: PinnedSessionSortMode
+      let path: string | null | undefined
+      if (pinned === true) {
+        if (o.path !== undefined) throw invalidParams('path must be omitted when pinned is true')
+        if (!isPinnedSessionSortMode(rawSort)) {
+          throw invalidParams('sort must be one of pin, activity, created, name, custom')
+        }
+        sort = rawSort
+      } else {
+        if (!isSessionSortMode(rawSort)) {
+          throw invalidParams('sort must be one of activity, created, name, custom')
+        }
+        sort = rawSort
+        path = o.path === null ? null : absolutePath(o, 'path', platform)
+      }
+      let order: string[] | undefined
+      if (o.order !== undefined) {
+        if (!Array.isArray(o.order) || o.order.length > MAX_SESSION_ORDER) {
+          throw invalidParams(`order must be an array of at most ${MAX_SESSION_ORDER} ids`)
+        }
+        const seen = new Set<string>()
+        order = []
+        for (const entry of o.order) {
+          if (typeof entry !== 'string' || entry.length === 0 || entry.length > 200) {
+            throw invalidParams('each order entry must be a non-empty string up to 200 chars')
+          }
+          if (!seen.has(entry)) {
+            seen.add(entry)
+            order.push(entry)
+          }
+        }
+      }
+      return {
+        ...(path !== undefined ? { path } : {}),
+        ...(pinned !== undefined ? { pinned } : {}),
+        sort,
+        ...(order !== undefined ? { order } : {}),
+      }
+    },
     'projects.noProject': none,
     'projects.worktreeSettings': folder,
     'projects.setWorktreeSettings': (params) => {
@@ -3800,6 +3850,7 @@ export function createValidators(platform: Platform): Validators {
         })
         binding.scope = normalized[channelKey]?.scope ?? []
       }
+      if (raw.maxLevel !== undefined) binding.maxLevel = externalMaxLevel(raw.maxLevel)
       return { botId, channelKey, binding }
     },
     'bots.channelTest': (params) => {

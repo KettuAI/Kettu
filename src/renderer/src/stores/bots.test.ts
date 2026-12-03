@@ -52,7 +52,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Release Bot',
     handle: 'release',
     description: 'Handles releases',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,
@@ -282,5 +282,69 @@ describe('useBotsStore unread state and shownBotId (#3473)', () => {
         settings: closedSettings,
       }),
     ).toBeNull()
+  })
+})
+
+describe('useBotsStore pendingMain first-message feedback (#3736)', () => {
+  beforeEach(() => {
+    hostMock.mockReset()
+    useBotsStore.setState({
+      byId: {},
+      homes: {},
+      requestsById: {},
+      channels: [],
+      targets: [],
+      avatars: {},
+      pendingMain: {},
+    })
+  })
+
+  it('tracks pendingMain while the first message opens a main session and clears it on success or failure', async () => {
+    const bot = makeBot({ id: 'bot-first-1', mainSessionId: null })
+    useBotsStore.getState().receiveBot(bot)
+
+    let resolveSend!: (value: { sessionId: string; bot: ReturnType<typeof makeBot> }) => void
+    hostMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSend = resolve
+        }),
+    )
+
+    const sendPromise = useBotsStore.getState().sendMain(bot.id, 'Start triage', {
+      content: [{ type: 'text', text: 'Start triage' }],
+    })
+
+    // Immediately visible so navigating away and returning still shows starting feedback.
+    const pending = useBotsStore.getState().pendingMain[bot.id]
+    expect(pending?.content).toEqual([{ type: 'text', text: 'Start triage' }])
+    expect(typeof pending?.startedAt).toBe('number')
+
+    resolveSend({
+      sessionId: 'main-1',
+      bot: makeBot({ id: bot.id, mainSessionId: 'main-1' }),
+    })
+    await sendPromise
+
+    expect(useBotsStore.getState().pendingMain[bot.id]).toBeUndefined()
+    expect(useBotsStore.getState().byId[bot.id]?.mainSessionId).toBe('main-1')
+
+    // Sending again after mainSessionId exists does not set pendingMain.
+    hostMock.mockResolvedValueOnce({
+      sessionId: 'main-1',
+      bot: makeBot({ id: bot.id, mainSessionId: 'main-1' }),
+    })
+    const followUp = useBotsStore.getState().sendMain(bot.id, 'Second message')
+    expect(useBotsStore.getState().pendingMain[bot.id]).toBeUndefined()
+    await followUp
+
+    // Failure on a fresh Bot also clears pendingMain cleanly.
+    const failingBot = makeBot({ id: 'bot-first-2', mainSessionId: null })
+    useBotsStore.getState().receiveBot(failingBot)
+    hostMock.mockRejectedValueOnce(new Error('Agent unavailable'))
+    await expect(useBotsStore.getState().sendMain(failingBot.id, 'Hello')).rejects.toThrow(
+      'Agent unavailable',
+    )
+    expect(useBotsStore.getState().pendingMain[failingBot.id]).toBeUndefined()
   })
 })

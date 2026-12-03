@@ -14,7 +14,11 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { FleetNodeSnapshot, FleetUpdateStrategy } from '@shared/fleet-updates'
+import {
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  type FleetNodeSnapshot,
+  type FleetUpdateStrategy,
+} from '@shared/fleet-updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { Button } from '@renderer/components/ui/button'
@@ -722,7 +726,9 @@ function FleetNodeRow({
               <div className="font-medium text-(--shell-ink)">
                 {node.error === 'update_foreground'
                   ? t('fleet.failedForeground')
-                  : node.error || t('fleet.failedGeneric')}
+                  : node.error === FLEET_RESTART_INCOMPLETE_ERROR
+                    ? t('fleet.failedRestartIncomplete')
+                    : node.error || t('fleet.failedGeneric')}
               </div>
               <div className="mt-0.5 text-secondary">{t('fleet.failedIsolated')}</div>
             </div>

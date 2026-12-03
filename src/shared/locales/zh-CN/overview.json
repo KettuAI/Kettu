@@ -30,12 +30,14 @@
     "ready": "可交付",
     "you": "等你处理",
     "running": "运行中",
+    "waiting": "等待中",
     "stopped": "已停下"
   },
   "stateNotes": {
     "ready": "已完成，你还没看",
     "you": "在等你回答",
     "running": "",
+    "waiting": "在等后台任务完成",
     "stopped": "失败或卡住"
   },
   "columns": {
@@ -49,6 +51,8 @@
     "requests_other": "{{count}} 个请求在等你回答",
     "failed": "上一轮失败了",
     "working": "进行中",
+    "waiting": "等待 {{work}}",
+    "waitingBackground": "等待后台任务",
     "finished": "已完成"
   },
   "timeline": {
@@ -68,6 +72,6 @@
   },
   "empty": {
     "title": "一切安静",
-    "text": "需求和会话在运行、等你、停下，或完成后有你没看过的内容时，会出现在这里。"
+    "text": "需求和会话在运行、等待后台任务、等你、停下，或完成后有你没看过的内容时，会出现在这里。"
   }
 }

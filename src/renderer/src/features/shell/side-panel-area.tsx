@@ -29,6 +29,7 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { notePanel } from '@renderer/stores/files'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   createTerminal,
@@ -159,6 +160,9 @@ export function SidePanelArea({
 }) {
   const remote = hostOfPath(projectPath) !== null
   const terminal = useTerminalAllowed(projectPath)
+  useEffect(() => {
+    if (panel) notePanel(panel, projectPath)
+  }, [panel, projectPath])
   // Narrow windows (< 760 px) and phones have no room for two 360 px panes side by side, so an
   // open side panel overlays the main area instead of squeezing or clipping either column.
   const narrow = useNarrowWindow()

@@ -35,7 +35,17 @@
     "subWorking": "{{count}} 个会话处理中",
     "unread": "未读",
     "newOn": "新建 Bot…",
-    "assign": "交代给 {{name}}"
+    "assign": "交代给 {{name}}",
+    "line": {
+      "needsYou": "等你",
+      "failed": "失败",
+      "working": "在做",
+      "workingCount": "{{count}} 件在做",
+      "queuedCount": "{{count}} 件排队",
+      "waitingFor": "等 {{host}} 上线",
+      "done": "做完",
+      "paused": "已暂停"
+    }
   },
   "status": {
     "needs_you": "等你拍板",
@@ -444,24 +454,32 @@
     "uploadHint": "支持 PNG、JPG、WebP，自动居中裁切为方形并压缩至 ≤64 KB 存在本机。",
     "uploadTooLarge": "图片压缩后仍超过 64 KB，请换一张较小的图片。",
     "presets": {
-      "architect": "折纸狐狸",
+      "whale": "折纸鲸鱼",
+      "fox": "折纸狐狸",
+      "elephant": "折纸大象",
+      "penguin": "折纸企鹅",
+      "rabbit": "折纸兔子",
+      "bear": "折纸小熊",
       "owl": "折纸猫头鹰",
-      "sentinel": "折纸企鹅",
-      "scribe": "折纸小熊",
-      "courier": "折纸白兔",
-      "compass": "折纸柴犬",
-      "anvil": "折纸黑猫",
-      "spark": "折纸考拉"
+      "lion": "折纸狮子",
+      "turtle": "折纸乌龟",
+      "snail": "折纸蜗牛",
+      "bat": "折纸蝙蝠",
+      "lamb": "折纸小羊"
     },
     "shortPresets": {
-      "architect": "狐狸",
+      "whale": "鲸鱼",
+      "fox": "狐狸",
+      "elephant": "大象",
+      "penguin": "企鹅",
+      "rabbit": "兔子",
+      "bear": "小熊",
       "owl": "猫头鹰",
-      "sentinel": "企鹅",
-      "scribe": "小熊",
-      "courier": "白兔",
-      "compass": "柴犬",
-      "anvil": "黑猫",
-      "spark": "考拉"
+      "lion": "狮子",
+      "turtle": "乌龟",
+      "snail": "蜗牛",
+      "bat": "蝙蝠",
+      "lamb": "小羊"
     },
     "palettes": {
       "fox": "狐狸橙",
@@ -499,10 +517,10 @@
   },
   "page": {
     "livesOn": "住在 {{host}}",
-    "manage": "管理",
     "placeholder": "给 {{name}} 交代一件事，或问它手上的活…",
     "offline": "{{name}} 住的 {{host}} 不在线",
-    "back": "回到 {{name}}"
+    "back": "回到 {{name}}",
+    "settings": "设置"
   },
   "workbench": {
     "emptyTitle": "开始和「{{name}}」对话",
@@ -688,7 +706,7 @@
     "roleEvery": "它开的每段会话开头都会带上",
     "grants": "授权",
     "grantsNote": "只有这里列出的项目和服务器，{{name}} 才能动；缺了会先来问你。",
-    "footNote": "入口和 Webhook 建好后在「管理」里加",
+    "footNote": "入口和 Webhook 建好后在它的「设置」里加",
     "cancel": "取消",
     "create": "创建",
     "missingName": "先起个名字",
@@ -696,23 +714,17 @@
     "noAgent": "这台电脑上没有能跑 Bot 的智能体"
   },
   "manage": {
-    "title": "管理 {{name}}",
-    "sub": "@{{handle}} · 住在 {{host}}",
+    "title": "{{name}} 的设置",
     "pages": {
       "profile": "资料",
       "grants": "授权",
       "entries": "入口",
       "advanced": "高级"
     },
-    "close": "关闭",
     "missing": "这个 Bot 已经不在了。",
     "profileSub": "名字、头像和职责。职责每段会话开头都会交给干活的智能体。",
-    "identity": "身份",
-    "avatar": "头像",
-    "moreAvatars": "更多头像",
     "name": "名字",
     "handle": "代号",
-    "handleHint": "在会话里 @ 它、从外部渠道叫它",
     "roleFoot": "Bot 自己改不了，只能提议，你点了才写入",
     "grantsSub": "{{name}} 只能动这里列出的项目和服务器，要用别的会先来问你。智能体、MCP 和 Skills 不在这里设：它的会话跟你自己开的一样，用干活那台电脑上的。外部渠道来的活另外收窄，见「入口」。",
     "projectsAndComputers": "项目和电脑",
@@ -797,12 +809,7 @@
     "browsePlugins": "去看插件",
     "advancedSub": "默认值一般不用动。",
     "mainChat": "主对话",
-    "agent": "用哪个智能体",
     "agentHint": "主对话在 {{name}} 的存储空间里干活，也能上授权的 SSH 服务器；要改项目代码时在那个项目里开会话",
-    "model": "模型",
-    "effort": "推理强度",
-    "defaultModel": "智能体默认",
-    "defaultEffort": "模型默认",
     "home": "主电脑",
     "livesOn": "住在",
     "homeState": "{{host}} · {{state}}",
@@ -838,6 +845,16 @@
     "moveConfirmTitle": "把 {{name}} 搬到 {{host}}？",
     "moveConfirmBody": "职责、记忆、存储空间、授权和工作记录搬到那台电脑，这台不再保留；它的会话留在这里成为普通会话，渠道要在新电脑上重新连。",
     "moveConfirm": "搬过去",
-    "movedToast": "{{name}} 现在住在 {{host}}。"
+    "movedToast": "{{name}} 现在住在 {{host}}。",
+    "backToChat": "返回对话",
+    "agentAndModel": "智能体和模型"
+  },
+  "picker": {
+    "label": "智能体和模型：{{agent}}，{{model}}",
+    "agents": "智能体",
+    "manage": "管理智能体…",
+    "switchTo": "选一个模型，把 {{name}} 换成 {{agent}}",
+    "reading": "正在读取 {{agent}} 的模型…",
+    "readFailed": "没能读取 {{agent}} 的模型"
   }
 }

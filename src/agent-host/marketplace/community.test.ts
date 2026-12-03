@@ -218,6 +218,9 @@ describe('safeFilePath', () => {
       'a/.git/hooks/pre-commit',
       'name.',
       'name ',
+      'CON',
+      'scripts/nul.sh',
+      'LPT1/a.txt',
       'a\nb',
       `a/${'x'.repeat(600)}`,
     ]) {

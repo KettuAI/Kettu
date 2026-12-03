@@ -38,7 +38,7 @@ import {
 } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { base64Bytes } from './carried'
-import { openMedia } from './grants'
+import { openMedia, subscribeMedia, type OpenMediaOptions } from './grants'
 import { handleZoomKeys, type PictureControls } from './picture-zoom'
 import { showFileAction } from './show-file'
 import { placeOf } from './viewer-motion'
@@ -126,10 +126,7 @@ async function drawnAsPng(source: string | Blob, size: Size | null): Promise<Uin
   }
 }
 
-async function fileSource(path: string, request: ViewerRequest, fresh: boolean): Promise<Source> {
-  const { projectPath, sessionId } = request
-  if (!projectPath || !sessionId) return { state: 'gone' }
-  const result = await openMedia(projectPath, path, sessionId, fresh)
+function sourceFromResult(result: Awaited<ReturnType<typeof openMedia>>): Source {
   if (result.kind !== 'granted') return { state: 'gone' }
   const { grant } = result
   // A file too large to show is saved from its place in the thread instead; a document never is.
@@ -145,6 +142,16 @@ async function fileSource(path: string, request: ViewerRequest, fresh: boolean):
     url: grant.url,
     bytes: null,
   }
+}
+
+async function fileSource(
+  path: string,
+  request: ViewerRequest,
+  options: boolean | OpenMediaOptions,
+): Promise<Source> {
+  const { projectPath, sessionId } = request
+  if (!projectPath || !sessionId) return { state: 'gone' }
+  return sourceFromResult(await openMedia(projectPath, path, sessionId, options))
 }
 
 /**
@@ -205,16 +212,55 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   const source = sourceOf(item)
 
   // Every file the thread names asks for its grant, so the count leaves out what cannot show.
+  // The item currently opened revalidates against disk so edits made in place show immediately.
   useEffect(() => {
     for (const each of all) {
       if (each.source.kind !== 'file' || asked.current.has(each.key)) continue
       asked.current.add(each.key)
-      fileSource(each.source.path, request, false).then(
+      fileSource(
+        each.source.path,
+        request,
+        each.key === request.item.key ? { revalidate: true } : false,
+      ).then(
         (found) => setSource(each.key, found),
         (error: unknown) => setSource(each.key, { state: 'failed', message: errorMessage(error) }),
       )
     }
   }, [all, request, setSource])
+
+  // Revalidate when stepping to another file item, and stay subscribed to live grant updates.
+  const currentItemKey = item.key
+  const currentFilePath = item.source.kind === 'file' ? item.source.path : null
+  useEffect(() => {
+    const { projectPath, sessionId } = request
+    if (!projectPath || !sessionId || currentFilePath === null) return
+    let active = true
+    const applySource = (next: Source) => {
+      if (!active) return
+      setSources((map) => {
+        const prev = map.get(currentItemKey)
+        if (
+          prev?.state === 'ready' &&
+          next.state === 'ready' &&
+          prev.src === next.src &&
+          prev.size === next.size
+        ) {
+          return map
+        }
+        return new Map(map).set(currentItemKey, next)
+      })
+    }
+    const unsubscribe = subscribeMedia(projectPath, currentFilePath, sessionId, (result) => {
+      applySource(sourceFromResult(result))
+    })
+    if (stepped) {
+      void fileSource(currentFilePath, request, { revalidate: true }).then(applySource, () => {})
+    }
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [currentItemKey, currentFilePath, request, setSource, stepped])
 
   // An attachment's bytes, and a stored picture's, are read as it comes near: the item shown and
   // those beside it.

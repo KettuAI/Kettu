@@ -200,7 +200,11 @@ export interface SshAuditQuery {
 
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/
-const USER_RE = /^[A-Za-z0-9._-]{1,64}$/
+// Allow Unicode letters, numbers, combining marks (for scripts such as Devanagari/Thai and NFD
+// accents), and POSIX-safe ._- while rejecting leading '-', whitespace, control/invisible chars,
+// and shell or user@host delimiters.
+const USER_RE = /^[\p{L}\p{N}._][\p{L}\p{N}\p{M}._-]{0,63}$/u
+const USER_IGNORABLE_RE = /\p{Default_Ignorable_Code_Point}/u
 const GROUP_RE = /^[A-Za-z0-9._-]{1,48}$/
 
 /** Characters that can disguise what a shell command actually executes. */
@@ -217,7 +221,7 @@ export function isValidSshHost(host: string): boolean {
 }
 
 export function isValidSshUsername(username: string): boolean {
-  return USER_RE.test(username) && !username.startsWith('-')
+  return USER_RE.test(username) && !username.startsWith('-') && !USER_IGNORABLE_RE.test(username)
 }
 
 export function isValidSshPort(port: number): boolean {

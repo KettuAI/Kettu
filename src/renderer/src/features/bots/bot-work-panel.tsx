@@ -99,8 +99,26 @@ function SectionHead({ title, count, end }: { title: string; count: number; end?
   )
 }
 
+function liveTargetHostName(
+  request: BotRequest,
+  home: string | null,
+  targets: readonly BotHostTarget[],
+): string {
+  if (home === null) {
+    return (
+      targets.find((target) => target.hostId === request.targetHostId)?.name ??
+      request.targetHostName
+    )
+  }
+  if (request.targetHostId === home) {
+    return targets.find((target) => target.hostId === null)?.name ?? request.targetHostName
+  }
+  return request.targetHostName
+}
+
 function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
   const { t } = useTranslation('bots')
+  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const requestsById = useBotsStore((s) => s.requestsById)
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
@@ -162,6 +180,7 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
     <WorkRow
       key={request.id}
       request={request}
+      targetHostName={liveTargetHostName(request, home, targets)}
       earlier={earlier.get(request.id)}
       now={now}
       busy={busyId === request.id}
@@ -267,13 +286,18 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
 }
 
 /** What happened between the work and its computer, said after its place. */
-function detailOf(t: TFunction<'bots'>, request: BotRequest, now: number): string {
+function detailOf(
+  t: TFunction<'bots'>,
+  request: BotRequest,
+  targetHostName: string,
+  now: number,
+): string {
   if (request.status === 'waiting_host') return t('work.startsOnline')
   if (request.cutAt !== undefined && request.status === 'running') {
-    return t('work.unreachableShort', { host: request.targetHostName })
+    return t('work.unreachableShort', { host: targetHostName })
   }
   if ((request.interruptions ?? 0) > 1 && request.status === 'waiting_user') {
-    return t('work.interruptedAgainShort', { host: request.targetHostName })
+    return t('work.interruptedAgainShort', { host: targetHostName })
   }
   if (request.status === 'running' && request.startedAt !== null) {
     const minutes = Math.max(1, Math.round((now - request.startedAt) / 60_000))
@@ -286,6 +310,7 @@ function detailOf(t: TFunction<'bots'>, request: BotRequest, now: number): strin
 
 function WorkRow({
   request,
+  targetHostName,
   earlier,
   now,
   busy,
@@ -296,6 +321,7 @@ function WorkRow({
   onDetach,
 }: {
   request: BotRequest
+  targetHostName: string
   /** Attempts of the same task this one superseded, newest first. */
   earlier?: BotRequest[]
   now: number
@@ -363,7 +389,7 @@ function WorkRow({
               {request.title}
             </span>
             <span className="truncate text-caption text-tertiary">
-              {request.targetHostName} › {request.projectName} · {detailOf(t, request, now)}
+              {targetHostName} › {request.projectName} · {detailOf(t, request, targetHostName, now)}
             </span>
           </span>
           <span className="grid min-w-4 shrink-0 place-items-center">{end}</span>
@@ -459,7 +485,8 @@ function WorkRow({
 
 function MemoryTab({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
-  const memoryChanges = useMemoryChanges(null)
+  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryChanges = useMemoryChanges(home)
   const [entries, setEntries] = useState<MemoryEntry[]>([])
   const [query, setQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -491,7 +518,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
     return () => {
       cancelled = true
     }
-  }, [bot.id, memoryChanges])
+  }, [bot.id, home, memoryChanges])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -518,7 +545,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
       setBody('')
       setAdding(false)
       await loadEntries()
-      await useBotsStore.getState().load()
+      await useBotsStore.getState().load(home)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
@@ -530,7 +557,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
     try {
       await host('memory.remove', { scope: { layer: 'bot', botId: bot.id }, id })
       await loadEntries()
-      await useBotsStore.getState().load()
+      await useBotsStore.getState().load(home)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }

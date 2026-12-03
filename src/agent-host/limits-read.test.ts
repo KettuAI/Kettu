@@ -455,8 +455,9 @@ describe('Google Antigravity plan limits', () => {
       capabilities: { reports: true },
     })
 
-    await agents.refreshLimits('antigravity', { force: true })
-    await agents.refreshLimits('antigravity~work', { force: true })
+    // Non-forced reads use `agy -p /usage` without launching ACP when auth is already known.
+    await agents.refreshLimits('antigravity')
+    await agents.refreshLimits('antigravity~work')
 
     expect(launch).not.toHaveBeenCalled()
     expect(runProgram).toHaveBeenCalledTimes(2)

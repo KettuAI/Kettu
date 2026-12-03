@@ -1472,11 +1472,18 @@ function holdForRemote(settings: SettingsFile): void {
   if (!settings.remote.relay && !hasOwn) settings.remote.direct.enabled = true
 }
 
-/** The direct connections as the remote host applies them: on as well while no relay is active. */
-export function effectiveDirect(settings: SettingsFile, signedIn: boolean): DirectSettings {
+/**
+ * The direct connections as the remote host applies them: held on while no usable relay is active
+ * (official relay requires sign-in; own relay requires both a saved relay and its access key).
+ */
+export function effectiveDirect(
+  settings: SettingsFile,
+  signedIn: boolean,
+  hasOwnRelayKey = false,
+): DirectSettings {
   const { enabled, relay, ownRelayEnabled, ownRelay, direct } = settings.remote
   const hasOfficial = relay && signedIn
-  const hasOwn = ownRelayEnabled && ownRelay !== null
+  const hasOwn = ownRelayEnabled && ownRelay !== null && hasOwnRelayKey
   const held = enabled && !hasOfficial && !hasOwn
   return held && !direct.enabled ? { ...direct, enabled: true } : direct
 }
@@ -2234,6 +2241,7 @@ function readStartModes(raw: unknown, problems: string[]): SettingsFile['startMo
 export function hostSettings(settings: SettingsFile, systemLocale: Locale): HostSettings {
   return {
     locale: resolveLocale(settings.general.language, systemLocale),
+    hostName: settings.remote.name?.trim() || null,
     initialSetupDone: settings.initialSetup.done,
     agents: structuredClone(settings.agents),
     addedAgents: structuredClone(settings.addedAgents),
@@ -2294,6 +2302,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'computerUse',
   'cloud',
   'updates',
+  'remote',
 ])
 
 /** Whether a change touches what the agent host is sent; a language change is checked apart. */

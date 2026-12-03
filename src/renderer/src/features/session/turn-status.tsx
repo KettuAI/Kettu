@@ -24,7 +24,7 @@ const QUIET_PHASES = new Set([
 ])
 
 /** The time since `since` in whole seconds, ticking on its own so nothing around it re-renders. */
-function TurnClock({ since }: { since: number }) {
+export function TurnClock({ since }: { since: number }) {
   useTranslation()
   const [now, setNow] = useState(Date.now)
   useEffect(() => {

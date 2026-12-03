@@ -34,7 +34,9 @@ import { appFocused, createOverlayWindow } from './window'
 const log = createLogger('computer-overlay')
 
 /** How often the real window's place is read while the light follows it. */
-const FOLLOW_MS = 300
+export const FOLLOW_MS = 300
+/** Maximum backoff between overlay frame polls after consecutive empty/failed reads. */
+export const FOLLOW_MAX_BACKOFF_MS = 2_000
 /** Room around the real window for the light, which reaches past its edges. */
 const LIGHT_PAD = 96
 /** The label's distance from the top of the screen's work area. */
@@ -83,6 +85,8 @@ export class ComputerOverlay {
   private labelSize: { width: number; height: number } | null = null
   private follow: ReturnType<typeof setTimeout> | null = null
   private reading = false
+  private frameRead = false
+  private followMisses = 0
   private icons = new Map<string, string>()
   private iconLoads = new Set<string>()
   private shortcut: string | null = null
@@ -120,6 +124,8 @@ export class ComputerOverlay {
     }
     if (before?.window?.id !== hold.window?.id || before?.window?.pid !== hold.window?.pid) {
       this.frame = null
+      this.frameRead = false
+      this.followMisses = 0
     }
     if (hold.appPath) {
       const path = hold.appPath
@@ -197,7 +203,11 @@ export class ComputerOverlay {
   private end(): void {
     this.hold = null
     this.frame = null
+    this.frameRead = false
+    this.followMisses = 0
     this.labelSize = null
+    if (this.syncing) clearTimeout(this.syncing)
+    this.syncing = null
     this.stopFollowing()
     for (const page of [this.label, this.light]) {
       if (page && !page.window.isDestroyed()) page.window.destroy()
@@ -209,13 +219,15 @@ export class ComputerOverlay {
 
   private startFollowing(): void {
     if (this.follow || this.reading) return
-    this.follow = setTimeout(
-      () => {
-        this.follow = null
-        void this.readFrame()
-      },
-      this.frame ? FOLLOW_MS : 0,
-    )
+    const delay = !this.frameRead
+      ? 0
+      : this.followMisses === 0
+        ? FOLLOW_MS
+        : Math.min(FOLLOW_MS * 2 ** Math.min(this.followMisses, 3), FOLLOW_MAX_BACKOFF_MS)
+    this.follow = setTimeout(() => {
+      this.follow = null
+      void this.readFrame()
+    }, delay)
   }
 
   private stopFollowing(): void {
@@ -227,14 +239,22 @@ export class ComputerOverlay {
     const hold = this.hold
     if (!hold?.window) return
     this.reading = true
+    let frame: ComputerFrame | null = null
     try {
-      const frame = await this.deps.frame()
-      // A frame read for an earlier window says nothing of this one.
-      if (this.hold?.window?.id !== hold.window.id) return
-      this.frame = frame
+      frame = await this.deps.frame()
+    } catch (error) {
+      log.warn(`Could not read the active window frame: ${String(error)}`)
     } finally {
       this.reading = false
     }
+    // A frame read for an earlier window says nothing of this one.
+    if (this.hold?.window?.id !== hold.window.id || this.hold?.window?.pid !== hold.window.pid) {
+      if (this.hold?.window && !appFocused()) this.startFollowing()
+      return
+    }
+    this.frameRead = true
+    this.frame = frame
+    this.followMisses = frame ? 0 : this.followMisses + 1
     if (this.hold && !appFocused()) {
       this.placeLight()
       this.send()
@@ -251,17 +271,28 @@ export class ComputerOverlay {
       return
     }
     const bounds = toDip(frame.bounds)
-    const inside = fillsScreen(bounds, screen.getDisplayMatching(bounds).workArea)
+    let inside: boolean
+    try {
+      inside = fillsScreen(bounds, screen.getDisplayMatching(bounds).workArea)
+    } catch (error) {
+      log.debug(`Could not match display for light overlay: ${String(error)}`)
+      return
+    }
     const pad = inside ? 0 : LIGHT_PAD
     const page = (this.light ??= this.create('light'))
-    if (!page.loaded) return
-    page.window.setBounds({
-      x: Math.round(bounds.x - pad),
-      y: Math.round(bounds.y - pad),
-      width: Math.round(bounds.width + 2 * pad),
-      height: Math.round(bounds.height + 2 * pad),
-    })
-    if (!page.window.isVisible()) page.window.showInactive()
+    if (!page.loaded || page.window.isDestroyed()) return
+    try {
+      page.window.setBounds({
+        x: Math.round(bounds.x - pad),
+        y: Math.round(bounds.y - pad),
+        width: Math.round(bounds.width + 2 * pad),
+        height: Math.round(bounds.height + 2 * pad),
+      })
+      if (!page.window.isVisible()) page.window.showInactive()
+    } catch (error) {
+      log.debug(`Could not position the light overlay: ${String(error)}`)
+      return
+    }
     try {
       // Just above the real window, so a window over it covers the light as well.
       page.window.moveAbove(`window:${hold.window.id}:0`)
@@ -274,19 +305,23 @@ export class ComputerOverlay {
   private placeLabel(): void {
     const page = this.label
     const size = this.labelSize
-    if (!page || !page.loaded || !size) return
-    const bounds = this.frame ? toDip(this.frame.bounds) : null
-    const display = bounds
-      ? screen.getDisplayMatching(bounds)
-      : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    const area = display.workArea
-    page.window.setBounds({
-      x: Math.round(area.x + (area.width - size.width) / 2),
-      y: area.y + LABEL_TOP,
-      width: size.width,
-      height: size.height,
-    })
-    if (!page.window.isVisible()) page.window.showInactive()
+    if (!page || !page.loaded || !size || page.window.isDestroyed()) return
+    try {
+      const bounds = this.frame ? toDip(this.frame.bounds) : null
+      const display = bounds
+        ? screen.getDisplayMatching(bounds)
+        : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      const area = display.workArea
+      page.window.setBounds({
+        x: Math.round(area.x + (area.width - size.width) / 2),
+        y: area.y + LABEL_TOP,
+        width: size.width,
+        height: size.height,
+      })
+      if (!page.window.isVisible()) page.window.showInactive()
+    } catch (error) {
+      log.debug(`Could not position the floating label: ${String(error)}`)
+    }
   }
 
   private state(part: ComputerOverlayPart): ComputerOverlayState | null {
@@ -295,7 +330,12 @@ export class ComputerOverlay {
     let frame: ComputerOverlayState['frame'] = null
     if (part === 'light' && this.frame) {
       const bounds = toDip(this.frame.bounds)
-      const inside = fillsScreen(bounds, screen.getDisplayMatching(bounds).workArea)
+      let inside = false
+      try {
+        inside = fillsScreen(bounds, screen.getDisplayMatching(bounds).workArea)
+      } catch (error) {
+        log.debug(`Could not compute overlay display bounds: ${String(error)}`)
+      }
       frame = { width: bounds.width, height: bounds.height, pad: inside ? 0 : LIGHT_PAD, inside }
     }
     return {
@@ -439,10 +479,16 @@ export class ComputerOverlay {
 /** The driver's screen points as Electron's: Windows reports physical pixels. */
 function toDip(bounds: ComputerFrame['bounds']): Rectangle {
   const rect = {
-    x: bounds.x,
-    y: bounds.y,
-    width: bounds.width,
-    height: bounds.height,
+    x: Math.round(bounds.x),
+    y: Math.round(bounds.y),
+    width: Math.max(1, Math.round(bounds.width)),
+    height: Math.max(1, Math.round(bounds.height)),
   }
-  return process.platform === 'win32' ? screen.screenToDipRect(null, rect) : rect
+  if (process.platform !== 'win32') return rect
+  try {
+    return screen.screenToDipRect(null, rect)
+  } catch (error) {
+    log.debug(`Could not convert window bounds to DIP: ${String(error)}`)
+    return rect
+  }
 }

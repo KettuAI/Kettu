@@ -11,7 +11,6 @@ import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
   ModelPicker,
   type PickerAction,
-  type PickerModel,
   type PickerSelect,
   type PickerToggle,
 } from '@renderer/components/affect/model-picker'
@@ -26,18 +25,9 @@ import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { EffortDial } from './effort-dial'
 import { dialStops, type SelectOption } from './levels'
-import {
-  MAIN_MODELS,
-  defaultUses,
-  matchesModel,
-  modelLists,
-  moreInOrder,
-  splitQualifier,
-  type ModelRead,
-} from './model-list'
-import { ModelMark } from './model-mark'
-import { modelRating } from './model-ratings'
+import { matchesModel, modelLists } from './model-list'
 import { isSelect } from './options'
+import { pickerModels } from './picker-models'
 import {
   isFast,
   isSpeedSelect,
@@ -137,46 +127,7 @@ export function ModelMenu({
   }
   useBackLayer(isOpen, () => changeOpen(false))
 
-  const row = (read: ModelRead): PickerModel => {
-    const uses = read.isDefault ? defaultUses(read, lists.all) : null
-    // A row's name keeps the model alone, so a long one is not cut; its qualifier leads the line under it.
-    const [short, qualifier] = read.isDefault ? [read.name, ''] : splitQualifier(read.name)
-    const description =
-      [
-        qualifier,
-        !uses && lists.several ? read.provider : '',
-        uses ? t('controls.defaultUses', { model: uses }) : read.choice.description,
-      ]
-        .filter(Boolean)
-        .join(' · ') || undefined
-    // The agent's Default takes the bars of the model it runs, when the agent says which.
-    const runs = read.choice.modelId
-    const rating = read.isDefault
-      ? runs
-        ? modelRating({ value: runs, name: uses ?? runs })
-        : null
-      : modelRating(read.choice, read.older)
-    return {
-      id: read.value,
-      name: read.name,
-      ...(short !== read.name ? { short } : {}),
-      ...(description ? { description } : {}),
-      icon: <ModelMark read={read} agentId={agentId} />,
-      ...(rating ?? {}),
-    }
-  }
-  // Four rows at most: a chosen model the main list leaves out takes a row after it, or its last
-  // row when it has four, which moves to More.
-  const shown = lists.extra ? [...lists.main.slice(0, MAIN_MODELS - 1), lists.extra] : lists.main
-  const models = shown.map(row)
-  const left = lists.all.filter((read) => !shown.includes(read))
-  const more = moreInOrder(left).map((read): PickerModel => ({
-    id: read.value,
-    name: read.name,
-    icon: <ModelMark read={read} agentId={agentId} />,
-    ...(lists.several && read.provider ? { group: read.provider } : {}),
-  }))
-  const byValue = new Map(lists.all.map((read) => [read.value, read]))
+  const { models, more, byValue } = pickerModels(lists, agentId, t)
 
   const dial = effort ? dialStops(effort, effortValue) : null
   // The trigger shows the level, and none for the agent's Default.

@@ -11,6 +11,9 @@ const measure = (el: HTMLDivElement): number => el.offsetWidth - el.clientWidth
 
 function ensureProbe(): void {
   if (probe) return
+  if (typeof document === 'undefined' || !document.body || typeof ResizeObserver === 'undefined') {
+    return
+  }
   const el = document.createElement('div')
   el.className =
     'pointer-events-none invisible fixed top-0 left-0 size-24 overflow-y-auto scrollbar-thin scrollbar-gutter-stable'
@@ -37,10 +40,14 @@ function getGutter(): number {
   return gutter
 }
 
+function getServerGutter(): number {
+  return 0
+}
+
 /**
  * The width the column's scrollbar takes on the right, 0 where scrollbars overlay the content. A
  * composer row leaves it, so its edges meet the column's in every view.
  */
 export function useScrollbarGutter(): number {
-  return useSyncExternalStore(subscribe, getGutter)
+  return useSyncExternalStore(subscribe, getGutter, getServerGutter)
 }

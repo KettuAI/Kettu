@@ -546,8 +546,52 @@ export class AgyCommands {
         endedAt: task.endedAt,
         summary: task.summary,
         entryId: `t:${task.toolCallId}`,
+        stopCapability: task.entryKind === 'command' ? 'process_tree' : 'ask_agent',
+        outputReadable: false,
         ...(task.schedule ? { schedule: { ...task.schedule } } : {}),
       }))
+  }
+
+  /** 读取单个已追踪任务的内部元数据，供进程树停止或取消提示构造使用。 */
+  inspect(id: string): {
+    entryKind: EntryKind
+    command: string
+    title: string
+    status: BackgroundTaskView['status']
+    startedAt: number
+    taskId: string | null
+    schedule?: BackgroundTaskSchedule
+  } | null {
+    const task = this.calls.get(id)
+    if (!task) return null
+    return {
+      entryKind: task.entryKind,
+      command: task.command,
+      title: task.title,
+      status: task.status,
+      startedAt: task.startedAt,
+      taskId: task.taskId,
+      ...(task.schedule ? { schedule: { ...task.schedule } } : {}),
+    }
+  }
+
+  /** 当宿主通过进程树主动终止了某条后台命令后，立即同步本地状态以便刷新看板。 */
+  markStopped(id: string, summary: string, now = this.now()): boolean {
+    const task = this.calls.get(id)
+    if (!task || task.status !== 'running') return false
+    const wasVisible = task.carried || task.shownInWait
+    this.finishTask(task, 'stopped', now, summary)
+    return wasVisible || task.entryKind === 'schedule'
+  }
+
+  /** 为无独立 OS 进程的定时任务构造精准的取消指令文本（尽量带出已捕获的 agy TaskId）。 */
+  cancelPrompt(id: string): string | null {
+    const task = this.calls.get(id)
+    if (!task || task.entryKind !== 'schedule') return null
+    if (task.taskId) {
+      return `Please cancel the scheduled task "${task.title}" (TaskId: ${task.taskId}) using manage_task with Action="kill".`
+    }
+    return `Please cancel the scheduled task "${task.title}" (${task.command}) using manage_task (call Action="list" first if needed, then Action="kill").`
   }
 
   /** Clears all internal expiration timers when a session closes or unregisters. */

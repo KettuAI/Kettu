@@ -124,4 +124,31 @@ describe('host display name persistence and fallback', () => {
     expect(readded?.name).toBe('SuGerady-3')
     expect(readded?.version).toBe('0.1.41')
   })
+
+  it('persists and clears per-host relayRoute across reload and rejects unknown host ids', async () => {
+    const t = await setup()
+
+    expect(t.client.setHostRelayRoute(t.id, 'own')).toBe(true)
+    expect(t.hosts.get(t.id)?.relayRoute).toBe('own')
+    expect(t.client.list()[0]?.relayRoute).toBe('own')
+
+    await t.hosts.flush()
+    const reloadedOwn = await HostStore.load(t.dir, log)
+    expect(reloadedOwn.get(t.id)?.relayRoute).toBe('own')
+
+    expect(t.client.setHostRelayRoute(t.id, 'official')).toBe(true)
+    expect(t.hosts.get(t.id)?.relayRoute).toBe('official')
+    await t.hosts.flush()
+    const reloadedOfficial = await HostStore.load(t.dir, log)
+    expect(reloadedOfficial.get(t.id)?.relayRoute).toBe('official')
+
+    // Resetting to 'auto' omits relayRoute for backward-compatible storage.
+    expect(t.client.setHostRelayRoute(t.id, 'auto')).toBe(true)
+    expect(t.hosts.get(t.id)?.relayRoute).toBeUndefined()
+    await t.hosts.flush()
+    const reloadedAuto = await HostStore.load(t.dir, log)
+    expect(reloadedAuto.get(t.id)?.relayRoute).toBeUndefined()
+
+    expect(t.client.setHostRelayRoute('00000000000000000000000000000000', 'own')).toBe(false)
+  })
 })

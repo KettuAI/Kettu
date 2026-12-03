@@ -22,11 +22,13 @@ import {
   type DiscoveredHosts,
 } from '@shared/remote/discovery'
 import {
+  isHostRelayRoute,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
   type HostPairStart,
+  type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
@@ -409,6 +411,14 @@ function hostAddresses(value: unknown): DirectAddress[] {
   const kept = addresses as DirectAddress[]
   if (new Set(kept.map(addressKey)).size !== kept.length) throw new Error('An address is repeated')
   return kept
+}
+
+/** Per-host relay route preference, validated at the IPC boundary. */
+function hostRelayRouteArg(value: unknown): HostRelayRoute {
+  if (!isHostRelayRoute(value)) {
+    throw new Error('"hosts:set-relay-route" takes "auto", "own", or "official"')
+  }
+  return value
 }
 
 /** The longest text a pairing link may be: its version, keys and every address it may carry. */
@@ -1126,6 +1136,9 @@ export function registerIpcHandlers({
   )
   handle('hosts:set-addresses', 2, (_, id, addresses) =>
     remoteHost.setHostAddresses(hostIdArg(id), hostAddresses(addresses)) ? null : 'unknown_host',
+  )
+  handle('hosts:set-relay-route', 2, (_, id, route) =>
+    remoteHost.setHostRelayRoute(hostIdArg(id), hostRelayRouteArg(route)) ? null : 'unknown_host',
   )
   handle('hosts:remove', 1, (_, id) =>
     remoteHost.removeHost(hostIdArg(id)) ? null : 'unknown_host',

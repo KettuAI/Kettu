@@ -303,6 +303,17 @@ describe('Remote access settings UI trust boundary', () => {
       expect(html).toContain('Change…')
       expect(html).toContain('Replace…')
       expect(html).not.toContain('can only be changed on')
+      // Host-side relay regions are automatic and read-only (no manual checkboxes or radios).
+      const regionsRow = html.slice(
+        html.indexOf('data-setting-row="relay-regions"'),
+        html.indexOf('data-setting-row="own-relay"'),
+      )
+      expect(regionsRow).toContain('Guangzhou')
+      expect(regionsRow).toContain('Show status')
+      expect(regionsRow).not.toContain('role="checkbox"')
+      expect(regionsRow).not.toContain('role="radio"')
+      expect(regionsRow).not.toContain('gz-1.relay.kettu.sh')
+      expect(regionsRow).toContain('Test speed')
 
       const deviceHtml = renderDevicePage(localScope, OTHER_DEVICE_ID)
       expect(deviceHtml).toContain('Remove')
@@ -313,10 +324,11 @@ describe('Remote access settings UI trust boundary', () => {
       const scope = makeScope('remote-mac', makeHostInfo({ remoteSwitch: true }))
       const html = renderRemoteSection(scope)
 
-      // Host name remains editable and official relay regions stay measurable/selectable.
+      // Host name remains editable and official relay regions stay readable/measurable (read-only).
       expect(html).toContain('value="Studio Mac"')
       expect(html).toContain('Guangzhou')
-      expect(html).toContain('role="checkbox"')
+      expect(html).not.toContain('role="checkbox"')
+      expect(html).not.toContain('role="radio"')
 
       // Security-sensitive controls are strictly read-only: no switches, no pairing, no reset, no direct/own-relay editors.
       expect(html).not.toContain('role="switch"')
@@ -516,6 +528,112 @@ describe('Remote access settings UI trust boundary', () => {
       )
       expect(otherHtml).toContain('Other devices can only be removed on Studio Mac.')
       expect(otherHtml).not.toContain('ui-sg-danger')
+    })
+  })
+
+  describe('dual-relay offline-device warning (D3) and automatic region summary (D2)', () => {
+    it('warns before disabling either official or own relay when both are enabled and offline devices exist', async () => {
+      const { relayDisableWarning, summarizeHostRegions } = await import('./relay-ui-model')
+
+      const devices = [
+        { id: 'd1', name: 'iPhone 16 Pro' },
+        { id: 'd2', name: 'Work Studio Mac' },
+      ]
+
+      // Both relays enabled + 1 offline device: turning off official MUST warn.
+      expect(
+        relayDisableWarning({
+          target: 'official',
+          officialEnabled: true,
+          ownEnabled: true,
+          dualRelay: true,
+          devices,
+          onlineIds: ['d1'],
+        }),
+      ).toEqual({
+        target: 'official',
+        leavesNone: false,
+        affectedCount: 1,
+        offlineNames: ['Work Studio Mac'],
+      })
+
+      // Both relays enabled + 1 offline device: turning off own MUST also warn.
+      expect(
+        relayDisableWarning({
+          target: 'own',
+          officialEnabled: true,
+          ownEnabled: true,
+          dualRelay: true,
+          devices,
+          onlineIds: ['d1'],
+        }),
+      ).toEqual({
+        target: 'own',
+        leavesNone: false,
+        affectedCount: 1,
+        offlineNames: ['Work Studio Mac'],
+      })
+
+      // Both relays enabled + all devices online: no offline-device warning needed.
+      expect(
+        relayDisableWarning({
+          target: 'official',
+          officialEnabled: true,
+          ownEnabled: true,
+          dualRelay: true,
+          devices,
+          onlineIds: ['d1', 'd2'],
+        }),
+      ).toBeNull()
+
+      // Only one relay enabled + online device: disabling the last relay warns for all paired devices.
+      expect(
+        relayDisableWarning({
+          target: 'official',
+          officialEnabled: true,
+          ownEnabled: false,
+          dualRelay: true,
+          devices,
+          onlineIds: ['d1', 'd2'],
+        }),
+      ).toEqual({
+        target: 'official',
+        leavesNone: true,
+        affectedCount: 2,
+        offlineNames: [],
+      })
+
+      // No paired devices: never warns.
+      expect(
+        relayDisableWarning({
+          target: 'own',
+          officialEnabled: true,
+          ownEnabled: true,
+          dualRelay: true,
+          devices: [],
+          onlineIds: [],
+        }),
+      ).toBeNull()
+
+      // Host automatic region summary keeps main + connected regions and hides standby clutter by default.
+      const chips = summarizeHostRegions([
+        { id: 'main', url: 'https://relay.kettu.sh', connection: { state: 'connected' }, rtt: 180 },
+        {
+          id: 'sh-1',
+          url: 'https://sh-1.relay.kettu.sh',
+          name: 'Shanghai',
+          connection: { state: 'connected' },
+          rtt: 16,
+        },
+        {
+          id: 'sg-1',
+          url: 'https://sg-1.relay.kettu.sh',
+          name: 'Singapore',
+          connection: { state: 'standby' },
+          rtt: 220,
+        },
+      ])
+      expect(chips.map((entry) => entry.id)).toEqual(['main', 'sh-1'])
     })
   })
 })

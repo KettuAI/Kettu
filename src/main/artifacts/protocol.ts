@@ -198,7 +198,11 @@ export async function respond(request: Request, source: ArtifactSource): Promise
       )
       if (!page) return answer(404)
       const headers = { ...artifactHeaders(), 'Content-Type': artifactFileType(ARTIFACT_ENTRY) }
-      const html = servedHtml(page, null, { path: ARTIFACT_ENTRY, transport: 'fetch' })
+      const html = servedHtml(page, null, {
+        path: ARTIFACT_ENTRY,
+        transport: 'fetch',
+        version: found.version,
+      })
       return new Response(html, { headers })
     }
     if (wanted.path.startsWith(VIEWER_PREFIX)) {
@@ -235,6 +239,7 @@ export async function respond(request: Request, source: ArtifactSource): Promise
       const html = servedHtml(await readFile(file.file, 'utf8'), wanted.page, {
         path: file.path,
         transport: 'fetch',
+        version: found.version,
       })
       return new Response(html, { headers })
     }

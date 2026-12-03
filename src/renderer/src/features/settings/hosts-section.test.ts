@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -49,8 +51,10 @@ vi.mock('@renderer/lib/i18n', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, params?: Record<string, unknown>) => translate(key, params),
+    i18n: { language: 'en' },
   }),
-  Trans: ({ i18nKey }: { i18nKey: string }) => createElement('span', null, i18nKey),
+  Trans: ({ i18nKey, values }: { i18nKey: string; values?: Record<string, unknown> }) =>
+    createElement('span', null, translate(i18nKey, values)),
 }))
 
 vi.mock('@renderer/stores/settings', () => ({
@@ -95,11 +99,26 @@ vi.mock('@renderer/stores/terminals', () => ({
   reattachTerminals: vi.fn(),
 }))
 
+import { Dialog } from '@renderer/components/ui/dialog'
+import { Added } from './host-added'
 import { HostPage } from './host-page'
 import { HostPicker } from './host-picker'
-import { AutoUpdateSshDaemonsSwitch, HostRow, SelfRow } from './hosts-section'
+import {
+  AutoUpdateSshDaemonsSwitch,
+  ConnectPhoneButton,
+  HostRow,
+  SelfRow,
+} from './hosts-section'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
-import { hostRowLine, isOlderHostVersion, nextHostDisplayName } from './host-text'
+import {
+  configuredRelay,
+  hostHasDualRelay,
+  hostRouteBadge,
+  hostRowLine,
+  isOlderHostVersion,
+  mainRelayOrigin,
+  nextHostDisplayName,
+} from './host-text'
 import {
   localHostLabel,
   nextLocalHostName,
@@ -448,5 +467,245 @@ describe('Settings > Computers list and detail version & alias display', () => {
     const detailHtml = renderToStaticMarkup(createElement(HostPage, { id: sshHost.id }))
     expect(detailHtml).toContain('Will update to 0.1.40 once running sessions and terminals finish')
     useFleetUpdatesStore.setState({ legacySshWaiting: {} })
+  })
+
+  it('classifies official vs own relay using runtime relay origin instead of hardcoded RELAY_URL', () => {
+    const customMain = 'https://relay.staging.example.com'
+    const host = {
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: [customMain, 'https://hk.staging.example.com'],
+      },
+      connection: { state: 'offline' as const },
+    }
+    expect(configuredRelay(host, customMain)).toEqual({ kind: 'kettu' })
+    expect(
+      configuredRelay(
+        {
+          ...host,
+          relay: { ...host.relay, own: { url: 'https://own.corp.internal' } },
+        },
+        customMain,
+      ),
+    ).toEqual({ kind: 'both', host: 'own.corp.internal' })
+    expect(
+      mainRelayOrigin({
+        preference: 'auto',
+        official: [{ id: 'main', url: customMain, rtt: 12, inUse: true }],
+        own: [],
+      }),
+    ).toBe(customMain)
+  })
+})
+
+describe('Connection & Relay Unification hi-fi UI (D1-D4)', () => {
+  it('renders Connect phone secondary trigger and clear route & dual-relay pills without leaking official hostnames', () => {
+    const connectPhoneHtml = renderToStaticMarkup(createElement(ConnectPhoneButton))
+    expect(connectPhoneHtml).toContain('Connect phone…')
+
+    const relayNodes = {
+      preference: 'auto',
+      official: [
+        { id: 'sh-1', url: 'https://sh-1.relay.kettu.sh', name: 'Shanghai', rtt: 16, inUse: true },
+      ],
+      own: [{ origin: 'https://relay.home.example', rtt: 14, inUse: true }],
+    }
+
+    const dualHost = makeHost({
+      id: '11111111111111111111111111111111',
+      ssh: undefined,
+      name: 'Home Linux Rig',
+      platform: 'linux',
+      version: '0.1.46',
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: ['https://relay.kettu.sh', 'https://sh-1.relay.kettu.sh'],
+        own: { url: 'https://relay.home.example', pin: 'abc123' },
+      },
+      relayRoute: 'own',
+      connection: { state: 'online', relay: 'https://relay.home.example', own: true },
+    })
+
+    const officialHost = makeHost({
+      id: '22222222222222222222222222222222',
+      ssh: undefined,
+      name: 'Office Mac mini',
+      platform: 'darwin',
+      version: '0.1.46',
+      relay: {
+        id: 'beiscmkbkfqxdamrugy4dupb6e',
+        urls: ['https://relay.kettu.sh', 'https://sh-1.relay.kettu.sh'],
+      },
+      connection: {
+        state: 'online',
+        relay: 'https://sh-1.relay.kettu.sh',
+        region: 'Shanghai',
+      },
+    })
+
+    useHostsStore.setState({
+      status: makeStatus({ hosts: [dualHost, officialHost], relayNodes }),
+    })
+
+    expect(hostHasDualRelay(dualHost, 'https://relay.kettu.sh')).toBe(true)
+    expect(hostHasDualRelay(officialHost, 'https://relay.kettu.sh')).toBe(false)
+    expect(hostRouteBadge(tSettings, dualHost, relayNodes)).toEqual({
+      label: 'Own relay',
+      tone: 'primary',
+      rtt: 14,
+    })
+    expect(hostRouteBadge(tSettings, officialHost, relayNodes)).toEqual({
+      label: 'Official · Shanghai',
+      tone: 'success',
+      rtt: 16,
+    })
+
+    const dualRowHtml = renderToStaticMarkup(createElement(HostRow, { host: dualHost }))
+    expect(dualRowHtml).toContain('Own relay')
+    expect(dualRowHtml).toContain('14 ms')
+    expect(dualRowHtml).toContain('Dual relay')
+    expect(dualRowHtml).toContain('Prefer own')
+    expect(dualRowHtml).not.toContain('sh-1.relay.kettu.sh')
+
+    const officialRowHtml = renderToStaticMarkup(createElement(HostRow, { host: officialHost }))
+    expect(officialRowHtml).toContain('Official · Shanghai')
+    expect(officialRowHtml).toContain('16 ms')
+    expect(officialRowHtml).not.toContain('Dual relay')
+    expect(officialRowHtml).not.toContain('sh-1.relay.kettu.sh')
+  })
+
+  it('renders 3-way per-host relay preference only for dual-relay hosts on HostPage', () => {
+    const relayNodes = {
+      preference: 'auto',
+      official: [
+        { id: 'main', url: 'https://relay.kettu.sh', rtt: 180, inUse: false },
+        { id: 'sh-1', url: 'https://sh-1.relay.kettu.sh', name: 'Shanghai', rtt: 16, inUse: false },
+      ],
+      own: [{ origin: 'https://relay.home.example', rtt: 14, inUse: true }],
+    }
+    const dualHost = makeHost({
+      id: '33333333333333333333333333333333',
+      ssh: undefined,
+      name: 'Home Linux Rig',
+      platform: 'linux',
+      version: '0.1.46',
+      addresses: [{ host: '192.168.1.42', port: 43210 }],
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: ['https://relay.kettu.sh', 'https://sh-1.relay.kettu.sh'],
+        own: { url: 'https://relay.home.example', pin: 'pin-sha256' },
+      },
+      relayRoute: 'own',
+      connection: { state: 'online', relay: 'https://relay.home.example', own: true },
+    })
+    const officialOnlyHost = makeHost({
+      id: '44444444444444444444444444444444',
+      ssh: undefined,
+      name: 'Cloud Mac',
+      platform: 'darwin',
+      version: '0.1.46',
+      relay: {
+        id: 'ceiscmkbkfqxdamrugy4dupb6e',
+        urls: ['https://relay.kettu.sh'],
+      },
+      connection: { state: 'online', relay: 'https://relay.kettu.sh', region: 'Shanghai' },
+    })
+    useHostsStore.setState({
+      status: makeStatus({ hosts: [dualHost, officialOnlyHost], relayNodes }),
+    })
+
+    const dualHtml = renderToStaticMarkup(createElement(HostPage, { id: dualHost.id }))
+    expect(dualHtml).toContain('Relay preference')
+    expect(dualHtml).toContain('Auto')
+    expect(dualHtml).toContain('Prefer own')
+    expect(dualHtml).toContain('Official only')
+    expect(dualHtml).toContain('Official relay · Auto region')
+    expect(dualHtml).toContain('Own relay · relay.home.example (pinned)')
+    expect(dualHtml).toContain('Update relay…')
+    expect(dualHtml).toContain('192.168.1.42:43210')
+    expect(dualHtml).not.toContain('sh-1.relay.kettu.sh')
+
+    const officialOnlyHtml = renderToStaticMarkup(
+      createElement(HostPage, { id: officialOnlyHost.id }),
+    )
+    expect(officialOnlyHtml).not.toContain('Relay preference')
+    expect(officialOnlyHtml).not.toContain('Prefer own')
+    expect(officialOnlyHtml).toContain('Official relay · Auto region')
+  })
+
+  it('renders Add computer success screen as strictly one-way (D4) with no reverse-pair shortcut', () => {
+    const addedHost = makeHost({
+      id: '55555555555555555555555555555555',
+      ssh: undefined,
+      name: 'Office Mac mini',
+      platform: 'darwin',
+      version: '0.1.46',
+      deviceName: 'friendMac',
+      connection: { state: 'online', relay: 'https://sh-1.relay.kettu.sh', region: 'Shanghai' },
+    })
+    useHostsStore.setState({
+      status: makeStatus({
+        self: {
+          name: 'friendMac',
+          systemName: 'friendMac',
+          platform: 'darwin',
+          version: '0.1.46',
+          model: '',
+        },
+        hosts: [addedHost],
+      }),
+    })
+
+    const html = renderToStaticMarkup(
+      createElement(Dialog, { open: true }, createElement(Added, { host: addedHost, onDone: () => {} })),
+    )
+    expect(html).toContain('Connected to Office Mac mini')
+    expect(html).toContain('Connected')
+    expect(html).toContain('One-way connection:')
+    expect(html).toContain('friendMac → Office Mac mini')
+    expect(html).toContain('Name shown on Office Mac mini')
+    expect(html).toContain('Done')
+    // Must strictly omit any reverse-pairing shortcut or checkbox.
+    expect(html).not.toContain('Also let')
+    expect(html).not.toContain('type="checkbox"')
+    expect(html).not.toContain('sh-1.relay.kettu.sh')
+  })
+
+  it('orders Settings > Computers groups correctly, conditionally hides SSH auto-update when 0 SSH hosts exist, removes duplicate AccountHostsPicker from AddHostDialog, and avoids circular spinners', () => {
+    const sectionDefsSource = readFileSync(resolve(__dirname, './section-defs.tsx'), 'utf8')
+    const desktopSection = sectionDefsSource.slice(
+      sectionDefsSource.indexOf('function useDesktopHostsSection()'),
+    )
+    const hostsIdx = desktopSection.indexOf("group('hosts', t('hosts.connectedGroup')")
+    const accountIdx = desktopSection.indexOf("group('account-hosts', t('hosts.account.group')")
+    const relayIdx = desktopSection.indexOf("group('relay-nodes', t('hosts.relayNodes.group')")
+    const sshIdx = desktopSection.indexOf('if (hasSshHosts)')
+
+    expect(hostsIdx).toBeGreaterThan(-1)
+    expect(accountIdx).toBeGreaterThan(hostsIdx)
+    expect(relayIdx).toBeGreaterThan(accountIdx)
+    expect(sshIdx).toBeGreaterThan(relayIdx)
+    expect(desktopSection).toContain('<ConnectPhoneButton />')
+    expect(desktopSection).toContain('<ClientRelayNodesSummary')
+
+    // AddHostDialog must not include the duplicate account computer picker.
+    const hostAddSource = readFileSync(resolve(__dirname, './host-add.tsx'), 'utf8')
+    expect(hostAddSource).not.toContain('AccountHostsPicker')
+    expect(hostAddSource).not.toContain('AccountPairFlow')
+
+    // None of the overhauled connection & relay UI files should render generic circular Spin/Spinner.
+    for (const file of [
+      './hosts-section.tsx',
+      './client-relay-nodes.tsx',
+      './host-add.tsx',
+      './host-account.tsx',
+      './host-added.tsx',
+      './remote-pairing.tsx',
+      './remote-relay.tsx',
+      './remote-relay-choice.tsx',
+    ]) {
+      const source = readFileSync(resolve(__dirname, file), 'utf8')
+      expect(source, `${file} must use TurnDots instead of Spin/Spinner`).not.toMatch(/<Spin\b|<Spinner\b/)
+    }
   })
 })

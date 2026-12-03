@@ -18,6 +18,8 @@ import {
 } from '@shared/thread'
 import { describe, expect, it, vi } from 'vitest'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../../connection'
+import { SUGGEST_QUESTION } from '../../next-message'
+import { forkPrompt } from '../../side-chat'
 import {
   newTurnScope,
   type MapperContext,
@@ -556,6 +558,15 @@ describe('ACP v2 connection end-to-end', () => {
     await new Promise((r) => setTimeout(r, 20))
     await conn.cancel(opened.sessionId)
     expect((await slowTurn).stopReason).toBe('cancelled')
+
+    // 10. Hidden fork suggestion prompt returns a clean suggestion instead of echoing instructions.
+    const forked = await conn.forkSession(opened.sessionId, '/repo', { hidden: 'side' })
+    const collected = await conn.collect(
+      forked.sessionId,
+      forkPrompt({ question: SUGGEST_QUESTION, history: [] }),
+    )
+    expect(collected).toEqual(['Run the tests to verify the fix'])
+    await conn.removeHidden(forked.sessionId, () => {})
 
     await conn.closeSession(opened.sessionId)
     conn.close()

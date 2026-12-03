@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerOverlayState } from '@shared/computer-overlay'
-import type { ComputerHold } from '@shared/computer-use'
+import type { ComputerFrame, ComputerHold } from '@shared/computer-use'
 
 const sentStates: ComputerOverlayState[] = []
 let finishLoad: (() => void) | null = null
@@ -72,7 +72,8 @@ vi.mock('./window', () => ({
   })),
 }))
 
-const { ComputerOverlay, fillsScreen, stopAccelerator } = await import('./computer-overlay')
+const { ComputerOverlay, FOLLOW_MAX_BACKOFF_MS, FOLLOW_MS, fillsScreen, stopAccelerator } =
+  await import('./computer-overlay')
 
 function makeHold(overrides: Partial<ComputerHold> = {}): ComputerHold {
   return {
@@ -88,10 +89,13 @@ function makeHold(overrides: Partial<ComputerHold> = {}): ComputerHold {
   }
 }
 
-function makeOverlay(appIcon: (path: string) => Promise<string | null>) {
+function makeOverlay(
+  appIcon: (path: string) => Promise<string | null>,
+  frame: () => Promise<ComputerFrame | null> = vi.fn(async () => null),
+) {
   return new ComputerOverlay({
     control: vi.fn(),
-    frame: vi.fn(async () => null),
+    frame,
     appIcon,
     settings: () => ({ computerUse: { stopShortcut: '' } }) as never,
     themes: () => ({}) as never,
@@ -102,6 +106,10 @@ function makeOverlay(appIcon: (path: string) => Promise<string | null>) {
 beforeEach(() => {
   sentStates.length = 0
   finishLoad = null
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('ComputerOverlay helpers', () => {
@@ -170,5 +178,63 @@ describe('ComputerOverlay app icon loading', () => {
 
     resolveIcon('data:image/png;base64,wechat')
     await vi.waitFor(() => expect(sentStates.at(-1)?.appIcon).toBe('data:image/png;base64,wechat'))
+  })
+})
+
+describe('ComputerOverlay frame polling stability', () => {
+  it('backs off after null or failing frame polls instead of spinning at 0ms', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const frame = vi.fn(async (): Promise<ComputerFrame | null> => {
+      calls += 1
+      if (calls === 1) throw new Error('driver timed out')
+      return null
+    })
+    const overlay = makeOverlay(async () => null, frame)
+
+    overlay.setHold(makeHold({ window: { pid: 10, id: 1, title: 'WeChat' } }))
+
+    // Initial read runs immediately (0ms).
+    await vi.advanceTimersByTimeAsync(0)
+    expect(frame).toHaveBeenCalledTimes(1)
+
+    // After a failure/null read, must NOT re-poll at 0ms or before FOLLOW_MS * 2.
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+    expect(frame).toHaveBeenCalledTimes(1)
+
+    // First backoff completes at FOLLOW_MS * 2 (600ms).
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+    expect(frame).toHaveBeenCalledTimes(2)
+
+    // Second backoff completes at FOLLOW_MS * 4 (1200ms).
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS * 3)
+    expect(frame).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+    expect(frame).toHaveBeenCalledTimes(3)
+
+    // Third backoff is capped at FOLLOW_MAX_BACKOFF_MS (2000ms).
+    await vi.advanceTimersByTimeAsync(FOLLOW_MAX_BACKOFF_MS - 1)
+    expect(frame).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(frame).toHaveBeenCalledTimes(4)
+
+    overlay.setHold(null)
+  })
+
+  it('isolates display API errors while placing the light overlay', async () => {
+    vi.useFakeTimers()
+    const { screen } = await import('electron')
+    vi.mocked(screen.getDisplayMatching).mockImplementationOnce(() => {
+      throw new Error('display unavailable')
+    })
+    const frame = vi.fn(async (): Promise<ComputerFrame | null> => ({
+      bounds: { x: 10.4, y: 20.6, width: 400.2, height: 300.8 },
+      visible: true,
+      title: 'WeChat',
+    }))
+    const overlay = makeOverlay(async () => null, frame)
+    overlay.setHold(makeHold({ window: { pid: 10, id: 1, title: 'WeChat' } }))
+    await expect(vi.advanceTimersByTimeAsync(0)).resolves.toBeDefined()
+    overlay.setHold(null)
   })
 })

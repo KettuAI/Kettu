@@ -5,7 +5,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { FleetNodeSnapshot, FleetSummary } from '@shared/fleet-updates'
+import {
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  type FleetNodeSnapshot,
+  type FleetSummary,
+} from '@shared/fleet-updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -458,7 +462,9 @@ function FleetPopoverRow({ node, onClose }: { node: FleetNodeSnapshot; onClose: 
       note =
         node.error === 'update_foreground'
           ? t('fleet.failedForeground')
-          : node.error || t('fleet.failedGeneric')
+          : node.error === FLEET_RESTART_INCOMPLETE_ERROR
+            ? t('fleet.failedRestartIncomplete')
+            : node.error || t('fleet.failedGeneric')
       noteClass = 'text-danger'
       right = (
         <Button

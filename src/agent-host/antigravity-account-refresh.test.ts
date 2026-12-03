@@ -194,7 +194,11 @@ async function setupAntigravityHarness(options: {
   writeLogOnUsage?: boolean
   writeLogOnProbe?: boolean
   writeLogOnAuthenticate?: boolean
+  failLaunch?: () => boolean
+  failNewSession?: () => boolean
+  failUsage?: () => boolean
   timings?: { limitsMs?: number }
+  cliVersion?: string
   withWorkAgent?: boolean
   workInitial?: SimulatedAccount
 }) {
@@ -232,6 +236,16 @@ async function setupAntigravityHarness(options: {
   const hooksByAgent = new Map<string, ConnectionHooks>()
 
   const runProgram = vi.fn(async (programOpts: ProgramOptions): Promise<ProgramRun> => {
+    if (options.failUsage?.()) {
+      return {
+        code: 1,
+        signal: null,
+        stdout: '',
+        output: new TextRing(16 * 1024),
+        timedOut: false,
+        aborted: false,
+      }
+    }
     const isWork = programOpts.env.HOME === workFolder || programOpts.env.USERPROFILE === workFolder
     const current = isWork ? activeWork : activeDefault
     if (options.writeLogOnUsage) {
@@ -289,6 +303,9 @@ async function setupAntigravityHarness(options: {
         },
         logout: async () => {},
         newSession: async () => {
+          if (options.failNewSession?.()) {
+            throw new Error('ACP session/new unavailable')
+          }
           hiddenSessionCalls.push({ agentId, boundEmail: bound.email, boundLabel: bound.label })
           if (options.writeLogOnProbe !== false) {
             const stamp = nextLogStamp()
@@ -366,12 +383,17 @@ async function setupAntigravityHarness(options: {
       probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
     }),
     diagnostics: new Diagnostics(),
-    launcher: { launch: () => makeRunningAgent() },
+    launcher: {
+      launch: () => {
+        if (options.failLaunch?.()) throw new Error('agy acp failed to launch')
+        return makeRunningAgent()
+      },
+    },
     settings: () => settings,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     drivers: { acp: driver },
-    probeCli: async () => ({ version: '1.5.20' }),
+    probeCli: async () => ({ version: options.cliVersion ?? '1.5.20' }),
     runProgram,
     status: (status) => emittedStatuses.push(status),
     processes: () => {},
@@ -803,5 +825,356 @@ describe('Google Antigravity account cache refresh (#3493)', () => {
       email: 'work-b@example.com',
     })
     expect(setup.agents.status('antigravity~work').account?.tier).toBeUndefined()
+  })
+
+  it('re-probes plan tier on forced refreshLimits when the same Google account upgrades from Starter Quota to AI Ultra (#3823)', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'same@example.com',
+        label: 'Antigravity Starter Quota',
+        usageRemaining: 0.6,
+      },
+      writeLogOnUsage: true,
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'same@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Antigravity Starter Quota',
+            email: 'same@example.com',
+          },
+          limits: [
+            {
+              window: 'seven_day_gemini_models',
+              label: 'Weekly · Gemini Models',
+              usedPercent: 40,
+              resetsAt: Date.parse('2099-01-01T05:00:00Z'),
+              state: 'ok',
+              observedAt: Date.now() - 60_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    // Start an idle pre-upgrade `agy acp` process that keeps Starter Quota cached.
+    await setup.agents.ensureReady('antigravity')
+    expect(setup.processStarts).toHaveLength(1)
+    expect(setup.processStarts[0]?.boundLabel).toBe('Antigravity Starter Quota')
+
+    // Upgrade the same Google account (unchanged email) to Google AI Ultra.
+    setup.setDefaultAccount({
+      email: 'same@example.com',
+      label: 'Google AI Ultra',
+      tier: '20x',
+      usageRemaining: 0.95,
+    })
+
+    await setup.agents.refreshLimits('antigravity', { force: true })
+
+    // Idle pre-upgrade process was restarted so the hidden probe observes the upgraded tier, and
+    // freshly read limits are preserved instead of cleared by `setAccount`.
+    expect(setup.processStarts).toHaveLength(2)
+    expect(setup.processStarts[1]?.boundLabel).toBe('Google AI Ultra')
+    expect(setup.hiddenSessionCalls).toHaveLength(1)
+    expect(setup.runProgram).toHaveBeenCalledTimes(1)
+
+    const status = setup.agents.status('antigravity')
+    expect(status.account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+    expect(status.limits).toHaveLength(1)
+    expect(status.limits[0]?.window).toBe('five_hour_gemini_models')
+    expect(status.limits[0]?.usedPercent).toBe(5)
+    expect(setup.remembered.at(-1)?.agents.antigravity?.account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+  })
+
+  it('re-probes plan tier once on forced refreshAccount for same-email upgrades and downgrades across default and isolated accounts (#3823)', async () => {
+    const setup = await setupAntigravityHarness({
+      withWorkAgent: true,
+      initial: {
+        email: 'same@example.com',
+        label: 'Antigravity Starter Quota',
+        usageRemaining: 0.7,
+      },
+      workInitial: {
+        email: 'work@example.com',
+        label: 'Antigravity Starter Quota',
+        usageRemaining: 0.8,
+      },
+      writeLogOnUsage: true,
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'same@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    await writeStoredToken(setup.workFolder, 'work@example.com')
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Antigravity Starter Quota',
+            email: 'same@example.com',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+        'antigravity~work': {
+          account: {
+            kind: 'account',
+            label: 'Antigravity Starter Quota',
+            email: 'work@example.com',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.ensureReady('antigravity')
+    await setup.agents.ensureReady('antigravity~work')
+
+    // Upgrade both accounts on their same emails.
+    setup.setDefaultAccount({
+      email: 'same@example.com',
+      label: 'Google AI Ultra',
+      tier: '20x',
+      usageRemaining: 0.9,
+    })
+    setup.setWorkAccount({
+      email: 'work@example.com',
+      label: 'Google AI Ultra',
+      tier: '20x',
+      usageRemaining: 0.85,
+    })
+
+    await setup.agents.refreshAccount('antigravity', { force: true })
+    await setup.agents.refreshAccount('antigravity~work', { force: true })
+
+    expect(setup.hiddenSessionCalls).toHaveLength(2)
+    expect(setup.runProgram).toHaveBeenCalledTimes(2)
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(10)
+    expect(setup.agents.status('antigravity~work').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'work@example.com',
+      tier: '20x',
+    })
+    expect(setup.agents.status('antigravity~work').limits[0]?.usedPercent).toBe(15)
+
+    // Downgrade the same default account back to Google AI Pro and confirm stale `20x` clears.
+    setup.setDefaultAccount({
+      email: 'same@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.5,
+    })
+    await setup.agents.refreshAccount('antigravity', { force: true })
+
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'same@example.com',
+    })
+    expect(setup.agents.status('antigravity').account?.tier).toBeUndefined()
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(50)
+  })
+
+  it('preserves cached plan label, keeps agent available, and still applies usage when plan probe fails on forced refresh (#3823)', async () => {
+    let launchShouldFail = true
+    let newSessionShouldFail = false
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'same@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.8,
+      },
+      failLaunch: () => launchShouldFail,
+      failNewSession: () => newSessionShouldFail,
+      writeLogOnUsage: true,
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'same@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Antigravity Starter Quota',
+            email: 'same@example.com',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    // First forced refresh fails to launch `agy acp`, but usage still updates and cached label stays.
+    await setup.agents.refreshLimits('antigravity', { force: true })
+
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Antigravity Starter Quota',
+      email: 'same@example.com',
+    })
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(20)
+    expect(setup.agents.status('antigravity').state).not.toBe('failed')
+
+    // Launch succeeds while `session/new` fails: cached plan label still stays and usage updates.
+    launchShouldFail = false
+    newSessionShouldFail = true
+    setup.setDefaultAccount({
+      email: 'same@example.com',
+      label: 'Google AI Ultra',
+      tier: '20x',
+      usageRemaining: 0.7,
+    })
+    await setup.agents.refreshLimits('antigravity', { force: true })
+
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Antigravity Starter Quota',
+      email: 'same@example.com',
+    })
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(30)
+
+    // Once `agy acp` recovers completely, the next forced refresh updates the plan tier.
+    newSessionShouldFail = false
+    await setup.agents.refreshLimits('antigravity', { force: true })
+
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+  })
+
+  it('still refreshes plan tier on forced refreshAccount when /usage fails and never interrupts live or busy sessions (#3823)', async () => {
+    let usageShouldFail = true
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'same@example.com',
+        label: 'Antigravity Starter Quota',
+        usageRemaining: 0.75,
+      },
+      failUsage: () => usageShouldFail,
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'same@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Antigravity Starter Quota',
+            email: 'same@example.com',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.ensureReady('antigravity')
+
+    // Upgrade while a live session is active: forced refresh must not restart or probe ACP.
+    setup.setDefaultAccount({
+      email: 'same@example.com',
+      label: 'Google AI Ultra',
+      tier: '20x',
+      usageRemaining: 0.9,
+    })
+    let live = 1
+    let busy = 0
+    setup.agents.hooks = {
+      ...setup.agents.hooks,
+      liveSessions: () => live,
+      busySessions: () => busy,
+    }
+    usageShouldFail = false
+    await setup.agents.refreshLimits('antigravity', { force: true })
+    expect(setup.processStarts).toHaveLength(1)
+    expect(setup.hiddenSessionCalls).toHaveLength(0)
+    expect(setup.agents.status('antigravity').account?.label).toBe('Antigravity Starter Quota')
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(10)
+
+    // Also skipped when busySessions > 0 even if liveSessions reports 0.
+    live = 0
+    busy = 1
+    await setup.agents.refreshAccount('antigravity', { force: true })
+    expect(setup.processStarts).toHaveLength(1)
+    expect(setup.hiddenSessionCalls).toHaveLength(0)
+
+    // Once idle, forced refreshAccount refreshes the plan tier even if `/usage` fails.
+    busy = 0
+    usageShouldFail = true
+    await setup.agents.refreshAccount('antigravity', { force: true })
+    expect(setup.processStarts).toHaveLength(2)
+    expect(setup.hiddenSessionCalls).toHaveLength(1)
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+  })
+
+  it('uses agy usage --json on agy 1.5.22+ while still deferring non-forced reads when sessions are busy (#3903)', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'same@example.com',
+        label: 'Google AI Pro',
+        usageRemaining: 0.7,
+      },
+      cliVersion: '1.5.23',
+      writeLogOnUsage: true,
+    })
+    let busy = 1
+    setup.agents.hooks = {
+      ...setup.agents.hooks,
+      busySessions: () => busy,
+    }
+
+    // Non-forced refresh must still defer while busy because `agy usage --json` starts the embedded
+    // language server and triggers startup conversation recovery (antigravity-cli#1884).
+    await setup.agents.refreshLimits('antigravity')
+    expect(setup.runProgram).not.toHaveBeenCalled()
+
+    // Once idle, flushing the deferred read invokes `agy usage --json`.
+    busy = 0
+    setup.agents.sessionActivityChanged('antigravity')
+    await vi.waitFor(() => {
+      expect(setup.runProgram).toHaveBeenCalledTimes(1)
+    })
+    expect(setup.runProgram.mock.calls[0]?.[0].args).toEqual(['usage', '--json'])
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(30)
   })
 })

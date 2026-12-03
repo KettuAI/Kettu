@@ -1,15 +1,20 @@
-// The relay in Settings › Remote access: its part of the status line, each region of the Kettu
-// relay, speed testing and manual node selection, and the direct connections' switch.
+// The relay in Settings › Remote access: host-side automatic official regions status summary,
+// latency probing, and the direct connections' switch.
 
 import { useState } from 'react'
-import { AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  RefreshIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { MAX_REGIONS } from '@shared/remote/relay'
 import type { RelayRegionStatus } from '@shared/remote/relay-host'
 import { localizedRegionName } from '@shared/remote/relay-regions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -17,6 +22,8 @@ import { signIn } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { ControlError, Pill, SetButton, SettingSwitch } from './controls'
+import { relayLatencyTier } from './relay-latency'
+import { summarizeHostRegions } from './relay-ui-model'
 import { RemoteBooleanPill } from './remote-parts'
 import { errorGroup, relayInUse } from './relay-text'
 import { useApply } from './use-apply'
@@ -27,12 +34,19 @@ export function RetryRelay() {
   const { t } = useTranslation('settings')
   const refresh = useRefresh()
   const [error, setError] = useState<string | null>(null)
+  const busy = refresh.phase === 'turning'
   return (
     <>
       <ControlError error={error} />
       <SetButton
-        loading={refresh.phase === 'turning'}
-        icon={<Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />}
+        disabled={busy}
+        icon={
+          busy ? (
+            <TurnDots phase="working" className="size-3" />
+          ) : (
+            <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />
+          )
+        }
         onClick={() => {
           setError(null)
           void refresh
@@ -54,13 +68,20 @@ export function MeasureRelays() {
   const refresh = useRefresh()
   const [error, setError] = useState<string | null>(null)
   if (!canMeasure) return null
+  const busy = refresh.phase === 'turning'
   return (
     <>
       <ControlError error={error} />
       <SetButton
         size="sm"
-        loading={refresh.phase === 'turning'}
-        icon={<Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />}
+        disabled={busy}
+        icon={
+          busy ? (
+            <TurnDots phase="working" className="size-3" />
+          ) : (
+            <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
+          )
+        }
         onClick={() => {
           setError(null)
           void refresh
@@ -68,7 +89,7 @@ export function MeasureRelays() {
             .catch((e: unknown) => setError(errorMessage(e)))
         }}
       >
-        {t('remote.relay.measure')}
+        {busy ? t('hosts.relayNodes.probing') : t('remote.relay.measure')}
       </SetButton>
     </>
   )
@@ -108,16 +129,15 @@ export function DiscoverableSwitch({ label }: { label: string }) {
 }
 
 /**
- * Official relay regions with live status, measured RTT, and automatic vs. manual host selection.
- * Strictly renders localized region labels and never exposes underlying domains, IPs, or ports.
+ * Read-only automatic official relay region status summary with compact chips, Probe button, and
+ * collapsible full status table. Host-side region selection is always automatic (zero checkboxes
+ * or radios) and strictly displays localized region labels without exposing domains or IPs.
  */
 export function RelayRegions() {
-  const { useRemoteStore, useSettingsStore } = useHostScope()
+  const { useRemoteStore } = useHostScope()
   const { t, i18n } = useTranslation('settings')
   const relay = useRemoteStore((s) => s.status?.relay)
-  const selected = useSettingsStore((s) => s.settings.remote.relayRegions)
-  const canSelect = useHostHas('relayMeasure') !== false
-  const [apply, error] = useApply()
+  const [expanded, setExpanded] = useState(false)
 
   if (relay?.state !== 'on') {
     return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
@@ -130,119 +150,64 @@ export function RelayRegions() {
     return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
   }
 
-  const mainNode = nodes.find((entry) => entry.id === 'main')
-  const regionalNodes = nodes.filter((entry) => entry.id !== 'main')
-  const selectable = canSelect && regionalNodes.length > 0
-  const isAutomatic = selected === null || selected.length === 0
-  const maxManual = MAX_REGIONS - 1
-
-  const toggleRegion = (id: string): void => {
-    if (isAutomatic) {
-      apply({ remote: { relayRegions: [id] } })
-      return
-    }
-    if (selected.includes(id)) {
-      const next = selected.filter((item) => item !== id)
-      apply({ remote: { relayRegions: next.length > 0 ? next : null } })
-      return
-    }
-    if (selected.length >= maxManual) return
-    apply({ remote: { relayRegions: [...selected, id] } })
-  }
-
   const regionLabel = (entry: RelayRegionStatus): string =>
     entry.id === 'main'
       ? t('remote.relay.regionMain')
       : (localizedRegionName(entry.name, entry.names, i18n.language) ??
         t('remote.relay.region', { id: entry.id.toUpperCase() }))
 
-  if (!selectable) {
-    return (
-      <ul className="k-inset k-list">
-        {nodes.map((entry) => (
-          <li key={entry.url} className="k-list__row">
-            <span className="k-list__name">{regionLabel(entry)}</span>
-            <RegionPill relay={entry} />
-          </li>
-        ))}
-      </ul>
-    )
-  }
+  const chips = summarizeHostRegions(nodes)
 
   return (
     <>
-      <ControlError error={error} wrap />
-      <ul className="k-inset k-list k-relay-nodes">
-        <li className="k-relay-node-item">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={isAutomatic}
-            className="k-list__row k-relay-node"
-            data-selected={isAutomatic || undefined}
-            onClick={() => {
-              if (!isAutomatic) apply({ remote: { relayRegions: null } })
-            }}
+      <div className="k-relay-summary-chips">
+        <div className="k-relay-chips">
+          {chips.map((entry) => {
+            const tier = relayLatencyTier(entry.rtt)
+            const ms = tier !== null && entry.rtt !== null ? Math.round(entry.rtt) || 0 : null
+            const dotTone =
+              entry.connection.state === 'connected'
+                ? 'ok'
+                : entry.connection.state === 'conflict' ||
+                    entry.connection.state === 'refused' ||
+                    entry.connection.state === 'retrying'
+                  ? 'warn'
+                  : undefined
+            return (
+              <span key={entry.url} className="k-relay-chip">
+                <span aria-hidden className="k-relay-chip__dot" data-tone={dotTone} />
+                <span>{regionLabel(entry)}</span>
+                {ms !== null && tier !== null && (
+                  <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
+                    {t('remote.relay.rtt', { ms })}
+                  </span>
+                )}
+              </span>
+            )
+          })}
+        </div>
+        <span className="k-relay-chip-actions">
+          <MeasureRelays />
+          <SetButton
+            size="sm"
+            aria-expanded={expanded}
+            iconRight={<Icon icon={expanded ? ArrowUp01Icon : ArrowDown01Icon} size={13} />}
+            onClick={() => setExpanded((open) => !open)}
           >
-            <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
-              {isAutomatic && <Icon icon={Tick02Icon} size={11} />}
-            </span>
-            <span className="k-relay-node__text">
-              <span className="k-list__name">{t('remote.relay.auto.name')}</span>
-              <span className="k-relay-node__sub">{t('remote.relay.auto.description')}</span>
-            </span>
-          </button>
-        </li>
-        {mainNode && (
-          <li key={mainNode.url} className="k-relay-node-item">
-            <div className="k-list__row k-relay-node k-relay-node--static">
-              <span className="k-relay-node__check k-relay-node__check--locked" aria-hidden>
-                <Icon icon={Tick02Icon} size={11} />
-              </span>
-              <span className="k-relay-node__text">
-                <span className="k-list__name">{regionLabel(mainNode)}</span>
-                <span className="k-relay-node__sub">{t('remote.relay.alwaysOn')}</span>
-              </span>
-              <RegionPill relay={mainNode} />
-            </div>
-          </li>
-        )}
-        {regionalNodes.map((entry) => {
-          const checked = !isAutomatic && selected.includes(entry.id)
-          const atLimit = !isAutomatic && !checked && selected.length >= maxManual
-          const button = (
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={checked}
-              disabled={atLimit}
-              className="k-list__row k-relay-node"
-              data-selected={checked || undefined}
-              onClick={() => toggleRegion(entry.id)}
-            >
-              <span className="k-relay-node__check" aria-hidden>
-                {checked && <Icon icon={Tick02Icon} size={11} />}
-              </span>
+            {t(expanded ? 'remote.relay.hideStatus' : 'remote.relay.showStatus')}
+          </SetButton>
+        </span>
+      </div>
+      {expanded && (
+        <ul className="k-inset k-list">
+          {nodes.map((entry) => (
+            <li key={entry.url} className="k-list__row">
               <span className="k-list__name">{regionLabel(entry)}</span>
               <RegionPill relay={entry} />
-            </button>
-          )
-          return (
-            <li key={entry.url} className="k-relay-node-item">
-              {atLimit ? (
-                <Tooltip>
-                  <TooltipTrigger render={<span className="k-relay-node__wrap">{button}</span>} />
-                  <TooltipContent>
-                    {t('remote.relay.maxSelected', { max: maxManual })}
-                  </TooltipContent>
-                </Tooltip>
-              ) : (
-                button
-              )}
             </li>
-          )
-        })}
-      </ul>
+          ))}
+        </ul>
+      )}
     </>
   )
 }
@@ -250,13 +215,28 @@ export function RelayRegions() {
 function RegionPill({ relay }: { relay: RelayRegionStatus }) {
   const { t } = useTranslation('settings')
   const { connection } = relay
-  const rtt = relay.rtt !== null ? t('remote.relay.rtt', { ms: Math.round(relay.rtt) }) : null
-  const withRtt = (label: string): string => (rtt ? `${label} · ${rtt}` : label)
+  const tier = relayLatencyTier(relay.rtt)
+  const ms = tier !== null && relay.rtt !== null ? Math.round(relay.rtt) || 0 : null
+  const renderLabel = (label: string) =>
+    ms !== null && tier !== null ? (
+      <span className="k-relay-node__status">
+        {label}{' '}
+        <span className="k-relay-node__sep" aria-hidden="true">
+          ·
+        </span>{' '}
+        <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
+          {t('remote.relay.rtt', { ms })}
+        </span>
+      </span>
+    ) : (
+      label
+    )
+
   switch (connection.state) {
     case 'connected':
-      return <Pill tone="success">{withRtt(t('remote.relay.state.connected'))}</Pill>
+      return <Pill tone="success">{renderLabel(t('remote.relay.state.connected'))}</Pill>
     case 'standby':
-      return <Pill>{withRtt(t('remote.relay.state.standby'))}</Pill>
+      return <Pill>{renderLabel(t('remote.relay.state.standby'))}</Pill>
     case 'connecting':
       return <Pill>{t('remote.relay.state.connecting')}</Pill>
     case 'conflict':

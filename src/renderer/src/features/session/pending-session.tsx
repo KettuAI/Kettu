@@ -9,7 +9,6 @@ import {
 } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
-import { InputGroup, InputGroupTextarea } from '@renderer/components/ui/input-group'
 import { AccountMovedAlert } from '@renderer/features/agents/moved-accounts'
 import { HarnessPageButton } from '@renderer/features/agents/fix-button'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
@@ -29,6 +28,7 @@ import {
   FirstMessage,
   InstallCopyButton,
   StartingAgent,
+  StartingComposer,
   ThreadSkeleton,
 } from './session-states'
 import { SignIn } from './sign-in'
@@ -45,9 +45,6 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
           parentId: pending.parentId,
         })
   const name = agentName(pending.agentId, hostId)
-  const installing = useAgentsStore(
-    (s) => agentsOn(s, hostId).byId[pending.agentId]?.state === 'installing',
-  )
   const status = useAgentsStore((s) => agentsOn(s, hostId).byId[pending.agentId])
   const movedTo = status?.movedAccounts?.to
   const movedToName = useAgentsStore(
@@ -114,7 +111,14 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
       </ColumnScroller>
     )
   } else if (pending.prompt) {
-    body = <FirstMessage agentId={pending.agentId} hostId={hostId} content={pending.prompt} />
+    body = (
+      <FirstMessage
+        agentId={pending.agentId}
+        hostId={hostId}
+        content={pending.prompt}
+        startedAt={pending.startedAt}
+      />
+    )
   } else {
     body = (
       <ColumnScroller className="flex flex-col">
@@ -158,30 +162,12 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
       </TopBar>
       <div className="flex min-h-0 flex-1 flex-col">{body}</div>
       {/* Leaves the width the column's scrollbar takes, as the session's composer row does. */}
-      <div style={{ paddingRight: gutter }}>
-        <div className="px-8 pb-6">
-          <div className="mx-auto w-full max-w-(--thread-column)">
-            <InputGroup variant="composer" data-disabled>
-              <InputGroupTextarea
-                rows={1}
-                disabled
-                aria-label={t('newSession.messageAgent', { agent: name })}
-                placeholder={
-                  error
-                    ? t('pending.notRunning', { agent: name })
-                    : installing && status?.package?.isSdk
-                      ? t('agentStart.installingSdk')
-                      : t(installing ? 'agentStart.installing' : 'agentStart.starting', {
-                          agent: name,
-                        })
-                }
-                className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[22px] md:text-prose"
-              />
-            </InputGroup>
-            <div className="h-9" />
-          </div>
-        </div>
-      </div>
+      <StartingComposer
+        agentId={pending.agentId}
+        hostId={hostId}
+        error={Boolean(error)}
+        gutter={gutter}
+      />
     </div>
   )
 }

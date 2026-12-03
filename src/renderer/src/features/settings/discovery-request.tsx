@@ -215,12 +215,13 @@ function DiscoveryConfirm({
   const { device, expiresAt, deviceConfirmed: confirmed, code } = entry.request
   const [name, setName] = useState(device.name)
   const [answering, setAnswering] = useState(false)
+  const [approved, setApproved] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const trimmed = name.trim()
   const valid = trimmed.length > 0 && [...trimmed].length <= DEVICE_NAME_CHARS
 
   const answer = (add: boolean): void => {
-    if (answering || (add && (!valid || !confirmed))) return
+    if (answering || (add && !valid)) return
     setAnswering(true)
     setError(null)
     const named = add ? trimmed : ''
@@ -229,9 +230,12 @@ function DiscoveryConfirm({
     void window.kettu.remote
       .answerDiscovery(entry.requestId, add, named)
       .then((result) => {
-        if (result !== 'gone') return
-        onGone(entry)
-        toast(t('remote.discovery.gone', { name: device.name }), undefined, { tone: 'info' })
+        if (result === 'gone') {
+          onGone(entry)
+          toast(t('remote.discovery.gone', { name: device.name }), undefined, { tone: 'info' })
+          return
+        }
+        if (add) setApproved(true)
       })
       .catch((reason: unknown) => {
         // Don't add closed the dialog already; a request ends on its own when it expires.
@@ -299,8 +303,8 @@ function DiscoveryConfirm({
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
-          !confirmed ? (
-            // Add waits until the device's user said the codes match.
+          (approved || answering) && !confirmed ? (
+            // Owner approved first: wait until the device confirms the verification code.
             <span role="status" className="kettu-sd__status">
               <Spin />
               {t('remote.discovery.waiting', { name: device.name })}
@@ -324,7 +328,7 @@ function DiscoveryConfirm({
           variant="primary"
           type="submit"
           loading={answering}
-          disabled={!valid || !confirmed || answering}
+          disabled={!valid || answering}
         >
           {t('remote.pair.confirm.add')}
         </SetButton>

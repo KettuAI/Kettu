@@ -22,6 +22,7 @@ import {
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  reachesHost,
   terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
@@ -1340,7 +1341,7 @@ describe('the relay a host uses', () => {
     expect(() => withOwnRelay(before, { url: 'https://relay.kettu.sh', pin: null })).toThrow()
   })
 
-  it('holds direct connections on with no relay active, and frees them with either relay', () => {
+  it('holds direct connections on with no usable relay active, and frees them with either usable relay', () => {
     const on = structuredClone(DEFAULT_SETTINGS)
     on.remote.enabled = true
     on.remote.direct.enabled = false
@@ -1348,11 +1349,21 @@ describe('the relay a host uses', () => {
       effectiveDirect(
         { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: false } },
         true,
+        false,
       ).enabled,
     ).toBe(true)
     expect(
       effectiveDirect(
         { ...on, remote: { ...on.remote, relay: true, ownRelayEnabled: false } },
+        false,
+        false,
+      ).enabled,
+    ).toBe(true)
+    // Own relay configured and enabled, but missing its access key: direct MUST stay held on.
+    expect(
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
+        false,
         false,
       ).enabled,
     ).toBe(true)
@@ -1361,10 +1372,19 @@ describe('the relay a host uses', () => {
         { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
         false,
       ).enabled,
+    ).toBe(true)
+    // Own relay with its access key present unlocks turning off direct TCP even when signed out.
+    expect(
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
+        false,
+        true,
+      ).enabled,
     ).toBe(false)
     expect(
       effectiveDirect(
         { ...on, remote: { ...on.remote, relay: true, ownRelayEnabled: true, ownRelay: own } },
+        true,
         true,
       ).enabled,
     ).toBe(false)
@@ -2660,5 +2680,24 @@ describe('curated Figma MCP migration (#3464)', () => {
       headers: [],
       oauth: { flow: 'browser' },
     })
+  })
+})
+
+describe('custom computer name propagation to HostSettings', () => {
+  it('passes trimmed remote.name in hostSettings, falls back to null when unset/blank, and reaches the host', () => {
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').hostName).toBeNull()
+
+    const renamed = mergeSettings(DEFAULT_SETTINGS, { remote: { name: 'My-PC' } })
+    expect(hostSettings(renamed, 'en').hostName).toBe('My-PC')
+
+    const padded = structuredClone(DEFAULT_SETTINGS)
+    padded.remote.name = '  Studio Mac  '
+    expect(hostSettings(padded, 'en').hostName).toBe('Studio Mac')
+
+    const blank = structuredClone(DEFAULT_SETTINGS)
+    blank.remote.name = '   '
+    expect(hostSettings(blank, 'en').hostName).toBeNull()
+
+    expect(reachesHost(new Set(['remote']))).toBe(true)
   })
 })

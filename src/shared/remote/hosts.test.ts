@@ -165,6 +165,16 @@ describe('parseKnownHost with an SSH route', () => {
       expect(parseKnownHost({ ...host, displayName: bad })).toBeNull()
     }
   })
+
+  it('keeps a valid per-host relayRoute and rejects unknown values while keeping omitted backward compatible', () => {
+    expect(parseKnownHost(host)).toEqual(host)
+    for (const relayRoute of ['auto', 'own', 'official'] as const) {
+      expect(parseKnownHost({ ...host, relayRoute })).toEqual({ ...host, relayRoute })
+    }
+    for (const bad of ['', 'direct', 'kettu', 'main', 123, null]) {
+      expect(parseKnownHost({ ...host, relayRoute: bad })).toBeNull()
+    }
+  })
 })
 
 describe('hostDisplayName and normalizeHostDisplayName', () => {

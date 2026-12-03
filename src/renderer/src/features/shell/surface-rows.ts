@@ -10,8 +10,8 @@ import {
   Folder01Icon,
   GitBranchIcon,
   GitForkIcon,
-  Layout3ColumnIcon,
   ShapesIcon,
+  StackStarIcon,
   Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
@@ -72,8 +72,8 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   files: Folder01Icon,
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
-  board: Layout3ColumnIcon,
-  artifacts: DashboardSquare02Icon,
+  board: DashboardSquare02Icon,
+  artifacts: StackStarIcon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,

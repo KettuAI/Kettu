@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { sameMediaGrant } from '@shared/media'
 import { MediaService } from './media'
 
 const PNG = Buffer.from('\x89PNG\r\n\x1a\n', 'latin1')
@@ -71,6 +72,43 @@ describe('MediaService.open', () => {
     thread = `Saved in \`${base + path.sep}\`: \`before.png\`.`
     const result = await service().open(root, path.join(outside, 'before.png'), 's')
     expect(result.kind).toBe('forbidden')
+  })
+
+  it('produces matching versions for an unchanged file and distinct versions after in-place overwrites', async () => {
+    const file = path.join(root, 'inside.png')
+    const pngA = Buffer.concat([PNG, Buffer.from('aaaa')])
+    const pngB = Buffer.concat([PNG, Buffer.from('bbbb')])
+    const fixedTime = new Date(1_700_000_000_000)
+
+    await writeFile(file, pngA)
+    await utimes(file, fixedTime, fixedTime)
+
+    const first = await service().open(root, 'inside.png', 's')
+    const again = await service().open(root, 'inside.png', 's')
+    expect(first.kind).toBe('granted')
+    expect(again.kind).toBe('granted')
+    if (first.kind !== 'granted' || again.kind !== 'granted') return
+    expect(first.grant.mtimeMs).toBeTypeOf('number')
+    expect(first.grant.version).toBeTypeOf('string')
+    expect(sameMediaGrant(first.grant, again.grant)).toBe(true)
+
+    // Overwrite in place with identical byte length and identical mtime: head hash still invalidates.
+    await writeFile(file, pngB)
+    await utimes(file, fixedTime, fixedTime)
+    const overwrittenSameMeta = await service().open(root, 'inside.png', 's')
+    expect(overwrittenSameMeta.kind).toBe('granted')
+    if (overwrittenSameMeta.kind !== 'granted') return
+    expect(sameMediaGrant(first.grant, overwrittenSameMeta.grant)).toBe(false)
+    expect(overwrittenSameMeta.grant.url).not.toBe(first.grant.url)
+
+    // Overwrite in place with a newer mtime: version and URL query parameter both advance.
+    const newerTime = new Date(1_700_000_005_000)
+    await utimes(file, newerTime, newerTime)
+    const overwrittenNewer = await service().open(root, 'inside.png', 's')
+    expect(overwrittenNewer.kind).toBe('granted')
+    if (overwrittenNewer.kind !== 'granted') return
+    expect(sameMediaGrant(overwrittenSameMeta.grant, overwrittenNewer.grant)).toBe(false)
+    expect(overwrittenNewer.grant.url).toContain(`?v=${newerTime.getTime()}`)
   })
 })
 

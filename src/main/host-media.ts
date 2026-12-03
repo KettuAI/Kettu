@@ -71,6 +71,8 @@ export class HostMedia implements HostMediaGrants {
       file.sessionId,
       media.mimeType,
       media.size,
+      media.mtimeMs ?? null,
+      media.version ?? null,
     ])
     let token = this.byFile.get(key)
     if (!token || !this.byToken.has(token)) {
@@ -97,11 +99,13 @@ export class HostMedia implements HostMediaGrants {
       for (const [k, t] of this.byFile) if (!this.byToken.has(t)) this.byFile.delete(k)
     }
     return {
-      // The size stands in for a version: a file rewritten to another size gets a new URL.
-      url: mediaUrl(token, media.name, media.size),
+      // mtimeMs identifies the version on disk; older hosts without it fall back to size.
+      url: mediaUrl(token, media.name, media.mtimeMs ?? media.size),
       kind: media.kind,
       mimeType: media.mimeType,
       size: media.size,
+      ...(media.mtimeMs === undefined ? {} : { mtimeMs: media.mtimeMs }),
+      ...(media.version === undefined ? {} : { version: media.version }),
       ...(media.width === undefined ? {} : { width: media.width }),
       ...(media.height === undefined ? {} : { height: media.height }),
     }

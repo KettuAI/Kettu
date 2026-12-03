@@ -1,40 +1,19 @@
-// Kettu Bot avatar component:
-// - 8 flagship 3D origami animal WebP portraits mapped to preset IDs (never agent vendor logos)
-// - 8 monogram color palettes
-// - Custom uploaded square avatars with lazy host loading and fallback
-// - Squircle geometry (26% corner radius) and bottom-right status badges (needs_you / running / paused)
+// Kettu Bot avatar: one of twelve origami animals that acts the Bot's state, a monogram in one
+// of eight palettes, or an uploaded square image; a squircle (26% corner radius).
 
-import { useEffect, type CSSProperties } from 'react'
-import type {
-  BotAvatar as BotAvatarSpec,
-  BotAvatarPalette,
-  BotAvatarPreset,
-  BotStatus,
+import { useEffect, useState, type CSSProperties } from 'react'
+import {
+  botAvatarPreset,
+  type BotAvatar as BotAvatarSpec,
+  type BotAvatarPalette,
+  type BotAvatarPreset,
+  type BotStatus,
 } from '@shared/bots'
-import bearWebp from '@renderer/assets/bots/bear.webp'
-import catWebp from '@renderer/assets/bots/cat.webp'
-import foxWebp from '@renderer/assets/bots/fox.webp'
-import koalaWebp from '@renderer/assets/bots/koala.webp'
-import owlWebp from '@renderer/assets/bots/owl.webp'
-import penguinWebp from '@renderer/assets/bots/penguin.webp'
-import rabbitWebp from '@renderer/assets/bots/rabbit.webp'
-import shibaWebp from '@renderer/assets/bots/shiba.webp'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { BotFigure, type FigureState } from './bot-figure'
 
 export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 26 | 28 | 32 | 36 | 40 | 44 | 56 | 64
-
-/** Maps each preset ID to its flagship origami animal portrait asset. */
-const BOT_PRESET_IMAGE: Record<BotAvatarPreset, string> = {
-  architect: foxWebp,
-  owl: owlWebp,
-  sentinel: penguinWebp,
-  scribe: bearWebp,
-  courier: rabbitWebp,
-  compass: shibaWebp,
-  anvil: catWebp,
-  spark: koalaWebp,
-}
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -48,23 +27,67 @@ const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
   plum: { backgroundColor: 'var(--bot-avatar-plum-bg)', color: 'var(--bot-avatar-plum-fg)' },
 }
 
-/** Renders the origami portrait thumbnail for a preset avatar. */
+/** The palette's paper, which an origami figure's facets are mixed from. */
+const PAPER: Record<BotAvatarPalette, string> = {
+  fox: 'var(--bot-avatar-fox-paper)',
+  slate: 'var(--bot-avatar-slate-paper)',
+  sage: 'var(--bot-avatar-sage-paper)',
+  indigo: 'var(--bot-avatar-indigo-paper)',
+  amber: 'var(--bot-avatar-amber-paper)',
+  rose: 'var(--bot-avatar-rose-paper)',
+  cyan: 'var(--bot-avatar-cyan-paper)',
+  plum: 'var(--bot-avatar-plum-paper)',
+}
+
+function figureStyle(palette: BotAvatarPalette): CSSProperties {
+  return { ...PALETTE_STYLE[palette], '--c': PAPER[palette] } as CSSProperties
+}
+
+/** A preset's animal, resting, for the picker's grid. */
 export function BotPresetGlyph({
   preset,
+  palette,
   className,
 }: {
   preset: BotAvatarPreset
+  palette: BotAvatarPalette
   className?: string
 }) {
   return (
-    <img
-      src={BOT_PRESET_IMAGE[preset]}
-      alt=""
+    <span
       aria-hidden
-      draggable={false}
-      className={cn('rounded-[26%] object-cover', className)}
-    />
+      className={cn('relative block overflow-hidden rounded-[26%]', className)}
+      style={figureStyle(palette)}
+    >
+      <BotFigure preset={preset} state="idle" small={false} marks={false} quiet />
+    </span>
   )
+}
+
+const FIGURE_STATE: Record<BotStatus, FigureState> = {
+  idle: 'idle',
+  running: 'working',
+  needs_you: 'needs',
+  paused: 'paused',
+}
+
+/** How long the done flourish shows after a Bot's work ends, before it rests again. */
+const DONE_MS = 1800
+
+/** The figure's state: the Bot's status, and done for a moment when its work ends. */
+function useFigureState(status: BotStatus | undefined): FigureState {
+  const [seen, setSeen] = useState(status)
+  const [done, setDone] = useState(false)
+  if (seen !== status) {
+    setSeen(status)
+    setDone(seen === 'running' && (status === 'idle' || status === undefined))
+  }
+  useEffect(() => {
+    if (!done) return
+    const timer = window.setTimeout(() => setDone(false), DONE_MS)
+    return () => window.clearTimeout(timer)
+  }, [done])
+  return done ? 'done' : FIGURE_STATE[status ?? 'idle']
 }
 
 /** Computes squircle radius (26%) and monogram font size for any standard avatar size. */
@@ -83,12 +106,15 @@ export interface BotAvatarProps {
   imageDataUrl?: string | null
   size?: BotAvatarSize
   status?: BotStatus
-  /** Surface behind the avatar so status badge rings blend seamlessly into sidebar or app canvas. */
+  /**
+   * Surface behind the avatar. The sidebar's Bot row names the state itself, so there the avatar
+   * draws no badge or corner mark and plays each change of state once instead of looping.
+   */
   surface?: 'app' | 'sidebar'
   className?: string
 }
 
-/** Squircle Bot avatar with optional bottom-right live status badge. */
+/** Squircle Bot avatar; a preset's animal acts `status`, other kinds show it in a badge. */
 export function BotAvatar({
   avatar,
   name,
@@ -109,12 +135,27 @@ export function BotAvatar({
     }
   }, [botId, avatar, imageDataUrl, cachedUrl, ensureAvatarLoaded])
 
+  const figureState = useFigureState(status)
   const { radius, fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
-  const paletteStyle = avatar.kind === 'image' ? PALETTE_STYLE.slate : PALETTE_STYLE[avatar.palette]
+  // Older hosts still send the ids from before the animals.
+  const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
+  const paletteStyle =
+    avatar.kind === 'image'
+      ? PALETTE_STYLE.slate
+      : preset
+        ? figureStyle(avatar.palette)
+        : PALETTE_STYLE[avatar.palette]
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
-  const ringSurface = surface === 'sidebar' ? 'ring-(--bg-sidebar)' : 'ring-(--bg-app)'
+  const quiet = surface === 'sidebar'
+  // Every running loop costs the renderer a style pass each frame, so below 40 px, where many
+  // avatars sit together in lists and threads, the animal acts each change of state only once.
+  const still = quiet || size < 40
+  // From 28 px up an animal names its state in its corner; smaller ones and the other kinds
+  // keep the badge, and the sidebar row needs neither.
+  const marks = !quiet && preset !== null && size >= 28
+  const badge = quiet || marks ? undefined : status
 
   return (
     <span
@@ -125,7 +166,8 @@ export function BotAvatar({
         className={cn(
           'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
           size >= 28 && 'shadow-2xs',
-          paused && 'opacity-55 grayscale',
+          // With a corner mark the animal fades itself, so its sleeping z stays readable.
+          paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
         )}
         style={{
           ...paletteStyle,
@@ -146,13 +188,16 @@ export function BotAvatar({
                 : undefined
             }
           />
-        ) : avatar.kind === 'preset' ? (
-          <img
-            src={BOT_PRESET_IMAGE[avatar.preset]}
-            alt={name}
-            draggable={false}
-            className="h-full w-full object-cover"
-          />
+        ) : preset ? (
+          <span role="img" aria-label={name} className="relative block h-full w-full">
+            <BotFigure
+              preset={preset}
+              state={figureState}
+              small={size <= 24}
+              marks={marks}
+              quiet={still}
+            />
+          </span>
         ) : (
           <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
             {avatar.kind === 'monogram' ? avatar.text.trim().slice(0, 2) : fallbackInitial}
@@ -161,17 +206,17 @@ export function BotAvatar({
       </span>
 
       {/* Bottom-right status indicator (needs_you / running / paused; idle stays clean) */}
-      {status === 'needs_you' && (
+      {badge === 'needs_you' && (
         <span
           aria-hidden
           className={cn(
             'absolute -right-0.5 -bottom-0.5 rounded-full bg-(--attention-dot) ring-2',
-            ringSurface,
+            'ring-(--bg-app)',
             size <= 24 ? 'size-[7px]' : size <= 36 ? 'size-[9px]' : 'size-[10px]',
           )}
         />
       )}
-      {status === 'running' && (
+      {badge === 'running' && (
         <span
           aria-hidden
           className={cn(
@@ -184,12 +229,12 @@ export function BotAvatar({
           <span className="size-[3px] animate-pulse rounded-full bg-(--thread-fox) [animation-delay:300ms]" />
         </span>
       )}
-      {status === 'paused' && (
+      {badge === 'paused' && (
         <span
           aria-hidden
           className={cn(
             'absolute -right-0.5 -bottom-0.5 grid place-items-center rounded-full bg-(--bg-subtle) text-(--text-tertiary) ring-2',
-            ringSurface,
+            'ring-(--bg-app)',
             size <= 24 ? 'size-[9px]' : 'size-[11px]',
           )}
         >

@@ -29,7 +29,9 @@ export interface PortError {
   data?: unknown
 }
 
-export type ToPort = { type: 'request'; id: number; method: string; params: unknown }
+export type ToPort =
+  | { type: 'request'; id: number; method: string; params: unknown }
+  | { type: 'notify'; method: string; params: unknown }
 
 export type FromPort<Event> =
   | { type: 'response'; id: number; result: unknown }

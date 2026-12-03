@@ -18,6 +18,7 @@ const {
   toastMock,
   openBotEditorMock,
   openBotManageMock,
+  agentPickerMock,
   prepareImageMock,
   localStorageMap,
   platformState,
@@ -40,6 +41,7 @@ const {
     toastMock: vi.fn(),
     openBotEditorMock: vi.fn(),
     openBotManageMock: vi.fn(),
+    agentPickerMock: vi.fn(),
     prepareImageMock: vi.fn(),
     localStorageMap: storage,
     platformState: { isWeb: false },
@@ -409,6 +411,13 @@ vi.mock('@renderer/components/agents/agent-mark', () => ({
   AgentMark: () => createElement('span', { 'data-agent-mark': '' }),
 }))
 
+vi.mock('./agent-model-picker', () => ({
+  AgentModelPicker: (props: unknown) => {
+    agentPickerMock(props)
+    return createElement('span', { 'data-agent-picker': '' })
+  },
+}))
+
 import {
   draftAttachments,
   selectDraft,
@@ -630,7 +639,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Triage Bot',
     handle: 'triage',
     description: 'Triages bugs and screenshots',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,
@@ -769,6 +778,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     toastMock.mockReset()
     openBotEditorMock.mockReset()
     openBotManageMock.mockReset()
+    agentPickerMock.mockReset()
     prepareImageMock.mockReset()
 
     prepareImageMock.mockResolvedValue({
@@ -1173,7 +1183,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     })
   })
 
-  it('shows compact grant metadata, omits empty fallback boilerplate, and routes hero/model links to Manage', () => {
+  it('shows compact grant metadata, omits empty fallback boilerplate, routes the grants link and picks the model in place', () => {
     mount(
       makeBot({
         description: '   ',
@@ -1201,15 +1211,57 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     })
     expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'grants')
 
-    const modelBtn = findNodes(
-      container,
-      (node) => node.tagName === 'BUTTON' && node.getAttribute('class') === 'kbw-model-btn',
-    )[0]
-    expect(modelBtn).toBeDefined()
-    expect(modelBtn!.textContent).toContain('opus-4.5')
+    expect(agentPickerMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        value: { agentId: 'claude-code', model: 'opus-4.5', effort: null },
+      }),
+    )
+    expect(openBotManageMock).not.toHaveBeenCalledWith(bot.id, 'advanced')
+  })
+
+  it('shows immediate TurnDots and first-message starting feedback while sendMain is pending and restores composer on error (#3736)', async () => {
+    let rejectSend!: (error: Error) => void
+    mockSendMain.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject
+        }),
+    )
+
+    mount()
     flushSync(() => {
-      modelBtn!.dispatchEvent({ type: 'click' })
+      capturedEditorChange?.('Audit the release checklist')
     })
-    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'advanced')
+    flushSync(() => {
+      capturedSendClick?.()
+    })
+
+    // Immediately switches out of the empty welcome screen into the pending first-message view
+    // with Kettu's 3x3 TurnDots and a disabled starting composer (blocking duplicate sends).
+    const startingView = findNodes(
+      container,
+      (node) => node.getAttribute('data-bot-starting-main') !== null,
+    )
+    expect(startingView).toHaveLength(1)
+    expect(container.textContent).toContain('Audit the release checklist')
+    const turnDots = findNodes(container, (node) => node.getAttribute('data-turn-dots') !== null)
+    expect(turnDots.length).toBeGreaterThanOrEqual(2)
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-chat-composer') !== null),
+    ).toEqual([])
+    expect(mockSendMain).toHaveBeenCalledTimes(1)
+
+    // If sendMain fails, the pending view clears cleanly back to the editable composer with toast + draft restored.
+    rejectSend(new Error('Agent timed out'))
+    await flushMicrotasks(8)
+    flushSync(() => {})
+
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-bot-starting-main') !== null),
+    ).toEqual([])
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-chat-composer') !== null),
+    ).toHaveLength(1)
+    expect(toastMock).toHaveBeenCalledWith('Agent timed out', undefined, { tone: 'warning' })
   })
 })

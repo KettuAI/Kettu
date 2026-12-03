@@ -275,6 +275,7 @@ export function createVirtualFrames(link: HostLink): {
         html: rawHtml,
         path: wanted.path,
         page: wanted.page,
+        version: meta.version,
         files,
         readText,
         readDataUrl,

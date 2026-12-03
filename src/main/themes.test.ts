@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import type { ThemeCatalog } from './theme-catalog'
-import { readPluginThemes, ThemeStore, type ThemeFolder } from './themes'
+import { isFullPath, readPluginThemes, ThemeStore, type ThemeFolder } from './themes'
 
 const PLUGIN = 'p0123456789ab'
 const ID = `${PLUGIN}--dusk`
@@ -100,6 +100,22 @@ describe('the themes plugins bring', () => {
     expect((await readPluginThemes(index)).installed.map((item) => item.id)).toEqual([ID])
     await writeFile(index, '{')
     expect((await readPluginThemes(index)).installed).toEqual([])
+  })
+
+  it('refuses drive-relative paths on Windows', async () => {
+    expect(isFullPath('C:\\themes\\dusk.json', 'win32')).toBe(true)
+    expect(isFullPath('\\\\server\\share\\dusk.json', 'win32')).toBe(true)
+    expect(isFullPath('\\themes\\dusk.json', 'win32')).toBe(false)
+    expect(isFullPath('/themes/dusk.json', 'win32')).toBe(false)
+    expect(isFullPath('/themes/dusk.json', 'linux')).toBe(true)
+
+    await writeIndex([
+      entry('\\themes\\dusk.json', `${PLUGIN}--drive-rel`),
+      entry('/themes/dusk.json', `${PLUGIN}--posix`),
+    ])
+    const read = await readPluginThemes(index, 'win32')
+    expect(read.installed).toEqual([])
+    expect([...read.failed]).toEqual([])
   })
 })
 

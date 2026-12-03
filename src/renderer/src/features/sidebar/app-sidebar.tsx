@@ -1,9 +1,19 @@
-import { useMemo, useState, type KeyboardEvent } from 'react'
-import { Add01Icon, ArrowRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  ArrowUpDownIcon,
+  MoreHorizontalIcon,
+} from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { Project } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  PinnedSessionSortMode,
+  Project,
+  SessionSortMode,
+} from '@shared/agent-host'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
@@ -40,6 +50,9 @@ import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/store
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
   activeProjects,
+  canSortNoProjectSessions,
+  canSortPinnedSessions,
+  canSortProjectSessions,
   findProjectForPath,
   isProjectArchived,
   isSessionInArchivedProject,
@@ -47,11 +60,10 @@ import {
   noProjectPinned,
   pinnedFolders,
   projectFolders,
+  projectSessionSort,
   useProjectsStore,
 } from '@renderer/stores/projects'
 import {
-  byActivity,
-  byPin,
   hasNoProjectSessions,
   hostGroup,
   hostOfSession,
@@ -62,22 +74,26 @@ import {
   pinnedTree,
   projectGroupSummaries,
   groupSessionTree,
-  sidebarRows,
+  reorderRowIds,
   sidebarTabStop,
+  sortedSidebarRows,
   type SessionNode,
   type SidebarRow,
   type SidebarTabStop,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import {
+  openAgentSettings,
   openSettings,
   PINNED_GROUP,
   showAllRows,
   THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
@@ -93,7 +109,8 @@ import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { signInLabel, useNotices } from './notices'
 import { SignInEndCard } from './sign-in-end-card'
-import { NoProjectMenuItems, ProjectMenuItems } from './project-menu'
+import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
+import { NoProjectMenuItems, PinnedSortMenuItems, ProjectMenuItems } from './project-menu'
 import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
@@ -537,6 +554,12 @@ function ProjectGroup({
   const noProject = useProjectsStore((s) =>
     project ? undefined : s.noProjects[noProjectKey(hostId)],
   )
+  const sortMode: SessionSortMode = project
+    ? projectSessionSort(project)
+    : (noProject?.sessionSort ?? 'activity')
+  const customOrder = project ? project.sessionOrder : noProject?.sessionOrder
+  const canSort =
+    !away && (project ? canSortProjectSessions(project) : canSortNoProjectSessions(noProject))
   const projectPath = project?.path ?? null
   const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
   const summaries = useSessionsStore(
@@ -549,7 +572,64 @@ function ProjectGroup({
     ),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
-  const rows = useMemo(() => sidebarRows(tree, tasks, byActivity), [tree, tasks])
+  const rows = useMemo(
+    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top'),
+    [tree, tasks, sortMode, customOrder],
+  )
+
+  const persistSort = useCallback(
+    (nextSort: SessionSortMode, order?: readonly string[]) => {
+      const store = useProjectsStore.getState()
+      const promise = projectPath
+        ? store.setProjectSessionSort(projectPath, nextSort, order)
+        : store.setNoProjectSessionSort(hostId, nextSort, order)
+      promise.catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+    },
+    [projectPath, hostId],
+  )
+
+  const handleSortChange = useCallback(
+    (nextSort: SessionSortMode) => {
+      if (nextSort === 'custom' && (!customOrder || customOrder.length === 0)) {
+        persistSort(
+          'custom',
+          rows.map((r) => r.id),
+        )
+      } else {
+        persistSort(nextSort)
+      }
+    },
+    [customOrder, persistSort, rows],
+  )
+
+  const handleReorder = useCallback(
+    (rowId: string, targetId: string, position: 'before' | 'after') => {
+      const currentIds = rows.map((r) => r.id)
+      const nextOrder = reorderRowIds(currentIds, rowId, targetId, position)
+      if (!nextOrder) return
+      const prevSort = sortMode
+      const prevOrder = customOrder
+      persistSort('custom', nextOrder)
+      if (prevSort !== 'custom') {
+        toast(t('sort.switchedToCustom', { name }), {
+          label: t('sort.undo'),
+          onClick: () => persistSort(prevSort, prevOrder ?? []),
+        })
+      }
+    },
+    [customOrder, name, persistSort, rows, sortMode, t],
+  )
+
+  const listRef = useRef<HTMLUListElement>(null)
+  useEffect(() => {
+    const element = listRef.current
+    if (!open || !canSort || !element || rows.length < 2) {
+      registerSidebarSortGroup(key, null)
+      return
+    }
+    registerSidebarSortGroup(key, { element, onReorder: handleReorder })
+    return () => registerSidebarSortGroup(key, null)
+  }, [key, open, canSort, rows.length, handleReorder])
   const folderSummary = useMemo(
     () => collapsedFolderStatus(tree, { collapsed: !open, away, tasks }),
     [tree, open, away, tasks],
@@ -674,6 +754,7 @@ function ProjectGroup({
           away={away}
           onEdit={() => onEdit(project)}
           onPin={pin}
+          onSortChange={handleSortChange}
           onImport={() => onImport(project)}
           onArchive={() => onArchive(project)}
           onRemove={() => onRemove(project)}
@@ -682,8 +763,11 @@ function ProjectGroup({
         <NoProjectMenuItems
           hostId={hostId}
           pinned={noProject ? noProject.pinnedAt !== null : undefined}
+          sortMode={sortMode}
+          canSort={canSortNoProjectSessions(noProject)}
           away={away}
           onPin={pin}
+          onSortChange={handleSortChange}
         />
       )
     ) : null
@@ -779,11 +863,17 @@ function ProjectGroup({
         </span>
       </div>
       {open && rows.length > 0 && (
-        <ul className="ui-as-chat-folder__chats">
+        <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
               {limited.rows.map((row) => (
-                <GroupRow key={row.id} row={row} tabStopId={tabStopId} indent />
+                <GroupRow
+                  key={row.id}
+                  row={row}
+                  tabStopId={tabStopId}
+                  indent
+                  sortGroupKey={canSort && rows.length > 1 ? key : undefined}
+                />
               ))}
             </AnimatePresence>
           </RenameScope>
@@ -815,14 +905,22 @@ function GroupRow({
   tabStopId,
   indent,
   showHost,
+  sortGroupKey,
 }: {
   row: SidebarRow
   tabStopId: string | null
   indent?: boolean
   showHost?: boolean
+  sortGroupKey?: string
 }) {
   return row.kind === 'session' ? (
-    <SessionRow node={row.node} tabStopId={tabStopId} indent={indent} showHost={showHost} />
+    <SessionRow
+      node={row.node}
+      tabStopId={tabStopId}
+      indent={indent}
+      showHost={showHost}
+      sortGroupKey={sortGroupKey}
+    />
   ) : (
     <TaskRow
       task={row.task}
@@ -830,6 +928,7 @@ function GroupRow({
       tabStopId={tabStopId}
       indent={indent}
       showHost={showHost}
+      sortGroupKey={sortGroupKey}
     />
   )
 }
@@ -893,6 +992,17 @@ function PinnedGroup({
 }) {
   const { t } = useTranslation('sidebar')
   const open = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
+  const [sortOpen, setSortOpen] = useState(false)
+  const [sortMounted, setSortMounted] = useState(false)
+  if (sortOpen && !sortMounted) setSortMounted(true)
+  const [ctxOpen, setCtxOpen] = useState(false)
+  const [ctxMounted, setCtxMounted] = useState(false)
+  if (ctxOpen && !ctxMounted) setCtxMounted(true)
+  const noProjects = useProjectsStore((s) => s.noProjects)
+  const localNoProject = noProjects[noProjectKey(null)]
+  const sortMode: PinnedSessionSortMode = localNoProject?.pinnedSessionSort ?? 'pin'
+  const customOrder = localNoProject?.pinnedSessionOrder
+  const canSort = canSortPinnedSessions(localNoProject)
   const summaries = useSessionsStore(useShallow((s) => pinnedSummaries(s.byId)))
   const tree = useKeptNodes(
     useMemo(
@@ -914,8 +1024,64 @@ function PinnedGroup({
       }),
     ),
   )
-  const rows = useMemo(() => sidebarRows(tree, tasks, byPin), [tree, tasks])
-  const noProjects = useProjectsStore((s) => s.noProjects)
+  const rows = useMemo(
+    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'bottom'),
+    [tree, tasks, sortMode, customOrder],
+  )
+
+  const persistPinnedSort = useCallback(
+    (nextSort: PinnedSessionSortMode, order?: readonly string[]) => {
+      useProjectsStore
+        .getState()
+        .setPinnedSessionSort(nextSort, order)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+    },
+    [],
+  )
+
+  const handlePinnedSortChange = useCallback(
+    (nextSort: PinnedSessionSortMode) => {
+      if (nextSort === 'custom' && (!customOrder || customOrder.length === 0)) {
+        persistPinnedSort(
+          'custom',
+          rows.map((r) => r.id),
+        )
+      } else {
+        persistPinnedSort(nextSort)
+      }
+    },
+    [customOrder, persistPinnedSort, rows],
+  )
+
+  const handlePinnedReorder = useCallback(
+    (rowId: string, targetId: string, position: 'before' | 'after') => {
+      const currentIds = rows.map((r) => r.id)
+      const nextOrder = reorderRowIds(currentIds, rowId, targetId, position)
+      if (!nextOrder) return
+      const prevSort = sortMode
+      const prevOrder = customOrder
+      persistPinnedSort('custom', nextOrder)
+      if (prevSort !== 'custom') {
+        toast(t('sort.switchedToCustom', { name: t('pinned.label') }), {
+          label: t('sort.undo'),
+          onClick: () => persistPinnedSort(prevSort, prevOrder ?? []),
+        })
+      }
+    },
+    [customOrder, persistPinnedSort, rows, sortMode, t],
+  )
+
+  const listRef = useRef<HTMLUListElement>(null)
+  useEffect(() => {
+    const element = listRef.current
+    if (!open || !canSort || !element || rows.length < 2) {
+      registerSidebarSortGroup(PINNED_GROUP, null)
+      return
+    }
+    registerSidebarSortGroup(PINNED_GROUP, { element, onReorder: handlePinnedReorder })
+    return () => registerSidebarSortGroup(PINNED_GROUP, null)
+  }, [open, canSort, rows.length, handlePinnedReorder])
+
   // A No project group shows only while it has sessions, pinned or not.
   const scratchHosts = useSessionsStore(
     useShallow((s) => hostsWithNoProjectSessions(s.byId, hosts ?? [null])),
@@ -930,29 +1096,77 @@ function PinnedGroup({
   if (rows.length === 0 && folders.length === 0) return null
   const toggle = () => toggleGroup(PINNED_GROUP)
   const tabStopId = stop?.kind === 'session' ? stop.id : null
+  const showSortControl = canSort && rows.length > 0
+  const sortMenuItems =
+    sortMounted || ctxMounted ? (
+      <PinnedSortMenuItems value={sortMode} onChange={handlePinnedSortChange} />
+    ) : null
+  const headerButton = (
+    <button
+      type="button"
+      data-sidebar-row=""
+      tabIndex={stop?.kind === 'group' && stop.key === PINNED_GROUP ? 0 : -1}
+      aria-expanded={open}
+      onClick={toggle}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowRight' && !open) toggle()
+        else if (event.key === 'ArrowLeft' && open) toggle()
+      }}
+      className="ui-as-side__label kettu-side-label"
+    >
+      {t('pinned.label')}
+      <span className="kettu-side-label__arrow" aria-hidden>
+        <Glyph icon={ArrowRight01Icon} size={12} />
+      </span>
+    </button>
+  )
   return (
     <div
       className="ui-as-side__group ui-as-chat-pinned"
       role="group"
       aria-label={t('pinned.label')}
     >
-      <button
-        type="button"
-        data-sidebar-row=""
-        tabIndex={stop?.kind === 'group' && stop.key === PINNED_GROUP ? 0 : -1}
-        aria-expanded={open}
-        onClick={toggle}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowRight' && !open) toggle()
-          else if (event.key === 'ArrowLeft' && open) toggle()
-        }}
-        className="ui-as-side__label kettu-side-label"
-      >
-        {t('pinned.label')}
-        <span className="kettu-side-label__arrow" aria-hidden>
-          <Glyph icon={ArrowRight01Icon} size={12} />
-        </span>
-      </button>
+      <div className="kettu-pinned-head" data-menu={sortOpen || ctxOpen || undefined}>
+        {showSortControl ? (
+          <ContextMenu
+            onOpenChange={setCtxOpen}
+            onOpenChangeComplete={(next) => {
+              if (!next) setCtxMounted(false)
+            }}
+          >
+            <ContextMenuTrigger render={headerButton} />
+            {ctxMounted && <ContextMenuContent>{sortMenuItems}</ContextMenuContent>}
+          </ContextMenu>
+        ) : (
+          headerButton
+        )}
+        {showSortControl && (
+          <DropdownMenu
+            open={sortOpen}
+            onOpenChange={setSortOpen}
+            onOpenChangeComplete={(next) => {
+              if (!next) setSortMounted(false)
+            }}
+          >
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('pinned.sortLabel')}
+                  title={t('pinned.sortLabel')}
+                  className="ui-as-chat-row__tool kettu-pinned-sort"
+                />
+              }
+            >
+              <Glyph icon={ArrowUpDownIcon} size={13.5} />
+            </DropdownMenuTrigger>
+            {sortMounted && (
+              <DropdownMenuContent align="start">{sortMenuItems}</DropdownMenuContent>
+            )}
+          </DropdownMenu>
+        )}
+      </div>
       {open && (
         <>
           {folders.map(({ project, hostId }) => (
@@ -969,11 +1183,17 @@ function PinnedGroup({
               showHost={!!hosts}
             />
           ))}
-          <ul className="flex flex-col">
+          <ul ref={listRef} className="flex flex-col">
             <RenameScope value={PINNED_GROUP}>
               <AnimatePresence initial={false}>
                 {rows.map((row) => (
-                  <GroupRow key={row.id} row={row} tabStopId={tabStopId} showHost={!!hosts} />
+                  <GroupRow
+                    key={row.id}
+                    row={row}
+                    tabStopId={tabStopId}
+                    showHost={!!hosts}
+                    sortGroupKey={canSort && rows.length > 1 ? PINNED_GROUP : undefined}
+                  />
                 ))}
               </AnimatePresence>
             </RenameScope>
@@ -1024,7 +1244,7 @@ export function SidebarNotices() {
   return (
     <>
       {insecure && <InsecureCard />}
-      {signIn.length > 0 && <SignInCard names={signIn} />}
+      {signIn.length > 0 && <SignInCard agents={signIn} />}
       {signInEnd && <SignInEndCard card={signInEnd} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {fleet ? (
@@ -1039,17 +1259,27 @@ export function SidebarNotices() {
   )
 }
 
-/** An agent needs sign-in: something to do, so it takes the warning color, and it cannot be dismissed. */
-function SignInCard({ names }: { names: string[] }) {
+/** One or more agents need sign-in; dismissed agents stay hidden until they sign in again. */
+function SignInCard({ agents }: { agents: readonly AgentStatus[] }) {
   const { t } = useTranslation('sidebar')
-  const label = signInLabel(names)
+  const label = signInLabel(agents)
+  const single = agents.length === 1 ? agents[0]! : null
+  const onOpen = () => (single ? openAgentSettings(single.id) : openSettings('agents'))
   return (
     <NoticeCard
-      icon={<span aria-hidden className="size-1.5 rounded-full bg-current text-warning" />}
+      icon={
+        single ? (
+          <SignInAgentMark agentId={single.id} />
+        ) : (
+          <SignInMarkStack agents={agents} onOpen={onOpen} />
+        )
+      }
       text={label}
       label={label}
       detail={t('footer.signInDetail')}
-      onOpen={() => openSettings('agents')}
+      fades={agents.length > 3}
+      onOpen={onOpen}
+      onDismiss={() => dismissSignIn(agents.map((agent) => agent.id))}
     />
   )
 }

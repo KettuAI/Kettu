@@ -1,5 +1,5 @@
-// What New Bot and Manage read and work out: the computers and SSH servers a Bot can be granted,
-// the agents that can run it, level words and a role's summary.
+// What New Bot and a Bot's settings read and work out: the computers and SSH servers a Bot can be
+// granted, the agents that can run it, level words and a role's summary.
 
 import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -15,7 +15,8 @@ import {
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
-import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { canStart, menuAgents } from '@renderer/features/session/new-session/start-options'
+import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
@@ -58,16 +59,18 @@ export function mergeGrants(current: readonly BotGrant[], added: readonly BotGra
   return normalizeBotGrants([...current, ...added])
 }
 
-/** Agents on `home` that can run a Bot's sessions: on, installed and with HTTP MCP. */
-export function useBotAgents(home: string | null): AgentStatus[] {
-  const byId = useAgentsStore(useShallow((s) => agentsOn(s, home).byId))
-  return useMemo(
-    () =>
-      Object.values(byId).filter(
-        (a): a is AgentStatus =>
-          a !== undefined && !a.disabled && !a.uninstalled && a.capabilities.mcpHttp !== false,
-      ),
-    [byId],
+/**
+ * The agents a Bot can run on its home host, as New session lists them: added, installed, on, not
+ * hidden and able to start, and with the HTTP MCP a Bot's tools need.
+ */
+export function useBotAgentChoices(hostId: string | null): AgentStatus[] {
+  return useAgentsStore(
+    useShallow((s) => {
+      const { order, byId } = agentsOn(s, hostId)
+      return menuAgents(usableAgents(order, byId)).filter(
+        (a) => canStart(a) && a.capabilities.mcpHttp !== false,
+      )
+    }),
   )
 }
 

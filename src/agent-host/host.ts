@@ -477,6 +477,10 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+/** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
+const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
+/** Timeout for remote bridge RPC calls forwarded to another host. */
+const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
 
 /** The address of Kettu's connector service, which development may point elsewhere. */
 function connectorUrl(): string {
@@ -587,6 +591,8 @@ export interface HostOptions {
   resolveSystemProxy?: SystemProxyResolver
   /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
   hasMainBrowser?: boolean
+  /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
+  onCreated?: (host: AgentHost) => void
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -933,6 +939,7 @@ export class AgentHost {
         send: (pluginId, sessionId, text) =>
           this.sessions.sendFromPlugin(pluginId, sessionId, text),
         now: () => Date.now(),
+        platform: () => this.options.platform,
       },
       own: {
         setting: (pluginId, key) => this.plugins.settingValue(pluginId, key),
@@ -1187,6 +1194,7 @@ export class AgentHost {
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
       folder: path.join(options.userDataPath, 'plugin-conversions'),
+      platform: options.platform,
     })
     const marketIcons = new MarketIcons({
       dir: path.join(options.userDataPath, 'marketplace-icons'),
@@ -1250,7 +1258,7 @@ export class AgentHost {
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
     })
     this.sshTools = new SshTools({
-      hostName: () => os.hostname() || 'This computer',
+      hostName: () => this.localHostName() || 'This computer',
       vault: () => this.sshVault,
       secrets: () => this.sshSecrets,
       sessionMode: (sessionId) => this.sessions.sshSessionMode(sessionId),
@@ -1378,6 +1386,14 @@ export class AgentHost {
         this.sessions.botTargetAccessAsked(sessionId, ask, waitMs),
       settleTargetAccess: (sessionId, entryId, outcome) =>
         this.sessions.botTargetAccessSettled(sessionId, entryId, outcome),
+      tell: (sessionId, text) => {
+        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+          log(
+            'warn',
+            `Could not tell session ${sessionId} about its Bot grant card: ${(error as Error).message}`,
+          )
+        })
+      },
     })
     this.projects = new Projects({
       file: projectsFile(options.userDataPath, log),
@@ -1688,7 +1704,7 @@ export class AgentHost {
     this.computer = computer
       ? new ComputerUse({
           platform,
-          driver: new ComputerDriver({ path: computer.driverPath, log }),
+          driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
@@ -1698,7 +1714,7 @@ export class AgentHost {
           settled: (requestId, answer) => this.sessions.computerAppSettled(requestId, answer),
           allowAlways: (app) => options.send({ type: 'host:computer-app-allow', app }),
           using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
-          permissions: () => probePermissions({ path: computer.driverPath, log }),
+          permissions: () => probePermissions({ path: computer.driverPath, log, platform }),
           setupAsked: (sessionId, requestId, steps) =>
             this.sessions.computerSetupAsked(sessionId, requestId, steps),
           setupDone: (requestId, done) => this.sessions.computerSetupDone(requestId, done),
@@ -1749,6 +1765,7 @@ export class AgentHost {
       file: kettuPluginsFile(options.userDataPath, log),
       log,
       appVersion: options.appVersion,
+      platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
         return { skills: marketplace.skills, servers: marketplace.mcp }
@@ -1811,7 +1828,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       platform,
       hostId: () => os.hostname(),
-      hostName: () => os.hostname(),
+      hostName: () => this.localHostName(),
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
       localWorkingSessions: () => this.sessions.countWorkingSessions(),
@@ -2508,6 +2525,7 @@ export class AgentHost {
           this.settingsTools.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
+          this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.sshTools.abortSession(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
@@ -2636,6 +2654,7 @@ export class AgentHost {
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      showingPorts: (sessionId) => this.bots?.showingPortsForMainSession(sessionId) ?? [],
       onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
       task: taskHooks,
       cards: {
@@ -2681,6 +2700,7 @@ export class AgentHost {
             archivedAt: summary.archivedAt,
             workPending: summary.workPending === true,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            interrupted: summary.interrupted ?? null,
           })
           this.syncBotWorking()
         },
@@ -2817,7 +2837,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       platform,
       homeDir: options.homeDir ?? os.homedir(),
-      hostName: () => os.hostname(),
+      hostName: () => this.localHostName(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
       projects: () => this.projects.list(),
@@ -2861,9 +2881,12 @@ export class AgentHost {
             error: lastTurnError(summary.lastTurn),
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             workPending: summary.workPending === true,
+            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => {
           if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
         },
@@ -2877,11 +2900,11 @@ export class AgentHost {
       channelPlugins: {
         installedChannels: () => this.plugins.botChannels(),
         deliver: async (pluginId, trigger, event, payload) => {
-          await this.pluginHost.activate(pluginId, trigger)
+          await this.readyPluginHost.activate(pluginId, trigger)
           await this.pluginHost.deliverEvent(pluginId, event, payload)
         },
         hook: async (pluginId, trigger, event, payload) => {
-          await this.pluginHost.activate(pluginId, trigger)
+          await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
         },
       },
@@ -3068,7 +3091,7 @@ export class AgentHost {
         ),
       remote: {
         selfHostId: () => os.hostname(),
-        selfHostName: () => os.hostname(),
+        selfHostName: () => this.localHostName(),
         call: (call) => this.hostBridgeCall(call),
         onEventsNeeded: (needed) => {
           this.tasksNeedBridgeEvents = needed
@@ -3238,6 +3261,7 @@ export class AgentHost {
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
     const host = new AgentHost(options)
+    options.onCreated?.(host)
     const [
       ,
       ,
@@ -3307,8 +3331,9 @@ export class AgentHost {
     await host.bots.load()
     // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
     await host.dispatcher.load()
-    // After the sessions, whose step sessions it messages when it resumes.
-    await host.tasks.load()
+    // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
+    // after `host:ready` so slow or unreachable paired hosts can never block host startup.
+    await host.tasks.load({ deferRemote: true })
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -3340,6 +3365,9 @@ export class AgentHost {
     options.send({ type: 'host:service-port', port: host.artifactService.listeningPort })
     await host.writeConnect()
     options.send({ type: 'host:ready' })
+    // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
+    void host.bots.syncChannels()
+    host.tasks.startRemote()
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.mcpTerminal.sync()
     void host.trees.stopLeftovers()
@@ -3694,18 +3722,27 @@ export class AgentHost {
     )) {
       this.emitBrowserTabs(sessionId, tabs)
     }
-    this.sessions.portClosed(portId)
     this.bots.portClosed(portId)
+    this.sessions.portClosed(portId)
     this.artifacts.portClosed(portId)
     this.gitRetains.dropPort(portId)
     this.git?.releaseAll(portId)
     this.fileWatches.dropPort(portId)
   }
 
+  /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
+  private localHostName(): string {
+    return this.settings.hostName?.trim() || os.hostname()
+  }
+
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.settings
+    const previousHostName = this.localHostName()
     this.settings = next
+    if (this.localHostName() !== previousHostName) {
+      this.bots.hostNameChanged()
+    }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.pluginEvent('app.locale', { locale: next.locale })
@@ -5892,11 +5929,27 @@ export class AgentHost {
     resolve(answer)
   }
 
-  /** Forwards a cross-computer Bot bridge call to main. */
+  /** Forwards a cross-computer Bot bridge call to main with a bounded timeout. */
   botRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextBotRemoteCall++
+    const timeoutMs =
+      call.kind === 'list_targets' || call.kind === 'account_context'
+        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
+        : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
-      this.botRemoteCalls.set(callId, resolve)
+      const timer = setTimeout(() => {
+        if (!this.botRemoteCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'offline',
+          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.botRemoteCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
       this.options.send({ type: 'host:bot-remote-call', callId, call })
     })
   }
@@ -5914,14 +5967,28 @@ export class AgentHost {
     void this.bots.onRemoteEvent(event)
   }
 
-  /** 向主进程转发通用跨机调度桥调用。 */
+  /** Forwards a cross-host bridge call to main with a bounded timeout. */
   hostBridgeCall(call: HostBridgeCall): Promise<HostBridgeAnswer> {
     if (this.options.hostBridge) {
       return this.options.hostBridge(call)
     }
     const callId = this.nextHostBridgeCall++
+    const timeoutMs =
+      call.kind === 'list_targets' ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
-      this.hostBridgeCalls.set(callId, resolve)
+      const timer = setTimeout(() => {
+        if (!this.hostBridgeCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'offline',
+          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.hostBridgeCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
       this.options.send({ type: 'host:bridge-call', callId, call })
     })
   }
@@ -6180,6 +6247,7 @@ export class AgentHost {
       this.activityTimer = null
     }
     this.stopping ??= (async () => {
+      this.tasks.close()
       this.autofix.beginShutdown()
       await this.routines.shutdown()
       this.webhookConnector.dispose()
@@ -6312,7 +6380,12 @@ export class AgentHost {
     ) {
       return
     }
-    await this.projects.matchOpen(canonical)
+    try {
+      await this.projects.matchOpen(canonical)
+    } catch (error) {
+      if (await this.bots.isWorkspaceDir(canonical)) return
+      throw error
+    }
   }
 
   /** A registered project, a scratch folder or a session's worktree, canonical; git runs nowhere else. */
@@ -6627,6 +6700,20 @@ export class AgentHost {
           projects.matchPrimary(path),
           before === null ? null : projects.matchPrimary(before),
         ),
+      'projects.setSessionSort': ({ path, pinned, sort, order }) => {
+        if (pinned) {
+          projects.setPinnedSessionSort(sort, order)
+          return
+        }
+        if (sort === 'pin') {
+          throw invalidParams('pin sort is only valid for the pinned group')
+        }
+        if (path === null || path === undefined) {
+          projects.setNoProjectSessionSort(sort, order)
+          return
+        }
+        projects.setSessionSort(projects.matchPrimary(path), sort, order)
+      },
       'projects.noProject': () => projects.noProject(),
       'projects.worktreeSettings': ({ path }) =>
         projects.worktreeSettings(projects.match(path).path),

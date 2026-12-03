@@ -322,7 +322,11 @@ export class WebServer {
           viewerBase(wanted.version),
         )
         if (!page) return plain(response, 404, notFound(request), frameCors(request))
-        const html = servedHtml(page, null, { path: ARTIFACT_ENTRY, transport: 'port' })
+        const html = servedHtml(page, null, {
+          path: ARTIFACT_ENTRY,
+          transport: 'port',
+          version: typed.version,
+        })
         const body = Buffer.from(html, 'utf8')
         const type = artifactFileType(ARTIFACT_ENTRY)
         response.writeHead(200, { ...headers, 'Content-Type': type, 'Content-Length': body.length })
@@ -340,6 +344,7 @@ export class WebServer {
     const html = servedHtml(await readFile(found.file, 'utf8'), wanted.page, {
       path: wanted.path,
       transport: 'port',
+      ...(wanted.version !== null ? { version: wanted.version } : {}),
     })
     const body = Buffer.from(html, 'utf8')
     response.writeHead(200, { ...headers, 'Content-Type': type, 'Content-Length': body.length })

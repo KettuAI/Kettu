@@ -58,7 +58,13 @@ export interface RegionSourceOptions {
   /** The main relay's origin. */
   main: string
   /** Reads the list, sending `If-None-Match` with `etag` when there is one; rejects offline. */
-  fetchList(url: string, etag: string | null): Promise<RegionListAnswer>
+  fetchList(url: string, etag: string | null, pin?: string): Promise<RegionListAnswer>
+  /**
+   * Optional fallback endpoints (such as cached active regional nodes with verified pins) tried
+   * when reading `GET /v1/regions` from `main` fails. Responses are verified against `keys` and
+   * the monotonic serial before acceptance.
+   */
+  fallbackUrls?(): { url: string; pin?: string }[]
   keys?: Readonly<Record<string, string>>
   /** What a run before kept. */
   saved?: SavedRegionList | null
@@ -165,7 +171,33 @@ export class RegionSource {
   }
 
   private async fetch(): Promise<void> {
-    const answer = await this.options.fetchList(`${this.main}${regionsPath()}`, this.etag)
+    try {
+      await this.fetchFrom(this.main, this.etag, undefined, true)
+      return
+    } catch (primaryError) {
+      const fallbacks = this.options.fallbackUrls?.() ?? []
+      const seen = new Set<string>([this.main])
+      for (const fallback of fallbacks) {
+        if (seen.has(fallback.url)) continue
+        seen.add(fallback.url)
+        try {
+          await this.fetchFrom(fallback.url, null, fallback.pin, false)
+          return
+        } catch {
+          // Try the next cached regional node.
+        }
+      }
+      throw primaryError
+    }
+  }
+
+  private async fetchFrom(
+    origin: string,
+    etag: string | null,
+    pin: string | undefined,
+    isMain: boolean,
+  ): Promise<void> {
+    const answer = await this.options.fetchList(`${origin}${regionsPath()}`, etag, pin)
     if (answer.status === 304) return
     // A relay without the list answers 404: the regions of `GET /v1` stay in use.
     if (answer.status !== 200) throw new Error(`it answered ${answer.status}`)
@@ -179,8 +211,10 @@ export class RegionSource {
       this.signed?.payload === signed.payload && this.signed.signature === signed.signature
     this.list = list
     this.signed = signed
-    this.etag = answer.etag
-    this.options.save?.({ signed, etag: answer.etag, serial: this.serial.current })
+    // Keep main's ETag on primary fetches; clear stale ETag when updated from a fallback node.
+    const nextEtag = isMain ? answer.etag : same ? this.etag : null
+    this.etag = nextEtag
+    this.options.save?.({ signed, etag: nextEtag, serial: this.serial.current })
     if (!same) this.options.changed()
   }
 }
@@ -365,6 +399,11 @@ export class DeviceRegions {
   /** A region said it drains: tried last for a while. */
   drain(url: string): void {
     this.drained.set(url, this.now() + (this.options.drainedMs ?? DRAINED_MS))
+  }
+
+  /** Whether a region is currently marked as draining. */
+  isDrained(url: string): boolean {
+    return (this.drained.get(url) ?? 0) > this.now()
   }
 
   forget(host: string): void {

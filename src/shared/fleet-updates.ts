@@ -74,6 +74,8 @@ export interface FleetNodeInput {
   busySessions: number
   /** Latest known target version across the fleet, used to tell whether an SSH host trails. */
   fleetLatestVersion: string | null
+  /** Currently running local desktop version, which is the version an SSH fallback update installs. */
+  selfVersion?: string | null
   /** True when this host is actively participating in a batch initiated from this client. */
   inBatch: boolean
   /** True when the user explicitly skipped this host during the current batch. */
@@ -137,8 +139,106 @@ export interface FleetSummary {
   }
 }
 
-/** Timeout after which a restarting host shows a gentle prompt to check for an OS dialog. */
+/** Timeout after which a restarting host shows a gentle prompt or settles if still online on old version. */
 export const FLEET_RESTART_TIMEOUT_MS = 90_000
+
+/** Hard upper lifetime after which a tracked restart session expires even if the host stays offline. */
+export const FLEET_RESTART_SESSION_TTL_MS = 15 * 60 * 1000
+
+/** Machine-readable error code when a remote restart finishes or times out without advancing version. */
+export const FLEET_RESTART_INCOMPLETE_ERROR = 'restart_incomplete'
+
+export type FleetRestartEvaluation =
+  | { kind: 'active'; timedOut: boolean }
+  | { kind: 'completed'; toVersion: string }
+  | { kind: 'stalled'; reason: 'reconnected_same_version' | 'online_timeout' }
+  | { kind: 'superseded' }
+  | { kind: 'expired' }
+
+export interface FleetRestartEvaluationInput {
+  session: FleetRestartSession
+  currentVersion: string
+  hostInfo: HostInfo | null
+  status: UpdateStatus | null
+  online: boolean
+  sshUpdateState: FleetSshState['state'] | null
+  now: number
+}
+
+/** Whether a tracked restart session has passed its hard lifetime and must be pruned. */
+export function isRestartSessionExpired(session: FleetRestartSession, now: number): boolean {
+  return now - session.startedAt >= FLEET_RESTART_SESSION_TTL_MS
+}
+
+/**
+ * Evaluates a tracked cross-disconnect restart session against live host state and clock time so
+ * hosts that never actually upgraded converge cleanly out of `restarting`.
+ */
+export function evaluateRestartSession(input: FleetRestartEvaluationInput): FleetRestartEvaluation {
+  const { session, currentVersion, hostInfo, status, online, sshUpdateState, now } = input
+  const effectiveCurrent = status?.current || hostInfo?.version || currentVersion
+  const reportedVersion =
+    compareFleetVersions(currentVersion, effectiveCurrent) > 0 ? currentVersion : effectiveCurrent
+
+  if (compareFleetVersions(reportedVersion, session.fromVersion) > 0) {
+    return { kind: 'completed', toVersion: reportedVersion }
+  }
+
+  if (sshUpdateState === 'failed') {
+    return { kind: 'superseded' }
+  }
+
+  if (status) {
+    if (
+      status.phase === 'failed' ||
+      status.phase === 'cancelled' ||
+      status.state.kind === 'error' ||
+      status.state.kind === 'off'
+    ) {
+      return { kind: 'superseded' }
+    }
+    if (
+      online &&
+      (status.phase === 'checking' ||
+        status.phase === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation')
+    ) {
+      return { kind: 'superseded' }
+    }
+  }
+
+  const elapsed = now - session.startedAt
+  const timedOut = elapsed >= FLEET_RESTART_TIMEOUT_MS
+  const expired = elapsed >= FLEET_RESTART_SESSION_TTL_MS
+
+  if (expired) {
+    if (online && sshUpdateState !== 'updating' && status?.phase === 'restarting') {
+      return { kind: 'stalled', reason: 'online_timeout' }
+    }
+    return { kind: 'expired' }
+  }
+
+  if (online && sshUpdateState !== 'updating') {
+    if (session.sawDisconnect && status?.phase !== 'restarting') {
+      return { kind: 'stalled', reason: 'reconnected_same_version' }
+    }
+    if (
+      status &&
+      (status.phase === 'idle' || status.phase === 'available' || status.phase === 'ready')
+    ) {
+      return { kind: 'stalled', reason: 'reconnected_same_version' }
+    }
+    if (timedOut) {
+      return { kind: 'stalled', reason: 'online_timeout' }
+    }
+  }
+
+  return { kind: 'active', timedOut }
+}
 
 /** Parses `major.minor.patch` (ignoring any leading `v` or prerelease suffix) for safe comparison. */
 export function parseSemverTriplet(
@@ -204,13 +304,9 @@ export function shouldAutoConfirmRemote(
 }
 
 /** Whether a remote host's phase still requires the initiating desktop app to stay alive. */
-export function blocksLocalRestart(phase: FleetNodePhase): boolean {
-  return (
-    phase === 'downloading' ||
-    phase === 'restarting' ||
-    phase === 'awaiting_confirmation' ||
-    phase === 'awaiting_host'
-  )
+export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = false): boolean {
+  if (phase === 'restarting') return !restartTimedOut
+  return phase === 'downloading' || phase === 'awaiting_confirmation' || phase === 'awaiting_host'
 }
 
 /** Builds a normalized snapshot for one computer (this computer or a paired remote host). */
@@ -233,6 +329,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     localError,
     busySessions,
     fleetLatestVersion,
+    selfVersion = null,
     inBatch,
     batchSkipped,
     now,
@@ -254,10 +351,8 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     unsavedFiles: status?.confirmation?.busy.unsavedFiles ?? 0,
     confirmation: status?.confirmation ?? null,
     hostConfirmation: status?.hostConfirmation ?? null,
-    restartStartedAt: restartSession?.startedAt ?? null,
-    restartTimedOut: restartSession
-      ? now - restartSession.startedAt >= FLEET_RESTART_TIMEOUT_MS
-      : false,
+    restartStartedAt: null,
+    restartTimedOut: false,
     error: localError,
     logDetail: null,
     skipReason: null,
@@ -265,16 +360,54 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     updatedFrom: completedFromVersion,
   }
 
-  // 1. Cross-disconnect restart tracking wins over transient offline state while the host reboots.
+  // 1. Cross-disconnect restart tracking wins over transient offline state while the host reboots,
+  //    but converges out of `restarting` once version advances, stalls online, or passes TTL.
   if (!isSelf && restartSession) {
     const channel: FleetNodeChannel = hasSsh && hostInfo?.updates === false ? 'ssh' : 'remote-admin'
-    return {
-      ...base,
-      channel,
-      phase: 'restarting',
-      targetVersion: restartSession.targetVersion ?? base.targetVersion ?? fleetLatestVersion,
-      canTrigger: false,
-      inPrimaryList: true,
+    const evaluation = evaluateRestartSession({
+      session: restartSession,
+      currentVersion,
+      hostInfo,
+      status,
+      online: connection?.state === 'online',
+      sshUpdateState: sshUpdate?.state ?? null,
+      now,
+    })
+    if (evaluation.kind === 'active') {
+      return {
+        ...base,
+        channel,
+        phase: 'restarting',
+        targetVersion: restartSession.targetVersion ?? base.targetVersion ?? fleetLatestVersion,
+        restartStartedAt: restartSession.startedAt,
+        restartTimedOut: evaluation.timedOut,
+        canTrigger: false,
+        inPrimaryList: true,
+      }
+    }
+    if (evaluation.kind === 'completed') {
+      return {
+        ...base,
+        channel,
+        phase: 'updated',
+        currentVersion: evaluation.toVersion,
+        targetVersion: evaluation.toVersion,
+        progress: 100,
+        updatedFrom: completedFromVersion ?? restartSession.fromVersion,
+        canTrigger: false,
+        inPrimaryList: true,
+      }
+    }
+    if (evaluation.kind === 'stalled') {
+      return {
+        ...base,
+        channel,
+        phase: 'failed',
+        targetVersion: restartSession.targetVersion ?? base.targetVersion ?? fleetLatestVersion,
+        error: localError ?? FLEET_RESTART_INCOMPLETE_ERROR,
+        canTrigger: true,
+        inPrimaryList: true,
+      }
     }
   }
 
@@ -342,15 +475,44 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         inPrimaryList: true,
       }
     }
-    const target = fleetLatestVersion
-    if (target && compareFleetVersions(target, effectiveCurrent) > 0) {
+    const sshTarget = selfVersion ?? fleetLatestVersion
+    if (localError) {
+      const target =
+        sshTarget && compareFleetVersions(sshTarget, effectiveCurrent) > 0
+          ? sshTarget
+          : fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0
+            ? fleetLatestVersion
+            : null
+      return {
+        ...base,
+        channel: 'ssh',
+        phase: 'failed',
+        targetVersion: target,
+        error: localError,
+        canTrigger: true,
+        inPrimaryList: true,
+      }
+    }
+    if (sshTarget && compareFleetVersions(sshTarget, effectiveCurrent) > 0) {
       return {
         ...base,
         channel: 'ssh',
         phase: batchSkipped ? 'skipped' : 'available',
-        targetVersion: target,
+        targetVersion: sshTarget,
         canTrigger: !batchSkipped,
         inPrimaryList: !batchSkipped,
+      }
+    }
+    if (fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0) {
+      return {
+        ...base,
+        channel: 'manual-daemon',
+        phase: 'skipped',
+        targetVersion: fleetLatestVersion,
+        skipReason: 'old_daemon',
+        manualCommand: 'kettu update',
+        canTrigger: false,
+        inPrimaryList: false,
       }
     }
     return {
@@ -469,6 +631,16 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     }
   }
   if (phase === 'restarting') {
+    if (localError) {
+      return {
+        ...base,
+        channel,
+        phase: 'failed',
+        error: localError,
+        canTrigger: true,
+        inPrimaryList: true,
+      }
+    }
     return {
       ...base,
       channel,
@@ -522,6 +694,17 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           inPrimaryList: true,
         }
       }
+      if (localError) {
+        return {
+          ...base,
+          channel,
+          phase: 'failed',
+          progress: 100,
+          error: localError,
+          canTrigger: true,
+          inPrimaryList: true,
+        }
+      }
       return {
         ...base,
         channel,
@@ -539,6 +722,16 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           phase: 'downloading',
           progress: 0,
           canTrigger: false,
+          inPrimaryList: true,
+        }
+      }
+      if (localError) {
+        return {
+          ...base,
+          channel,
+          phase: 'failed',
+          error: localError,
+          canTrigger: true,
           inPrimaryList: true,
         }
       }
@@ -596,7 +789,9 @@ export function deriveFleetSummary(
   rawNodes: readonly FleetNodeSnapshot[],
   options: { checkingAll: boolean; batchActive: boolean },
 ): FleetSummary {
-  const remoteBlocking = rawNodes.some((node) => !node.isSelf && blocksLocalRestart(node.phase))
+  const remoteBlocking = rawNodes.some(
+    (node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut),
+  )
   const shouldHoldSelfRestart = options.batchActive && remoteBlocking
 
   // Promote self `ready` into `ready_self_hold` whenever a batch is active so self never restarts first.
@@ -628,7 +823,10 @@ export function deriveFleetSummary(
   const updated = primaryNodes.filter((n) => n.phase === 'updated').length
   const waitingIdle = primaryNodes.filter((n) => n.phase === 'waiting_idle').length
   const needsAttention = primaryNodes.filter(
-    (n) => n.phase === 'awaiting_confirmation' || n.phase === 'awaiting_host' || n.restartTimedOut,
+    (n) =>
+      n.phase === 'awaiting_confirmation' ||
+      n.phase === 'awaiting_host' ||
+      (n.phase === 'restarting' && n.restartTimedOut),
   ).length
   const failed = primaryNodes.filter((n) => n.phase === 'failed').length
   const selfNode = primaryNodes.find((n) => n.isSelf) ?? null

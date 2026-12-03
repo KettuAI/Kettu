@@ -18,19 +18,35 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
+import type { SessionInterrupted } from './thread'
 
-/** Eight flagship origami character presets (never reuse underlying agent vendor logos). */
+/** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
-  'architect',
+  'whale',
+  'fox',
+  'elephant',
+  'penguin',
+  'rabbit',
+  'bear',
   'owl',
-  'sentinel',
-  'scribe',
-  'courier',
-  'compass',
-  'anvil',
-  'spark',
+  'lion',
+  'turtle',
+  'snail',
+  'bat',
+  'lamb',
 ] as const
 export type BotAvatarPreset = (typeof BOT_AVATAR_PRESETS)[number]
+
+/** Preset ids from before the animals, still sent by older hosts and apps: the closest animal. */
+const LEGACY_BOT_AVATAR_PRESETS: Readonly<Record<string, BotAvatarPreset>> = {
+  architect: 'fox',
+  sentinel: 'penguin',
+  scribe: 'bear',
+  courier: 'rabbit',
+  compass: 'lion',
+  anvil: 'elephant',
+  spark: 'whale',
+}
 
 /** Eight curated avatar theme palettes mapped to --bot-avatar-* tokens in tokens.css. */
 export const BOT_AVATAR_PALETTES = [
@@ -874,6 +890,8 @@ export type BotRemoteEvent =
       workPending?: boolean
       /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
+      /** Persisted host-restart interruption marker on the session, when unresolved. */
+      interrupted?: SessionInterrupted | null
     }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
@@ -883,6 +901,8 @@ export interface BotWorkSessionState {
   error: string | null
   lastTurnEndedAt: number | null
   workPending: boolean
+  archivedAt?: number | null
+  interrupted?: SessionInterrupted | null
 }
 
 /** A file of a Bot's folder or memory carried to its new home computer. */
@@ -936,7 +956,7 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
   {
     id: 'dev-manager',
     defaultHandle: 'dev',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     scope: { level: 'commands', web: true },
     limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
   },
@@ -950,7 +970,7 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
   {
     id: 'ci-oncall',
     defaultHandle: 'oncall',
-    avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
+    avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
     scope: { level: 'commands', web: true },
     limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2, timeLimitMinutes: 30 },
   },
@@ -958,6 +978,29 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
 
 export function isBotAvatarPreset(value: unknown): value is BotAvatarPreset {
   return (BOT_AVATAR_PRESETS as readonly unknown[]).includes(value)
+}
+
+/** A preset id, an old one read as its animal; null when it is neither. */
+export function botAvatarPreset(value: unknown): BotAvatarPreset | null {
+  if (isBotAvatarPreset(value)) return value
+  if (typeof value === 'string' && Object.hasOwn(LEGACY_BOT_AVATAR_PRESETS, value)) {
+    return LEGACY_BOT_AVATAR_PRESETS[value]
+  }
+  return null
+}
+
+/** A valid avatar with an old preset id moved to its animal; null when it is not an avatar. */
+export function normalizeBotAvatar(value: unknown): BotAvatar | null {
+  if (typeof value === 'object' && value !== null) {
+    const o = value as Record<string, unknown>
+    if (o.kind === 'preset') {
+      const preset = botAvatarPreset(o.preset)
+      return preset && isBotAvatarPalette(o.palette)
+        ? { kind: 'preset', preset, palette: o.palette }
+        : null
+    }
+  }
+  return isBotAvatar(value) ? value : null
 }
 
 export function isBotAvatarPalette(value: unknown): value is BotAvatarPalette {

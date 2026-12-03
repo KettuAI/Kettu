@@ -243,6 +243,7 @@
     "updatedTo": "已更新至 {{version}}",
     "failedGeneric": "更新失败",
     "failedForeground": "正在前台运行且未安装服务 · 请运行 kettu update 后重启 kettu run",
+    "failedRestartIncomplete": "更新未完成 · 远端仍在运行旧版本",
     "failedIsolated": "已自动隔离，不影响其他电脑继续更新；可随时在此单机重试。",
     "selfFooter": "其余远程主机已安全处理完毕。现在重启本机不会中断任何远端更新。",
     "skippedSummary": "其余 {{count}} 台不参与本次一键更新",

@@ -26,7 +26,7 @@ import {
   checkBotExtraFolderSafety,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
-  isBotAvatar,
+  normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
   isBotHandle,
@@ -444,9 +444,11 @@ function parseBotJson(raw: unknown): Bot | null {
   }
   const description =
     typeof o.description === 'string' ? o.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
-  const avatar = isBotAvatar(o.avatar)
-    ? o.avatar
-    : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
+  const avatar = normalizeBotAvatar(o.avatar) ?? {
+    kind: 'preset' as const,
+    preset: 'fox' as const,
+    palette: 'fox' as const,
+  }
   const grants = safeGrants(
     Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
   )
@@ -534,6 +536,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
     ...(o.workspace === true ? { workspace: true as const } : {}),
+    ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
+      ? { parentRequestId: o.parentRequestId }
+      : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),

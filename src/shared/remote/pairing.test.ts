@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   browserPairingLink,
   decodePairing,
+  DUAL_RELAY_PAIRING_VERSION,
   encodePairing,
   hostedPairingLink,
   isPairingState,
@@ -66,6 +67,7 @@ describe('pairing codes', () => {
         .replace(/\//g, '_')
         .replace(/=+$/, '')
     expect(decodePairing(encode(Uint8Array.of(4, ...bytes.subarray(1))))).toBeNull()
+    expect(decodePairing(encode(Uint8Array.of(5, ...bytes.subarray(1))))).toBeNull()
     expect(decodePairing(encode(bytes.subarray(0, 64)))).toBeNull()
     expect(decodePairing(encode(bytes.subarray(0, bytes.length - 1)))).toBeNull()
     expect(decodePairing('not base64!')).toBeNull()
@@ -169,6 +171,177 @@ describe('pairing codes', () => {
     ).toBeNull()
   })
 
+  it('carries both official and own relays as version 4 with exact binary layout', () => {
+    const vector = vectors.ownRelay.pairing
+    const pin = vector.relay.pin
+    const hostKey = hex(vector.hostKey)
+    const secret = hex(vector.secret)
+    const relayId = vector.relay.id
+    const decodeRaw = (text: string): Uint8Array =>
+      Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+
+    // Dual relay with official origin + unpinned own relay + direct address.
+    const dualUnpinned: PairingPayload = {
+      version: DUAL_RELAY_PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: ['https://relay.kettu.sh'],
+        own: { url: 'https://relay.example.com' },
+      },
+      addresses: [{ host: '192.168.1.8', port: 47821 }],
+    }
+    const textUnpinned = encodePairing(dualUnpinned)
+    const rawUnpinned = decodeRaw(textUnpinned)
+    expect(rawUnpinned[0]).toBe(DUAL_RELAY_PAIRING_VERSION)
+    // Header (65B) + relayId (16B) + urlCount (1B) + [22, 'https://relay.kettu.sh'] (23B)
+    // + [25, 'https://relay.example.com'] (26B) + hasOwnPin=0 (1B) + addr (1+11+2 = 14B) = 146B
+    expect(rawUnpinned.length).toBe(65 + 16 + 1 + 23 + 26 + 1 + 14)
+    expect(rawUnpinned[81]).toBe(1)
+    expect(rawUnpinned[82]).toBe(22)
+    expect(rawUnpinned[82 + 23]).toBe(25)
+    expect(rawUnpinned[82 + 23 + 26]).toBe(0)
+    expect(decodePairing(textUnpinned)).toEqual(dualUnpinned)
+
+    // Dual relay with multiple official origins + pinned bare-IP own relay + addresses.
+    const dualPinned: PairingPayload = {
+      version: DUAL_RELAY_PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: ['https://relay.kettu.sh', 'https://hk.relay.kettu.sh'],
+        own: { url: 'https://203.0.113.7:7443', pin },
+      },
+      addresses: vector.addresses,
+    }
+    const textPinned = encodePairing(dualPinned)
+    const rawPinned = decodeRaw(textPinned)
+    expect(rawPinned[0]).toBe(DUAL_RELAY_PAIRING_VERSION)
+    expect(rawPinned[81]).toBe(2)
+    const ownOffset = 82 + (1 + 22) + (1 + 25)
+    expect(rawPinned[ownOffset]).toBe(24)
+    expect(rawPinned[ownOffset + 1 + 24]).toBe(1)
+    expect(decodePairing(textPinned)).toEqual(dualPinned)
+
+    // Dual relay with 0 official URLs + own relay still encodes as v4.
+    const zeroOfficial: PairingPayload = {
+      version: DUAL_RELAY_PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: [],
+        own: { url: 'https://relay.example.com' },
+      },
+      addresses: [],
+    }
+    const textZero = encodePairing(zeroOfficial)
+    expect(decodeRaw(textZero)[0]).toBe(DUAL_RELAY_PAIRING_VERSION)
+    expect(decodeRaw(textZero)[81]).toBe(0)
+    expect(decodePairing(textZero)).toEqual(zeroOfficial)
+
+    // Own-only relay with urls === [own.url] stays v2/v3 for 100% backward compatibility.
+    const ownOnlyPlain = encodePairing({
+      version: PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: ['https://relay.example.com'],
+        own: { url: 'https://relay.example.com' },
+      },
+      addresses: [],
+    })
+    expect(decodeRaw(ownOnlyPlain)[0]).toBe(PAIRING_VERSION)
+
+    const ownOnlyPinned = encodePairing({
+      version: PINNED_PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: ['https://203.0.113.7:7443'],
+        pin,
+        own: { url: 'https://203.0.113.7:7443', pin },
+      },
+      addresses: vector.addresses,
+    })
+    expect(decodeRaw(ownOnlyPinned)[0]).toBe(PINNED_PAIRING_VERSION)
+    expect(ownOnlyPinned).toBe(vector.text)
+
+    // ownRelayPairingLink produces an own-only v2 link for unpinned dual relay and null for pinned.
+    const ownLink = ownRelayPairingLink(dualUnpinned, 'https://relay.example.com')
+    expect(ownLink?.startsWith('https://relay.example.com/pair#')).toBe(true)
+    expect(parseBrowserPairingLink(ownLink!)).toEqual({
+      ...dualUnpinned,
+      version: PAIRING_VERSION,
+      relay: { id: relayId, urls: ['https://relay.example.com'] },
+    })
+    expect(ownRelayPairingLink(dualPinned, 'https://203.0.113.7:7443')).toBeNull()
+
+    // Rejects invalid v4 binary encodings and inputs.
+    const encodeRaw = (b: Uint8Array) =>
+      btoa(String.fromCharCode(...b))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    const badPinFlag = Uint8Array.from(rawUnpinned)
+    badPinFlag[82 + 23 + 26] = 2
+    expect(decodePairing(encodeRaw(badPinFlag))).toBeNull()
+    // Truncated own pin.
+    expect(decodePairing(encodeRaw(rawPinned.subarray(0, ownOffset + 1 + 24 + 1 + 16)))).toBeNull()
+    // Own url length = 0.
+    const zeroOwnLen = Uint8Array.from(rawUnpinned)
+    zeroOwnLen[82 + 23] = 0
+    expect(decodePairing(encodeRaw(zeroOwnLen))).toBeNull()
+    // Pin on non-https own relay is rejected on encode and decode.
+    expect(() =>
+      encodePairing({
+        ...dualPinned,
+        relay: {
+          id: relayId,
+          urls: ['https://relay.kettu.sh'],
+          own: { url: 'http://127.0.0.1:8798', pin },
+        },
+      }),
+    ).toThrow()
+    // Construct a raw v4 buffer with http:// ownUrl and hasOwnPin = 1.
+    const httpOwnUrl = new TextEncoder().encode('http://127.0.0.1:8798')
+    const badHttpPin = new Uint8Array(82 + 1 + httpOwnUrl.length + 1 + 32)
+    badHttpPin.set(rawZeroPrefix(rawUnpinned), 0)
+    badHttpPin[81] = 0
+    badHttpPin[82] = httpOwnUrl.length
+    badHttpPin.set(httpOwnUrl, 83)
+    badHttpPin[83 + httpOwnUrl.length] = 1
+    expect(decodePairing(encodeRaw(badHttpPin))).toBeNull()
+    expect(() =>
+      encodePairing({
+        ...dualPinned,
+        relay: {
+          id: relayId,
+          urls: ['https://relay.kettu.sh'],
+          own: { url: 'https://relay.example.com/path' },
+        },
+      }),
+    ).toThrow()
+    expect(() =>
+      encodePairing({
+        ...dualPinned,
+        relay: {
+          id: relayId,
+          urls: ['https://relay.kettu.sh'],
+          own: { url: 'https://203.0.113.7:7443', pin: 'AAAA' },
+        },
+      }),
+    ).toThrow()
+
+    function rawZeroPrefix(source: Uint8Array): Uint8Array {
+      return source.subarray(0, 81)
+    }
+  })
+
   it('refuses to carry a host that is not one', () => {
     expect(() =>
       encodePairing({ ...payload, addresses: [{ host: 'https://x', port: 1 }] }),
@@ -237,7 +410,13 @@ describe('out-of-band pairing verification codes', () => {
   })
 
   it('validates optional 6-digit code on confirm PairingState', () => {
-    const device = { name: 'iPhone', model: 'iPhone 17', kind: 'ios', platform: 'ios', known: false }
+    const device = {
+      name: 'iPhone',
+      model: 'iPhone 17',
+      kind: 'ios',
+      platform: 'ios',
+      known: false,
+    }
     expect(isPairingState({ state: 'confirm', device })).toBe(true)
     expect(isPairingState({ state: 'confirm', device, code: '098632' })).toBe(true)
     expect(isPairingState({ state: 'confirm', device, code: '12345' })).toBe(false)

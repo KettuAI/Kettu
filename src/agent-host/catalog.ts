@@ -66,7 +66,8 @@ import { VTCODE } from './agents/vtcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
 import type { BinaryInstalls } from './binary-install'
 import type { AdapterLookup } from './codex-binary'
-import { findCommand, needsShell, type Env } from './find-command'
+import { isDesktopAppBinary } from './desktop-app-binary'
+import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
 import {
@@ -681,6 +682,8 @@ export interface DetectContext {
   /** The session router every per-session agent launches through; null in a test without one. */
   sessionRouterPath?: string | null
   isExecutable(file: string): Promise<boolean>
+  /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
+  isDesktopApp?(file: string): Promise<boolean>
   isFile?(file: string): Promise<boolean>
   realpath?(file: string): Promise<string>
   installed?(agentId: AgentId, packageName: string): Promise<InstalledAdapter[]>
@@ -1012,6 +1015,30 @@ function chosenUnusable(def: AgentDefinition, chosen: string): Unavailable {
   }
 }
 
+/** Whether `file` is a desktop GUI application binary rather than a CLI executable. */
+function isDesktopApp(file: string, ctx: DetectContext): Promise<boolean> {
+  return ctx.isDesktopApp ? ctx.isDesktopApp(file) : isDesktopAppBinary(file, ctx.platform)
+}
+
+/** The program picked in Settings or found on PATH is a desktop GUI app, not a CLI binary. */
+function chosenDesktopApp(def: AgentDefinition, chosen: string): Unavailable {
+  const command =
+    def.cli?.command ??
+    (def.launch.kind === 'binary' || def.launch.kind === 'package' ? def.launch.command : null)
+  return {
+    state: 'not-installed',
+    detail: command
+      ? t('detect.programDesktopAppCommand', { agent: def.name, path: chosen, command })
+      : t('detect.programDesktopApp', { agent: def.name, path: chosen }),
+    reason: {
+      kind: 'cannot-run',
+      why: command
+        ? t('detect.why.desktopAppCommand', { path: chosen, command })
+        : t('detect.why.desktopApp', { path: chosen }),
+    },
+  }
+}
+
 /** No version of the harness fits this computer. */
 function noVersion(def: AgentDefinition): Unavailable {
   return {
@@ -1065,6 +1092,7 @@ export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Pro
   const chosen = ctx.binaryOverride
   if (chosen && (launch.kind === 'package' || launch.kind === 'uvx')) {
     if (!(await ctx.isExecutable(chosen))) return chosenUnusable(def, chosen)
+    if (await isDesktopApp(chosen, ctx)) return chosenDesktopApp(def, chosen)
     if (!def.cli) {
       const asked = ctx.probeCli ? await ctx.probeCli(chosen, ctx.env) : null
       const version = asked && 'version' in asked ? asked.version : null
@@ -1255,6 +1283,9 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if (!(await ctx.isExecutable(ctx.binaryOverride))) {
           return chosenUnusable(def, ctx.binaryOverride)
         }
+        if (await isDesktopApp(ctx.binaryOverride, ctx)) {
+          return chosenDesktopApp(def, ctx.binaryOverride)
+        }
         // Probe the chosen executable with `--version` so Settings and update checks see its real
         // version even when launched through the per-session router.
         let cli: InstalledCli | undefined
@@ -1269,13 +1300,23 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
             : binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
         return cli ? { ...detected, cli } : detected
       }
-      const program = await findCommand(launch.command, ctx)
+      let program: string | null = null
+      let desktopMatch: string | null = null
+      for await (const candidate of findCommands(launch.command, ctx)) {
+        if (await isDesktopApp(candidate, ctx)) {
+          desktopMatch ??= candidate
+          continue
+        }
+        program = candidate
+        break
+      }
       if (program) {
         if (launch.perSession && ctx.sessionRouterPath) {
           return routedDetection(program, launch, ctx, display, env)
         }
         return binaryDetection(program, launch.args, ctx.platform, display, env)
       }
+      if (desktopMatch) return chosenDesktopApp(def, desktopMatch)
       // The user's own copy wins, so their sign-in and configuration stay; without one,
       // Kettu's archive install runs: the version wanted, else the one that ran before.
       if (def.installs?.archive && choice) {

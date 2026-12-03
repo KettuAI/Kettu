@@ -893,6 +893,7 @@ export function useViewerTools(input: ToolsInput) {
         <EditPanel
           id={id}
           version={shown.version}
+          frameVersion={shown.loadFrom.get(editing.picked.selection.path) ?? shown.version}
           editable={input.editable}
           picked={editing.picked}
           editor={editor}

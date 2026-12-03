@@ -100,12 +100,17 @@ function systemUser(): string | undefined {
   }
 }
 
-function runTool(command: string, args: string[]): Promise<CommandResult> {
+function runTool(command: string, args: string[], env?: NodeJS.ProcessEnv): Promise<CommandResult> {
   return new Promise((resolve) => {
-    execFile(command, args, { timeout: 30_000 }, (error, stdout, stderr) => {
-      const code = error ? (typeof error.code === 'number' ? error.code : 127) : 0
-      resolve({ code, stdout, stderr: stderr || (error && code === 127 ? error.message : '') })
-    })
+    execFile(
+      command,
+      args,
+      { timeout: 30_000, ...(env ? { env } : {}) },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === 'number' ? error.code : 127) : 0
+        resolve({ code, stdout, stderr: stderr || (error && code === 127 ? error.message : '') })
+      },
+    )
   })
 }
 
@@ -611,7 +616,7 @@ async function account(kind: 'login' | 'logout', data: string): Promise<number> 
         ])
         return clientInfo({
           kind: 'daemon',
-          name: settings.remote.name ?? os.hostname(),
+          name: settings.remote.name?.trim() || os.hostname(),
           os: osRelease,
           arch: process.arch,
           version,
@@ -667,7 +672,8 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     platform: process.platform,
     home: os.homedir(),
     env: process.env,
-    uid: os.userInfo().uid,
+    uid: process.getuid?.() ?? os.userInfo().uid,
+    username: systemUser(),
     run: runTool,
   }
 
@@ -791,10 +797,21 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
       )
       const started = await until(async () => {
         const status = await statusOf(socket)
-        return status && !status.stopping && status.pid !== running?.pid ? status : null
+        return status &&
+          !status.stopping &&
+          status.pid !== running?.pid &&
+          status.version === version
+          ? status
+          : null
       }, START_WAIT_MS)
       const logs = installed.log ?? 'journalctl --user -u kettu'
       if (!started) {
+        const current = await statusOf(socket)
+        if (current && !current.stopping) {
+          throw new Failure(
+            `Installed ${installed.file}, but the previous daemon (${current.version}, pid ${current.pid}) is still running; see ${logs}`,
+          )
+        }
         throw new Failure(`Installed ${installed.file}, but the daemon did not start; see ${logs}`)
       }
       out(

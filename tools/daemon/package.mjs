@@ -121,6 +121,14 @@ export async function packageDaemon({
 }) {
   const name = packageName(platform, arch)
   must(path.join(build, 'daemon', 'main.cjs'), "The daemon's build; run pnpm build first. It")
+  must(
+    path.join(build, 'daemon', 'plugin-host.cjs'),
+    "The daemon plugin host's build; run pnpm build first. It",
+  )
+  must(
+    path.join(build, 'daemon', 'quickjs.wasm'),
+    "The plugin engine's WebAssembly file; run pnpm build first. It",
+  )
   must(path.join(build, 'web', 'index.html'), "The web client's build; run pnpm build first. It")
   must(
     path.join(build, 'viewers', 'document.js'),

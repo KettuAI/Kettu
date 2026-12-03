@@ -24,7 +24,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     name: 'DeepSeek Ops',
     handle: 'dsops',
     description: '',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'deepseek',
     model: 'magpie/Responses/deepseek-v4.1-flash-1017',
     effort: null,
@@ -535,37 +535,41 @@ describe('Bot model and effort selection (#3587)', () => {
       log: () => {},
     })
 
-    const created = await botManager.create({
-      name: 'DeepSeek Ops',
-      handle: 'dsops',
-      agentId: 'deepseek',
-      model: 'gpt-6.2-astra',
-    })
-    const mainSessionId = await botManager.ensureMainSession(created.id)
-    expect(setCalls).toEqual([])
+    try {
+      const created = await botManager.create({
+        name: 'DeepSeek Ops',
+        handle: 'dsops',
+        agentId: 'deepseek',
+        model: 'gpt-6.2-astra',
+      })
+      const mainSessionId = await botManager.ensureMainSession(created.id)
+      expect(setCalls).toEqual([])
 
-    await botManager.update(created.id, {
-      model: 'magpie/Responses/deepseek-v4.1-flash-1017',
-      effort: 'low',
-    })
+      await botManager.update(created.id, {
+        model: 'magpie/Responses/deepseek-v4.1-flash-1017',
+        effort: 'low',
+      })
 
-    expect(setCalls).toEqual([
-      {
-        sessionId: 'acp-1',
-        optionId: 'model',
-        value: 'magpie/Responses/deepseek-v4.1-flash-1017',
-      },
-      {
-        sessionId: 'acp-1',
-        optionId: 'effort',
-        value: 'low',
-      },
-    ])
-    const opened = await sessions.open(mainSessionId)
-    expect(opened.session.config.find((o) => o.id === 'model')?.value).toBe(
-      'magpie/Responses/deepseek-v4.1-flash-1017',
-    )
-    expect(opened.session.config.find((o) => o.id === 'effort')?.value).toBe('low')
-    expect(optionsStore.rememberedOf('deepseek')).toEqual({})
+      expect(setCalls).toEqual([
+        {
+          sessionId: 'acp-1',
+          optionId: 'model',
+          value: 'magpie/Responses/deepseek-v4.1-flash-1017',
+        },
+        {
+          sessionId: 'acp-1',
+          optionId: 'effort',
+          value: 'low',
+        },
+      ])
+      const opened = await sessions.open(mainSessionId)
+      expect(opened.session.config.find((o) => o.id === 'model')?.value).toBe(
+        'magpie/Responses/deepseek-v4.1-flash-1017',
+      )
+      expect(opened.session.config.find((o) => o.id === 'effort')?.value).toBe('low')
+      expect(optionsStore.rememberedOf('deepseek')).toEqual({})
+    } finally {
+      await botManager.dispose()
+    }
   })
 })

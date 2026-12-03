@@ -91,7 +91,7 @@ export function parseServed(pathname: string, params: URLSearchParams): ServedFi
 export function servedHtml(
   html: string,
   page: CanvasPage | null,
-  served: { path: string; transport: RuntimeConfig['transport'] },
+  served: { path: string; transport: RuntimeConfig['transport']; version?: number },
 ): string {
   const mark = sourceMark()
   const marked = markSources(html, mark)
@@ -101,6 +101,7 @@ export function servedHtml(
     transport: served.transport,
     path: served.path,
     mark,
+    ...(served.version !== undefined ? { version: served.version } : {}),
   })
 }
 

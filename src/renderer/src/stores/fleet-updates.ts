@@ -9,6 +9,11 @@ import {
   compareFleetVersions,
   deriveFleetNode,
   deriveFleetSummary,
+  evaluateRestartSession,
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  FLEET_RESTART_SESSION_TTL_MS,
+  FLEET_RESTART_TIMEOUT_MS,
+  isRestartSessionExpired,
   shouldAutoConfirmRemote,
   targetVersionOf,
   type FleetLegacySshWaiting,
@@ -44,7 +49,6 @@ import { checkForUpdates, openUpdateDialog, useUpdatesStore } from './updates'
 
 const RESTART_SESSIONS_KEY = 'fleetUpdates.restarts'
 const SSH_AUTO_ATTEMPTS_KEY = 'fleetUpdates.sshAutoAttempts'
-const RESTART_SESSION_TTL_MS = 15 * 60 * 1000
 const LEGACY_IDLE_POLL_MS = 3_000
 const LEGACY_IDLE_CONFIRM_STREAK = 2
 const SELF_KEY = '__self__'
@@ -95,7 +99,7 @@ function readRestartSessions(): Record<string, FleetRestartSession> {
     if (
       typeof rec.fromVersion === 'string' &&
       typeof rec.startedAt === 'number' &&
-      now - rec.startedAt <= RESTART_SESSION_TTL_MS
+      now - rec.startedAt < FLEET_RESTART_SESSION_TTL_MS
     ) {
       kept[hostId] = {
         fromVersion: rec.fromVersion,
@@ -150,13 +154,15 @@ export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   dismissedVersion: null,
 }))
 
-// Track auto-confirmed request ids, auto-triggered ready->restart transitions, and SSH auto-sync
-// deduplication / single-flight guards.
+// Track auto-confirmed request ids, auto-triggered ready->restart transitions, stalled remote
+// restarting snapshots, and SSH auto-sync deduplication / single-flight guards.
 const autoConfirmedRequests = new Set<string>()
 const autoRestartedVersions = new Map<string, string>()
+const stalledRestartSignatures = new Map<string, string>()
 let sshAutoAttempts: Record<string, SshAutoUpdateAttempt> = readSshAutoAttempts()
 const sshAutoLaunching = new Set<string>()
 const syncingHostInfo = new Map<string, Promise<void>>()
+let restartExpiryTimer: ReturnType<typeof setTimeout> | null = null
 
 interface LegacyIdleWatcher {
   timer: ReturnType<typeof setInterval>
@@ -263,11 +269,165 @@ export function configureSshAutoUpdateForTesting(options: {
 /** Resets in-memory and persisted SSH auto-update deduplication and active watchers (for tests). */
 export function resetSshAutoUpdateState(): void {
   stopAllSshAutoSync()
+  clearRestartExpiryTimer()
+  stalledRestartSignatures.clear()
   sshAutoLaunching.clear()
   syncingHostInfo.clear()
   clearAllSshAutoAttempts()
   legacyIdlePollMs = LEGACY_IDLE_POLL_MS
   legacyBusyProbe = null
+}
+
+function restartSignatureOf(status: UpdateStatus): string {
+  return `${status.current}|${status.requestId ?? ''}|${targetVersionOf(status) ?? ''}`
+}
+
+function clearRestartExpiryTimer(): void {
+  if (restartExpiryTimer !== null) {
+    clearTimeout(restartExpiryTimer)
+    restartExpiryTimer = null
+  }
+}
+
+/** Schedules a single timer for the earliest restart timeout or hard TTL expiry across all hosts. */
+function scheduleRestartExpiry(now = Date.now()): void {
+  clearRestartExpiryTimer()
+  const sessions = Object.values(useFleetUpdatesStore.getState().restartSessions)
+  if (sessions.length === 0) return
+
+  let nextDeadline = Number.POSITIVE_INFINITY
+  for (const session of sessions) {
+    const timeoutAt = session.startedAt + FLEET_RESTART_TIMEOUT_MS
+    const expireAt = session.startedAt + FLEET_RESTART_SESSION_TTL_MS
+    const candidate = now < timeoutAt ? timeoutAt : expireAt
+    if (candidate < nextDeadline) nextDeadline = candidate
+  }
+  if (!Number.isFinite(nextDeadline)) return
+
+  const delay = Math.max(0, nextDeadline - now)
+  restartExpiryTimer = setTimeout(() => {
+    restartExpiryTimer = null
+    reconcileRestartSessions()
+  }, delay)
+}
+
+/**
+ * Evaluates active restart sessions against live host state and clock time, clearing any that
+ * completed, stalled online on the previous version, were superseded, or passed the hard TTL.
+ */
+export function reconcileRestartSessions(
+  now = Date.now(),
+  options?: { confirmedOnlineHostId?: string; settleSameVersionHostId?: string },
+): void {
+  const fleet = useFleetUpdatesStore.getState()
+  const entries = Object.entries(fleet.restartSessions)
+  if (entries.length === 0) {
+    clearRestartExpiryTimer()
+    return
+  }
+
+  const hosts = useHostsStore.getState().status?.hosts ?? []
+  const hostById = new Map(hosts.map((h) => [h.id, h]))
+  const sshUpdates = useHostsStore.getState().sshUpdates
+
+  let nextRestarts: Record<string, FleetRestartSession> | null = null
+  let nextErrors: Record<string, string> | null = null
+  let nextAuto: Record<string, true> | null = null
+  let nextCompleted: Record<string, CompletedFleetNode> | null = null
+  const completedHostIds: string[] = []
+
+  for (const [hostId, session] of entries) {
+    const confirmedOnline = hostId === options?.confirmedOnlineHostId
+    // Wait for an in-flight reconnect sync before declaring a same-version stall unless TTL expired.
+    if (syncingHostInfo.has(hostId) && !confirmedOnline && !isRestartSessionExpired(session, now)) {
+      continue
+    }
+
+    const host = hostById.get(hostId) ?? null
+    const hostInfo = fleet.hostInfos[hostId] ?? null
+    const status = fleet.remoteStatuses[hostId] ?? null
+    const sshState = sshUpdates[hostId]?.state ?? null
+    const online = host?.connection.state === 'online' || confirmedOnline
+
+    let evaluation = evaluateRestartSession({
+      session,
+      currentVersion: host?.version ?? hostInfo?.version ?? session.fromVersion,
+      hostInfo,
+      status,
+      online,
+      sshUpdateState: sshState,
+      now,
+    })
+
+    // Explicit reconnect confirmed the host is live on the old version without an active restart.
+    if (
+      evaluation.kind === 'active' &&
+      online &&
+      sshState !== 'updating' &&
+      hostId === options?.settleSameVersionHostId &&
+      status?.phase !== 'restarting'
+    ) {
+      evaluation = { kind: 'stalled', reason: 'reconnected_same_version' }
+    }
+
+    if (evaluation.kind === 'active') continue
+
+    if (!nextRestarts) nextRestarts = { ...fleet.restartSessions }
+    delete nextRestarts[hostId]
+
+    if (evaluation.kind === 'completed') {
+      completedHostIds.push(hostId)
+      if (!nextErrors) nextErrors = { ...fleet.localErrors }
+      delete nextErrors[hostId]
+      if (!nextAuto) nextAuto = { ...fleet.autoSyncMembers }
+      delete nextAuto[hostId]
+      if (!nextCompleted) nextCompleted = { ...fleet.completed }
+      nextCompleted[hostId] = {
+        fromVersion: session.fromVersion,
+        toVersion: evaluation.toVersion,
+        at: now,
+      }
+      stalledRestartSignatures.delete(hostId)
+      autoRestartedVersions.delete(hostId)
+    } else if (evaluation.kind === 'stalled') {
+      if (!nextErrors) nextErrors = { ...fleet.localErrors }
+      nextErrors[hostId] = FLEET_RESTART_INCOMPLETE_ERROR
+      if (!nextAuto) nextAuto = { ...fleet.autoSyncMembers }
+      delete nextAuto[hostId]
+      if (status?.phase === 'restarting') {
+        stalledRestartSignatures.set(hostId, restartSignatureOf(status))
+      }
+      if (status?.state.kind === 'ready') {
+        autoRestartedVersions.set(hostId, status.state.version)
+      }
+    } else if (evaluation.kind === 'expired') {
+      if (!nextAuto) nextAuto = { ...fleet.autoSyncMembers }
+      delete nextAuto[hostId]
+      if (status?.phase === 'restarting') {
+        stalledRestartSignatures.set(hostId, restartSignatureOf(status))
+      }
+    }
+  }
+
+  if (nextRestarts) {
+    for (const hostId of completedHostIds) {
+      clearLegacyIdleWatcher(hostId)
+      const attempt = sshAutoAttempts[hostId]
+      const done = nextCompleted?.[hostId]
+      if (attempt && done && compareFleetVersions(done.toVersion, attempt.targetVersion) >= 0) {
+        clearSshAutoAttempt(hostId)
+      }
+    }
+    persistRestartSessions(nextRestarts)
+    useFleetUpdatesStore.setState((s) => ({
+      restartSessions: nextRestarts!,
+      ...(nextErrors ? { localErrors: nextErrors } : {}),
+      ...(nextAuto ? { autoSyncMembers: nextAuto } : {}),
+      ...(nextCompleted ? { completed: { ...s.completed, ...nextCompleted } } : {}),
+    }))
+  }
+
+  scheduleRestartExpiry(now)
 }
 
 function hostKey(hostId: string | null): string {
@@ -308,10 +468,12 @@ function recordRestartSession(hostId: string, session: FleetRestartSession | nul
     persistRestartSessions(next)
     return { restartSessions: next }
   })
+  scheduleRestartExpiry()
 }
 
 function recordCompleted(hostId: string, fromVersion: string, toVersion: string): void {
   clearLegacyIdleWatcher(hostId)
+  stalledRestartSignatures.delete(hostId)
   const attempt = sshAutoAttempts[hostId]
   if (attempt && compareFleetVersions(toVersion, attempt.targetVersion) >= 0) {
     clearSshAutoAttempt(hostId)
@@ -334,35 +496,95 @@ function recordCompleted(hostId: string, fromVersion: string, toVersion: string)
       },
     }
   })
+  scheduleRestartExpiry()
 }
 
 function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
   const prev = useFleetUpdatesStore.getState()
   const restart = prev.restartSessions[hostId]
+  const now = Date.now()
+  let stalledError: string | null = null
+  let preserveLocalError = false
 
-  // Reconcile a cross-disconnect restart once the host reports a newer running version.
-  if (restart && compareFleetVersions(status.current, restart.fromVersion) > 0) {
-    recordCompleted(hostId, restart.fromVersion, status.current)
-    autoRestartedVersions.delete(hostId)
-  } else if (status.phase === 'restarting' && !prev.restartSessions[hostId]) {
-    recordRestartSession(hostId, {
-      fromVersion: status.current,
-      targetVersion: targetVersionOf(status),
-      startedAt: Date.now(),
-      sawDisconnect: false,
+  if (restart) {
+    const evaluation = evaluateRestartSession({
+      session: restart,
+      currentVersion: status.current,
+      hostInfo: prev.hostInfos[hostId] ?? null,
+      status,
+      online: true,
+      sshUpdateState: useHostsStore.getState().sshUpdates[hostId]?.state ?? null,
+      now,
     })
+    if (evaluation.kind === 'completed') {
+      recordCompleted(hostId, restart.fromVersion, evaluation.toVersion)
+      autoRestartedVersions.delete(hostId)
+    } else if (evaluation.kind === 'stalled') {
+      recordRestartSession(hostId, null)
+      setAutoSyncMember(hostId, false)
+      stalledError = FLEET_RESTART_INCOMPLETE_ERROR
+      if (status.phase === 'restarting') {
+        stalledRestartSignatures.set(hostId, restartSignatureOf(status))
+      }
+      if (status.state.kind === 'ready') {
+        autoRestartedVersions.set(hostId, status.state.version)
+      }
+    } else if (evaluation.kind === 'superseded' || evaluation.kind === 'expired') {
+      recordRestartSession(hostId, null)
+      if (
+        evaluation.kind === 'expired' ||
+        status.phase === 'failed' ||
+        status.phase === 'cancelled' ||
+        status.state.kind === 'error'
+      ) {
+        setAutoSyncMember(hostId, false)
+      }
+      if (evaluation.kind === 'expired' && status.phase === 'restarting') {
+        stalledRestartSignatures.set(hostId, restartSignatureOf(status))
+      } else {
+        stalledRestartSignatures.delete(hostId)
+      }
+    }
+  } else if (status.phase === 'restarting') {
+    const sig = restartSignatureOf(status)
+    if (stalledRestartSignatures.get(hostId) === sig) {
+      // Do not recreate a fresh restartSession from the same stuck restarting snapshot.
+      preserveLocalError = true
+    } else {
+      stalledRestartSignatures.delete(hostId)
+      recordRestartSession(hostId, {
+        fromVersion: status.current,
+        targetVersion: targetVersionOf(status),
+        startedAt: now,
+        sawDisconnect: false,
+      })
+    }
   } else if (
     status.phase === 'failed' ||
     status.phase === 'cancelled' ||
     status.state.kind === 'error'
   ) {
-    if (restart) recordRestartSession(hostId, null)
+    stalledRestartSignatures.delete(hostId)
     setAutoSyncMember(hostId, false)
+  } else if (
+    status.phase === 'checking' ||
+    status.phase === 'moving' ||
+    status.phase === 'accepted' ||
+    status.phase === 'downloading' ||
+    status.phase === 'awaiting_confirmation' ||
+    status.phase === 'waiting_for_idle' ||
+    status.phase === 'awaiting_host_confirmation'
+  ) {
+    stalledRestartSignatures.delete(hostId)
   }
 
   useFleetUpdatesStore.setState((s) => {
     const nextErrors = { ...s.localErrors }
-    if (status.state.kind !== 'error') delete nextErrors[hostId]
+    if (stalledError) {
+      nextErrors[hostId] = stalledError
+    } else if (!preserveLocalError && status.state.kind !== 'error') {
+      delete nextErrors[hostId]
+    }
     return {
       remoteStatuses: { ...s.remoteStatuses, [hostId]: status },
       localErrors: nextErrors,
@@ -394,6 +616,7 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
   // trigger its restart step automatically unless the batch selected `downloadOnly`.
   if (
     ((inBatch && store.strategy !== 'downloadOnly') || inAutoSync) &&
+    !store.localErrors[hostId] &&
     status.state.kind === 'ready' &&
     (!status.phase || status.phase === 'ready') &&
     status.restartWhenIdle === null &&
@@ -409,13 +632,24 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
 }
 
 /** Reads `host.info` and `updates.status` for one online remote host and reconciles restarts. */
-export async function syncRemoteHostUpdates(hostId: string): Promise<void> {
+export async function syncRemoteHostUpdates(
+  hostId: string,
+  options?: { settleSameVersionRestart?: boolean },
+): Promise<void> {
   if (isWeb) return
   const existing = syncingHostInfo.get(hostId)
-  if (existing) return existing
+  if (existing) {
+    await existing
+    if (options?.settleSameVersionRestart) {
+      reconcileRestartSessions(Date.now(), { settleSameVersionHostId: hostId })
+    }
+    return
+  }
+  let syncedOnline = false
   const run = (async (): Promise<void> => {
     try {
       const info = await adminCall(hostId, 'host.info')
+      syncedOnline = true
       useFleetUpdatesStore.setState((s) => ({
         hostInfos: { ...s.hostInfos, [hostId]: info },
       }))
@@ -434,6 +668,15 @@ export async function syncRemoteHostUpdates(hostId: string): Promise<void> {
     }
   })().finally(() => {
     if (syncingHostInfo.get(hostId) === run) syncingHostInfo.delete(hostId)
+    reconcileRestartSessions(
+      Date.now(),
+      syncedOnline
+        ? {
+            confirmedOnlineHostId: hostId,
+            ...(options?.settleSameVersionRestart ? { settleSameVersionHostId: hostId } : {}),
+          }
+        : undefined,
+    )
   })
   syncingHostInfo.set(hostId, run)
   return run
@@ -504,6 +747,14 @@ async function runSshHostUpdate(
   clearLegacyIdleWatcher(hostId)
   if (useHostsStore.getState().sshUpdates[hostId]?.state === 'updating') return
   const key = hostKey(hostId)
+  // An SSH update installs this desktop's running version; never start an uncompletable restart
+  // session when the target does not advance past the remote daemon's current version.
+  if (fromVersion && targetVersion && compareFleetVersions(targetVersion, fromVersion) <= 0) {
+    recordRestartSession(hostId, null)
+    setLocalError(key, FLEET_RESTART_INCOMPLETE_ERROR)
+    return
+  }
+  stalledRestartSignatures.delete(hostId)
   recordRestartSession(hostId, {
     fromVersion,
     targetVersion,
@@ -520,6 +771,8 @@ async function runSshHostUpdate(
       if (sshAfter.result.reason !== 'busy') {
         setLocalError(key, sshAfter.result.detail ?? sshAfter.result.reason)
       }
+    } else {
+      reconcileRestartSessions()
     }
   } finally {
     setPending(key, null)
@@ -723,6 +976,7 @@ export function initFleetUpdates(): () => void {
   if (fleetCleanup) return fleetCleanup
 
   const syncAllOnline = (): void => {
+    reconcileRestartSessions()
     const hosts = useHostsStore.getState().status?.hosts ?? []
     for (const host of hosts) {
       if (host.connection.state !== 'online') continue
@@ -737,7 +991,11 @@ export function initFleetUpdates(): () => void {
   syncAllOnline()
 
   const unsubHosts = useHostsStore.subscribe((state, previous) => {
-    if (state.status !== previous.status) syncAllOnline()
+    if (state.status !== previous.status) {
+      syncAllOnline()
+    } else if (state.sshUpdates !== previous.sshUpdates) {
+      reconcileRestartSessions()
+    }
   })
 
   const unsubSettings = useSettingsStore.subscribe((state, previous) => {
@@ -765,6 +1023,7 @@ export function initFleetUpdates(): () => void {
   })
 
   fleetCleanup = () => {
+    clearRestartExpiryTimer()
     unsubHosts()
     unsubSettings()
     unsubUpdates()
@@ -784,6 +1043,7 @@ export function dismissFleetBanner(version: string | null): void {
 export function resetFleetCompleted(): void {
   autoRestartedVersions.clear()
   autoConfirmedRequests.clear()
+  stalledRestartSignatures.clear()
   useFleetUpdatesStore.setState({
     batchActive: false,
     batchMembers: {},
@@ -817,6 +1077,7 @@ export async function checkAllFleetUpdates(): Promise<void> {
             const status = await adminCall(host.id, 'updates.check')
             applyRemoteUpdateStatus(host.id, status)
           }
+          reconcileRestartSessions(Date.now(), { confirmedOnlineHostId: host.id })
         } catch (error) {
           setLocalError(host.id, errorMessage(error))
         }
@@ -880,6 +1141,13 @@ export async function updateFleetNode(
     })
   }
   setLocalError(key, null)
+  if (hostId !== null) {
+    stalledRestartSignatures.delete(hostId)
+    autoRestartedVersions.delete(hostId)
+    if (store.restartSessions[hostId]) {
+      recordRestartSession(hostId, null)
+    }
+  }
 
   // 1. Local desktop app: download only during a batch (restarting is always deferred to last).
   if (hostId === null) {
@@ -940,6 +1208,7 @@ export async function startFleetUpdateAll(): Promise<void> {
 
   autoRestartedVersions.clear()
   autoConfirmedRequests.clear()
+  stalledRestartSignatures.clear()
 
   const members: Record<string, true> = { ...useFleetUpdatesStore.getState().batchMembers }
   for (const node of targets) members[hostKey(node.id)] = true
@@ -981,6 +1250,8 @@ export async function confirmFleetNode(
 
 /** Forces an immediate restart on a remote host currently waiting for idle or ready. */
 export async function restartFleetNodeNow(hostId: string): Promise<void> {
+  stalledRestartSignatures.delete(hostId)
+  autoRestartedVersions.delete(hostId)
   const waiting = useFleetUpdatesStore.getState().legacySshWaiting[hostId]
   if (waiting) {
     const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
@@ -1064,7 +1335,7 @@ export async function reconnectFleetNode(hostId: string): Promise<void> {
   } else {
     await window.kettu.hosts.retry().catch(() => {})
   }
-  await syncRemoteHostUpdates(hostId)
+  await syncRemoteHostUpdates(hostId, { settleSameVersionRestart: true })
 }
 
 /** Triggers the final local desktop restart dialog once remote hosts have settled. */
@@ -1143,6 +1414,7 @@ export function computeFleetSummary(now: number): FleetSummary {
     )
   }
 
+  const selfVersion = localStatus?.current ?? hostsStatus?.self.version ?? null
   const remoteHosts: HostStatus[] = [...(hostsStatus?.hosts ?? [])].sort((a, b) =>
     hostDisplayName(a).localeCompare(hostDisplayName(b)),
   )
@@ -1172,6 +1444,7 @@ export function computeFleetSummary(now: number): FleetSummary {
         localError: fleet.localErrors[host.id] ?? null,
         busySessions: busyByHost.get(host.id) ?? 0,
         fleetLatestVersion: latest,
+        selfVersion,
         inBatch: Boolean(fleet.batchActive && fleet.batchMembers[host.id]),
         batchSkipped: Boolean(fleet.batchSkipped[host.id]),
         now,

@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { Cancel01Icon, StopIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { BackgroundTaskView } from '@shared/thread'
+import { backgroundTaskOutputReadable, type BackgroundTaskView } from '@shared/thread'
 import {
   useLoadSubagent,
   type SubagentDigestOf,
@@ -61,8 +61,8 @@ export function EndedTask({ sessionId, task }: { sessionId: string; task: Backgr
   const [open, setOpen] = useState(false)
   // Kept once opened, so closing folds it away instead of dropping it.
   const [made, setMade] = useState(false)
-  const inCall = task.entryId !== undefined
-  const output = useTaskOutput(sessionId, task.id, { enabled: open && !inCall, live: false })
+  const outputReadable = backgroundTaskOutputReadable(task)
+  const output = useTaskOutput(sessionId, task.id, { enabled: open && outputReadable, live: false })
   const state = task.status === 'running' ? 'done' : TASK_STATE[task.status]
   const took =
     state === 'failed'
@@ -93,7 +93,7 @@ export function EndedTask({ sessionId, task }: { sessionId: string; task: Backgr
         <span className="kb-end__took">{took}</span>
       </button>
       <Fold id={id} open={open}>
-        {made && <TaskDetail task={task} output={inCall ? null : output} command />}
+        {made && <TaskDetail task={task} output={outputReadable ? output : null} command />}
       </Fold>
     </div>
   )

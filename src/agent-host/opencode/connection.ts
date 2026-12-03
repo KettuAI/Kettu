@@ -8,6 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carriedEffort } from '@shared/effort'
 import type { Platform } from '@shared/platform'
+import { mentionedSkills } from '@shared/slash'
 import type {
   ConfigOption,
   FormField,
@@ -70,6 +71,7 @@ import {
   type PermissionRequestInfo,
   type ServerEvent,
   type SessionInfo,
+  type SkillInfo,
   type StructuredError,
 } from './protocol'
 import {
@@ -286,6 +288,22 @@ async function fileSize(file: string): Promise<number | null> {
 export function parseCommand(text: string): { name: string; text: string } | null {
   const match = COMMAND.exec(text.trim())
   return match ? { name: match[1]!, text: match[2]?.trim() ?? '' } : null
+}
+
+/**
+ * The OpenCode skill ids referenced as `/id` tokens in `text`, in order of first appearance.
+ * Names already claimed by `/api/command` or Kettu's `compact` stay commands, not skills.
+ */
+export function mentionedSkillIds(
+  text: string,
+  skills: readonly SkillInfo[],
+  commands: readonly CommandInfo[] = [],
+): string[] {
+  if (skills.length === 0 || !text.includes('/')) return []
+  const claimed = new Set<string>([COMPACT, ...commands.map((command) => command.name)])
+  const available = skills.map((skill) => skill.id).filter((id) => !claimed.has(id))
+  if (available.length === 0) return []
+  return mentionedSkills(text, available)
 }
 
 /** An MCP server as OpenCode's configuration names it; null for a transport it does not take. */
@@ -738,6 +756,29 @@ export class OpenCodeConnection implements AgentConnection {
       )
     const listCommands = (): Promise<CommandInfo[]> =>
       list<CommandInfo>('/api/command').catch(() => [])
+    const listSkills = (): Promise<SkillInfo[]> =>
+      // Skills carry full SKILL.md bodies in `content`; keep only what slash menus and prompts need.
+      list<SkillInfo>('/api/skill')
+        .then((all) =>
+          all.flatMap((skill): SkillInfo[] => {
+            if (!skill || typeof skill !== 'object') return []
+            const id = typeof skill.id === 'string' ? skill.id.trim() : ''
+            if (!id || /\s/.test(id)) return []
+            const name = typeof skill.name === 'string' ? skill.name.trim() : ''
+            const description =
+              typeof skill.description === 'string'
+                ? skill.description.replace(/\s+/g, ' ').trim()
+                : ''
+            return [
+              {
+                id,
+                ...(name ? { name } : {}),
+                ...(description ? { description } : {}),
+              },
+            ]
+          }),
+        )
+        .catch(() => [])
     const readDefault = (): Promise<ModelRef | null> =>
       this.loaded(() =>
         this.api.request<{ data?: ModelRef | null }>('GET', `/api/model/default?${query}`),
@@ -754,8 +795,10 @@ export class OpenCodeConnection implements AgentConnection {
         return true
       }
     }
-    const readSnapshot = (): Promise<[ModelInfo[], AgentInfo[], CommandInfo[], ModelRef | null]> =>
-      Promise.all([listModels(), listAgents(), listCommands(), readDefault()]).catch(
+    const readSnapshot = (): Promise<
+      [ModelInfo[], AgentInfo[], CommandInfo[], SkillInfo[], ModelRef | null]
+    > =>
+      Promise.all([listModels(), listAgents(), listCommands(), listSkills(), readDefault()]).catch(
         (error: unknown) => {
           throw this.requestError(error)
         },
@@ -769,7 +812,7 @@ export class OpenCodeConnection implements AgentConnection {
         if (await pluginsReady()) break
         await waitRetry()
       }
-      let [models, agents, commands, standard] = await readSnapshot()
+      let [models, agents, commands, skills, standard] = await readSnapshot()
       // Every folder has OpenCode's own agents, so an empty agent list, a missing default model,
       // or a momentarily empty model list indicates the folder's catalog is still settling.
       let settleTries = 0
@@ -780,12 +823,13 @@ export class OpenCodeConnection implements AgentConnection {
         if (agents.length > 0 && !settlingModels) break
         if (agents.length > 0 && (models.length === 0 || missingDefault)) settleTries++
         await waitRetry()
-        ;[models, agents, commands, standard] = await readSnapshot()
+        ;[models, agents, commands, skills, standard] = await readSnapshot()
       }
       const offer: Offer = {
         models,
         agents,
         commands,
+        skills,
         defaultModel: standard ? { id: standard.id, providerID: standard.providerID } : null,
       }
       if (this.offerGeneration(key) === generation) {
@@ -857,7 +901,7 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
-  /** OpenCode's commands, each name once and the first listed, then Kettu's `compact`. */
+  /** OpenCode's commands, Kettu's `compact`, and OpenCode's skills, each name once. */
   private commands(offer: Offer): SlashCommand[] {
     const listed = new Map<string, SlashCommand>()
     for (const command of offer.commands) {
@@ -868,7 +912,16 @@ export class OpenCodeConnection implements AgentConnection {
         ...(command.source === 'skill' ? { kind: 'skill' as const } : {}),
       })
     }
-    return [...listed.values(), { name: COMPACT, description: t('opencode.command.compact') }]
+    listed.set(COMPACT, { name: COMPACT, description: t('opencode.command.compact') })
+    for (const skill of offer.skills) {
+      if (listed.has(skill.id)) continue
+      listed.set(skill.id, {
+        name: skill.id,
+        description: skill.description ?? '',
+        kind: 'skill',
+      })
+    }
+    return [...listed.values()]
   }
 
   // Sessions.
@@ -1383,23 +1436,41 @@ export class OpenCodeConnection implements AgentConnection {
       await this.call('POST', `${route}/compact`, {})
       return TURN
     }
-    if (command) {
-      const offer = await this.offer(session.cwd)
-      if (offer.commands.some((item) => item.name === command.name)) {
-        const ran = await this.run(session, command)
-        if (ran) return ran
+    let offer: Offer | null = null
+    if (command || (!session.hidden && input.text.includes('/'))) {
+      offer = await this.offer(session.cwd)
+    }
+    if (command && offer && offer.commands.some((item) => item.name === command.name)) {
+      const commandSkills = !session.hidden
+        ? mentionedSkillIds(command.text, offer.skills, offer.commands)
+        : []
+      const ran = await this.run(session, command, commandSkills)
+      if (ran) return ran
+      if (offer.skills.some((skill) => skill.id === command.name)) {
+        offer = await this.offer(session.cwd, true).catch(() => offer)
       }
     }
+    let skills =
+      !session.hidden && offer ? mentionedSkillIds(input.text, offer.skills, offer.commands) : []
     const ahead = session.ahead
     session.ahead = null
     const text = ahead ? `<kettu-guide>\n${ahead}\n</kettu-guide>\n\n${input.text}` : input.text
-    const body = (files: PromptFile[], said: string): Record<string, unknown> => ({
+    const body = (
+      files: PromptFile[],
+      said: string,
+      attached: readonly string[],
+    ): Record<string, unknown> => ({
       text: said,
       ...(files.length > 0 ? { files } : {}),
+      ...(attached.length > 0 ? { skills: attached.map((id) => ({ id })) } : {}),
       ...(delivery ? { delivery } : {}),
     })
-    const shown = (files: PromptFile[], said: string): Record<string, unknown> => ({
-      ...body([], said),
+    const shown = (
+      files: PromptFile[],
+      said: string,
+      attached: readonly string[],
+    ): Record<string, unknown> => ({
+      ...body([], said, attached),
       ...(files.length > 0
         ? { files: files.map((file) => ({ name: file.name, inline: file.source !== undefined })) }
         : {}),
@@ -1409,36 +1480,47 @@ export class OpenCodeConnection implements AgentConnection {
       const id = admitted?.data?.id
       return typeof id === 'string' && MESSAGE_ID.test(id) ? { ...TURN, ref: id } : TURN
     }
-    try {
-      return refOf(
-        await this.call<Admitted>(
-          'POST',
-          `${route}/prompt`,
-          body(input.files, text),
-          shown(input.files, text),
-        ),
-      )
-    } catch (error) {
-      const linked = input.files.filter((file) => file.source === undefined)
-      const unread = (error as AgentRequestError).data as { tag?: string } | undefined
-      if (linked.length === 0 || unread?.tag !== 'InvalidRequestError') {
+    let files = input.files
+    let said = text
+    let droppedLinked = false
+    let refreshedSkills = false
+    for (;;) {
+      try {
+        return refOf(
+          await this.call<Admitted>(
+            'POST',
+            `${route}/prompt`,
+            body(files, said, skills),
+            shown(files, said, skills),
+          ),
+        )
+      } catch (error) {
+        const tag = ((error as AgentRequestError).data as { tag?: string } | undefined)?.tag
+        if (!refreshedSkills && skills.length > 0 && tag === 'SkillNotFoundError') {
+          // A skill removed since the folder offer was cached is dropped so the prompt still goes.
+          refreshedSkills = true
+          const fresh = await this.offer(session.cwd, true).catch(() => null)
+          const next = fresh ? mentionedSkillIds(input.text, fresh.skills, fresh.commands) : []
+          skills =
+            next.length === skills.length && next.every((id, index) => id === skills[index])
+              ? []
+              : next
+          continue
+        }
+        const linked = droppedLinked ? [] : files.filter((file) => file.source === undefined)
+        if (linked.length > 0 && tag === 'InvalidRequestError') {
+          // A linked file OpenCode cannot read goes as its path instead.
+          droppedLinked = true
+          files = files.filter((file) => file.source !== undefined)
+          said = withNamed(
+            said,
+            linked.map((file) => localPath(file.uri) ?? file.uri),
+          )
+          continue
+        }
         session.ahead = ahead
         throw error
       }
-      // A linked file OpenCode cannot read goes as its path instead.
-      const inline = input.files.filter((file) => file.source !== undefined)
-      const named = withNamed(
-        text,
-        linked.map((file) => localPath(file.uri) ?? file.uri),
-      )
-      return refOf(
-        await this.call<Admitted>(
-          'POST',
-          `${route}/prompt`,
-          body(inline, named),
-          shown(inline, named),
-        ),
-      )
     }
   }
 
@@ -1451,13 +1533,25 @@ export class OpenCodeConnection implements AgentConnection {
   private async run(
     session: Session,
     command: { name: string; text: string },
+    skills: readonly string[] = [],
+    retried = false,
   ): Promise<Sent | null> {
+    const body = skills.length > 0 ? { ...command, skills: skills.map((id) => ({ id })) } : command
     try {
-      await this.call('POST', `/api/session/${session.id}/command`, command)
+      await this.call('POST', `/api/session/${session.id}/command`, body)
     } catch (error) {
       const tag = ((error as AgentRequestError).data as { tag?: string } | undefined)?.tag
       if (tag === 'CommandExecutionError') return { turn: false, answer: (error as Error).message }
       if (tag === 'CommandNotFoundError') return null
+      if (!retried && skills.length > 0 && tag === 'SkillNotFoundError') {
+        const fresh = await this.offer(session.cwd, true).catch(() => null)
+        const next = fresh ? mentionedSkillIds(command.text, fresh.skills, fresh.commands) : []
+        const kept =
+          next.length === skills.length && next.every((id, index) => id === skills[index])
+            ? []
+            : next
+        return this.run(session, command, kept, true)
+      }
       throw error
     }
     return (await this.runsNothing(session)) ? { turn: false, answer: null } : TURN
@@ -1753,6 +1847,7 @@ export class OpenCodeConnection implements AgentConnection {
       case 'model.updated':
       case 'agent.updated':
       case 'command.updated':
+      case 'skill.updated':
       case 'provider.updated':
       case 'config.updated':
         this.refresh(event.location?.directory ?? null)

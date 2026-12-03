@@ -2,12 +2,17 @@
 
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  AgentAccount,
-  AgentUpdate,
-  LastTurn,
-  PlanLimit,
-  VersionMoveReason,
+import {
+  isPinnedSessionSortMode,
+  isSessionSortMode,
+  MAX_SESSION_ORDER,
+  type AgentAccount,
+  type AgentUpdate,
+  type LastTurn,
+  type PinnedSessionSortMode,
+  type PlanLimit,
+  type SessionSortMode,
+  type VersionMoveReason,
 } from '@shared/agent-host'
 import {
   GITHUB_PULL_REQUEST_URL,
@@ -127,6 +132,21 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
   }
 }
 
+/** Renames `from` to `to`, retrying briefly when Windows scanners or indexers hold a handle. */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
+  // On Windows a scanner or indexer can hold the target open for a moment.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (attempt >= 4 || !RETRYABLE.has(code)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
+    }
+  }
+}
+
 /** Writes to `<file>.tmp`, flushes it to disk and renames it over the file. */
 export async function writeFileAtomic(file: string, contents: string): Promise<void> {
   const tmp = `${file}.tmp`
@@ -139,26 +159,12 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
     } finally {
       await handle.close()
     }
+    await renameWithRetry(tmp, file)
+    notifyStorageWrite(file, true)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
     notifyStorageWrite(file, false, error)
     throw error
-  }
-  // On Windows a scanner or indexer can hold the target open for a moment.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(tmp, file)
-      notifyStorageWrite(file, true)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !RETRYABLE.has(code)) {
-        await rm(tmp, { force: true }).catch(() => {})
-        notifyStorageWrite(file, false, error)
-        throw error
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-    }
   }
 }
 
@@ -378,6 +384,8 @@ export interface ProjectRecord {
   pinnedAt?: number
   archivedAt?: number // when the user archived it; hidden from the sidebar while set
   order?: number // its place once the user moved a project on this host; earlier ones come first
+  sessionSort?: SessionSortMode
+  sessionOrder?: string[]
   worktree?: Partial<ProjectWorktreeSettings> // only what differs from the defaults
 }
 
@@ -402,6 +410,10 @@ export interface ProjectsFile {
   version: 1
   projects: ProjectRecord[]
   noProjectPinnedAt?: number // when the user pinned the No project group
+  noProjectSessionSort?: SessionSortMode
+  noProjectSessionOrder?: string[]
+  pinnedSessionSort?: PinnedSessionSortMode
+  pinnedSessionOrder?: string[]
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -454,6 +466,8 @@ export interface SessionRecord {
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
   model?: string // the model option as its last turn left it, which an estimate of the cache needs
+  /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
+  config?: Record<string, string | boolean>
   pinnedAt?: number // when the user pinned it, which orders the Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
@@ -787,13 +801,15 @@ export interface ReturnedFile {
   messages: { sessionId: string | null; content: UserContent[]; at: number }[]
 }
 
-/** One user session actively executing a turn when the host last snapshotted running state. */
+/** One recoverable session actively executing or waiting on background work when snapshotted. */
 export interface RunningSessionSnapshot {
   sessionId: string
   /** Epoch ms when the turn started, or when it was last recorded active. */
   startedAt: number
   /** True when the turn was awaiting user approval or input. */
   waitingForUser: boolean
+  /** True when the session was waiting on background tasks, timers, or subagents. */
+  waitingBackground?: boolean
 }
 
 /**
@@ -966,6 +982,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
         ]
       : []
     const icon = parseProjectIcon(item.icon)
+    const sessionOrder = parseSessionOrder(item.sessionOrder)
     projects.push({
       path: item.path,
       name: item.name,
@@ -981,14 +998,41 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       ...(Number.isSafeInteger(item.order) && (item.order as number) >= 0
         ? { order: item.order as number }
         : {}),
+      ...(isSessionSortMode(item.sessionSort) && item.sessionSort !== 'activity'
+        ? { sessionSort: item.sessionSort }
+        : {}),
+      ...(sessionOrder.length > 0 ? { sessionOrder } : {}),
       ...projectWorktreeOf(item.worktree),
     })
   }
+  const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
+  const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
   return {
     version: 1,
     projects,
     ...(isTime(data.noProjectPinnedAt) ? { noProjectPinnedAt: data.noProjectPinnedAt } : {}),
+    ...(isSessionSortMode(data.noProjectSessionSort) && data.noProjectSessionSort !== 'activity'
+      ? { noProjectSessionSort: data.noProjectSessionSort }
+      : {}),
+    ...(noProjectSessionOrder.length > 0 ? { noProjectSessionOrder } : {}),
+    ...(isPinnedSessionSortMode(data.pinnedSessionSort) && data.pinnedSessionSort !== 'pin'
+      ? { pinnedSessionSort: data.pinnedSessionSort }
+      : {}),
+    ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
   }
+}
+
+function parseSessionOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of value) {
+    if (!isString(entry) || entry === '' || seen.has(entry)) continue
+    seen.add(entry)
+    out.push(entry)
+    if (out.length >= MAX_SESSION_ORDER) break
+  }
+  return out
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
@@ -1196,6 +1240,17 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
       : [],
   )
   return earlier.length > 0 ? { earlier } : {}
+}
+
+function configValuesOf(value: unknown): { config?: Record<string, string | boolean> } {
+  if (!isRecord(value)) return {}
+  const config = Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string | boolean] =>
+        entry[0] !== '' && (typeof entry[1] === 'string' || typeof entry[1] === 'boolean'),
+    ),
+  )
+  return Object.keys(config).length > 0 ? { config } : {}
 }
 
 function outsideOf(value: unknown): { outside?: OutsideValues } {
@@ -1488,6 +1543,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
@@ -1909,6 +1965,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
   if (!isRecord(value)) return {}
   if (!isTime(value.at) || !INTERRUPTED_REASONS.has(value.reason)) return {}
   const waitingForUser = value.waitingForUser === true ? true : undefined
+  const waitingBackground = value.waitingBackground === true ? true : undefined
   const fromVersion =
     isString(value.fromVersion) && value.fromVersion !== '' && value.fromVersion.length <= 256
       ? value.fromVersion
@@ -1918,6 +1975,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       at: value.at,
       reason: value.reason as SessionInterruptedReason,
       ...(waitingForUser ? { waitingForUser } : {}),
+      ...(waitingBackground ? { waitingBackground } : {}),
       ...(fromVersion ? { fromVersion } : {}),
     },
   }
@@ -1945,15 +2003,18 @@ export function parseRunningSessionsFile(
       continue
     }
     const startedAt = isTime(item.startedAt) ? item.startedAt : updatedAt
+    const waitingBackground = item.waitingBackground === true ? true : undefined
     const existing = byId.get(item.sessionId)
     if (existing) {
       if (item.waitingForUser) existing.waitingForUser = true
+      if (waitingBackground) existing.waitingBackground = true
       if (startedAt > existing.startedAt) existing.startedAt = startedAt
     } else if (byId.size < RUNNING_SESSIONS_MAX) {
       byId.set(item.sessionId, {
         sessionId: item.sessionId,
         startedAt,
         waitingForUser: item.waitingForUser,
+        ...(waitingBackground ? { waitingBackground: true } : {}),
       })
     }
   }

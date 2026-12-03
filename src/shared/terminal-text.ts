@@ -7,7 +7,22 @@ const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g
 const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g
 const ESCAPE = /\x1b[@-Z\\-_]?/g
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
+const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+const LOCAL_URL =
+  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?!\d)(?:[/?#][^\s"'<>`\x00-\x1f\x7f]*)?/gi
 /* eslint-enable no-control-regex */
+const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]+$/
+
+/**
+ * The last address on this computer with a port in a terminal's output, such as a dev server's
+ * `http://localhost:5173/`. An address on 0.0.0.0, every interface, opens as localhost.
+ */
+export function findLocalUrl(text: string): string | null {
+  let found: string | null = null
+  for (const match of text.replace(ESCAPES, '').matchAll(LOCAL_URL)) found = match[0]
+  if (!found) return null
+  return found.replace(TRAILING_PUNCTUATION, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost')
+}
 
 /** One line as it ends up on screen: a carriage return starts it over, a backspace erases. */
 function settle(line: string): string {

@@ -1116,6 +1116,78 @@ describe('pairing', () => {
     expect(await pairingCode(paired!.opened.channel.handshakeHash)).toBe(asked.code)
     paired!.opened.channel.close()
   })
+
+  it('aborts an in-flight pairing cleanly without reporting failure and allows a fresh challenge to pair', async () => {
+    const t = await setup()
+    t.pairing.open(1)
+    const firstWaiting = await t.until(1, 'waiting')
+    if (firstWaiting.state !== 'waiting') throw new Error('Expected waiting state')
+    const firstPayload = parsePairingLink(firstWaiting.link)!
+    const clientKey = await generateKeyPair()
+
+    const firstProgress: PairProgress[] = []
+    const abortFirst = new AbortController()
+    let firstHostClosed = false
+
+    const firstAttempt = pair(
+      {
+        dial: async () => {
+          const [deviceEnd, hostEnd] = memoryTransports()
+          hostEnd.onClose(() => {
+            firstHostClosed = true
+          })
+          t.server.accept(hostEnd)
+          return deviceEnd
+        },
+        payload: firstPayload,
+        key: clientKey,
+        client: { kind: 'web', version: '1.0.0', platform: 'macOS' },
+        device: { name: 'Edge · Windows', model: 'Edge' },
+        signal: abortFirst.signal,
+      },
+      (state) => firstProgress.push(state),
+    )
+
+    await t.until(1, 'confirm')
+    await expect.poll(() => firstProgress.some((state) => state.state === 'waiting')).toBe(true)
+
+    abortFirst.abort()
+    expect(await firstAttempt).toBeNull()
+    expect(firstHostClosed).toBe(true)
+    expect(firstProgress.some((state) => state.state === 'failed')).toBe(false)
+
+    // Starting a new host pairing challenge succeeds with normal host confirmation.
+    t.pairing.open(2)
+    const secondWaiting = await t.until(2, 'waiting')
+    if (secondWaiting.state !== 'waiting') throw new Error('Expected waiting state')
+    const secondPayload = parsePairingLink(secondWaiting.link)!
+    const secondProgress: PairProgress[] = []
+    const secondAttempt = pair(
+      {
+        dial: async () => {
+          const [deviceEnd, hostEnd] = memoryTransports()
+          t.server.accept(hostEnd)
+          return deviceEnd
+        },
+        payload: secondPayload,
+        key: clientKey,
+        client: { kind: 'web', version: '1.0.0', platform: 'macOS' },
+        device: { name: 'Edge · Windows', model: 'Edge' },
+      },
+      (state) => secondProgress.push(state),
+    )
+
+    const secondConfirm = await t.until(2, 'confirm')
+    if (secondConfirm.state !== 'confirm') throw new Error('Expected confirm state')
+    await expect
+      .poll(() => secondProgress.find((state) => state.state === 'waiting'))
+      .toEqual({ state: 'waiting', code: secondConfirm.code })
+
+    t.pairing.answer(2, { add: true, name: 'Edge · Windows' })
+    const paired = await secondAttempt
+    expect(paired).not.toBeNull()
+    paired!.opened.channel.close()
+  })
 })
 
 const LAPTOP_HELLO = {

@@ -73,9 +73,10 @@ import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { forgetSite } from '@renderer/features/session/link-open'
 import { terminalFontStack } from '@renderer/features/terminal/font-stack'
 import { errorMessage } from '@renderer/lib/host'
+import { useHostPlatform } from '@renderer/lib/host-platform'
 import { systemLocale } from '@renderer/lib/i18n'
 import { basename } from '@renderer/lib/format'
-import { formatShortcut, hostPlatform, isMac, isWeb, isWindows } from '@renderer/lib/platform'
+import { formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -1092,6 +1093,7 @@ export function CloseSidePanelWithLastTab({ label }: { label: string }) {
 export function ShellPicker() {
   const { t } = useTranslation('settings')
   const { api } = useHostScope()
+  const hostIsWindows = useHostPlatform() === 'win32'
   const shellPath = useSettings().terminal.shellPath
   const [apply, error] = useApply()
   const [pickError, setPickError] = useState<string | null>(null)
@@ -1104,8 +1106,8 @@ export function ShellPicker() {
     }
   }
   // A program's name is mono; "Login shell" is a label and stays in the interface font.
-  const isProgram = !!shellPath || isWindows
-  const program = isWindows ? 'PowerShell' : t('terminal.shell.loginShell')
+  const isProgram = !!shellPath || hostIsWindows
+  const program = hostIsWindows ? 'PowerShell' : t('terminal.shell.loginShell')
   return (
     <>
       <ControlError error={error ?? pickError} />
@@ -1278,6 +1280,7 @@ export function WorktreeLocation() {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const other = useOtherHost(hostId)
+  const targetPlatform = useHostPlatform()
   const root = useSettings().git.worktreeRoot
   const [apply, error] = useApply()
   const [pickError, setPickError] = useState<string | null>(null)
@@ -1287,11 +1290,12 @@ export function WorktreeLocation() {
       let path: string | null
       if (hostId === null && !isWeb) path = await window.kettu.dialogs.openProject()
       else {
-        const platform = hostId === null ? hostPlatform() : (other?.platform ?? 'linux')
         path = await askHostPath({
           purpose: 'worktreeRoot',
-          initial: root ?? homeStart(platform),
-          ...(hostId === null ? {} : { on: { hostId, name: other?.name ?? '', platform } }),
+          initial: root ?? homeStart(targetPlatform),
+          ...(hostId === null
+            ? {}
+            : { on: { hostId, name: other?.name ?? '', platform: targetPlatform } }),
         })
       }
       if (path) apply({ git: { worktreeRoot: path } })

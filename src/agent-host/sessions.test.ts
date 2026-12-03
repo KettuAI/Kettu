@@ -14,6 +14,7 @@ import type { SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
 import {
   AgentRequestError,
+  type AgentConnection,
   type OwnTitles,
   type SessionOptions,
   type SessionTarget,
@@ -929,6 +930,8 @@ describe('answering a problem report', () => {
       subagent: null,
       context: null,
       sideChat: null,
+      speed: null,
+      lastRequest: null,
     },
     entries: [
       {
@@ -5439,7 +5442,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         name: 'Live Bot',
         handle: 'livebot',
         description: '',
-        avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
         agentId: 'claude-code',
         model: null,
         effort: null,
@@ -5689,7 +5692,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
       name: 'Dev Manager',
       handle: 'dev',
       description: 'Coordinates sessions.',
-      avatar: { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const },
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
       model: null,
       effort: null,
       grants: [{ kind: 'computer' as const, hostId: null, level: 'write' as const }],
@@ -6444,6 +6447,258 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         streaming: false,
       },
     ])
+  })
+
+  it('drops echoed side-chat instruction text from fork and native suggestion routes', async () => {
+    const repo = path.join(dir, 'repo-side-echo')
+    await mkdir(repo, { recursive: true })
+    let target: SessionTarget | null = null
+    let collectedPrompt = ''
+    let removedFork = false
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: (_acpId: string, next: SessionTarget) => {
+        target = next
+      },
+      unregister: () => {
+        target = null
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-main', config: [] }),
+      forkSession: async () => ({ sessionId: 'acp-fork', config: [] }),
+      collect: async (_sessionId: string, prompt: string) => {
+        collectedPrompt = prompt
+        // Simulates an agent that quotes the first line of the fork prompt (side-chat instructions).
+        return [`> ${prompt.split('\n')[0]}\n\nHere is a full reply.`]
+      },
+      removeHidden: async () => {
+        removedFork = true
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'opencode' as const,
+      kettu: true,
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          forkSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'OpenCode',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, settings: { promptSuggestions: true } })
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'opencode',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Check the tests' }],
+    })
+    await vi.waitFor(() => expect(removedFork).toBe(true))
+    expect(collectedPrompt).toContain('You are in a side conversation, not the main thread.')
+    expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
+
+    // Native suggestion effects carrying side-chat instruction text are dropped too.
+    target!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'suggestion',
+          text: 'You are in a side conversation, not the main thread. The user asks a quick question beside the session; its main agent keeps working and is not interrupted.',
+        },
+      ],
+    })
+    expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
+  })
+
+  it('degrades silently and logs only when a suggestion fork fails or times out, while keeping real fork errors intact', async () => {
+    const repo = path.join(dir, 'repo-silent-suggest-fork')
+    await mkdir(repo, { recursive: true })
+    const diagnostics = new Diagnostics()
+    const attentions: Array<{ sessionId: string; kind: string; title: string; body: string }> = []
+    const authRequired = vi.fn()
+    const ensureReady = vi.fn()
+    const resumeSession = vi.fn(async () => ({ config: [] }))
+    const forkSignals: Array<AbortSignal | undefined> = []
+    let forkMode: 'timeout' | 'auth' | 'hang' | 'real-fail' = 'timeout'
+    const releaseHungFork = {
+      resolve: null as ((value: { sessionId: string; config: never[] }) => void) | null,
+    }
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'pi-main', config: [] }),
+      resumeSession,
+      forkSession: vi.fn(async (_sessionId: string, _cwd: string, options?: SessionOptions) => {
+        forkSignals.push(options?.signal)
+        if (forkMode === 'timeout') {
+          throw new AgentRequestError('agent_error', 'pi did not answer get_state within 60 s')
+        }
+        if (forkMode === 'auth') {
+          throw new AgentRequestError('auth_required', 'Sign in required')
+        }
+        if (forkMode === 'real-fail') {
+          throw new AgentRequestError('agent_error', 'pi did not answer get_state within 60 s')
+        }
+        return new Promise<{ sessionId: string; config: never[] }>((resolve) => {
+          releaseHungFork.resolve = resolve
+        })
+      }),
+      collect: async () => ['unused'],
+      removeHidden: vi.fn(async () => {}),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'pi' as const,
+      kettu: true,
+      init: {
+        version: '1.6.1',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    ensureReady.mockResolvedValue(runtime)
+    const agents = {
+      has: () => true,
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        diagnostics,
+        settings: { promptSuggestions: true },
+        events: {
+          attention: (sessionId, kind, title, body) => {
+            attentions.push({ sessionId, kind, title, body })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Suggestion fork get_state timeout logs at info only, with zero error notices or state corruption.
+    const created = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run checks' }],
+    })
+    await vi.waitFor(() =>
+      expect(
+        diagnostics
+          .logEntries()
+          .some(
+            (entry) =>
+              entry.level === 'info' &&
+              entry.message.includes(`No next-message suggestion from a fork of ${created.id}`) &&
+              entry.message.includes('get_state'),
+          ),
+      ).toBe(true),
+    )
+    const snapAfterTimeout = await sessions.snapshot(created.id)
+    expect(snapAfterTimeout.session.status).toBe('ready')
+    expect(snapAfterTimeout.session.error).toBeNull()
+    expect(snapAfterTimeout.session.suggestion ?? null).toBeNull()
+    expect(snapAfterTimeout.entries.filter((e) => e.kind === 'notice')).toEqual([])
+    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
+    expect(authRequired).not.toHaveBeenCalled()
+    expect(resumeSession).not.toHaveBeenCalled()
+    // ensureReady was only called for session create, not for background suggestByFork.
+    const ensureReadyAfterCreate = ensureReady.mock.calls.length
+
+    // 2. Suggestion fork auth_required error also degrades silently without marking agent auth_required.
+    forkMode = 'auth'
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Second turn' }])
+    await vi.waitFor(() =>
+      expect(
+        diagnostics
+          .logEntries()
+          .some((entry) => entry.level === 'info' && entry.message.includes('Sign in required')),
+      ).toBe(true),
+    )
+    expect(authRequired).not.toHaveBeenCalled()
+    expect(ensureReady.mock.calls.length).toBe(ensureReadyAfterCreate)
+    expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+    expect((await sessions.snapshot(created.id)).session.error).toBeNull()
+    expect(
+      (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'notice'),
+    ).toEqual([])
+    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
+
+    // 3. Sending a new prompt while a suggestion fork is booting aborts its signal immediately with no log noise.
+    forkMode = 'hang'
+    const logCountBeforeHang = diagnostics.logEntries().length
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Third turn' }])
+    await vi.waitFor(() => expect(forkSignals).toHaveLength(3))
+    const hungSignal = forkSignals[2]
+    expect(hungSignal?.aborted).toBe(false)
+    forkMode = 'timeout'
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Fourth turn interrupts hung fork' }])
+    expect(hungSignal?.aborted).toBe(true)
+    // Late resolution of the cancelled fork is cleaned up silently.
+    releaseHungFork.resolve?.({ sessionId: 'late-suggest-fork', config: [] })
+    await vi.waitFor(() =>
+      expect(connection.removeHidden).toHaveBeenCalledWith(
+        'late-suggest-fork',
+        expect.any(Function),
+      ),
+    )
+    expect(
+      diagnostics
+        .logEntries()
+        .slice(logCountBeforeHang)
+        .every((e) => e.level === 'info'),
+    ).toBe(true)
+    expect(
+      (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'notice'),
+    ).toEqual([])
+    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
+
+    // 4. Real user-initiated fork errors still reject cleanly.
+    forkMode = 'real-fail'
+    await expect(sessions.fork(created.id)).rejects.toThrow(
+      /pi did not answer get_state within 60 s/,
+    )
   })
 })
 
@@ -7761,7 +8016,8 @@ describe('SessionManager workflow model inheritance', () => {
     })
 
     // Reloaded/closed source session restores both model and effort from the persisted thread,
-    // and still falls back to record.model if the thread store is unavailable.
+    // and still preserves both via persisted record.config even when the thread store is
+    // unavailable (falling back to record.model for legacy records without record.config).
     sessions.shutdown()
     await sessions.flush()
     const { sessions: reloaded } = manager({}, { agents, options: optionsStore, threads })
@@ -7774,6 +8030,7 @@ describe('SessionManager workflow model inheritance', () => {
     await withoutThreads.load()
     expect(await withoutThreads.workflowOptions(main.id, 'claude-code')).toEqual({
       model: 'opus',
+      effort: 'high',
     })
     expect(await reloaded.workflowOptions('missing-session', 'claude-code')).toEqual({})
     await optionsStore.flush()
@@ -10891,5 +11148,635 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
       prompt: [{ type: 'text', text: 'Normal work' }],
     })
     expect(added).toEqual([normalProject])
+  })
+})
+
+describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
+  it('adopts a matching in-flight sessions.prepare on the same port instead of spawning a second session', async () => {
+    const repo = path.join(dir, 'repo-adopt')
+    await mkdir(repo, { recursive: true })
+
+    let releaseNewSession: (() => void) | null = null
+    let sessionSeq = 0
+    const setConfigCalls: Array<{ id: string; value: string | boolean }> = []
+    const promptCalls: Array<{ sessionId: string; text: string }> = []
+    const baseConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'sonnet',
+        choices: [
+          { value: 'sonnet', name: 'Sonnet' },
+          { value: 'opus', name: 'Opus' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Auto-edit' },
+        ],
+      },
+    ]
+    const newSession = vi.fn(async () => {
+      sessionSeq += 1
+      if (sessionSeq === 1) {
+        await new Promise<void>((resolve) => {
+          releaseNewSession = resolve
+        })
+      }
+      return { sessionId: `acp-prep-${sessionSeq}`, config: baseConfig }
+    })
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => {
+        setConfigCalls.push({ id, value })
+        return baseConfig.map((opt) => (opt.id === id ? { ...opt, value: String(value) } : opt))
+      }),
+      prompt: vi.fn(async (sessionId: string, prompt: Array<{ type: string; text?: string }>) => {
+        const text = prompt
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text ?? '')
+          .join('')
+        promptCalls.push({ sessionId, text })
+        return { stopReason: 'end_turn' as const }
+      }),
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          deleteSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    // Start preparing in the background (still blocked inside newSession).
+    const preparePromise = sessions.prepare({ agentId: 'claude-code', projectPath: repo }, 'win-1')
+    await vi.waitFor(() => expect(releaseNewSession).not.toBeNull())
+
+    // User clicks Send on the same port before prepare has answered (so preparedId is omitted),
+    // with a changed model option picked while the prepared session was opening.
+    const createPromise = sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { model: 'opus', mode: 'default' },
+        prompt: [{ type: 'text', text: 'First message' }],
+      },
+      'win-1',
+    )
+
+    releaseNewSession!()
+    const [preparedSummary, createdSummary] = await Promise.all([preparePromise, createPromise])
+
+    // Only one ACP session was opened and adopted; only the changed option (model=opus) was applied.
+    expect(newSession).toHaveBeenCalledTimes(1)
+    expect(createdSummary.id).toBe(preparedSummary.id)
+    expect(createdSummary.prepared).toBeUndefined()
+    expect(preparedSummary.prepared).toBeUndefined()
+    expect(setConfigCalls).toEqual([{ id: 'model', value: 'opus' }])
+    await vi.waitFor(() =>
+      expect(promptCalls).toContainEqual({
+        sessionId: 'acp-prep-1',
+        text: 'First message',
+      }),
+    )
+  })
+
+  it('starts a fresh session when implicit adoption has incompatible fullAccess mode', async () => {
+    const repo = path.join(dir, 'repo-full-access')
+    await mkdir(repo, { recursive: true })
+
+    let sessionSeq = 0
+    const modeConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const newSession = vi.fn(async () => {
+      sessionSeq += 1
+      return { sessionId: `acp-fa-${sessionSeq}`, config: modeConfig }
+    })
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      setConfigOption: vi.fn(async (_sid: string, _id: string, value: string | boolean) =>
+        modeConfig.map((opt) => ({ ...opt, value: String(value) })),
+      ),
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          deleteSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const prep = await sessions.prepare({ agentId: 'claude-code', projectPath: repo }, 'win-1')
+    const created = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { mode: 'bypassPermissions' },
+      },
+      'win-1',
+    )
+
+    expect(newSession).toHaveBeenCalledTimes(2)
+    expect(created.id).not.toBe(prep.id)
+  })
+})
+
+describe('persisted output speed and lastRequest (#3850)', () => {
+  it('persists output speed and completed lastRequest in SQLite across restart, preserves prior lastRequest mid-stream, and clears them on compaction and takeover', async () => {
+    const repo = path.join(dir, 'repo-metrics-persist')
+    await mkdir(repo, { recursive: true })
+
+    const dbFile = path.join(dir, 'threads.db')
+    const db = ThreadDb.open(
+      dbFile,
+      () => {},
+      () => Date.now(),
+    )
+    const threads: Partial<ThreadStore> = {
+      page: async (sessionId, before, from, images) =>
+        db.page(sessionId, before ?? null, from, images),
+      tail: async (sessionId, from, images) => db.tail(sessionId, from, images),
+      load: async (sessionId) => db.load(sessionId),
+      write: async (sessionId, change) => db.write(sessionId, change),
+      origins: async (sessionId) => db.origins(sessionId),
+      putOrigin: async (sessionId, origin) => db.putOrigin(sessionId, origin),
+    }
+
+    const speedTurn1 = {
+      last: { tokens: 200, ms: 2_000, approx: false, firstTokenMs: 300 },
+      recent: [{ rate: 100, approx: false }],
+      turn: { since: 1_000, tokens: 200, ms: 2_000, requests: 1, approx: 0 },
+      session: { tokens: 200, ms: 2_000, requests: 1, approx: 0 },
+    }
+    const lastRequestTurn1 = {
+      at: 1_000,
+      input: 1_000,
+      cacheRead: 9_000,
+      cacheWrite: 0,
+      output: 200,
+      ms: 2_300,
+    }
+    const speedTurn2 = {
+      last: { tokens: 300, ms: 2_000, approx: false, firstTokenMs: 250 },
+      recent: [
+        { rate: 100, approx: false },
+        { rate: 150, approx: false },
+      ],
+      turn: { since: 5_000, tokens: 300, ms: 2_000, requests: 1, approx: 0 },
+      session: { tokens: 500, ms: 4_000, requests: 2, approx: 0 },
+    }
+    const lastRequestTurn2 = {
+      at: 5_000,
+      input: 500,
+      cacheRead: 9_500,
+      cacheWrite: 0,
+      output: 300,
+      ms: 2_250,
+    }
+
+    let target: SessionTarget | null = null
+    let turn = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: (_id: string, next: SessionTarget) => {
+        target = next
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'pi-metrics-1', config: [] }),
+      resumeSession: async () => ({ sessionId: 'pi-metrics-1', config: [] }),
+      closeSession: async () => {},
+      prompt: async () => {
+        turn += 1
+        if (turn === 1) {
+          target!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'a:1',
+                  markdown: 'First reply',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+              {
+                op: 'session.update',
+                changes: {
+                  usage: { used: 10_200, size: 200_000, cost: null, tokens: null },
+                  speed: speedTurn1,
+                  lastRequest: lastRequestTurn1,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }
+        if (turn === 2) {
+          // Verify fill() restored Turn 1 speed and lastRequest before Turn 2 runs.
+          expect(target!.context().thread.session.speed).toEqual(speedTurn1)
+          expect(target!.context().thread.session.lastRequest).toEqual(lastRequestTurn1)
+          // Emit an in-flight request (output: null) and verify checkpoint keeps Turn 1's completed request.
+          target!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'a:2',
+                  markdown: 'Streaming',
+                  attachments: [],
+                  streaming: true,
+                },
+              },
+              {
+                op: 'session.update',
+                changes: {
+                  usage: { used: 10_500, size: 200_000, cost: null, tokens: null },
+                  lastRequest: {
+                    at: 5_000,
+                    input: 500,
+                    cacheRead: 9_500,
+                    cacheWrite: 0,
+                    output: null,
+                    ms: null,
+                  },
+                },
+              },
+            ],
+            effects: [],
+          })
+          await new Promise((resolve) => setTimeout(resolve, 40))
+          expect(db.page(createdId, null)?.session.lastRequest).toEqual(lastRequestTurn1)
+
+          target!.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  speed: speedTurn2,
+                  lastRequest: lastRequestTurn2,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }
+        if (turn === 3) {
+          // Turn 3: compaction clears lastRequest while keeping speed.
+          target!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: { kind: 'compaction', id: 'c:1', status: 'completed', summary: 'Compacted' },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }
+        // Turn 4 (after agent switch): returns with no speed/lastRequest to verify takeover cleared them.
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: (agentId: AgentId) => (agentId === 'pi' ? 'Pi' : 'Codex'),
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    let createdId = ''
+    try {
+      const first = manager({}, { agents, threads, timings: { checkpointMs: 10 } })
+      await first.sessions.load()
+      const created = await first.sessions.create({
+        agentId: 'pi',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Turn 1' }],
+      })
+      createdId = created.id
+      await vi.waitFor(async () => {
+        const snap = await first.sessions.snapshot(createdId)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.session.speed).toEqual(speedTurn1)
+        expect(snap.session.lastRequest).toEqual(lastRequestTurn1)
+      })
+      first.sessions.shutdown()
+      await first.sessions.flush()
+
+      // Simulate restart with a fresh SessionManager reading from the same SQLite ThreadDb.
+      const second = manager({}, { agents, threads, timings: { checkpointMs: 10 } })
+      await second.sessions.load()
+      const reopened = await second.sessions.open(createdId)
+      expect(reopened.session.status).toBe('closed')
+      expect(reopened.session.speed).toEqual(speedTurn1)
+      expect(reopened.session.lastRequest).toEqual(lastRequestTurn1)
+
+      // Reviving and sending Turn 2 preserves prior metrics, skips in-flight writes, and persists updated metrics.
+      await second.sessions.prompt(createdId, [{ type: 'text', text: 'Turn 2' }])
+      await vi.waitFor(async () => {
+        const snap = await second.sessions.snapshot(createdId)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.session.speed).toEqual(speedTurn2)
+        expect(snap.session.lastRequest).toEqual(lastRequestTurn2)
+      })
+      await vi.waitFor(() => {
+        const stored = db.page(createdId, null)?.session
+        expect(stored?.speed).toEqual(speedTurn2)
+        expect(stored?.lastRequest).toEqual(lastRequestTurn2)
+      })
+
+      // Compaction clears persisted lastRequest while keeping speed.
+      await second.sessions.prompt(createdId, [{ type: 'text', text: '/compact' }])
+      await vi.waitFor(() => {
+        const stored = db.page(createdId, null)?.session
+        expect(stored?.lastRequest).toBeNull()
+        expect(stored?.speed).toEqual(speedTurn2)
+      })
+
+      // Switching agents clears both persisted speed and lastRequest.
+      await second.sessions.switchAgent({
+        sessionId: createdId,
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'Continue with Codex' }],
+      })
+      await vi.waitFor(async () => {
+        const snap = await second.sessions.snapshot(createdId)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.session.speed).toBeUndefined()
+        expect(snap.session.lastRequest).toBeUndefined()
+      })
+      await vi.waitFor(() => {
+        const stored = db.page(createdId, null)?.session
+        expect(stored?.speed).toBeNull()
+        expect(stored?.lastRequest).toBeNull()
+      })
+      second.sessions.shutdown()
+      await second.sessions.flush()
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('sessions.stopTask capability routing', () => {
+  it('routes process_tree, ask_agent, and none without requiring taskOutput', async () => {
+    const repo = path.join(dir, 'repo-stop-task-routing')
+    await mkdir(repo, { recursive: true })
+    const stopCalls: { acpId: string; taskId: string }[] = []
+    const promptCalls: { acpId: string; blocks: unknown }[] = []
+    const targets = new Map<string, SessionTarget>()
+
+    const conn: AgentConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      initialize: async () => ({
+        name: 'Antigravity',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: false,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      }),
+      authenticate: async () => {},
+      logout: async () => {},
+      newSession: async () => ({ sessionId: 'acp-agy-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: 'acp-agy-fork', config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (id, target) => {
+        targets.set(id, target)
+      },
+      unregister: (id) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      rootOf: (id) => id,
+      prompt: async (acpId, blocks) => {
+        promptCalls.push({ acpId, blocks })
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => 'promptRequired',
+      cancel: async () => {},
+      // 仅提供 stopTask 与 cancelTaskPrompt，不提供 taskOutput（与 Antigravity ACP v1 一致）
+      stopTask: async (acpId, taskId) => {
+        stopCalls.push({ acpId, taskId })
+      },
+      cancelTaskPrompt: (_acpId, taskId) =>
+        taskId === 'sched-1' ? 'Cancel TaskId conv-1/task-99 via manage_task kill.' : null,
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Antigravity',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    const created = await sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await sessions.open(created.id)
+    const target = targets.get('acp-agy-1')!
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'proc-1',
+              kind: 'shell',
+              title: 'Dev server',
+              command: 'pnpm dev',
+              status: 'running',
+              startedAt: 1_000,
+              endedAt: null,
+              summary: null,
+              entryId: 't:proc-1',
+              stopCapability: 'process_tree',
+              outputReadable: false,
+            },
+            {
+              id: 'sched-1',
+              kind: 'monitor',
+              title: 'Check CI',
+              command: 'Timer: 5m',
+              status: 'running',
+              startedAt: 1_100,
+              endedAt: null,
+              summary: null,
+              entryId: 't:sched-1',
+              stopCapability: 'ask_agent',
+              outputReadable: false,
+              schedule: { mode: 'timer', durationSeconds: 300, fireAt: 301_100 },
+            },
+            {
+              id: 'unsupported-1',
+              kind: 'shell',
+              title: 'Readonly task',
+              command: 'cargo test',
+              status: 'running',
+              startedAt: 1_200,
+              endedAt: null,
+              summary: null,
+              stopCapability: 'none',
+              outputReadable: false,
+            },
+          ],
+        },
+      ],
+    })
+
+    // 1. process_tree 任务可直接调用 connection.stopTask，即使连接未实现 taskOutput。
+    await sessions.stopTask(created.id, 'proc-1')
+    expect(stopCalls).toEqual([{ acpId: 'acp-agy-1', taskId: 'proc-1' }])
+    await expect(sessions.taskOutput(created.id, 'proc-1')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+
+    // 2. ask_agent 任务不调用 connection.stopTask，而是以 Kettu 系统消息发送取消指令。
+    await sessions.stopTask(created.id, 'sched-1')
+    expect(stopCalls).toHaveLength(1)
+    await vi.waitFor(() => expect(promptCalls).toHaveLength(1))
+    expect(promptCalls[0]).toMatchObject({
+      acpId: 'acp-agy-1',
+      blocks: [{ type: 'text', text: 'Cancel TaskId conv-1/task-99 via manage_task kill.' }],
+    })
+
+    // 3. none 任务立即被主机拒绝，避免静默无反应。
+    await expect(sessions.stopTask(created.id, 'unsupported-1')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    sessions.shutdown()
   })
 })

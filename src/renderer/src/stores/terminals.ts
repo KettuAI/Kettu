@@ -3,8 +3,16 @@ import { create } from 'zustand'
 import { IDLE_CONTROL, type ActiveControl } from '@shared/control'
 import type { PortConnectionState } from '@shared/port-rpc'
 import type { TerminalCommand, TerminalEvent, TerminalInfo } from '@shared/terminal-host'
+import { findLocalUrl } from '@shared/terminal-text'
 import { emitAppEvent } from '@renderer/app/events'
-import { errorCode, errorMessage, terminalHost, terminals, terminalsAt } from '@renderer/lib/host'
+import {
+  errorCode,
+  errorMessage,
+  notifyTerminal,
+  terminalHost,
+  terminals,
+  terminalsAt,
+} from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import {
@@ -191,7 +199,7 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
           // A host from before tab names sends none, so the name given in this window stays.
           name: info.name !== undefined ? info.name : (previous?.name ?? null),
           namedBy: info.namedBy !== undefined ? info.namedBy : (previous?.namedBy ?? null),
-          localUrl: previous?.localUrl ?? null,
+          localUrl: info.localUrl !== undefined ? info.localUrl : (previous?.localUrl ?? null),
         },
       },
       active: s.active[panel] ? s.active : { ...s.active, [panel]: info.id },
@@ -399,26 +407,14 @@ function unsplit(s: TerminalsStore, panel: string): Pick<TerminalsStore, 'split'
   return { split, focusedSide }
 }
 
-// eslint-disable-next-line no-control-regex
-const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
-const LOCAL_URL =
-  // eslint-disable-next-line no-control-regex
-  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?!\d)(?:[/?#][^\s"'<>`\x00-\x1f\x7f]*)?/gi
-const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]+$/
+export { findLocalUrl }
 
 /**
- * The last address on this computer with a port in a terminal's output, such as a dev server's
- * `http://localhost:5173/`. An address on 0.0.0.0, every interface, opens as localhost.
+ * Fallback URL scan for older remote hosts that do not report `localUrl` in `TerminalInfo`.
+ * Local terminals scan in the terminal host off the renderer main thread.
  */
-export function findLocalUrl(text: string): string | null {
-  let found: string | null = null
-  for (const match of text.replace(ESCAPES, '').matchAll(LOCAL_URL)) found = match[0]
-  if (!found) return null
-  return found.replace(TRAILING_PUNCTUATION, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost')
-}
-
-/** Notes the local address a terminal prints; most output has no `://` and costs a few scans. */
 function scanForLocalUrl(id: string, data: string): void {
+  if (terminalHost(id) === null) return
   const tail = urlTails.get(id) ?? ''
   urlTails.set(id, data.length >= URL_TAIL ? data.slice(-URL_TAIL) : (tail + data).slice(-URL_TAIL))
   const seam = tail.slice(-2) + data.slice(0, 2)
@@ -444,9 +440,7 @@ export function takeTerminalEvent(event: TerminalEvent): void {
         return
       }
       // Nobody draws it: acknowledge at once so the process keeps running, and mark the tab.
-      void terminals('terminals.ack', { id: event.id, chars: event.data.length }).catch(
-        () => undefined,
-      )
+      notifyTerminal('terminals.ack', { id: event.id, chars: event.data.length })
       const t = useTerminalsStore.getState().byId[event.id]
       if (t && !t.activity) {
         useTerminalsStore.setState((s) => ({

@@ -951,6 +951,75 @@ li[data-row-exit='dust'] > * {
 .kettu-bots-split {
   height: 6px;
 }
+/* A Bot's row: a 28 px avatar beside its name and a line of what it does now. */
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item {
+  height: 46px;
+  padding-block: 0;
+  gap: 10px;
+}
+.kettu-bot-row > .ui-as-chat-row__tools {
+  top: 50%;
+  translate: 0 -50%;
+}
+.kettu-bot-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+}
+.kettu-bot-row__name {
+  flex: 0 1 auto;
+}
+.kettu-bot-row__sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kettu-bot-row__part {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-bot-row__part--title {
+  flex: 0 1 auto;
+}
+.kettu-bot-row__part[data-tone='attention'] {
+  color: var(--attention);
+}
+.kettu-bot-row__part[data-tone='danger'] {
+  color: var(--danger);
+}
+.kettu-bot-row__marked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-bot-row__mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+.kettu-bot-row__sep {
+  flex: none;
+  opacity: 0.7;
+}
+.kettu-bot-row__avatar--dim {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+.kettu-bot-row[data-away] :is(.kettu-bot-row__name, .kettu-bot-row__sub) {
+  color: var(--faint);
+}
 /* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
    at least 260 px. */
 .kettu-account .ui-pmc.kettu-account__card {
@@ -1573,8 +1642,8 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] .kettu-pane-area[data-glide] .kp-glide-wing-clip {
   display: none !important;
 }
-/* The row: as tall as a session's top bar, whose line it continues, and padded as that bar is on
-   the right so the side panel's button sits where the bar's does. */
+/* Panel header: plain title heads keep --top-bar; tab-strip heads (.kp-head--tabs) form a
+   compact 38 px browser-style tab well whose active tab merges seamlessly into the body below. */
 .kp-head {
   position: relative;
   display: flex;
@@ -1598,6 +1667,33 @@ li[data-row-exit='dust'] > * {
 .kp-head--dock {
   height: 38px;
   padding: 0 8px;
+}
+.kp-head--tabs {
+  --kp-tab-r: 8px;
+  --kp-tab-top: 4px;
+  --kp-tab-mask-l: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M0 10 A10 10 0 0 0 10 0 L10 10 Z' fill='%23000'/%3E%3C/svg%3E");
+  --kp-tab-mask-r: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M0 0 A10 10 0 0 0 10 10 L0 10 Z' fill='%23000'/%3E%3C/svg%3E");
+  align-items: stretch;
+  gap: 0;
+  z-index: 2;
+  height: 38px;
+  padding: 0 8px 0 0;
+  background: var(--pane-tab-well);
+}
+.kp-head--tabs::after {
+  z-index: 1;
+  background: var(--pane-tab-seam);
+}
+.kp-head--tabs.kp-head--dock {
+  height: 38px;
+  padding: 0 8px 0 0;
+}
+/* When maximized into the window's top-left corner, keep --top-bar height so traffic lights and
+   corner controls remain centered inside the well while tabs still anchor flush to the bottom. */
+.kp-head--tabs.kp-head--cornered {
+  --kp-tab-top: 14px;
+  height: var(--top-bar);
+  padding-left: var(--corner-inset);
 }
 
 /* Main session column with an optional bottom-docked terminal below the session sheet. */
@@ -1688,6 +1784,55 @@ li[data-row-exit='dust'] > * {
 /* The side panel's button, drawn as the top bar's is while the panel is closed. */
 .kp-head__toggle[aria-pressed='true'] {
   background: var(--bg-selected);
+}
+.kp-head--tabs .kp-head__main {
+  align-items: flex-end;
+  gap: 0;
+  height: 100%;
+}
+.kp-head--tabs .kp-head__main > .kp-tool {
+  position: relative;
+  z-index: 2;
+  align-self: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 2px;
+  margin-left: 2px;
+  border-radius: 7px;
+  color: var(--pane-tab-icon);
+}
+.kp-head--tabs .kp-head__main > .kp-tool:hover {
+  background: var(--pane-tab-tool-hover);
+  color: var(--pane-tab-ink-active);
+}
+.kp-head--tabs .kp-head__tools {
+  position: relative;
+  z-index: 2;
+  padding-top: 2px;
+  padding-left: 6px;
+}
+.kp-head--tabs.kp-head--cornered .kp-head__main > .kp-tool,
+.kp-head--tabs.kp-head--cornered .kp-head__tools {
+  margin-top: 0;
+  padding-top: 0;
+}
+.kp-head--tabs .kp-head__tools .kp-tool {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--pane-tab-icon);
+}
+.kp-head--tabs .kp-head__tools .kp-tool:hover {
+  background: var(--pane-tab-tool-hover);
+  color: var(--pane-tab-ink-active);
+}
+.kp-head--tabs .kp-head__toggle[aria-pressed='true'] {
+  background: transparent;
+  color: var(--pane-tab-ink-active);
+}
+.kp-head--tabs .kp-head__toggle[aria-pressed='true']:hover {
+  background: var(--pane-tab-tool-hover);
 }
 
 /* The context bar under the row: where the selected tab is, then the tab's own tools. */
@@ -1849,14 +1994,17 @@ li[data-row-exit='dust'] > * {
 }
 
 /* ---------- the side panel's row of tabs ---------- */
-/* The row pads itself so the light of a tab someone uses is not cut off at its edges. */
+/* Browser-integrated tab strip: tabs sit flush on the bottom edge of the well; the selected tab
+   merges into the panel body via inverted bottom corner fillets (8 px radius). */
 .kp-stabs {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: flex-end;
+  gap: 0;
   min-width: 0;
-  margin: -6px -4px;
-  padding: 6px 4px;
+  height: 100%;
+  margin: 0;
+  padding: var(--kp-tab-top, 4px) var(--kp-tab-r, 8px) 0 10px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -1868,64 +2016,137 @@ li[data-row-exit='dust'] > * {
   --stab-in: 140ms;
   --stab-out: 120ms;
   position: relative;
-  isolation: isolate;
+  z-index: 1;
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
-  max-width: 184px;
-  height: 28px;
-  border-radius: 7px;
+  min-width: 0;
+  max-width: 204px;
+  height: 100%;
+  border-radius: 8px 8px 0 0;
   font-size: 12.5px;
-  color: var(--text-secondary);
+  font-weight: 400;
+  color: var(--pane-tab-ink);
   white-space: nowrap;
   user-select: none;
   transition:
-    background-color 160ms ease,
-    color 160ms ease,
-    box-shadow 160ms ease;
-  animation: kp-stab-in 220ms var(--ease-out-quint);
+    background-color 140ms ease,
+    color 140ms ease;
+  animation: kp-stab-in 160ms var(--ease-out-quint);
 }
-/* Long names give way first: the others share what is left, each up to its own width. */
+/* Unselected tabs stay compact in the well; long names yield first via --stab-cap. */
 .kp-stab:not([data-selected]) {
-  max-width: min(184px, var(--stab-cap, 184px));
+  max-width: min(204px, var(--stab-cap, 204px));
+}
+.kp-stab:not([data-selected]):not([data-control]) {
+  height: calc(100% - 4px);
+  margin-bottom: 4px;
+  border-radius: 7px;
 }
 .kp-stabs[data-measuring] .kp-stab {
-  max-width: 184px;
+  max-width: 204px;
 }
-.kp-stab:hover {
-  background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
-  color: var(--text-primary);
+.kp-stab:not([data-selected]):not([data-control]):hover {
+  background: var(--pane-tab-hover);
+  color: var(--pane-tab-ink-active);
 }
+/* Hairline vertical divider between unselected tabs; hidden next to the selected or hovered tab. */
+.kp-stab:not([data-selected]):not([data-control])::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 1px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--pane-tab-divider);
+  transform: translateY(-50%);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.kp-stab:not([data-selected]):not([data-control]):hover::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-selected])::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab:hover)::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-control])::after {
+  opacity: 0;
+}
+/* Selected tab: raised onto the panel's --bg-app surface and merged seamlessly across the seam. */
 .kp-stab[data-selected] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
+  z-index: 3;
+  min-width: 106px;
+  height: 100%;
+  margin: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--bg-app);
+  font-weight: 500;
+  color: var(--pane-tab-ink-active);
+  box-shadow: var(--pane-tab-active-shadow);
+}
+/* A lone tab claims generous browser-like presence instead of shrinking to a tiny chip. */
+.kp-stab[data-selected]:only-child {
+  min-width: 138px;
+}
+/* Vector-masked inverted bottom fillets smoothly join the active tab into the body below. */
+.kp-stab[data-selected]::before,
+.kp-stab[data-selected]::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  z-index: 3;
+  width: var(--kp-tab-r, 8px);
+  height: var(--kp-tab-r, 8px);
+  background: var(--bg-app);
+  pointer-events: none;
+}
+.kp-stab[data-selected]::before {
+  left: calc(-1 * var(--kp-tab-r, 8px));
+  -webkit-mask: var(--kp-tab-mask-l) no-repeat center / 100% 100%;
+  mask: var(--kp-tab-mask-l) no-repeat center / 100% 100%;
+}
+.kp-stab[data-selected]::after {
+  right: calc(-1 * var(--kp-tab-r, 8px));
+  -webkit-mask: var(--kp-tab-mask-r) no-repeat center / 100% 100%;
+  mask: var(--kp-tab-mask-r) no-repeat center / 100% 100%;
 }
 .kp-stab[data-dragging] {
-  background: var(--bg-selected);
+  z-index: 6;
+  height: calc(100% - 4px);
+  margin-bottom: 4px;
+  border-radius: 8px;
+  background: var(--bg-app);
+  box-shadow: var(--pane-tab-drag-shadow);
+}
+.kp-stab[data-dragging]::before,
+.kp-stab[data-dragging]::after {
+  display: none;
 }
 .kp-stab[data-editing] {
-  background: var(--bg-surface);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 1.5px var(--focus);
 }
 .kp-stab[data-dim] :is(.kp-stab__icon, .kp-stab__name) {
   opacity: 0.5;
   filter: grayscale(1);
 }
 .kp-stab__btn {
+  position: relative;
   display: flex;
   flex: 1;
   align-items: center;
   gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0 9px 0 5px;
+  padding: 0 11px 0 9px;
   border-radius: inherit;
   text-align: left;
   outline: none;
 }
-/* Reserve the right-side close slot on closable tabs (and while renaming) so hover never shifts text. */
+/* Reserve the right-side close slot on closable and editing tabs so hover never shifts text. */
 .kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
-  padding-right: 24px;
+  padding-right: 22px;
+}
+.kp-stab:is([data-selected], [data-editing]):is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
+  padding: 0 28px 0 10px;
 }
 .kp-stab__btn:focus-visible,
 .kp-stab__x:focus-visible {
@@ -1938,12 +2159,12 @@ li[data-row-exit='dust'] > * {
   display: grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  color: var(--text-disabled);
+  width: 16px;
+  height: 16px;
+  color: var(--pane-tab-icon);
 }
 .kp-stab:is([data-selected], :hover) .kp-stab__icon {
-  color: var(--pane-muted);
+  color: var(--pane-tab-icon-active);
 }
 .kp-stab__name {
   min-width: 0;
@@ -1988,7 +2209,7 @@ li[data-row-exit='dust'] > * {
   display: none;
   width: 7px;
   height: 7px;
-  box-shadow: 0 0 0 1.5px var(--bg-app);
+  box-shadow: 0 0 0 1.5px var(--pane-tab-well);
 }
 :is(.kp-stab__dot, .kp-stab__badge)[data-tone='fox'] {
   background: var(--pane-fox);
@@ -2013,7 +2234,7 @@ li[data-row-exit='dust'] > * {
   inset: 0;
   display: flex;
   align-items: center;
-  padding: 0 8px 0 30px;
+  padding: 0 10px 0 32px;
 }
 .kp-stab__rename input {
   flex: 1;
@@ -2026,12 +2247,13 @@ li[data-row-exit='dust'] > * {
   color: var(--text-primary);
 }
 
-/* The close button lives on the right edge, revealed only on tab hover or keyboard focus so
-   active and inactive tabs stay calm at rest and clicking near the left icon never closes a tab. */
+/* The close button lives on the right edge: softly visible on the active tab (unless a status dot
+   occupies the slot) like a browser tab, and revealed on hover or keyboard focus for all tabs. */
 .kp-stab__x {
   position: absolute;
-  top: 5px;
-  right: 4px;
+  top: 50%;
+  right: 5px;
+  z-index: 2;
   display: grid;
   place-items: center;
   width: 18px;
@@ -2041,7 +2263,7 @@ li[data-row-exit='dust'] > * {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: scale(0.82);
+  transform: translateY(-50%) scale(0.86);
   outline: none;
   transition:
     opacity var(--stab-out) var(--ease-out-quint),
@@ -2050,17 +2272,31 @@ li[data-row-exit='dust'] > * {
     background-color 120ms ease,
     color 120ms ease;
 }
+.kp-stab[data-selected]:not([data-editing], [data-dragging]):not(:has(.kp-stab__dot)) .kp-stab__x {
+  opacity: 0.54;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(-50%);
+}
 .kp-stab:is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging]) .kp-stab__x {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: none;
+  transform: translateY(-50%);
   transition:
     opacity var(--stab-in) var(--ease-out-quint),
     transform var(--stab-in) var(--ease-out-quint),
     visibility 0s linear 0s,
     background-color 120ms ease,
     color 120ms ease;
+}
+.kp-stab:not([data-selected]):not([data-control]):is(:hover, :has(:focus-visible)):not(
+    [data-editing],
+    [data-dragging]
+  )
+  .kp-stab__x {
+  background: var(--pane-tab-hover-solid);
+  box-shadow: -6px 0 6px var(--pane-tab-hover-solid);
 }
 /* Status dots share the right-side close slot at rest and cross-fade out when close appears. */
 .kp-stab:has(.kp-stab__x) .kp-stab__dot {
@@ -2082,17 +2318,25 @@ li[data-row-exit='dust'] > * {
     transform var(--stab-in) var(--ease-out-quint);
 }
 .kp-stab__x:hover {
-  background: var(--bg-selected);
-  color: var(--text-primary);
+  background: var(--pane-tab-x-hover);
+  box-shadow: none;
+  color: var(--pane-tab-ink-active);
 }
 .kp-stab[data-selected] .kp-stab__x:hover {
-  background: var(--border-default);
+  background: var(--pane-tab-x-hover);
+  color: var(--pane-tab-ink-active);
 }
 
 /* Only icons fit: the others keep their icon, their mark on its corner and no close button on
    hover, so a click anywhere on them still chooses them. */
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) {
+  flex: none;
+  min-width: 30px;
+  max-width: 32px;
+}
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__btn {
-  padding: 0 5px;
+  justify-content: center;
+  padding: 0 7px;
 }
 .kp-stabs[data-tight]:not([data-measuring])
   .kp-stab:not([data-selected])
@@ -2105,39 +2349,58 @@ li[data-row-exit='dust'] > * {
 /* The selected tab keeps its name, cut short only when even the icons leave it too little room. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
   flex: 0 1 auto;
-  min-width: 72px;
+  min-width: 96px;
 }
 
-/* Who uses the tab, on the whole of it: the agent's tint and glow breathe slowly, a step it asks
-   of the user breathes quickly, the user who took it over stands still. */
+/* Who uses the tab: background tabs show a tinted pill in the well with a gentle breath; the
+   selected tab keeps its seamless merged fillets and surfaces ownership via a top accent bar. */
 .kp-stab[data-control='agent'] {
   --stab-color: var(--pane-agent);
   --stab-ink: var(--pane-agent-ink);
-  --stab-rest: 20%;
+  --stab-rest: 13%;
   --stab-period: 2.8s;
 }
 .kp-stab[data-control='asks'] {
   --stab-color: var(--pane-asks);
   --stab-ink: var(--pane-asks-ink);
-  --stab-rest: 26%;
+  --stab-rest: 16%;
   --stab-period: 1.3s;
 }
 .kp-stab[data-control='you'] {
   --stab-color: var(--pane-you);
   --stab-ink: var(--pane-you-ink);
-  --stab-rest: 16%;
+  --stab-rest: 12%;
 }
 .kp-stab[data-control] {
-  background: color-mix(in srgb, var(--stab-color) var(--stab-rest), transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stab-color) 45%, transparent);
   color: var(--stab-ink);
 }
+.kp-stab[data-control]:not([data-selected]) {
+  isolation: isolate;
+  height: calc(100% - 4px);
+  margin: 0 2px 4px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--stab-color) var(--stab-rest), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stab-color) 36%, transparent);
+}
 .kp-stab[data-control][data-selected] {
-  background: color-mix(in srgb, var(--stab-color) calc(var(--stab-rest) + 8%), transparent);
-  box-shadow: inset 0 0 0 1.5px var(--stab-color);
+  background:
+    linear-gradient(
+        90deg,
+        transparent 10px,
+        var(--stab-color) 10px,
+        var(--stab-color) calc(100% - 10px),
+        transparent calc(100% - 10px)
+      )
+      top center / 100% 2px no-repeat,
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--stab-color) 10%, var(--bg-app)) 0%,
+      var(--bg-app) 70%
+    );
+  box-shadow: var(--pane-tab-active-shadow);
 }
 .kp-stab[data-control]:hover:not([data-selected]) {
-  background: color-mix(in srgb, var(--stab-color) calc(var(--stab-rest) + 4%), transparent);
+  background: color-mix(in srgb, var(--stab-color) calc(var(--stab-rest) + 5%), transparent);
 }
 .kp-stab[data-control] :is(.kp-stab__icon, .kp-stab__x) {
   color: var(--stab-color);
@@ -2146,8 +2409,8 @@ li[data-row-exit='dust'] > * {
   background: color-mix(in srgb, var(--stab-color) 18%, transparent);
   color: var(--stab-ink);
 }
-.kp-stab:is([data-control='agent'], [data-control='asks'])::before,
-.kp-stab:is([data-control='agent'], [data-control='asks'])::after {
+.kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::before,
+.kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -2157,12 +2420,15 @@ li[data-row-exit='dust'] > * {
   pointer-events: none;
   animation: kp-stab-breathe var(--stab-period) cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
-.kp-stab:is([data-control='agent'], [data-control='asks'])::before {
+.kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::before {
   box-shadow: 0 0 10px 1px
     color-mix(in srgb, var(--stab-color) var(--pane-breath-glow), transparent);
 }
-.kp-stab:is([data-control='agent'], [data-control='asks'])::after {
+.kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::after {
   background: color-mix(in srgb, var(--stab-color) var(--pane-breath), transparent);
+}
+.kp-stab[data-selected]:is([data-control='agent'], [data-control='asks']) .kp-stab__icon {
+  animation: kp-stab-icon-breathe var(--stab-period) ease-in-out infinite;
 }
 @keyframes kp-stab-breathe {
   0%,
@@ -2173,20 +2439,29 @@ li[data-row-exit='dust'] > * {
     opacity: 1;
   }
 }
+@keyframes kp-stab-icon-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
 @keyframes kp-stab-in {
   from {
     opacity: 0;
-    transform: translateY(3px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .kp-stab,
   .kp-stab::before,
-  .kp-stab::after {
+  .kp-stab::after,
+  .kp-stab[data-selected]:is([data-control='agent'], [data-control='asks']) .kp-stab__icon {
     animation: none !important;
   }
-  .kp-stab:is([data-control='agent'], [data-control='asks'])::before,
-  .kp-stab:is([data-control='agent'], [data-control='asks'])::after {
+  .kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::before,
+  .kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::after {
     opacity: 0.5;
   }
   .kp-stab__x,
@@ -2198,13 +2473,16 @@ li[data-row-exit='dust'] > * {
 }
 :root[data-reduce-motion='always'] .kp-stab,
 :root[data-reduce-motion='always'] .kp-stab::before,
-:root[data-reduce-motion='always'] .kp-stab::after {
+:root[data-reduce-motion='always'] .kp-stab::after,
+:root[data-reduce-motion='always']
+  .kp-stab[data-selected]:is([data-control='agent'], [data-control='asks'])
+  .kp-stab__icon {
   animation: none;
 }
 :root[data-reduce-motion='always']
-  .kp-stab:is([data-control='agent'], [data-control='asks'])::before,
+  .kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::before,
 :root[data-reduce-motion='always']
-  .kp-stab:is([data-control='agent'], [data-control='asks'])::after {
+  .kp-stab:not([data-selected]):is([data-control='agent'], [data-control='asks'])::after {
   opacity: 0.5;
 }
 :root[data-reduce-motion='always']
@@ -2451,11 +2729,174 @@ li[data-row-exit='dust'] > * {
   position: relative;
   flex: 1;
   min-height: 0;
-  padding: 12px 16px;
+  padding: 10px 8px 10px 14px;
+}
+.kp-tscreen[data-typing],
+.kp-tscreen[data-typing] .xterm,
+.kp-tscreen[data-typing] .xterm-screen {
+  cursor: none !important;
 }
 .kp-tscreen__xterm {
   width: 100%;
   height: 100%;
+}
+/* Native-feeling slim overlay scrollbar and clean surface framing for xterm.js. */
+.kp-tscreen .xterm {
+  height: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+.kp-tscreen .xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 8px !important;
+  right: 0 !important;
+  background: transparent !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 2px !important;
+  width: 4px !important;
+  border-radius: 999px !important;
+  transition:
+    width 120ms ease,
+    left 120ms ease,
+    background-color 120ms ease;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  left: 1px !important;
+  width: 6px !important;
+}
+/* Subtle OSC 133 command marker rendered in the left gutter without shifting cells. */
+.kp-tscreen .kp-term-mark {
+  pointer-events: none;
+}
+.kp-tscreen .kp-term-mark::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+.kp-tscreen .kp-term-mark[data-state='ok']::before {
+  background: var(--pane-live);
+  opacity: 0.55;
+}
+.kp-tscreen .kp-term-mark[data-state='error']::before {
+  background: var(--danger);
+  opacity: 0.9;
+}
+/* Floating find bar inside the terminal viewport. */
+.kp-tsearch {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 20px);
+  height: 30px;
+  padding: 0 5px 0 8px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-popover);
+  color: var(--text-primary);
+  font-size: 12px;
+  animation: kp-rise 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.kp-tsearch__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+.kp-tsearch__input {
+  flex: 1 1 112px;
+  width: 112px;
+  min-width: 52px;
+  max-width: 156px;
+  height: 22px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 22px;
+}
+.kp-tsearch__input::placeholder {
+  color: var(--text-placeholder);
+}
+.kp-tsearch__input[data-invalid] {
+  color: var(--danger);
+}
+.kp-tsearch__count {
+  flex: none;
+  padding: 0 3px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kp-tsearch__count[data-empty],
+.kp-tsearch__count[data-invalid] {
+  color: var(--danger);
+}
+.kp-tsearch__toggles,
+.kp-tsearch__nav {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kp-tsearch__sep {
+  flex: none;
+  width: var(--hairline);
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+.kp-tsearch__toggle,
+.kp-tsearch__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+.kp-tsearch__toggle:hover,
+.kp-tsearch__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-tsearch__toggle[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.kp-tsearch__btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 .kp-texit {
   display: flex;
@@ -4847,7 +5288,14 @@ li[data-row-exit='dust'] > * {
   background: var(--settings-warn-bg);
   color: var(--settings-warn-ink);
 }
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='primary'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 :is(.kettu-settings, .kettu-sd) .ui-ss-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   white-space: nowrap;
 }
 /* A state that only says all is well: a green dot and its words, not a pill. */
@@ -6261,6 +6709,96 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='high'] {
   color: var(--danger);
+}
+.kettu-sd__title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--callout > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--info {
+  background: color-mix(in srgb, var(--accent) 8%, var(--frame));
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--info > svg {
+  color: var(--accent);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--warn {
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--warn > svg {
+  color: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-channels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--frame);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip__dot[data-tone='ok'] {
+  background: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip__dot[data-tone='warn'] {
+  background: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-summary-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-modal-list {
+  max-height: min(380px, 48vh);
+  overflow-y: auto;
 }
 :is(.kettu-settings, .kettu-sd) .k-row-note {
   margin: -6px 12px 0 16px;
@@ -10423,6 +10961,101 @@ button.kettu-ctx__part-row:focus-visible {
   margin-top: 10px;
 }
 
+/* Sidebar Pinned section header with hover-revealed sort menu button. */
+.kettu-pinned-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 0 4px;
+}
+.kettu-pinned-head > .kettu-side-label.ui-as-side__label {
+  margin: 0;
+}
+.kettu-pinned-sort {
+  flex: none;
+  margin: -4px 4px -4px 0;
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.ui-as-app[data-collapsed] .kettu-pinned-sort {
+  display: none;
+}
+.kettu-pinned-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pinned-sort {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-pinned-sort {
+    opacity: 1;
+  }
+}
+
+/* Sidebar session and task rows being dragged to reorder within their group. */
+.kettu-sort-row {
+  position: relative;
+}
+.kettu-sort-row[data-dragging] {
+  opacity: 0.4;
+}
+.kettu-sort-row[data-dragging] .ui-as-chat-row__tools {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+.kettu-sort-row[data-drop]::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  z-index: 10;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--shell-accent);
+  pointer-events: none;
+}
+.kettu-sort-row[data-drop]::before {
+  content: '';
+  position: absolute;
+  z-index: 11;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-accent);
+  pointer-events: none;
+}
+.kettu-sort-row[data-drop][data-indent]::after {
+  left: 28px;
+}
+.kettu-sort-row[data-drop][data-indent]::before {
+  left: 24px;
+}
+.kettu-sort-row[data-drop]:not([data-indent])::after {
+  left: 8px;
+}
+.kettu-sort-row[data-drop]:not([data-indent])::before {
+  left: 4px;
+}
+.kettu-sort-row[data-drop='before']::after {
+  top: -1px;
+}
+.kettu-sort-row[data-drop='before']::before {
+  top: -3px;
+}
+.kettu-sort-row[data-drop='after']::after {
+  bottom: -1px;
+}
+.kettu-sort-row[data-drop='after']::before {
+  bottom: -3px;
+}
+body[data-sidebar-sorting] .ui-as-chat-row > .ui-as-chat-row__tools,
+body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
+  mask-image: none !important;
+}
+
 /* Settings › Computers: CPU and memory at a row's end, lined up as the agents' plan usage. */
 :is(.kettu-settings, .kettu-sd) .k-load-cols {
   display: inline-flex;
@@ -11995,4 +12628,119 @@ button.kettu-ctx__part-row:focus-visible {
   flex: none;
   margin-top: 1px;
   color: var(--success);
+}
+/* A Bot's agent and model picker: the agents on a rail at the Model Picker's left
+   (features/bots/agent-model-picker.tsx). */
+.kettu-agent-picker .ui-mdpc__pop {
+  width: min(420px, calc(100vw - 32px));
+}
+.kettu-agent-picker .ui-mdpc__trigger .kettu-agent-picker__glyph {
+  overflow: visible;
+}
+.kettu-agent-picker__rail {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  border-right: var(--hairline) solid var(--ui-mdpc-line);
+}
+.kettu-agent-picker__agents {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kettu-agent-picker__agent {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--ui-mdpc-icon);
+  --agent-dot-ring: var(--ui-mdpc-card);
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-agent-picker__agent:hover {
+  background: var(--ui-mdpc-wash);
+}
+.kettu-agent-picker__agent[aria-selected='true'] {
+  background: var(--ui-mdpc-fill);
+  --agent-dot-ring: var(--ui-mdpc-fill);
+}
+.kettu-agent-picker__agent:focus-visible {
+  outline: 2px solid var(--ui-mdpc-focus);
+  outline-offset: -2px;
+}
+.kettu-agent-picker__manage > svg {
+  width: 16px;
+  height: 16px;
+}
+/* The agent in use keeps a bar at the rail's edge while another one is viewed. */
+.kettu-agent-picker__agent[data-current]::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: -6px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--ui-mdpc-accent);
+}
+/* An agent whose tag says something is wrong carries a dot of the tag's color. */
+.kettu-agent-picker__alert {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--ui-mdpc-card);
+}
+.kettu-agent-picker__alert[data-tone='attention'] {
+  background-color: var(--attention-dot);
+}
+.kettu-agent-picker__alert[data-tone='danger'] {
+  background-color: var(--danger);
+}
+.kettu-agent-picker__tag[data-tone] {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.kettu-agent-picker__tag[data-tone='attention'] {
+  color: var(--attention);
+}
+.kettu-agent-picker__tag[data-tone='danger'] {
+  color: var(--danger);
+}
+.kettu-agent-picker .ui-mdpc__head {
+  padding-inline: 10px;
+}
+.kettu-agent-picker__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-agent-picker__head-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-agent-picker__head-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+/* Rows stay packed under the head; the rail's height leaves its room above the last row. */
+.kettu-agent-picker .ui-mdpc__card {
+  justify-content: flex-start;
 }

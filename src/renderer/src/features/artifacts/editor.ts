@@ -265,7 +265,10 @@ export class ArtifactEditor {
       keys: (listener) => frame.link.keys(listener),
       scroll: (dx, dy) => frame.link.post({ v: RUNTIME_VERSION, kind: 'select-scroll', dx, dy }),
       typeIn: () => {
-        if (this.pickedBy === frame && this.state.picked?.selection.textOnly) this.textEdit(true)
+        const pickedSelection = this.state.picked?.selection
+        if (this.pickedBy === frame && pickedSelection?.textOnly && !pickedSelection.scriptedText) {
+          this.textEdit(true)
+        }
       },
       page,
       point: (x, y) => {

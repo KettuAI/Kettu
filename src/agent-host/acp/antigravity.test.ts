@@ -32,7 +32,7 @@ import {
 } from '../connection'
 import { isOutOfCredit } from '../out-of-credit'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { AcpConnection, inProcessTransport } from './connection'
+import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
 import type { AgyStore } from './agy-subagents'
@@ -52,6 +52,7 @@ function connect(
   tiers: (typeof TIER | null)[] = [],
   declared = true,
   stopReason: 'end_turn' | 'cancelled' = 'end_turn',
+  extra: Partial<AcpOptions> = {},
 ) {
   const prompted: string[] = []
   const opened: { method: string; meta: unknown }[] = []
@@ -112,6 +113,7 @@ function connect(
     ...hooks,
     agentId: 'antigravity',
     name: 'Google Antigravity',
+    ...extra,
   })
   return { connection, prompted, closed, accounts, signIns, configs, opened }
 }
@@ -1840,6 +1842,8 @@ describe("agy's commands that outlive their turn", () => {
         endedAt: null,
         summary: null,
         entryId: 't:call-1',
+        stopCapability: 'process_tree',
+        outputReadable: false,
       },
     ])
     expect(thread.last('backgroundRunning')).toMatchObject({ running: true, listed: false })
@@ -4293,5 +4297,266 @@ describe('agy transient 404 auto-retry', () => {
     })
     expect(non404.prompts).toEqual(['quota'])
     non404.connection.close()
+  })
+})
+
+describe("agy's steered /compact and error notices", () => {
+  it('emits a compaction divider and sets pending usage when /compact is steered into an open prompt', async () => {
+    const waitingChanges: boolean[] = []
+    interface OpenPrompt {
+      text: string
+      client: AgentContext
+      sessionId: string
+      resolve: (reason: 'end_turn' | 'cancelled') => void
+    }
+    const prompts: OpenPrompt[] = []
+    let active: OpenPrompt | null = null
+    const app = agent({ name: 'agy-steered-compact' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-compact-1' }))
+      .onRequest(methods.agent.session.close, () => ({}))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const promptText = ctx.params.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('\n')
+        active?.resolve('end_turn')
+        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve) => {
+          const entry: OpenPrompt = {
+            text: promptText,
+            client: ctx.client,
+            sessionId: ctx.params.sessionId,
+            resolve,
+          }
+          active = entry
+          prompts.push(entry)
+        })
+        return { stopReason }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      signInShown: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyTailReader: null,
+      agyWaitSettleMs: 30,
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const target: SessionTarget = {
+      ...base.target,
+      apply: (output) => {
+        base.target.apply(output)
+        for (const effect of output.effects) {
+          if (effect.kind === 'waitingBackground') waitingChanges.push(effect.waiting)
+        }
+      },
+    }
+    connection.register(sessionId, target)
+
+    // Case 1: steered /compact settles back into waitingBackground -> divider emitted once,
+    // and resolving the chain later does not emit a duplicate divider.
+    const turn1 = connection.prompt(sessionId, text('run background work'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    await prompts[0]!.client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'usage_update',
+        used: 1_050_000,
+        size: 1_048_576,
+      }),
+    )
+    expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.text).toBe('/compact')
+    await prompts[1]!.client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'usage_update',
+        used: 31_366,
+        size: 1_048_576,
+      }),
+    )
+    await vi.waitFor(() => expect(waitingChanges).toEqual([true]))
+    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
+    expect(base.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+
+    active!.resolve('end_turn')
+    await turn1
+    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
+
+    // Case 2: steered /compact ends the prompt chain directly -> divider emitted on end_turn.
+    const turn2 = connection.prompt(sessionId, text('second turn'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+    await vi.waitFor(() => expect(prompts).toHaveLength(4))
+    await prompts[3]!.client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'usage_update',
+        used: 18_000,
+        size: 1_048_576,
+      }),
+    )
+    active!.resolve('end_turn')
+    await turn2
+    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(2)
+    expect(base.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+    connection.close()
+  })
+
+  it('rejects an agy prompt ending on an error notice and clears it if real progress follows', async () => {
+    let call = 0
+    const { connection } = connect('1.5.18', async (client, sessionId) => {
+      call++
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'notice',
+          severity: 'error',
+          title: 'Context window exceeded',
+          description: 'The input token count exceeds the maximum number of tokens allowed.',
+        }),
+      )
+      if (call === 2) {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Recovered and finished.' },
+          }),
+        )
+      }
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    const failure = await connection
+      .prompt(sessionId, text('too large'))
+      .catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(AgentRequestError)
+    const notice = base.entries().find((entry) => entry.kind === 'notice')
+    expect(notice).toMatchObject({ kind: 'notice', severity: 'error' })
+    expect((failure as AgentRequestError).noticeId).toBe(notice?.id)
+    expect((failure as AgentRequestError).message).toContain('Context window exceeded')
+
+    // When real agent output follows an error notice, the turn completes normally.
+    const recovered = await connection.prompt(sessionId, text('retry'))
+    expect(recovered.stopReason).toBe('end_turn')
+    connection.close()
+  })
+
+  it('stops a carried agy background command via host process tree and refreshes board tasks', async () => {
+    const now = Date.now()
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alive = new Set([900, 901])
+    const rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 901,
+        ppid: 900,
+        pgid: 900,
+        startedAt: now,
+        command: '/bin/zsh -c pnpm dev --port 5173',
+      },
+    ]
+
+    const { connection } = connect(
+      '1.5.18',
+      async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-dev-1',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'pnpm dev --port 5173',
+              toolSummary: 'Dev server',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        platform: 'darwin',
+        process: { pid: 900, startedAt: now - 30_000 },
+        processControl: {
+          platform: 'darwin',
+          list: async () => rows,
+          listWithCommand: async () => rows,
+          kill: (target, signal) => {
+            signals.push({ target, signal })
+            if (signal === 0) {
+              if (!alive.has(target)) {
+                throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+              }
+              return
+            }
+            alive.delete(target)
+          },
+          taskkill: async () => {},
+          delay: async () => {},
+        },
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const effects: MapperEffect[] = []
+    connection.register(sessionId, {
+      ...base.target,
+      apply: (output) => {
+        effects.push(...output.effects)
+        base.target.apply(output)
+      },
+    })
+
+    await connection.prompt(sessionId, text('start dev server'))
+    const beforeTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    expect(beforeTasks?.tasks).toMatchObject([
+      {
+        id: 'bg-dev-1',
+        status: 'running',
+        stopCapability: 'process_tree',
+        outputReadable: false,
+      },
+    ])
+
+    await connection.stopTask!(sessionId, 'bg-dev-1')
+    expect(signals).toContainEqual({ target: 901, signal: 'SIGTERM' })
+    expect(signals.some((entry) => entry.target === -900 || entry.target === 900)).toBe(false)
+
+    const afterTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    expect(afterTasks?.tasks).toMatchObject([
+      {
+        id: 'bg-dev-1',
+        status: 'stopped',
+      },
+    ])
+    connection.close()
   })
 })

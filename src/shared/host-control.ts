@@ -38,6 +38,7 @@ import type { HostAdminEvent, HostAdminMethod, JoinedDevice, JoinedVia } from '.
 import type {
   ClientRelayNodes,
   HostPairingState,
+  HostRelayRoute,
   HostStatus,
   SshAddress,
   SshManageAction,
@@ -895,6 +896,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-display-name'; id: string; name: string | null }
   // The addresses a known host is tried at, as the owner edited them here.
   | { type: 'remote-host:host-addresses'; id: string; addresses: DirectAddress[] }
+  // Per-host relay route preference ('auto', 'own', or 'official') for a known host.
+  | { type: 'remote-host:host-relay-route'; id: string; route: HostRelayRoute }
   // Forgets a host here; nothing changes on it.
   | { type: 'remote-host:remove-host'; id: string }
   // An action of the page of a host added over SSH, run there over SSH; answered by
@@ -1094,6 +1097,9 @@ export type RemoteHostToMain =
   | { type: 'remote-host:revoke-daemon'; refreshToken: string }
   // 通知 main 刷新账号额度统计（例如 daemon 挂载账号成功后立即更新设备用量）。
   | { type: 'remote-host:account-check' }
+  // An official relay refused the active credential (4401); parent refreshes if still current.
+  // Never logged.
+  | { type: 'remote-host:relay-unauthorized'; token: string }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

@@ -1,0 +1,1066 @@
+/* Origami Bot avatars (bot-figure.tsx): flat facets in tones of the palette's paper color. Each
+   layer fills the tile, so a translate in % moves it by that share of the tile; parts turn and
+   fold around their own pivots, set inline. */
+.kbf {
+  --l: color-mix(in srgb, var(--c) 66%, var(--bot-figure-light));
+  --m: var(--c);
+  --ml: color-mix(in srgb, var(--c) 84%, var(--bot-figure-warm));
+  --md: color-mix(in srgb, var(--c) 86%, var(--bot-figure-ink));
+  --d: color-mix(in srgb, var(--c) 72%, var(--bot-figure-ink));
+  --dd: color-mix(in srgb, var(--c) 58%, var(--bot-figure-ink));
+  --kbf-spring: cubic-bezier(0.34, 1.5, 0.6, 1);
+  position: absolute;
+  inset: 0;
+  display: block;
+  line-height: 0;
+}
+.kbf :is(.kbf__glow, .kbf__pose, .kbf__loop, .kbf__p, .kbf__a, .kbf__look, .kbf__eye),
+.kbf :is(.kbf__dot, .kbf__closed, .kbf__happy, .kbf-mark, .kbf-mark__ping),
+.kbf-mark--z span {
+  position: absolute;
+  display: block;
+}
+.kbf__glow,
+.kbf__pose,
+.kbf__loop,
+.kbf__p,
+.kbf__a,
+.kbf__look {
+  inset: 0;
+}
+.kbf svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* Facets: a stroke in the same tone closes the hairline seams between them. */
+.kbf polygon {
+  stroke-width: 0.5;
+  stroke-linejoin: round;
+}
+.kbf-t-l {
+  fill: var(--l);
+  stroke: var(--l);
+}
+.kbf-t-m {
+  fill: var(--m);
+  stroke: var(--m);
+}
+.kbf-t-ml {
+  fill: var(--ml);
+  stroke: var(--ml);
+}
+.kbf-t-md {
+  fill: var(--md);
+  stroke: var(--md);
+}
+.kbf-t-d {
+  fill: var(--d);
+  stroke: var(--d);
+}
+.kbf-t-dd {
+  fill: var(--dd);
+  stroke: var(--dd);
+}
+.kbf-t-w {
+  fill: var(--bot-figure-paper);
+  stroke: var(--bot-figure-paper);
+}
+.kbf-t-w2 {
+  fill: var(--bot-figure-paper-2);
+  stroke: var(--bot-figure-paper-2);
+}
+.kbf-t-ink {
+  fill: var(--bot-figure-ink);
+  stroke: var(--bot-figure-ink);
+}
+.kbf-t-beak {
+  fill: var(--bot-figure-beak);
+  stroke: var(--bot-figure-beak);
+}
+.kbf-s-pleat,
+.kbf-s-curl,
+.kbf-s-spiral,
+.kbf-s-spout {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kbf-s-pleat {
+  stroke: var(--bot-figure-paper-2);
+  stroke-width: 1.3;
+}
+.kbf-s-curl {
+  stroke: var(--ml);
+  stroke-width: 2.6;
+}
+.kbf-s-spiral {
+  stroke: var(--ml);
+  stroke-width: 4.6;
+}
+.kbf-s-spout {
+  stroke: var(--bot-figure-spout);
+  stroke-width: 2.6;
+}
+.kbf-drop {
+  fill: var(--bot-figure-spout);
+}
+
+/* Rig: pose (state) > loop (motion) > part (fold) > part loop. */
+.kbf__pose,
+.kbf__p {
+  transition:
+    transform 0.55s var(--kbf-spring),
+    opacity 0.3s;
+}
+.kbf__look {
+  transition: transform 0.4s var(--kbf-spring);
+}
+.kbf__eye {
+  transition: transform 0.35s var(--kbf-spring);
+}
+.kbf__dot circle {
+  fill: var(--bot-figure-ink);
+}
+.kbf__dot,
+.kbf__closed,
+.kbf__happy {
+  inset: 0;
+  transition: opacity 0.2s;
+}
+.kbf__closed path,
+.kbf__happy path {
+  fill: none;
+  stroke: var(--bot-figure-ink);
+  stroke-linecap: round;
+}
+.kbf__closed,
+.kbf__happy,
+.kbf-spout {
+  opacity: 0;
+}
+.kbf__glow {
+  background: var(--c);
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+
+/* States every animal shares. */
+.kbf[data-state='idle'] .kbf__loop {
+  animation: kbf-breathe 3.6s ease-in-out infinite;
+}
+.kbf[data-state='idle'] .kbf__dot {
+  animation: kbf-blink 4.4s infinite;
+}
+.kbf[data-state='working'] .kbf__glow {
+  animation: kbf-heat 1.6s ease-in-out infinite;
+}
+.kbf[data-state='working'] .kbf__eye {
+  transform: scaleY(0.7);
+}
+.kbf[data-state='working'] .kbf__look {
+  animation: kbf-dart 2.2s ease-in-out infinite;
+}
+.kbf[data-state='needs'] .kbf__loop {
+  animation: kbf-hop 1.6s ease-in-out infinite;
+}
+.kbf[data-state='needs'] .kbf__eye {
+  transform: scale(1.3);
+}
+.kbf[data-state='paused'] .kbf__dot {
+  opacity: 0;
+}
+.kbf[data-state='paused'] .kbf__closed {
+  opacity: 1;
+}
+.kbf[data-marks][data-state='paused'] .kbf__pose {
+  opacity: 0.55;
+}
+.kbf[data-state='paused'] :is(.kbf__pose, .kbf__p) {
+  transition-duration: 0.75s;
+  transition-timing-function: cubic-bezier(0.45, 0, 0.25, 1);
+}
+.kbf[data-state='done'] .kbf__loop {
+  animation: kbf-hop1 0.7s ease-out 1;
+}
+.kbf[data-state='done'] .kbf__dot {
+  opacity: 0;
+}
+.kbf[data-state='done'] .kbf__happy {
+  opacity: 1;
+}
+
+/* The corner mark that names the state, from 28 px up, in tile coordinates. */
+.kbf-mark {
+  left: 7.5%;
+  top: 7.5%;
+  width: 19%;
+  height: 19%;
+  animation: kbf-mark-in 0.4s var(--kbf-spring) both;
+}
+.kbf-mark svg circle {
+  stroke: var(--bg-app);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.kbf-mark svg path {
+  fill: none;
+  stroke: var(--bot-figure-light);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kbf-mark--run {
+  display: grid;
+  padding: 2.5%;
+  border-radius: 32%;
+  background: var(--bot-figure-ink);
+  box-shadow: 0 0 0 1px var(--bg-app);
+}
+.kbf-mark--run [data-turn-dots] {
+  width: 100%;
+  height: 100%;
+}
+.kbf-mark--needs svg circle {
+  fill: var(--attention-dot);
+}
+.kbf-mark--needs .kbf-mark__point {
+  fill: var(--bot-figure-light);
+  stroke: none;
+}
+.kbf-mark__ping {
+  inset: 0;
+  animation: kbf-ping 1.9s ease-in-out infinite;
+}
+.kbf-mark--done svg circle {
+  fill: var(--success);
+}
+.kbf-mark--z span {
+  font: 800 0.6em / 1 var(--ui-face);
+  color: var(--text-tertiary);
+  animation: kbf-z 3s ease-out infinite;
+}
+.kbf-mark--z span:first-child {
+  left: 0;
+  top: 40%;
+}
+.kbf-mark--z span:last-child {
+  left: 45%;
+  top: 0;
+  font-size: 0.45em;
+  animation-delay: 1.5s;
+}
+
+/* Quiet, as where many avatars sit together: every motion plays once, so a change of state still
+   shows, then holds. */
+.kbf[data-quiet] * {
+  animation-iteration-count: 1 !important;
+}
+/* A resting figure replays its motions in beats (bot-figure.tsx); data-rest drops them for one
+   frame so the next beat starts them again. The corner mark's entrance is left alone. */
+.kbf[data-rest] :is(.kbf__glow, .kbf__pose, .kbf__loop, .kbf__p, .kbf__a, .kbf__look, .kbf__eye),
+.kbf[data-rest] :is(.kbf__dot, .kbf-mark--z span, .kbf-mark__ping) {
+  animation-name: none !important;
+}
+:root[data-page-hidden] .kbf * {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kbf * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .kbf * {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Each animal's own moves. */
+.kbf[data-fig='whale'][data-state='idle'] .kbf-tail > .kbf__a {
+  animation: kbf-sway 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='whale'][data-state='working'] .kbf__loop {
+  animation: kbf-swim 1s ease-in-out infinite;
+}
+.kbf[data-fig='whale'][data-state='working'] .kbf-tail > .kbf__a {
+  animation: kbf-wag 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='whale'][data-state='working'] .kbf-spout,
+.kbf[data-fig='whale'][data-state='needs'] .kbf-spout,
+.kbf[data-fig='whale'][data-state='done'] .kbf-spout {
+  opacity: 1;
+}
+.kbf[data-fig='whale'][data-state='working'] .kbf-spout > .kbf__a {
+  animation: kbf-spout 1s ease-in-out infinite;
+}
+.kbf[data-fig='whale'][data-state='needs'] .kbf-spout {
+  transform: scale(1.25);
+}
+.kbf[data-fig='whale'][data-state='needs'] .kbf-spout > .kbf__a {
+  animation: kbf-spout 0.6s ease-in-out infinite;
+}
+.kbf[data-fig='whale'][data-state='paused'] .kbf__pose {
+  transform: translateY(6%) rotate(4deg);
+}
+.kbf[data-fig='whale'][data-state='paused'] .kbf-tail {
+  transform: rotate(-24deg);
+}
+.kbf[data-fig='whale'][data-state='done'] .kbf-spout > .kbf__a {
+  animation: kbf-spoutBig 0.9s ease-out 1 both;
+}
+.kbf[data-fig='fox'][data-state='idle'] .kbf-tail > .kbf__a {
+  animation: kbf-sway 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='fox'][data-state='working'] .kbf-tail > .kbf__a {
+  animation: kbf-wag 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='fox'][data-state='working'] .kbf-head > .kbf__a {
+  animation: kbf-nod 1s ease-in-out infinite;
+}
+.kbf[data-fig='fox'][data-state='working'] .kbf-earL > .kbf__a {
+  animation: kbf-flickL 1s ease-in-out infinite;
+}
+.kbf[data-fig='fox'][data-state='working'] .kbf-earR > .kbf__a {
+  animation: kbf-flickR 1s ease-in-out infinite 0.5s;
+}
+.kbf[data-fig='fox'][data-state='needs'] .kbf-head {
+  transform: rotate(-8deg);
+}
+.kbf[data-fig='fox'][data-state='needs'] .kbf-earL,
+.kbf[data-fig='fox'][data-state='needs'] .kbf-earR {
+  transform: scale(1.12);
+}
+.kbf[data-fig='fox'][data-state='paused'] .kbf-tail {
+  transform: rotate(26deg);
+}
+.kbf[data-fig='fox'][data-state='paused'] .kbf-head {
+  transform: rotate(6deg) translateY(2%);
+}
+.kbf[data-fig='fox'][data-state='paused'] .kbf-earL,
+.kbf[data-fig='fox'][data-state='paused'] .kbf-earR {
+  transform: scaleY(0.45);
+}
+.kbf[data-fig='elephant'][data-state='idle'] .kbf-trunk > .kbf__a {
+  animation: kbf-sway 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='elephant'][data-state='working'] .kbf-trunk > .kbf__a {
+  animation: kbf-trunk 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='elephant'][data-state='working'] .kbf-earL > .kbf__a,
+.kbf[data-fig='elephant'][data-state='working'] .kbf-earR > .kbf__a {
+  animation: kbf-flapX 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='elephant'][data-state='working'] .kbf-earR > .kbf__a {
+  animation-delay: 0.4s;
+}
+.kbf[data-fig='elephant'][data-state='needs'] .kbf-trunk {
+  transform: rotate(-38deg);
+}
+.kbf[data-fig='elephant'][data-state='needs'] .kbf-earL,
+.kbf[data-fig='elephant'][data-state='needs'] .kbf-earR {
+  transform: scaleX(1.08);
+}
+.kbf[data-fig='elephant'][data-state='paused'] .kbf-trunk {
+  transform: rotate(10deg) scale(0.92);
+}
+.kbf[data-fig='elephant'][data-state='paused'] .kbf-earL,
+.kbf[data-fig='elephant'][data-state='paused'] .kbf-earR {
+  transform: scaleX(0.75);
+}
+.kbf[data-fig='penguin'][data-state='working'] .kbf__loop {
+  animation: kbf-waddle 0.6s ease-in-out infinite;
+}
+.kbf[data-fig='penguin'][data-state='working'] .kbf-flipL > .kbf__a {
+  animation: kbf-flipL 0.3s ease-in-out infinite;
+}
+.kbf[data-fig='penguin'][data-state='working'] .kbf-flipR > .kbf__a {
+  animation: kbf-flipR 0.3s ease-in-out infinite;
+}
+.kbf[data-fig='penguin'][data-state='needs'] .kbf-flipL {
+  transform: rotate(45deg);
+}
+.kbf[data-fig='penguin'][data-state='needs'] .kbf-flipR {
+  transform: rotate(-45deg);
+}
+.kbf[data-fig='penguin'][data-state='paused'] .kbf-flipL {
+  transform: rotate(-12deg) scale(0.9);
+}
+.kbf[data-fig='penguin'][data-state='paused'] .kbf-flipR {
+  transform: rotate(10deg) scale(0.9);
+}
+.kbf[data-fig='penguin'][data-state='paused'] .kbf__pose {
+  transform: translateY(2%);
+}
+.kbf[data-fig='rabbit'][data-state='idle'] .kbf-earR > .kbf__a {
+  animation: kbf-twitch 5s ease-in-out infinite;
+}
+.kbf[data-fig='rabbit'][data-state='working'] .kbf__loop {
+  animation: kbf-bob 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='rabbit'][data-state='working'] .kbf-earL > .kbf__a {
+  animation: kbf-flickL 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='rabbit'][data-state='working'] .kbf-earR > .kbf__a {
+  animation: kbf-flickR 0.5s ease-in-out infinite 0.25s;
+}
+.kbf[data-fig='rabbit'][data-state='needs'] .kbf-earL,
+.kbf[data-fig='rabbit'][data-state='needs'] .kbf-earR {
+  transform: scale(1.08);
+}
+.kbf[data-fig='rabbit'][data-state='paused'] .kbf-earL {
+  transform: rotate(-18deg) scaleY(0.5);
+}
+.kbf[data-fig='rabbit'][data-state='paused'] .kbf-earR {
+  transform: rotate(18deg) scaleY(0.5);
+}
+.kbf[data-fig='bear'][data-state='working'] .kbf-head > .kbf__a {
+  animation: kbf-nod 1.2s ease-in-out infinite;
+}
+.kbf[data-fig='bear'][data-state='working'] .kbf-legL > .kbf__a {
+  animation: kbf-kickL 0.6s ease-in-out infinite;
+}
+.kbf[data-fig='bear'][data-state='working'] .kbf-legR > .kbf__a {
+  animation: kbf-kickR 0.6s ease-in-out infinite 0.3s;
+}
+.kbf[data-fig='bear'][data-state='needs'] .kbf-head {
+  transform: rotate(-8deg);
+}
+.kbf[data-fig='bear'][data-state='needs'] .kbf-earL,
+.kbf[data-fig='bear'][data-state='needs'] .kbf-earR {
+  transform: scale(1.12);
+}
+.kbf[data-fig='bear'][data-state='paused'] .kbf-head {
+  transform: rotate(9deg) translateY(2%);
+}
+.kbf[data-fig='owl'][data-state='idle'] .kbf-head > .kbf__a {
+  animation: kbf-swivel 5s ease-in-out infinite;
+}
+.kbf[data-fig='owl'][data-state='working'] .kbf-wingL > .kbf__a {
+  animation: kbf-wingL 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='owl'][data-state='working'] .kbf-wingR > .kbf__a {
+  animation: kbf-wingR 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='owl'][data-state='needs'] .kbf-head {
+  transform: rotate(-14deg);
+}
+.kbf[data-fig='owl'][data-state='paused'] .kbf-head {
+  transform: translateY(3%) rotate(4deg);
+}
+.kbf[data-fig='owl'][data-state='paused'] .kbf-wingL,
+.kbf[data-fig='owl'][data-state='paused'] .kbf-wingR {
+  transform: scaleX(0.9);
+}
+.kbf[data-fig='lion'][data-state='idle'] .kbf-tail > .kbf__a {
+  animation: kbf-sway 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='lion'][data-state='working'] .kbf-mane > .kbf__a {
+  animation: kbf-mane 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='lion'][data-state='working'] .kbf-head > .kbf__a {
+  animation: kbf-nod 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='lion'][data-state='working'] .kbf-tail > .kbf__a {
+  animation: kbf-wag 0.4s ease-in-out infinite;
+}
+.kbf[data-fig='lion'][data-state='needs'] .kbf-head {
+  transform: rotate(-8deg);
+}
+.kbf[data-fig='lion'][data-state='needs'] .kbf-mane {
+  transform: scale(1.08);
+}
+.kbf[data-fig='lion'][data-state='paused'] .kbf-mane {
+  transform: scale(0.94);
+}
+.kbf[data-fig='lion'][data-state='paused'] .kbf-head {
+  transform: rotate(8deg) translateY(2%);
+}
+.kbf[data-fig='lion'][data-state='paused'] .kbf-tail {
+  transform: rotate(-30deg);
+}
+.kbf[data-fig='turtle'][data-state='idle'] .kbf-flipFL > .kbf__a,
+.kbf[data-fig='turtle'][data-state='idle'] .kbf-flipFR > .kbf__a {
+  animation: kbf-sway 3s ease-in-out infinite;
+}
+.kbf[data-fig='turtle'][data-state='working'] .kbf__loop {
+  animation: kbf-swim 1s ease-in-out infinite;
+}
+.kbf[data-fig='turtle'][data-state='working'] .kbf-flipFL > .kbf__a,
+.kbf[data-fig='turtle'][data-state='working'] .kbf-flipBL > .kbf__a {
+  animation: kbf-paddle 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='turtle'][data-state='working'] .kbf-flipFR > .kbf__a {
+  animation: kbf-paddle 0.5s ease-in-out infinite 0.25s;
+}
+.kbf[data-fig='turtle'][data-state='needs'] .kbf-head {
+  transform: translate(3%, -4%) rotate(-8deg);
+}
+.kbf[data-fig='turtle'][data-state='paused'] .kbf-head {
+  transform: translate(-10%, 4%) scale(0.7);
+}
+.kbf[data-fig='turtle'][data-state='paused'] .kbf-flipFL,
+.kbf[data-fig='turtle'][data-state='paused'] .kbf-flipFR,
+.kbf[data-fig='turtle'][data-state='paused'] .kbf-flipBL {
+  transform: scale(0.55);
+}
+.kbf[data-fig='snail'][data-state='idle'] .kbf-neck > .kbf__a {
+  animation: kbf-sway 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='snail'][data-state='working'] .kbf__loop {
+  animation: kbf-swim 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='snail'][data-state='working'] .kbf-neck > .kbf__a {
+  animation: kbf-stretch 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='snail'][data-state='working'] .kbf-shell > .kbf__a {
+  animation: kbf-sway 0.8s ease-in-out infinite;
+}
+.kbf[data-fig='snail'][data-state='needs'] .kbf-neck {
+  transform: scaleY(1.12) rotate(-6deg);
+}
+.kbf[data-fig='snail'][data-state='paused'] .kbf-neck {
+  transform: translateX(-14%) scale(0.55);
+}
+.kbf[data-fig='bat'][data-state='idle'] .kbf-wingL > .kbf__a,
+.kbf[data-fig='bat'][data-state='idle'] .kbf-wingR > .kbf__a {
+  animation: kbf-breatheY 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='bat'][data-state='working'] .kbf__loop {
+  animation: kbf-bob 0.4s ease-in-out infinite;
+}
+.kbf[data-fig='bat'][data-state='working'] .kbf-wingL > .kbf__a {
+  animation: kbf-batL 0.4s ease-in-out infinite;
+}
+.kbf[data-fig='bat'][data-state='working'] .kbf-wingR > .kbf__a {
+  animation: kbf-batR 0.4s ease-in-out infinite;
+}
+.kbf[data-fig='bat'][data-state='needs'] .kbf-wingL {
+  transform: rotate(14deg);
+}
+.kbf[data-fig='bat'][data-state='needs'] .kbf-wingR {
+  transform: rotate(-14deg);
+}
+.kbf[data-fig='bat'][data-state='paused'] .kbf-wingL,
+.kbf[data-fig='bat'][data-state='paused'] .kbf-wingR {
+  transform: scaleX(0.38);
+}
+.kbf[data-fig='bat'][data-state='needs'] .kbf-earL,
+.kbf[data-fig='bat'][data-state='needs'] .kbf-earR {
+  transform: scale(1.18);
+}
+.kbf[data-fig='bat'][data-state='paused'] .kbf-earL,
+.kbf[data-fig='bat'][data-state='paused'] .kbf-earR {
+  transform: scaleY(0.6);
+}
+.kbf[data-fig='lamb'][data-state='idle'] .kbf-earR > .kbf__a {
+  animation: kbf-twitch 5s ease-in-out infinite;
+}
+.kbf[data-fig='lamb'][data-state='working'] .kbf__loop {
+  animation: kbf-bob 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='lamb'][data-state='working'] .kbf-wool > .kbf__a {
+  animation: kbf-puff 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='lamb'][data-state='working'] .kbf-legL > .kbf__a,
+.kbf[data-fig='lamb'][data-state='working'] .kbf-legR > .kbf__a {
+  animation: kbf-step 0.5s ease-in-out infinite;
+}
+.kbf[data-fig='lamb'][data-state='working'] .kbf-legM > .kbf__a {
+  animation: kbf-step 0.5s ease-in-out infinite 0.25s;
+}
+.kbf[data-fig='lamb'][data-state='needs'] .kbf-earL {
+  transform: rotate(14deg);
+}
+.kbf[data-fig='lamb'][data-state='needs'] .kbf-earR {
+  transform: rotate(-14deg);
+}
+.kbf[data-fig='lamb'][data-state='paused'] .kbf__pose {
+  transform: translateY(8%);
+}
+.kbf[data-fig='lamb'][data-state='paused'] .kbf-legL,
+.kbf[data-fig='lamb'][data-state='paused'] .kbf-legM,
+.kbf[data-fig='lamb'][data-state='paused'] .kbf-legR {
+  transform: scaleY(0.35);
+}
+.kbf[data-fig='lamb'][data-state='paused'] .kbf-earL {
+  transform: rotate(-20deg);
+}
+.kbf[data-fig='lamb'][data-state='paused'] .kbf-earR {
+  transform: rotate(20deg);
+}
+.kbf[data-fig='penguin'][data-state='idle'] .kbf-flipL > .kbf__a,
+.kbf[data-fig='penguin'][data-state='idle'] .kbf-flipR > .kbf__a {
+  animation: kbf-sway 3.6s ease-in-out infinite;
+}
+.kbf[data-fig='bear'][data-state='idle'] .kbf-earR > .kbf__a {
+  animation: kbf-twitch 5s ease-in-out infinite;
+}
+.kbf[data-fig='fox'][data-state='done'] .kbf-tail > .kbf__a {
+  animation: kbf-wag 0.35s ease-in-out 2;
+}
+.kbf[data-fig='elephant'][data-state='done'] .kbf-trunk > .kbf__a {
+  animation: kbf-toot 0.7s ease-out 1;
+}
+.kbf[data-fig='penguin'][data-state='done'] .kbf-flipL > .kbf__a {
+  animation: kbf-flipL 0.35s ease-in-out 2;
+}
+.kbf[data-fig='penguin'][data-state='done'] .kbf-flipR > .kbf__a {
+  animation: kbf-flipR 0.35s ease-in-out 2;
+}
+.kbf[data-fig='rabbit'][data-state='done'] .kbf-earL > .kbf__a {
+  animation: kbf-flickL 0.35s ease-in-out 2;
+}
+.kbf[data-fig='rabbit'][data-state='done'] .kbf-earR > .kbf__a {
+  animation: kbf-flickR 0.35s ease-in-out 2;
+}
+.kbf[data-fig='bear'][data-state='done'] .kbf-legL > .kbf__a {
+  animation: kbf-kickL 0.35s ease-in-out 2;
+}
+.kbf[data-fig='bear'][data-state='done'] .kbf-legR > .kbf__a {
+  animation: kbf-kickR 0.35s ease-in-out 2;
+}
+.kbf[data-fig='owl'][data-state='done'] .kbf-wingL > .kbf__a {
+  animation: kbf-wingL 0.35s ease-in-out 2;
+}
+.kbf[data-fig='owl'][data-state='done'] .kbf-wingR > .kbf__a {
+  animation: kbf-wingR 0.35s ease-in-out 2;
+}
+.kbf[data-fig='lion'][data-state='done'] .kbf-mane > .kbf__a {
+  animation: kbf-maneBig 0.7s ease-out 1;
+}
+.kbf[data-fig='turtle'][data-state='done'] .kbf-head > .kbf__a {
+  animation: kbf-peek 0.7s ease-out 1;
+}
+.kbf[data-fig='snail'][data-state='done'] .kbf-neck > .kbf__a {
+  animation: kbf-stretch 0.35s ease-in-out 2;
+}
+.kbf[data-fig='bat'][data-state='done'] .kbf-wingL > .kbf__a {
+  animation: kbf-batL 0.35s ease-in-out 2;
+}
+.kbf[data-fig='bat'][data-state='done'] .kbf-wingR > .kbf__a {
+  animation: kbf-batR 0.35s ease-in-out 2;
+}
+.kbf[data-fig='lamb'][data-state='done'] .kbf-wool > .kbf__a {
+  animation: kbf-puff 0.35s ease-in-out 2;
+}
+.kbf[data-fig='lamb'][data-state='done'] .kbf-earL > .kbf__a {
+  animation: kbf-flickL 0.35s ease-in-out 2;
+}
+.kbf[data-fig='lamb'][data-state='done'] .kbf-earR > .kbf__a {
+  animation: kbf-flickR 0.35s ease-in-out 2;
+}
+
+@keyframes kbf-batL {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  40% {
+    transform: rotate(24deg);
+  }
+  80% {
+    transform: rotate(-8deg);
+  }
+}
+@keyframes kbf-batR {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  40% {
+    transform: rotate(-24deg);
+  }
+  80% {
+    transform: rotate(8deg);
+  }
+}
+@keyframes kbf-blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  95.5% {
+    transform: scaleY(0.12);
+  }
+}
+@keyframes kbf-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5%);
+  }
+}
+@keyframes kbf-breathe {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-1.2%);
+  }
+}
+@keyframes kbf-breatheY {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.9);
+  }
+}
+@keyframes kbf-dart {
+  0%,
+  100% {
+    transform: translateX(-1.6%);
+  }
+  50% {
+    transform: translateX(1.6%);
+  }
+}
+@keyframes kbf-flapX {
+  0%,
+  100% {
+    transform: scaleX(1);
+  }
+  50% {
+    transform: scaleX(0.8);
+  }
+}
+@keyframes kbf-flickL {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  30% {
+    transform: rotate(-18deg);
+  }
+}
+@keyframes kbf-flickR {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  30% {
+    transform: rotate(18deg);
+  }
+}
+@keyframes kbf-flipL {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(18deg);
+  }
+}
+@keyframes kbf-flipR {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-18deg);
+  }
+}
+@keyframes kbf-heat {
+  0%,
+  100% {
+    opacity: 0.16;
+  }
+  50% {
+    opacity: 0.36;
+  }
+}
+@keyframes kbf-hop {
+  0%,
+  40%,
+  100% {
+    transform: translateY(0);
+  }
+  12% {
+    transform: translateY(-6%);
+  }
+  24% {
+    transform: translateY(0);
+  }
+  32% {
+    transform: translateY(-2.5%);
+  }
+}
+@keyframes kbf-hop1 {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-7%);
+  }
+  60% {
+    transform: translateY(0);
+  }
+  78% {
+    transform: translateY(-2%);
+  }
+}
+@keyframes kbf-kickL {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-12deg);
+  }
+}
+@keyframes kbf-kickR {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+}
+@keyframes kbf-mane {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+@keyframes kbf-maneBig {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.14);
+  }
+  70% {
+    transform: scale(0.98);
+  }
+}
+@keyframes kbf-nod {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  50% {
+    transform: translateY(2.6%) rotate(3deg);
+  }
+}
+@keyframes kbf-paddle {
+  0%,
+  100% {
+    transform: rotate(-14deg);
+  }
+  50% {
+    transform: rotate(14deg);
+  }
+}
+@keyframes kbf-peek {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  40% {
+    transform: translate(3%, -4%) rotate(-8deg);
+  }
+}
+@keyframes kbf-ping {
+  0%,
+  60%,
+  100% {
+    transform: scale(1);
+  }
+  10% {
+    transform: scale(1.22);
+  }
+  20% {
+    transform: scale(0.94);
+  }
+  30% {
+    transform: scale(1.06);
+  }
+}
+@keyframes kbf-puff {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+@keyframes kbf-spout {
+  0%,
+  100% {
+    transform: scaleY(0.55);
+  }
+  50% {
+    transform: scaleY(1.1);
+  }
+}
+@keyframes kbf-spoutBig {
+  0% {
+    transform: scaleY(0.2);
+  }
+  40% {
+    transform: scaleY(1.4);
+  }
+  100% {
+    transform: scaleY(0.9);
+  }
+}
+@keyframes kbf-step {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5%);
+  }
+}
+@keyframes kbf-stretch {
+  0%,
+  100% {
+    transform: scaleY(1) rotate(0);
+  }
+  50% {
+    transform: scaleY(1.07) rotate(-4deg);
+  }
+}
+@keyframes kbf-sway {
+  0%,
+  100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(4deg);
+  }
+}
+@keyframes kbf-swim {
+  0%,
+  100% {
+    transform: translate(-1.5%, 0);
+  }
+  50% {
+    transform: translate(1.5%, -1.2%);
+  }
+}
+@keyframes kbf-swivel {
+  0%,
+  70%,
+  100% {
+    transform: rotate(0);
+  }
+  78%,
+  90% {
+    transform: rotate(10deg);
+  }
+}
+@keyframes kbf-toot {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  40% {
+    transform: rotate(-40deg);
+  }
+  70% {
+    transform: rotate(-30deg);
+  }
+}
+@keyframes kbf-trunk {
+  0%,
+  100% {
+    transform: rotate(-10deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+}
+@keyframes kbf-twitch {
+  0%,
+  84%,
+  100% {
+    transform: rotate(0);
+  }
+  87% {
+    transform: rotate(-18deg);
+  }
+  90% {
+    transform: rotate(0);
+  }
+  93% {
+    transform: rotate(-12deg);
+  }
+  96% {
+    transform: rotate(0);
+  }
+}
+@keyframes kbf-waddle {
+  0%,
+  100% {
+    transform: rotate(-5deg);
+  }
+  50% {
+    transform: rotate(5deg);
+  }
+}
+@keyframes kbf-wag {
+  0%,
+  100% {
+    transform: rotate(-14deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+@keyframes kbf-wingL {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(18deg);
+  }
+}
+@keyframes kbf-wingR {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-18deg);
+  }
+}
+@keyframes kbf-z {
+  0% {
+    opacity: 0;
+    transform: translate(0, 3%);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(4%, -8%);
+  }
+}
+@keyframes kbf-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}

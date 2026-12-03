@@ -225,6 +225,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
         // A group of its own, so Ctrl+C in the daemon's terminal reaches the daemon alone, which
         // stops the host in order; without the daemon the host stops when its IPC disconnects.
         detached: true,
+        // Prevent each forked host from opening a console window on Windows.
+        windowsHide: true,
       })
     } catch (error) {
       this.config.log.error('Could not start', error)

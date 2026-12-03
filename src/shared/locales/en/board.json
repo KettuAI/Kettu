@@ -28,6 +28,9 @@
     "drawerTitleFailed_one": "{{count}} more item in {{section}} (includes failed)",
     "drawerTitleFailed_other": "{{count}} more items in {{section}} (includes failed)",
     "hasFailed": "Contains failed items",
+    "moreEnded": "Ended",
+    "moreArchived": "Archived",
+    "moreArtifacts": "More artifacts",
     "rollupNeeds_one": "{{count}} waiting",
     "rollupNeeds_other": "{{count}} waiting",
     "rollupRunning_one": "{{count}} running",
@@ -148,8 +151,19 @@
   "actions": {
     "review": "Review",
     "stop": "Stop",
+    "stopping": "Stopping",
     "stopTitle": "Stop {{title}}",
+    "stopProcessTreeHint": "Stop this background process directly via the host process tree",
+    "requestCancel": "Ask to cancel",
+    "requestCancelTitle": "Ask agent to cancel {{title}}",
+    "requestCancelHint": "Send a message to this session asking the agent to cancel this scheduled job",
+    "requestingCancel": "Sending",
+    "cancelRequested": "Requested",
+    "cannotStop": "Unavailable",
+    "cannotStopHint": "This agent protocol does not expose direct stop for this task",
+    "cannotStopAgentHint": "This sub-agent cannot be cancelled externally",
     "copy": "Copy",
+    "copyCommand": "Copy command",
     "copied": "Copied",
     "openTitle": "Open {{title}}",
     "openTerminal": "Open in Terminal"
@@ -164,7 +178,10 @@
     "readFailed": "Could not read the output: {{error}}",
     "truncated": "Showing the last 8 KiB.",
     "refreshed": "Refreshed while it runs.",
-    "exit": "Exit {{code}}"
+    "exit": "Exit {{code}}",
+    "stopViaProcessTree": "Can be stopped directly via the host process tree.",
+    "stopViaAskAgent": "Managed by the agent runtime; Ask to cancel instructs the session to cancel it.",
+    "stopUnsupported": "This agent protocol does not expose live output or direct stop for this task."
   },
   "artifact": {
     "version": "v{{version}}"

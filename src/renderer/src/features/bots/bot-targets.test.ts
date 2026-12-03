@@ -195,7 +195,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     name: 'Engineering Lead',
     handle: 'lead',
     description: 'Coordinates builds',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,

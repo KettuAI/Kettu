@@ -2,7 +2,7 @@
 // after the user logs out, or as a LaunchAgent on macOS. Either one runs `kettu run` and starts it
 // again whenever it exits.
 
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DATA_ENV, logPath } from './paths'
 
@@ -31,10 +31,14 @@ export interface ServiceDeps {
   home: string
   env: NodeJS.ProcessEnv
   uid: number
+  /** Login name for this uid, when known; used for systemd bus fallback and hints. */
+  username?: string
   /** Runs a system tool, such as systemctl or launchctl, and never throws for its exit code. */
-  run(command: string, args: string[]): Promise<CommandResult>
+  run(command: string, args: string[], env?: NodeJS.ProcessEnv): Promise<CommandResult>
   /** Where the service file goes, when a test names a folder of its own. */
   dir?: string
+  /** Base folder for Linux runtime directories (/run/user by default), for tests. */
+  runtimeRoot?: string
 }
 
 export class ServiceError extends Error {
@@ -167,6 +171,150 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+async function readOptionalFile(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function isDirectory(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+async function isSocket(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isSocket()
+  } catch {
+    return false
+  }
+}
+
+function dbusUnixPath(socketPath: string): string {
+  const encoded = socketPath.replace(/[^0-9A-Za-z_./-]/g, (ch) =>
+    Array.from(
+      Buffer.from(ch, 'utf8'),
+      (byte) => `%${byte.toString(16).toUpperCase().padStart(2, '0')}`,
+    ).join(''),
+  )
+  return `unix:path=${encoded}`
+}
+
+/**
+ * Derives the environment for `systemctl --user` on Linux. Non-interactive SSH exec channels
+ * often omit `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` even while the user's systemd
+ * manager is active under `/run/user/<uid>`, so missing entries are filled when those paths exist.
+ */
+export async function systemdUserEnv(deps: ServiceDeps): Promise<NodeJS.ProcessEnv> {
+  const env: NodeJS.ProcessEnv = { ...deps.env }
+  let runtimeDir = env.XDG_RUNTIME_DIR?.trim() || ''
+  if (!runtimeDir && Number.isInteger(deps.uid) && deps.uid >= 0) {
+    const candidate = path.join(deps.runtimeRoot ?? '/run/user', String(deps.uid))
+    if (await isDirectory(candidate)) {
+      runtimeDir = candidate
+      env.XDG_RUNTIME_DIR = runtimeDir
+    }
+  }
+  const busAddress = env.DBUS_SESSION_BUS_ADDRESS?.trim() || ''
+  if (!busAddress && runtimeDir) {
+    const busSocket = path.join(runtimeDir, 'bus')
+    if (await isSocket(busSocket)) {
+      env.DBUS_SESSION_BUS_ADDRESS = dbusUnixPath(busSocket)
+    }
+  }
+  return env
+}
+
+const BUS_CONNECT_ERROR =
+  /failed to connect to (?:user scope )?bus|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR/i
+
+function systemdUserName(deps: ServiceDeps): string | null {
+  const candidate = deps.username?.trim() || deps.env.USER?.trim() || deps.env.LOGNAME?.trim()
+  if (!candidate || candidate.startsWith('-') || /[\s@/]/.test(candidate)) return null
+  return candidate
+}
+
+function isBusConnectionError(result: CommandResult): boolean {
+  return BUS_CONNECT_ERROR.test(`${result.stderr}\n${result.stdout}`)
+}
+
+function systemdFailure(
+  deps: ServiceDeps,
+  args: string[],
+  result: CommandResult,
+  fallbackResult?: CommandResult,
+): ServiceError {
+  const base = failure(`systemctl ${args.join(' ')}`, result)
+  if (!isBusConnectionError(result)) return base
+  const user = systemdUserName(deps) ?? '$USER'
+  const fallbackOutput = fallbackResult
+    ? (fallbackResult.stderr || fallbackResult.stdout).trim()
+    : ''
+  const extra = fallbackOutput ? ` (--machine=${user}@.host also failed: ${fallbackOutput})` : ''
+  const hint =
+    'Could not connect to the systemd user service manager; ensure a systemd user session is ' +
+    `running (for example, enable linger with \`sudo loginctl enable-linger ${user}\` or set ` +
+    `XDG_RUNTIME_DIR=/run/user/${deps.uid}).`
+  return new ServiceError(`${base.message}${extra}\n${hint}`)
+}
+
+async function createSystemctlRunner(deps: ServiceDeps): Promise<{
+  run(subArgs: string[]): Promise<void>
+  tryRun(subArgs: string[]): Promise<CommandResult>
+}> {
+  const env = await systemdUserEnv(deps)
+  const user = systemdUserName(deps)
+  let useMachine = false
+
+  const tryRun = async (subArgs: string[]): Promise<CommandResult> => {
+    if (useMachine && user) {
+      return deps.run('systemctl', [`--machine=${user}@.host`, '--user', ...subArgs], env)
+    }
+    const direct = await deps.run('systemctl', ['--user', ...subArgs], env)
+    if (direct.code === 0 || !user || !isBusConnectionError(direct)) return direct
+    const machine = await deps.run(
+      'systemctl',
+      [`--machine=${user}@.host`, '--user', ...subArgs],
+      env,
+    )
+    if (machine.code === 0) {
+      useMachine = true
+      return machine
+    }
+    return direct
+  }
+
+  const run = async (subArgs: string[]): Promise<void> => {
+    if (useMachine && user) {
+      const machineArgs = [`--machine=${user}@.host`, '--user', ...subArgs]
+      const result = await deps.run('systemctl', machineArgs, env)
+      if (result.code !== 0) throw systemdFailure(deps, machineArgs, result)
+      return
+    }
+    const directArgs = ['--user', ...subArgs]
+    const direct = await deps.run('systemctl', directArgs, env)
+    if (direct.code === 0) return
+    if (user && isBusConnectionError(direct)) {
+      const machineArgs = [`--machine=${user}@.host`, '--user', ...subArgs]
+      const machine = await deps.run('systemctl', machineArgs, env)
+      if (machine.code === 0) {
+        useMachine = true
+        return
+      }
+      throw systemdFailure(deps, directArgs, direct, machine)
+    }
+    throw systemdFailure(deps, directArgs, direct)
+  }
+
+  return { run, tryRun }
+}
+
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 export interface Installed {
@@ -211,14 +359,33 @@ export async function installService(
     return { file, log, warning: null }
   }
 
+  const systemctl = await createSystemctlRunner(deps)
   await mkdir(path.dirname(file), { recursive: true })
+  const previousUnit = await readOptionalFile(file)
+  let reloaded = false
   await writeFile(file, systemdUnit(command))
-  await must(deps, 'systemctl', ['--user', 'daemon-reload'])
-  await must(deps, 'systemctl', ['--user', 'enable', SYSTEMD_UNIT])
-  await must(deps, 'systemctl', ['--user', 'restart', SYSTEMD_UNIT])
+  try {
+    await systemctl.run(['daemon-reload'])
+    reloaded = true
+    await systemctl.run(['enable', SYSTEMD_UNIT])
+    await systemctl.run(['restart', SYSTEMD_UNIT])
+  } catch (error) {
+    // Keep the unit file on disk consistent with the running daemon if systemctl failed.
+    try {
+      if (previousUnit === null) {
+        await rm(file, { force: true })
+      } else {
+        await writeFile(file, previousUnit)
+      }
+      if (reloaded) await systemctl.tryRun(['daemon-reload'])
+    } catch {
+      // Preserve the original systemctl failure.
+    }
+    throw error
+  }
   // Without linger, systemd stops the user's services when their last session ends.
   const linger = await deps.run('loginctl', ['enable-linger'])
-  const user = deps.env.USER || deps.env.LOGNAME || '$USER'
+  const user = deps.username?.trim() || deps.env.USER || deps.env.LOGNAME || '$USER'
   return {
     file,
     log: null,
@@ -245,11 +412,11 @@ export async function uninstallService(deps: ServiceDeps): Promise<boolean> {
     return installed
   }
   if (!installed) return false
+  const systemctl = await createSystemctlRunner(deps)
   // Linger stays on: other services of the user may need it.
-  const result = await deps.run('systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT])
-  if (result.code !== 0) throw failure(`systemctl --user disable --now ${SYSTEMD_UNIT}`, result)
+  await systemctl.run(['disable', '--now', SYSTEMD_UNIT])
   await rm(file, { force: true })
-  await must(deps, 'systemctl', ['--user', 'daemon-reload'])
+  await systemctl.run(['daemon-reload'])
   return true
 }
 
@@ -260,7 +427,8 @@ export async function restartService(deps: ServiceDeps): Promise<boolean> {
     // -k stops the running daemon first; launchd waits for it as it does at logout.
     await must(deps, 'launchctl', ['kickstart', '-k', `gui/${deps.uid}/${LAUNCH_AGENT_LABEL}`])
   } else {
-    await must(deps, 'systemctl', ['--user', 'restart', SYSTEMD_UNIT])
+    const systemctl = await createSystemctlRunner(deps)
+    await systemctl.run(['restart', SYSTEMD_UNIT])
   }
   return true
 }

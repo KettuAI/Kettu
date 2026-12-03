@@ -525,6 +525,8 @@ export interface SessionOptions {
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
+  signal?: AbortSignal
 }
 
 /** Kettu's memory as a session starts with it. */
@@ -690,6 +692,8 @@ export interface AgentConnection {
   cancel(sessionId: string): Promise<void>
   /** Stops one of the session's background tasks. Absent where the agent reports none. */
   stopTask?(sessionId: string, taskId: string): Promise<void>
+  /** 为无独立 OS 进程的后台任务（如定时任务）构造请求智能体取消该任务的指令文本。 */
+  cancelTaskPrompt?(sessionId: string, taskId: string): string | null
   /** The end of a background task's output, at most 8 KiB. */
   taskOutput?(sessionId: string, taskId: string): Promise<{ output: string; truncated: boolean }>
   /**

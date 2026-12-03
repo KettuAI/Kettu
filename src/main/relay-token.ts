@@ -12,6 +12,10 @@ const RETRY_MS = 60_000
 const MIN_WAIT_MS = 30_000
 /** A relay token is renewed once less than this is left of it. */
 export const RELAY_TOKEN_RENEW_MS = 10 * 60_000
+/** Minimum gap between forced refreshes triggered by relay 4401 refusals. */
+export const UNAUTHORIZED_COOLDOWN_MS = RETRY_MS
+/** Node.js timers cap delays at 2^31 - 1 ms (~24.8 days). */
+const MAX_TIMER_MS = 2 ** 31 - 1
 
 export interface Expiring {
   token: string
@@ -19,8 +23,11 @@ export interface Expiring {
 }
 
 export interface RelayTokenOptions {
-  /** A fresh access token and when to stop using it; null while signed out or when none can be had. */
-  current(): Promise<Expiring | null>
+  /**
+   * A fresh access token and when to stop using it; null while signed out or when none can be had.
+   * When `refused` matches the cached access token, refreshes it even if it has not expired yet.
+   */
+  current(refused?: string | null): Promise<Expiring | null>
   /**
    * A relay token for the access token, when the main relay takes them; null when it does not,
    * so the relays get the access token as before. Rejects when one cannot be had now.
@@ -89,8 +96,22 @@ export class RelayToken {
   private stopped = false
   /** The relay token sent last. */
   private relay: Expiring | null = null
+  /** The credential last handed to the remote host for relay sign-ins. */
+  private sentCredential: { token: string; kind: 'access' | 'relay' } | null = null
+  /** Wall-clock timestamp (ms) when the next scheduled read is due, or null if none. */
+  private renewAt: number | null = null
+  /** Refused credential carried by the pending timer, if any. */
+  private scheduledRefused: string | undefined = undefined
+  /** Wall-clock timestamp (ms) of the last refresh triggered by a relay 4401 refusal. */
+  private lastUnauthorizedAt = -Infinity
+  /** Refusal reported while a read was already in flight, re-checked once that read settles. */
+  private pendingRefused: string | null = null
 
   constructor(private readonly options: RelayTokenOptions) {}
+
+  private now(): number {
+    return (this.options.now ?? Date.now)()
+  }
 
   /** The sign-in or what uses the relay changed: reads tokens now, or hands on none. */
   update(): void {
@@ -98,7 +119,9 @@ export class RelayToken {
     if (!this.options.signedIn() || !this.options.needed()) {
       this.clear()
       this.relay = null
-      this.options.send(null, null)
+      this.pendingRefused = null
+      this.lastUnauthorizedAt = -Infinity
+      this.send(null, null)
       return
     }
     if (!this.timer && !this.reading) void this.read()
@@ -110,56 +133,151 @@ export class RelayToken {
     return this.reading ?? Promise.resolve()
   }
 
+  /**
+   * The system woke from sleep or the wall clock jumped: monotonic timers do not advance during
+   * suspend, so refresh now if renewal is due by the wall clock or re-arm for the remaining wait.
+   */
+  resume(): void {
+    if (this.stopped || this.reading) return
+    if (!this.options.signedIn() || !this.options.needed()) return
+    const now = this.now()
+    const refused = this.scheduledRefused
+    if (this.renewAt === null || now >= this.renewAt) {
+      void this.read(refused)
+      return
+    }
+    this.schedule(Math.max(0, this.renewAt - now), refused)
+  }
+
+  /**
+   * An official relay refused the active credential (4401): refresh immediately when the refused
+   * credential is still current and outside the cooldown window, or wait out the cooldown so a
+   * persistent refusal never spin-loops the account service.
+   */
+  unauthorized(refusedToken?: string): void {
+    if (this.stopped || !this.options.signedIn() || !this.options.needed()) return
+    const active = this.sentCredential
+    if (refusedToken !== undefined && active !== null && refusedToken !== active.token) return
+    const refused = refusedToken ?? active?.token
+    if (this.reading) {
+      this.pendingRefused = refused ?? null
+      return
+    }
+    const now = this.now()
+    const elapsed = now - this.lastUnauthorizedAt
+    if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) {
+      const wait = UNAUTHORIZED_COOLDOWN_MS - elapsed
+      if (this.renewAt === null || now + wait < this.renewAt) {
+        this.schedule(wait, refused)
+      }
+      return
+    }
+    this.lastUnauthorizedAt = now
+    void this.read(refused)
+  }
+
   stop(): void {
     this.stopped = true
     this.clear()
   }
 
-  private read(): Promise<void> {
+  private read(refused?: string): Promise<void> {
     this.clear()
+    if (refused !== undefined) this.lastUnauthorizedAt = this.now()
+    const refusedAccess =
+      refused !== undefined &&
+      this.sentCredential?.kind === 'access' &&
+      this.sentCredential.token === refused
+        ? refused
+        : undefined
     this.reading = (async () => {
-      const access = await this.options.current().catch(() => null)
+      const access = await this.options.current(refusedAccess).catch(() => null)
       let relay: Expiring | null = null
       let failed = false
       if (access && this.options.exchange) {
-        relay = await this.options.exchange(access.token).catch(() => {
-          failed = true
-          return null
-        })
+        const checkNow = this.now()
+        const existingFresh =
+          this.relay !== null &&
+          this.relay.token !== refused &&
+          this.relay.expiresAt - checkNow > RELAY_TOKEN_RENEW_MS
+        if (existingFresh) {
+          relay = this.relay
+        } else {
+          relay = await this.options.exchange(access.token).catch(() => {
+            failed = true
+            return null
+          })
+        }
       }
       this.reading = null
       if (this.stopped) return
-      if (!access) {
+      if (!this.options.signedIn() || !this.options.needed()) {
         this.relay = null
-        // Signed out meanwhile, or the service could not be reached: none until it can.
-        if (!this.options.signedIn()) return this.options.send(null, null)
-        return this.schedule(RETRY_MS)
+        this.pendingRefused = null
+        this.send(null, null)
+        return
       }
-      const now = (this.options.now ?? Date.now)()
-      // Without a new relay token, the one sent before while it lasts; else the access token,
-      // which the main relay alone still takes.
-      if (failed && this.relay && this.relay.expiresAt - now > MIN_WAIT_MS) relay = this.relay
+      const now = this.now()
+      if (!access) {
+        if (this.relay && (this.relay.token === refused || this.relay.expiresAt <= now)) {
+          this.relay = null
+        }
+        this.pendingRefused = null
+        // Service could not be reached: keep `sentCredential` and any non-expired relay token
+        // so a later retry or 4401 once the network returns still recovers cleanly.
+        return this.schedule(RETRY_MS, refused)
+      }
+      // Without a new relay token, keep the one sent before until it actually expires unless it
+      // was just refused; else fall back to the access token, which the main relay alone takes.
+      if (failed && this.relay && this.relay.token !== refused && this.relay.expiresAt > now) {
+        relay = this.relay
+      }
       this.relay = relay
-      this.options.send(access.token, relay?.token ?? null)
+      this.send(access.token, relay?.token ?? null)
       const renew = Math.min(
         access.expiresAt - now,
         relay ? relay.expiresAt - RELAY_TOKEN_RENEW_MS - now : Infinity,
       )
-      this.schedule(failed ? RETRY_MS : Math.max(MIN_WAIT_MS, renew))
+      const retryWait =
+        failed && relay ? Math.min(RETRY_MS, Math.max(1, relay.expiresAt - now)) : RETRY_MS
+      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, renew))
+      const pending = this.pendingRefused
+      this.pendingRefused = null
+      if (pending !== null && pending === this.sentCredential?.token) {
+        this.unauthorized(pending)
+      }
     })()
     return this.reading
   }
 
-  private schedule(ms: number): void {
+  private send(token: string | null, relay: string | null): void {
+    this.sentCredential =
+      token === null
+        ? null
+        : relay !== null
+          ? { token: relay, kind: 'relay' }
+          : { token, kind: 'access' }
+    this.options.send(token, relay)
+  }
+
+  private schedule(ms: number, refused?: string): void {
     this.clear()
+    const delay = Math.min(MAX_TIMER_MS, Math.max(0, ms))
+    this.renewAt = this.now() + delay
+    this.scheduledRefused = refused
     this.timer = setTimeout(() => {
       this.timer = null
-      void this.read()
-    }, ms)
+      this.renewAt = null
+      const pending = this.scheduledRefused
+      this.scheduledRefused = undefined
+      void this.read(pending)
+    }, delay)
   }
 
   private clear(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.renewAt = null
+    this.scheduledRefused = undefined
   }
 }

@@ -1366,4 +1366,95 @@ describe('threads store performance and digests', () => {
     expect(signatureOf(afterUpdate)).toBe('uga')
     expect(orderIterated).toBe(2)
   })
+
+  it('invalidates cached session media grants on tool completion without invalidating during text streaming', async () => {
+    const v1 = {
+      kind: 'granted' as const,
+      grant: {
+        url: 'kettu-media://aaaaaaaaaaaaaaaaaaaaaaaaaa/qa-1.jpg?v=1000',
+        kind: 'image' as const,
+        mimeType: 'image/jpeg' as const,
+        size: 1024,
+        mtimeMs: 1000,
+        version: '1024:1000:1000:aaaa',
+      },
+    }
+    const v2 = {
+      kind: 'granted' as const,
+      grant: {
+        url: 'kettu-media://bbbbbbbbbbbbbbbbbbbbbbbbbb/qa-1.jpg?v=2000',
+        kind: 'image' as const,
+        mimeType: 'image/jpeg' as const,
+        size: 1024,
+        mtimeMs: 2000,
+        version: '1024:2000:2000:bbbb',
+      },
+    }
+    let mediaCalls = 0
+    hostMock.mockImplementation(async (method: string) => {
+      if (method === 'sessions.open') {
+        return snapshot(
+          's-media',
+          [
+            {
+              kind: 'agent',
+              id: 'a1',
+              markdown: 'First reply with qa-1.jpg',
+              attachments: [],
+              streaming: true,
+            },
+            {
+              kind: 'tool',
+              id: 't1',
+              title: 'Update qa-1.jpg',
+              toolKind: 'edit',
+              status: 'in_progress',
+              content: [],
+              locations: [{ path: 'qa-1.jpg' }],
+              permission: null,
+              permissionResult: null,
+            },
+          ],
+          1,
+          { projectPath: '/p' },
+        )
+      }
+      if (method === 'media.open') {
+        mediaCalls++
+        return mediaCalls === 1 ? v1 : v2
+      }
+      return undefined
+    })
+
+    const { focusSession, receiveBatch } = await import('./threads')
+    const { clearMediaGrantCache, openMedia } =
+      await import('@renderer/features/session/media/grants')
+    clearMediaGrantCache()
+    await focusSession('s-media')
+
+    expect(await openMedia('/p', 'qa-1.jpg', 's-media')).toEqual(v1)
+    expect(mediaCalls).toBe(1)
+
+    // Streaming text does not invalidate cached media grants.
+    receiveBatch({
+      sessionId: 's-media',
+      seq: 2,
+      patches: [{ op: 'entry.appendText', id: 'a1', text: ' still streaming' }],
+    })
+    for (const cb of rafQueue.splice(0)) cb(performance.now())
+    expect(await openMedia('/p', 'qa-1.jpg', 's-media')).toEqual(v1)
+    expect(mediaCalls).toBe(1)
+
+    // Completing a tool invalidates session media so the next render fetches the overwritten file.
+    receiveBatch({
+      sessionId: 's-media',
+      seq: 3,
+      patches: [{ op: 'entry.update', id: 't1', changes: { status: 'completed' } }],
+    })
+    for (const cb of rafQueue.splice(0)) cb(performance.now())
+    expect(await openMedia('/p', 'qa-1.jpg', 's-media')).toEqual(v2)
+    expect(mediaCalls).toBe(2)
+
+    clearMediaGrantCache()
+  })
 })

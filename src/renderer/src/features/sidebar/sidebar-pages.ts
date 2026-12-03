@@ -1,7 +1,7 @@
 import {
-  DashboardSquare02Icon,
   KanbanIcon,
   PieChartIcon,
+  StackStarIcon,
   Store01Icon,
   TimeScheduleIcon,
 } from '@hugeicons/core-free-icons'
@@ -22,7 +22,7 @@ import {
 /** Each page's icon, the same wherever the page is named. */
 export const PAGE_ICON: Record<SidebarPage, IconSvgElement> = {
   overview: KanbanIcon,
-  artifacts: DashboardSquare02Icon,
+  artifacts: StackStarIcon,
   routines: TimeScheduleIcon,
   marketplace: Store01Icon,
   usage: PieChartIcon,

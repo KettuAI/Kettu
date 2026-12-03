@@ -120,6 +120,23 @@
   --bot-avatar-cyan-fg: #146375;
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
+  /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
+     facets mix with (features/bots/bot-figure.css). The same in every theme. */
+  --bot-avatar-fox-paper: #fa5615;
+  --bot-avatar-slate-paper: #5d6e84;
+  --bot-avatar-sage-paper: #2e9e64;
+  --bot-avatar-indigo-paper: #4f5be6;
+  --bot-avatar-amber-paper: #f2a516;
+  --bot-avatar-rose-paper: #e8457a;
+  --bot-avatar-cyan-paper: #169cb8;
+  --bot-avatar-plum-paper: #9455d0;
+  --bot-figure-light: #ffffff;
+  --bot-figure-warm: #fff3c4;
+  --bot-figure-ink: #1c1b18;
+  --bot-figure-paper: #fffaf4;
+  --bot-figure-paper-2: #efe5da;
+  --bot-figure-spout: #8fb5ff;
+  --bot-figure-beak: #f5b000;
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */
@@ -550,15 +567,15 @@
   --ansi-blue: #2f5d9c;
   --ansi-magenta: #5b5bd6;
   --ansi-cyan: #1988b4;
-  --ansi-white: #737373;
-  --ansi-bright-black: #b7b7b7;
+  --ansi-white: #5c616a;
+  --ansi-bright-black: #737780;
   --ansi-bright-red: #d4473c;
   --ansi-bright-green: #3a9160;
   --ansi-bright-yellow: #b07c00;
   --ansi-bright-blue: #3d72b8;
   --ansi-bright-magenta: #a24f98;
   --ansi-bright-cyan: #358597;
-  --ansi-bright-white: #9a9a9a;
+  --ansi-bright-white: #8c919b;
 
   /* The main area and the panes are sheets on the desk: a ring and a long, soft drop. */
   --elevation-sheet: 0 0 #0000;
@@ -571,6 +588,14 @@
   /* panes: the side panel's terminal, browser, devices and files. The terminal's prompt colors
      above, the fox that marks an agent at work there, the running and changed marks. */
   --terminal-selection-tint: rgb(242 88 27 / 22%);
+  --terminal-selection-inactive: rgb(0 0 0 / 10%);
+  --terminal-scrollbar: rgb(0 0 0 / 16%);
+  --terminal-scrollbar-hover: rgb(0 0 0 / 32%);
+  --terminal-scrollbar-active: rgb(0 0 0 / 46%);
+  --terminal-match: #fde68a;
+  --terminal-match-fg: #1c1917;
+  --terminal-match-active: #f2581b;
+  --terminal-match-active-fg: #ffffff;
   --pane-fox: var(--send);
   /* An icon at rest in a pane's head and the session's pane buttons, as affectUI's shell draws it. */
   --pane-muted: rgb(0 0 0 / 52%);
@@ -589,6 +614,20 @@
   --pane-you-ink: #0369a1;
   --pane-breath: 16%;
   --pane-breath-glow: 45%;
+  /* Browser-integrated side-panel and bottom-dock tab strip (well, seam, dividers and ink). */
+  --pane-tab-well: #ededef;
+  --pane-tab-hover: rgb(0 0 0 / 5.5%);
+  --pane-tab-hover-solid: #e3e3e6;
+  --pane-tab-divider: rgb(0 0 0 / 13%);
+  --pane-tab-seam: #e0e0e4;
+  --pane-tab-ink: var(--text-secondary);
+  --pane-tab-ink-active: var(--fill-ink);
+  --pane-tab-icon: #737378;
+  --pane-tab-icon-active: var(--text-primary);
+  --pane-tab-tool-hover: rgb(0 0 0 / 6.5%);
+  --pane-tab-x-hover: rgb(0 0 0 / 8%);
+  --pane-tab-active-shadow: 0 -0.5px 0 0 rgb(0 0 0 / 3%), 0 1px 2px 0 rgb(0 0 0 / 3%);
+  --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 16%), 0 0 0 1px var(--border-default);
 
   /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
   --shell-tray: #f4f4f4;
@@ -1073,7 +1112,7 @@
     --context-6: #69727d;
     --context-7: #4f5761;
 
-    --ansi-black: #3a3a3a;
+    --ansi-black: #43454a;
     --ansi-red: #f07167;
     --ansi-green: #4ade80;
     --ansi-yellow: #f2a65a;
@@ -1081,7 +1120,7 @@
     --ansi-magenta: #a5a5ff;
     --ansi-cyan: #5fc8e8;
     --ansi-white: #d4d4d4;
-    --ansi-bright-black: #5c5c5f;
+    --ansi-bright-black: #74767c;
     --ansi-bright-red: #f4948c;
     --ansi-bright-green: #7fcca4;
     --ansi-bright-yellow: #e5bd6a;
@@ -1096,6 +1135,14 @@
 
     /* panes */
     --terminal-selection-tint: rgb(242 88 27 / 22%);
+    --terminal-selection-inactive: rgb(255 255 255 / 12%);
+    --terminal-scrollbar: rgb(255 255 255 / 18%);
+    --terminal-scrollbar-hover: rgb(255 255 255 / 34%);
+    --terminal-scrollbar-active: rgb(255 255 255 / 48%);
+    --terminal-match: #5c4814;
+    --terminal-match-fg: #fef3c7;
+    --terminal-match-active: #ff6a2b;
+    --terminal-match-active-fg: #111113;
     --pane-fox: var(--send);
     --pane-muted: rgb(255 255 255 / 54%);
     --pane-live: #22a06b;
@@ -1111,6 +1158,19 @@
     --pane-you-ink: #a5e0fb;
     --pane-breath: 18%;
     --pane-breath-glow: 55%;
+    --pane-tab-well: #09090b;
+    --pane-tab-hover: rgb(255 255 255 / 6.5%);
+    --pane-tab-hover-solid: #18181b;
+    --pane-tab-divider: rgb(255 255 255 / 13%);
+    --pane-tab-seam: #26262b;
+    --pane-tab-ink: #9898a1;
+    --pane-tab-ink-active: #f2f2f5;
+    --pane-tab-icon: #7a7a84;
+    --pane-tab-icon-active: #dcdce2;
+    --pane-tab-tool-hover: rgb(255 255 255 / 8%);
+    --pane-tab-x-hover: rgb(255 255 255 / 11%);
+    --pane-tab-active-shadow: inset 0 1px 0 0 rgb(255 255 255 / 6%);
+    --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 48%), 0 0 0 1px var(--border-default);
 
     /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
     --shell-tray: #1d1d20;
@@ -1551,7 +1611,7 @@
   --context-6: #69727d;
   --context-7: #4f5761;
 
-  --ansi-black: #3a3a3a;
+  --ansi-black: #43454a;
   --ansi-red: #f07167;
   --ansi-green: #4ade80;
   --ansi-yellow: #f2a65a;
@@ -1559,7 +1619,7 @@
   --ansi-magenta: #a5a5ff;
   --ansi-cyan: #5fc8e8;
   --ansi-white: #d4d4d4;
-  --ansi-bright-black: #5c5c5f;
+  --ansi-bright-black: #74767c;
   --ansi-bright-red: #f4948c;
   --ansi-bright-green: #7fcca4;
   --ansi-bright-yellow: #e5bd6a;
@@ -1574,6 +1634,14 @@
 
   /* panes */
   --terminal-selection-tint: rgb(242 88 27 / 22%);
+  --terminal-selection-inactive: rgb(255 255 255 / 12%);
+  --terminal-scrollbar: rgb(255 255 255 / 18%);
+  --terminal-scrollbar-hover: rgb(255 255 255 / 34%);
+  --terminal-scrollbar-active: rgb(255 255 255 / 48%);
+  --terminal-match: #5c4814;
+  --terminal-match-fg: #fef3c7;
+  --terminal-match-active: #ff6a2b;
+  --terminal-match-active-fg: #111113;
   --pane-fox: var(--send);
   --pane-muted: rgb(255 255 255 / 54%);
   --pane-live: #22a06b;
@@ -1589,6 +1657,19 @@
   --pane-you-ink: #a5e0fb;
   --pane-breath: 18%;
   --pane-breath-glow: 55%;
+  --pane-tab-well: #09090b;
+  --pane-tab-hover: rgb(255 255 255 / 6.5%);
+  --pane-tab-hover-solid: #18181b;
+  --pane-tab-divider: rgb(255 255 255 / 13%);
+  --pane-tab-seam: #26262b;
+  --pane-tab-ink: #9898a1;
+  --pane-tab-ink-active: #f2f2f5;
+  --pane-tab-icon: #7a7a84;
+  --pane-tab-icon-active: #dcdce2;
+  --pane-tab-tool-hover: rgb(255 255 255 / 8%);
+  --pane-tab-x-hover: rgb(255 255 255 / 11%);
+  --pane-tab-active-shadow: inset 0 1px 0 0 rgb(255 255 255 / 6%);
+  --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 48%), 0 0 0 1px var(--border-default);
 
   /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
   --shell-tray: #1d1d20;
@@ -1785,6 +1866,19 @@
   --terminal-selection-tint: var(--selection);
   --pane-muted: var(--icon-default);
   --pane-live: var(--success);
+  --pane-tab-well: color-mix(in srgb, var(--bg-subtle) 85%, var(--bg-sidebar));
+  --pane-tab-hover: var(--bg-hover);
+  --pane-tab-hover-solid: color-mix(in srgb, var(--fill-ink) 5%, var(--pane-tab-well));
+  --pane-tab-divider: var(--border-default);
+  --pane-tab-seam: var(--border-subtle);
+  --pane-tab-ink: var(--text-secondary);
+  --pane-tab-ink-active: var(--text-primary);
+  --pane-tab-icon: var(--text-tertiary);
+  --pane-tab-icon-active: var(--text-primary);
+  --pane-tab-tool-hover: var(--bg-hover);
+  --pane-tab-x-hover: var(--bg-selected);
+  --pane-tab-active-shadow: none;
+  --pane-tab-drag-shadow: var(--elevation-float);
 
   --shell-tray: var(--bg-subtle);
   --shell-line-soft: color-mix(in srgb, var(--border-subtle) 66%, transparent);

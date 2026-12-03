@@ -312,6 +312,14 @@ export class AgyBackgroundWait {
     state.pendingCards = Math.max(0, state.pendingCards - 1)
   }
 
+  /** Cancels pending settle/fallback timers when an inline warning or error notice arrives. */
+  onWarning(sessionId: string): void {
+    const state = this.states.get(sessionId)
+    if (!state) return
+    this.clearTimers(state)
+    state.generation++
+  }
+
   /** Processes a raw ACP `session/update` (before hidden Kettu/brain tools are filtered out). */
   onUpdate(sessionId: string, update: acp.SessionUpdate, replaying: boolean): void {
     if (this.stopped || replaying) return

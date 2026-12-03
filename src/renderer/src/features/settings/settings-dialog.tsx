@@ -107,12 +107,15 @@ export function SettingsDialogContent({
   )
 }
 
-/** The title, the close button and the line under them. */
+/** The title, optional header actions, the close button, and the line under them. */
 export function SettingsDialogHeader({
   title,
+  actions,
   children,
 }: {
   title: ReactNode
+  /** Optional compact actions placed beside the close button. */
+  actions?: ReactNode
   /** The line under the title. */
   children?: ReactNode
 }) {
@@ -121,13 +124,16 @@ export function SettingsDialogHeader({
     <div className="kettu-sd__head">
       <div className="kettu-sd__titles">
         <DialogTitle className="kettu-sd__title">{title}</DialogTitle>
-        <DialogClose
-          render={
-            <button type="button" className="ui-as-icon-btn" aria-label={t('actions.close')} />
-          }
-        >
-          <Icon icon={Cancel01Icon} size={16} />
-        </DialogClose>
+        <div className="kettu-sd__title-actions">
+          {actions}
+          <DialogClose
+            render={
+              <button type="button" className="ui-as-icon-btn" aria-label={t('actions.close')} />
+            }
+          >
+            <Icon icon={Cancel01Icon} size={16} />
+          </DialogClose>
+        </div>
       </div>
       {children && <DialogDescription className="kettu-sd__desc">{children}</DialogDescription>}
     </div>

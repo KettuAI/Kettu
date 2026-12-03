@@ -1,9 +1,9 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from 'react'
-import type { MediaGrant, MediaOpenResult } from '@shared/media'
+import { sameMediaGrant, type MediaGrant, type MediaOpenResult } from '@shared/media'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { errorMessage } from '@renderer/lib/host'
 import { openViewer } from '@renderer/stores/viewer'
-import { EntryIdContext, openMedia, SessionIdContext } from './grants'
+import { EntryIdContext, openMedia, peekMedia, SessionIdContext, subscribeMedia } from './grants'
 import { bareName, NamedMediaContext, rootFile } from './named'
 import { useNearView } from './near-view'
 import { fileKey, fileName } from './viewer-items'
@@ -50,24 +50,63 @@ function askMedia(
   )
 }
 
+/** Whether two `Shown` states display the same thing, avoiding redundant renders on revalidation. */
+function sameShown(a: Shown | undefined, b: Shown, forced: boolean): boolean {
+  if (!a || a.kind !== b.kind) return false
+  if (a.kind === 'granted' && b.kind === 'granted') {
+    return forced ? a.grant.url === b.grant.url : sameMediaGrant(a.grant, b.grant)
+  }
+  if (a.kind === 'failed' && b.kind === 'failed') return a.message === b.message
+  if (a.kind === 'unsupported' && b.kind === 'unsupported') return a.grant.url === b.grant.url
+  return true
+}
+
 /**
  * The host's answers for the media files a block's text names, asked for once the block is
- * `near` the view, by path. A path is asked once; its own `useMediaFile` asks again on Retry.
+ * `near` the view, by path, and updated when those files change on disk.
  */
 export function useTextMedia(paths: readonly string[], near: boolean): ReadonlyMap<string, Shown> {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   const [answers, setAnswers] = useState<ReadonlyMap<string, Shown>>(() => new Map())
   const asked = useRef(new Set<string>())
+  const scope = useRef<string | null>(null)
   const key = paths.join('\0')
   useEffect(() => {
     if (!near || !projectPath || !sessionId || key === '') return
+    const nextScope = `${sessionId}\0${projectPath}`
+    if (scope.current !== nextScope) {
+      scope.current = nextScope
+      asked.current.clear()
+    }
+    let active = true
+    const apply = (path: string, next: Shown, forced: boolean) => {
+      if (!active) return
+      setAnswers((old) => {
+        if (sameShown(old.get(path), next, forced)) return old
+        return new Map(old).set(path, next)
+      })
+    }
+    const cleanups: (() => void)[] = []
     for (const path of key.split('\0')) {
-      if (asked.current.has(path)) continue
-      asked.current.add(path)
-      void askMedia(projectPath, path, sessionId, 'text').then((shown) =>
-        setAnswers((old) => new Map(old).set(path, shown)),
+      cleanups.push(
+        subscribeMedia(projectPath, path, sessionId, (result, { forced }) => {
+          apply(path, shownOf(result, path, 'text'), forced)
+        }),
       )
+      if (!asked.current.has(path)) {
+        asked.current.add(path)
+        void askMedia(projectPath, path, sessionId, 'text').then((shown) =>
+          apply(path, shown, false),
+        )
+      } else {
+        const current = peekMedia(projectPath, path, sessionId)
+        if (current) apply(path, shownOf(current, path, 'text'), false)
+      }
+    }
+    return () => {
+      active = false
+      for (const unsubscribe of cleanups) unsubscribe()
     }
   }, [near, key, projectPath, sessionId])
   return answers
@@ -110,10 +149,31 @@ export function useMediaFile(
   const startsKnown = useRef(!!known)
   useEffect(() => {
     if (!projectPath || !sessionId || !isNear) return
+    let current = true
+    const apply = (result: MediaOpenResult, forced: boolean) => {
+      if (!current) return
+      const next = shownOf(result, path, origin)
+      setShown((prev) => (sameShown(prev, next, forced) ? prev : next))
+      if (next.kind === 'granted') setRenewed(false)
+    }
+    const unsubscribe = subscribeMedia(projectPath, path, sessionId, (result, { forced }) => {
+      apply(result, forced)
+    })
+    const cached = peekMedia(projectPath, path, sessionId)
+    if (cached && asked === 0) apply(cached, false)
+    return () => {
+      current = false
+      unsubscribe()
+    }
+  }, [projectPath, sessionId, path, origin, isNear, asked])
+
+  useEffect(() => {
+    if (!projectPath || !sessionId || !isNear) return
     if (asked === 0 && startsKnown.current) return
     let current = true
     void askMedia(projectPath, path, sessionId, origin, asked > 0).then((next) => {
-      if (current) setShown(next)
+      if (!current) return
+      setShown((prev) => (sameShown(prev, next, asked > 0) ? prev : next))
     })
     return () => {
       current = false

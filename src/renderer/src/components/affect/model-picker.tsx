@@ -191,6 +191,16 @@ export type ModelPickerProps = {
   triggerLead?: ReactNode;
   /** Kettu: the trigger's accessible name in place of "Model: …" */
   triggerLabel?: string;
+  /** Kettu: what the trigger shows in place of the chosen model's glyph, name and details */
+  trigger?: ReactNode;
+  /** Kettu: a column at the menu's left, such as the agents whose models it lists */
+  rail?: ReactNode;
+  /** Kettu: the card's heading in place of "Model" and the strength columns */
+  head?: ReactNode;
+  /** Kettu: the models are being read; the list holds placeholders and the last row says this */
+  busy?: string;
+  /** Kettu: what the last row says while no row or control is pointed at */
+  idleCaption?: string;
   labels?: Partial<PickerLabels>;
 };
 
@@ -269,7 +279,7 @@ function useRolling(target: Record<string, number>, duration: number) {
  * Text that changes without a jump: the old line stays for a moment and fades out underneath while the new one fades in.
  * Quick changes just retarget – nothing piles up.
  */
-function Swap({ id, children }: { id: string; children: ReactNode }) {
+export function Swap({ id, children }: { id: string; children: ReactNode }) {
   type Line = { id: string; node: ReactNode };
   const last = useRef<Line>({ id, node: children });
   const [shownId, setShownId] = useState(id);
@@ -581,6 +591,11 @@ export function ModelPicker({
   actions,
   triggerLead,
   triggerLabel,
+  trigger,
+  rail,
+  head,
+  busy,
+  idleCaption,
   labels: ownLabels,
   more = [],
   moreFilter,
@@ -619,7 +634,8 @@ export function ModelPicker({
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
   const chosen = models.concat(more).find((m) => m.id === chosenId) ?? models[0];
-  const chosenIndex = models.findIndex((m) => m.id === chosen?.id);
+  // Kettu: a value no row holds, such as another agent's model, checks no row
+  const chosenIndex = models.findIndex((m) => m.id === chosenId);
   const startIndex = Math.max(0, chosenIndex);
 
   /** The row the arrows (or the pointer) are on, and whether someone is actually pointing at a row */
@@ -659,6 +675,18 @@ export function ModelPicker({
     }
     wasOpen.current = isOpen;
   }, [isOpen, startIndex]);
+
+  // Kettu: another list, as another agent's models, starts on its chosen row with More models shut
+  const modelIds = models.map((m) => m.id).join("\n");
+  const listedIds = useRef(modelIds);
+  useEffect(() => {
+    if (listedIds.current === modelIds) return;
+    listedIds.current = modelIds;
+    setActive(startIndex);
+    setPointing(false);
+    setFlyOpen(false);
+    setQuery("");
+  }, [modelIds, startIndex]);
 
   // Near the edge of the screen the menu slides in just enough to stay whole
   const popRef = useRef<HTMLDivElement>(null);
@@ -932,7 +960,11 @@ export function ModelPicker({
     const text = choice?.hint ?? found.hint ?? choice?.label ?? found.label;
     return { key: `select-${found.id}-${choice?.id ?? found.value}`, text };
   })();
-  if (pointedAction?.hint) {
+  if (busy) {
+    caption = busy;
+    captionKey = "busy";
+    spoken = busy;
+  } else if (pointedAction?.hint) {
     caption = pointedAction.hint;
     captionKey = `action-${pointedAction.id}`;
     spoken = pointedAction.hint;
@@ -952,6 +984,10 @@ export function ModelPicker({
     caption = isSearching ? "Looks things up on the web when it helps" : "Answers from what it already knows";
     captionKey = `search-${isSearching}`;
     spoken = caption as string;
+  } else if (idleCaption && !pointing) {
+    caption = idleCaption;
+    captionKey = `idle-${idleCaption}`;
+    spoken = idleCaption;
   } else if (!hasStats) {
     caption = lit?.description ?? lit?.name ?? "";
     captionKey = `plain-${lit?.id}`;
@@ -1015,57 +1051,61 @@ export function ModelPicker({
         onKeyDown={onTriggerKey}
       >
         {triggerLead}
-        {chosen && <Glyph model={chosen} />}
-        <span className="ui-mdpc__name" title={chosen?.name}>
-          <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
-        </span>
-        {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
-        {toggles
-          ?.filter((t) => t.flag)
-          .map((t) => (
-            <span key={t.id} className="ui-mdpc__flag" data-on={t.on ? "" : undefined} aria-hidden="true">
-              <span>{t.icon ?? <ThinkIcon />}</span>
+        {trigger ?? (
+          <>
+            {chosen && <Glyph model={chosen} />}
+            <span className="ui-mdpc__name" title={chosen?.name}>
+              <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
             </span>
-          ))}
-        {/* Kettu: a concise badge for an active segmented choice, such as Fast or Ultrafast */}
-        {selects?.map((s) => {
-          const activeChoice = s.choices.find((c) => c.id === s.value && c.trigger);
-          return (
-            <span
-              key={s.id}
-              className="ui-mdpc__unfold"
-              data-on={activeChoice ? "" : undefined}
-              aria-hidden="true"
-            >
-              <span className="ui-mdpc__unfold-inner">
-                <span className="ui-mdpc__badge" data-tone={activeChoice?.tone ?? "accent"}>
-                  {activeChoice?.icon}
-                  <span>{activeChoice?.label ?? ""}</span>
+            {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
+            {toggles
+              ?.filter((t) => t.flag)
+              .map((t) => (
+                <span key={t.id} className="ui-mdpc__flag" data-on={t.on ? "" : undefined} aria-hidden="true">
+                  <span>{t.icon ?? <ThinkIcon />}</span>
                 </span>
+              ))}
+            {/* Kettu: a concise badge for an active segmented choice, such as Fast or Ultrafast */}
+            {selects?.map((s) => {
+              const activeChoice = s.choices.find((c) => c.id === s.value && c.trigger);
+              return (
+                <span
+                  key={s.id}
+                  className="ui-mdpc__unfold"
+                  data-on={activeChoice ? "" : undefined}
+                  aria-hidden="true"
+                >
+                  <span className="ui-mdpc__unfold-inner">
+                    <span className="ui-mdpc__badge" data-tone={activeChoice?.tone ?? "accent"}>
+                      {activeChoice?.icon}
+                      <span>{activeChoice?.label ?? ""}</span>
+                    </span>
+                  </span>
+                </span>
+              );
+            })}
+            {/* Kettu: the agent's level in use, so it is never a guess */}
+            {ownEffort && levels.find((x) => x.id === effortNow && x.trigger !== false)?.label && (
+              <span className="ui-mdpc__detail">
+                <Swap id={effortNow}>{levels.find((x) => x.id === effortNow)?.label}</Swap>
+              </span>
+            )}
+            {/* Kettu: a switch the agent marks shows its name while on */}
+            {toggles
+              ?.filter((t) => t.indicator)
+              .map((t) => (
+                <span key={t.id} className="ui-mdpc__unfold" data-on={t.on ? "" : undefined} aria-hidden="true">
+                  <span className="ui-mdpc__detail">· {t.on && t.onLabel ? t.onLabel : t.label}</span>
+                </span>
+              ))}
+            {/* A small bulb unfolds next to the name while extended thinking is on */}
+            <span className="ui-mdpc__flag" data-on={isThinking ? "" : undefined} aria-hidden="true">
+              <span>
+                <ThinkIcon />
               </span>
             </span>
-          );
-        })}
-        {/* Kettu: the agent's level in use, so it is never a guess */}
-        {ownEffort && levels.find((x) => x.id === effortNow && x.trigger !== false)?.label && (
-          <span className="ui-mdpc__detail">
-            <Swap id={effortNow}>{levels.find((x) => x.id === effortNow)?.label}</Swap>
-          </span>
+          </>
         )}
-        {/* Kettu: a switch the agent marks shows its name while on */}
-        {toggles
-          ?.filter((t) => t.indicator)
-          .map((t) => (
-            <span key={t.id} className="ui-mdpc__unfold" data-on={t.on ? "" : undefined} aria-hidden="true">
-              <span className="ui-mdpc__detail">· {t.on && t.onLabel ? t.onLabel : t.label}</span>
-            </span>
-          ))}
-        {/* A small bulb unfolds next to the name while extended thinking is on */}
-        <span className="ui-mdpc__flag" data-on={isThinking ? "" : undefined} aria-hidden="true">
-          <span>
-            <ThinkIcon />
-          </span>
-        </span>
         <ChevronIcon />
       </button>
 
@@ -1083,7 +1123,9 @@ export function ModelPicker({
         role="dialog"
         aria-label={labels.settings}
         inert={!isOpen}
+        data-rail={rail ? "" : undefined}
       >
+        {rail}
         {glow && (
           <div className="ui-mdpc__glow" data-leaving={glow.leaving ? "" : undefined} aria-hidden="true">
             {toggles?.find((t) => t.id === glow.id)?.effect}
@@ -1091,9 +1133,9 @@ export function ModelPicker({
         )}
         <div className="ui-mdpc__card">
           <div className="ui-mdpc__head" aria-hidden="true">
-            <span>{labels.model}</span>
+            {head ?? <span>{labels.model}</span>}
             {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
-            {anyRated && (
+            {!head && anyRated && (
               <span className="ui-mdpc__cols">
                 {STRENGTHS.map((s) => (
                   <span key={s.key}>{labels[s.key]}</span>
@@ -1102,9 +1144,23 @@ export function ModelPicker({
             )}
           </div>
 
-          {models.length === 0 && <div className="ui-mdpc__empty">{labels.noModels}</div>}
+          {models.length === 0 && !busy && <div className="ui-mdpc__empty">{labels.noModels}</div>}
+          {/* Kettu: placeholders in the rows' place while the models are read */}
+          {busy && (
+            <div className="ui-mdpc__list" aria-busy="true">
+              {[96, 128, 80].map((w) => (
+                <div key={w} className="ui-mdpc__option ui-mdpc__skel" aria-hidden="true">
+                  <span className="ui-mdpc__text">
+                    <span className="ui-mdpc__skel-line" style={{ width: w }} />
+                    <span className="ui-mdpc__skel-line ui-mdpc__skel-line--desc" style={{ width: w + 60 }} />
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           <div
             ref={listRef}
+            hidden={!!busy}
             className="ui-mdpc__list"
             role="listbox"
             aria-label={labels.model}
@@ -1673,4 +1729,14 @@ const css = /* css */ `
 @keyframes ui-mdpc-fly-in-left { from { opacity: 0; transform: translateX(4px) scale(0.98); } }
 .ui-mdpc__search { width: 100%; height: 30px; margin: 0; padding: 0 8px; border: 0; border-radius: 6px; outline: 0; background: var(--ui-mdpc-wash); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); font: inherit; font-size: 13px; color: var(--ui-mdpc-ink); }
 .ui-mdpc__search::placeholder { color: var(--ui-mdpc-faint); }
+/* A rail at the menu's left: the card and the last row share the column beside it */
+.ui-mdpc__pop[data-rail] { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.ui-mdpc__pop[data-rail] > :first-child { grid-row: 1 / span 2; grid-column: 1; }
+.ui-mdpc__pop[data-rail] > .ui-mdpc__card { grid-row: 1; grid-column: 2; }
+.ui-mdpc__pop[data-rail] > .ui-mdpc__foot { grid-row: 2; grid-column: 2; }
+.ui-mdpc__pop[data-rail] .ui-mdpc__list { align-content: start; }
+/* Rows held while the models are read */
+.ui-mdpc__skel { min-height: 46px; pointer-events: none; }
+.ui-mdpc__skel-line { display: block; height: 12px; border-radius: 6px; background: var(--ui-mdpc-fill); }
+.ui-mdpc__skel-line--desc { height: 10px; margin-top: 6px; }
 `;

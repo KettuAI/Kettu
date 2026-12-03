@@ -110,7 +110,7 @@ export async function dispatchRemoteBotSession(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, host, callHost } = params
-  const hostLabel = host?.name ?? call.hostId
+  const hostLabel = host ? hostDisplayName(host) : call.hostId
 
   const ownerTier = call.bot.sourceKind === 'main' ? (call.permissionMode ?? null) : null
   const needsScopeGuard = ownerTier === null && isRestrictedBotScope(call.scope)
@@ -230,12 +230,13 @@ export async function checkRemoteBotFolder(params: {
       path: trimmed,
     })) as PathCompletion
     if (!completion?.exact) {
+      const hostLabel = host ? hostDisplayName(host) : call.hostId
       return {
         ok: true,
         data: {
           ok: false,
           code: 'not_found',
-          reason: `Folder "${trimmed}" does not exist on "${host?.name ?? call.hostId}".`,
+          reason: `Folder "${trimmed}" does not exist on "${hostLabel}".`,
         } satisfies BotCheckFolderResult,
       }
     }
@@ -318,6 +319,8 @@ export async function readRemoteBotSessionState(params: {
     error: lastTurnError(summary.lastTurn),
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     workPending: summary.workPending === true,
+    ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+    ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
   return { ok: true, data: state }
 }

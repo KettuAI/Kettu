@@ -79,6 +79,16 @@ export type SshConfigHosts =
 export const sameSshAddress = (a: SshAddress, b: SshAddress): boolean =>
   a.target === b.target && a.sshPort === b.sshPort
 
+/** Per-host relay route preference: automatic RTT selection, prefer own relay, or prefer official relay. */
+export type HostRelayRoute = 'auto' | 'own' | 'official'
+
+const HOST_RELAY_ROUTES: readonly string[] = ['auto', 'own', 'official']
+
+/** Whether `value` is a valid per-host relay route preference. */
+export function isHostRelayRoute(value: unknown): value is HostRelayRoute {
+  return typeof value === 'string' && HOST_RELAY_ROUTES.includes(value)
+}
+
 /** A host this computer was added to. */
 export interface KnownHost {
   /** The first 16 bytes of the host's X25519 public key's SHA-256, in hex, as hosts derive ids. */
@@ -107,6 +117,11 @@ export interface KnownHost {
    * for a host that never said, which is reached directly alone.
    */
   relay?: HostRelay
+  /**
+   * Optional per-host relay route preference (`'auto'`, `'own'`, or `'official'`), overriding
+   * automatic relay-family selection for this host while preserving backward compatibility.
+   */
+  relayRoute?: HostRelayRoute
   /**
    * The Kettu account its last welcome named, null for none; absent from a host not welcomed
    * since accounts were kept.
@@ -551,6 +566,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   if (ssh === null) return null
   const relay = v.relay === undefined ? undefined : parseHostRelay(v.relay)
   if (relay === null) return null
+  if (v.relayRoute !== undefined && !isHostRelayRoute(v.relayRoute)) return null
   if (!(v.account === undefined || v.account === null || isAccountId(v.account))) return null
   if (!(v.otherAccount === undefined || isAccountId(v.otherAccount))) return null
   if (!(v.clientId === undefined || isClientId(v.clientId))) return null
@@ -574,6 +590,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     removed: v.removed === true,
     ...(ssh ? { ssh } : {}),
     ...(relay ? { relay } : {}),
+    ...(v.relayRoute !== undefined ? { relayRoute: v.relayRoute } : {}),
     ...(v.account !== undefined ? { account: v.account as string | null } : {}),
     ...(v.otherAccount !== undefined ? { otherAccount: v.otherAccount as string } : {}),
     ...(v.clientId !== undefined ? { clientId: v.clientId } : {}),

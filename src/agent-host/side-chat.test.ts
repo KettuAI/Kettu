@@ -262,7 +262,9 @@ describe('a side question answered in a fork', () => {
     }
     return { calls, connection, runtime: { connection: connection as unknown as AgentConnection } }
   }
-  const request = (open: () => Promise<{ sessionId: string; config: never[] }>) => ({
+  const request = (
+    open: (signal?: AbortSignal) => Promise<{ sessionId: string; config: never[] }>,
+  ) => ({
     open,
     model: null,
     prompt: 'Why?',
@@ -341,5 +343,65 @@ describe('a side question answered in a fork', () => {
       ),
     ).rejects.toBeInstanceOf(SideQuestionUnsupported)
     expect(refuses.calls).toEqual([])
+  })
+
+  it('aborts and times out while opening a fork, and still removes a fork that opens late', async () => {
+    let releaseLate!: (session: { sessionId: string; config: never[] }) => void
+    let receivedSignal: AbortSignal | undefined
+    const slowOpen = connect({
+      forkSession: vi.fn(
+        () =>
+          new Promise<{ sessionId: string; config: never[] }>((resolve) => {
+            releaseLate = resolve
+          }),
+      ),
+    })
+    const controller = new AbortController()
+    const aborted = answerFork(slowOpen.runtime, {
+      ...request((signal) => {
+        receivedSignal = signal
+        return slowOpen.connection.forkSession() as never
+      }),
+      signal: controller.signal,
+    })
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal?.aborted).toBe(false)
+    controller.abort()
+    expect(receivedSignal?.aborted).toBe(true)
+    await expect(aborted).rejects.toThrow()
+    expect(slowOpen.calls).toEqual([])
+
+    // Once the slow fork eventually resolves, answerFork cleans it up without touching the thread.
+    releaseLate({ sessionId: 'late-fork', config: [] })
+    await vi.waitFor(() =>
+      expect(slowOpen.connection.removeHidden).toHaveBeenCalledWith(
+        'late-fork',
+        expect.any(Function),
+      ),
+    )
+
+    // A timeout during open settles immediately with light.noAnswer and removes a late fork too.
+    let releaseTimedOut!: (session: { sessionId: string; config: never[] }) => void
+    const timedOutOpen = connect({
+      forkSession: vi.fn(
+        () =>
+          new Promise<{ sessionId: string; config: never[] }>((resolve) => {
+            releaseTimedOut = resolve
+          }),
+      ),
+    })
+    await expect(
+      answerFork(timedOutOpen.runtime, {
+        ...request(() => timedOutOpen.connection.forkSession() as never),
+        timeoutMs: 20,
+      }),
+    ).rejects.toThrow(/no answer within/)
+    releaseTimedOut({ sessionId: 'timed-out-fork', config: [] })
+    await vi.waitFor(() =>
+      expect(timedOutOpen.connection.removeHidden).toHaveBeenCalledWith(
+        'timed-out-fork',
+        expect.any(Function),
+      ),
+    )
   })
 })

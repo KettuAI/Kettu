@@ -2,7 +2,7 @@
 // the media scheme, and the same files found for a device's remote host to stream.
 
 import { addLogSecret } from '@shared/log/process-log'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -468,10 +468,14 @@ export class MediaService {
     else if (nominated) type = avType(head, name)
     else type = await documentType(real, info.size, head, name)
     if (!type) return null
+    const headHash = createHash('sha256').update(head).digest('hex').slice(0, 16)
+    const version = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${headHash}`
     return {
       name,
       ...type,
       size: info.size,
+      mtimeMs: info.mtimeMs,
+      version,
       ...(type.kind === 'image' ? (pixelSize(type.mimeType, head) ?? {}) : {}),
     }
   }

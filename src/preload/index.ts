@@ -216,6 +216,7 @@ const api: KettuApi = {
     rename: (id, name) => invoke('hosts:rename', id, name),
     setDisplayName: (id, name) => invoke('hosts:set-display-name', id, name),
     setAddresses: (id, addresses) => invoke('hosts:set-addresses', id, addresses),
+    setRelayRoute: (id, route) => invoke('hosts:set-relay-route', id, route),
     remove: (id) => invoke('hosts:remove', id),
     retry: () => invoke('hosts:retry'),
     measureRelays: () => invoke('hosts:measure-relays'),
@@ -448,6 +449,7 @@ const api: KettuApi = {
   } as AgentsApi,
   terminals: {
     request: (method, params) => terminals.request(method, params),
+    notify: (method, params) => terminals.notify(method, params),
     onEvent: (listener) => terminals.onEvent(listener),
     onConnection: (listener) => terminals.onConnection(listener),
     restart: () => invoke('terminal-host:restart'),

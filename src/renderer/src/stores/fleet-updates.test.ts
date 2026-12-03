@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  FLEET_RESTART_SESSION_TTL_MS,
+  FLEET_RESTART_TIMEOUT_MS,
+} from '@shared/fleet-updates'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { HostsStatus, HostStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -33,11 +38,15 @@ import {
   fleetHostEvent,
   fleetHostOpened,
   initFleetUpdates,
+  reconcileRestartSessions,
+  reconnectFleetNode,
   resetFleetCompleted,
   resetSshAutoUpdateState,
   restartFleetNodeNow,
+  retryFleetNode,
   setFleetStrategy,
   startFleetUpdateAll,
+  updateFleetNode,
   useFleetUpdatesStore,
 } from './fleet-updates'
 
@@ -698,6 +707,332 @@ describe('fleet-updates orchestrator store', () => {
 
       await evaluateAutoUpdateSshHosts()
       expect(updateSshMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('restartSession runtime convergence and expiry', () => {
+    it('expires an online host stuck on the old version at 90s, ignores duplicate stuck snapshots, and unblocks local restart', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(10_000)
+
+      useUpdatesStore.setState({
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'ready',
+        }),
+      })
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          self: { ...s.status!.self, version: '0.1.44' },
+          hosts: [REMOTE_HOST('h1', 'cpu-dev', '0.1.44')],
+        },
+      }))
+      useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, h1: true },
+        hostInfos: { h1: REMOTE_INFO('0.1.44', true) },
+      })
+
+      const stuckRestart = UPDATE_STATUS({
+        current: '0.1.44',
+        state: { kind: 'ready', version: '0.1.45' },
+        phase: 'restarting',
+        requestId: 'req-stuck-1',
+      })
+      fleetHostEvent('h1', { type: 'updates.changed', status: stuckRestart })
+
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeDefined()
+      expect(computeFleetSummary(Date.now()).shouldHoldSelfRestart).toBe(true)
+
+      // Host stays online on 0.1.44 past FLEET_RESTART_TIMEOUT_MS -> runtime timer settles it.
+      await vi.advanceTimersByTimeAsync(FLEET_RESTART_TIMEOUT_MS)
+
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeUndefined()
+      expect(mockStorage.get('fleetUpdates.restarts')).toEqual({})
+      expect(useFleetUpdatesStore.getState().localErrors['h1']).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+
+      const summary = computeFleetSummary(Date.now())
+      const remoteNode = summary.primaryNodes.find((n) => n.id === 'h1')
+      expect(remoteNode?.phase).toBe('failed')
+      expect(remoteNode?.error).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+      expect(summary.shouldHoldSelfRestart).toBe(false)
+
+      // Re-receiving the exact same stuck restarting snapshot must NOT recreate restartSession.
+      fleetHostEvent('h1', { type: 'updates.changed', status: stuckRestart })
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeUndefined()
+      expect(computeFleetSummary(Date.now()).primaryNodes.find((n) => n.id === 'h1')?.phase).toBe(
+        'failed',
+      )
+
+      // Explicit retry clears the stalled marker and invokes updates.restart again.
+      hostRequestMock.mockResolvedValueOnce(
+        UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'restarting',
+          requestId: 'req-retry-2',
+        }),
+      )
+      await retryFleetNode('h1')
+      expect(hostRequestMock).toHaveBeenCalledWith('h1', 'updates.restart', undefined)
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeDefined()
+    })
+
+    it('clears restartSession immediately when a host reconnects on the old version without looping', async () => {
+      useUpdatesStore.setState({
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'ready',
+        }),
+      })
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          self: { ...s.status!.self, version: '0.1.44' },
+          hosts: [REMOTE_HOST('h1', 'Mac Studio', '0.1.44')],
+        },
+      }))
+      useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, h1: true },
+        hostInfos: { h1: REMOTE_INFO('0.1.44', true) },
+      })
+
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'restarting',
+        }),
+      })
+      fleetHostClosed('h1')
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']?.sawDisconnect).toBe(true)
+
+      // Host reconnects still at 0.1.44 with phase='ready' -> fails cleanly without auto-restarting.
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'host.info') return REMOTE_INFO('0.1.44', true)
+        if (method === 'updates.status') {
+          return UPDATE_STATUS({
+            current: '0.1.44',
+            state: { kind: 'ready', version: '0.1.45' },
+            phase: 'ready',
+          })
+        }
+        return null
+      })
+
+      fleetHostOpened('h1')
+      await vi.waitFor(() =>
+        expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeUndefined(),
+      )
+      expect(useFleetUpdatesStore.getState().localErrors['h1']).toBe(FLEET_RESTART_INCOMPLETE_ERROR)
+      expect(hostRequestMock).not.toHaveBeenCalledWith('h1', 'updates.restart', undefined)
+
+      const summary = computeFleetSummary(Date.now())
+      expect(summary.primaryNodes.find((n) => n.id === 'h1')?.phase).toBe('failed')
+      expect(summary.shouldHoldSelfRestart).toBe(false)
+    })
+
+    it('unblocks local restart past 90s for an offline remote host and prunes the session at hard TTL', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(20_000)
+
+      useUpdatesStore.setState({
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'ready',
+        }),
+      })
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          self: { ...s.status!.self, version: '0.1.44' },
+          hosts: [
+            {
+              ...REMOTE_HOST('h1', 'Mac Studio', '0.1.44'),
+              connection: { state: 'offline' },
+            },
+          ],
+        },
+      }))
+      useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, h1: true },
+        hostInfos: { h1: REMOTE_INFO('0.1.44', true) },
+      })
+
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'restarting',
+        }),
+      })
+      fleetHostClosed('h1')
+      expect(computeFleetSummary(Date.now()).shouldHoldSelfRestart).toBe(true)
+
+      // Past 90s while offline: timeout prompt shows, session remains tracked, local restart unblocked.
+      await vi.advanceTimersByTimeAsync(FLEET_RESTART_TIMEOUT_MS)
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeDefined()
+      const atTimeout = computeFleetSummary(Date.now())
+      expect(atTimeout.primaryNodes.find((n) => n.id === 'h1')?.restartTimedOut).toBe(true)
+      expect(atTimeout.shouldHoldSelfRestart).toBe(false)
+
+      // Past hard 15m TTL: runtime timer prunes restartSession and local promotes to self_ready.
+      await vi.advanceTimersByTimeAsync(FLEET_RESTART_SESSION_TTL_MS - FLEET_RESTART_TIMEOUT_MS)
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeUndefined()
+      expect(mockStorage.get('fleetUpdates.restarts')).toEqual({})
+      const atExpiry = computeFleetSummary(Date.now())
+      expect(atExpiry.shouldHoldSelfRestart).toBe(false)
+      expect(atExpiry.overallPhase).toBe('self_ready')
+    })
+
+    it('settles a stuck online legacy SSH restart when reconnectFleetNode confirms the old version', async () => {
+      const sshHost: HostStatus = {
+        ...REMOTE_HOST('ssh-stuck', 'cpu-dev', '0.1.44'),
+        platform: 'linux',
+        ssh: { target: 'cpu-dev', port: 41234 },
+      }
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          self: { ...s.status!.self, version: '0.1.45' },
+          hosts: [sshHost],
+        },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'ssh-stuck': REMOTE_INFO('0.1.44', false) },
+        restartSessions: {
+          'ssh-stuck': {
+            fromVersion: '0.1.44',
+            targetVersion: '0.1.45',
+            startedAt: Date.now() - 10_000,
+            sawDisconnect: false,
+          },
+        },
+      })
+
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'host.info') return REMOTE_INFO('0.1.44', false)
+        return null
+      })
+
+      await reconnectFleetNode('ssh-stuck')
+
+      expect(useFleetUpdatesStore.getState().restartSessions['ssh-stuck']).toBeUndefined()
+      expect(useFleetUpdatesStore.getState().localErrors['ssh-stuck']).toBe(
+        FLEET_RESTART_INCOMPLETE_ERROR,
+      )
+      expect(
+        computeFleetSummary(Date.now()).primaryNodes.find((n) => n.id === 'ssh-stuck')?.phase,
+      ).toBe('failed')
+    })
+
+    it('never creates an uncompletable restartSession for a foreground SSH daemon at the same version as desktop', async () => {
+      const cpuDev: HostStatus = {
+        ...REMOTE_HOST('cpu-dev', 'cpu-dev', '0.1.44'),
+        platform: 'linux',
+        ssh: { target: 'cpu-dev', port: 41234 },
+      }
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          self: { ...s.status!.self, version: '0.1.44' },
+          hosts: [cpuDev],
+        },
+      }))
+      useUpdatesStore.setState({
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'available', version: '0.1.45', mode: 'install' },
+          phase: 'available',
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'cpu-dev': REMOTE_INFO('0.1.44', false) },
+      })
+
+      await startFleetUpdateAll()
+      expect(localDownloadMock).toHaveBeenCalledTimes(1)
+      expect(updateSshMock).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().restartSessions['cpu-dev']).toBeUndefined()
+
+      // Even direct invocation refuses to leave an uncompletable restartSession behind.
+      await updateFleetNode('cpu-dev')
+      expect(updateSshMock).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().restartSessions['cpu-dev']).toBeUndefined()
+      expect(useFleetUpdatesStore.getState().localErrors['cpu-dev']).toBe(
+        FLEET_RESTART_INCOMPLETE_ERROR,
+      )
+    })
+
+    it('still completes smoothly when a remote host genuinely restarts and advances version', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(50_000)
+
+      useUpdatesStore.setState({
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'ready',
+        }),
+      })
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          self: { ...s.status!.self, version: '0.1.44' },
+          hosts: [REMOTE_HOST('h1', 'Mac Studio', '0.1.44')],
+        },
+      }))
+      useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, h1: true },
+        hostInfos: { h1: REMOTE_INFO('0.1.44', true) },
+      })
+
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.44',
+          state: { kind: 'ready', version: '0.1.45' },
+          phase: 'restarting',
+        }),
+      })
+      fleetHostClosed('h1')
+
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'host.info') return REMOTE_INFO('0.1.45', true)
+        if (method === 'updates.status') {
+          return UPDATE_STATUS({
+            current: '0.1.45',
+            state: { kind: 'idle', checkedAt: Date.now() },
+            phase: 'idle',
+          })
+        }
+        return null
+      })
+
+      await vi.advanceTimersByTimeAsync(15_000)
+      fleetHostOpened('h1')
+      await vi.waitFor(() =>
+        expect(useFleetUpdatesStore.getState().completed['h1']?.toVersion).toBe('0.1.45'),
+      )
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeUndefined()
+      expect(useFleetUpdatesStore.getState().localErrors['h1']).toBeUndefined()
+
+      // Advancing past 90s and 15m afterwards must not re-introduce any error or stale state.
+      await vi.advanceTimersByTimeAsync(FLEET_RESTART_SESSION_TTL_MS)
+      reconcileRestartSessions(Date.now())
+      const summary = computeFleetSummary(Date.now())
+      expect(summary.primaryNodes.find((n) => n.id === 'h1')?.phase).toBe('updated')
+      expect(summary.shouldHoldSelfRestart).toBe(false)
+      expect(summary.overallPhase).toBe('self_ready')
     })
   })
 })

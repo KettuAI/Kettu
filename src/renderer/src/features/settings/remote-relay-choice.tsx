@@ -3,7 +3,7 @@
 // its address with how the host's sign-in is doing and the end of its access key are rows under it.
 
 import { useState, type ReactNode } from 'react'
-import { BookOpen01Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, BookOpen01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { parseRelayLink, type OwnRelayCheck, type OwnRelayProblem } from '@shared/remote/own-relay'
 import type { OwnRelayReport } from '@shared/remote/status'
@@ -19,6 +19,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { TextField } from '@renderer/components/affect/text-field'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -26,10 +27,11 @@ import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CONFIRM, ControlError, SetButton, SettingSwitch } from './controls'
 import { RemoteBooleanPill } from './remote-parts'
-import { MeasureRelays, RelayRegions, RetryRelay } from './remote-relay'
-import { BlockLine, GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
+import { RelayRegions, RetryRelay } from './remote-relay'
+import { GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { errorGroup, relayHostName } from './relay-text'
 import { useApply } from './use-apply'
+import { relayDisableWarning, type RelayDisableWarning } from './relay-ui-model'
 import { useCloudOffHere } from './use-cloud-off-here'
 
 /** What the own relay's form is for: a first relay, a new address, or a new key for the same. */
@@ -72,14 +74,11 @@ export function RelayCard() {
   const dualRelay = useHostHas('dualRelay') !== false
   const keptKeyEnd = useKeptKeyEnd()
   const [editing, setEditing] = useState<FormMode | null>(null)
-  const [confirm, setConfirm] = useState<{ target: 'official' | 'own' } | null>(null)
+  const [confirm, setConfirm] = useState<RelayDisableWarning | null>(null)
   const [apply, error] = useApply()
-  const deviceCount = useRemoteStore((s) => s.status?.devices.length ?? 0)
-  const offlineCount = useRemoteStore((s) => {
-    const status = s.status
-    if (!status) return 0
-    return status.devices.filter((device) => !status.online.includes(device.id)).length
-  })
+  const devices = useRemoteStore((s) => s.status?.devices ?? [])
+  const onlineIds = useRemoteStore((s) => s.status?.online ?? [])
+  const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
   // Official regions show once the host signed in to them or reported available regions.
   const regions = useRemoteStore(
     (s) =>
@@ -105,9 +104,16 @@ export function RelayCard() {
       applyOfficial(true)
       return
     }
-    const willLeaveNone = dualRelay ? !ownSetting : true
-    if (willLeaveNone && deviceCount > 0) {
-      setConfirm({ target: 'official' })
+    const warning = relayDisableWarning({
+      target: 'official',
+      officialEnabled: officialChecked,
+      ownEnabled: ownSetting,
+      dualRelay,
+      devices,
+      onlineIds,
+    })
+    if (warning) {
+      setConfirm(warning)
       return
     }
     applyOfficial(false)
@@ -127,9 +133,16 @@ export function RelayCard() {
       setEditing(null)
       return
     }
-    const willLeaveNone = dualRelay ? !officialChecked : true
-    if (willLeaveNone && deviceCount > 0) {
-      setConfirm({ target: 'own' })
+    const warning = relayDisableWarning({
+      target: 'own',
+      officialEnabled: officialChecked,
+      ownEnabled: ownSetting,
+      dualRelay,
+      devices,
+      onlineIds,
+    })
+    if (warning) {
+      setConfirm(warning)
       return
     }
     setEditing(null)
@@ -188,16 +201,10 @@ export function RelayCard() {
         {officialChecked && regions && (
           <RowShell id="relay-regions">
             <div className="k-block">
-              <BlockLine
-                text={
-                  <RowText
-                    name={t('remote.relay.regions')}
-                    description={t('remote.relay.regionsDescription')}
-                  />
-                }
-              >
-                <MeasureRelays />
-              </BlockLine>
+              <RowText
+                name={t('remote.relay.regions')}
+                description={t('remote.relay.regionsDescription')}
+              />
               <RelayRegions />
             </div>
           </RowShell>
@@ -222,7 +229,7 @@ export function RelayCard() {
           <RowShell>
             <OwnRelayForm
               mode={editing}
-              offlineCount={officialChecked ? 0 : offlineCount}
+              offlineCount={offlineCount}
               onCancel={() => setEditing(null)}
               onDone={() => setEditing(null)}
             />
@@ -235,15 +242,64 @@ export function RelayCard() {
         <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>
           <AlertDialogContent className={CONFIRM}>
             <AlertDialogHeader>
-              <AlertDialogTitle>{t('remote.relay.confirm.offTitle')}</AlertDialogTitle>
+              <AlertDialogTitle className="flex items-center gap-2">
+                {confirm?.leavesNone === false && (
+                  <span className="inline-flex shrink-0 text-warning" aria-hidden>
+                    <Icon icon={AlertCircleIcon} size={17} />
+                  </span>
+                )}
+                {confirm?.leavesNone === false
+                  ? t(
+                      confirm.target === 'own'
+                        ? 'remote.relay.confirm.ownOffTitle'
+                        : 'remote.relay.confirm.ownOnlyTitle',
+                    )
+                  : t('remote.relay.confirm.offTitle')}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                {t('remote.relay.confirm.offBody', { count: deviceCount, ...onHost })}
+                {confirm?.leavesNone === false
+                  ? confirm.offlineNames.length > 0
+                    ? t('remote.relay.confirm.offlineNamed', {
+                        count: confirm.affectedCount,
+                        names: confirm.offlineNames.slice(0, 2).join(', '),
+                      })
+                    : t(
+                        confirm.target === 'own'
+                          ? 'remote.relay.confirm.kettuBody'
+                          : 'remote.relay.confirm.ownOnlyBody',
+                        { count: confirm.affectedCount, ...onHost },
+                      )
+                  : t('remote.relay.confirm.offBody', {
+                      count: confirm?.affectedCount ?? 0,
+                      ...onHost,
+                    })}
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {confirm?.leavesNone === false && (
+              <div className="k-inset k-inset--callout k-inset--warn">
+                <Icon icon={InformationCircleIcon} size={15} />
+                <span>
+                  {t(
+                    confirm.target === 'own'
+                      ? 'remote.relay.confirm.dualOffWarningOwn'
+                      : 'remote.relay.confirm.dualOffWarningOfficial',
+                  )}
+                </span>
+              </div>
+            )}
             <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction onClick={() => settle(true)}>
-                {t('remote.relay.confirm.offConfirm')}
+              <AlertDialogAction
+                variant={confirm?.leavesNone === false ? 'destructive' : undefined}
+                onClick={() => settle(true)}
+              >
+                {confirm?.leavesNone === false
+                  ? t(
+                      confirm.target === 'own'
+                        ? 'remote.relay.confirm.kettuConfirm'
+                        : 'remote.relay.confirm.ownOnlyConfirm',
+                    )
+                  : t('remote.relay.confirm.offConfirm')}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
@@ -261,11 +317,17 @@ export function RelayNote() {
 function useRelayNote(): string {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
+  const officialEnabled = useSettingsStore((s) => s.settings.remote.relay)
   const ownEnabled = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
   const own = useOwnReport()
   const cloudOff = useCloudOffHere()
   const onHost = useHostContext()
   if (cloudOff) return t('remote.relay.note.local')
+  if (officialEnabled && ownEnabled) {
+    return own?.pinned
+      ? `${t('remote.relay.note.dual', onHost)} ${t('remote.relay.note.pinned')}`
+      : t('remote.relay.note.dual', onHost)
+  }
   if (ownEnabled) {
     return own?.pinned
       ? `${t('remote.relay.note.own', onHost)} ${t('remote.relay.note.pinned')}`
@@ -578,7 +640,12 @@ function OwnRelayForm({
           <SetButton variant="ghost" onClick={onCancel} disabled={checking}>
             {t('remote.relay.own.cancel')}
           </SetButton>
-          <SetButton variant="primary" type="submit" loading={checking}>
+          <SetButton
+            variant="primary"
+            type="submit"
+            disabled={checking}
+            icon={checking ? <TurnDots phase="working" className="size-3" /> : undefined}
+          >
             {t(checking ? 'remote.relay.own.checking' : 'remote.relay.own.use')}
           </SetButton>
         </span>

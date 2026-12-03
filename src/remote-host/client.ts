@@ -60,6 +60,7 @@ import {
   type RelayProblem,
   type HostPairingFailure,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus,
   type KnownHost,
   type SshAddFailure,
@@ -180,6 +181,9 @@ const COMPARE_AFTER_MS = 3_000
 /** The most other relay regions a comparison tries. */
 const MAX_REGION_CANDIDATES = 2
 
+/** The most fastest active official regions included in a pairing dial race. */
+const PAIRING_FAST_REGIONS = 3
+
 /** How long after a standby ended another is joined. */
 const REJOIN_MS = 10_000
 
@@ -227,6 +231,11 @@ export interface ClientRegions {
   hostRegions(hostId: string, value: unknown): Promise<void>
   /** The host's regions in the order to try them; null where those of `GET /v1` are used. */
   ranked(hostId: string): RankedRegion[] | null
+  /**
+   * Active official regions from the verified signed list, sorted by measured device RTT
+   * (including bare-IP pinned nodes with verified pins). Empty when no relay token is held.
+   */
+  activeRegions?(): RankedRegion[]
   /** What to tell a host of this computer's fastest regions; null before they are timed. */
   preferMessage(): RelayPreferMessage | null
   /** A relay's try ended, for the day's report. */
@@ -277,15 +286,21 @@ export interface RelayClient {
   openSocket(url: string, pin?: string): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
   regions?: ClientRegions
+  /** An official relay refused the active credential (4401); `token` is the credential refused. */
+  unauthorized?(token: string): void
   /**
-   * Reads JSON from a relay's URL, with the access token as a bearer token when given; rejects
-   * when the relay cannot be reached. Without it the account's hosts cannot be listed.
+   * Reads JSON from a relay's URL, with the relay/access token as a bearer token when given and
+   * optional certificate pin for verified IP-based regions; rejects when the relay cannot be
+   * reached. Without it the account's hosts cannot be listed.
    */
-  fetchJson?(url: string, token?: string): Promise<{ status: number; body: unknown }>
+  fetchJson?(url: string, token?: string, pin?: string): Promise<{ status: number; body: unknown }>
 }
 
+/** A relay endpoint that listed a host on `GET /v1/hosts`, preserving its verified pin if any. */
+type DiscoveredRelay = { url: string; pin?: string }
+
 /** A host of the account that may be paired with, and the relays that listed it. */
-type AccountHost = DiscoveredHost & { relays: string[] }
+type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
 
 type AccountHosts =
   { state: 'ok'; hosts: AccountHost[] } | Exclude<DiscoveredHosts, { state: 'ok' }>
@@ -1429,6 +1444,7 @@ class HostLink {
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
     this.failures = 0
+    this.client.clearHealedRelays(this.id)
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
@@ -1843,7 +1859,9 @@ class Pairing {
       return this.fail('other_host')
     }
     this.say({ state: 'connecting' })
-    const relay = this.client.relayRoute(payload.relay, null)
+    const relay = this.client.relayRoute(payload.relay, null, undefined, undefined, {
+      includeFastRegions: true,
+    })
     // For an already-paired host, try the known-device Noise IK handshake over the link's relay
     // and addresses first so the host welcomes immediately without needing owner re-approval.
     const known =
@@ -2211,11 +2229,12 @@ class DiscoveryPairing {
     }
     const found = listed.hosts.find((host) => host.relayId === relayId)
     if (!found) return this.fail('host_offline')
-    const hostRelay: HostRelay = { id: relayId, urls: found.relays }
-    const relay = this.client.relayRoute(hostRelay, null)
-    if (typeof relay !== 'function') {
-      return this.fail(relay === 'signed_out' ? 'signed_out' : 'unreachable')
-    }
+    const relayClient = options.relay
+    const token = relayClient?.token() ?? null
+    if (!relayClient || !token) return this.fail('signed_out')
+    const endpoints = this.client.discoveryRelayEndpoints(found.relays, token)
+    if (endpoints.length === 0) return this.fail('unreachable')
+    const relay = this.client.relayVia(relayId, token, endpoints)
     const result = await dial({
       addresses: [],
       connect: this.client.connect,
@@ -2295,9 +2314,14 @@ class DiscoveryPairing {
   }
 
   private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
+    const main = this.client.options.relay?.main
+    const domainUrls = found.relays
+      .filter((entry) => !entry.pin && (!main || trustedRelay(entry.url, main)))
+      .map((entry) => entry.url)
+    const fallbackUrls = domainUrls.length > 0 ? domainUrls : main ? [main] : []
     const kept = await keepHost(this.client, session, welcome, found.publicKey, {
       addresses: [],
-      relay: { id: found.relayId, urls: found.relays },
+      relay: { id: found.relayId, urls: fallbackUrls },
     })
     if (!kept) return this.fail('void')
     if (this.done) return
@@ -2762,6 +2786,8 @@ export class HostClient {
     string,
     { url: string; pin?: string; hostRtt: number | null }
   >()
+  /** Discovered official relays cached for auto-healed offline hosts until they welcome again. */
+  private readonly healedRelays = new Map<string, DiscoveredRelay[]>()
   private relayPreference: RelayPreference
   /** Desired patch pace (ms) requested from connected remote hosts; 0 for foreground streaming. */
   private paceMs = 0
@@ -2894,15 +2920,81 @@ export class HostClient {
     return listed?.url ?? null
   }
 
+  /** Clears cached discovery-healed relay endpoints once a host welcomes again. */
+  clearHealedRelays(hostId: string): void {
+    this.healedRelays.delete(hostId)
+  }
+
+  /** Sets the per-host relay route preference (`'auto'`, `'own'`, or `'official'`). */
+  setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
+    const host = this.options.hosts.get(id)
+    if (!host) return false
+    const next = route === 'auto' ? undefined : route
+    if (next === host.relayRoute) return true
+    if (!this.options.hosts.update(id, { relayRoute: next })) return false
+    this.links.get(id)?.preferenceChanged()
+    this.options.changed()
+    return true
+  }
+
+  private hostRelayRoutePreference(hostId: string | undefined): HostRelayRoute {
+    if (!hostId) return 'auto'
+    return this.options.hosts.get(hostId)?.relayRoute ?? 'auto'
+  }
+
   /**
-   * Target relay URL when a manual relay preference matches an available route on `relay`, or null
-   * in automatic mode or when the chosen node does not apply to this host.
+   * Builds verified `RelayEndpoint` entries for official relays returned by account discovery,
+   * preserving fast regional IP nodes (with verified pins) ahead of main relay fallback.
+   */
+  discoveryRelayEndpoints(discovered: readonly DiscoveredRelay[], token: string): RelayEndpoint[] {
+    const client = this.options.relay
+    if (!client) return []
+    const activeByUrl = new Map(
+      (client.regions?.activeRegions?.() ?? []).map((region) => [region.url, region]),
+    )
+    const domainCandidates = [
+      ...discovered.filter((entry) => !entry.pin).map((entry) => entry.url),
+      client.main,
+    ].filter((url) => trustedRelay(url, client.main))
+    const allowedDomain = new Set(
+      client.regions ? client.regions.allowed(domainCandidates) : domainCandidates,
+    )
+    const endpoints: RelayEndpoint[] = []
+    const seen = new Set<string>()
+    for (const entry of discovered) {
+      if (seen.has(entry.url)) continue
+      if (entry.pin) {
+        const verified = activeByUrl.get(entry.url)
+        if (verified?.pin === entry.pin) {
+          seen.add(entry.url)
+          endpoints.push({ url: entry.url, pin: entry.pin, token })
+        }
+      } else if (allowedDomain.has(entry.url)) {
+        seen.add(entry.url)
+        endpoints.push({ url: entry.url, token })
+      }
+    }
+    if (!seen.has(client.main) && allowedDomain.has(client.main)) {
+      endpoints.push({ url: client.main, token })
+    }
+    return endpoints
+  }
+
+  /**
+   * Target relay URL when a per-host route preference or global manual relay preference matches
+   * an available route on `relay`, or null in automatic mode / when no matching route exists.
    */
   preferredRelayUrl(relay: HostRelay | undefined, hostId: string): string | null {
     const client = this.options.relay
+    if (!relay || !client) return null
+    const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
-    if (!relay || !client || pref.kind === 'automatic') return null
-    if (pref.kind === 'own') {
+    if (hostRoute === 'own') {
+      const own = this.ownRelayFor(relay, hostId, client.main)
+      return own?.url ?? null
+    }
+    if (hostRoute === 'auto' && pref.kind === 'automatic') return null
+    if (hostRoute === 'auto' && pref.kind === 'own') {
       const own = this.ownRelayFor(relay, hostId, client.main)
       return own?.url === pref.origin ? own.url : null
     }
@@ -2910,28 +3002,38 @@ export class HostClient {
     const hasOfficial = relay.urls.some((url) => trustedRelay(url, client.main))
     if (!hasOfficial) return null
     const ranked = this.relayRegions(hostId) ?? []
-    const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
-    if (!targetUrl) return null
     const named = [...new Set([...relay.urls, client.main])].filter((url) =>
       trustedRelay(url, client.main),
     )
     const allowed = client.regions ? client.regions.allowed(named) : named
-    if (ranked.some((region) => region.url === targetUrl) || allowed.includes(targetUrl)) {
-      return targetUrl
+    if (pref.kind === 'official') {
+      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+      if (
+        targetUrl &&
+        (ranked.some((region) => region.url === targetUrl) || allowed.includes(targetUrl))
+      ) {
+        return targetUrl
+      }
+      if (hostRoute === 'auto') return null
+    }
+    if (hostRoute === 'official') {
+      return ranked[0]?.url ?? allowed[0] ?? null
     }
     return null
   }
 
   /**
-   * How to reach a host through its relays (official and/or own): honors `relayPreference`, ranks
-   * official regions and own relay by total RTT in automatic mode, tries own relays strictly with
-   * `token: null`, and returns `signed_out` when only official relays exist while signed out.
+   * How to reach a host through its relays (official and/or own): honors per-host `relayRoute`
+   * and global `relayPreference`, ranks official regions and own relay by total RTT in automatic
+   * mode, tries own relays strictly with `token: null`, and returns `signed_out` when only
+   * official relays exist while signed out.
    */
   relayRoute(
     relay: HostRelay | undefined,
     last: string | null,
     hostId?: string,
     drained?: RegionDrained,
+    options?: { includeFastRegions?: boolean },
   ): RelayRoute | RelayProblem | null {
     const client = this.options.relay
     if (!relay || !client) return null
@@ -2955,8 +3057,30 @@ export class HostClient {
           rtt: region.rtt,
         })
       }
+      if (ranked.length === 0 && options?.includeFastRegions) {
+        // Race the client's fastest verified official regions (including bare-IP pinned nodes)
+        // during QR/link pairing so regions near the user join without stalling on main.
+        const fast = (client.regions?.activeRegions?.() ?? []).slice(0, PAIRING_FAST_REGIONS)
+        for (const region of fast) {
+          if (officialEndpoints.some((entry) => entry.endpoint.url === region.url)) continue
+          officialEndpoints.push({
+            endpoint: region.pin
+              ? { url: region.url, pin: region.pin, token }
+              : { url: region.url, token },
+            rtt: region.rtt,
+          })
+        }
+      } else if (ranked.length === 0 && hostId) {
+        const healed = this.healedRelays.get(hostId)
+        if (healed && healed.length > 0) {
+          for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
+            if (officialEndpoints.some((entry) => entry.endpoint.url === endpoint.url)) continue
+            officialEndpoints.push({ endpoint, rtt: null })
+          }
+        }
+      }
       for (const url of urls) {
-        if (ranked.some((region) => region.url === url)) continue
+        if (officialEndpoints.some((entry) => entry.endpoint.url === url)) continue
         officialEndpoints.push({ endpoint: { url, token }, rtt: null })
       }
     }
@@ -2968,13 +3092,15 @@ export class HostClient {
       return !token && hasOfficial ? 'signed_out' : null
     }
 
+    const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
     const officialList = officialEndpoints.map((entry) => entry.endpoint)
     let endpoints: RelayEndpoint[]
-    if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
+    if (hostRoute === 'own' && ownEndpoint) {
       endpoints = [ownEndpoint, ...officialList]
-    } else if (pref.kind === 'official') {
-      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+    } else if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
+      const targetUrl =
+        pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
       const orderedOfficial = [...officialList]
       if (targetUrl) {
         const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
@@ -2985,6 +3111,8 @@ export class HostClient {
         }
       }
       endpoints = ownEndpoint ? [...orderedOfficial, ownEndpoint] : orderedOfficial
+    } else if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
+      endpoints = [ownEndpoint, ...officialList]
     } else if (ownEndpoint && officialEndpoints.length > 0) {
       const ownTotalRtt = this.ownRelayTotalRtt(hostId, ownEndpoint.url)
       const hasAnyRtt =
@@ -3012,12 +3140,13 @@ export class HostClient {
     } else {
       endpoints = ownEndpoint ? [ownEndpoint] : officialList
     }
-    return this.relayVia(relay.id, null, endpoints, drained)
+    return this.relayVia(relay.id, token, endpoints, drained)
   }
 
   /**
    * A route through each of a host's ranked official regions plus its own relay (when configured),
-   * ordered by `relayPreference` and end-to-end RTT, for background path comparison.
+   * ordered by per-host `relayRoute`, global `relayPreference`, and end-to-end RTT, for background
+   * path comparison.
    */
   regionRoutes(
     relay: HostRelay | undefined,
@@ -3035,7 +3164,7 @@ export class HostClient {
         rtt: region.rtt,
         route: this.relayVia(
           relay.id,
-          null,
+          token,
           [region.pin ? { url: region.url, pin: region.pin, token } : { url: region.url, token }],
           drained,
         ),
@@ -3051,7 +3180,7 @@ export class HostClient {
         officialEntries.push({
           url,
           rtt: null,
-          route: this.relayVia(relay.id, null, [{ url, token }], drained),
+          route: this.relayVia(relay.id, token, [{ url, token }], drained),
         })
       }
     }
@@ -3070,12 +3199,14 @@ export class HostClient {
           }
         : null
 
+    const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
-    if (pref.kind === 'own' && ownEntry && ownEntry.url === pref.origin) {
+    if (hostRoute === 'own' && ownEntry) {
       return [ownEntry, ...officialEntries]
     }
-    if (pref.kind === 'official') {
-      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+    if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
+      const targetUrl =
+        pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
       const orderedOfficial = [...officialEntries]
       if (targetUrl) {
         const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
@@ -3086,6 +3217,9 @@ export class HostClient {
         }
       }
       return ownEntry ? [...orderedOfficial, ownEntry] : orderedOfficial
+    }
+    if (pref.kind === 'own' && ownEntry && ownEntry.url === pref.origin) {
+      return [ownEntry, ...officialEntries]
     }
     if (!ownEntry) return officialEntries
     const combined = [
@@ -3233,6 +3367,18 @@ export class HostClient {
         case 'aborted':
           throw new Error('Dialing is over')
         default:
+          if (
+            result.kind === 'refused' &&
+            result.reason === 'unauthorized' &&
+            token !== null &&
+            relays.some(
+              (endpoint) =>
+                (endpoint.token !== undefined ? endpoint.token : token) === token &&
+                !this.ownRelayUrl(endpoint.url),
+            )
+          ) {
+            client.unauthorized?.(token)
+          }
           throw new RelayMissed('unreachable')
       }
     }
@@ -3482,12 +3628,26 @@ export class HostClient {
     // The token and where it may go, read together: either may have changed meanwhile.
     const token = client.token()
     if (!token) return { state: 'signed_out' }
+    const targetsByUrl = new Map<string, DiscoveredRelay>()
+    // Verified active signed regions first (sorted by RTT ascending, including bare-IP pinned nodes).
+    for (const region of client.regions?.activeRegions?.() ?? []) {
+      if (!targetsByUrl.has(region.url)) {
+        targetsByUrl.set(region.url, {
+          url: region.url,
+          ...(region.pin ? { pin: region.pin } : {}),
+        })
+      }
+    }
     const listed = relayList(client.main, regions).map((region) => region.url)
-    const relays = client.regions ? client.regions.allowed(listed) : listed
+    const allowedDomain = client.regions ? client.regions.allowed(listed) : listed
+    for (const url of allowedDomain) {
+      if (!targetsByUrl.has(url)) targetsByUrl.set(url, { url })
+    }
+    const targets = [...targetsByUrl.values()]
     const answers = await Promise.all(
-      relays.map(async (url) => {
+      targets.map(async (target) => {
         try {
-          const { status, body } = await fetchJson(`${url}${hostsPath()}`, token)
+          const { status, body } = await fetchJson(`${target.url}${hostsPath()}`, token, target.pin)
           if (status === 401) return 'unauthorized' as const
           return status === 200 ? parseRelayHosts(body) : null
         } catch {
@@ -3496,37 +3656,123 @@ export class HostClient {
       }),
     )
     if (!answers.some(Array.isArray)) {
-      return answers.includes('unauthorized') ? { state: 'signed_out' } : { state: 'unavailable' }
+      if (answers.includes('unauthorized')) {
+        client.unauthorized?.(token)
+        return { state: 'signed_out' }
+      }
+      return { state: 'unavailable' }
     }
-    const paired = new Set(
-      this.options.hosts
-        .list()
-        .filter((host) => !host.removed)
-        .map((host) => host.publicKey),
-    )
+    const pairedByKey = new Map<string, KnownHost>()
+    for (const host of this.options.hosts.list()) {
+      if (!host.removed) pairedByKey.set(host.publicKey, host)
+    }
     const byId = new Map<string, AccountHost>()
+    const seenPaired = new Map<
+      string,
+      { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
+    >()
     answers.forEach((answer, i) => {
       if (!Array.isArray(answer)) return
-      for (const listed of answer) {
-        const kept = byId.get(listed.id)
-        if (kept) {
-          if (!kept.relays.includes(relays[i]!)) kept.relays.push(relays[i]!)
-          if (!kept.clientId && listed.clientId) kept.clientId = listed.clientId
+      const target = targets[i]!
+      for (const entry of answer) {
+        const publicKey = Buffer.from(decodeRelayBytes(entry.key)!).toString('base64')
+        if (publicKey === ownKey) continue
+        const existing = pairedByKey.get(publicKey)
+        if (existing) {
+          const healed = seenPaired.get(existing.id)
+          if (healed) {
+            if (!healed.relays.some((item) => item.url === target.url)) healed.relays.push(target)
+          } else {
+            seenPaired.set(existing.id, { host: existing, relayId: entry.id, relays: [target] })
+          }
           continue
         }
-        const publicKey = Buffer.from(decodeRelayBytes(listed.key)!).toString('base64')
-        if (publicKey === ownKey || paired.has(publicKey)) continue
-        byId.set(listed.id, {
-          relayId: listed.id,
+        const kept = byId.get(entry.id)
+        if (kept) {
+          if (!kept.relays.some((item) => item.url === target.url)) kept.relays.push(target)
+          if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
+          continue
+        }
+        byId.set(entry.id, {
+          relayId: entry.id,
           publicKey,
-          name: listed.name,
-          platform: listed.platform as DiscoveredHost['platform'],
-          ...(listed.clientId ? { clientId: listed.clientId } : {}),
-          relays: [relays[i]!],
+          name: entry.name,
+          platform: entry.platform as DiscoveredHost['platform'],
+          ...(entry.clientId ? { clientId: entry.clientId } : {}),
+          relays: [target],
         })
       }
     })
+    this.healOfflineHosts(seenPaired.values(), client.main)
     return { state: 'ok', hosts: [...byId.values()] }
+  }
+
+  /**
+   * Auto-heals already-paired offline non-SSH hosts spotted on the same account's official relays:
+   * refreshes stored official relay id/urls (preserving any own relay), caches verified regional
+   * endpoints for fast reconnection, and wakes the link immediately.
+   */
+  private healOfflineHosts(
+    spotted: Iterable<{ host: KnownHost; relayId: string; relays: DiscoveredRelay[] }>,
+    main: string,
+  ): void {
+    let updatedAny = false
+    for (const { host: known, relayId, relays } of spotted) {
+      if (known.removed || known.ssh) continue
+      const link = this.links.get(known.id)
+      if (link?.connection.state === 'online') continue
+      if (
+        link?.connection.state === 'stopped' &&
+        (link.connection.reason === 'removed' ||
+          link.connection.reason === 'update_client' ||
+          link.connection.reason === 'other_account')
+      ) {
+        continue
+      }
+      const domainUrls: string[] = []
+      for (const entry of relays) {
+        if (!entry.pin && trustedRelay(entry.url, main) && !domainUrls.includes(entry.url)) {
+          domainUrls.push(entry.url)
+        }
+      }
+      if (!domainUrls.includes(main)) domainUrls.push(main)
+      const existingOwn = known.relay ? hostOwnRelay(known.relay, main) : null
+      const nextRelay: HostRelay = {
+        id: relayId,
+        urls: domainUrls,
+        ...(existingOwn ? { own: existingOwn } : {}),
+      }
+      const prev = known.relay
+      const relayChanged =
+        !prev ||
+        prev.id !== nextRelay.id ||
+        domainUrls.some((url) => !prev.urls.includes(url)) ||
+        prev.urls.some((url) => !trustedRelay(url, main)) ||
+        prev.pin !== undefined ||
+        prev.own?.url !== nextRelay.own?.url ||
+        prev.own?.pin !== nextRelay.own?.pin
+      const prevHealed = this.healedRelays.get(known.id)
+      const hasNewRegional = relays.some(
+        (entry) =>
+          entry.pin !== undefined &&
+          !prevHealed?.some((kept) => kept.url === entry.url && kept.pin === entry.pin),
+      )
+      if (relayChanged || hasNewRegional) {
+        this.healedRelays.set(known.id, relays)
+        if (relayChanged) {
+          this.options.hosts.update(known.id, { relay: nextRelay })
+          updatedAny = true
+        }
+        this.options.log(
+          'info',
+          `Auto-healed relay for offline host ${known.id} from account discovery`,
+        )
+        if (link) void link.reconnectNow()
+      } else if (link?.connection.state === 'offline') {
+        link.retry()
+      }
+    }
+    if (updatedAny) this.options.changed()
   }
 
   /** The hosts of the account this computer may pair with. */
@@ -3713,6 +3959,7 @@ export class HostClient {
   async remove(id: string): Promise<boolean> {
     this.links.get(id)?.close()
     this.links.delete(id)
+    this.healedRelays.delete(id)
     const removed = await this.options.hosts.remove(id)
     if (removed) this.options.changed()
     return removed
@@ -3730,6 +3977,11 @@ export class HostClient {
   resume(): void {
     this.network = networkPrint()
     for (const link of this.links.values()) link.wake()
+  }
+
+  /** Retries hosts that are not currently connected, e.g. after a fresh relay token arrives. */
+  retryOffline(): void {
+    for (const link of this.links.values()) link.retry()
   }
 
   async stop(): Promise<void> {

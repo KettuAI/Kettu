@@ -1,4 +1,13 @@
-import { useRef, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import { tabSensors } from '@renderer/components/tab-sensors'
@@ -6,6 +15,116 @@ import { cn } from '@renderer/lib/utils'
 
 // How far a pointer may travel during a held press that still counts as a click on the heading.
 const PRESS_TRAVEL = 10
+
+interface SortableEntryProps {
+  id: string
+  index: number
+  disabled: boolean
+}
+
+let nextEntryToken = 0
+
+class SortableEntry {
+  readonly token: string
+  private props: SortableEntryProps
+  private element: Element | null = null
+  private handle: Element | null = null
+  private bindElement: ((element: Element | null) => void) | null = null
+  private bindHandle: ((element: Element | null) => void) | null = null
+  private onDraggingChange: (dragging: boolean) => void
+  private listeners = new Set<() => void>()
+
+  constructor(
+    token: string,
+    props: SortableEntryProps,
+    onDraggingChange: (dragging: boolean) => void,
+  ) {
+    this.token = token
+    this.props = props
+    this.onDraggingChange = onDraggingChange
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  getProps = (): SortableEntryProps => this.props
+
+  updateProps(id: string, index: number, disabled: boolean): void {
+    if (this.props.id === id && this.props.index === index && this.props.disabled === disabled) {
+      return
+    }
+    this.props = { id, index, disabled }
+    for (const listener of this.listeners) listener()
+  }
+
+  setElement = (element: Element | null): void => {
+    this.element = element
+    this.bindElement?.(element)
+  }
+
+  setHandle = (element: Element | null): void => {
+    this.handle = element
+    this.bindHandle?.(element)
+  }
+
+  bind(
+    ref: (element: Element | null) => void,
+    handleRef: (element: Element | null) => void,
+  ): () => void {
+    this.bindElement = ref
+    this.bindHandle = handleRef
+    ref(this.element)
+    handleRef(this.handle)
+    return () => {
+      if (this.bindElement === ref) this.bindElement = null
+      if (this.bindHandle === handleRef) this.bindHandle = null
+      ref(null)
+      handleRef(null)
+    }
+  }
+
+  setDragging(dragging: boolean): void {
+    this.onDraggingChange(dragging)
+  }
+}
+
+class SortableRegistry {
+  private entries = new Map<string, SortableEntry>()
+  private snapshot: readonly SortableEntry[] = []
+  private listeners = new Set<() => void>()
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  getSnapshot = (): readonly SortableEntry[] => this.snapshot
+
+  mount(entry: SortableEntry): void {
+    if (this.entries.get(entry.token) === entry) return
+    this.entries.set(entry.token, entry)
+    this.emit()
+  }
+
+  unmount(entry: SortableEntry): void {
+    if (this.entries.get(entry.token) !== entry) return
+    this.entries.delete(entry.token)
+    this.emit()
+  }
+
+  private emit(): void {
+    this.snapshot = Array.from(this.entries.values())
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const SortableListContext = createContext<SortableRegistry | null>(null)
 
 /**
  * Groups the user can drag into another order, each a `SortableGroup` inside, such as the
@@ -25,6 +144,7 @@ export function SortableList({
 }) {
   const list = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState(0)
+  const [registry] = useState(() => new SortableRegistry())
   const dragEnded = (event: DragEndEvent) => {
     const source = event.operation.source ?? null
     if (event.canceled || !isSortable(source)) return
@@ -51,12 +171,47 @@ export function SortableList({
     onMove(source.initialIndex, source.index)
   }
   return (
-    <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
-      <div ref={list} key={drawn} className={cn('flex shrink-0 flex-col', className)}>
-        {children}
-      </div>
-    </DragDropProvider>
+    <>
+      {/* Keep the list's DOM subtree outside this DragDropProvider so nested draggables (such as
+          sidebar session rows) stay registered with an outer provider instead of being shadowed. */}
+      <SortableListContext value={registry}>
+        <div ref={list} key={drawn} className={cn('flex shrink-0 flex-col', className)}>
+          {children}
+        </div>
+      </SortableListContext>
+      <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
+        <SortableBridges registry={registry} />
+      </DragDropProvider>
+    </>
   )
+}
+
+function SortableBridges({ registry }: { registry: SortableRegistry }) {
+  const entries = useSyncExternalStore(
+    registry.subscribe,
+    registry.getSnapshot,
+    registry.getSnapshot,
+  )
+  return entries.map((entry) => <SortableBridge key={entry.token} entry={entry} />)
+}
+
+function SortableBridge({ entry }: { entry: SortableEntry }) {
+  const { id, index, disabled } = useSyncExternalStore(
+    entry.subscribe,
+    entry.getProps,
+    entry.getProps,
+  )
+  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled })
+
+  useLayoutEffect(() => entry.bind(ref, handleRef), [entry, ref, handleRef])
+
+  useLayoutEffect(() => {
+    entry.setDragging(isDragging)
+  }, [entry, isDragging])
+
+  useLayoutEffect(() => () => entry.setDragging(false), [entry])
+
+  return null
 }
 
 /** One group of a `SortableList`, picked up by the element `children` gives `handleRef`. */
@@ -77,7 +232,25 @@ export function SortableGroup({
   className?: string
   children: (handleRef: (element: Element | null) => void) => ReactNode
 }) {
-  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled })
+  const registry = useContext(SortableListContext)
+  const [isDragging, setDragging] = useState(false)
+  const [entry] = useState(
+    () => new SortableEntry(String(++nextEntryToken), { id, index, disabled }, setDragging),
+  )
+
+  useLayoutEffect(() => {
+    if (!registry) return
+    registry.mount(entry)
+    return () => registry.unmount(entry)
+  }, [registry, entry])
+
+  useLayoutEffect(() => {
+    entry.updateProps(id, index, disabled)
+  }, [entry, id, index, disabled])
+
+  const ref = useCallback((element: Element | null) => entry.setElement(element), [entry])
+  const handleRef = useCallback((element: Element | null) => entry.setHandle(element), [entry])
+
   return (
     <Tag
       ref={ref}

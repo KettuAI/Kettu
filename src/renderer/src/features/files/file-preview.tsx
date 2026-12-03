@@ -34,6 +34,7 @@ import { compareVersions } from '@shared/market-publish'
 import {
   DOCX_TYPE,
   MEDIA_DOCUMENT_NAME,
+  mediaGrantVersion,
   OFFICE_PREVIEW_LIMIT,
   XLS_TYPE,
   PPTX_TYPE,
@@ -85,7 +86,6 @@ import {
   getBuffer,
   isSvgFile,
   keepEdits,
-  mediaVersion,
   readAgain,
   renewOpenFile,
   saveFile,
@@ -748,7 +748,7 @@ function Body({
   if (content.kind === 'media' && content.grant.kind === 'document') {
     return (
       <FileDocument
-        key={`${content.path}\0${mediaVersion(content.grant.url)}`}
+        key={`${content.path}\0${mediaGrantVersion(content.grant)}`}
         projectPath={projectPath}
         panel={panel}
         file={file}
@@ -762,7 +762,7 @@ function Body({
     return (
       <FileMedia
         // A file changed on disk starts over; a fresh grant for the same file does not.
-        key={`${content.path}\0${mediaVersion(content.grant.url)}`}
+        key={`${content.path}\0${mediaGrantVersion(content.grant)}`}
         projectPath={projectPath}
         path={file.path}
         grant={content.grant}

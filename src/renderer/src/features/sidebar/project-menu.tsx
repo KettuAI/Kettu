@@ -1,5 +1,6 @@
 import {
   Archive01Icon,
+  ArrowUpDownIcon,
   ComputerTerminal01Icon,
   Download04Icon,
   FolderEditIcon,
@@ -11,13 +12,25 @@ import {
   PinOffIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { Project } from '@shared/agent-host'
+import {
+  PINNED_SESSION_SORT_MODES,
+  SESSION_SORT_MODES,
+  type PinnedSessionSortMode,
+  type Project,
+  type SessionSortMode,
+} from '@shared/agent-host'
 import { newSession } from '@renderer/app/actions'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
@@ -26,7 +39,11 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useGitStore } from '@renderer/stores/git'
 import { useHostsStore, useTerminalAllowed } from '@renderer/stores/hosts'
-import { canArchiveProject } from '@renderer/stores/projects'
+import {
+  canArchiveProject,
+  canSortProjectSessions,
+  projectSessionSort,
+} from '@renderer/stores/projects'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   hostSupportsWorktreeSettings,
@@ -61,6 +78,7 @@ export function ProjectMenuItems({
   away,
   onEdit,
   onPin,
+  onSortChange,
   onImport,
   onArchive,
   onRemove,
@@ -69,6 +87,7 @@ export function ProjectMenuItems({
   away: boolean
   onEdit: () => void
   onPin: (pinned: boolean) => Promise<void>
+  onSortChange?: (sort: SessionSortMode) => void
   onImport: () => void
   onArchive: () => void
   onRemove: () => void
@@ -90,6 +109,7 @@ export function ProjectMenuItems({
   const hostVersion = useProjectHostVersion(hostId)
   const worktreeSettings = hostSupportsWorktreeSettings(hostVersion)
   const pinned = project.pinnedAt != null
+  const sortMode = projectSessionSort(project)
 
   const groups = projectMenuGroups({
     revealable,
@@ -97,6 +117,7 @@ export function ProjectMenuItems({
     git,
     worktreeSettings,
     canPin: project.pinnedAt !== undefined,
+    canSort: Boolean(onSortChange) && canSortProjectSessions(project),
     canArchive: canArchiveProject(project),
     gone,
     away,
@@ -126,6 +147,15 @@ export function ProjectMenuItems({
             <MenuGlyph icon={pinned ? PinOffIcon : PinIcon} />
             {t(pinned ? 'project.menu.unpin' : 'project.menu.pin')}
           </DropdownMenuItem>
+        )
+      case 'sortBy':
+        return (
+          <SessionSortSubMenu
+            key={item}
+            value={sortMode}
+            disabled={disabled}
+            onChange={(next) => onSortChange?.(next)}
+          />
         )
       case 'importSessions':
         return (
@@ -214,18 +244,25 @@ export function ProjectMenuItems({
 export function NoProjectMenuItems({
   hostId,
   pinned,
+  sortMode,
+  canSort = false,
   away,
   onPin,
+  onSortChange,
 }: {
   hostId: string | null
   pinned: boolean | undefined
+  sortMode?: SessionSortMode
+  canSort?: boolean
   away: boolean
   onPin: (pinned: boolean) => Promise<void>
+  onSortChange?: (sort: SessionSortMode) => void
 }) {
   const { t } = useTranslation('sidebar')
   const groups = noProjectMenuGroups({
     local: hostId === null,
     canPin: pinned !== undefined,
+    canSort: Boolean(onSortChange) && canSort,
     away,
   })
 
@@ -251,6 +288,15 @@ export function NoProjectMenuItems({
             {t(pinned ? 'project.menu.unpinNoProject' : 'project.menu.pinNoProject')}
           </DropdownMenuItem>
         )
+      case 'sortBy':
+        return (
+          <SessionSortSubMenu
+            key={item}
+            value={sortMode ?? 'activity'}
+            disabled={disabled}
+            onChange={(next) => onSortChange?.(next)}
+          />
+        )
       case 'showArchived':
         return (
           <DropdownMenuItem
@@ -274,5 +320,64 @@ export function NoProjectMenuItems({
         </DropdownMenuGroup>
       ))}
     </>
+  )
+}
+
+/** Submenu for choosing how a project or No project group sorts its sessions and tasks. */
+function SessionSortSubMenu({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: SessionSortMode
+  disabled: boolean
+  onChange: (next: SessionSortMode) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger disabled={disabled}>
+        <MenuGlyph icon={ArrowUpDownIcon} />
+        {t('project.menu.sortBy')}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent>
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => onChange(next as SessionSortMode)}
+        >
+          {SESSION_SORT_MODES.map((mode) => (
+            <DropdownMenuRadioItem key={mode} value={mode}>
+              {t(`sort.${mode}`)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  )
+}
+
+/** Direct single-level radio menu for choosing how the Pinned group sorts its sessions and tasks. */
+export function PinnedSortMenuItems({
+  value,
+  onChange,
+}: {
+  value: PinnedSessionSortMode
+  onChange: (next: PinnedSessionSortMode) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>{t('project.menu.sortBy')}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={value}
+        onValueChange={(next) => onChange(next as PinnedSessionSortMode)}
+      >
+        {PINNED_SESSION_SORT_MODES.map((mode) => (
+          <DropdownMenuRadioItem key={mode} value={mode}>
+            {t(`sort.${mode}`)}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuGroup>
   )
 }

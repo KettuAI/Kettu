@@ -47,6 +47,8 @@ export interface PairOptions {
   account?: string | null
   /** Why a failed dial failed, when the dial can say; else it counts as unreachable. */
   dialFailure?(error: unknown): PairFailure | null
+  /** Cancels an in-flight pairing attempt and closes its channel without reporting failure. */
+  signal?: AbortSignal
 }
 
 /** Pairs, telling `progress` how it goes; resolves with the welcomed connection, or null. */
@@ -54,6 +56,8 @@ export async function pair(
   options: PairOptions,
   progress: (state: PairProgress) => void,
 ): Promise<Paired | null> {
+  const { signal } = options
+  if (signal?.aborted) return null
   progress({ state: 'connecting' })
   let opened: Opened
   try {
@@ -62,8 +66,10 @@ export async function pair(
       key: options.key,
       psk: options.payload.secret,
       hello: hello(options.client, options.device, options.account),
+      ...(signal ? { signal } : {}),
     })
   } catch (error) {
+    if (signal?.aborted) return null
     // The host drops a handshake whose code it does not hold: expired, used, or another host's.
     progress({
       state: 'failed',
@@ -74,9 +80,28 @@ export async function pair(
     })
     return null
   }
+  if (signal?.aborted) {
+    opened.channel.close()
+    return null
+  }
   const code = await pairingCode(opened.channel.handshakeHash)
+  if (signal?.aborted) {
+    opened.channel.close()
+    return null
+  }
   progress({ state: 'waiting', code })
-  const answer = await awaitWelcome(opened, null)
+  const onAbort = (): void => opened.channel.close()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  let answer: Awaited<ReturnType<typeof awaitWelcome>>
+  try {
+    answer = await awaitWelcome(opened, null)
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
+  if (signal?.aborted) {
+    opened.channel.close()
+    return null
+  }
   if ('welcome' in answer) return { opened, welcome: answer.welcome, later: answer.later }
   const reason = answer.closing
   progress({

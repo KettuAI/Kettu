@@ -1,9 +1,20 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Shield01Icon } from '@hugeicons/core-free-icons'
+import { Trans, useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
-import { changeHost, platformName, routeName, routeText } from './host-text'
-import { SetButton } from './controls'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
+import {
+  changeHost,
+  hostHasDualRelay,
+  mainRelayOrigin,
+  platformName,
+  routeText,
+} from './host-text'
+import { Pill, SetButton } from './controls'
 import { DeviceTile, HostIcon } from './remote-parts'
 import {
   DIALOG_FIELD,
@@ -14,9 +25,9 @@ import {
 } from './settings-dialog'
 
 /**
- * The host just added or updated: for a newly added host, this computer's name on it can be
- * changed on the spot; for an already-paired host whose relay/addresses were updated via a new
- * pairing link, shows clear confirmation of the refreshed connection.
+ * Confirmation screen shown right after adding or updating a computer.
+ * New connections are strictly one-way (this computer -> target computer) with no reverse-pairing
+ * shortcut; this computer's display name on the target can be edited before finishing.
  */
 export function Added({
   host,
@@ -28,14 +39,18 @@ export function Added({
   host: HostStatus
   /** True when the link updated an already-paired host rather than adding a new one. */
   updated?: boolean
-  /** The dialog's title, when it is not Add host. */
+  /** The dialog's title, when it is not the default connected title. */
   title?: string
-  /** A line under the host, as whether it may use this computer too. */
+  /** Optional supplemental note rendered below the connection callout. */
   note?: ReactNode
   onDone: () => void
 }) {
   const { t } = useTranslation('settings')
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const customSelfName = useSettingsStore((s) => s.settings.remote.name)
+  const selfName = useHostsStore((s) => customSelfName ?? s.status?.self.name) || t('hosts.self.label')
   const displayName = hostDisplayName(host)
+  const dualRelay = hostHasDualRelay(host, mainRelayUrl)
   const [name, setName] = useState(host.deviceName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -51,27 +66,46 @@ export function Added({
     setError(failed)
     setBusy(false)
   }
+  const summaryParts = [
+    platformName(host.platform),
+    host.version.trim() ? t('hosts.version', { version: host.version.trim() }) : null,
+    routeText(t, host, mainRelayUrl),
+    dualRelay ? t('hosts.via.dualRelayBadge') : null,
+  ].filter((part): part is string => !!part)
+
   return (
     <form className="contents" onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={title ?? t('hosts.add.title')} />
+      <SettingsDialogHeader
+        title={
+          title ??
+          t(updated ? 'hosts.add.updated' : 'hosts.add.connectedTitle', { name: displayName })
+        }
+      />
       <SettingsDialogBody>
-        <div className="kettu-sd__row">
+        <div className="k-inset kettu-sd__row">
           <DeviceTile large icon={<HostIcon platform={host.platform} />} />
           <span className="ui-sg-label">
-            <b>{t(updated ? 'hosts.add.updated' : 'hosts.add.added', { name: displayName })}</b>
-            <small>
-              {[
-                platformName(host.platform),
-                host.version.trim() ? t('hosts.version', { version: host.version.trim() }) : null,
-                updated ? routeText(t, host) : routeName(t, host),
-              ]
-                .filter((part): part is string => !!part)
-                .join(' \u00b7 ')}
-            </small>
+            <b className="k-row-title">
+              <span className="k-name">{displayName}</span>
+              <Pill tone="success">{t('hosts.add.connectedPill')}</Pill>
+            </b>
+            <small>{summaryParts.join(' \u00b7 ')}</small>
           </span>
         </div>
-        {updated && (
+        {updated ? (
           <p className="kettu-sd__text">{t('hosts.add.updatedBody', { name: displayName })}</p>
+        ) : (
+          <div className="k-inset k-inset--callout k-inset--info">
+            <Icon icon={Shield01Icon} size={16} />
+            <span>
+              <Trans
+                t={t}
+                i18nKey="hosts.add.oneWayCallout"
+                values={{ self: selfName, target: displayName }}
+                components={{ strong: <strong /> }}
+              />
+            </span>
+          </div>
         )}
         {note}
         {!updated && (
@@ -109,8 +143,8 @@ export function Added({
           variant="primary"
           type="submit"
           autoFocus={updated}
-          loading={busy}
-          disabled={!valid}
+          disabled={!valid || busy}
+          icon={busy ? <TurnDots phase="working" className="size-3" /> : undefined}
         >
           {t('hosts.add.done')}
         </SetButton>
