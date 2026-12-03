@@ -1694,7 +1694,7 @@ export class AgentHost {
     this.computer = computer
       ? new ComputerUse({
           platform,
-          driver: new ComputerDriver({ path: computer.driverPath, log }),
+          driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
@@ -1704,7 +1704,7 @@ export class AgentHost {
           settled: (requestId, answer) => this.sessions.computerAppSettled(requestId, answer),
           allowAlways: (app) => options.send({ type: 'host:computer-app-allow', app }),
           using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
-          permissions: () => probePermissions({ path: computer.driverPath, log }),
+          permissions: () => probePermissions({ path: computer.driverPath, log, platform }),
           setupAsked: (sessionId, requestId, steps) =>
             this.sessions.computerSetupAsked(sessionId, requestId, steps),
           setupDone: (requestId, done) => this.sessions.computerSetupDone(requestId, done),

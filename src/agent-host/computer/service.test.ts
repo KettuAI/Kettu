@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { ErrorCode, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ComputerApp, ComputerHold, ComputerUseSettings } from '@shared/computer-use'
 import { COMPUTER_APP_WAIT_MS } from '@shared/computer-use'
 import { CONTROL_WAIT_MS } from '@shared/control'
+import type { DriverCallOptions } from './driver'
 import {
   ComputerUse,
+  FRAME_CALL_MS,
+  PAUSE_CHECK_MS,
   PAUSE_POLL_MS,
   PAUSE_SETTLE_MS,
   type ComputerUseDeps,
@@ -27,14 +30,28 @@ const APPS = [
 ]
 
 class FakeDriver implements DriverLike {
-  calls: { tool: string; args: Record<string, unknown> }[] = []
+  calls: { tool: string; args: Record<string, unknown>; options?: DriverCallOptions }[] = []
   /** What `bring_to_front` answers, when not plain success. */
   front: CallToolResult | null = null
   /** The process of the app in front, as `list_apps` reports it. */
   frontPid = 13
+  /** Optional per-call interceptor for simulating hangs or timeouts. */
+  override:
+    | ((
+        tool: string,
+        args: Record<string, unknown>,
+        options?: DriverCallOptions,
+      ) => Promise<CallToolResult> | null)
+    | null = null
 
-  async call(tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
-    this.calls.push({ tool, args })
+  async call(
+    tool: string,
+    args: Record<string, unknown>,
+    options?: DriverCallOptions,
+  ): Promise<CallToolResult> {
+    this.calls.push({ tool, args, options })
+    const intercepted = this.override?.(tool, args, options)
+    if (intercepted) return intercepted
     if (tool === 'bring_to_front' && this.front) return this.front
     if (tool === 'list_apps') {
       const apps = APPS.map((app) => ({ ...app, active: app.pid === this.frontPid }))
@@ -447,5 +464,100 @@ describe('who has the app', () => {
     h.service.takeOver('a')
     h.service.handBack('b')
     expect(last(h)?.control).toBe('you')
+  })
+})
+
+describe('timeout recovery and call isolation', () => {
+  const TEXTEDIT = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+
+  it('reports MCP -32001 timeout as timeout, clears cached apps, and recovers on the next call', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await h.service.call('a', 'computer_get_window_state', READ)
+
+    let failedOnce = false
+    h.driver.override = (tool) => {
+      if (tool === 'click' && !failedOnce) {
+        failedOnce = true
+        return Promise.reject(new McpError(ErrorCode.RequestTimeout, 'Request timed out'))
+      }
+      return null
+    }
+
+    const timedOut = await h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    expect(timedOut.isError).toBe(true)
+    expect(code(timedOut)).toBe('timeout')
+
+    const listCallsBefore = h.driver.calls.filter((c) => c.tool === 'list_apps').length
+    const recovered = await h.service.call('a', 'computer_get_window_state', READ)
+    expect(recovered.isError).toBeUndefined()
+    // Cached app list was invalidated on timeout so the next call re-checks fresh apps.
+    expect(h.driver.calls.filter((c) => c.tool === 'list_apps').length).toBeGreaterThan(
+      listCallsBefore,
+    )
+  })
+
+  it('coalesces concurrent frame() polls with a bounded non-resetting timeout', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await h.service.call('a', 'computer_get_window_state', READ)
+
+    let resolveFrame!: (result: CallToolResult) => void
+    h.driver.override = (tool) => {
+      if (tool !== 'list_windows') return null
+      return new Promise<CallToolResult>((resolve) => {
+        resolveFrame = resolve
+      })
+    }
+
+    const p1 = h.service.frame()
+    const p2 = h.service.frame()
+    const p3 = h.service.frame()
+
+    const frameCalls = h.driver.calls.filter((c) => c.tool === 'list_windows')
+    expect(frameCalls).toHaveLength(1)
+    expect(frameCalls[0]!.options).toEqual({
+      timeoutMs: FRAME_CALL_MS,
+      resetOnTimeout: false,
+    })
+
+    resolveFrame({
+      content: [{ type: 'text', text: 'windows' }],
+      structuredContent: {
+        windows: [
+          {
+            window_id: 1,
+            title: 'Notes.txt',
+            bounds: { x: 10, y: 20, width: 300, height: 200 },
+            is_on_screen: true,
+            on_current_space: true,
+          },
+        ],
+      },
+    })
+
+    const results = await Promise.all([p1, p2, p3])
+    expect(results).toEqual([
+      { bounds: { x: 10, y: 20, width: 300, height: 200 }, visible: true, title: 'Notes.txt' },
+      { bounds: { x: 10, y: 20, width: 300, height: 200 }, visible: true, title: 'Notes.txt' },
+      { bounds: { x: 10, y: 20, width: 300, height: 200 }, visible: true, title: 'Notes.txt' },
+    ])
+  })
+
+  it('runs pause-on-use frontmost checks with bounded non-resetting timeouts', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await h.service.call('a', 'computer_get_window_state', READ)
+    h.driver.calls = []
+
+    await vi.advanceTimersByTimeAsync(PAUSE_POLL_MS)
+    expect(h.driver.calls).toEqual([
+      {
+        tool: 'list_apps',
+        args: {},
+        options: { timeoutMs: PAUSE_CHECK_MS, resetOnTimeout: false },
+      },
+    ])
   })
 })

@@ -3,15 +3,36 @@
 // child it is in Kettu's responsibility chain, so macOS answers its permission checks with
 // Kettu's grants, and in embedded mode it never prompts or relaunches itself.
 
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ComputerPermissions } from '@shared/computer-use'
+import { processControl, toolLimits } from '../process-tree'
 import type { LogFn } from '../storage'
 
 /** An idle driver ends after this; the next call starts it again. */
 export const DRIVER_IDLE_MS = 5 * 60_000
 /** A call the driver does not answer in this time fails. */
 export const DRIVER_CALL_MS = 60_000
+/** Startup MCP handshake timeout before tearing down a hung driver. */
+export const DRIVER_CONNECT_MS = 15_000
+/** Maximum time to wait for graceful driver close before escalating to a forced kill. */
+export const DRIVER_CLOSE_MS = 4_500
+/** Maximum time to wait for stdio close after a forced kill. */
+export const DRIVER_FORCE_CLOSE_MS = 1_000
+/** Time limit for Windows `taskkill /T /F` when terminating a wedged driver. */
+export const DRIVER_KILL_MS = 5_000
+/** Consecutive MCP `-32001` timeouts on a session before tearing it down to respawn fresh. */
+export const DRIVER_TIMEOUT_RESET_THRESHOLD = 1
+/** JSON-RPC / MCP SDK error code for a timed-out request. */
+export const MCP_REQUEST_TIMEOUT_CODE = -32001
+/** JSON-RPC / MCP SDK error code for a closed transport connection. */
+const MCP_CONNECTION_CLOSED_CODE = -32000
+
+const CONNECTION_ERROR_CODES = new Set([
+  'EPIPE',
+  'ECONNRESET',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+])
 
 /** What a desktop session needs to reach its display, accessibility bus and input. */
 const DESKTOP_VARIABLES = [
@@ -55,12 +76,102 @@ export function driverEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   }
 }
 
+/** Whether `error` is an MCP `-32001` request timeout (or equivalent timeout error). */
+export function isMcpTimeoutError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const { code, message } = error as { code?: unknown; message?: unknown }
+  if (code === MCP_REQUEST_TIMEOUT_CODE || code === 'ETIMEDOUT') return true
+  if (typeof message === 'string') {
+    return /MCP error -32001\b/i.test(message) || /\brequest timed out\b/i.test(message)
+  }
+  return false
+}
+
+/** Whether `error` indicates a closed or broken MCP stdio transport that needs a fresh driver. */
+export function isMcpConnectionError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const { code, message } = error as { code?: unknown; message?: unknown }
+  if (code === MCP_CONNECTION_CLOSED_CODE) return true
+  if (typeof code === 'string' && CONNECTION_ERROR_CODES.has(code)) return true
+  if (typeof message === 'string') {
+    return (
+      /MCP error -32000\b/i.test(message) ||
+      /\bconnection closed\b/i.test(message) ||
+      /\bnot connected\b/i.test(message)
+    )
+  }
+  return false
+}
+
+export interface DriverCallOptions {
+  /** Overrides `DRIVER_CALL_MS` for this call. */
+  timeoutMs?: number
+  /**
+   * Whether an MCP `-32001` timeout on this call counts toward restarting the driver. Best-effort
+   * background polls pass `false` so a short poll timeout cannot kill an active foreground call.
+   */
+  resetOnTimeout?: boolean
+}
+
+export interface DriverStderrLike {
+  on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
+}
+
+export interface DriverTransportLike {
+  readonly pid?: number | null
+  readonly stderr?: DriverStderrLike | null
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  start?(): Promise<void>
+  close(): Promise<void>
+}
+
+export interface DriverClientLike {
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  connect(transport: DriverTransportLike, options?: { timeout?: number }): Promise<void>
+  callTool(
+    params: { name: string; arguments: Record<string, unknown> },
+    resultSchema?: undefined,
+    options?: { timeout?: number },
+  ): Promise<unknown>
+  close(): Promise<void>
+}
+
+export interface DriverConnection {
+  client: DriverClientLike
+  transport: DriverTransportLike
+}
+
 export interface ComputerDriverDeps {
   /** The `cua-driver` program the app ships. */
   path: string
   log: LogFn
   env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
   idleMs?: number
+  callTimeoutMs?: number
+  connectTimeoutMs?: number
+  closeTimeoutMs?: number
+  timeoutResetThreshold?: number
+  /** Test seam for creating the MCP client and transport. */
+  createConnection?: () => Promise<DriverConnection>
+  /** Test seam for force-terminating a wedged child PID. */
+  killPid?: (pid: number) => Promise<void>
+}
+
+interface DriverSession {
+  readonly id: number
+  client: DriverClientLike | null
+  transport: DriverTransportLike | null
+  pid: number | null
+  ready: Promise<DriverClientLike>
+  tail: string
+  closing: Promise<void> | null
+  closed: boolean
+  forceKilled: boolean
+  consecutiveTimeouts: number
 }
 
 function loadClient() {
@@ -70,51 +181,140 @@ function loadClient() {
   ]).then(([client, stdio]) => ({ ...client, ...stdio }))
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Resolves `true` if `promise` settles within `ms`, or `false` on timeout. Never rejects. */
+function waitBounded(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    timer.unref?.()
+    promise.then(
+      () => {
+        clearTimeout(timer)
+        resolve(true)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(true)
+      },
+    )
+  })
+}
+
+async function killDriverPid(pid: number, platform: NodeJS.Platform, log: LogFn): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return
+  if (platform === 'win32') {
+    // Use `taskkill /T /F` on Windows so a wedged cua-driver.exe and any child helper processes
+    // exit immediately and release inherited stdio handles.
+    const control = processControl('win32', {
+      limits: { ...toolLimits('win32'), taskkillMs: DRIVER_KILL_MS },
+    })
+    try {
+      await control.taskkill([pid])
+    } catch (error) {
+      log('warn', `Could not taskkill Cua Driver process ${pid}: ${errorMessage(error)}`)
+    }
+    return
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+      log('warn', `Could not kill Cua Driver process ${pid}: ${errorMessage(error)}`)
+    }
+  }
+}
+
 export class ComputerDriver {
-  private client: Promise<Client> | null = null
+  private session: DriverSession | null = null
+  private retiring: Promise<void> | null = null
   private idle: ReturnType<typeof setTimeout> | null = null
-  /** Calls in flight; the driver never ends while one runs. */
+  /** Calls in flight; the driver never ends for idleness while one runs. */
   private running = 0
+  private nextSessionId = 1
+  /** Incremented by explicit `stop()` so callers waiting on teardown abort instead of respawning. */
+  private stopEpoch = 0
 
   constructor(private readonly deps: ComputerDriverDeps) {}
 
-  /** Calls one of the driver's tools; a driver that exited is started again for it. */
-  async call(tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
+  /** Calls one of the driver's tools; a driver that exited or timed out is started fresh. */
+  async call(
+    tool: string,
+    args: Record<string, unknown>,
+    options?: DriverCallOptions,
+  ): Promise<CallToolResult> {
     this.running++
     this.clearIdle()
+    const timeoutMs = options?.timeoutMs ?? this.deps.callTimeoutMs ?? DRIVER_CALL_MS
+    const resetOnTimeout = options?.resetOnTimeout ?? true
+    let session: DriverSession | null = null
     try {
-      const client = await this.connect()
-      return (await client.callTool({ name: tool, arguments: args }, undefined, {
-        timeout: DRIVER_CALL_MS,
+      const acquired = await this.acquire()
+      session = acquired.session
+      const result = (await acquired.client.callTool({ name: tool, arguments: args }, undefined, {
+        timeout: timeoutMs,
       })) as CallToolResult
+      session.consecutiveTimeouts = 0
+      return result
+    } catch (error) {
+      if (session) {
+        await this.handleCallFailure(session, tool, timeoutMs, resetOnTimeout, error)
+      }
+      throw error
     } finally {
       this.running--
       this.armIdle()
     }
   }
 
-  /** Ends the driver, and with it any call still in flight. */
+  /** Ends the driver, and with it any call still in flight. Never rejects. */
   async stop(): Promise<void> {
+    this.stopEpoch++
     this.clearIdle()
-    const client = this.client
-    this.client = null
-    if (!client) return
-    try {
-      await (await client).close()
-    } catch {
-      // A driver that never started has nothing to close.
+    const session = this.session
+    this.session = null
+    if (session) await this.teardownSession(session, 'stopped', false)
+    if (this.retiring) await this.retiring.catch(() => {})
+  }
+
+  private async acquire(): Promise<{ session: DriverSession; client: DriverClientLike }> {
+    const epoch = this.stopEpoch
+    while (this.retiring) {
+      await this.retiring.catch(() => {})
+      if (this.stopEpoch !== epoch) throw new Error('Cua Driver was stopped')
     }
+    const session = this.session ?? this.startSession()
+    const client = await session.ready
+    if (this.stopEpoch !== epoch || session.closing || session.closed) {
+      throw new Error('Cua Driver was stopped')
+    }
+    return { session, client }
   }
 
-  private connect(): Promise<Client> {
-    this.client ??= this.start().catch((error: unknown) => {
-      this.client = null
-      throw error
-    })
-    return this.client
+  private startSession(): DriverSession {
+    const session: DriverSession = {
+      id: this.nextSessionId++,
+      client: null,
+      transport: null,
+      pid: null,
+      ready: null as unknown as Promise<DriverClientLike>,
+      tail: '',
+      closing: null,
+      closed: false,
+      forceKilled: false,
+      consecutiveTimeouts: 0,
+    }
+    this.session = session
+    session.ready = this.openSession(session)
+    // Prevent an unhandled rejection if `stop()` tears down a starting session with no caller awaiting.
+    session.ready.catch(() => {})
+    return session
   }
 
-  private async start(): Promise<Client> {
+  private async createConnection(): Promise<DriverConnection> {
+    if (this.deps.createConnection) return this.deps.createConnection()
     const sdk = await loadClient()
     const transport = new sdk.StdioClientTransport({
       command: this.deps.path,
@@ -122,25 +322,209 @@ export class ComputerDriver {
       env: driverEnv(this.deps.env ?? process.env),
       stderr: 'pipe',
     })
-    let tail = ''
-    transport.stderr?.on('data', (chunk: Buffer) => {
-      tail = (tail + chunk.toString()).slice(-2_000)
-    })
     const client = new sdk.Client({ name: 'kettu', version: '1' })
-    const started = this.client
-    client.onclose = () => {
-      // An exit nobody asked for: the next call starts a new driver.
-      if (this.client === started) this.client = null
-      if (tail.trim()) this.deps.log('warn', `Cua Driver exited: ${tail.trim().slice(-500)}`)
+    return { client: client as unknown as DriverClientLike, transport }
+  }
+
+  private async openSession(session: DriverSession): Promise<DriverClientLike> {
+    let connection: DriverConnection
+    try {
+      connection = await this.createConnection()
+    } catch (error) {
+      if (this.session === session) this.session = null
+      throw error
     }
-    await client.connect(transport)
-    this.deps.log('info', `Cua Driver started, process ${transport.pid ?? 'unknown'}`)
+
+    const { client, transport } = connection
+    session.client = client
+    session.transport = transport
+
+    transport.stderr?.on('data', (chunk: Buffer | string) => {
+      session.tail = (session.tail + chunk.toString()).slice(-2_000)
+    })
+    // Guard against unhandled 'error' events on stderr streams crashing the agent host.
+    transport.stderr?.on('error', (error: Error) => {
+      if (session.closed || session.closing) return
+      this.deps.log('warn', `Cua Driver stderr error: ${errorMessage(error)}`)
+    })
+
+    client.onerror = (error: Error) => {
+      if (session.closed || session.closing) return
+      this.deps.log('warn', `Cua Driver transport error: ${errorMessage(error)}`)
+    }
+    client.onclose = () => {
+      session.closed = true
+      const unexpected = this.session === session && !session.closing
+      if (this.session === session) this.session = null
+      if (unexpected) {
+        const detail = session.tail.trim().slice(-500)
+        this.deps.log('warn', detail ? `Cua Driver exited: ${detail}` : 'Cua Driver exited')
+      }
+    }
+
+    if (session.closing || this.session !== session) {
+      await this.teardownSession(session, 'stopped before connect', false)
+      throw new Error('Cua Driver was stopped while starting')
+    }
+
+    // Capture the spawned PID right after `transport.start()` so it remains available for forced
+    // termination even if `initialize` times out and `Client.connect()` clears `transport.pid`.
+    if (typeof transport.start === 'function') {
+      const open = transport.start.bind(transport)
+      transport.start = async () => {
+        await open()
+        if (typeof transport.pid === 'number') session.pid = transport.pid
+        if (session.closing || this.session !== session) {
+          await this.forceKillSession(session, session.pid)
+          await transport.close().catch(() => {})
+          throw new Error('Cua Driver was stopped while starting')
+        }
+      }
+    }
+
+    const connectTimeoutMs = this.deps.connectTimeoutMs ?? DRIVER_CONNECT_MS
+    try {
+      await client.connect(transport, { timeout: connectTimeoutMs })
+    } catch (error) {
+      if (typeof transport.pid === 'number') session.pid = transport.pid
+      if (this.session === session) this.session = null
+      await this.teardownSession(session, 'startup failed', isMcpTimeoutError(error))
+      throw error
+    }
+
+    if (typeof transport.pid === 'number') session.pid = transport.pid
+    if (session.closing || this.session !== session) {
+      await this.teardownSession(session, 'stopped during connect', false)
+      throw new Error('Cua Driver was stopped while starting')
+    }
+
+    this.deps.log('info', `Cua Driver started, process ${session.pid ?? 'unknown'}`)
     return client
   }
 
+  private async handleCallFailure(
+    session: DriverSession,
+    tool: string,
+    timeoutMs: number,
+    resetOnTimeout: boolean,
+    error: unknown,
+  ): Promise<void> {
+    if (this.session !== session || session.closing || session.closed) return
+
+    if (isMcpTimeoutError(error)) {
+      if (!resetOnTimeout) return
+      session.consecutiveTimeouts += 1
+      const threshold = Math.max(
+        1,
+        this.deps.timeoutResetThreshold ?? DRIVER_TIMEOUT_RESET_THRESHOLD,
+      )
+      if (session.consecutiveTimeouts >= threshold) {
+        this.deps.log(
+          'warn',
+          `Cua Driver timed out on ${tool} after ${timeoutMs}ms (${session.consecutiveTimeouts}/${threshold}); restarting driver`,
+        )
+        await this.teardownSession(session, `timeout on ${tool}`, true)
+      } else {
+        this.deps.log(
+          'warn',
+          `Cua Driver timed out on ${tool} after ${timeoutMs}ms (${session.consecutiveTimeouts}/${threshold})`,
+        )
+      }
+      return
+    }
+
+    if (isMcpConnectionError(error)) {
+      this.deps.log(
+        'warn',
+        `Cua Driver connection failed on ${tool}: ${errorMessage(error)}; resetting driver`,
+      )
+      await this.teardownSession(session, `connection error on ${tool}`, true)
+    }
+  }
+
+  private async forceKillSession(session: DriverSession, pid: number | null): Promise<void> {
+    if (session.forceKilled || pid === null) return
+    session.forceKilled = true
+    const platform = this.deps.platform ?? process.platform
+    try {
+      if (this.deps.killPid) await this.deps.killPid(pid)
+      else await killDriverPid(pid, platform, this.deps.log)
+    } catch (error) {
+      this.deps.log('warn', `Could not terminate Cua Driver process ${pid}: ${errorMessage(error)}`)
+    }
+  }
+
+  private teardownSession(session: DriverSession, reason: string, force: boolean): Promise<void> {
+    if (this.session === session) this.session = null
+    if (session.closing) {
+      if (force && !session.closed) {
+        const pid = session.pid ?? session.transport?.pid ?? null
+        void this.forceKillSession(session, pid)
+      }
+      return session.closing
+    }
+
+    const closePromise = (async () => {
+      const pid = session.pid ?? session.transport?.pid ?? null
+      const closeTimeoutMs = force
+        ? (this.deps.closeTimeoutMs ?? DRIVER_FORCE_CLOSE_MS)
+        : (this.deps.closeTimeoutMs ?? DRIVER_CLOSE_MS)
+
+      const closeTask = (async () => {
+        try {
+          if (session.client) await session.client.close()
+          else if (session.transport) await session.transport.close()
+        } catch (error) {
+          this.deps.log('warn', `Cua Driver close failed (${reason}): ${errorMessage(error)}`)
+        }
+      })()
+
+      if (force) {
+        await this.forceKillSession(session, pid)
+      }
+
+      const finished = await waitBounded(closeTask, closeTimeoutMs)
+      if (!finished || !session.closed) {
+        const remainingPid = session.pid ?? session.transport?.pid ?? pid
+        if (!session.forceKilled && remainingPid !== null) {
+          await this.forceKillSession(session, remainingPid)
+          await waitBounded(closeTask, this.deps.closeTimeoutMs ?? DRIVER_FORCE_CLOSE_MS)
+        }
+      }
+
+      if (!session.closed) {
+        session.closed = true
+        // If the child never emitted 'close', invoke transport.onclose so Protocol._onclose()
+        // clears timers and rejects any remaining in-flight calls on this dead session.
+        try {
+          session.transport?.onclose?.()
+        } catch {
+          // Ignore teardown callback errors.
+        }
+      }
+    })().catch((error: unknown) => {
+      this.deps.log('warn', `Cua Driver teardown error (${reason}): ${errorMessage(error)}`)
+    })
+
+    session.closing = closePromise
+    const previous = this.retiring
+    const retired = previous
+      ? Promise.all([previous.catch(() => {}), closePromise]).then(() => {})
+      : closePromise
+    this.retiring = retired
+    void retired.finally(() => {
+      if (this.retiring === retired) this.retiring = null
+    })
+    return closePromise
+  }
+
   private armIdle(): void {
-    if (this.running > 0 || !this.client) return
-    this.idle = setTimeout(() => void this.stop(), this.deps.idleMs ?? DRIVER_IDLE_MS)
+    this.clearIdle()
+    if (this.running > 0 || !this.session) return
+    this.idle = setTimeout(
+      () => void this.stop().catch(() => {}),
+      this.deps.idleMs ?? DRIVER_IDLE_MS,
+    )
     this.idle.unref?.()
   }
 
