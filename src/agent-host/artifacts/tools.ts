@@ -147,6 +147,11 @@ const TITLE: Schema = {
   maxLength: ARTIFACT_TITLE_CHARS,
   description: 'Shown on its card and in its viewer.',
 }
+const OPTIONAL_TITLE: Schema = {
+  type: 'string',
+  maxLength: ARTIFACT_TITLE_CHARS,
+  description: 'New title when renaming alone.',
+}
 const HTML: Schema = {
   type: 'string',
   description: `The whole of ${ARTIFACT_ENTRY}, at most 5 MiB of UTF-8.`,
@@ -157,19 +162,27 @@ const PATH: Schema = {
   maxLength: ARTIFACT_PATH_CHARS,
   description: `A file's path in the artifact, relative, such as ${ARTIFACT_ENTRY} or assets/logo.png.`,
 }
+const OPTIONAL_PATH: Schema = {
+  type: 'string',
+  maxLength: ARTIFACT_PATH_CHARS,
+}
 
 function fileItems(update: boolean): Schema {
   return object(
     {
       path: PATH,
-      content: { type: 'string', description: 'The text of the file, at most 5 MiB of UTF-8.' },
+      content: {
+        type: 'string',
+        description: update
+          ? 'UTF-8 text, at most 5 MiB; omit with source or remove.'
+          : 'UTF-8 text, at most 5 MiB; omit with source.',
+      },
       source: {
         type: 'string',
-        minLength: 1,
         maxLength: SOURCE_CHARS,
-        description:
-          'A file in your working directory, relative to it or absolute, at most 20 MiB, which ' +
-          'Kettu reads itself; use it for images, fonts and large files.',
+        description: update
+          ? 'Working-directory file path, at most 20 MiB (images, fonts, large files); omit with content or remove.'
+          : 'Working-directory file path, at most 20 MiB (images, fonts, large files); omit with content.',
       },
       ...(update ? { remove: { type: 'boolean', description: 'true removes the file.' } } : {}),
     },
@@ -177,15 +190,18 @@ function fileItems(update: boolean): Schema {
   )
 }
 
-function filesSchema(update: boolean): Schema {
+function filesSchema(mode: 'create' | 'update' | 'typed'): Schema {
+  const update = mode === 'update'
   return {
     type: 'array',
-    minItems: 1,
     maxItems: VERSION_FILES,
     items: fileItems(update),
-    description: update
-      ? 'Files to add, replace or remove, each with exactly one of content, source or remove.'
-      : `The files, ${ARTIFACT_ENTRY} among them unless html gives it, each with content or source.`,
+    description:
+      mode === 'update'
+        ? 'Files to add, replace or remove, each with one of content, source or remove.'
+        : mode === 'typed'
+          ? 'Content files for the type (document.md, slides.json, workbook.json) and images, each with content or source.'
+          : `The files, ${ARTIFACT_ENTRY} among them unless html gives it, each with content or source.`,
   }
 }
 
@@ -310,7 +326,7 @@ export const TOOLS: Tool[] = [
       {
         title: TITLE,
         html: HTML,
-        files: filesSchema(false),
+        files: filesSchema('create'),
         capabilities: CAPABILITIES,
         note: NOTE,
       },
@@ -342,7 +358,7 @@ export const TOOLS: Tool[] = [
         id: ID,
         version: { ...VERSION, description: 'The version to read; the latest by default.' },
         path: {
-          ...PATH,
+          ...OPTIONAL_PATH,
           description: `The file whose text to return; ${ARTIFACT_ENTRY} by default.`,
         },
         offset: {
@@ -415,15 +431,14 @@ export const TOOLS: Tool[] = [
             'The version your change starts from; needed with html, files, edits, capabilities or canvas.',
         },
         html: HTML,
-        files: filesSchema(true),
+        files: filesSchema('update'),
         edits: {
           type: 'array',
-          minItems: 1,
           maxItems: EDITS,
           items: object(
             {
               path: {
-                ...PATH,
+                ...OPTIONAL_PATH,
                 description: `The file to edit; ${ARTIFACT_ENTRY}, or a typed artifact's content file, by default.`,
               },
               old_text: { type: 'string', minLength: 1 },
@@ -436,14 +451,13 @@ export const TOOLS: Tool[] = [
         capabilities: CAPABILITIES,
         canvas: {
           type: 'array',
-          minItems: 1,
           maxItems: CANVAS_LIMITS.ops,
           items: { type: 'object' },
           description:
             `Operations on a canvas's ${CANVAS_FILE}, applied in order after files: add, set, ` +
             'remove or order (read_kettu_guide topic canvas).',
         },
-        title: TITLE,
+        title: OPTIONAL_TITLE,
         note: NOTE,
       },
       ['id'],
@@ -620,7 +634,7 @@ export const TOOLS: Tool[] = [
       "type's format; a refusal says what to fix. read_artifact_type explains the files. With " +
       "template it begins from a plugin's starter files, and files is only what you change.",
     inputSchema: object(
-      { type: TYPE, template: TEMPLATE, title: TITLE, files: filesSchema(false), note: NOTE },
+      { type: TYPE, template: TEMPLATE, title: TITLE, files: filesSchema('typed'), note: NOTE },
       ['type', 'title'],
     ),
     outputSchema: output({
@@ -817,6 +831,11 @@ function isBlankOptional(value: unknown): boolean {
   return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
 }
 
+/** True when an optional array argument was supplied as an empty array. */
+function isEmptyArray(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 0
+}
+
 function title(o: Args): string {
   const value = o.title
   if (typeof value !== 'string' || value.length === 0 || longer(value, ARTIFACT_TITLE_CHARS)) {
@@ -878,9 +897,9 @@ function checkedPath(value: unknown, label: string): string {
 }
 
 /** The files a call names, with `html` as the entry page's text. */
-function fileSpecs(o: Args, update: boolean): FileSpec[] {
+function fileSpecs(o: Args, update: boolean, allowEmptyFiles = false): FileSpec[] {
   const specs: FileSpec[] = []
-  if (o.files !== undefined && o.files !== null) {
+  if (o.files !== undefined && o.files !== null && !(allowEmptyFiles && isEmptyArray(o.files))) {
     const value = o.files
     if (!Array.isArray(value) || value.length === 0 || value.length > VERSION_FILES) {
       throw invalid(`files must be a list of 1 to ${VERSION_FILES} files.`)
@@ -933,7 +952,11 @@ function fileSpecs(o: Args, update: boolean): FileSpec[] {
       }
     })
   }
-  if (o.html !== undefined && o.html !== null) {
+  const hasHtml =
+    o.html !== undefined &&
+    o.html !== null &&
+    !(specs.length > 0 && typeof o.html === 'string' && o.html.trim() === '')
+  if (hasHtml) {
     if (specs.some((spec) => spec.path === ARTIFACT_ENTRY)) {
       throw invalid(`Give ${ARTIFACT_ENTRY} in html or in files, not in both.`)
     }
@@ -1530,12 +1553,14 @@ export class ArtifactTools {
   private async create(caller: Caller, o: Args): Promise<CallToolResult> {
     const declared = declaration(o)
     const input = { title: title(o), note: note(o), ...(declared ? { declaration: declared } : {}) }
-    if ((o.html === undefined || o.html === null) && (o.files === undefined || o.files === null)) {
+    const hasFiles = o.files !== undefined && o.files !== null && !isEmptyArray(o.files)
+    const hasHtml = o.html !== undefined && o.html !== null
+    if (!hasHtml && !hasFiles) {
       throw invalid(
         `Give html, or files with ${ARTIFACT_ENTRY} or a canvas's ${CANVAS_FILE} among them.`,
       )
     }
-    const specs = fileSpecs(o, false)
+    const specs = fileSpecs(o, false, hasHtml)
     return this.limited(caller, async () => {
       const draft = await this.draft(caller, null, specs, [])
       const editor = this.turn(caller)
@@ -1658,12 +1683,33 @@ export class ArtifactTools {
 
   private async update(caller: Caller, o: Args): Promise<CallToolResult> {
     const artifactId = id(o)
-    const changes = ['html', 'files', 'edits', 'capabilities', 'canvas'].filter(
-      (key) => o[key] !== undefined && o[key] !== null,
-    )
+    const hasFiles = o.files !== undefined && o.files !== null && !isEmptyArray(o.files)
+    const hasEdits = o.edits !== undefined && o.edits !== null && !isEmptyArray(o.edits)
+    const hasCanvas = o.canvas !== undefined && o.canvas !== null && !isEmptyArray(o.canvas)
+    const hasCapabilities = o.capabilities !== undefined && o.capabilities !== null
+    const hasOtherChange = hasFiles || hasEdits || hasCanvas || hasCapabilities
+    const hasHtml =
+      o.html !== undefined &&
+      o.html !== null &&
+      !(hasOtherChange && typeof o.html === 'string' && o.html.trim() === '')
+    const changes = [
+      ...(hasHtml ? ['html'] : []),
+      ...(hasFiles ? ['files'] : []),
+      ...(hasEdits ? ['edits'] : []),
+      ...(hasCapabilities ? ['capabilities'] : []),
+      ...(hasCanvas ? ['canvas'] : []),
+    ]
+    const hasTitle = !isBlankOptional(o.title)
     const { store } = this.deps
-    if (o.title !== undefined && o.title !== null) {
-      if (changes.length > 0) {
+    if (hasTitle || (o.title !== undefined && o.title !== null && changes.length === 0)) {
+      const renameBlockers = [
+        ...(!isBlankOptional(o.html) ? ['html'] : []),
+        ...(hasFiles ? ['files'] : []),
+        ...(hasEdits ? ['edits'] : []),
+        ...(hasCapabilities && !isEmptyArray(o.capabilities) ? ['capabilities'] : []),
+        ...(hasCanvas ? ['canvas'] : []),
+      ]
+      if (renameBlockers.length > 0) {
         throw invalid(
           'Give a title alone to rename; html, files, edits, capabilities and canvas make a new ' +
             'version, which a rename does not.',
@@ -1700,9 +1746,9 @@ export class ArtifactTools {
     const declared = declaration(o)
     const baseVersion = wholeNumber(o, 'base_version', 1)
     const versionNote = note(o)
-    const specs = fileSpecs(o, true)
-    const list = o.edits === undefined || o.edits === null ? [] : edits(o)
-    const ops = o.canvas === undefined || o.canvas === null ? null : canvasOps(o, caller.sessionId)
+    const specs = hasFiles || hasHtml ? fileSpecs(o, true, true) : []
+    const list = hasEdits ? edits(o) : []
+    const ops = hasCanvas ? canvasOps(o, caller.sessionId) : null
     if (
       ops &&
       (specs.some((spec) => spec.path === CANVAS_FILE) || list.some((e) => e.path === CANVAS_FILE))
@@ -1732,7 +1778,7 @@ export class ArtifactTools {
           versionNote,
           specs,
           list,
-          html: o.html !== undefined && o.html !== null,
+          html: hasHtml,
           canvas,
           ops,
         }),
@@ -2133,10 +2179,10 @@ export class ArtifactTools {
     const template = await this.templateOf(o)
     const name = template ? template.type : this.typeOf(o)
     const input = { title: title(o), note: note(o) }
-    if ((o.files === undefined || o.files === null) && !template) {
+    if ((o.files === undefined || o.files === null || isEmptyArray(o.files)) && !template) {
       throw invalid(`Give files, ${CONTENT_ENTRIES[name]} among them.`)
     }
-    const given = fileSpecs(o, false)
+    const given = fileSpecs(o, false, template !== null)
     let specs: FileSpec[] = given
     if (template) {
       let starters: { path: string; data: Buffer }[]
