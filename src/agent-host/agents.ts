@@ -633,6 +633,8 @@ class Slot {
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
   limitsRun: Promise<void> | null = null
+  /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
+  limitsRunProbesPlan = false
   limitsReadAt = 0
   /** Earliest timestamp for the next non-forced limits read after a transient failure. */
   limitsNextReadAt = 0
@@ -4592,7 +4594,10 @@ export class AgentManager {
         : { ...enriched, label: before.label }
     const same =
       before?.kind === named.kind && before.label === named.label && before.email === named.email
-    slot.account = same && before.tier && !named.tier ? { ...named, tier: before.tier } : named
+    slot.account =
+      !agyPlanChanged && same && before.tier && !named.tier
+        ? { ...named, tier: before.tier }
+        : named
     if (slot.def.id === 'antigravity' && slot.account.kind === 'account' && slot.account.label) {
       slot.agyPlanNeedsRefresh = false
     }
@@ -4882,7 +4887,10 @@ export class AgentManager {
    * most once a minute, starting the agent if needed; the windows arrive in its status. Rate-limit
    * events report a window only when it changes, so without this most windows would stay unknown.
    */
-  async refreshLimits(agentId: AgentId, options?: { force?: boolean }): Promise<void> {
+  async refreshLimits(
+    agentId: AgentId,
+    options?: { force?: boolean; probePlan?: boolean },
+  ): Promise<void> {
     if (!this.has(agentId) || this.isDisabled(agentId)) return
     const slot = this.slot(agentId)
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, options?.force === true)
@@ -4890,6 +4898,7 @@ export class AgentManager {
     if (!this.hasLimits(agentId)) return
     await this.detectAll()
     const force = options?.force === true
+    const probePlan = options?.probePlan ?? force
     if (force) this.resetLimitsBackoff(slot)
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
@@ -4897,7 +4906,16 @@ export class AgentManager {
       slot.limitsDeferred = false
       return
     }
-    if (slot.limitsRun) return slot.limitsRun
+    if (slot.limitsRun) {
+      if (slot.def.id !== 'antigravity' || !probePlan || slot.limitsRunProbesPlan) {
+        return slot.limitsRun
+      }
+      // A forced Antigravity refresh arrived while a non-probing limits read was in flight; let it
+      // settle so two `agy` processes never collide, then continue with plan probing.
+      await slot.limitsRun.catch(() => {})
+      if (this.stopped || !this.has(agentId) || this.isDisabled(agentId)) return
+      if (slot.limitsRun) return slot.limitsRun
+    }
     let now = Date.now()
     const inCooldown =
       !force &&
@@ -4925,8 +4943,10 @@ export class AgentManager {
       return
     }
     slot.limitsDeferred = false
+    const probesPlan = slot.def.id === 'antigravity' && probePlan
+    slot.limitsRunProbesPlan = probesPlan
     slot.limitsRun = this.afterOpenings(slot)
-      .then(() => this.limitedRead(slot, this.readLimits(slot, force)))
+      .then(() => this.limitedRead(slot, this.readLimits(slot, force, probesPlan)))
       .then(
         () => {
           if (!slot.limitsDeferred) {
@@ -4942,6 +4962,7 @@ export class AgentManager {
       )
       .finally(() => {
         slot.limitsRun = null
+        slot.limitsRunProbesPlan = false
         if (slot.limitsDeferred) this.scheduleDeferredLimitsFlush(slot)
       })
     return slot.limitsRun
@@ -5030,10 +5051,10 @@ export class AgentManager {
   }
 
   /** The limits from the connection when it reads them, else from the agent's report. */
-  private async readLimits(slot: Slot, force = false): Promise<void> {
+  private async readLimits(slot: Slot, force = false, probePlan = false): Promise<void> {
     const stored = storedSignInReader(slot.def.id)
     if (stored) return this.readWithStoredSignIn(slot, stored)
-    if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot, force)
+    if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot, force, probePlan)
     if (slot.def.id === 'claude-code') {
       const configured = await this.syncClaudeConfiguredAccount(slot)
       if (configured?.kind === 'gateway') {
@@ -5313,7 +5334,7 @@ export class AgentManager {
    *   system keyring, and probes sign-in via a hidden ACP session first when unknown so `agy -p`
    *   never opens a browser window on a signed-out account.
    */
-  private async readAntigravityLimits(slot: Slot, force = false): Promise<void> {
+  private async readAntigravityLimits(slot: Slot, force = false, probePlan = false): Promise<void> {
     await slot.h.binaryVersionAsked
     const ownHome = this.ownHome(slot)
     const detection = slot.h.detection
@@ -5342,6 +5363,7 @@ export class AgentManager {
       this.deferAntigravityLimits(slot)
       return
     }
+    let signInProbed = false
     if (ownHome) {
       if (antigravityLimitsRead(method) === 'none') return
       if (!slot.agyTokenPresent) {
@@ -5351,6 +5373,7 @@ export class AgentManager {
     } else {
       if ((method === null && !slot.signInAnswered) || slot.signIn === 'required') {
         method = await this.askAntigravitySignIn(slot)
+        signInProbed = true
       }
       const read = antigravityLimitsRead(method)
       if (read === 'none') return
@@ -5406,10 +5429,18 @@ export class AgentManager {
     if (afterSync.accountSwitched) {
       await this.releaseAfterAntigravitySwitch(slot)
     }
-    this.applyVendorUsage(slot, usage, now)
-    if (afterSync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
-      await this.probeAntigravityPlan(slot)
+    const shouldProbePlan =
+      afterSync.accountSwitched ||
+      (slot.agyPlanNeedsRefresh && !slot.account?.label) ||
+      (probePlan && !signInProbed)
+    if (shouldProbePlan) {
+      await this.probeAntigravityPlan(slot, {
+        restartIdle: probePlan && !afterSync.accountSwitched,
+      })
     }
+    // Apply freshly read limits after the plan probe so a tier change on the same email (which
+    // clears stale pre-upgrade limits inside `setAccount`) does not wipe out the new buckets.
+    this.applyVendorUsage(slot, usage, now)
   }
 
   /**
@@ -5543,27 +5574,55 @@ export class AgentManager {
    * `tier`) and sync the email observed in `agy`'s log. Never interrupts live sessions and never
    * throws so callers keep any email and limits already read.
    */
-  private async probeAntigravityPlan(slot: Slot): Promise<void> {
-    if (slot.def.id !== 'antigravity' || this.isDisabled(slot.id)) return
+  private async probeAntigravityPlan(
+    slot: Slot,
+    options?: { restartIdle?: boolean },
+  ): Promise<boolean> {
+    if (slot.def.id !== 'antigravity' || this.isDisabled(slot.id)) return false
+    if (slot.runtime?.init.capabilities.authStatus) return false
     await this.detectAll()
-    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) return
-    if (slot.runtime && this.hooks.liveSessions(slot.id) > 0) return
+    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) {
+      return false
+    }
+    if (this.hooks.liveSessions(slot.id) > 0 || this.antigravityBusy(slot)) return false
     const ownHome = this.ownHome(slot)
-    if (ownHome && !slot.agyTokenPresent) return
+    if (ownHome && !slot.agyTokenPresent) return false
+    if (antigravityLimitsRead(slot.signInMethod) === 'none') return false
+    if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
+    if (options?.restartIdle && slot.runtime) {
+      // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
+      // while idle so the hidden probe reads the current tier without disturbing live sessions.
+      await this.stopProcess(slot)
+      if (this.hooks.liveSessions(slot.id) > 0 || this.antigravityBusy(slot)) return false
+    }
     slot.agyPlanNeedsRefresh = false
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    const prevState = slot.state
+    const prevDetail = slot.detail
+    const prevFailures = [...slot.failures]
     try {
       const runtime = await this.ensureReady(slot.id)
-      if (!runtime.connection.unpromptedSessions) return
-      await this.readInHiddenSession(slot, runtime, log, undefined)
+      if (!runtime.connection.unpromptedSessions) return false
+      const read = await this.readInHiddenSession(slot, runtime, log, undefined)
+      if (read === null) return false
       await this.syncAntigravityIdentity(slot)
+      return true
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.authRequired(slot.id)
-        return
+        return false
+      }
+      // A failed best-effort plan probe must not leave the agent wedged in `failed` when cached
+      // account metadata and `/usage` readings should stay usable.
+      if (!slot.runtime && prevState !== 'failed' && slot.state === 'failed') {
+        slot.failures = prevFailures
+        slot.state = slot.h.detection?.state ?? 'available'
+        slot.detail = prevDetail
+        this.emit(slot)
       }
       log(`could not refresh its plan tier: ${agentError(error).message}`)
+      return false
     }
   }
 
@@ -6210,13 +6269,16 @@ export class AgentManager {
     if (!slot.def.reportsAccount) {
       if (slot.def.id === 'antigravity') {
         const sync = await this.syncAntigravityIdentity(slot)
+        let planProbed = false
         if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
           await this.releaseAfterAntigravitySwitch(slot)
           await this.probeAntigravityPlan(slot)
+          planProbed = true
         }
         if (force && wasRequired && slot.signIn === 'required') {
           await this.checkSignIn(slot)
           await this.syncAntigravityIdentity(slot)
+          planProbed = true
         }
         const ownHome = this.ownHome(slot)
         const canReadLimits =
@@ -6225,14 +6287,30 @@ export class AgentManager {
           (ownHome ? slot.agyTokenPresent : antigravityLimitsRead(slot.signInMethod) === 'read')
         if (canReadLimits) {
           if (afterSignIn) slot.limitsReadAt = 0
-          await this.refreshLimits(agentId, { force: force || afterSignIn }).catch(
-            (error: unknown) => {
-              this.deps.diagnostics.log(
-                'warn',
-                `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
-              )
-            },
-          )
+          const shouldProbe = (force || afterSignIn) && !planProbed
+          let limitsFailed = false
+          await this.refreshLimits(agentId, {
+            force: force || afterSignIn,
+            probePlan: shouldProbe,
+          }).catch((error: unknown) => {
+            limitsFailed = true
+            this.deps.diagnostics.log(
+              'warn',
+              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+            )
+          })
+          // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
+          // refresh the plan badge on an explicit forced account refresh when idle.
+          if (limitsFailed && shouldProbe && slot.signIn !== 'required') {
+            await this.probeAntigravityPlan(slot, { restartIdle: true })
+          }
+        } else if (
+          (force || afterSignIn) &&
+          !planProbed &&
+          slot.signIn !== 'required' &&
+          antigravityLimitsRead(slot.signInMethod) !== 'none'
+        ) {
+          await this.probeAntigravityPlan(slot, { restartIdle: true })
         }
         return
       }
@@ -6829,7 +6907,7 @@ export class AgentManager {
     this.emit(slot)
     this.hooks.signedIn(agentId)
     if (this.hasLimits(agentId)) {
-      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
+      this.refreshLimits(agentId, { force: true, probePlan: false }).catch((error: unknown) => {
         this.deps.diagnostics.log(
           'warn',
           `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
