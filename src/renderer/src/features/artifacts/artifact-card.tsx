@@ -163,8 +163,14 @@ export const ArtifactCard = memo(function ArtifactCard({
   const dark = useDark()
   // A document follows the theme as its sheet does; the version's own picture is the light one.
   const preview = <Preview thumbnail={thumbnail} kind={kind} title={title} />
+  // A section's part is already in the theme.
   const picture =
-    parts && dark && kind === 'document' && still !== null && standing !== 'erased' ? (
+    parts &&
+    dark &&
+    kind === 'document' &&
+    still !== null &&
+    standing !== 'erased' &&
+    !(ownShown && part && 'section' in part) ? (
       <DarkDocument id={id} version={still} inView={inView} fallback={preview} />
     ) : (
       preview

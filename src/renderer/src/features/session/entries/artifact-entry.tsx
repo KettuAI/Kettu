@@ -19,6 +19,7 @@ import {
 } from '@renderer/features/artifacts/thumbnails'
 import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { useDark } from '@renderer/hooks/use-dark'
 import { host, learnArtifactHost, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -222,6 +223,7 @@ function EntryCard({
   const range = from !== null && entry.version !== null ? { from, to: entry.version } : null
   // The frame the open viewer's pill is at, which this card rings while it shows the artifact.
   const walkAt = useArtifactWalk((s) => (pressed ? (s.at[entry.artifactId] ?? null) : null))
+  const dark = useDark()
   if (standing === 'hidden') return null
   const source = SOURCES[entry.action]
   // Every click lands again, on an artifact already open too.
@@ -263,7 +265,7 @@ function EntryCard({
         standing={standing}
         form={form}
         still={deletion ? null : entry.version}
-        part={update && changes ? cardPart(changes) : null}
+        part={update && changes ? cardPart(changes, dark ? 'dark' : 'light') : null}
         stacked={update}
         agent={agent}
         agentHost={agentHost}

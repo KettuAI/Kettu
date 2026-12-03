@@ -130,6 +130,7 @@ export function thumbnailDocument(
   if (part.slide !== undefined) query.set('slide', String(part.slide))
   if (part.theme) query.set('theme', part.theme)
   if (part.sheet !== undefined) query.set('sheet', String(part.sheet))
+  if (part.section !== undefined) query.set('section', part.section)
   const search = query.size > 0 ? `?${query.toString().replace(/&/g, '&amp;')}` : ''
   const page = `${root}${versionUrlPath(version)}${search}`
   // A page file's path is escaped segment by segment, so it cannot leave the attribute.
@@ -325,7 +326,9 @@ export class Thumbnails {
             height: Math.min(plan.size.height, plan.size.width * FRAME_ASPECT),
           }
         : { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
-    const image = await this.capture(document, window, false, 1, drawsLate(found))
+    // A section is drawn once the viewer has brought it to the top.
+    const late = drawsLate(found) || (plan.kind === 'viewer' && plan.viewer.section !== undefined)
+    const image = await this.capture(document, window, false, 1, late)
       .then((captured) => {
         if (!captured) return null
         const wide = captured.getSize().width > OUTPUT_WIDTH

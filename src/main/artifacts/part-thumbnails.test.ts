@@ -97,6 +97,33 @@ describe('the thumbnail of a part', () => {
     expect(await partPlan(one, { theme: 'dark' }, '1.0.0')).toBeNull()
   })
 
+  it('keeps a section by what it and the rest of the document hold, per theme', async () => {
+    const document = { name: 'document', format: 1 } as const
+    const md = (intro: string, risks: string) =>
+      `# Plan\n\n${intro}\n\n## Rollout\n\nShip it.\n\n## Risks\n\n${risks}\n`
+    const one = version({ 'document.md': md('A', 'None.') }, document)
+    const two = version({ 'document.md': md('B', 'None.') }, document)
+    const three = version({ 'document.md': md('B', 'Some.') }, document)
+    const name = async (found: Found, section: string, theme: 'light' | 'dark' = 'light') =>
+      (await partPlan(found, { section, theme }, '1.0.0'))?.name
+    // A change above a section leaves its image; one in or below it draws it again.
+    expect(await name(one, 'rollout')).toBe(await name(two, 'rollout'))
+    expect(await name(two, 'rollout')).not.toBe(await name(three, 'rollout'))
+    expect(await name(one, 'plan')).not.toBe(await name(two, 'plan'))
+    expect(await name(one, 'rollout')).not.toBe(await name(one, 'risks'))
+    expect(await name(one, 'rollout')).not.toBe(await name(one, 'rollout', 'dark'))
+    expect((await partPlan(one, { section: 'rollout', theme: 'light' }, '1.0.1'))?.name).not.toBe(
+      await name(one, 'rollout'),
+    )
+    expect(await partPlan(one, { section: 'risks', theme: 'dark' }, '1.0.0')).toMatchObject({
+      kind: 'viewer',
+      viewer: { theme: 'dark', section: 'risks' },
+    })
+    expect(await partPlan(one, { section: 'gone', theme: 'light' }, '1.0.0')).toBeNull()
+    const deck = version({ 'slides.json': '{"slides":[]}' }, { name: 'slides', format: 1 })
+    expect(await partPlan(deck, { section: 'risks', theme: 'light' }, '1.0.0')).toBeNull()
+  })
+
   it("keeps a web page file's image while it and the files it shares stay the same", async () => {
     const one = version({ 'index.html': 'I', 'docs/faq.html': 'F', 'app.css': 'x' })
     const two = version({ 'index.html': 'I2', 'docs/faq.html': 'F', 'app.css': 'x' })
@@ -125,6 +152,10 @@ describe('the thumbnail of a part', () => {
     expect(parseThumbnailPart({ slide: 2 })).toEqual({ slide: 2 })
     expect(parseThumbnailPart({ theme: 'dark' })).toEqual({ theme: 'dark' })
     expect(parseThumbnailPart({ file: 'docs/faq.html' })).toEqual({ file: 'docs/faq.html' })
+    expect(parseThumbnailPart({ section: '计划-a', theme: 'dark' })).toEqual({
+      section: '计划-a',
+      theme: 'dark',
+    })
     for (const bad of [
       null,
       [],
@@ -137,6 +168,10 @@ describe('the thumbnail of a part', () => {
       { file: 'app.css' },
       { file: '/abs.html' },
       { file: 'a//b.html' },
+      { section: 'risks' },
+      { section: 'a b', theme: 'light' },
+      { section: 'risks', theme: 'sepia' },
+      { section: 'risks', slide: 1 },
     ]) {
       expect(parseThumbnailPart(bad)).toBeNull()
     }

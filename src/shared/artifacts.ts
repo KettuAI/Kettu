@@ -222,7 +222,8 @@ export const THUMBNAIL_PAGES = 500
 
 /**
  * One piece of a version with a thumbnail of its own, beside the version's: a canvas frame by its
- * id in the canvas document, a slide from 1, a workbook's sheet from 0, or a document drawn in the light or the dark theme.
+ * id in the canvas document, a slide from 1, a workbook's sheet from 0, or a document drawn in the light or the dark theme,
+ * whole or from one of its sections down.
  */
 export type ThumbnailPart =
   | { frame: string }
@@ -232,16 +233,23 @@ export type ThumbnailPart =
   | { file: string }
   // A workbook's sheet, from 0.
   | { sheet: number }
+  // A document's section by its slug, drawn from its heading down in one theme.
+  | { section: string; theme: 'light' | 'dark' }
 
 const FRAME_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_SLIDE = 10_000
 const MAX_SHEETS = 64
+// As a link names a section.
+const SECTION_SLUG = /^[\p{L}\p{N}_-]{1,120}$/u
 
 /** A part as a client asked for it, checked; null for anything else. */
 export function parseThumbnailPart(value: unknown): ThumbnailPart | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const o = value as Record<string, unknown>
   const keys = Object.keys(o)
+  if (keys.length === 2 && typeof o.section === 'string' && SECTION_SLUG.test(o.section)) {
+    return o.theme === 'light' || o.theme === 'dark' ? { section: o.section, theme: o.theme } : null
+  }
   if (keys.length !== 1) return null
   if (typeof o.frame === 'string' && FRAME_ID.test(o.frame)) return { frame: o.frame }
   if (
