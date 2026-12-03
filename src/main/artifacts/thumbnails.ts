@@ -22,7 +22,7 @@ import { restrictPermissions } from '../permissions'
 import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
 import { WINDOW_PROXY } from './policy'
-import { partPlan, type Size, type ViewerPart } from './part-thumbnails'
+import { CAPTURE_LOOK, partPlan, type Size, type ViewerPart } from './part-thumbnails'
 import { printViewer } from './print'
 import { serveArtifacts, type ArtifactSource } from './protocol'
 
@@ -371,7 +371,7 @@ export class Thumbnails {
     // A type's viewer comes with the app, so an update draws its thumbnails again.
     const name = found.type
       ? createHash('sha256').update(`${found.key}\0${app.getVersion()}`).digest('hex')
-      : found.key
+      : createHash('sha256').update(`${found.key}\0look${CAPTURE_LOOK}`).digest('hex')
     const file = path.join(this.deps.dir, `${name}.${layout ? 'png' : 'jpg'}`)
     const cached = await readFile(file).catch(() => null)
     if (cached) return dataUrl(type, cached)
@@ -456,7 +456,10 @@ export class Thumbnails {
       ])
       if (loaded === 'failed' || window.isDestroyed()) return null
       if (loaded === 'loaded' && ready) await viewerReady(contents)
-      if (loaded === 'loaded') await delay(SETTLE_MS)
+      if (loaded === 'loaded') {
+        await hideScrollbars(contents)
+        await delay(SETTLE_MS)
+      }
       if (window.isDestroyed()) return null
       const captured = await contents.capturePage()
       return captured.isEmpty() ? null : captured
@@ -526,6 +529,22 @@ async function viewerReady(contents: Electron.WebContents): Promise<void> {
     if (marked.length > 0 && marked.every(Boolean)) return
     await delay(READY_POLL_MS)
   }
+}
+
+/**
+ * Hides every scrollbar in the captured frames, where the system's setting would draw them as a
+ * light strip along the picture's edge. A constructed sheet passes the page's own CSP.
+ */
+async function hideScrollbars(contents: WebContents): Promise<void> {
+  const script =
+    'void (() => { const sheet = new CSSStyleSheet(); ' +
+    "sheet.replaceSync('*, *::before, *::after { scrollbar-width: none !important }'); " +
+    'document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet] })()'
+  await Promise.all(
+    contents.mainFrame.framesInSubtree.map((frame) =>
+      frame.executeJavaScript(script).catch(() => undefined),
+    ),
+  )
 }
 
 /** The offscreen window opens nothing, moves nowhere and plays nothing. */

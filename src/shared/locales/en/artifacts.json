@@ -136,7 +136,7 @@
     "daysToRestore_one": "{{count}} day to restore",
     "daysToRestore_other": "{{count}} days to restore",
     "restored": "Restored",
-    "writing": "Writing…",
+    "writing": "Writing",
     "deleted": "Deleted",
     "erased": "Deleted permanently",
     "access": {

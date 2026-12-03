@@ -14,6 +14,10 @@ body {
 .sheet-grid--still {
   pointer-events: none;
 }
+/* The grid draws its own scrollbars on its canvas; a thumbnail lays them past the picture's edge. */
+.sheet-grid.sheet-grid--still {
+  inset: 0 -16px -16px 0;
+}
 /* A print reads the shown values from a grid it never shows. */
 .sheet-grid--hidden {
   position: fixed;

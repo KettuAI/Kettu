@@ -28,6 +28,12 @@ export interface ViewerPart {
   sheet?: number
 }
 
+/**
+ * Raised when captures change how they draw, such as with scrollbars hidden, so images kept on disk
+ * under a content's hash alone are drawn again.
+ */
+export const CAPTURE_LOOK = 2
+
 /** How a content file of this computer is named: its hash. */
 const CONTENT_FILE = /^([0-9a-f]{64})\.html$/
 
@@ -84,7 +90,13 @@ export async function partPlan(
       kind: 'frame',
       file: part.file,
       size,
-      name: digest(['file', part.file, await contentKey(own), ...(await sharedFiles())]),
+      name: digest([
+        CAPTURE_LOOK,
+        'file',
+        part.file,
+        await contentKey(own),
+        ...(await sharedFiles()),
+      ]),
     }
   }
   if ('frame' in part) {
@@ -99,7 +111,15 @@ export async function partPlan(
       kind: 'frame',
       file: page.file,
       size,
-      name: digest(['frame', page.file, await contentKey(own), ...shared, size.width, size.height]),
+      name: digest([
+        CAPTURE_LOOK,
+        'frame',
+        page.file,
+        await contentKey(own),
+        ...shared,
+        size.width,
+        size.height,
+      ]),
     }
   }
   const type = found.type
