@@ -340,5 +340,45 @@
       "warning": "Warning",
       "caution": "Caution"
     }
+  },
+  "office": {
+    "readOnly": "Read-only",
+    "hint": "Open as {{kind}} to change it.",
+    "hintCsv": "Open as sheet to edit it in a grid.",
+    "kind": {
+      "document": "document",
+      "slides": "slides",
+      "sheet": "sheet"
+    },
+    "open": "Open as {{kind}}",
+    "title": "Open {{file}} as {{kind}}",
+    "lead": "A new artifact you can edit, comment on and export.",
+    "keeps": {
+      "docx": [
+        "Headings, paragraphs, bold, italic and links",
+        "Lists, tables, pictures and footnotes"
+      ],
+      "pptx": ["Every slide with its text, shapes, pictures and tables", "Speaker notes"],
+      "xlsx": [
+        "Sheets, values, formulas and number formats",
+        "Styles, merged cells, column widths and frozen rows"
+      ],
+      "csv": ["Every row and column, as one sheet"]
+    },
+    "loses": {
+      "docx": "Fonts, colors, page layout, headers, footers and comments are left out",
+      "pptx": "What slides cannot hold becomes a picture or is left out",
+      "xlsx": "Charts, pictures and theme colors are left out",
+      "csv": "Formulas and styles you add are saved as plain values"
+    },
+    "whenSaving": "When you save it",
+    "ask": "Ask before writing to {{file}}",
+    "sync": "Keep the file in sync",
+    "already": "Already open as “{{title}}”.",
+    "openExisting": "Open it",
+    "openAgain": "Open as new",
+    "opening": "Opening…",
+    "failed": "Could not open {{file}}: {{reason}}",
+    "outdated": "The Kettu on that computer is too old to open {{file}}; update it first."
   }
 }

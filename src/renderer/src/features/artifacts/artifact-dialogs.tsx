@@ -67,6 +67,11 @@ export function ArtifactDialogs() {
           )}
         </DialogContent>
       </Dialog>
+      <Dialog open={dialog?.kind === 'saveBack'} onOpenChange={(open) => !open && close()}>
+        <DialogContent className="sm:max-w-md">
+          {dialog?.kind === 'saveBack' && <SaveBackForm key={dialog.id} dialog={dialog} />}
+        </DialogContent>
+      </Dialog>
       <DeleteDialog dialog={dialog?.kind === 'delete' ? dialog : null} onClose={close} />
       <EraseDialog dialog={dialog?.kind === 'erase' ? dialog : null} onClose={close} />
     </>
@@ -227,6 +232,66 @@ function SaveToProjectForm({
         </DialogClose>
         <Button type="submit" disabled={!valid || busy}>
           {taken === trimmed ? t('saveToProject.replace') : t('saveToProject.save')}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+/**
+ * Asks before a version replaces the Office file the artifact was opened from, saying what of the
+ * file does not survive the trip; the user may stop being asked for this file.
+ */
+function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'saveBack' }> }) {
+  const { t } = useTranslation(['artifacts', 'common'])
+  const [dontAsk, setDontAsk] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const file = basename(dialog.file.path)
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setFailed(null)
+    try {
+      const { path } = await host('artifacts.saveBack', {
+        id: dialog.id,
+        version: dialog.version,
+        sync: dialog.sync,
+        ...(dontAsk && { ask: false }),
+      })
+      askArtifactDialog(null)
+      toast(t(dialog.sync ? 'saveBack.syncing' : 'saveBack.saved', { path }))
+    } catch (error) {
+      setFailed(errorMessage(error))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="contents" onSubmit={(event) => void submit(event)}>
+      <DialogHeader>
+        <DialogTitle>{t('saveBack.title', { file })}</DialogTitle>
+        <DialogDescription>
+          {t('saveBack.description', { version: dialog.version, path: dialog.file.path })}
+        </DialogDescription>
+      </DialogHeader>
+      <Field>
+        <FieldLabel>{t('saveBack.changes')}</FieldLabel>
+        <FieldDescription>{t(`saveBack.lost.${dialog.file.format}`)}</FieldDescription>
+        {failed !== null && <FieldError>{failed}</FieldError>}
+      </Field>
+      <Field orientation="horizontal">
+        <Checkbox id="artifact-save-back-ask" checked={dontAsk} onCheckedChange={setDontAsk} />
+        <FieldLabel htmlFor="artifact-save-back-ask">{t('saveBack.dontAsk')}</FieldLabel>
+      </Field>
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>
+          {t('common:actions.cancel')}
+        </DialogClose>
+        <Button type="submit" autoFocus disabled={busy}>
+          {t('saveBack.replace')}
         </Button>
       </DialogFooter>
     </form>

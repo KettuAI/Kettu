@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { CommentAnchor } from '@shared/artifact-comments'
+import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import type { ArtifactImportKind, ArtifactImportResult, ArtifactSummary } from '@shared/artifacts'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
@@ -70,6 +71,8 @@ export type ArtifactDialog =
   | { kind: 'erase'; id: string; title: string; versions: number; published: boolean }
   // A document's version written into its project, whose folder `project` is; `synced` is the
   // file it is kept in sync with already.
+  // A version written over the Office file the artifact was opened from; `sync` keeps it so.
+  | { kind: 'saveBack'; id: string; version: number; file: ArtifactOfficeFile; sync: boolean }
   | {
       kind: 'saveToProject'
       id: string

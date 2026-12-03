@@ -27,6 +27,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { officeFormatOf } from '@shared/artifact-office-file'
 import { isLargeHtmlPreview } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { compareVersions } from '@shared/market-publish'
@@ -99,6 +100,7 @@ import {
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
 import { ChangeBadge } from './change-badge'
+import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
@@ -160,6 +162,7 @@ export function FilePreview({
   const relPath = file.relativePath ?? file.path
   const displayPath = displayPathOf(file)
   const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
+  const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
@@ -413,6 +416,9 @@ export function FilePreview({
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
+      {office && !file.agent && !file.root && !file.missing && (
+        <OfficeOpenBar projectPath={projectPath} panel={panel} path={relPath} format={office} />
+      )}
       {showLargeHtmlBanner && file.content?.kind === 'text' && (
         <LargeHtmlBanner size={file.content.size} onDismiss={dismissLargeHtmlBanner} />
       )}
