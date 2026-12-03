@@ -227,6 +227,7 @@ function BotRow({
             name={bot.name}
             botId={bot.id}
             size={16}
+            status={bot.status}
             surface="sidebar"
             className={cn(away && 'opacity-50')}
           />

@@ -15,7 +15,7 @@ function sampleBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Dev Manager',
     handle: 'dev-manager',
     description: '',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,

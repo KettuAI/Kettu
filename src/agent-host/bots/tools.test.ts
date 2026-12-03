@@ -43,7 +43,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     name: 'Dev Bot',
     handle: 'dev',
     description: 'Handles dev tasks',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: 'claude-sonnet-4-5',
     effort: 'medium',
@@ -83,7 +83,7 @@ function createHarness(initialBot?: BotView) {
       name: draft.name,
       handle: draft.handle ?? 'bot',
       description: draft.description ?? '',
-      avatar: draft.avatar ?? { kind: 'preset', preset: 'architect', palette: 'fox' },
+      avatar: draft.avatar ?? { kind: 'preset', preset: 'fox', palette: 'fox' },
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
@@ -344,7 +344,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       agent: 'claude-code',
       model: 'claude-sonnet-4-5',
       effort: 'medium',
-      avatarPreset: 'architect',
+      avatarPreset: 'fox',
       avatarPalette: 'fox',
       grants: [],
       maxConcurrent: DEFAULT_BOT_LIMITS.maxConcurrent,
@@ -427,7 +427,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       maxConcurrent: 2,
       maxDaily: 40,
       timeLimitMinutes: 30,
-      avatarPreset: 'sentinel',
+      avatarPreset: 'penguin',
       avatarPalette: 'amber',
     })
     await new Promise((r) => setTimeout(r, 0))
@@ -444,7 +444,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       agentId: 'codex',
       grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
-      avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
+      avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
     })
   })
 })

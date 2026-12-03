@@ -96,7 +96,7 @@ describe('AgentHost custom hostName via HostSettings', () => {
       name: 'Ops Bot',
       handle: 'ops',
       description: 'Checks host names',
-      avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
       agentId: 'fake-agent',
       model: null,
       grants: [{ kind: 'computer', hostId: null, level: 'read' }],

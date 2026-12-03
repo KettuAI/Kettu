@@ -41,7 +41,7 @@ import {
   isBotAuthorizedHost,
   isBotGrant,
   isBotGrantLevel,
-  isBotAvatar,
+  normalizeBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
   isBotSessionRef,
@@ -1305,9 +1305,8 @@ function botDraft(value: unknown): BotDraft {
   }
   const description =
     o.description === undefined ? undefined : boundedText(o, 'description', BOT_DESCRIPTION_CHARS)
-  if (o.avatar !== undefined && !isBotAvatar(o.avatar)) {
-    throw invalidParams('avatar is invalid')
-  }
+  const avatar = o.avatar === undefined ? undefined : normalizeBotAvatar(o.avatar)
+  if (avatar === null) throw invalidParams('avatar is invalid')
   if (
     o.authorizedHosts !== undefined &&
     (!Array.isArray(o.authorizedHosts) ||
@@ -1358,7 +1357,7 @@ function botDraft(value: unknown): BotDraft {
     name,
     handle,
     ...(description === undefined ? {} : { description }),
-    ...(o.avatar === undefined ? {} : { avatar: o.avatar }),
+    ...(avatar ? { avatar } : {}),
     agentId: agentId(o),
     ...(o.model === undefined ? {} : { model: o.model === null ? null : string(o, 'model', 200) }),
     ...(o.effort === undefined
@@ -1416,8 +1415,9 @@ function botChanges(value: unknown): BotChanges {
     changes.description = boundedText(o, 'description', BOT_DESCRIPTION_CHARS)
   }
   if (o.avatar !== undefined) {
-    if (!isBotAvatar(o.avatar)) throw invalidParams('avatar is invalid')
-    changes.avatar = o.avatar
+    const avatar = normalizeBotAvatar(o.avatar)
+    if (!avatar) throw invalidParams('avatar is invalid')
+    changes.avatar = avatar
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
   if (o.model !== undefined) {

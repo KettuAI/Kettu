@@ -22,7 +22,7 @@ function makeBot(id: string, handle: string, overrides: Partial<Bot> = {}): Bot 
     name: handle.toUpperCase(),
     handle,
     description: '',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'fake-agent',
     model: null,
     effort: null,

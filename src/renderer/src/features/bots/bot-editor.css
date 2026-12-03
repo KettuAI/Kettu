@@ -641,12 +641,16 @@
   font-size: 12.5px;
 }
 
-/* ---------- Integrated zero-truncation avatar picker ---------- */
+/* ---------- Avatar picker ---------- */
 
 .kbe-origami-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
+}
+
+.kbe-origami-grid + .kbe-palette-row {
+  margin-top: 12px;
 }
 
 .kbe-origami-btn {

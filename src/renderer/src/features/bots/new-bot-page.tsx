@@ -44,7 +44,7 @@ import {
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
-const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'architect', palette: 'fox' }
+const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'fox', palette: 'fox' }
 
 export default function NewBotPage({
   example,

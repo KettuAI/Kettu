@@ -930,7 +930,7 @@ describe('AgentHost waitingBackground, subagent, and Bot session restart recover
         name: 'Ops Bot',
         handle: 'ops',
         description: '',
-        avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
         agentId: 'fake-agent',
         model: null,
         effort: null,

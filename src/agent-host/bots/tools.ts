@@ -22,7 +22,7 @@ import {
   BOT_SSH_GRANT_LEVELS,
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
-  isBotAvatarPreset,
+  botAvatarPreset,
   isBotGrant,
   isBotGrantLevel,
   isBotHandle,
@@ -235,7 +235,7 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
   avatarPreset: {
     type: 'string',
     enum: [...BOT_AVATAR_PRESETS],
-    description: 'Built-in illustrated Bot avatar preset.',
+    description: 'Built-in Bot avatar: one of twelve origami animals.',
   },
   avatarPalette: {
     type: 'string',
@@ -703,18 +703,14 @@ function parseToolArgs(name: string, input: unknown): Record<string, unknown> {
 
 function parseAvatarArg(o: Record<string, unknown>, fallback: BotAvatar): BotAvatar {
   if (o.avatarPreset === undefined && o.avatarPalette === undefined) return fallback
-  if (o.avatarPreset !== undefined && !isBotAvatarPreset(o.avatarPreset)) {
+  const asked = o.avatarPreset === undefined ? null : botAvatarPreset(o.avatarPreset)
+  if (o.avatarPreset !== undefined && !asked) {
     throw new Refusal(`avatarPreset must be one of: ${BOT_AVATAR_PRESETS.join(', ')}.`)
   }
   if (o.avatarPalette !== undefined && !isBotAvatarPalette(o.avatarPalette)) {
     throw new Refusal(`avatarPalette must be one of: ${BOT_AVATAR_PALETTES.join(', ')}.`)
   }
-  const preset =
-    o.avatarPreset !== undefined
-      ? o.avatarPreset
-      : fallback.kind === 'preset'
-        ? fallback.preset
-        : 'architect'
+  const preset = asked ?? (fallback.kind === 'preset' ? fallback.preset : 'fox')
   const palette =
     o.avatarPalette !== undefined
       ? o.avatarPalette
@@ -1233,7 +1229,7 @@ export class BotTools {
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
     const grants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
-    const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'architect', palette: 'fox' })
+    const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
     const draft: BotDraft = {
       name,

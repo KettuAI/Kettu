@@ -26,7 +26,7 @@ import {
   checkBotExtraFolderSafety,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
-  isBotAvatar,
+  normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
   isBotHandle,
@@ -444,9 +444,11 @@ function parseBotJson(raw: unknown): Bot | null {
   }
   const description =
     typeof o.description === 'string' ? o.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
-  const avatar = isBotAvatar(o.avatar)
-    ? o.avatar
-    : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
+  const avatar = normalizeBotAvatar(o.avatar) ?? {
+    kind: 'preset' as const,
+    preset: 'fox' as const,
+    palette: 'fox' as const,
+  }
   const grants = safeGrants(
     Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
   )

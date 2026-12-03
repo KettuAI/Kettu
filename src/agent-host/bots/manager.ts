@@ -31,7 +31,7 @@ import {
   filterAuthorizedTargets,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
-  isBotAvatar,
+  normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
   isHomeRelativeBotFolderPath,
@@ -1479,10 +1479,11 @@ export class BotManager {
     assertBotAgentUsable(draft.agentId, this.deps.agents(), this.deps.settings())
 
     const description = (draft.description ?? '').trim().slice(0, BOT_DESCRIPTION_CHARS)
-    const avatar =
-      draft.avatar && isBotAvatar(draft.avatar)
-        ? draft.avatar
-        : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
+    const avatar = normalizeBotAvatar(draft.avatar) ?? {
+      kind: 'preset' as const,
+      preset: 'fox' as const,
+      palette: 'fox' as const,
+    }
     // Without grants a new Bot gets what it always had: every project here, read-write files.
     const fallback = grantsFromAuthorizedHosts(defaultBotAuthorizedHosts(), 'write')
     const grants = this.grantsOfInput(draft, fallback) ?? fallback
@@ -1544,8 +1545,9 @@ export class BotManager {
       next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
     }
     if (changes.avatar !== undefined) {
-      if (!isBotAvatar(changes.avatar)) throw invalidParams('Invalid Bot avatar.')
-      next.avatar = changes.avatar
+      const avatar = normalizeBotAvatar(changes.avatar)
+      if (!avatar) throw invalidParams('Invalid Bot avatar.')
+      next.avatar = avatar
     }
     let retiredMain = false
     if (changes.agentId !== undefined && changes.agentId !== current.agentId) {

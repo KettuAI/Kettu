@@ -728,7 +728,7 @@ describe('BotManager & BotTools', () => {
     await mkdir(legacyListDir, { recursive: true })
     const baseLegacy = {
       description: '',
-      avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
       agentId: 'claude-code',
       model: null,
       effort: null,
@@ -1942,7 +1942,7 @@ describe('BotManager & BotTools', () => {
     ])
     const base = {
       description: '',
-      avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
       agentId: 'claude-code',
       model: null,
       effort: null,
