@@ -4,6 +4,7 @@ import { useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'rea
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { setSlash, slashState, subscribeSlash, type BlockCommand } from './slash'
+import { useDocView } from './use-drive'
 
 const MENU_WIDTH = 260
 const MENU_HEIGHT = 380
@@ -14,6 +15,7 @@ const CAPSULE_ROOM = 76
 export function SlashMenu({ label }: { label: (command: BlockCommand) => string }) {
   const { t } = useTranslation('viewers')
   const state = useSyncExternalStore(subscribeSlash, slashState)
+  const view = useDocView()
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
     list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' })
@@ -21,8 +23,11 @@ export function SlashMenu({ label }: { label: (command: BlockCommand) => string 
   if (!state?.rect) return null
   const { rect, items, active } = state
   const page = document.documentElement
-  const roomBelow = window.innerHeight - CAPSULE_ROOM - rect.bottom - 6
-  const roomAbove = rect.top - 14
+  // A frame laid out whole is scrolled by the window, so only the part it shows has room.
+  const top = view?.top ?? 0
+  const bottom = view ? view.top + view.height : window.innerHeight
+  const roomBelow = bottom - CAPSULE_ROOM - rect.bottom - 6
+  const roomAbove = rect.top - top - 14
   const up = roomBelow < Math.min(MENU_HEIGHT, 200) && roomAbove > roomBelow
   const left = Math.max(8, Math.min(rect.left + window.scrollX, page.clientWidth - MENU_WIDTH - 8))
   const style: CSSProperties = up

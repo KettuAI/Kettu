@@ -492,6 +492,11 @@ export function DocumentSheet({
     }
   }, [onScroll, room])
 
+  useEffect(() => {
+    if (!embedded || view.height === 0) return
+    link.post({ v: RUNTIME_VERSION, kind: 'select-doc-view', top: view.top, height: view.height })
+  }, [link, embedded, view.top, view.height, loaded])
+
   const placeOf = useCallback(
     (at: number) => layout?.places.find((p) => p.at === at) ?? null,
     [layout],

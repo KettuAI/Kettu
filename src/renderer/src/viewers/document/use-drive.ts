@@ -18,7 +18,15 @@ function fromParent(event: MessageEvent): DocDrive | null {
   const data = event.data as Partial<DocDrive> | null
   if (!data || typeof data !== 'object' || data.v !== RUNTIME_VERSION) return null
   if (data.kind === 'select-doc') return data as DocDrive
+  if (data.kind === 'select-doc-view') {
+    return Number.isFinite(data.top) && Number.isFinite(data.height) ? (data as DocDrive) : null
+  }
   return data.kind === 'select-doc-do' && isDocAsk(data.do) ? (data as DocDrive) : null
+}
+
+export interface DocView {
+  top: number
+  height: number
 }
 
 // The window drives the frame once it loads, which can be before the viewer has mounted, so the
@@ -26,11 +34,15 @@ function fromParent(event: MessageEvent): DocDrive | null {
 let latest: DocState | null = null
 const changed = new Set<() => void>()
 let asked: ((ask: DocAsk) => void) | null = null
+let shown: DocView | null = null
 window.addEventListener('message', (event) => {
   const drive = fromParent(event)
   if (!drive) return
   if (drive.kind === 'select-doc') {
     latest = drive.state
+    for (const notify of changed) notify()
+  } else if (drive.kind === 'select-doc-view') {
+    shown = { top: drive.top, height: drive.height }
     for (const notify of changed) notify()
   } else asked?.(drive.do)
 })
@@ -48,6 +60,11 @@ export function useDrive(onAsk: (ask: DocAsk) => void): DocState | null {
     }
   })
   return useSyncExternalStore(subscribe, () => latest)
+}
+
+/** The part of the frame the window shows, when the window scrolls the sheet; else null. */
+export function useDocView(): DocView | null {
+  return useSyncExternalStore(subscribe, () => shown)
 }
 
 /** Hands a report to the page script, which sends it to the window. */

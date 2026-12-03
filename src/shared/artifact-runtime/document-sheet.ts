@@ -202,6 +202,8 @@ export type DocAsk = 'undo' | 'redo' | 'retry' | DocCommand
 export type DocDrive =
   | { v: typeof RUNTIME_VERSION; kind: 'select-doc'; channel: string; state: DocState }
   | { v: typeof RUNTIME_VERSION; kind: 'select-doc-do'; do: DocAsk }
+  // The part of the frame the window shows while it scrolls the sheet, in the frame's pixels.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-doc-view'; top: number; height: number }
 
 /** Whether the window's ask is one this viewer knows. */
 export function isDocAsk(value: unknown): value is DocAsk {
