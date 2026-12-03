@@ -159,8 +159,9 @@ export function WorkbookSheet({
   const sheetName = sheets[sheet] ?? null
   useEffect(() => onSheet?.(sheet), [onSheet, sheet])
 
-  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched.
-  const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'ranges'
+  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched. An
+  // older card lands on the latest version, where its cells are still where they were.
+  const marking = !!walk && latest && version >= walk.to && walk.changes.kind === 'ranges'
   const changedRanges = useMemo(
     () => (marking && walk.changes.kind === 'ranges' ? walk.changes.ranges : []),
     [marking, walk],

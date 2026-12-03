@@ -135,10 +135,13 @@ function ChartLayer({
   grid,
   container,
   editable,
+  onDrawn,
 }: {
   grid: Grid | null
   container: React.RefObject<HTMLDivElement | null>
   editable: boolean
+  /** How many charts it drew, each time that changes. */
+  onDrawn?: (count: number) => void
 }) {
   const { t } = useTranslation('viewers')
   const [charts, setCharts] = useState<{
@@ -171,6 +174,8 @@ function ChartLayer({
       window.removeEventListener('resize', read)
     }
   }, [grid, container])
+  const drawn = charts.list.length
+  useEffect(() => onDrawn?.(drawn), [onDrawn, drawn])
   if (charts.list.length === 0) return null
   // The grid scrolls on its own canvas, so a wheel over a chart is handed to it.
   const onWheel = (event: React.WheelEvent) => {
@@ -468,18 +473,23 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
   const grid = useGrid(container, events)
   const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const [settled, setSettled] = useState(false)
+  const [drawn, setDrawn] = useState(0)
   useEffect(() => {
     if (!grid || parsed === null || parsed === 'invalid') return
     grid.load(parsed, sheet, null)
     grid.setEditable(false)
     if (view !== 'thumbnail') return
     // A thumbnail is taken once the formula engine settled and the grid drew it.
-    const timer = setTimeout(
-      () => requestAnimationFrame(() => requestAnimationFrame(() => void markReady())),
-      300,
-    )
+    const timer = setTimeout(() => setSettled(true), 300)
     return () => clearTimeout(timer)
   }, [grid, parsed, sheet, view])
+  // ...and its charts, which lie over the grid, are drawn too.
+  const charts = parsed && parsed !== 'invalid' ? (parsed.sheets[sheet]?.charts?.length ?? 0) : 0
+  useEffect(() => {
+    if (!settled || drawn < charts) return
+    requestAnimationFrame(() => requestAnimationFrame(() => void markReady()))
+  }, [settled, drawn, charts])
   if (content.failed || parsed === 'invalid') return <Problem reason={null} />
   const book = parsed
   return (
@@ -489,7 +499,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
           ref={container}
           className={cn('sheet-grid absolute inset-0', view === 'thumbnail' && 'sheet-grid--still')}
         />
-        <ChartLayer grid={grid} container={container} editable={false} />
+        <ChartLayer grid={grid} container={container} editable={false} onDrawn={setDrawn} />
         {(!grid || !book) && <Loading />}
       </div>
       {view === 'normal' && book && book.sheets.length > 1 && (

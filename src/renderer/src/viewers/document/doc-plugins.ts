@@ -268,7 +268,23 @@ function cursorDecorations(
         caret.append(flag)
         wrap.append(caret)
         const undraw = cursor.mark(mark)
-        ;(wrap as HTMLElement & { undraw?: () => void }).undraw = undraw
+        // At a line's end the flag would run past the column, so it hangs to the caret's left.
+        const fit = new ResizeObserver(() => {
+          const column = wrap.closest('.kd-prose')
+          if (!column) return
+          delete flag.dataset.end
+          if (flag.getBoundingClientRect().right > column.getBoundingClientRect().right) {
+            flag.dataset.end = ''
+          }
+        })
+        queueMicrotask(() => {
+          const column = wrap.closest('.kd-prose')
+          if (column) fit.observe(column)
+        })
+        ;(wrap as HTMLElement & { undraw?: () => void }).undraw = () => {
+          fit.disconnect()
+          undraw()
+        }
         return wrap
       },
       {

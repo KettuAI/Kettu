@@ -252,9 +252,7 @@ export class Grid {
     return charts.flatMap((chart, index) => {
       const at = parseCell(chart.at)
       if (!at) return []
-      const rect = (
-        sheet.getRange(at.row, at.col) as unknown as { getCellRect(): DOMRect }
-      ).getCellRect()
+      const rect = this.cellRect(sheet, at.row, at.col)
       const data = chartData(chart, (cell) => this.valueAt(sheet, cell), hidden)
       return [
         {
@@ -282,13 +280,51 @@ export class Grid {
     const rows = sheet.getFrozenRows()
     const columns = sheet.getFrozenColumns()
     if (rows <= 0 && columns <= 0) return null
-    const rect = (row: number, col: number) =>
-      (sheet.getRange(row, col) as unknown as { getCellRect(): DOMRect }).getCellRect()
     return {
       rows,
       columns,
-      bottom: rows > 0 ? rect(rows - 1, 0).bottom : -Infinity,
-      right: columns > 0 ? rect(0, columns - 1).right : -Infinity,
+      bottom: rows > 0 ? this.cellRect(sheet, rows - 1, 0).bottom : -Infinity,
+      right: columns > 0 ? this.cellRect(sheet, 0, columns - 1).right : -Infinity,
+    }
+  }
+
+  /**
+   * Where a cell lies in the page: the grid gives a cell's place before any scroll, so the scroll
+   * of the pane it is in, past the frozen rows and columns, is taken off.
+   */
+  private cellRect(
+    sheet: FWorksheet,
+    row: number,
+    col: number,
+  ): { left: number; top: number; right: number; bottom: number } {
+    const at = (r: number, c: number) =>
+      (sheet.getRange(r, c) as unknown as { getCellRect(): DOMRect }).getCellRect()
+    const rect = at(row, col)
+    const state = (
+      sheet as unknown as {
+        getScrollState(): {
+          offsetX: number
+          offsetY: number
+          sheetViewStartRow: number
+          sheetViewStartColumn: number
+        } | null
+      }
+    ).getScrollState()
+    if (!state) return rect
+    const origin = at(0, 0)
+    const dx =
+      col >= sheet.getFrozenColumns()
+        ? at(0, state.sheetViewStartColumn).left - origin.left + state.offsetX
+        : 0
+    const dy =
+      row >= sheet.getFrozenRows()
+        ? at(state.sheetViewStartRow, 0).top - origin.top + state.offsetY
+        : 0
+    return {
+      left: rect.left - dx,
+      top: rect.top - dy,
+      right: rect.right - dx,
+      bottom: rect.bottom - dy,
     }
   }
 
@@ -432,12 +468,8 @@ export class Grid {
     const sheet = this.sheet()
     const at = parseRange(range)
     if (!sheet || !at) return null
-    const first = (
-      sheet.getRange(at.r1, at.c1) as unknown as { getCellRect(): DOMRect }
-    ).getCellRect()
-    const last = (
-      sheet.getRange(at.r2, at.c2) as unknown as { getCellRect(): DOMRect }
-    ).getCellRect()
+    const first = this.cellRect(sheet, at.r1, at.c1)
+    const last = this.cellRect(sheet, at.r2, at.c2)
     const frame = container.getBoundingClientRect()
     const box = {
       x: first.left,
