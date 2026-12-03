@@ -3,11 +3,7 @@
 // one shown at a time. The hosts are kept for this relay's origin alone.
 
 import { generateKeyPair } from '@shared/remote/noise'
-import {
-  BROWSER_PAIRING_PATH,
-  parseBrowserPairingLink,
-  type PairingPayload,
-} from '@shared/remote/pairing'
+import { BROWSER_PAIRING_PATH, type PairingPayload } from '@shared/remote/pairing'
 import { relayOrigin, type HostRelay } from '@shared/remote/relay'
 import { dialRelay } from '@shared/remote/relay-device'
 import type { Hello } from '@shared/remote/protocol'
@@ -18,6 +14,7 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
+import { readPairingLink } from '../pairing-controller'
 import type { PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
@@ -72,15 +69,20 @@ const throughHere = (relay: HostRelay): boolean =>
   relay.urls.some((url) => relayOrigin(url) === origin)
 
 /** Dials the host through this relay; a relay the owner runs takes no token. */
-function dialHere(relay: HostRelay): Dial {
+function dialHere(relay: HostRelay, signal?: AbortSignal): Dial {
   return async () => {
+    if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     const result = await dialRelay({
       relays: [origin],
       id: relay.id,
       token: null,
       openSocket: (url) => new WebSocket(url),
       timeoutMs: RELAY_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
     })
+    if (result.kind === 'aborted') {
+      throw new DOMException('The request was aborted', 'AbortError')
+    }
     if (result.kind !== 'joined')
       throw new Error(`The relay did not reach the host: ${result.kind}`)
     const joined: Transport = await webSocketTransport(result.socket, true)
@@ -91,14 +93,13 @@ function dialHere(relay: HostRelay): Dial {
 export async function startRelayPage(base: RelayPageBase): Promise<void> {
   stripRefreshQueryParam()
   installStaleChunkReload()
-  const payload =
-    location.pathname === BROWSER_PAIRING_PATH ? parseBrowserPairingLink(location.href) : null
+  const payload = readPairingLink(location)
   const [device, hosts] = await Promise.all([
     loadDevice().catch(() => null),
     loadHosts(recordKey).catch((): AccountHosts => ({ hosts: [], current: null })),
   ])
   const host = currentHost(hosts)
-  if (payload || !host || !device) return showPairing(base, device, hosts, payload)
+  if (payload || !host || !device) return showPairing(base, device, hosts)
   return showApp(base, device, hosts, host, null)
 }
 
@@ -106,7 +107,6 @@ async function showPairing(
   base: RelayPageBase,
   device: WebDevice | null,
   hosts: AccountHosts,
-  payload: PairingPayload | null,
 ): Promise<void> {
   const [{ createRoot }, { PairingPage }, { pair }, { initSettings }] = await Promise.all([
     import('react-dom/client'),
@@ -120,23 +120,30 @@ async function showPairing(
   const onPair = async (
     code: PairingPayload,
     progress: (state: PairProgress) => void,
+    signal?: AbortSignal,
   ): Promise<boolean> => {
+    if (signal?.aborted) return false
     if (!code.relay || !throughHere(code.relay)) {
       progress({ state: 'failed', reason: 'other_relay' })
       return false
     }
     const key = device?.key ?? (await generateKeyPair())
+    if (signal?.aborted) return false
     const paired = await pair(
       {
-        dial: dialHere(code.relay),
+        dial: dialHere(code.relay, signal),
         payload: code,
         key,
         client: base.client,
         device: { name, model: base.browser.browser },
+        ...(signal ? { signal } : {}),
       },
       progress,
     )
-    if (!paired) return false
+    if (!paired || signal?.aborted) {
+      paired?.opened.channel.close()
+      return false
+    }
     const added: HostedHost = {
       hostKey: code.hostKey,
       relay: paired.welcome.relay ?? code.relay,
@@ -155,7 +162,12 @@ async function showPairing(
     return true
   }
   page.render(
-    <PairingPage initial={payload} notice={takeNotice()} deviceName={name} onPair={onPair} />,
+    <PairingPage
+      initial={readPairingLink(location)}
+      notice={takeNotice()}
+      deviceName={name}
+      onPair={onPair}
+    />,
   )
 }
 

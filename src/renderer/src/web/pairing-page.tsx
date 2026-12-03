@@ -10,7 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { parseBrowserPairingLink, type PairingPayload } from '@shared/remote/pairing'
+import type { PairingPayload } from '@shared/remote/pairing'
 import type { PairProgress } from '@shared/remote/pair'
 import { BrandIcon } from '@renderer/components/brand'
 import { SystemLogo } from '@renderer/components/system-logo'
@@ -29,17 +29,19 @@ import {
   type HostedDiscoveredHost,
   type HostedDiscoveredHosts,
 } from './hosted/discovery'
+import {
+  initialPairingState,
+  PairingController,
+  pairingLocationKey,
+  type ActiveDiscoveryPairing,
+  type DiscoveryPairController,
+  type PairingStateSnapshot,
+} from './pairing-controller'
 import { RefreshCacheButton, RefreshCacheFooter } from './refresh-cache-action'
 
-export type PairingNotice = 'removed' | null
+export type { ActiveDiscoveryPairing, DiscoveryPairController }
 
-/** Active one-click discovery pairing controller handed back to the pairing page. */
-export interface DiscoveryPairController {
-  confirm(): void
-  cancel(): void
-  /** Resolves true once the host added this browser and the app is opening. */
-  readonly done: Promise<boolean>
-}
+export type PairingNotice = 'removed' | null
 
 /** Account-backed computer discovery and one-click pairing for the hosted web client. */
 export interface HostedAccountDiscovery {
@@ -60,13 +62,6 @@ export interface HostedPairing {
   discovery?: HostedAccountDiscovery
 }
 
-/** Active discovery pairing state displayed on the pairing page. */
-export interface ActiveDiscoveryPairing {
-  host: HostedDiscoveredHost
-  progress: DiscoveryPairProgress
-  added: boolean
-}
-
 /**
  * The page an unpaired browser shows: on the hosted client it lists the signed-in account's online
  * computers for one-click pairing with six-digit code confirmation, with the pairing link field as
@@ -84,25 +79,26 @@ export function PairingPage({
   notice: PairingNotice
   deviceName: string
   hosted?: HostedPairing
-  onPair(payload: PairingPayload, progress: (state: PairProgress) => void): Promise<boolean>
+  onPair(
+    payload: PairingPayload,
+    progress: (state: PairProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<boolean>
 }) {
-  const [link, setLink] = useState('')
-  const [invalid, setInvalid] = useState(false)
-  const [progress, setProgress] = useState<PairProgress | null>(null)
-  const [added, setAdded] = useState(false)
-  const [linkOpen, setLinkOpen] = useState(false)
+  const [pairing, setPairing] = useState<PairingStateSnapshot>(() => initialPairingState(initial))
+  const [initialLocationKey] = useState<string | undefined>(() =>
+    typeof window !== 'undefined' ? pairingLocationKey(window.location) : undefined,
+  )
   const [discovered, setDiscovered] = useState<HostedDiscoveredHosts | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  const [discoveryPairing, setDiscoveryPairing] = useState<ActiveDiscoveryPairing | null>(null)
 
-  const started = useRef(false)
   const mounted = useRef(true)
   const listRun = useRef(0)
   const listAbort = useRef<AbortController | null>(null)
-  const pairRun = useRef(0)
-  const pairSession = useRef<DiscoveryPairController | null>(null)
+  const controllerRef = useRef<PairingController | null>(null)
 
   const discovery = hosted?.discovery
+  const { link, invalid, progress, added, linkOpen, discoveryPairing } = pairing
   const linkBusy = added || progress?.state === 'connecting' || progress?.state === 'waiting'
   const discoveryBusy = discoveryPairing !== null
 
@@ -124,35 +120,45 @@ export function PairingPage({
     }
   }, [discovery])
 
-  const refreshHosts = (): void => {
+  const refreshHosts = useCallback((): void => {
     if (!discovery) return
     setRefreshing(true)
     void loadHosts()
-  }
+  }, [discovery, loadHosts])
 
-  const startLink = (payload: PairingPayload): void => {
-    pairRun.current++
-    pairSession.current?.cancel()
-    pairSession.current = null
-    setDiscoveryPairing(null)
-    setInvalid(false)
-    void onPair(payload, setProgress).then((ok) => {
-      if (!mounted.current) return
-      setAdded(ok)
-      if (!ok) {
-        setLinkOpen(true)
-        refreshHosts()
-      }
-    })
-  }
+  const callbacksRef = useRef({ onPair, discovery, refreshHosts })
 
   useEffect(() => {
-    if (!initial || started.current) return
-    started.current = true
-    startLink(initial)
-    // Only the code the page opened with starts by itself.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initial])
+    callbacksRef.current = { onPair, discovery, refreshHosts }
+  })
+
+  useEffect(() => {
+    mounted.current = true
+    const controller = new PairingController({
+      initial,
+      initialKey: initialLocationKey,
+      onPair: (payload, report, signal) => callbacksRef.current.onPair(payload, report, signal),
+      pairDiscovery: (host, report) => {
+        const active = callbacksRef.current.discovery
+        if (!active) {
+          return { confirm: () => {}, cancel: () => {}, done: Promise.resolve(false) }
+        }
+        return active.pair(host, report)
+      },
+      onRefreshHosts: () => callbacksRef.current.refreshHosts(),
+      onChange: (next) => {
+        if (mounted.current) setPairing(next)
+      },
+    })
+    controllerRef.current = controller
+    controller.start()
+    return () => {
+      mounted.current = false
+      listAbort.current?.abort()
+      controller.dispose()
+      if (controllerRef.current === controller) controllerRef.current = null
+    }
+  }, [initial, initialLocationKey])
 
   useEffect(() => {
     if (!discovery || initial) return
@@ -193,56 +199,9 @@ export function PairingPage({
     }
   }, [discovery, linkBusy, discoveryBusy, loadHosts])
 
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      listAbort.current?.abort()
-      pairSession.current?.cancel()
-      pairSession.current = null
-    }
-  }, [])
-
-  const startDiscovery = (host: HostedDiscoveredHost): void => {
-    if (!discovery) return
-    pairSession.current?.cancel()
-    const run = ++pairRun.current
-    setProgress(null)
-    setInvalid(false)
-    setDiscoveryPairing({ host, progress: { state: 'connecting' }, added: false })
-    const session = discovery.pair(host, (next) => {
-      if (!mounted.current || run !== pairRun.current) return
-      setDiscoveryPairing((current) =>
-        current && current.host.relayId === host.relayId ? { ...current, progress: next } : current,
-      )
-    })
-    pairSession.current = session
-    void session.done.then((ok) => {
-      if (!mounted.current || run !== pairRun.current) return
-      pairSession.current = null
-      if (ok) {
-        setDiscoveryPairing((current) => (current ? { ...current, added: true } : current))
-      }
-    })
-  }
-
-  const confirmDiscovery = (): void => {
-    pairSession.current?.confirm()
-  }
-
-  const cancelDiscovery = (): void => {
-    pairRun.current++
-    pairSession.current?.cancel()
-    pairSession.current = null
-    setDiscoveryPairing(null)
-    refreshHosts()
-  }
-
   const submit = (event: FormEvent): void => {
     event.preventDefault()
-    const payload = parseBrowserPairingLink(link)
-    if (!payload) return setInvalid(true)
-    startLink(payload)
+    controllerRef.current?.submitLink()
   }
 
   return (
@@ -258,18 +217,13 @@ export function PairingPage({
       discovered={discovered}
       refreshing={refreshing || (discovery !== undefined && discovered === null)}
       discoveryPairing={discoveryPairing}
-      onLink={(next) => {
-        setLink(next)
-        setInvalid(false)
-      }}
-      onToggleLink={() => setLinkOpen((open) => !open)}
+      onLink={(next) => controllerRef.current?.setLink(next)}
+      onToggleLink={() => controllerRef.current?.toggleLink()}
       onRefresh={refreshHosts}
-      onSelectHost={startDiscovery}
-      onConfirmDiscovery={confirmDiscovery}
-      onCancelDiscovery={cancelDiscovery}
-      onRetryDiscovery={() => {
-        if (discoveryPairing) startDiscovery(discoveryPairing.host)
-      }}
+      onSelectHost={(host) => controllerRef.current?.startDiscovery(host)}
+      onConfirmDiscovery={() => controllerRef.current?.confirmDiscovery()}
+      onCancelDiscovery={() => controllerRef.current?.cancelDiscovery()}
+      onRetryDiscovery={() => controllerRef.current?.retryDiscovery()}
       onSubmit={submit}
     />
   )
