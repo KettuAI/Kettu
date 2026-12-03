@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { resolvePlace, type ArtifactLocation } from '@shared/artifact-links'
 import type { ThumbnailPart } from '@shared/artifacts'
+import { useDark } from '@renderer/hooks/use-dark'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { usePartThumbnails } from '@renderer/features/artifacts/artifact-host'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -171,12 +172,15 @@ function PlacePreview({
   shown: boolean
 }) {
   const parts = usePartThumbnails(id)
+  const dark = useDark()
   const part: ThumbnailPart | null =
     place?.kind === 'frame'
       ? { frame: place.id }
       : place?.kind === 'slide'
         ? { slide: place.number }
-        : null
+        : place?.kind === 'section'
+          ? { section: place.slug, theme: dark ? 'dark' : 'light' }
+          : null
   const own = usePartThumbnail(
     id,
     version ?? 0,

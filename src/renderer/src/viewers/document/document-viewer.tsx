@@ -43,7 +43,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { cn } from '@renderer/lib/utils'
-import { markReady } from '../common/boot'
+import { markReady, readSection, settled } from '../common/boot'
 import { drawMark } from './agent-cursor'
 import { useSource } from '../common/use-source'
 import { caretBlock, caretMarks, runCommand, type CommandUi } from './commands'
@@ -83,6 +83,8 @@ const SAVE_AFTER_MS = 1200
 const REPORT_BYTES = MESSAGE_BYTES - 2_048
 
 const SVG = 'http://www.w3.org/2000/svg'
+/** The room a section's thumbnail leaves above its heading, in CSS pixels. */
+const THUMB_ROOM = 40
 
 /** A Hugeicons icon as the editor's DOM spec, for heads drawn outside React. */
 function iconSpec(icon: IconSvgElement): DOMOutputSpec {
@@ -577,9 +579,11 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     void save()
   }, [editor, loaded, save])
 
+  // A thumbnail of one section is ready once it is brought to the top.
+  const [thumbSection] = useState(() => (view === 'thumbnail' ? readSection() : null))
   useLayoutEffect(() => {
-    if (loaded && view !== 'print') void markReady()
-  }, [loaded, view])
+    if (loaded && view !== 'print' && !thumbSection) void markReady()
+  }, [loaded, view, thumbSection])
 
   // A print waits for its fonts, pictures and diagrams.
   useEffect(() => {
@@ -653,6 +657,25 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const now = useSyncExternalStore(subscribeShown, () => shown)
   const sections = useMemo(() => (now ? documentSections(now.text) : []), [now])
   const blocks = useMemo(() => (now ? markdownBlocks(now.text) : []), [now])
+
+  useEffect(() => {
+    if (!thumbSection || !loaded || !editor || !now) return
+    let live = true
+    void settled().then(() => {
+      if (!live) return
+      const section = sections.find((s) => s.slug === thumbSection)
+      const index = section ? now.offsets.indexOf(section.from) : -1
+      const dom = index >= 0 ? editor.view.nodeDOM(posOf(editor.state.doc, index)) : null
+      if (dom instanceof HTMLElement) {
+        dom.scrollIntoView({ block: 'start' })
+        document.body.scrollBy(0, -THUMB_ROOM)
+      }
+      void markReady()
+    })
+    return () => {
+      live = false
+    }
+  }, [thumbSection, loaded, editor, now, sections])
 
   // What the shown version changed, and its earlier words while Changes is on.
   const version = loaded?.version ?? config.version

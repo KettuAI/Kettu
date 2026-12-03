@@ -98,13 +98,21 @@ function base(files: Record<string, string>, extra: Partial<WriteBase> = {}): Wr
 describe('where a write lands', () => {
   const target = { id: ID, path: null, replacing: null, text: null, frame: null }
 
-  it('finds the document section that holds the replaced text', () => {
+  it('finds the document section and paragraph that hold the replaced text', () => {
     const md =
-      '# Plan\n\nIntro.\n\n## Rollout\n\nShip behind the flag.\n\n## Open questions\n\nNone.\n'
+      '# Plan\n\nIntro.\n\n## Rollout\n\nFirst we test.\n\nShip behind the flag.\n\n## Open questions\n\nNone.\n'
     const doc = base({ 'document.md': md }, { type: 'document' })
     expect(writePlace(doc, { ...target, replacing: 'behind the flag' })).toEqual({
-      place: { kind: 'section', slug: 'rollout' },
+      place: {
+        kind: 'section',
+        slug: 'rollout',
+        paragraph: { number: 2, slug: 'ship-behind-the-flag' },
+      },
       path: 'document.md',
+    })
+    expect(writePlace(doc, { ...target, replacing: '## Rollout' }).place).toEqual({
+      kind: 'section',
+      slug: 'rollout',
     })
     expect(writePlace(doc, { ...target, replacing: 'not there' }).place).toBeNull()
     expect(writePlace(doc, { ...target, path: 'document.md', text: '# All' }).place).toBeNull()

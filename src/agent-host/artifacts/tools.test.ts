@@ -6,7 +6,7 @@ import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
-import type { ArtifactSession } from '@shared/artifacts'
+import type { ArtifactSession, ArtifactWritingPlace } from '@shared/artifacts'
 import { ArtifactStore } from './store'
 import { ArtifactWriters } from './writers'
 import type { PluginTemplate } from './plugin-templates'
@@ -875,11 +875,13 @@ describe('deleting a comment thread', () => {
 describe('where an agent is writing, as the viewers see it', () => {
   let turn: object | null
   let seen: ArtifactSession[][]
+  let told: (ArtifactWritingPlace | null)[]
   let writers: ArtifactWriters
 
   beforeEach(() => {
     turn = {}
     seen = []
+    told = []
     store = new ArtifactStore({
       threads: threadsAt(dir),
       contentDir: path.join(dir, 'content'),
@@ -887,6 +889,7 @@ describe('where an agent is writing, as the viewers see it', () => {
       changed: () => {},
       version: () => {},
       activity: (_, activity) => seen.push(activity.sessions),
+      writing: (_, writing) => told.push(writing),
     })
     const sessionTurn = (sessionId: string) =>
       turn ? { session: sessionId, current: () => turn !== null } : undefined
@@ -915,14 +918,22 @@ describe('where an agent is writing, as the viewers see it', () => {
     const args = `{"id":"${id}","base_version":1,"edits":[{"old_text":"behind the flag.","new_text":"behind the flag. Pinned ro`
     writers.streamed('s1', 'tu1', 'update_artifact', args, 'delta')
     await settled()
+    const place = {
+      kind: 'section',
+      slug: 'rollout',
+      paragraph: { number: 1, slug: 'ship-behind-the-flag' },
+    }
     expect(latest()).toEqual({
       call: 'tu1',
-      place: { kind: 'section', slug: 'rollout' },
+      place,
       path: 'document.md',
       text: 'behind the flag. Pinned ro',
       replacing: 'behind the flag.',
       live: true,
+      name: 'Rollout',
     })
+    // Every window hears where it is written, once per place, without watching it.
+    expect(told).toEqual([{ place, name: 'Rollout' }])
     writers.streamed('s1', 'tu1', 'update_artifact', `${args}ws"}]}`, 'done')
     const { error } = await call('update_artifact', {
       id,
@@ -938,6 +949,7 @@ describe('where an agent is writing, as the viewers see it', () => {
     })
     store.stopUsing('s1')
     expect(seen.at(-1)).toEqual([])
+    expect(told).toEqual([{ place, name: 'Rollout' }, null])
   })
 
   it("places a whole call when it reaches Kettu, and takes a failed one's place away", async () => {

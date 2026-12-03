@@ -13,6 +13,7 @@ import {
 } from '@renderer/features/artifacts/model'
 import { artifactHost, errorMessage, host, hostAt, learnArtifactHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { receiveWriting } from './artifact-writing'
 
 const OPENED_KEY = 'artifacts.opened'
 
@@ -306,6 +307,7 @@ export function onArtifactEvent(listener: ArtifactEventListener): () => void {
 export function receiveArtifactEvent(event: HostEvent, hostId: string | null): void {
   if (!event.type.startsWith('artifacts.')) return
   if (event.type === 'artifacts.seen') markSeen(hostId, event.id, event.version)
+  if (event.type === 'artifacts.writing') receiveWriting(hostId, event.id, event.writing)
   for (const listener of [...eventListeners]) listener(event as ArtifactEvent, hostId)
 }
 

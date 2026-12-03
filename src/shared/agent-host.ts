@@ -23,7 +23,13 @@ import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './s
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
-import type { ArtifactContent, ArtifactSession, ArtifactSummary, VersionSummary } from './artifacts'
+import type {
+  ArtifactContent,
+  ArtifactSession,
+  ArtifactSummary,
+  ArtifactWritingPlace,
+  VersionSummary,
+} from './artifacts'
 import type { CommentAnchor, CommentThread } from './artifact-comments'
 import type { CanvasEvent, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
@@ -3763,6 +3769,9 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
+  // To every port: where agents write the artifact now, null once none does. Hearing it does not
+  // count as showing the artifact.
+  | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }
   // `clients` are the other clients showing it, as `session.viewers` names them for the receiver.
   | {
       type: 'artifacts.activity'

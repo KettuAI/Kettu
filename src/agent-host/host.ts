@@ -1648,6 +1648,7 @@ export class AgentHost {
       },
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
+      writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
       unwatched: (id) => this.consents.unwatched(id),
     })

@@ -134,27 +134,28 @@ describe('walkPlaces', () => {
 })
 
 describe('cardPart', () => {
-  it('draws the place an update card lands on: its first frame, slide or page file', () => {
-    expect(cardPart(frames('b', 'a'))).toEqual({ frame: 'b' })
-    expect(cardPart({ kind: 'slides', slides: [{ number: 4, title: 'Plan' }] })).toEqual({
-      slide: 4,
-    })
-    expect(cardPart({ kind: 'files', paths: ['app.css', 'docs/faq.html'] })).toEqual({
-      file: 'docs/faq.html',
-    })
+  const sections = (section: string | null): ArtifactChanges => ({
+    kind: 'sections',
+    headings: ['A'],
+    sections: [{ heading: 'A', slug: 'a', passages: 1 }],
+    passages: [{ change: 'added', section, from: 10, to: 20 }],
   })
 
-  it('draws the whole version for a document, or a page whose other files changed alone', () => {
-    expect(
-      cardPart({
-        kind: 'sections',
-        headings: ['A'],
-        sections: [{ heading: 'A', slug: 'a', passages: 1 }],
-        passages: [{ change: 'added', section: 'a', from: 10, to: 20 }],
-      }),
-    ).toBeNull()
-    expect(cardPart({ kind: 'files', paths: ['app.css'] })).toBeNull()
-    expect(cardPart(frames())).toBeNull()
+  it('draws the place an update card lands on: its first frame, slide, page file or section', () => {
+    expect(cardPart(frames('b', 'a'), 'light')).toEqual({ frame: 'b' })
+    expect(cardPart({ kind: 'slides', slides: [{ number: 4, title: 'Plan' }] }, 'light')).toEqual({
+      slide: 4,
+    })
+    expect(cardPart({ kind: 'files', paths: ['app.css', 'docs/faq.html'] }, 'light')).toEqual({
+      file: 'docs/faq.html',
+    })
+    expect(cardPart(sections('a'), 'dark')).toEqual({ section: 'a', theme: 'dark' })
+  })
+
+  it('draws the whole version for a lead passage, or a page whose other files changed alone', () => {
+    expect(cardPart(sections(null), 'light')).toBeNull()
+    expect(cardPart({ kind: 'files', paths: ['app.css'] }, 'light')).toBeNull()
+    expect(cardPart(frames(), 'light')).toBeNull()
   })
 })
 
@@ -228,6 +229,28 @@ describe('placeOf', () => {
   it('finds a passage of an earlier version by its section in the newest, else the start', () => {
     expect(placeOf(passage[0]!, false)).toEqual({ section: 'risks' })
     expect(placeOf(passage[1]!, false)).toEqual({ start: true })
+  })
+
+  it('finds a passage of an earlier version by its paragraph when it names one', () => {
+    const [named] = walkPlaces({
+      kind: 'sections',
+      headings: ['Risks'],
+      sections: [{ heading: 'Risks', slug: 'risks', passages: 1 }],
+      passages: [
+        {
+          change: 'changed',
+          section: 'risks',
+          from: 40,
+          to: 60,
+          paragraph: { number: 2, slug: 'none' },
+        },
+      ],
+    })
+    expect(placeOf(named!, false)).toEqual({
+      section: 'risks',
+      paragraph: { number: 2, slug: 'none' },
+    })
+    expect(placeOf(named!, true)).toEqual({ at: 40 })
   })
 
   it('finds a slide of an earlier version by its title, a frame by its id, a file by its path', () => {

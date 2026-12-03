@@ -4,7 +4,8 @@
 // account of its change.
 
 import { markdownBlocks } from './artifact-document'
-import { headingSlug } from './artifact-links'
+import { plainWords } from './artifact-document-anchors'
+import { headingSlug, type ArtifactPlace, type ParagraphRef } from './artifact-links'
 import { compareWorkbooks, parseWorkbook, type ChangedRange } from './artifact-sheet'
 import { parseDeck, slideTitleText, type Slide } from './artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from './artifact-types'
@@ -43,6 +44,11 @@ export interface ChangedPassage {
    * can be shown beside the new ones; absent for an added block and from hosts before it.
    */
   before?: { from: number; to: number }
+  /**
+   * The block in its section, which finds it in a later version; for a removed block, the one
+   * after it. Absent outside a named section, for a heading and from hosts before it.
+   */
+  paragraph?: ParagraphRef
 }
 
 export interface ChangedSlide {
@@ -189,6 +195,93 @@ export function documentSections(markdown: string): DocumentSection[] {
   return sections
 }
 
+/** A block of a section other than its heading: the place a paragraph link names. */
+export interface DocumentParagraph extends ParagraphRef {
+  /** Its section's slug; null for the text before the first heading. */
+  section: string | null
+  from: number
+  to: number
+}
+
+/** How many of a paragraph's first words its slug keeps, and how many characters at most. */
+const PARAGRAPH_WORDS = 6
+const PARAGRAPH_SLUG_CHARS = 48
+
+/** The slug of a block's first words; null when it has no words, as a rule or a picture. */
+export function paragraphSlug(source: string): string | null {
+  const words = plainWords(source).split(/\s+/).filter(Boolean).slice(0, PARAGRAPH_WORDS).join(' ')
+  if (!/[\p{L}\p{N}]/u.test(words)) return null
+  const slug = Array.from(headingSlug(words))
+    .slice(0, PARAGRAPH_SLUG_CHARS)
+    .join('')
+    .replace(/-+$/, '')
+  return slug === '' ? null : slug
+}
+
+/** Every block that is not a heading, numbered from 1 in its section, in order. */
+export function documentParagraphs(markdown: string): DocumentParagraph[] {
+  const sections = documentSections(markdown)
+  const paragraphs: DocumentParagraph[] = []
+  let s = -1
+  let number = 0
+  for (const block of markdownBlocks(markdown)) {
+    if (block.kind === 'LinkReference') continue
+    while (s + 1 < sections.length && sections[s + 1]!.from <= block.from) {
+      s++
+      number = 0
+    }
+    if (HEADING.test(block.kind)) continue
+    number++
+    paragraphs.push({
+      section: s >= 0 ? sections[s]!.slug : null,
+      number,
+      slug: paragraphSlug(markdown.slice(block.from, block.to)),
+      from: block.from,
+      to: block.to,
+    })
+  }
+  return paragraphs
+}
+
+/** The paragraph at `offset`: the block that holds it, or the first one after it. */
+export function paragraphAt(
+  paragraphs: readonly DocumentParagraph[],
+  offset: number,
+): DocumentParagraph | null {
+  return paragraphs.find((p) => p.to > offset) ?? null
+}
+
+/**
+ * The paragraph a link names in a document: in its section, by its first words' slug first, the
+ * nearest to its number when several share it, else by its number. Null when the section no
+ * longer has it, and the link then lands on the section.
+ */
+export function findParagraph(
+  paragraphs: readonly DocumentParagraph[],
+  section: string,
+  ref: ParagraphRef,
+): DocumentParagraph | null {
+  const own = paragraphs.filter((p) => p.section === section)
+  const named =
+    ref.slug === null
+      ? []
+      : own
+          .filter((p) => p.slug === ref.slug)
+          .toSorted((a, b) => Math.abs(a.number - ref.number) - Math.abs(b.number - ref.number))
+  return named[0] ?? own.find((p) => p.number === ref.number) ?? null
+}
+
+/** The place a link names for a paragraph: its section with the paragraph, or null outside one. */
+export function paragraphPlace(paragraph: DocumentParagraph): ArtifactPlace | null {
+  return paragraph.section === null
+    ? null
+    : {
+        kind: 'section',
+        slug: paragraph.section,
+        paragraph: { number: paragraph.number, slug: paragraph.slug },
+      }
+}
+
 /** Above this many pairs of blocks, the blocks between the unchanged ends all count as changed. */
 const MAX_PAIRS = 1_000_000
 
@@ -259,6 +352,15 @@ export function changedPassages(before: string, after: string): ChangedPassage[]
     }
     return slug
   }
+  const paragraphs = documentParagraphs(after)
+  const paragraphOf = (offset: number, removed: boolean): { paragraph?: ParagraphRef } => {
+    const found = removed
+      ? paragraphAt(paragraphs, offset)
+      : paragraphs.find((p) => p.from === offset)
+    return found && found.section !== null && found.section === sectionAt(offset)
+      ? { paragraph: { number: found.number, slug: found.slug } }
+      : {}
+  }
   const passages: ChangedPassage[] = []
   const hunk = (fromA: number, toA: number, fromB: number, toB: number): void => {
     const removed = toA - fromA
@@ -272,6 +374,7 @@ export function changedPassages(before: string, after: string): ChangedPassage[]
         from: block.from,
         to: block.to,
         ...(old ? { before: { from: old.from, to: old.to } } : {}),
+        ...paragraphOf(block.from, false),
       })
     }
     // What was removed without anything in its place lies between the blocks around it.
@@ -284,6 +387,7 @@ export function changedPassages(before: string, after: string): ChangedPassage[]
         from: at,
         to: at,
         before: { from: old.from, to: old.to },
+        ...paragraphOf(at, true),
       })
     }
   }

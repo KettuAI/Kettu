@@ -103,8 +103,8 @@ export function writeFailure(error: unknown): { code: string; message: string } 
   }
 }
 
-/** Tells a print that the pages are laid out and their pictures loaded. */
-export async function markReady(): Promise<void> {
+/** Waits for the page's fonts and pictures. */
+export async function settled(): Promise<void> {
   await document.fonts.ready
   await Promise.all(
     [...document.images].map((image) =>
@@ -116,7 +116,17 @@ export async function markReady(): Promise<void> {
           }),
     ),
   )
+}
+
+/** Tells a print that the pages are laid out and their pictures loaded. */
+export async function markReady(): Promise<void> {
+  await settled()
   document.documentElement.dataset.ready = 'true'
+}
+
+/** The section a thumbnail of one document section shows, by its slug, from its address. */
+export function readSection(): string | null {
+  return new URLSearchParams(location.search).get('section') || null
 }
 
 /** The slide or place to come back to after the page loads a new version, where it may keep one. */

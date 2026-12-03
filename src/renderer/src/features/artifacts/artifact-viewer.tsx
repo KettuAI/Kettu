@@ -380,6 +380,16 @@ export default function ArtifactViewer(place: ViewerPlace) {
       : null
   const slideTitle = isDeck ? (deck?.slides[deckSlide - 1]?.title ?? null) : null
   const deckRead = !!deck
+  // The document's section and paragraph on screen, as its sheet says.
+  const [docHere, setDocHere] = useState<{
+    id: string
+    place: ArtifactPosition['place'] | null
+  } | null>(null)
+  const docHereKey = docHere?.id === id && docHere.place ? JSON.stringify(docHere.place) : null
+  const onDocHere = useCallback(
+    (place: ArtifactPosition['place'] | null) => setDocHere({ id, place }),
+    [id],
+  )
   const here = useMemo((): ArtifactPosition['place'] | null => {
     if (!latest || !landed) return null
     if (canvasPage !== null) {
@@ -393,8 +403,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
       }
     }
     if (webPage) return { kind: 'file', path: state.file ?? ARTIFACT_ENTRY }
+    if (isDocument && docHereKey) return JSON.parse(docHereKey) as ArtifactPosition['place']
     return null
   }, [
+    isDocument,
+    docHereKey,
     latest,
     landed,
     canvasPage,
@@ -1447,6 +1460,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onTyped={() => {
               if (besidePanel) keepDoc(besidePanel, `artifact:${id}`)
             }}
+            onHere={onDocHere}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">
