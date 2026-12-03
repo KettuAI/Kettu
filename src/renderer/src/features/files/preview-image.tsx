@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { host } from '@renderer/lib/host'
+import {
+  imageSizeStyle,
+  type ImageDimension,
+} from '@renderer/features/session/markdown/local-images'
 import { previewImagePath, type PreviewFile } from './file-refs'
 
 /**
@@ -13,10 +17,14 @@ export function PreviewImage({
   file,
   written,
   alt,
+  width,
+  height,
 }: {
   file: PreviewFile
   written: string
   alt: string
+  width?: ImageDimension | null
+  height?: ImageDimension | null
 }) {
   const path = previewImagePath(written, file)
   const image = path !== null && mediaKindOfName(path) === 'image'
@@ -50,6 +58,7 @@ export function PreviewImage({
       </span>
     )
   }
+  const style = imageSizeStyle(width, height, grant.width, grant.height)
   return (
     <img
       src={grant.url}
@@ -59,6 +68,7 @@ export function PreviewImage({
       decoding="async"
       loading="lazy"
       onError={() => setGrant(null)}
+      style={style}
       className="inline-block h-auto max-w-full align-top"
     />
   )

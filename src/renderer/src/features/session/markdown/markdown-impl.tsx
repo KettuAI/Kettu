@@ -22,12 +22,10 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Block,
   defaultComponents,
-  defaultRehypePlugins,
   Streamdown,
   type BlockProps,
   type Components,
   type ExtraProps,
-  type StreamdownProps,
 } from 'streamdown'
 import { githubIssueUrl } from '@shared/git'
 import { Kbd } from '@renderer/components/ui/kbd'
@@ -54,15 +52,14 @@ import {
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { Blockquote } from './alert'
-import { restoreIpv6Hrefs } from './bare-host-links'
 import { splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
-import { localImageTarget, pictureRun, spacedImages } from './local-images'
+import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
-import { githubAlerts } from './github-alerts'
 import { bareReferenceNumber } from './github-refs'
 import { preprocessMarkdown } from './preprocess'
+import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
@@ -154,11 +151,32 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   const preview = useContext(PreviewFileContext)
   const src = typeof props.src === 'string' ? props.src : ''
   const local = localImageTarget(src)
+  const width = parseImageDimension(props.width)
+  const height = parseImageDimension(props.height)
+  const heightPx = height?.unit === 'px' ? height : null
   if (local !== null && preview) {
-    return <PreviewImage key={local} file={preview} written={local} alt={props.alt ?? ''} />
+    return (
+      <PreviewImage
+        key={local}
+        file={preview}
+        written={local}
+        alt={props.alt ?? ''}
+        width={width}
+        height={heightPx}
+      />
+    )
   }
   if (local !== null) {
-    return <LocalMedia key={local} path={local} origin="image" alt={props.alt ?? ''} />
+    return (
+      <LocalMedia
+        key={local}
+        path={local}
+        origin="image"
+        alt={props.alt ?? ''}
+        imageWidth={width}
+        imageHeight={heightPx?.value}
+      />
+    )
   }
   const remote = /^https?:/i.test(src) ? URL.parse(src) : null
   if (remote) {
@@ -308,15 +326,6 @@ const components: Components = {
   em: Emphasis,
   kbd: Key,
 }
-
-// Restore IPv6 host brackets before rehype-harden parses anchor URLs, and mark alerts after the
-// sanitizer, which would drop the mark.
-const rehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = [
-  ...Object.entries(defaultRehypePlugins).flatMap(([name, plugin]) =>
-    name === 'harden' ? [restoreIpv6Hrefs, plugin] : [plugin],
-  ),
-  githubAlerts,
-]
 
 // The link component opens links itself (web-link.tsx), so Streamdown's own check stays off.
 const linkSafety = { enabled: false }
