@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import net from 'node:net'
 import {
   existsSync,
   mkdirSync,
@@ -374,3 +375,48 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
     expect(t.linked()).toBe(true)
   })
 })
+
+describe.skipIf(!system.supported || process.platform !== 'linux')(
+  'the install script systemd user bus environment on Linux',
+  () => {
+    it('exports DBUS_SESSION_BUS_ADDRESS from XDG_RUNTIME_DIR/bus before service install when unset', async () => {
+      const envOut = path.join(mkdtempSync(path.join(tmpdir(), 'kettu-install-env-')), 'env')
+      folders.push(path.dirname(envOut))
+      const runtimeDir = path.join(path.dirname(envOut), 'run')
+      mkdirSync(runtimeDir, { recursive: true })
+      const busPath = path.join(runtimeDir, 'bus')
+      const server = net.createServer()
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(busPath, () => {
+          server.off('error', reject)
+          resolve()
+        })
+      })
+      try {
+        const newKettu = [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.2.0 ;;',
+          `  service) printf '%s\\n' "XDG=$XDG_RUNTIME_DIR" "DBUS=$DBUS_SESSION_BUS_ADDRESS" > '${envOut}' ;;`,
+          'esac',
+          '',
+        ].join('\n')
+        const t = setup(undefined, newKettu)
+        const script = installRun('0.2.0', `${t.hash}  ${t.file}\n`, { [RELEASES_ENV]: t.releases })
+        const run = sh(script, [], t.home, { XDG_RUNTIME_DIR: runtimeDir })
+        expect(run.status).toBe(0)
+        expect(readFileSync(envOut, 'utf8')).toBe(`XDG=${runtimeDir}\nDBUS=unix:path=${busPath}\n`)
+
+        const preserved = sh(script, [], t.home, {
+          XDG_RUNTIME_DIR: runtimeDir,
+          DBUS_SESSION_BUS_ADDRESS: 'unix:path=/custom/bus',
+        })
+        expect(preserved.status).toBe(0)
+        expect(readFileSync(envOut, 'utf8')).toBe(`XDG=${runtimeDir}\nDBUS=unix:path=/custom/bus\n`)
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+    })
+  },
+)
