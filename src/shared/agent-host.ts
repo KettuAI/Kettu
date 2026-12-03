@@ -3778,6 +3778,8 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
+  // Syncing an Office file stopped on its own: the file changed outside Kettu
+  | { type: 'artifacts.syncStopped'; id: string; path: string }
   // To every port: where agents write the artifact now, null once none does. Hearing it does not
   // count as showing the artifact.
   | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }

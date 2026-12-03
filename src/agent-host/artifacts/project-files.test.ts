@@ -42,6 +42,7 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
       type: { name: options.type ?? 'document', format: 1 },
     }) as unknown as FoundVersion
   const changed: number[] = []
+  const stopped: string[] = []
   const store = new ArtifactProjectFiles({
     userDataPath: base,
     log: () => {},
@@ -62,6 +63,7 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
     stamp: (root, relative) => files.fileStamp(root, relative),
     scratch: () => options.scratch ?? false,
     changed: () => changed.push(1),
+    syncStopped: (id, file) => stopped.push(`${id} ${file}`),
   })
   const newVersion = async (text: string): Promise<void> => {
     head += 1
@@ -71,7 +73,7 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
   /** Links the file at `file`, which must be there, as opening it does. */
   const open = async (file: string, sync: boolean) =>
     store.link(ID, file, sync, await files.fileStamp(project, file))
-  return { base, project, outside, files, store, newVersion, changed, open }
+  return { base, project, outside, files, store, newVersion, changed, stopped, open }
 }
 
 describe('projectFileProblem', () => {
@@ -299,7 +301,7 @@ describe('Office files', () => {
   })
 
   it('stops syncing rather than replace a file changed outside Kettu', async () => {
-    const { project, store, newVersion, open } = await setup({ type: 'slides' })
+    const { project, store, newVersion, open, stopped } = await setup({ type: 'slides' })
     const file = path.join(project, 'q4.pptx')
     await writeFile(file, 'original')
     await open('q4.pptx', true)
@@ -309,7 +311,11 @@ describe('Office files', () => {
     await utimes(file, new Date(), new Date(Date.now() + 5_000))
     await newVersion('ignored')
     expect(await readFile(file, 'utf8')).toBe('edited in PowerPoint')
-    expect((await store.office(ID))?.sync).toBe(false)
+    expect(await store.office(ID)).toMatchObject({ sync: false, stopped: 'changed' })
+    expect(stopped).toEqual([`${ID} q4.pptx`])
+    // Turning syncing on again clears why it stopped.
+    await store.saveBack({ id: ID, version: 3, sync: true, replace: true })
+    expect((await store.office(ID))?.stopped).toBeUndefined()
   })
 
   it('writes a link kept before stamps without asking', async () => {

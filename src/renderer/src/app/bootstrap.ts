@@ -31,6 +31,7 @@ import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-op
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
+import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
 import { clearWaitingRepliesCache } from '@renderer/features/artifacts/waiting-replies'
 import {
@@ -313,6 +314,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
   receiveArtifactEvent(event, hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
+  if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'plugins.changed') refreshHostPlugins(hostId)
   // The rest is each host's own: another host's goes to its Settings, if they have shown it.

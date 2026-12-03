@@ -1164,7 +1164,7 @@
     "lost": {
       "docx": "The file is written from this document's headings, lists, tables, pictures and footnotes. Word styles, fonts, colors, page layout, headers, footers, comments and tracked changes it had are not kept.",
       "pptx": "The file is written from these slides. Animations, transitions, masters and layouts it had are not kept, and what came in as a picture stays a picture.",
-      "xlsx": "The file is written from this sheet's values, formulas, styles, merges, column widths and frozen panes. Charts, pictures, pivot tables, data validation, conditional formatting and macros it had are not kept.",
+      "xlsx": "The file is written from this sheet's values, formulas, styles, merges, column widths, frozen panes, filters and charts. Pictures, pivot tables, data validation, conditional formatting, macros and charts Kettu could not read are not kept.",
       "csv": "Only the first sheet is written, as plain values: formulas are saved as their results and styles are dropped."
     },
     "dontAsk": "Don’t ask again for this file",
@@ -1174,6 +1174,9 @@
     "replaceAnyway": "Replace anyway",
     "saved": "Saved to {{path}}",
     "syncing": "Saved to {{path}}, kept in sync",
-    "stopped": "{{path}} is no longer kept in sync"
+    "stopped": "{{path}} is no longer kept in sync",
+    "syncStopped": "{{file}} changed outside Kettu, so it is no longer kept in sync",
+    "syncStoppedDescription": "New versions are not written there until you save back again.",
+    "stoppedChanged": "Stopped: the file changed outside Kettu"
   }
 }

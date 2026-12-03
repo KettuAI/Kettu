@@ -1670,6 +1670,8 @@ export class AgentHost {
         this.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
+      syncStopped: (id, file) =>
+        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
     })
     this.artifactWriters = new ArtifactWriters({
       store: this.artifacts,

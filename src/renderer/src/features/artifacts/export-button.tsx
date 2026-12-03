@@ -172,6 +172,10 @@ export function ArtifactExport({
           label: t('saveBack.sync'),
           icon: RefreshIcon,
           checked: officeFile.sync,
+          description:
+            !officeFile.sync && officeFile.stopped === 'changed'
+              ? t('saveBack.stoppedChanged')
+              : undefined,
           onSelect: () =>
             officeFile.sync
               ? stopSaveBackSync(id, officeFile)

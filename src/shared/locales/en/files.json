@@ -374,7 +374,7 @@
     "loses": {
       "docx": "Fonts, colors, page layout, headers, footers and comments are left out",
       "pptx": "What slides cannot hold becomes a picture or is left out",
-      "xlsx": "Charts, pictures and theme colors are left out",
+      "xlsx": "Pictures, theme colors and charts Kettu cannot draw are left out",
       "csv": "Formulas and styles you add are saved as plain values"
     },
     "count": {

@@ -105,7 +105,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
   const office: Record<string, OfficeLink> = {}
   for (const [id, value] of Object.entries(isRecord(data.office) ? data.office : {})) {
     if (!ARTIFACT_ID.test(id) || !isRecord(value)) continue
-    const { path: file, format, at, sync, ask, csv, stamp } = value
+    const { path: file, format, at, sync, ask, csv, stamp, stopped } = value
     if (typeof file !== 'string' || officeFileProblem(file) !== null) continue
     if (!(OFFICE_FORMATS as readonly unknown[]).includes(format) || !isTime(at)) continue
     if (typeof sync !== 'boolean' || typeof ask !== 'boolean') continue
@@ -117,6 +117,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
       ask,
       ...(isRecord(csv) && { csv: { bom: csv.bom === true, crlf: csv.crlf === true } }),
       ...(isStamp(stamp) && { stamp: { mtime: stamp.mtime, size: stamp.size } }),
+      ...(stopped === 'changed' && !sync && { stopped }),
     }
   }
   return { version: 1, synced, office }
@@ -162,6 +163,8 @@ export interface ProjectFilesDeps {
   scratch(project: string): boolean
   /** Which file an artifact keeps in sync changed. */
   changed(): void
+  /** Syncing an Office file stopped on its own, since the file changed outside Kettu. */
+  syncStopped?(id: string, file: string): void
   now?: () => number
 }
 
@@ -261,8 +264,11 @@ export class ArtifactProjectFiles {
     const found = await this.deps.read(input.id, input.version)
     await this.queue(input.id, () => this.writeOffice(input.id, found, input.replace === true))
     const now = this.data.office?.[input.id] ?? link
-    const next = { ...now, sync: input.sync ?? now.sync, ask: input.ask ?? now.ask }
-    if (next.sync !== now.sync || next.ask !== now.ask) await this.setOffice(input.id, next)
+    const next: OfficeLink = { ...now, sync: input.sync ?? now.sync, ask: input.ask ?? now.ask }
+    if (next.sync) delete next.stopped
+    if (next.sync !== now.sync || next.ask !== now.ask || next.stopped !== now.stopped) {
+      await this.setOffice(input.id, next)
+    }
     return link.path
   }
 
@@ -314,6 +320,11 @@ export class ArtifactProjectFiles {
     await this.keep(id, null)
     const link = this.data.office?.[id]
     if (link?.sync) await this.setOffice(id, { ...link, sync: false })
+    else if (link?.stopped) {
+      const next = { ...link }
+      delete next.stopped
+      await this.setOffice(id, next)
+    }
   }
 
   /**
@@ -337,7 +348,8 @@ export class ArtifactProjectFiles {
             // Changed outside Kettu: syncing stops, so the next save asks instead of replacing it.
             const now = this.data.office?.[id]
             if (error instanceof HostError && error.code === 'conflict' && now?.sync) {
-              await this.setOffice(id, { ...now, sync: false })
+              await this.setOffice(id, { ...now, sync: false, stopped: 'changed' })
+              this.deps.syncStopped?.(id, now.path)
             }
           })
       const kept = this.data.synced[id]
@@ -452,5 +464,11 @@ export class ArtifactProjectFiles {
 }
 
 function officeFileOf(link: OfficeLink): ArtifactOfficeFile {
-  return { path: link.path, format: link.format, sync: link.sync, ask: link.ask }
+  return {
+    path: link.path,
+    format: link.format,
+    sync: link.sync,
+    ask: link.ask,
+    ...(link.stopped && { stopped: link.stopped }),
+  }
 }
