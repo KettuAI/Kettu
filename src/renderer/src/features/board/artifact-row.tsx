@@ -3,9 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { learnArtifactHost, sessionHost } from '@renderer/lib/host'
+import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { useEntry } from '@renderer/features/session/use-thread'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openArtifactTab } from '@renderer/stores/view'
 import { Ago } from './row-parts'
 
@@ -20,8 +21,12 @@ export function ArtifactRow({
   artifactId: string
 }) {
   const { t } = useTranslation('board')
-  // A session's artifacts are kept where it runs, which every request for one goes by.
-  learnArtifactHost(artifactId, sessionHost(sessionId))
+  const sessionSummaryHost = useSessionsStore((s) => {
+    const session = s.byId[sessionId]
+    return session ? hostOfSession(session) : null
+  })
+  // Hint the session's remote host only when the artifact has no known owner yet.
+  hintArtifactHost(artifactId, sessionHost(sessionId) ?? sessionSummaryHost)
   const entry = useEntry(sessionId, entryId, 'artifact')
   const summary = useArtifactsStore((s) => s.list?.find((a) => a.id === artifactId) ?? null)
   const kind = summary ? artifactKind(summary) : null

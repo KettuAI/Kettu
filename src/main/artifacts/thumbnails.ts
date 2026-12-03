@@ -24,7 +24,7 @@ import { artifactHost } from './origins'
 import { WINDOW_PROXY } from './policy'
 import { CAPTURE_LOOK, partPlan, type Size, type ViewerPart } from './part-thumbnails'
 import { printViewer, viewerResults } from './print'
-import { serveArtifacts, type ArtifactSource } from './protocol'
+import { isStored, REMOTE_CONTENT_WAIT_MS, serveArtifacts, type ArtifactSource } from './protocol'
 
 const log = createLogger('artifacts')
 
@@ -309,7 +309,19 @@ export class Thumbnails {
   private async makePart(id: string, version: number, part: ThumbnailPart): Promise<string | null> {
     const found = await this.deps.content(id, version)
     if (found.kind !== 'found' || !HASH.test(found.key)) return null
-    const plan = await partPlan(found, part, app.getVersion())
+    if (!found.files.every((file) => isStored(this.deps.source, id, file.file))) return null
+    const ready = this.deps.source.ready
+      ? (paths: readonly string[]) =>
+          withTimeout(
+            this.deps.source.ready!(id, found.version, paths),
+            REMOTE_CONTENT_WAIT_MS,
+            `Host did not send files of ${id} version ${found.version} within ${REMOTE_CONTENT_WAIT_MS} ms`,
+          )
+      : undefined
+    const plan = await partPlan(found, part, app.getVersion(), ready).catch((error: unknown) => {
+      log.warn(`Could not plan a part thumbnail of ${id} version ${version}: ${String(error)}`)
+      return null
+    })
     if (!plan) return null
     const file = path.join(this.deps.dir, `${plan.name}.jpg`)
     const cached = await readFile(file).catch(() => null)
@@ -587,4 +599,12 @@ function dataUrl(type: 'png' | 'jpeg', image: Buffer): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function withTimeout<T>(pending: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([pending, timeout]).finally(() => clearTimeout(timer))
 }

@@ -37,8 +37,8 @@ import {
   artifactHost,
   artifactRefOf,
   errorMessage,
+  hintArtifactHost,
   host,
-  learnArtifactHost,
 } from '@renderer/lib/host'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
@@ -163,9 +163,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const panel = place.where === 'panel' ? place : null
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
-  // A session's panel shows the artifacts of the host it runs on.
+  // A session's panel hints the host it runs on when the artifact's owner is not yet known.
   const onHost = panel ? hostOfPath(panel.projectPath) : null
-  if (onHost !== null) learnArtifactHost(id, onHost)
+  hintArtifactHost(id, onHost)
 
   const opened = useRef(place.where === 'main' && place.history === true)
   useEffect(() => {

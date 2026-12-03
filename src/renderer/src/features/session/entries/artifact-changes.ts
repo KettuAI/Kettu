@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import type { ArtifactChanges } from '@shared/artifact-changes'
 import type { ArtifactContent, VersionSummary } from '@shared/artifacts'
-import { host } from '@renderer/lib/host'
+import { artifactRefOf, host } from '@renderer/lib/host'
 
 export type { ChangedFrame } from '@shared/artifact-changes'
 export type Changes = ArtifactChanges
@@ -44,7 +44,7 @@ export function clearArtifactVersionReadsCache(): void {
 }
 
 function readOf(id: string, from: number, to: number) {
-  const key = `${id}:${from}:${to}`
+  const key = `${artifactRefOf(id)}:${from}:${to}`
   let read = reads.get(key)
   if (!read) {
     const next = { changes: undefined as Changes | null | undefined, done: Promise.resolve() }
@@ -79,7 +79,8 @@ export function useChanges(
   to: number | null,
   enabled: boolean,
 ): Changes | null | undefined {
-  const key = from !== null && to !== null && from !== to ? `${id}:${from}:${to}` : null
+  const key =
+    from !== null && to !== null && from !== to ? `${artifactRefOf(id)}:${from}:${to}` : null
   const [, setDone] = useState(0)
   useEffect(() => {
     if (!enabled || key === null) return

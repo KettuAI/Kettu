@@ -145,6 +145,18 @@ export function learnArtifactHost(id: string, hostId: string | null): void {
   }
 }
 
+/**
+ * Hints which remote host keeps an artifact seen in a session context. A null host (local or not
+ * yet synced) never marks the artifact local or clears a known remote owner, and a remote hint
+ * never overrides an owner already known for the artifact.
+ */
+export function hintArtifactHost(id: string, hostId: string | null): void {
+  if (hostId === null) return
+  if (ownArtifacts.has(id) || artifactHosts.has(id)) return
+  artifactHosts.set(id, hostId)
+  saveArtifactHosts()
+}
+
 /** The other host a routine is kept on, or null for this computer's and the unknown. */
 export function routineHost(id: string): string | null {
   return routineHosts.get(id) ?? null
@@ -372,6 +384,13 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
   }
   const added = (result as { id?: unknown } | null)?.id
   if (method === 'attachments.add' && typeof added === 'string') attachmentHosts.set(added, hostId)
+  if (method === 'artifacts.openOfficeFile' && typeof added === 'string') {
+    learnArtifactHost(added, hostId)
+  }
+  const promoted = (result as { artifactId?: unknown } | null)?.artifactId
+  if (method === 'genui.promote' && typeof promoted === 'string') {
+    learnArtifactHost(promoted, hostId)
+  }
   qualify(hostId, result, 0)
   return result
 }
@@ -600,6 +619,9 @@ function qualify(hostId: string, value: unknown, depth: number): void {
     return
   }
   const record = value as Record<string, unknown>
+  if (record.kind === 'artifact' && typeof record.artifactId === 'string') {
+    hintArtifactHost(record.artifactId, hostId)
+  }
   if (typeof record.id === 'string' && typeof record.agentId === 'string') {
     qualifySession(hostId, record)
   } else {
