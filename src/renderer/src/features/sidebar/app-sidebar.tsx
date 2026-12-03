@@ -8,7 +8,12 @@ import {
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { PinnedSessionSortMode, Project, SessionSortMode } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  PinnedSessionSortMode,
+  Project,
+  SessionSortMode,
+} from '@shared/agent-host'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
@@ -81,12 +86,14 @@ import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reord
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import {
+  openAgentSettings,
   openSettings,
   PINNED_GROUP,
   showAllRows,
   THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
@@ -102,6 +109,7 @@ import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { signInLabel, useNotices } from './notices'
 import { SignInEndCard } from './sign-in-end-card'
+import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
 import { NoProjectMenuItems, PinnedSortMenuItems, ProjectMenuItems } from './project-menu'
 import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
 import { RemoveProjectDialog } from './remove-project'
@@ -1236,7 +1244,7 @@ export function SidebarNotices() {
   return (
     <>
       {insecure && <InsecureCard />}
-      {signIn.length > 0 && <SignInCard names={signIn} />}
+      {signIn.length > 0 && <SignInCard agents={signIn} />}
       {signInEnd && <SignInEndCard card={signInEnd} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {fleet ? (
@@ -1251,17 +1259,27 @@ export function SidebarNotices() {
   )
 }
 
-/** An agent needs sign-in: something to do, so it takes the warning color, and it cannot be dismissed. */
-function SignInCard({ names }: { names: string[] }) {
+/** One or more agents need sign-in; dismissed agents stay hidden until they sign in again. */
+function SignInCard({ agents }: { agents: readonly AgentStatus[] }) {
   const { t } = useTranslation('sidebar')
-  const label = signInLabel(names)
+  const label = signInLabel(agents)
+  const single = agents.length === 1 ? agents[0]! : null
+  const onOpen = () => (single ? openAgentSettings(single.id) : openSettings('agents'))
   return (
     <NoticeCard
-      icon={<span aria-hidden className="size-1.5 rounded-full bg-current text-warning" />}
+      icon={
+        single ? (
+          <SignInAgentMark agentId={single.id} />
+        ) : (
+          <SignInMarkStack agents={agents} onOpen={onOpen} />
+        )
+      }
       text={label}
       label={label}
       detail={t('footer.signInDetail')}
-      onOpen={() => openSettings('agents')}
+      fades={agents.length > 3}
+      onOpen={onOpen}
+      onDismiss={() => dismissSignIn(agents.map((agent) => agent.id))}
     />
   )
 }

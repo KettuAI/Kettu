@@ -25,6 +25,8 @@ interface NoticeCardProps {
   action?: ReactNode
   /** A line under the words, such as a download's progress. */
   below?: ReactNode
+  /** The words give way while a hovered stack fans out past three marks. */
+  fades?: boolean
   onDismiss?: () => void
   /** Stops what the notice shows, in the dismiss button's place, which then always shows. */
   onCancel?: () => void
@@ -43,6 +45,7 @@ export function NoticeCard({
   opener,
   action,
   below,
+  fades,
   onDismiss,
   onCancel,
   cancelLabel,
@@ -89,13 +92,19 @@ export function NoticeCard({
         {/* Beside a second line the icon keeps to the first. */}
         <span
           className={cn(
-            'pointer-events-none relative grid size-4 shrink-0 place-items-center',
+            'pointer-events-none relative flex min-h-4 min-w-4 shrink-0 items-center justify-center',
             below && 'self-start',
           )}
         >
           {icon}
         </span>
-        <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-px">
+        <span
+          className={cn(
+            'pointer-events-none relative flex min-w-0 flex-1 flex-col gap-px',
+            fades &&
+              'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/notice:opacity-0 group-hover/notice:opacity-0',
+          )}
+        >
           <span className="text-control font-medium text-pretty text-(--shell-ink)">{text}</span>
           {below}
         </span>

@@ -6,6 +6,7 @@ import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { dismissSignInEnd } from '@renderer/stores/sign-in-end-notice'
 import { openAgentSettings } from '@renderer/stores/view'
 import type { SignInEndCard as Card } from './notices'
+import { SignInAgentMark } from './sign-in-mark'
 
 /**
  * An agent's sign-in ends within days or probably ended, as the card of an agent that needs
@@ -17,7 +18,7 @@ export function SignInEndCard({ card }: { card: Card }) {
   const command = terminalSignInCommand(status)
   return (
     <NoticeCard
-      icon={<span aria-hidden className="size-1.5 rounded-full bg-current text-warning" />}
+      icon={<SignInAgentMark agentId={status.id} />}
       // Chinese breaks only at its spaces, so a phrase such as the days left stays whole.
       text={<span className="break-keep">{text}</span>}
       label={text}
