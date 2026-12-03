@@ -454,6 +454,8 @@ export interface SessionRecord {
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
   model?: string // the model option as its last turn left it, which an estimate of the cache needs
+  /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
+  config?: Record<string, string | boolean>
   pinnedAt?: number // when the user pinned it, which orders the Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
@@ -1198,6 +1200,17 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
   return earlier.length > 0 ? { earlier } : {}
 }
 
+function configValuesOf(value: unknown): { config?: Record<string, string | boolean> } {
+  if (!isRecord(value)) return {}
+  const config = Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string | boolean] =>
+        entry[0] !== '' && (typeof entry[1] === 'string' || typeof entry[1] === 'boolean'),
+    ),
+  )
+  return Object.keys(config).length > 0 ? { config } : {}
+}
+
 function outsideOf(value: unknown): { outside?: OutsideValues } {
   if (!isRecord(value)) return {}
   const text = (field: unknown): field is string => isString(field) && field !== ''
@@ -1488,6 +1501,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),

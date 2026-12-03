@@ -777,6 +777,33 @@ describe('the host files', () => {
     }
   })
 
+  it('keeps persisted session config values and drops malformed entries', () => {
+    const saved = {
+      ...session,
+      config: { mode: 'auto', model: 'opus', effort: 'high', fast: true },
+    }
+    expect(parseSessionsFile({ sessions: [saved] })).toEqual({ version: 1, sessions: [saved] })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            config: { mode: 'auto', fast: false, '': 'empty', badNum: 3, badObj: { x: 1 } },
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, config: { mode: 'auto', fast: false } }],
+    })
+    for (const config of [null, 'auto', ['auto'], {}, { bad: 1 }]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, config }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it("keeps a project's worktree settings key by key", () => {
     const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
     const worktree = {

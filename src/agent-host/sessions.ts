@@ -1826,6 +1826,11 @@ function agentValues(config: readonly ConfigOption[]): Record<string, string | b
   return Object.fromEntries(config.map((option) => [option.id, option.value]))
 }
 
+/** True when `config` only holds a synthetic Claude ultracode fallback added to an empty thread. */
+function isSyntheticOnlyConfig(config: readonly ConfigOption[]): boolean {
+  return config.length > 0 && config.every((option) => option.id === CLAUDE_OPTION_IDS.ultracode)
+}
+
 /** `config` with each option in `values` at that value when the option takes it. */
 function chosenConfig(
   config: readonly ConfigOption[],
@@ -2025,6 +2030,8 @@ export class SessionManager {
   private readonly loadingSubagents = new Map<string, Promise<SessionSnapshot | null>>()
   /** Idle sessions being let go, by id. */
   private readonly releasing = new Map<string, Promise<void>>()
+  /** Sessions currently running `closeAll`, by id, so revives wait until teardown finishes. */
+  private readonly closing = new Map<string, Promise<void>>()
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
@@ -6208,7 +6215,13 @@ export class SessionManager {
     const change: ThreadWrite = {
       head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
       entries,
-      ...(replace || live.sessionDirty ? { session: storedSession(live.thread.session) } : {}),
+      ...(replace ||
+      live.sessionDirty ||
+      (final &&
+        live.thread.session.config.length > 0 &&
+        !isSyntheticOnlyConfig(live.thread.session.config))
+        ? { session: storedSession(live.thread.session) }
+        : {}),
       ...(replace ? { replace: true } : {}),
       ...(blobs.length > 0 ? { blobs } : {}),
       ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
@@ -7745,6 +7758,13 @@ export class SessionManager {
     else if (session.usage?.pending) delete live.record.cache
     const model = modelOf(session.config)
     if (model !== null) live.record.model = model
+    if (
+      !isTakeoverCarry(live.record.carry) &&
+      session.config.length > 0 &&
+      !isSyntheticOnlyConfig(session.config)
+    ) {
+      live.record.config = agentValues(session.config)
+    }
     this.records.set(live.id, live.record)
     this.saveIndex()
   }
@@ -7832,8 +7852,12 @@ export class SessionManager {
     const hadUsagePatch =
       !live.replaying &&
       patches.some((patch) => patch.op === 'session.update' && 'usage' in patch.changes)
+    const hadConfigPatch =
+      !live.replaying &&
+      patches.some((patch) => patch.op === 'session.update' && 'config' in patch.changes)
     if (patches.length > 0) this.emit(live, patches)
     if (hadUsagePatch) live.usageVersion++
+    if (hadConfigPatch && live.saved) this.persist(live)
     for (const tool of finished) {
       this.tellPlugins(
         live,
@@ -10679,6 +10703,13 @@ export class SessionManager {
       return this.snapshot(sessionId, undefined, images)
     }
     const live = this.makeLive(record, true, 'starting')
+    if (page && page.session.config.length > 0) {
+      live.thread.session.config = this.deps.agents.restoreConfig(
+        record.agentId,
+        page.session.config,
+        record,
+      )
+    }
     await this.runOpening(live)
     return this.snapshot(sessionId, undefined, images)
   }
@@ -10805,6 +10836,7 @@ export class SessionManager {
       stop: () => live.closing || this.live.get(live.id) !== live || connection.isClosed,
       resend: resentOnResume(live.record.agentId, values),
     })
+    if (live.saved && !live.closing && this.live.get(live.id) === live) this.persist(live)
     if (!fullAccess) return
     const mode = config.find((option) => option.id === CLAUDE_OPTION_IDS.mode)
     const name =
@@ -10827,6 +10859,12 @@ export class SessionManager {
 
   /** `session/load`, replaying the history, or `session/resume` for an agent without it. */
   private async reconnect(live: Live): Promise<void> {
+    const own = live.thread.session.config
+    const carry = live.record.carry
+    const takeover = isTakeoverCarry(carry)
+    const hasOutside = Boolean(
+      live.record.outside && harnessOf(live.record.agentId) === 'claude-code',
+    )
     this.update(live, { status: 'starting', error: null })
     this.touch(live.id)
     let runtime: AgentRuntime
@@ -10860,17 +10898,31 @@ export class SessionManager {
     } catch (error) {
       throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
     }
+    const resumeMode = !takeover && !hasOutside ? this.savedModeOf(live, own) : undefined
+    const resumeFullAccess =
+      !takeover &&
+      !hasOutside &&
+      !live.startedMode &&
+      live.routineMode === null &&
+      live.routineScope === null &&
+      typeof resumeMode === 'string' &&
+      isFullAccessMode(resumeMode)
     const attachBase = await this.attachOptions(live.id, live.record, runtime)
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
-    const attach = afterCleanIdleRelease
-      ? { ...attachBase, afterCleanIdleRelease: true }
-      : attachBase
+    const attach: SessionOptions = {
+      ...attachBase,
+      ...(resumeFullAccess ? { fullAccess: true } : {}),
+      ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
+    }
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
       !live.record.imported && live.thread.order.length === 0 && (live.setAside ?? []).length === 0
     // Read before the replay empties the thread, which a write in flight may still be storing.
     const kept = useLoad ? await this.keptOrigins(live.id) : []
     this.attach(live, connection)
+    let config: ConfigOption[]
+    let resumed = false
+    let renewed = false
     try {
       if (useLoad) {
         this.prepareReplay(live, connection)
@@ -10882,35 +10934,12 @@ export class SessionManager {
           throw error
         }
         this.finishReplay(live, true, kept)
-        this.opened(live, setup.config)
-        this.seedCache(live)
-        await this.noteOutsideTail(live.record)
-        await this.takeOutside(live, connection)
+        config = setup.config
+        resumed = !takeover
       } else {
         const setup = await connection.resumeSession(acpSessionId, projectPath, attach)
-        this.opened(live, setup.config)
-        await this.takeOutside(live, connection)
-        if (live.thread.order.length === 0) {
-          this.emit(live, [
-            {
-              op: 'entry.add',
-              entry: {
-                kind: 'notice',
-                id: this.nextId(live),
-                severity: 'info',
-                title: t('notice.historyUnavailable.title'),
-                description: t('notice.historyUnavailable.description', {
-                  agent: this.deps.agents.name(live.record.agentId),
-                }),
-                after: agentEntryBefore(live.thread),
-              },
-            },
-          ])
-        }
-        for (const child of this.descendants(live.id, 'subagent')) {
-          const childLive = this.live.get(child.id)
-          if (childLive) this.attach(childLive, connection)
-        }
+        config = setup.config
+        resumed = !takeover
       }
     } catch (error) {
       const checked = this.otherConfig(live, error)
@@ -10923,9 +10952,9 @@ export class SessionManager {
         try {
           connection.unregister(acpSessionId, live.target)
           live.partial = false
-          const config = await this.renew(live, connection, attach)
+          config = await this.renew(live, connection, attach)
           this.attach(live, connection)
-          this.opened(live, config)
+          renewed = true
         } catch (renewError) {
           throw this.failStart(live, renewError, { action: 'create' })
         }
@@ -10933,9 +10962,62 @@ export class SessionManager {
         throw this.failStart(live, checked, { action: useLoad ? 'load' : 'resume' })
       }
     }
+    const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    if (gone()) return
+    let wanted: ConfigOption[] = []
+    if (!hasOutside) {
+      const restored = await this.restoreAttachedConfig(live, connection, own, config, {
+        takeover,
+        carry,
+        resumed,
+        gone,
+      })
+      if (gone()) return
+      if (connection.isClosed) {
+        throw this.failStart(live, new AgentRequestError('closed', 'The agent connection closed'), {
+          action: useLoad ? 'load' : 'resume',
+        })
+      }
+      config = restored.config
+      wanted = restored.wanted
+    }
+    this.opened(live, config)
+    if (useLoad && !renewed) {
+      this.seedCache(live)
+      await this.noteOutsideTail(live.record)
+      await this.takeOutside(live, connection)
+    } else if (!useLoad && !renewed) {
+      await this.takeOutside(live, connection)
+      if (live.thread.order.length === 0) {
+        this.emit(live, [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'notice',
+              id: this.nextId(live),
+              severity: 'info',
+              title: t('notice.historyUnavailable.title'),
+              description: t('notice.historyUnavailable.description', {
+                agent: this.deps.agents.name(live.record.agentId),
+              }),
+              after: agentEntryBefore(live.thread),
+            },
+          },
+        ])
+      }
+      for (const child of this.descendants(live.id, 'subagent')) {
+        const childLive = this.live.get(child.id)
+        if (childLive) this.attach(childLive, connection)
+      }
+    }
+    if (gone()) return
     live.failure = null
     this.deps.agents.signedIn(live.record.agentId)
     this.update(live, { status: 'ready', error: null })
+    if (!hasOutside && !takeover && wanted.length > 0) {
+      const modes = wanted.filter((option) => option.category === 'mode')
+      if (lostValues(modes, config).length > 0) this.modeLost(live, lostValues(wanted, config))
+    }
     this.touch(live.id)
     this.checkpoint(live)
   }
@@ -11683,6 +11765,7 @@ export class SessionManager {
     if (live.turn || live.agentTurn) return 'turn'
     if (live.opening || live.attaching) return 'attach'
     if (live.detaching) return 'detach'
+    if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
     if (live.rewinding) return 'rewind'
     if (live.switchingBranch) return 'branch'
     if (live.background) return 'background'
@@ -12157,8 +12240,11 @@ export class SessionManager {
 
   /** The live session, brought back from its stored thread when it is not live. */
   private async revive(sessionId: string): Promise<Live> {
-    // A session being let go comes back once it has gone.
-    await this.releasing.get(sessionId)
+    // A session being let go or closed comes back once teardown finishes.
+    while (this.releasing.has(sessionId) || this.closing.has(sessionId)) {
+      await this.releasing.get(sessionId)
+      await this.closing.get(sessionId)
+    }
     const live = this.live.get(sessionId)
     if (live) return live
     let reviving = this.reviving.get(sessionId)
@@ -12203,6 +12289,13 @@ export class SessionManager {
       }
       // Nothing stored, an empty cached replay, or nothing readable: replay from the agent.
       const live = this.makeLive(record, true, 'starting')
+      if (stored && stored.session.config.length > 0) {
+        live.thread.session.config = this.deps.agents.restoreConfig(
+          record.agentId,
+          stored.session.config,
+          record,
+        )
+      }
       await this.runOpening(live)
       return live
     }
@@ -12369,9 +12462,7 @@ export class SessionManager {
     const takeover = isTakeoverCarry(carry)
     // 若已关闭的会话原本或即将处于完全访问模式，恢复时直接带上启动参数，避免先普通启动再二次重启。
     const resumeMode =
-      !takeover && targetMode !== undefined
-        ? targetMode
-        : own.find((option) => option.category === 'mode')?.value
+      !takeover && targetMode !== undefined ? targetMode : this.savedModeOf(live, own)
     const resumeFullAccess =
       !takeover &&
       !live.startedMode &&
@@ -12448,9 +12539,11 @@ export class SessionManager {
       }
     } else if (caps.loadSession) {
       let attach = await this.attachOptions(live.id, record, runtime)
+      if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       try {
         config = (await this.loadQuietly(live, connection, attach)).config
+        resumed = !takeover
       } catch (error) {
         throw this.otherConfig(live, error)
       }
@@ -12461,74 +12554,15 @@ export class SessionManager {
       )
     }
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
-    const desiredOwn =
-      !takeover && targetMode !== undefined
-        ? own.map((option) =>
-            option.category === 'mode' && option.type === 'select' && isValueOf(option, targetMode)
-              ? { ...option, value: targetMode }
-              : option,
-          )
-        : own
-    const wanted = takeover
-      ? this.takeoverValues(record.agentId, config, carry)
-      : carryMode(desiredOwn, config)
-    const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
-    const attemptedOmitted = new Set<string>()
-    if (isAgyResumed) {
-      const missingNonMode = restoreOrder(
-        desiredOwn.filter(
-          (option) =>
-            option.category !== 'mode' && !config.some((candidate) => candidate.id === option.id),
-        ),
-      )
-      if (missingNonMode.length > 0) {
-        this.deps.diagnostics.log(
-          'warn',
-          `Session ${live.id} (${record.agentId}): session/resume omitted config options (${missingNonMode.map((o) => o.id).join(', ')}); attempting restore`,
-        )
-        if (typeof connection.setConfigOption === 'function') {
-          for (const option of missingNonMode) {
-            if (gone() || connection.isClosed) break
-            if (config.some((candidate) => candidate.id === option.id)) continue
-            attemptedOmitted.add(option.id)
-            try {
-              const updated = await connection.setConfigOption(
-                record.acpSessionId,
-                option.id,
-                option.value,
-              )
-              config = mergePreservedConfig(config, updated)
-            } catch (error) {
-              this.deps.diagnostics.log(
-                'warn',
-                `Session ${live.id} (${record.agentId}): could not restore omitted ${option.id}: ${agentError(error).message}`,
-              )
-            }
-          }
-        }
-      }
-    }
-    const values = agentValues(wanted)
-    for (const id of attemptedOmitted) {
-      if (!config.some((candidate) => candidate.id === id)) delete values[id]
-    }
-    config = await this.applyStartOptions(live, connection, values, {
-      restore: !takeover,
-      from: config,
-      stop: () => gone() || connection.isClosed,
-      resend: resumed ? resentOnResume(record.agentId, values) : undefined,
+    const restored = await this.restoreAttachedConfig(live, connection, own, config, {
+      takeover,
+      carry,
+      resumed,
+      targetMode,
+      gone,
     })
-    if (isAgyResumed) {
-      // Preserve previously known non-mode options (such as model and thought_level) if upstream
-      // still omits them, while keeping mode loss detection intact.
-      const preservedBase = desiredOwn.filter(
-        (option) =>
-          option.category !== 'mode' || config.some((candidate) => candidate.id === option.id),
-      )
-      if (preservedBase.some((option) => !config.some((candidate) => candidate.id === option.id))) {
-        config = mergePreservedConfig(preservedBase, config)
-      }
-    }
+    config = restored.config
+    const wanted = restored.wanted
     if (gone()) {
       await this.closeUnseen(live, runtime)
       throw new HostError('busy', t('session.openFirst'))
@@ -12642,11 +12676,166 @@ export class SessionManager {
     })
   }
 
+  /** Returns the session's saved permission mode from `own` config or `record.config`. */
+  private savedModeOf(live: Live, own: readonly ConfigOption[]): string | undefined {
+    const mode = own.find((option) => option.category === 'mode')?.value
+    if (typeof mode === 'string') return mode
+    const saved = live.record.config
+    if (!saved) return undefined
+    const knownId = modeOptionId(live.record.agentId)
+    if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
+    if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
+    const cached = this.deps.options?.get(live.record.agentId)?.config ?? []
+    const cachedMode = cached.find((option) => option.category === 'mode')
+    const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
+    if (typeof cachedValue === 'string') return cachedValue
+    return undefined
+  }
+
+  /**
+   * Restores saved (or takeover) config values onto a freshly resumed, loaded, or renewed agent
+   * session, falling back to `record.config` when the stored thread had no real config options.
+   */
+  private async restoreAttachedConfig(
+    live: Live,
+    connection: AgentConnection,
+    own: ConfigOption[],
+    initialConfig: ConfigOption[],
+    options: {
+      takeover: boolean
+      carry: PendingCarry | undefined
+      resumed: boolean
+      targetMode?: string
+      gone: () => boolean
+    },
+  ): Promise<{ config: ConfigOption[]; wanted: ConfigOption[] }> {
+    const { record } = live
+    const { takeover, carry, resumed, targetMode, gone } = options
+    let config = initialConfig
+    const effectiveOwn =
+      isSyntheticOnlyConfig(own) && record.config && Object.keys(record.config).length > 0
+        ? []
+        : own
+    const desiredOwn =
+      !takeover && targetMode !== undefined
+        ? effectiveOwn.map((option) =>
+            option.category === 'mode' && option.type === 'select' && isValueOf(option, targetMode)
+              ? { ...option, value: targetMode }
+              : option,
+          )
+        : effectiveOwn
+    const baseWanted = takeover
+      ? this.takeoverValues(record.agentId, config, carry!)
+      : carryMode(desiredOwn, config)
+    const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
+    const attemptedOmitted = new Set<string>()
+    if (isAgyResumed) {
+      const missingNonMode = restoreOrder(
+        desiredOwn.filter(
+          (option) =>
+            option.category !== 'mode' && !config.some((candidate) => candidate.id === option.id),
+        ),
+      )
+      if (missingNonMode.length > 0) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Session ${live.id} (${record.agentId}): session/resume omitted config options (${missingNonMode.map((o) => o.id).join(', ')}); attempting restore`,
+        )
+        if (typeof connection.setConfigOption === 'function') {
+          for (const option of missingNonMode) {
+            if (gone() || connection.isClosed) break
+            if (config.some((candidate) => candidate.id === option.id)) continue
+            attemptedOmitted.add(option.id)
+            try {
+              const updated = await connection.setConfigOption(
+                record.acpSessionId,
+                option.id,
+                option.value,
+              )
+              config = mergePreservedConfig(config, updated)
+            } catch (error) {
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): could not restore omitted ${option.id}: ${agentError(error).message}`,
+              )
+            }
+          }
+        }
+      }
+    }
+    const useRecordFallback = !takeover && effectiveOwn.length === 0 && record.config !== undefined
+    const values: Record<string, string | boolean> = useRecordFallback
+      ? {}
+      : agentValues(baseWanted)
+    if (useRecordFallback && record.config) {
+      const offeredModes = config.filter((option) => option.category === 'mode')
+      const singleOfferedMode = offeredModes.length === 1 ? offeredModes[0] : undefined
+      for (const [id, rawValue] of Object.entries(record.config)) {
+        if (
+          !config.some((option) => option.id === id) &&
+          singleOfferedMode &&
+          (id === SYNTHETIC_MODE_ID || id === modeOptionId(record.agentId)) &&
+          isValueOf(singleOfferedMode, rawValue)
+        ) {
+          values[singleOfferedMode.id] = rawValue
+        } else {
+          values[id] = rawValue
+        }
+      }
+      if (targetMode !== undefined) {
+        const modeOption = config.find(
+          (option) =>
+            option.category === 'mode' && option.type === 'select' && isValueOf(option, targetMode),
+        )
+        if (modeOption) values[modeOption.id] = targetMode
+      }
+    }
+    for (const id of attemptedOmitted) {
+      if (!config.some((candidate) => candidate.id === id)) delete values[id]
+    }
+    if (Object.keys(values).length > 0) {
+      config = await this.applyStartOptions(live, connection, values, {
+        restore: !takeover,
+        from: config,
+        stop: () => gone() || connection.isClosed,
+        resend: resumed ? resentOnResume(record.agentId, values) : undefined,
+      })
+    }
+    if (isAgyResumed) {
+      // Preserve previously known non-mode options (such as model and thought_level) if upstream
+      // still omits them, while keeping mode loss detection intact.
+      const preservedBase = desiredOwn.filter(
+        (option) =>
+          option.category !== 'mode' || config.some((candidate) => candidate.id === option.id),
+      )
+      if (preservedBase.some((option) => !config.some((candidate) => candidate.id === option.id))) {
+        config = mergePreservedConfig(preservedBase, config)
+      }
+    }
+    let wanted = baseWanted
+    if (useRecordFallback) {
+      const cached = this.deps.options?.get(record.agentId)?.config ?? []
+      const extra: ConfigOption[] = []
+      for (const [id, value] of Object.entries(values)) {
+        const resolved =
+          resolveStartOption(config, id, value, { carryThoughtLevel: false }) ??
+          resolveStartOption(initialConfig, id, value, { carryThoughtLevel: false }) ??
+          resolveStartOption(cached, id, value, { carryThoughtLevel: false })
+        if (resolved && !extra.some((option) => option.id === resolved.option.id)) {
+          extra.push({ ...resolved.option, value: resolved.value })
+        }
+      }
+      wanted = extra
+    }
+    return { config, wanted }
+  }
+
   /** A loaded or resumed session's options, which New session also learns from. */
   private opened(live: Live, config: ConfigOption[]): void {
     const { agentId } = live.record
     live.refreshedModels.clear()
     this.update(live, { config })
+    if (live.saved) this.persist(live)
     this.deps.options?.opened(agentId, config)
   }
 
@@ -13333,6 +13522,7 @@ export class SessionManager {
     if (title !== null && record.customTitle === undefined) record.customTitle = title
     delete record.cache
     delete record.model
+    delete record.config
     const usage = live.thread.session.usage
     const cached = this.deps.options?.get(agentId)?.config ?? []
     this.emit(live, [
@@ -14659,12 +14849,14 @@ export class SessionManager {
     if (own) this.prepareWorktree(record.projectPath, own)
     // Not every agent carries the source's settings over to a fork, such as its model.
     const carried = source.thread.session.config
+    const carriedValues = agentValues(carried)
     const { connection } = runtime
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
-    const config = await this.applyStartOptions(live, connection, agentValues(carried), {
+    const config = await this.applyStartOptions(live, connection, carriedValues, {
       restore: true,
       from: mergeConfig(source.thread.session.config, setup.config),
       stop: () => gone() || connection.isClosed,
+      resend: resentOnResume(record.agentId, carriedValues),
     })
     if (gone()) {
       await this.closeUnseen(live, runtime)
@@ -14747,6 +14939,7 @@ export class SessionManager {
       'configDir',
       'cache',
       'model',
+      'config',
       'suggestRoute',
       'interrupted',
     ] as const) {
@@ -18561,6 +18754,7 @@ export class SessionManager {
             o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
           )
           this.update(live, { config: next })
+          if (live.saved) this.persist(live)
           if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
@@ -18604,6 +18798,7 @@ export class SessionManager {
               ? { context: { key: '', breakdown: null, loading: false, error: null } }
               : {}),
           })
+          if (live.saved) this.persist(live)
           if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
@@ -19277,12 +19472,16 @@ export class SessionManager {
     return { fullAccess: rank === 4, planning }
   }
 
-  /** A session's options, from memory or its stored thread. */
+  /** A session's options, from memory or its stored thread (falling back to `record.config`). */
   private async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
     const live = this.live.get(record.id)
-    return live
+    const config = live
       ? live.thread.session.config
       : ((await this.readThread(record))?.session.config ?? [])
+    if (config.length > 0 && !isSyntheticOnlyConfig(config)) return config
+    if (!record.config) return config
+    const cached = this.deps.options?.get(record.agentId)?.config ?? []
+    return cached.length > 0 ? chosenConfig(cached, record.config) : config
   }
 
   /** A session's model and level as the session tools show them. */
@@ -20098,6 +20297,7 @@ export class SessionManager {
       void this.flushInterSession(live)
     }, delayMs)
     live.interSessionTimer.unref?.()
+    this.refreshRelease(live)
   }
 
   /**
@@ -20273,6 +20473,8 @@ export class SessionManager {
     }
     if (canSend(live.thread.session.status) || this.canSteerInterSession(live)) {
       this.scheduleInterSessionDelivery(live)
+    } else {
+      this.refreshRelease(live)
     }
   }
 
@@ -21712,10 +21914,17 @@ export class SessionManager {
     await this.closeAll([...this.descendants(sessionId), record], true)
   }
 
-  /** Waits for a revive or a release of the session in progress. */
+  /** Waits for a revive, release, or close of the session in progress. */
   private async settled(sessionId: string): Promise<void> {
-    await this.reviving.get(sessionId)?.catch(() => {})
-    await this.releasing.get(sessionId)
+    while (
+      this.reviving.has(sessionId) ||
+      this.releasing.has(sessionId) ||
+      this.closing.has(sessionId)
+    ) {
+      await this.reviving.get(sessionId)?.catch(() => {})
+      await this.releasing.get(sessionId)
+      await this.closing.get(sessionId)
+    }
   }
 
   /**
@@ -21727,13 +21936,37 @@ export class SessionManager {
       records.map((record) => record.id),
       false,
     )
+    const prev = new Map<string, Promise<void>>()
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const tracked: string[] = []
     for (const record of records) {
+      const existing = this.closing.get(record.id)
+      if (existing) prev.set(record.id, existing)
       const live = this.live.get(record.id)
-      if (!live) continue
-      live.closing = true
-      if (!kept) live.removing = true
+      if (live) {
+        live.closing = true
+        if (!kept) live.removing = true
+      }
+      if (existing || live) {
+        this.closing.set(record.id, done)
+        tracked.push(record.id)
+      }
     }
-    for (const record of records) await this.closeOne(record.id, kept)
+    try {
+      for (const record of records) {
+        const prior = prev.get(record.id)
+        if (prior) await prior
+        await this.closeOne(record.id, kept)
+      }
+    } finally {
+      for (const id of tracked) {
+        if (this.closing.get(id) === done) this.closing.delete(id)
+      }
+      finish()
+    }
   }
 
   private async closeOne(sessionId: string, kept: boolean): Promise<void> {
@@ -21768,6 +22001,7 @@ export class SessionManager {
       if (live.thread.session.status !== 'closed') {
         this.update(live, { status: 'closed', turnStartedAt: null, turnStartUsed: null })
       }
+      if (live.saved) this.persist(live)
       this.checkpoint(live, { final: true })
     }
     this.dropLive(live)
