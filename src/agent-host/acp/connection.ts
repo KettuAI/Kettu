@@ -76,6 +76,7 @@ import {
   isStopReason,
   mergeConfig,
   type MapperContext,
+  type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
 import { compareVersions } from '../versions'
@@ -183,6 +184,7 @@ import {
   type Removal,
 } from './hidden-sessions'
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
+import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -283,6 +285,8 @@ export interface AcpOptions {
   agyTailReader?: AgyTailReader | null
   /** Optional settle delay (ms) for agy background-wait detection, injectable for tests. */
   agyWaitSettleMs?: number
+  /** Optional settle delay (ms) for OMP background-wait detection, injectable for tests. */
+  ompWaitSettleMs?: number
   /** Optional fallback quiet delay (ms) for agy background-wait detection, injectable for tests. */
   agyWaitFallbackMs?: number
   /** Optional transcript-flush retry delays (ms) for agy background-wait detection, injectable for tests. */
@@ -647,6 +651,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyMetrics: AgyMetrics | null = null
   /** Detects when agy finished replying and is idle waiting on background work. */
   private agyWait: AgyBackgroundWait | null = null
+  /** Detects when OMP finished replying and is held open waiting on async background jobs. */
+  private ompWait: OmpBackgroundWait | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
@@ -776,6 +782,7 @@ export class AcpConnection implements AgentConnection {
           else options.unshift(sessionOption)
         }
         this.agyWait?.onCardStart(ctx.params.sessionId)
+        this.ompWait?.onCardStart(ctx.params.sessionId)
         let answer: PermissionAnswer
         try {
           answer = await target.requestPermission(
@@ -795,6 +802,7 @@ export class AcpConnection implements AgentConnection {
           )
         } finally {
           this.agyWait?.onCardEnd(ctx.params.sessionId)
+          this.ompWait?.onCardEnd(ctx.params.sessionId)
         }
         const picked = optionAnswer(answer)
         if (picked === 'cancelled') return { outcome: { outcome: 'cancelled' } }
@@ -1042,6 +1050,10 @@ export class AcpConnection implements AgentConnection {
 
   private get codebuddy(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'codebuddy'
+  }
+
+  private get omp(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
   }
 
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
@@ -1300,6 +1312,7 @@ export class AcpConnection implements AgentConnection {
         update.content.type === 'text' &&
         parseAgyInlineWarning(update.content.text) !== null
       if (!isAgyWarning) this.agyWait?.onUpdate(sessionId, update, replaying)
+      this.ompWait?.onUpdate(sessionId, update, replaying)
       this.applyUpdate(sessionId, update, target)
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
@@ -1404,6 +1417,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.delete(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
+    this.ompWait?.forget(sessionId)
     this.agyWindows.delete(sessionId)
     this.agySuggestions.delete(sessionId)
     this.clearAgyCleanResume(sessionId)
@@ -1437,6 +1451,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.clear()
     this.agyMetrics?.stop()
     this.agyWait?.stop()
+    this.ompWait?.stop()
     this.agyWindows.clear()
     this.agySuggestions.clear()
     for (const retry of this.agyNotFoundRetry.values()) retry.close()
@@ -1635,6 +1650,44 @@ export class AcpConnection implements AgentConnection {
         : null
     if (this.agyWait) {
       const wait = this.agyWait
+      void this.connection.closed.then(() => wait.stop())
+    }
+    this.ompWait?.stop()
+    this.ompWait = this.omp
+      ? new OmpBackgroundWait({
+          settleMs: this.hooks.ompWaitSettleMs,
+          onTasksChange: (sessionId, tasks, running) => {
+            const target = this.targets.get(sessionId)
+            if (!target) return
+            target.apply({
+              patches: [],
+              effects: [
+                { kind: 'tasks', tasks },
+                { kind: 'backgroundRunning', running, listed: false },
+              ],
+            })
+          },
+          onWaitingChange: (sessionId, waiting) => {
+            const target = this.targets.get(sessionId)
+            if (!target) return
+            const effects: MapperEffect[] = []
+            if (waiting) {
+              effects.push(
+                { kind: 'tasks', tasks: this.ompWait?.tasksOf(sessionId) ?? [] },
+                {
+                  kind: 'backgroundRunning',
+                  running: this.ompWait?.runningOf(sessionId) === true,
+                  listed: false,
+                },
+              )
+            }
+            effects.push({ kind: 'waitingBackground', waiting })
+            target.apply({ patches: [], effects })
+          },
+        })
+      : null
+    if (this.ompWait) {
+      const wait = this.ompWait
       void this.connection.closed.then(() => wait.stop())
     }
     return result
@@ -2020,6 +2073,7 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.forget(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
+    this.ompWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
     this.agyNotFoundRetry.get(sessionId)?.close()
@@ -2085,6 +2139,7 @@ export class AcpConnection implements AgentConnection {
       sessionId,
       this.targets.get(sessionId)?.context().thread.session.usage?.used ?? null,
     )
+    this.ompWait?.onPromptStart(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     let answer: ChainAnswer | null = null
@@ -2250,6 +2305,7 @@ export class AcpConnection implements AgentConnection {
         this.clearAgyCleanResume(sessionId)
         this.prompting.delete(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
+        this.ompWait?.onPromptEnd(sessionId)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
@@ -2543,6 +2599,7 @@ export class AcpConnection implements AgentConnection {
       }
       return outcome
     }
+    const before = this.ompWait?.generationOf(sessionId)
     const response = await this.call(() =>
       this.connection.agent.request<{ outcome?: unknown }>('_session/steering', {
         sessionId,
@@ -2550,7 +2607,11 @@ export class AcpConnection implements AgentConnection {
         _meta: { steering: { idleBehavior: 'promptRequired' } },
       }),
     )
-    if (response?.outcome === 'injected' || response?.outcome === 'promptRequired') {
+    if (response?.outcome === 'injected') {
+      this.ompWait?.onSteered(sessionId, before)
+      return response.outcome
+    }
+    if (response?.outcome === 'promptRequired') {
       return response.outcome
     }
     throw new AgentRequestError(
