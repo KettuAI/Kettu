@@ -122,6 +122,8 @@ export interface RemoteHostDeps {
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
   /** A pairing is about to start: resolves once the relay's token was handed on, or none can be. */
   relayTokenReady?(): Promise<void>
+  /** An official relay refused the active credential (4401); parent refreshes if still current. */
+  relayUnauthorized?(token: string): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
   deviceKey(): Promise<RemoteIdentity>
   /** The system as this computer's hello names it, such as "macOS 26.1". */
@@ -1378,6 +1380,16 @@ export class RemoteHost {
         break
       case 'remote-host:account-check':
         if (this.host === host) this.deps.accountCheck?.()
+        break
+      case 'remote-host:relay-unauthorized':
+        if (
+          this.host === host &&
+          typeof message.token === 'string' &&
+          message.token.length > 0 &&
+          message.token.length <= 8192
+        ) {
+          this.deps.relayUnauthorized?.(message.token)
+        }
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

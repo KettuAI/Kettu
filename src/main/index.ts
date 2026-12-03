@@ -144,6 +144,7 @@ import {
   type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
+import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
 import { checkRelayHere } from '../remote-host/relay-net'
@@ -927,7 +928,7 @@ async function start(): Promise<void> {
   })
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
   const relayToken = new RelayToken({
-    current: () => account.currentToken(),
+    current: (refused) => account.currentToken(refused),
     exchange: async () =>
       (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? account.relayToken() : null,
     signedIn: accountInUse,
@@ -1333,6 +1334,7 @@ async function start(): Promise<void> {
       })
     },
     relayTokenReady: () => relayToken.ready(),
+    relayUnauthorized: (token) => relayToken.unauthorized(token),
     deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {
@@ -1507,6 +1509,7 @@ async function start(): Promise<void> {
     )
   }
   let windowsSessionEnd: WindowsSessionEndWatcher | null = null
+  let clockJump: ClockJumpWatcher | null = null
   quit = new QuitFlow({
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
@@ -1521,6 +1524,7 @@ async function start(): Promise<void> {
     clearUpdateResume: () => clearUpdateResume(userDataPath),
     shutDown: async () => {
       browserTabsReporter.dispose()
+      clockJump?.stop()
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
@@ -1950,10 +1954,19 @@ async function start(): Promise<void> {
     idleSleepBlocker.setOnBattery(false)
     if (process.platform === 'win32') agentHost.battery(false)
   })
-  powerMonitor.on('resume', () => {
+  const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
+    relayToken.resume()
     remoteHost.resume()
+  }
+  clockJump = watchClockJump((jumpMs) => {
+    log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
+    resumeConnections()
+  })
+  powerMonitor.on('resume', () => {
+    clockJump?.reset()
+    resumeConnections()
   })
 
   agentHost.start()

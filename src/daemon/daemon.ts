@@ -48,6 +48,7 @@ import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { installDiscoveredMcp } from '../main/mcp-install'
+import { watchClockJump } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
 import { nodeSystemNameForRun, nodeSystemReleaseForRun } from '../main/system-name'
 import type { RemoteIdentity } from '../main/remote-identity'
@@ -697,13 +698,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       admin?.deviceJoined(device, via)
       log.info(`Device ${device.id} joined (${via})`)
     },
+    relayUnauthorized: (token) => relayToken?.unauthorized(token),
   })
   hosts = running
   if (account) {
     const signed = account
     const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
     relayToken = new RelayToken({
-      current: () => signed.currentToken(),
+      current: (refused) => signed.currentToken(refused),
       exchange: async () =>
         (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? signed.relayToken() : null,
       signedIn,
@@ -821,6 +823,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   running.start()
   if (signedIn()) void account?.syncClientName()
   relayToken?.update()
+  const clockJump = watchClockJump((jumpMs) => {
+    log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
+    relayToken?.resume()
+    running.resume()
+  })
   // A container names its relay in the environment, checked and applied at every start.
   const relayLink = options.env[RELAY_LINK_ENV]?.trim()
   if (relayLink) void applyRelayLink(relayLink)
@@ -893,6 +900,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       stopped ??= (async () => {
         stopping = true
         log.info('Stopping')
+        clockJump.stop()
         updater.stop()
         relayToken?.stop()
         account?.stop()
