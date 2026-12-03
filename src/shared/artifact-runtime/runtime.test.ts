@@ -46,15 +46,35 @@ describe('artifact runtime select-pick behavior', () => {
     parent: FakeElement
     child: FakeElement
     hitAt: (x: number, y: number) => FakeElement | null
+    readyState?: 'loading' | 'complete'
+    version?: number
+    pathname?: string
+    withMutationObserver?: boolean
   }) {
     const sent: Record<string, unknown>[] = []
     const listeners = new Map<string, Set<(event: unknown) => void>>()
+    const docListeners = new Map<string, Set<(event: unknown) => void>>()
     const rafQueue: (() => void)[] = []
+    let observerCallback: ((records: MutationRecord[]) => void) | null = null
+    const pendingMutations: MutationRecord[] = []
 
     const fakeDocument = {
+      readyState: elements.readyState ?? 'complete',
       documentElement: { append: () => {} },
       body: {},
       createElement: () => makeOverlayNode(),
+      createRange: () => ({
+        selectNodeContents: () => {},
+        collapse: () => {},
+      }),
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        let set = docListeners.get(type)
+        if (!set) {
+          set = new Set()
+          docListeners.set(type, set)
+        }
+        set.add(fn)
+      },
       querySelector: (selector: string) => {
         if (selector.includes('"m:10"')) return elements.parent
         if (selector.includes('"m:25"')) return elements.child
@@ -94,9 +114,9 @@ describe('artifact runtime select-pick behavior', () => {
     vi.stubGlobal('window', fakeWindow)
     vi.stubGlobal('document', fakeDocument)
     vi.stubGlobal('location', {
-      href: 'http://127.0.0.1/index.html',
+      href: `http://127.0.0.1${elements.pathname ?? '/index.html'}`,
       origin: 'http://127.0.0.1',
-      pathname: '/index.html',
+      pathname: elements.pathname ?? '/index.html',
     })
     vi.stubGlobal('CSS', { supports: () => true })
     vi.stubGlobal('getComputedStyle', () => ({
@@ -122,8 +142,29 @@ describe('artifact runtime select-pick behavior', () => {
       removeItem: () => {},
     })
     vi.stubGlobal('ErrorEvent', class {})
+    if (elements.withMutationObserver) {
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          constructor(cb: (records: MutationRecord[]) => void) {
+            observerCallback = cb
+          }
+          observe(): void {}
+          disconnect(): void {}
+          takeRecords(): MutationRecord[] {
+            return pendingMutations.splice(0)
+          }
+        },
+      )
+    }
 
-    start({ v: RUNTIME_VERSION, transport: 'port', path: 'index.html', mark: 'm' })
+    start({
+      v: RUNTIME_VERSION,
+      transport: 'port',
+      path: 'index.html',
+      mark: 'm',
+      ...(elements.version !== undefined ? { version: elements.version } : {}),
+    })
 
     const port = {
       onmessage: null as ((event: { data: unknown }) => void) | null,
@@ -146,6 +187,15 @@ describe('artifact runtime select-pick behavior', () => {
       fakeWindow,
       dispatchWindow: (type: string) => {
         for (const fn of listeners.get(type) ?? []) fn({})
+      },
+      dispatchDocument: (type: string) => {
+        for (const fn of docListeners.get(type) ?? []) fn({})
+      },
+      queueMutation: (record: Partial<MutationRecord>) => {
+        pendingMutations.push(record as MutationRecord)
+      },
+      deliverMutations: (records: Partial<MutationRecord>[]) => {
+        observerCallback?.(records as MutationRecord[])
       },
       flushRaf: () => {
         const batch = rafQueue.splice(0)
@@ -646,6 +696,174 @@ describe('artifact runtime select-pick behavior', () => {
 
     nowSpy.mockRestore()
   })
+
+  it('keeps in-place text edits across preview-reset cycles and ends typing on blur', () => {
+    const span = makeFakeElement('span', 'm:10', 'Original text', {
+      left: 10,
+      top: 10,
+      right: 110,
+      bottom: 30,
+      width: 100,
+      height: 20,
+    })
+    const other = makeFakeElement('p', 'm:25', 'Other', {
+      left: 10,
+      top: 40,
+      right: 110,
+      bottom: 60,
+      width: 100,
+      height: 20,
+    })
+
+    const { sent, postDrive } = mountRuntime({
+      parent: span,
+      child: other,
+      hitAt: () => span,
+      version: 4,
+    })
+
+    postDrive({
+      v: RUNTIME_VERSION,
+      kind: 'select-mode',
+      mode: 'select',
+      channel: 'channel-0001',
+      accent: '#0060e2',
+    })
+    postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 20, y: 20 })
+    expect(sent.at(-1)).toMatchObject({
+      selection: {
+        src: 10,
+        tag: 'span',
+        version: 4,
+        domText: { head: 'Original text', length: 13 },
+      },
+    })
+
+    // Start in-place typing and delete all text to empty string.
+    postDrive({ v: RUNTIME_VERSION, kind: 'text-edit', on: true })
+    expect(span.getAttribute('contenteditable')).toBe('plaintext-only')
+    span.textContent = ''
+    span.dispatch('input')
+    expect(sent.at(-1)).toMatchObject({ typed: { text: '', done: false } })
+
+    // Simulate EditPanel syncing its preview (preview-reset + preview-style + preview-text).
+    postDrive({ v: RUNTIME_VERSION, kind: 'preview-reset' })
+    postDrive({ v: RUNTIME_VERSION, kind: 'preview-style', style: {} })
+    postDrive({ v: RUNTIME_VERSION, kind: 'preview-text', text: '' })
+
+    // The in-place deletion must NOT snap back to "Original text".
+    expect(span.textContent).toBe('')
+
+    // Blurring the element ends typing so EditPanel's preview-text works immediately afterward.
+    span.dispatch('blur')
+    expect(span.getAttribute('contenteditable')).toBeNull()
+    expect(sent.at(-1)).toMatchObject({ typed: { text: '', done: true } })
+
+    postDrive({ v: RUNTIME_VERSION, kind: 'preview-text', text: 'From panel' })
+    expect(span.textContent).toBe('From panel')
+
+    // Preview reset after typing ended still restores the original text cleanly.
+    postDrive({ v: RUNTIME_VERSION, kind: 'preview-reset' })
+    expect(span.textContent).toBe('Original text')
+  })
+
+  it('marks script-mutated static elements as scriptedText, blocks in-place typing, and ignores Kettu previews', () => {
+    const staticSpan = makeFakeElement('span', 'm:10', 'Static copy', {
+      left: 10,
+      top: 10,
+      right: 110,
+      bottom: 30,
+      width: 100,
+      height: 20,
+    })
+    const dynamicSpan = makeFakeElement('span', 'm:25', 'Old copy', {
+      left: 10,
+      top: 50,
+      right: 110,
+      bottom: 70,
+      width: 100,
+      height: 20,
+    })
+
+    const { sent, postDrive, dispatchDocument, queueMutation, deliverMutations } = mountRuntime({
+      parent: staticSpan,
+      child: dynamicSpan,
+      hitAt: (_x, y) => (y < 40 ? staticSpan : dynamicSpan),
+      readyState: 'loading',
+      pathname: '/_kettu/v/3/index.html',
+      withMutationObserver: true,
+    })
+
+    // During HTML parsing: parser adding static text (no removedNodes) is NOT scripted,
+    // while an inline script replacing an existing text node (removedNodes > 0) IS scripted.
+    queueMutation({
+      type: 'childList',
+      target: staticSpan as unknown as Node,
+      removedNodes: [] as unknown as NodeList,
+    })
+    queueMutation({
+      type: 'childList',
+      target: dynamicSpan as unknown as Node,
+      removedNodes: [{ nodeType: 3 }] as unknown as NodeList,
+    })
+    dispatchDocument('DOMContentLoaded')
+
+    postDrive({
+      v: RUNTIME_VERSION,
+      kind: 'select-mode',
+      mode: 'select',
+      channel: 'channel-0001',
+      accent: '#0060e2',
+    })
+
+    // Dynamic span is reported as scriptedText and refuses text-edit.
+    postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 20, y: 60 })
+    expect(sent.at(-1)).toMatchObject({
+      selection: {
+        src: 25,
+        tag: 'span',
+        scriptedText: true,
+        version: 3,
+        domText: { head: 'Old copy', length: 8 },
+      },
+    })
+    postDrive({ v: RUNTIME_VERSION, kind: 'text-edit', on: true })
+    expect(dynamicSpan.getAttribute('contenteditable')).toBeNull()
+
+    // Static span is NOT scripted, and Kettu's own preview-text does not mark it scripted.
+    postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 20, y: 20 })
+    expect((sent.at(-1)?.selection as Record<string, unknown>).scriptedText).toBeUndefined()
+
+    postDrive({ v: RUNTIME_VERSION, kind: 'preview-text', text: '' })
+    // Even while previewed to empty, re-describing reports the pre-preview domText and stays editable.
+    postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 20, y: 20 })
+    expect(sent.at(-1)).toMatchObject({
+      selection: {
+        src: 10,
+        domText: { head: 'Static copy', length: 11 },
+      },
+    })
+    expect((sent.at(-1)?.selection as Record<string, unknown>).scriptedText).toBeUndefined()
+
+    // If a script later mutates the currently picked element after parse, runtime re-reports scriptedText once.
+    sent.length = 0
+    staticSpan.textContent = 'Updated by timer'
+    deliverMutations([
+      {
+        type: 'childList',
+        target: staticSpan as unknown as Node,
+        removedNodes: [] as unknown as NodeList,
+      },
+    ])
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      selection: {
+        src: 10,
+        scriptedText: true,
+        domText: { head: 'Updated by timer', length: 16 },
+      },
+    })
+  })
 })
 
 interface FakeRect {
@@ -666,9 +884,14 @@ interface FakeElement {
   childNodes: Array<{ nodeType: number; nodeValue?: string }>
   parentElement: FakeElement | null
   isConnected: boolean
+  style: { setProperty: (name: string, value: string) => void }
   getAttribute: (name: string) => string | null
   setAttribute: (name: string, value: string) => void
   removeAttribute: (name: string) => void
+  addEventListener: (type: string, fn: (event: unknown) => void) => void
+  removeEventListener: (type: string, fn: (event: unknown) => void) => void
+  dispatch: (type: string, event?: unknown) => void
+  focus: ReturnType<typeof vi.fn>
   getBoundingClientRect: () => FakeRect
   scrollIntoView: ReturnType<typeof vi.fn>
   contains: (node: unknown) => boolean
@@ -682,6 +905,7 @@ function makeFakeElement(
   parent: FakeElement | null = null,
 ): FakeElement {
   const attrs = new Map<string, string>([['data-kettu-src', srcAttr]])
+  const elListeners = new Map<string, Set<(event: unknown) => void>>()
   const el: FakeElement = {
     localName: tag,
     innerText: text,
@@ -691,6 +915,7 @@ function makeFakeElement(
     childNodes: text ? [{ nodeType: 3, nodeValue: text }] : [],
     parentElement: parent,
     isConnected: true,
+    style: { setProperty: () => {} },
     getAttribute: (name) => attrs.get(name) ?? null,
     setAttribute: (name, value) => {
       attrs.set(name, value)
@@ -698,6 +923,21 @@ function makeFakeElement(
     removeAttribute: (name) => {
       attrs.delete(name)
     },
+    addEventListener: (type, fn) => {
+      let set = elListeners.get(type)
+      if (!set) {
+        set = new Set()
+        elListeners.set(type, set)
+      }
+      set.add(fn)
+    },
+    removeEventListener: (type, fn) => {
+      elListeners.get(type)?.delete(fn)
+    },
+    dispatch: (type, event = {}) => {
+      for (const fn of elListeners.get(type) ?? []) fn(event)
+    },
+    focus: vi.fn(),
     getBoundingClientRect: () => rect,
     scrollIntoView: vi.fn(),
     contains: (node) => node === el,

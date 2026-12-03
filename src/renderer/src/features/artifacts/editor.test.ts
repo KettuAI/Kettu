@@ -509,4 +509,78 @@ describe('ArtifactEditor.revealPin', () => {
 
     editor.dispose()
   })
+
+  it('refuses in-place text editing via typeIn when picked element has scriptedText', async () => {
+    const { ArtifactEditor } = await import('./editor')
+    const origin = 'http://127.0.0.1:4123'
+    const editor = new ArtifactEditor(origin)
+    const posted: DriveMessage[] = []
+    const frame = editor.frame(null)
+    frame.link.attach(
+      makeIframe(posted, {
+        left: 0,
+        top: 0,
+        width: 800,
+        height: 600,
+        offsetWidth: 800,
+        offsetHeight: 600,
+      }),
+    )
+    frame.open()
+    editor.setMode('select')
+
+    for (const handler of selectedHandlers) {
+      handler({
+        origin,
+        message: {
+          v: RUNTIME_VERSION,
+          id: 'k-scripted-1',
+          kind: 'select',
+          channel: frame.link.channel,
+          selection: {
+            path: 'index.html',
+            src: 40,
+            tag: 'span',
+            text: 'Dynamic label',
+            textOnly: true,
+            scriptedText: true,
+            style: {},
+          },
+        },
+      })
+    }
+
+    posted.length = 0
+    frame.typeIn()
+    expect(editor.get().typing).toBe(false)
+    expect(posted.some((m) => m.kind === 'text-edit')).toBe(false)
+
+    // Static text-only element starts typing normally.
+    for (const handler of selectedHandlers) {
+      handler({
+        origin,
+        message: {
+          v: RUNTIME_VERSION,
+          id: 'k-static-1',
+          kind: 'select',
+          channel: frame.link.channel,
+          selection: {
+            path: 'index.html',
+            src: 80,
+            tag: 'span',
+            text: 'Static label',
+            textOnly: true,
+            style: {},
+          },
+        },
+      })
+    }
+
+    posted.length = 0
+    frame.typeIn()
+    expect(editor.get().typing).toBe(true)
+    expect(posted).toContainEqual({ v: RUNTIME_VERSION, kind: 'text-edit', on: true })
+
+    editor.dispose()
+  })
 })

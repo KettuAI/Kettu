@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
-import { MAX_MULTI_SELECT, parseSelectMessage } from './page-messages'
+import { MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
   v: RUNTIME_VERSION,
@@ -108,6 +108,53 @@ describe('the ancestors of a pick', () => {
 
     const badBox = { ...withBox, box: { x: 0, y: 0, width: -10, height: 20 } }
     expect(parseSelectMessage(keyMessage({ selection: badBox }))?.selection?.box).toBeUndefined()
+  })
+
+  it('reads scriptedText, domText, and version on a pick and ignores malformed values', () => {
+    const base = {
+      path: 'index.html',
+      src: 42,
+      tag: 'span',
+      text: 'Hello',
+      textOnly: true,
+      style: {},
+    }
+    const longHead = 'a'.repeat(SNIPPET_CHARS)
+    const parsed = parseSelectMessage(
+      keyMessage({
+        selection: {
+          ...base,
+          scriptedText: true,
+          domText: { head: longHead, length: SNIPPET_CHARS + 50 },
+          version: 7,
+        },
+      }),
+    )?.selection
+    expect(parsed?.scriptedText).toBe(true)
+    expect(parsed?.domText).toEqual({ head: longHead, length: SNIPPET_CHARS + 50 })
+    expect(parsed?.version).toBe(7)
+
+    const emptyDom = parseSelectMessage(
+      keyMessage({
+        selection: { ...base, domText: { head: '', length: 0 } },
+      }),
+    )?.selection
+    expect(emptyDom?.domText).toEqual({ head: '', length: 0 })
+    expect(emptyDom?.scriptedText).toBeUndefined()
+
+    const malformed = parseSelectMessage(
+      keyMessage({
+        selection: {
+          ...base,
+          scriptedText: 'yes',
+          domText: { head: 'short', length: 99 },
+          version: 0,
+        },
+      }),
+    )?.selection
+    expect(malformed?.scriptedText).toBeUndefined()
+    expect(malformed?.domText).toBeUndefined()
+    expect(malformed?.version).toBeUndefined()
   })
 })
 

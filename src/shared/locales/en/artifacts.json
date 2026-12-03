@@ -758,6 +758,7 @@
     "less": "Less {{name}}",
     "more": "More {{name}}",
     "scriptedNamed": "This {{name}} is drawn by the page's script, so it can't be edited here.",
+    "scriptedText": "The page's script controls this text, so it can't be edited directly.",
     "weightValue": "{{name}} · {{weight}}",
     "tags": {
       "heading": "Heading",

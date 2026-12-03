@@ -726,6 +726,7 @@
     "less": "减小{{name}}",
     "more": "增大{{name}}",
     "scriptedNamed": "这个{{name}}由页面的脚本生成，不能在这里改。",
+    "scriptedText": "这段文字由页面的脚本控制，不能直接在这里改。",
     "weightValue": "{{name}} · {{weight}}",
     "tags": {
       "heading": "标题",

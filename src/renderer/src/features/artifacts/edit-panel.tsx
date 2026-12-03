@@ -15,7 +15,7 @@ import {
   type EditableProperty,
   type PreviewStyle,
 } from '@shared/artifact-runtime/page-messages'
-import { decodeText, startTagAt, textContentRange } from '@shared/artifact-source'
+import { startTagAt, textContentRange } from '@shared/artifact-source'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -26,7 +26,8 @@ import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { dropUnsaved, keepUnsaved, unsavedAt, unsavedSlot } from '@renderer/stores/artifact-unsaved'
-import type { ArtifactEditor, Picked } from './editor'
+import { useEditorState, type ArtifactEditor, type Picked } from './editor'
+import { expectedDomText, isDomTextMismatch } from './edit-text'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
 import { useEditRun } from './use-edit-run'
 
@@ -152,7 +153,18 @@ function changes(start: Fields, now: Fields): { style: PreviewStyle; text: strin
     const css = cssOf(field, now[field])
     if (css !== null) style[PROPERTY[field]] = css
   }
-  return { style, text: now.text !== null && now.text !== start.text ? now.text : null }
+  return {
+    style,
+    text: start.text !== null && now.text !== null && now.text !== start.text ? now.text : null,
+  }
+}
+
+/** Applies a kept unsaved field patch, dropping any text edit when text is no longer editable. */
+function withKeptFields(base: Fields, patch: Partial<Fields> | undefined): Fields {
+  if (!patch) return base
+  const merged = { ...base, ...patch }
+  if (base.text === null) merged.text = null
+  return merged
 }
 
 /** The fields of `now` that differ from `from`, as typed. */
@@ -193,7 +205,15 @@ function useSource(
     let live = true
     host('artifacts.file', { id, version, path }).then(
       ({ bytes }) => {
-        if (live) setSource({ id, path, version, text: new TextDecoder().decode(bytes) })
+        // Keep any leading UTF-8 BOM so start-tag offsets match the host's source scanner.
+        if (live) {
+          setSource({
+            id,
+            path,
+            version,
+            text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes),
+          })
+        }
       },
       () => {
         if (live) setSource({ id, path, version, text: 'failed' })
@@ -241,6 +261,7 @@ export interface HeldBy {
 export function EditPanel({
   id,
   version,
+  frameVersion,
   editable,
   picked,
   editor,
@@ -253,6 +274,8 @@ export function EditPanel({
   id: string
   /** The version shown, where the element was picked. */
   version: number
+  /** The version this file's frame loaded from (may precede `version` for unchanged canvas frames). */
+  frameVersion?: number
   /** Why it cannot be edited: an earlier version, or one in Recently deleted. */
   editable: 'yes' | 'earlier' | 'deleted'
   picked: Picked
@@ -266,6 +289,7 @@ export function EditPanel({
 }) {
   const { t } = useTranslation('artifacts')
   const { selection } = picked
+  const typing = useEditorState(editor).typing
   const loaded = useSource(id, version, selection.path)
   const source = loaded?.text ?? null
   const element = useMemo(() => {
@@ -274,13 +298,33 @@ export function EditPanel({
     return tag && tag.name === selection.tag ? tag : null
   }, [source, selection.src, selection.tag])
 
+  const range = useMemo(
+    () => (element && typeof source === 'string' ? textContentRange(source, element) : null),
+    [element, source],
+  )
+  const effectiveFrameVersion = frameVersion ?? version
+  const domTextMismatch = useMemo(() => {
+    if (!range || !loaded || typeof source !== 'string' || !selection.textOnly) return false
+    return isDomTextMismatch({
+      domText: selection.domText,
+      rawInnerHtml: source.slice(range.start, range.end),
+      tag: selection.tag,
+      loadedVersion: loaded.version,
+      sourceVersion: version,
+      frameVersion: effectiveFrameVersion,
+      selectionVersion: selection.version,
+    })
+  }, [range, loaded, source, selection, version, effectiveFrameVersion])
+  const scriptedText =
+    range !== null && selection.textOnly && (selection.scriptedText === true || domTextMismatch)
+  const canEditText = range !== null && selection.textOnly && !scriptedText
+
   const start = useMemo<Fields>(() => {
-    const range = element && typeof source === 'string' ? textContentRange(source, element) : null
     const { style } = selection
     return {
       text:
-        range && typeof source === 'string'
-          ? decodeText(source.slice(range.start, range.end))
+        canEditText && range && typeof source === 'string'
+          ? expectedDomText(source.slice(range.start, range.end), selection.tag)
           : null,
       color: style.color?.slice(0, 7).toUpperCase() ?? '',
       background:
@@ -293,7 +337,7 @@ export function EditPanel({
       padding: paddingText(style.padding),
       radius: style.radius === null ? '' : trimmed(style.radius),
     }
-  }, [element, source, selection])
+  }, [canEditText, range, source, selection])
   // A change to this element that did not save before the viewer was left, shown again.
   const slot = unsavedSlot({
     kind: 'element',
@@ -305,7 +349,7 @@ export function EditPanel({
     const change = unsavedAt(id, slot)
     return change?.kind === 'element' ? change : null
   })
-  const [fields, setFields] = useState<Fields>(() => ({ ...start, ...kept?.fields }))
+  const [fields, setFields] = useState<Fields>(() => withKeptFields(start, kept?.fields))
   // What the latest version holds, as far as this card knows.
   const [written, setWritten] = useState<Fields>(start)
   const [refused, setRefused] = useState<'held' | null>(null)
@@ -323,11 +367,14 @@ export function EditPanel({
   if (shownStart !== start) {
     setShownStart(start)
     if (kept && !ran) {
-      setFields({ ...start, ...kept.fields })
+      setFields(withKeptFields(start, kept.fields))
       setWritten(start)
     } else if (!ran && sameFields(fields, written)) {
       setFields(start)
       setWritten(start)
+    } else if (start.text === null && (fields.text !== null || written.text !== null)) {
+      setFields((now) => (now.text === null ? now : { ...now, text: null }))
+      setWritten((now) => (now.text === null ? now : { ...now, text: null }))
     }
   }
   const diff = changes(start, fields)
@@ -339,6 +386,11 @@ export function EditPanel({
     // The preview follows the fields' values, not each new object, and comes back on a new page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, JSON.stringify(diff), changed, selection])
+
+  // Stop in-place typing if this element's text turns out to be script-controlled.
+  useEffect(() => {
+    if (scriptedText && typing) editor.textEdit(false)
+  }, [scriptedText, typing, editor])
 
   // What is typed in place goes into the Text field, which saves as the other fields do.
   useEffect(
@@ -508,7 +560,8 @@ export function EditPanel({
   const name = elementName(selection.tag)
   const ancestors = selection.ancestors ?? []
   const path = ancestors.slice(-2)
-  const textual = fields.text !== null
+  const canTypeText = fields.text !== null
+  const typography = canTypeText || scriptedText
   const boxed = !selection.textOnly || BOXED.has(selection.tag)
 
   let body: React.ReactNode
@@ -596,113 +649,136 @@ export function EditPanel({
       </div>
     )
     body = (
-      <div className="k-vt-fields">
-        {textual &&
-          row(
-            'text',
-            t('edit.text'),
-            <textarea
-              value={fields.text ?? ''}
-              rows={2}
-              maxLength={10_000}
-              aria-label={t('edit.text')}
-              onChange={(event) => set({ text: event.target.value })}
-              className="k-av-text k-vt-field"
-            />,
+      <>
+        {scriptedText && (
+          <Notice
+            actions={
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Icon icon={Comment01Icon} size={14} />}
+                  onClick={onComment}
+                >
+                  {t('viewer.modes.comment')}
+                </Button>
+                <Button variant="secondary" size="sm" onClick={onAsk}>
+                  {t('edit.askShort')}
+                </Button>
+              </>
+            }
+          >
+            {t('edit.scriptedText')}
+          </Notice>
+        )}
+        <div className="k-vt-fields">
+          {canTypeText &&
+            row(
+              'text',
+              t('edit.text'),
+              <textarea
+                value={fields.text ?? ''}
+                rows={2}
+                maxLength={10_000}
+                aria-label={t('edit.text')}
+                onChange={(event) => set({ text: event.target.value })}
+                className="k-av-text k-vt-field"
+              />,
+            )}
+          {typography && (
+            <>
+              {row(
+                'color',
+                t('edit.color'),
+                <ColorInput
+                  label={t('edit.color')}
+                  value={fields.color}
+                  onChange={(color) => set({ color })}
+                />,
+              )}
+              {row(
+                'size',
+                t('edit.size'),
+                <PxInput
+                  label={t('edit.size')}
+                  value={fields.size}
+                  invalid={!!fields.size && !cssOf('size', fields.size)}
+                  onChange={(size) => set({ size })}
+                  step
+                />,
+              )}
+              {row(
+                'weight',
+                t('edit.weight'),
+                <Select
+                  label={t('edit.weight')}
+                  value={fields.weight}
+                  options={WEIGHTS.map((weight) => ({
+                    value: String(weight),
+                    label: t('edit.weightValue', {
+                      name: t(`edit.weights.${weight}`),
+                      weight,
+                    }),
+                  }))}
+                  onChange={(weight) => set({ weight })}
+                />,
+              )}
+              {row(
+                'align',
+                t('edit.align'),
+                // No option is on while the element's alignment is not one of them.
+                <SegmentedControl<string>
+                  aria-label={t('edit.align')}
+                  variant="tray"
+                  size="sm"
+                  fullWidth
+                  value={fields.align || 'none'}
+                  onChange={(align) => set({ align })}
+                  options={ALIGNS.map(({ value, icon }) => ({
+                    value,
+                    icon: <Icon icon={icon} size={15} />,
+                    ariaLabel: t(`edit.aligns.${value}`),
+                  }))}
+                />,
+              )}
+            </>
           )}
-        {textual && (
-          <>
-            {row(
-              'color',
-              t('edit.color'),
-              <ColorInput
-                label={t('edit.color')}
-                value={fields.color}
-                onChange={(color) => set({ color })}
-              />,
-            )}
-            {row(
-              'size',
-              t('edit.size'),
-              <PxInput
-                label={t('edit.size')}
-                value={fields.size}
-                invalid={!!fields.size && !cssOf('size', fields.size)}
-                onChange={(size) => set({ size })}
-                step
-              />,
-            )}
-            {row(
-              'weight',
-              t('edit.weight'),
-              <Select
-                label={t('edit.weight')}
-                value={fields.weight}
-                options={WEIGHTS.map((weight) => ({
-                  value: String(weight),
-                  label: t('edit.weightValue', {
-                    name: t(`edit.weights.${weight}`),
-                    weight,
-                  }),
-                }))}
-                onChange={(weight) => set({ weight })}
-              />,
-            )}
-            {row(
-              'align',
-              t('edit.align'),
-              // No option is on while the element's alignment is not one of them.
-              <SegmentedControl<string>
-                aria-label={t('edit.align')}
-                variant="tray"
-                size="sm"
-                fullWidth
-                value={fields.align || 'none'}
-                onChange={(align) => set({ align })}
-                options={ALIGNS.map(({ value, icon }) => ({
-                  value,
-                  icon: <Icon icon={icon} size={15} />,
-                  ariaLabel: t(`edit.aligns.${value}`),
-                }))}
-              />,
-            )}
-          </>
-        )}
-        {boxed && (
-          <>
-            {row(
-              'background',
-              t('edit.background'),
-              <ColorInput
-                label={t('edit.background')}
-                value={fields.background}
-                onChange={(background) => set({ background })}
-              />,
-            )}
-            {row(
-              'radius',
-              t('edit.radius'),
-              <PxInput
-                label={t('edit.radius')}
-                value={fields.radius}
-                invalid={!!fields.radius && !cssOf('radius', fields.radius)}
-                onChange={(radius) => set({ radius })}
-                step
-              />,
-            )}
-            {row(
-              'padding',
-              t('edit.padding'),
-              <PxInput
-                label={t('edit.padding')}
-                value={fields.padding}
-                invalid={!!fields.padding && !cssOf('padding', fields.padding)}
-                onChange={(padding) => set({ padding })}
-              />,
-            )}
-          </>
-        )}
-      </div>
+          {boxed && (
+            <>
+              {row(
+                'background',
+                t('edit.background'),
+                <ColorInput
+                  label={t('edit.background')}
+                  value={fields.background}
+                  onChange={(background) => set({ background })}
+                />,
+              )}
+              {row(
+                'radius',
+                t('edit.radius'),
+                <PxInput
+                  label={t('edit.radius')}
+                  value={fields.radius}
+                  invalid={!!fields.radius && !cssOf('radius', fields.radius)}
+                  onChange={(radius) => set({ radius })}
+                  step
+                />,
+              )}
+              {row(
+                'padding',
+                t('edit.padding'),
+                <PxInput
+                  label={t('edit.padding')}
+                  value={fields.padding}
+                  invalid={!!fields.padding && !cssOf('padding', fields.padding)}
+                  onChange={(padding) => set({ padding })}
+                />,
+              )}
+            </>
+          )}
+        </div>
+      </>
     )
   }
 
