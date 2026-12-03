@@ -9,7 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { CloudUploadIcon, DashboardSquare02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import { CloudUploadIcon, Layout3ColumnIcon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { BOARD_STATUS_DEFAULT_LIMIT, type BoardSectionId } from '@shared/board'
@@ -673,7 +673,7 @@ export function BoardContent({
       <div className="kb-body">
         {empty ? (
           <PaneEmpty
-            icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
+            icon={<PaneIcon icon={Layout3ColumnIcon} size={20} />}
             title={t('empty.title')}
             text={t('empty.text')}
           />
