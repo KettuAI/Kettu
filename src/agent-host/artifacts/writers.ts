@@ -40,8 +40,8 @@ function clipped(text: string | null): string | null {
 export class ArtifactWriters {
   private readonly streams = new Map<string, Streamed>()
   private calls = 0
-  /** Calls that failed lately, whose late reads place nothing. */
-  private readonly failed = new Set<string>()
+  /** Calls that ended lately, whose late reads place nothing. */
+  private readonly ended = new Set<string>()
   /** The newest read of each call, so an older one that finishes later places nothing. */
   private readonly reads = new Map<string, number>()
   private read = 0
@@ -67,8 +67,7 @@ export class ArtifactWriters {
       this.streams.delete(call)
       this.callBases.delete(call)
       this.reads.delete(call)
-      this.failed.add(call)
-      if (this.failed.size > 100) this.failed.delete(this.failed.values().next().value!)
+      this.end(call)
       const id = writeTarget(tool, partialJson(json).value)?.id
       const turn = this.deps.turn(sessionId)
       if (id && turn) this.deps.store.setWriting(id, turn, call, null)
@@ -113,9 +112,8 @@ export class ArtifactWriters {
       void this.place(sessionId, call, tool, input, false).finally(() => this.forget(call))
     }
     return (ok) => {
-      if (ok) return
-      this.failed.add(call)
-      this.deps.store.setWriting(target.id, turn, call, null)
+      this.end(call)
+      if (!ok) this.deps.store.setWriting(target.id, turn, call, null)
     }
   }
 
@@ -146,7 +144,7 @@ export class ArtifactWriters {
       const probe = writePlace(loaded.base, target)
       await loaded.read(probe.path)
       const { place, path } = writePlace(loaded.base, target)
-      if (this.failed.has(call) || this.reads.get(call) !== n) return
+      if (this.ended.has(call) || this.reads.get(call) !== n) return
       const writing: ArtifactWriting = {
         call,
         place,
@@ -159,6 +157,11 @@ export class ArtifactWriters {
     } catch (error) {
       this.deps.log('warn', `Could not tell where a write of ${target.id} lands: ${String(error)}`)
     }
+  }
+
+  private end(call: string): void {
+    this.ended.add(call)
+    if (this.ended.size > 100) this.ended.delete(this.ended.values().next().value!)
   }
 
   private forget(call: string): void {

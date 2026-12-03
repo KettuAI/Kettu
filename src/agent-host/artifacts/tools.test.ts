@@ -935,25 +935,21 @@ describe('where an agent is writing, as the viewers see it', () => {
     const id = await create({ html: '<p>hi</p>' })
     store.stopUsing('s1')
     await store.watch(id, 'port')
-    const { error } = await call('update_artifact', {
-      id,
-      base_version: 1,
-      edits: [{ old_text: 'not there', new_text: 'x' }],
-    })
-    expect(error).not.toBeNull()
-    await settled()
-    expect(latest()).toBeUndefined()
-    await call('update_artifact', {
-      id,
-      base_version: 1,
-      edits: [{ old_text: 'hi', new_text: 'hello' }],
-    })
+    const input = { id, base_version: 1, edits: [{ old_text: 'hi', new_text: 'hello' }] }
+    const settle = writers.called('s1', 'update_artifact', input)
     await settled()
     expect(latest()).toMatchObject({
       place: { kind: 'file', path: 'index.html' },
       text: null,
-      live: false,
+      live: true,
     })
+    settle(false)
+    await settled()
+    expect(latest()).toBeUndefined()
+    // A call that already landed gets no live place from a read that comes after it.
+    writers.called('s1', 'update_artifact', input)(true)
+    await settled()
+    expect(latest()).toBeUndefined()
   })
 })
 
