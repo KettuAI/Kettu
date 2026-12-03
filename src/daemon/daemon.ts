@@ -391,6 +391,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         name: settings.get().remote.name ?? os.hostname(),
         platform: process.platform,
         version: options.version,
+        service: options.env[SERVICE_ENV] === '1',
       }
     },
   }

@@ -2166,6 +2166,7 @@
         "updating": "正在经 SSH 更新到 {{version}}…",
         "waitingIdle": "正在等待活跃会话与终端结束后更新到 {{version}}",
         "failedTitle": "没能把 {{name}} 上的 Kettu 更新到 {{version}}",
+        "foreground": "{{name}} 上的 Kettu 正在前台运行且未安装服务，无法经 SSH 自动重启。请在那台机器上运行 <code>kettu update</code> 后重启 <code>kettu run</code>，或先停掉它再运行 <code>kettu service install</code>。",
         "confirmTitle": "把 {{name}} 上的 Kettu 更新到 {{version}}？",
         "confirmBody": "更新要重启 {{name}} 上的 Kettu，下面这些正在那里运行，会被停掉：",
         "confirm": "更新并重启"

@@ -248,6 +248,7 @@
     "otherInitiator": "Waiting for confirmation on {{initiator}} or {{name}}.",
     "updatedTo": "Updated to {{version}}",
     "failedGeneric": "Update failed",
+    "failedForeground": "Running in the foreground without a service · run kettu update and restart kettu run",
     "failedIsolated": "Skipped without interrupting other computers. Retry here anytime.",
     "selfFooter": "All remote computers are settled. Restarting this computer now won’t interrupt any remote update.",
     "skippedSummary": "{{count}} not included in Update all",
