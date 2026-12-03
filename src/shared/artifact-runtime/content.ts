@@ -20,10 +20,23 @@ export interface ContentRead {
   files: { path: string; size: number }[]
 }
 
+/** A picture a write adds: its path under images/ and its bytes in base64. */
+export interface ContentFile {
+  path: string
+  data: string
+}
+
 export interface ContentNamespace {
   read(version: number): Promise<ContentRead>
-  /** A new version of the user's with the content file's text, from `baseVersion`, the latest. */
-  write(baseVersion: number, text: string): Promise<{ version: number }>
+  /**
+   * A new version of the user's with the content file's text, from `baseVersion`, the latest;
+   * `files` adds new pictures under images/, their bytes in base64.
+   */
+  write(
+    baseVersion: number,
+    text: string,
+    files?: readonly ContentFile[],
+  ): Promise<{ version: number }>
 }
 
 /** The namespace `kettu.use('content')` gives, with the operations the host offers; frozen. */
@@ -35,9 +48,11 @@ export function contentNamespace(
   return Object.freeze({
     read: (version: number) =>
       transport.call(CONTENT_CAPABILITY, 'read', { version }) as Promise<ContentRead>,
-    write: (baseVersion: number, text: string) =>
-      transport.call(CONTENT_CAPABILITY, 'write', { baseVersion, text }) as Promise<{
-        version: number
-      }>,
+    write: (baseVersion: number, text: string, files?: readonly ContentFile[]) =>
+      transport.call(
+        CONTENT_CAPABILITY,
+        'write',
+        files?.length ? { baseVersion, text, files } : { baseVersion, text },
+      ) as Promise<{ version: number }>,
   })
 }

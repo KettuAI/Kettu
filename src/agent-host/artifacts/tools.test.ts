@@ -12,6 +12,7 @@ import { ArtifactWriters } from './writers'
 import type { PluginTemplate } from './plugin-templates'
 import { ArtifactTools, type Caller } from './tools'
 import { ArtifactTypes } from './types/registry'
+import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
 
 let dir: string
@@ -412,6 +413,69 @@ describe('the pieces an agent holds while its turn writes', () => {
       writeContent(store, types, { id, baseVersion: 2, text: deck('A2', 'B', 'C2') }),
     ).resolves.toEqual({ version: 3 })
   })
+  it("adds only new pictures under images/ with the user's content", async () => {
+    const types = new ArtifactTypes()
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const deck = (image?: string) =>
+      JSON.stringify({
+        slides: [
+          {
+            layout: 'blank',
+            ...(image && {
+              elements: [{ type: 'image', x: 10, y: 10, w: 100, h: 100, image }],
+            }),
+          },
+        ],
+      })
+    const { value } = await call('create_artifact_from_type', {
+      type: 'slides',
+      title: 'Deck',
+      files: [{ path: 'slides.json', content: deck() }],
+    })
+    const id = value.id as string
+    nextTurn()
+    const content = contentCapability({ store, types })
+    const ctx = {
+      artifactId: id,
+      project: null,
+      version: 1,
+      declared: ['content'],
+      client: 'desktop',
+      signal: new AbortController().signal,
+    }
+    const write = (version: number, text: string, files: unknown) =>
+      content.call(ctx, 'write', { baseVersion: version, text, files })
+
+    await expect(
+      write(1, deck('images/a.png'), [{ path: 'images/a.png', data: png.toString('base64') }]),
+    ).resolves.toEqual({ version: 2 })
+    const found = await store.get(id)
+    const file = found.files.find((f) => f.path === 'images/a.png')!
+    expect(Buffer.compare(await store.bytes(found, file), png)).toBe(0)
+
+    // A picture the version holds is never replaced, nor anything but a picture added.
+    await expect(
+      write(2, deck('images/a.png'), [{ path: 'images/a.png', data: png.toString('base64') }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/a.png'), [{ path: 'notes.txt', data: png.toString('base64') }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/b.png'), [
+        { path: 'images/b.png', data: Buffer.from('not a picture').toString('base64') },
+      ]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/b.png'), [{ path: 'images/b.png', data: 'not base64!' }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    // A deck naming a picture that is not there is refused as before.
+    await expect(write(2, deck('images/c.png'), [])).rejects.toMatchObject({ code: 'invalid' })
+    expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
   it('makes a sheet from workbook.json or a CSV, and refuses a workbook that does not fit', async () => {
     const made = await call('create_artifact_from_type', {
       type: 'sheet',

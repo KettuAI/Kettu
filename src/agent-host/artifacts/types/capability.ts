@@ -12,7 +12,8 @@ import {
 } from '../runtime/dispatcher'
 import { ArtifactError, type ArtifactStore } from '../store'
 import { ContentError, type ArtifactTypes } from './registry'
-import { ContentWriteError, writeContent } from './writes'
+import { INLINE_FILE_BYTES } from '@shared/artifact-files'
+import { CONTENT_WRITE_FILES, ContentWriteError, writeContent } from './writes'
 
 /** The text a write may carry, in UTF-16 units, before its bytes are counted. */
 const MAX_TEXT = 6 * 1024 * 1024
@@ -50,6 +51,33 @@ function fields(args: unknown, allowed: readonly string[]): Record<string, unkno
       throw new ContentCapabilityError('invalid', `Unknown argument ${key}`)
   }
   return args as Record<string, unknown>
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+/** A picture's base64, in characters, before its bytes are counted. */
+const MAX_BASE64 = Math.ceil(INLINE_FILE_BYTES / 3) * 4
+
+/** The pictures a write adds, as `{path, data}` with the bytes in base64. */
+function pictures(value: unknown): { path: string; data: Uint8Array }[] {
+  if (!Array.isArray(value) || value.length > CONTENT_WRITE_FILES) {
+    throw new ContentCapabilityError(
+      'invalid',
+      `files must be a list of at most ${CONTENT_WRITE_FILES} pictures`,
+    )
+  }
+  return value.map((item: unknown) => {
+    const o = fields(item, ['path', 'data'])
+    if (typeof o.path !== 'string' || o.path.length > 256) {
+      throw new ContentCapabilityError('invalid', 'A file path must be text')
+    }
+    if (typeof o.data !== 'string' || o.data.length % 4 !== 0 || !BASE64.test(o.data)) {
+      throw new ContentCapabilityError('invalid', 'A file must be given as base64')
+    }
+    if (o.data.length > MAX_BASE64) {
+      throw new ContentCapabilityError('too_large', `${o.path} may be at most 5 MiB`)
+    }
+    return { path: o.path, data: new Uint8Array(Buffer.from(o.data, 'base64')) }
+  })
 }
 
 function refusal(error: unknown): unknown {
@@ -97,11 +125,17 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
   }
 
   async function write(ctx: CapabilityContext, args: unknown): Promise<{ version: number }> {
-    const o = fields(args, ['baseVersion', 'text'])
+    const o = fields(args, ['baseVersion', 'text', 'files'])
     const baseVersion = version(o.baseVersion, 'baseVersion')
     if (typeof o.text !== 'string') throw new ContentCapabilityError('invalid', 'text must be text')
     if (o.text.length > MAX_TEXT) throw new ContentCapabilityError('too_large', 'text is too long')
-    return writeContent(store, types, { id: ctx.artifactId, baseVersion, text: o.text })
+    const files = o.files === undefined ? undefined : pictures(o.files)
+    return writeContent(store, types, {
+      id: ctx.artifactId,
+      baseVersion,
+      text: o.text,
+      ...(files && { files }),
+    })
   }
 
   return {
