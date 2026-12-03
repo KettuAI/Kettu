@@ -174,6 +174,23 @@ describe('computeTabRowFit', () => {
     // Room for 2 unselected tabs: 260 - 28 - 2 - 4 - 120 = 106 -> cap = 53 < 72
     expect(result).toEqual({ capPx: null, tight: true })
   })
+
+  it('accounts for horizontal strip padding reserved for inverted tab fillets', () => {
+    // Available for unselected: 340 - 28 - 0 - 0 - 18 - 110 = 184 -> 184 / 2 = 92px cap
+    const result = computeTabRowFit(
+      {
+        widths: [110, 140, 140],
+        selected: 0,
+        othersWidth: 28,
+        othersCount: 1,
+        headGap: 0,
+        rowGap: 0,
+        rowPadding: 18,
+      },
+      340,
+    )
+    expect(result).toEqual({ capPx: 92, tight: false })
+  })
 })
 
 describe('createTabRowFitController caching and re-measurement', () => {

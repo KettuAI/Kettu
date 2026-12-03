@@ -614,6 +614,20 @@
   --pane-you-ink: #0369a1;
   --pane-breath: 16%;
   --pane-breath-glow: 45%;
+  /* Browser-integrated side-panel and bottom-dock tab strip (well, seam, dividers and ink). */
+  --pane-tab-well: #ededef;
+  --pane-tab-hover: rgb(0 0 0 / 5.5%);
+  --pane-tab-hover-solid: #e3e3e6;
+  --pane-tab-divider: rgb(0 0 0 / 13%);
+  --pane-tab-seam: #e0e0e4;
+  --pane-tab-ink: var(--text-secondary);
+  --pane-tab-ink-active: var(--fill-ink);
+  --pane-tab-icon: #737378;
+  --pane-tab-icon-active: var(--text-primary);
+  --pane-tab-tool-hover: rgb(0 0 0 / 6.5%);
+  --pane-tab-x-hover: rgb(0 0 0 / 8%);
+  --pane-tab-active-shadow: 0 -0.5px 0 0 rgb(0 0 0 / 3%), 0 1px 2px 0 rgb(0 0 0 / 3%);
+  --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 16%), 0 0 0 1px var(--border-default);
 
   /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
   --shell-tray: #f4f4f4;
@@ -1144,6 +1158,19 @@
     --pane-you-ink: #a5e0fb;
     --pane-breath: 18%;
     --pane-breath-glow: 55%;
+    --pane-tab-well: #09090b;
+    --pane-tab-hover: rgb(255 255 255 / 6.5%);
+    --pane-tab-hover-solid: #18181b;
+    --pane-tab-divider: rgb(255 255 255 / 13%);
+    --pane-tab-seam: #26262b;
+    --pane-tab-ink: #9898a1;
+    --pane-tab-ink-active: #f2f2f5;
+    --pane-tab-icon: #7a7a84;
+    --pane-tab-icon-active: #dcdce2;
+    --pane-tab-tool-hover: rgb(255 255 255 / 8%);
+    --pane-tab-x-hover: rgb(255 255 255 / 11%);
+    --pane-tab-active-shadow: inset 0 1px 0 0 rgb(255 255 255 / 6%);
+    --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 48%), 0 0 0 1px var(--border-default);
 
     /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
     --shell-tray: #1d1d20;
@@ -1630,6 +1657,19 @@
   --pane-you-ink: #a5e0fb;
   --pane-breath: 18%;
   --pane-breath-glow: 55%;
+  --pane-tab-well: #09090b;
+  --pane-tab-hover: rgb(255 255 255 / 6.5%);
+  --pane-tab-hover-solid: #18181b;
+  --pane-tab-divider: rgb(255 255 255 / 13%);
+  --pane-tab-seam: #26262b;
+  --pane-tab-ink: #9898a1;
+  --pane-tab-ink-active: #f2f2f5;
+  --pane-tab-icon: #7a7a84;
+  --pane-tab-icon-active: #dcdce2;
+  --pane-tab-tool-hover: rgb(255 255 255 / 8%);
+  --pane-tab-x-hover: rgb(255 255 255 / 11%);
+  --pane-tab-active-shadow: inset 0 1px 0 0 rgb(255 255 255 / 6%);
+  --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 48%), 0 0 0 1px var(--border-default);
 
   /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
   --shell-tray: #1d1d20;
@@ -1826,6 +1866,19 @@
   --terminal-selection-tint: var(--selection);
   --pane-muted: var(--icon-default);
   --pane-live: var(--success);
+  --pane-tab-well: color-mix(in srgb, var(--bg-subtle) 85%, var(--bg-sidebar));
+  --pane-tab-hover: var(--bg-hover);
+  --pane-tab-hover-solid: color-mix(in srgb, var(--fill-ink) 5%, var(--pane-tab-well));
+  --pane-tab-divider: var(--border-default);
+  --pane-tab-seam: var(--border-subtle);
+  --pane-tab-ink: var(--text-secondary);
+  --pane-tab-ink-active: var(--text-primary);
+  --pane-tab-icon: var(--text-tertiary);
+  --pane-tab-icon-active: var(--text-primary);
+  --pane-tab-tool-hover: var(--bg-hover);
+  --pane-tab-x-hover: var(--bg-selected);
+  --pane-tab-active-shadow: none;
+  --pane-tab-drag-shadow: var(--elevation-float);
 
   --shell-tray: var(--bg-subtle);
   --shell-line-soft: color-mix(in srgb, var(--border-subtle) 66%, transparent);
