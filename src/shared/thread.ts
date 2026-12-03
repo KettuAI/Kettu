@@ -152,7 +152,7 @@ export interface SessionView {
    * background commands, or scheduled timers) while its prompt stays open.
    */
   waitingBackground?: boolean
-  /** Ephemeral: how fast the model writes, for an agent whose stream times its requests. */
+  /** How fast the model writes, for an agent whose stream times its requests. */
   speed?: OutputSpeed
   /** Latest main-thread request, used for real cache hit rate and usage details. */
   lastRequest?: LastRequest | null

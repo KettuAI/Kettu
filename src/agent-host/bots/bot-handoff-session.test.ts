@@ -56,6 +56,8 @@ function makeMemoryThreadStore() {
                 subagent: null,
                 context: null,
                 sideChat: null,
+                speed: null,
+                lastRequest: null,
               },
               entries: new Map<string, { pos: number; entry: ThreadEntry }>(),
             }

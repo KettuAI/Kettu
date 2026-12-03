@@ -147,7 +147,7 @@ export interface ModelRequestRaw {
   folded: boolean
 }
 
-/** The main thread's latest request as the stream reported it, kept only while the session is open. */
+/** The main thread's latest request as the stream reported it. */
 export interface LastRequest {
   /** When it went out. */
   at: number

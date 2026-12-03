@@ -14,6 +14,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isPending } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
+import type { LastRequest } from '@shared/model-requests'
+import type { OutputSpeed } from '@shared/output-speed'
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
 import { contentHash, contentPath } from '../artifacts/content'
 import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError } from './db'
@@ -315,6 +317,98 @@ describe('the thread database', () => {
     expect(changesStored({ context: undefined })).toBe(true)
     expect(storedSession(view({ context: { ...report, error: 'failed' } })).context).toBe(breakdown)
     expect(storedSession(view({})).context).toBeNull()
+  })
+
+  it('persists output speed and completed lastRequest across reopen and migrates older DB rows', () => {
+    const speed: OutputSpeed = {
+      last: { tokens: 240, ms: 2_000, approx: false, firstTokenMs: 350 },
+      recent: [
+        { rate: 95.5, approx: true },
+        { rate: 120, approx: false },
+      ],
+      turn: { since: 10_000, tokens: 240, ms: 2_000, requests: 1, approx: 0 },
+      session: { tokens: 431, ms: 4_000, requests: 2, approx: 1 },
+    }
+    const completed: LastRequest = {
+      at: 10_200,
+      input: 1_200,
+      cacheRead: 8_800,
+      cacheWrite: 0,
+      output: 240,
+      ms: 2_350,
+    }
+    const inFlight: LastRequest = {
+      at: 20_000,
+      input: 500,
+      cacheRead: 9_500,
+      cacheWrite: null,
+      output: null,
+      ms: null,
+    }
+
+    // Older SQLite database created before speed/lastRequest were persisted migrates cleanly.
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(15)} PRAGMA user_version = 15; COMMIT;`)
+    const legacySession = {
+      title: 'Legacy',
+      config: [],
+      commands: [],
+      usage: null,
+      subagent: null,
+    }
+    raw
+      .prepare(
+        'INSERT INTO threads (session_id, agent_id, acp_session_id, session_json, next_pos, updated_at) VALUES (?, ?, ?, ?, ?, 0)',
+      )
+      .run('legacy', 'pi', 'pi-old', JSON.stringify(legacySession), 0)
+    raw.close()
+
+    const db = open(file)
+    expect(db.page('legacy', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Legacy' })
+
+    db.write('s1', {
+      head,
+      session: { ...EMPTY_SESSION, speed, lastRequest: completed },
+      entries: [],
+    })
+    // Damaged speed / lastRequest and in-flight lastRequest (output === null) are dropped cleanly.
+    db.write('damaged', {
+      head,
+      session: {
+        ...EMPTY_SESSION,
+        title: 'Damaged',
+        speed: { last: { tokens: -1, ms: 0, approx: false, firstTokenMs: null }, recent: [] },
+        lastRequest: inFlight,
+      } as unknown as StoredSession,
+      entries: [],
+    })
+    db.close()
+
+    const again = open(file)
+    const restored = again.page('s1', null)!.session
+    expect(restored.speed).toEqual(speed)
+    expect(restored.lastRequest).toEqual(completed)
+    expect(again.page('damaged', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Damaged' })
+    expect(logs.filter((entry) => entry.level !== 'info')).toEqual([])
+    again.close()
+
+    // changesStored and storedSession ignore in-flight requests and preserve prior completed ones.
+    expect(changesStored({ speed })).toBe(true)
+    expect(changesStored({ speed: undefined })).toBe(true)
+    expect(changesStored({ lastRequest: completed })).toBe(true)
+    expect(changesStored({ lastRequest: inFlight })).toBe(false)
+    expect(changesStored({ lastRequest: null })).toBe(true)
+    expect(changesStored({ lastRequest: undefined })).toBe(true)
+
+    expect(storedSession(view({ speed, lastRequest: completed }))).toMatchObject({
+      speed,
+      lastRequest: completed,
+    })
+    expect(storedSession(view({ lastRequest: inFlight })).lastRequest).toBeNull()
+    expect(storedSession(view({ lastRequest: inFlight }), completed).lastRequest).toEqual(completed)
+    expect(storedSession(view({ lastRequest: null }), completed).lastRequest).toBeNull()
   })
 
   it('strips transient pending mode switches from stored config options', () => {

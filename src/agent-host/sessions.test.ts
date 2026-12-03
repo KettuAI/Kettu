@@ -929,6 +929,8 @@ describe('answering a problem report', () => {
       subagent: null,
       context: null,
       sideChat: null,
+      speed: null,
+      lastRequest: null,
     },
     entries: [
       {
@@ -11334,5 +11336,269 @@ describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
 
     expect(newSession).toHaveBeenCalledTimes(2)
     expect(created.id).not.toBe(prep.id)
+  })
+})
+
+describe('persisted output speed and lastRequest (#3850)', () => {
+  it('persists output speed and completed lastRequest in SQLite across restart, preserves prior lastRequest mid-stream, and clears them on compaction and takeover', async () => {
+    const repo = path.join(dir, 'repo-metrics-persist')
+    await mkdir(repo, { recursive: true })
+
+    const dbFile = path.join(dir, 'threads.db')
+    const db = ThreadDb.open(
+      dbFile,
+      () => {},
+      () => Date.now(),
+    )
+    const threads: Partial<ThreadStore> = {
+      page: async (sessionId, before, from, images) =>
+        db.page(sessionId, before ?? null, from, images),
+      tail: async (sessionId, from, images) => db.tail(sessionId, from, images),
+      load: async (sessionId) => db.load(sessionId),
+      write: async (sessionId, change) => db.write(sessionId, change),
+      origins: async (sessionId) => db.origins(sessionId),
+      putOrigin: async (sessionId, origin) => db.putOrigin(sessionId, origin),
+    }
+
+    const speedTurn1 = {
+      last: { tokens: 200, ms: 2_000, approx: false, firstTokenMs: 300 },
+      recent: [{ rate: 100, approx: false }],
+      turn: { since: 1_000, tokens: 200, ms: 2_000, requests: 1, approx: 0 },
+      session: { tokens: 200, ms: 2_000, requests: 1, approx: 0 },
+    }
+    const lastRequestTurn1 = {
+      at: 1_000,
+      input: 1_000,
+      cacheRead: 9_000,
+      cacheWrite: 0,
+      output: 200,
+      ms: 2_300,
+    }
+    const speedTurn2 = {
+      last: { tokens: 300, ms: 2_000, approx: false, firstTokenMs: 250 },
+      recent: [
+        { rate: 100, approx: false },
+        { rate: 150, approx: false },
+      ],
+      turn: { since: 5_000, tokens: 300, ms: 2_000, requests: 1, approx: 0 },
+      session: { tokens: 500, ms: 4_000, requests: 2, approx: 0 },
+    }
+    const lastRequestTurn2 = {
+      at: 5_000,
+      input: 500,
+      cacheRead: 9_500,
+      cacheWrite: 0,
+      output: 300,
+      ms: 2_250,
+    }
+
+    let target: SessionTarget | null = null
+    let turn = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: (_id: string, next: SessionTarget) => {
+        target = next
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'pi-metrics-1', config: [] }),
+      resumeSession: async () => ({ sessionId: 'pi-metrics-1', config: [] }),
+      closeSession: async () => {},
+      prompt: async () => {
+        turn += 1
+        if (turn === 1) {
+          target!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'a:1',
+                  markdown: 'First reply',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+              {
+                op: 'session.update',
+                changes: {
+                  usage: { used: 10_200, size: 200_000, cost: null, tokens: null },
+                  speed: speedTurn1,
+                  lastRequest: lastRequestTurn1,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }
+        if (turn === 2) {
+          // Verify fill() restored Turn 1 speed and lastRequest before Turn 2 runs.
+          expect(target!.context().thread.session.speed).toEqual(speedTurn1)
+          expect(target!.context().thread.session.lastRequest).toEqual(lastRequestTurn1)
+          // Emit an in-flight request (output: null) and verify checkpoint keeps Turn 1's completed request.
+          target!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'a:2',
+                  markdown: 'Streaming',
+                  attachments: [],
+                  streaming: true,
+                },
+              },
+              {
+                op: 'session.update',
+                changes: {
+                  usage: { used: 10_500, size: 200_000, cost: null, tokens: null },
+                  lastRequest: {
+                    at: 5_000,
+                    input: 500,
+                    cacheRead: 9_500,
+                    cacheWrite: 0,
+                    output: null,
+                    ms: null,
+                  },
+                },
+              },
+            ],
+            effects: [],
+          })
+          await new Promise((resolve) => setTimeout(resolve, 40))
+          expect(db.page(createdId, null)?.session.lastRequest).toEqual(lastRequestTurn1)
+
+          target!.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  speed: speedTurn2,
+                  lastRequest: lastRequestTurn2,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }
+        if (turn === 3) {
+          // Turn 3: compaction clears lastRequest while keeping speed.
+          target!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: { kind: 'compaction', id: 'c:1', status: 'completed', summary: 'Compacted' },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }
+        // Turn 4 (after agent switch): returns with no speed/lastRequest to verify takeover cleared them.
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: (agentId: AgentId) => (agentId === 'pi' ? 'Pi' : 'Codex'),
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    let createdId = ''
+    try {
+      const first = manager({}, { agents, threads, timings: { checkpointMs: 10 } })
+      await first.sessions.load()
+      const created = await first.sessions.create({
+        agentId: 'pi',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Turn 1' }],
+      })
+      createdId = created.id
+      await vi.waitFor(async () => {
+        const snap = await first.sessions.snapshot(createdId)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.session.speed).toEqual(speedTurn1)
+        expect(snap.session.lastRequest).toEqual(lastRequestTurn1)
+      })
+      first.sessions.shutdown()
+      await first.sessions.flush()
+
+      // Simulate restart with a fresh SessionManager reading from the same SQLite ThreadDb.
+      const second = manager({}, { agents, threads, timings: { checkpointMs: 10 } })
+      await second.sessions.load()
+      const reopened = await second.sessions.open(createdId)
+      expect(reopened.session.status).toBe('closed')
+      expect(reopened.session.speed).toEqual(speedTurn1)
+      expect(reopened.session.lastRequest).toEqual(lastRequestTurn1)
+
+      // Reviving and sending Turn 2 preserves prior metrics, skips in-flight writes, and persists updated metrics.
+      await second.sessions.prompt(createdId, [{ type: 'text', text: 'Turn 2' }])
+      await vi.waitFor(async () => {
+        const snap = await second.sessions.snapshot(createdId)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.session.speed).toEqual(speedTurn2)
+        expect(snap.session.lastRequest).toEqual(lastRequestTurn2)
+      })
+      await vi.waitFor(() => {
+        const stored = db.page(createdId, null)?.session
+        expect(stored?.speed).toEqual(speedTurn2)
+        expect(stored?.lastRequest).toEqual(lastRequestTurn2)
+      })
+
+      // Compaction clears persisted lastRequest while keeping speed.
+      await second.sessions.prompt(createdId, [{ type: 'text', text: '/compact' }])
+      await vi.waitFor(() => {
+        const stored = db.page(createdId, null)?.session
+        expect(stored?.lastRequest).toBeNull()
+        expect(stored?.speed).toEqual(speedTurn2)
+      })
+
+      // Switching agents clears both persisted speed and lastRequest.
+      await second.sessions.switchAgent({
+        sessionId: createdId,
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'Continue with Codex' }],
+      })
+      await vi.waitFor(async () => {
+        const snap = await second.sessions.snapshot(createdId)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.session.speed).toBeUndefined()
+        expect(snap.session.lastRequest).toBeUndefined()
+      })
+      await vi.waitFor(() => {
+        const stored = db.page(createdId, null)?.session
+        expect(stored?.speed).toBeNull()
+        expect(stored?.lastRequest).toBeNull()
+      })
+      second.sessions.shutdown()
+      await second.sessions.flush()
+    } finally {
+      db.close()
+    }
   })
 })
