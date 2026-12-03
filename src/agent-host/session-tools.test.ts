@@ -1,3 +1,5 @@
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   AgentOptions,
@@ -6,6 +8,8 @@ import type {
   RunningWork,
   SessionUsageItem,
 } from '@shared/agent-host'
+import type { BotHostTarget } from '@shared/bots'
+import type { HostBridgeTarget } from '@shared/host-dispatch'
 import {
   DEFAULT_STARTED_LIMITS,
   DEFAULT_UNARCHIVED_CHILD_LIMIT,
@@ -16,6 +20,7 @@ import type { Caller } from './artifacts/tools'
 import { threadTurns, type RenderedTurn } from './carried-context'
 import {
   canStop,
+  SESSION_TOOLS,
   SessionTools,
   sessionToolsForRole,
   sliceReply,
@@ -2425,5 +2430,362 @@ describe("a Bot's reach into the user's sessions", () => {
     const out = await t.call(botCaller, 'list_sessions', { project: '*' })
     const ids = (out.structuredContent as { sessions: { id: string }[] }).sessions.map((s) => s.id)
     expect(ids.sort()).toEqual(['bot-main', 'mine', 'sub', 'user-a'])
+  })
+})
+
+describe('SESSION_TOOLS outputSchema validation', () => {
+  const schemaValidator = new AjvJsonSchemaValidator()
+  const validators = new Map(
+    SESSION_TOOLS.map((tool) => [
+      tool.name,
+      schemaValidator.getValidator(tool.outputSchema as Record<string, unknown>),
+    ]),
+  )
+
+  function expectValidOutput(toolName: string, out: CallToolResult): void {
+    const validate = validators.get(toolName)
+    expect(validate, `missing outputSchema validator for ${toolName}`).toBeDefined()
+    expect(out.structuredContent, `missing structuredContent for ${toolName}`).toBeDefined()
+    const check = validate!(out.structuredContent)
+    expect(check.errorMessage, `${toolName}: ${check.errorMessage}`).toBeUndefined()
+    expect(check.valid).toBe(true)
+  }
+
+  it('validates send_message structured output for sent, steered, interrupted, queued, remote, Bot-sent, and errors', async () => {
+    for (const [delivery, now] of [
+      [{ delivered: 'sent' }, false],
+      [{ delivered: 'steered' }, true],
+      [{ delivered: 'interrupted' }, true],
+      [{ delivered: 'queued' }, false],
+      [{ delivered: 'queued', reason: 'its turn was ending' }, true],
+    ] as [ToolDelivery, boolean][]) {
+      const { tools: t } = tools(delivery)
+      const out = await t.call(caller, 'send_message', { id: 'started', text: 'hello', now })
+      expect(out.isError).toBeUndefined()
+      expectValidOutput('send_message', out)
+    }
+
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'remote-1',
+      name: 'Build Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 1 },
+    }
+    const remoteDeliveries: ToolDelivery[] = [
+      { delivered: 'sent' },
+      { delivered: 'queued', reason: 'waiting for turn end' },
+    ]
+    const sendRemoteFromTool = vi.fn(async () => remoteDeliveries.shift() ?? { delivered: 'sent' })
+    const remoteSessions: ToolSession[] = [
+      { ...session('bot-main', null), projectPath: '/bot', origin: 'bot_main', botId: 'b1' },
+      { ...session('user-a', null), projectPath: '/granted', origin: 'user', botId: null },
+      session('starter', null),
+    ]
+    const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({
+      delivered: 'sent',
+    }))
+    const t = new SessionTools({
+      info: (id: string) => remoteSessions.find((s) => s.id === id) ?? null,
+      name: () => 'Starter',
+      starterRank: () => 4,
+      send: async () => ({ delivered: 'sent' }),
+      sendFromBot,
+      botIdOfSession: (id: string) => remoteSessions.find((s) => s.id === id)?.botId ?? null,
+      botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
+        target.projectPath === '/granted' ? 'commands' : null,
+      botSender: () => ({ name: 'Dev' }),
+      dispatcher: {
+        resolveHost: async () => remoteHost,
+        sendRemoteFromTool,
+        inspectRemoteSession: async () => ({
+          summary: {
+            id: 'remote-user',
+            title: 'Remote user session',
+            agentId: 'codex',
+            status: 'ready',
+            updatedAt: 0,
+            createdAt: 0,
+            parentId: null,
+            archivedAt: null,
+            projectPath: '/granted',
+            origin: 'user',
+          },
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }),
+        isRemoteStartedBy: () => false,
+      },
+    } as unknown as SessionToolsDeps)
+
+    const remoteSent = await t.call(caller, 'send_message', {
+      id: 'remote-s1',
+      host: 'remote-1',
+      text: 'run build',
+    })
+    expect(remoteSent.isError).toBeUndefined()
+    expectValidOutput('send_message', remoteSent)
+
+    const remoteQueued = await t.call(caller, 'send_message', {
+      id: 'remote-s1',
+      host: 'remote-1',
+      text: 'run build',
+      now: true,
+    })
+    expect(remoteQueued.isError).toBeUndefined()
+    expectValidOutput('send_message', remoteQueued)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: '/bot' }
+    const botSent = await t.call(botCaller, 'send_message', { id: 'user-a', text: 'check status' })
+    expect(botSent.isError).toBeUndefined()
+    expectValidOutput('send_message', botSent)
+
+    sendFromBot.mockResolvedValueOnce({ delivered: 'queued' })
+    const botUrgentQueued = await t.call(botCaller, 'send_message', {
+      id: 'user-a',
+      text: 'check now',
+      now: true,
+    })
+    expect(botUrgentQueued.isError).toBeUndefined()
+    expectValidOutput('send_message', botUrgentQueued)
+
+    const botRemoteSent = await t.call(botCaller, 'send_message', {
+      id: 'remote-user',
+      host: 'remote-1',
+      text: 'ping',
+    })
+    expect(botRemoteSent.isError).toBeUndefined()
+    expectValidOutput('send_message', botRemoteSent)
+
+    const selfErr = await t.call(caller, 'send_message', { id: 'starter', text: 'loop' })
+    expect(selfErr.isError).toBe(true)
+    expectValidOutput('send_message', selfErr)
+  })
+
+  it('validates list_targets structured output for normal and Bot callers', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      projectPath: '/bot',
+      origin: 'bot_main',
+      botId: 'b1',
+    }
+    const botTargets: BotHostTarget[] = [
+      {
+        hostId: null,
+        name: 'This computer',
+        platform: 'darwin',
+        online: true,
+        self: true,
+        projects: [{ path: '/repo', name: 'repo' }],
+        extraFolders: [
+          { path: '/docs/notes', name: 'notes', access: 'read' },
+          { path: '/data/logs', name: 'logs', access: 'write' },
+        ],
+        agents: [
+          { id: 'codex', name: 'Codex', ready: true, mcp: true },
+          { id: 'claude-code', name: 'Claude Code', ready: false, mcp: true },
+        ],
+        load: { cpuPct: null, memPct: null, workingSessions: 1 },
+      },
+    ]
+    const t = new SessionTools({
+      info: (id: string) =>
+        id === 'bot-main' ? botMain : id === 'starter' ? session('starter', null) : null,
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'b1' : null),
+      botTargets: async () => botTargets,
+    } as unknown as SessionToolsDeps)
+
+    const normalOut = await t.call(caller, 'list_targets', {})
+    expect(normalOut.isError).toBeUndefined()
+    expectValidOutput('list_targets', normalOut)
+
+    const botOut = await t.call({ sessionId: 'bot-main', project: '/bot' }, 'list_targets', {})
+    expect(botOut.isError).toBeUndefined()
+    expectValidOutput('list_targets', botOut)
+  })
+
+  it('validates list_agents structured output including service_tiers with descriptions', async () => {
+    const optionsWithSpeed: AgentOptions = {
+      agentId: 'codex',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gpt-5.4',
+          choices: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+        },
+        {
+          id: 'fast-mode',
+          name: 'Fast mode',
+          description: 'Uses faster inference tier',
+          category: 'model_config',
+          type: 'boolean',
+          value: false,
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 0,
+    }
+    const t = new SessionTools({
+      info: () => session('starter', null),
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      agentOptions: () => optionsWithSpeed,
+      readOptions: async () => {},
+      roles: async () => [
+        {
+          ref: 'reviewer',
+          title: 'Reviewer',
+          description: 'Reviews changes',
+          suggests: { agent: 'codex', model: 'gpt-5.4' },
+          origin: 'user',
+        } as unknown as KettuRole,
+      ],
+    } as unknown as SessionToolsDeps)
+
+    const out = await t.call(caller, 'list_agents', {})
+    expect(out.isError).toBeUndefined()
+    expectValidOutput('list_agents', out)
+  })
+
+  it('validates remaining SESSION_TOOLS structured outputs against their declared outputSchemas', async () => {
+    const startedChild: ToolSession = { ...session('child-1', 'starter'), status: 'ready' }
+    const idleChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
+      ...session(`idle-${idx + 1}`, 'starter'),
+      status: 'ready' as const,
+      updatedAt: 1_000 + idx,
+    }))
+    const allSessions: ToolSession[] = [session('starter', null), startedChild]
+    const lastReplies = new Map<string, string | null>([
+      ['starter', null],
+      ['child-1', 'short reply'],
+    ])
+    const t = new SessionTools({
+      info: (id: string) => allSessions.find((s) => s.id === id) ?? null,
+      list: () => allSessions,
+      lastReply: async (id: string) => lastReplies.get(id) ?? null,
+      history: async (): Promise<RenderedTurn[]> => [
+        {
+          number: 1,
+          agentId: 'codex',
+          user: 'hello',
+          assistant: 'world',
+        },
+      ],
+      rename: (id: string, nextTitle: string) => {
+        const target = allSessions.find((s) => s.id === id)
+        if (target) target.title = nextTitle
+      },
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      start: async () => 'child-1',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: { id: 'gpt-5.4', name: 'GPT-5.4' }, effort: null }),
+      held: () => false,
+      stop: async (): Promise<ToolStopResult> => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      usages: async (): Promise<SessionUsageItem[]> => [
+        { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
+      ],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Starter',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => ({ id: 'agent-full-access', name: 'Full access' }),
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      now: () => 1_700_000_000_000,
+    } as unknown as SessionToolsDeps)
+
+    expectValidOutput('list_sessions', await t.call(caller, 'list_sessions', {}))
+    expectValidOutput('get_session', await t.call(caller, 'get_session', { id: 'starter' }))
+    expectValidOutput('get_session', await t.call(caller, 'get_session', { id: 'child-1' }))
+    expectValidOutput(
+      'get_session',
+      await t.call(caller, 'get_session', { id: 'child-1', reply_limit: 5 }),
+    )
+    expectValidOutput(
+      'rename_session',
+      await t.call(caller, 'rename_session', { id: 'child-1', title: 'Renamed child' }),
+    )
+    expectValidOutput('archive_session', await t.call(caller, 'archive_session', {}))
+    expectValidOutput('archive_session', await t.call(caller, 'archive_session', { id: 'child-1' }))
+    expectValidOutput('start_session', await t.call(caller, 'start_session', { prompt: 'work' }))
+    expectValidOutput(
+      'read_session_history',
+      await t.call(caller, 'read_session_history', { id: 'child-1' }),
+    )
+    expectValidOutput('stop_session', await t.call(caller, 'stop_session', { id: 'child-1' }))
+
+    // Unarchived child limit error matches UNARCHIVED_LIMIT_ERROR branch of start_session.
+    const limited = new SessionTools({
+      info: (id: string) =>
+        id === 'starter'
+          ? session('starter', null)
+          : (idleChildren.find((c) => c.id === id) ?? null),
+      started: () => idleChildren,
+      usages: async (): Promise<SessionUsageItem[]> => [
+        { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
+      ],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      now: () => 1_700_000_000_000,
+    } as unknown as SessionToolsDeps)
+    const limitErr = await limited.call(caller, 'start_session', { prompt: 'another' })
+    expect(limitErr.isError).toBe(true)
+    expectValidOutput('start_session', limitErr)
   })
 })
