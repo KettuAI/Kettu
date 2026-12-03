@@ -2186,6 +2186,7 @@
         "updating": "Updating to {{version}} over SSH…",
         "waitingIdle": "Will update to {{version}} once running sessions and terminals finish",
         "failedTitle": "Could not update Kettu on {{name}} to {{version}}",
+        "foreground": "Kettu on {{name}} is running in the foreground without a service, so it cannot be restarted over SSH. Run <code>kettu update</code> there and restart <code>kettu run</code>, or stop it and run <code>kettu service install</code>.",
         "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
         "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",
         "confirm": "Update and restart"

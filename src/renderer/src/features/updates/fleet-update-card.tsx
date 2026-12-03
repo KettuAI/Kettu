@@ -720,7 +720,9 @@ function FleetNodeRow({
             <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-danger" />
             <div className="min-w-0 flex-1">
               <div className="font-medium text-(--shell-ink)">
-                {node.error || t('fleet.failedGeneric')}
+                {node.error === 'update_foreground'
+                  ? t('fleet.failedForeground')
+                  : node.error || t('fleet.failedGeneric')}
               </div>
               <div className="mt-0.5 text-secondary">{t('fleet.failedIsolated')}</div>
             </div>

@@ -2371,11 +2371,17 @@ class SshAdding {
     const unsupported = unsupportedSystem(setup.report.system)
     if (unsupported) return this.fail('ssh_unsupported', unsupported)
     const installed = setup.report.version
-    if (installed === null || compareVersions(installed, wanted) < 0) {
+    const running = setup.report.host?.version ?? null
+    const older =
+      installed === null ||
+      compareVersions(installed, wanted) < 0 ||
+      (running !== null && compareVersions(running, wanted) < 0)
+    // A daemon running in the foreground cannot be restarted over SSH, so connect to it as it is.
+    if (older && !(setup.report.service === false && setup.report.host !== null)) {
       this.say(
         installed === null
           ? { state: 'ssh', step: 'installing', version: wanted }
-          : { state: 'ssh', step: 'updating', from: installed, to: wanted },
+          : { state: 'ssh', step: 'updating', from: running ?? installed, to: wanted },
       )
       let script: string
       try {
@@ -2644,7 +2650,14 @@ class SshManaging {
     if (unsupported) return failure('ssh_unsupported', unsupported)
     if (report.host && report.host.publicKey !== this.host.publicKey) return failure('other_host')
     const installed = report.version
-    if (installed === null || compareVersions(installed, wanted) < 0) {
+    const running = report.host?.version ?? null
+    const needsInstall =
+      installed === null ||
+      compareVersions(installed, wanted) < 0 ||
+      (running !== null && compareVersions(running, wanted) < 0)
+    if (needsInstall) {
+      // Aligned with DaemonUpdater: a foreground daemon without a service cannot be restarted over SSH.
+      if (report.service === false) return failure('update_foreground')
       let script: string
       try {
         script = await this.client.installScript(wanted, this.signal)

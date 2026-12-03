@@ -201,6 +201,8 @@ export interface SshSetup {
   version: string
   /** The port it takes channels from SSH on, on 127.0.0.1 alone. */
   port: number
+  /** Whether the daemon runs under its installed service, not in the foreground. */
+  service?: boolean
 }
 
 /** What the daemon tells a connection unasked. */
