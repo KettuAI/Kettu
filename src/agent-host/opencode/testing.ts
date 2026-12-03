@@ -202,6 +202,7 @@ export class FakeServer {
     this.on('GET', /^\/api\/command\?/, () => ({
       data: [{ name: 'review', description: 'review' }],
     }))
+    this.on('GET', /^\/api\/skill\?/, () => ({ data: [] }))
     this.on('POST', /^\/api\/session$/, () => ({ data: this.info(`ses_${++this.sessions}`) }))
     this.on('GET', /^\/api\/session\/active$/, () => ({ data: {} }))
     this.on('GET', /^\/api\/session\/[^/]+$/, ({ path }) => ({

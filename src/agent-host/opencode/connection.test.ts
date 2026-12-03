@@ -15,6 +15,7 @@ import {
   OpenCodeConnection,
   formElicitation,
   mcpConfig,
+  mentionedSkillIds,
   parseCommand,
   promptInput,
   questionAnswer,
@@ -238,6 +239,80 @@ describe('options', () => {
       { name: 'review', description: 'Review' },
       { name: 'ship', description: 'Ship' },
       { name: 'compact', description: expect.any(String) },
+    ])
+  })
+
+  it('lists OpenCode skills as stackable slash commands without duplicating commands', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/skill\?/, () => ({
+      data: [
+        {
+          id: 'aws',
+          name: 'AWS',
+          description: 'AWS\n  observability ',
+          path: '/home/u/.agents/skills/aws/SKILL.md',
+          content: 'skill-body-never-logged',
+        },
+        { id: 'review', name: 'review', description: 'Shadowed by /api/command' },
+        { id: 'compact', name: 'compact', description: 'Shadowed by compact' },
+        { id: 'aws', name: 'aws', description: 'Duplicate skill' },
+        { id: 'bad skill', name: 'bad', description: 'Whitespace id ignored' },
+        { id: '', name: 'empty', description: 'Empty id ignored' },
+        { id: 'security-audit', name: 'security-audit' },
+      ],
+    }))
+    const { thread } = await session(setup)
+    expect(thread.state.session.commands).toEqual([
+      { name: 'review', description: 'review' },
+      { name: 'compact', description: expect.any(String) },
+      { name: 'aws', description: 'AWS observability', kind: 'skill' },
+      { name: 'security-audit', description: '', kind: 'skill' },
+    ])
+    expect(JSON.stringify(setup.traffic)).not.toContain('skill-body-never-logged')
+  })
+
+  it('keeps listing commands when /api/skill is unavailable', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/skill\?/, () => {
+      throw new ServerError(404, null, 'Not Found')
+    })
+    const { thread } = await session(setup)
+    expect(thread.state.session.commands.map((command) => command.name)).toEqual([
+      'review',
+      'compact',
+    ])
+  })
+
+  it('republishes session commands when OpenCode emits skill.updated', async () => {
+    const setup = await connect()
+    let phase = 1
+    setup.server.on('GET', /^\/api\/skill\?/, () => ({
+      data:
+        phase === 1
+          ? [{ id: 'aws', name: 'aws', description: 'AWS' }]
+          : [
+              { id: 'aws', name: 'aws', description: 'AWS' },
+              { id: 'code-review', name: 'code-review', description: 'Review changes' },
+            ],
+    }))
+    const { thread } = await session(setup)
+    expect(thread.state.session.commands.map((command) => command.name)).toEqual([
+      'review',
+      'compact',
+      'aws',
+    ])
+    phase = 2
+    setup.server.push({
+      type: 'skill.updated',
+      location: { directory: CWD },
+      data: {},
+    })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(thread.state.session.commands).toEqual([
+      { name: 'review', description: 'review' },
+      { name: 'compact', description: expect.any(String) },
+      { name: 'aws', description: 'AWS', kind: 'skill' },
+      { name: 'code-review', description: 'Review changes', kind: 'skill' },
     ])
   })
 
@@ -684,6 +759,122 @@ describe('a turn', () => {
     expect(parseCommand('/review')).toEqual({ name: 'review', text: '' })
     expect(parseCommand('a /review')).toBeNull()
   })
+
+  it('attaches referenced OpenCode skills to prompts and commands while respecting command precedence', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/skill\?/, () => ({
+      data: [
+        { id: 'aws', name: 'AWS', description: 'AWS observability' },
+        { id: 'code-review', name: 'code-review', description: 'Review code' },
+        { id: 'security-audit', name: 'security-audit', description: 'Audit security' },
+        { id: 'review', name: 'review', description: 'Shadowed by /api/command' },
+      ],
+    }))
+    const { id } = await session(setup)
+    const run = async (blocks: Parameters<OpenCodeConnection['prompt']>[1]): Promise<void> => {
+      void setup.connection.prompt(id, blocks).catch(() => {})
+      await settle()
+      setup.server.push(
+        { type: 'session.execution.started', data: { sessionID: id } },
+        { type: 'session.execution.succeeded', data: { sessionID: id } },
+      )
+      await settle()
+    }
+    await run(text('/aws check the logs'))
+    await run(text('/code-review Inspect auth and apply /security-audit checks'))
+    await run([
+      { type: 'text', text: 'Check /aws screenshot' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    ])
+    await run(text('/review check auth with /security-audit'))
+    await run(text('Check /work/app/aws/config.ts and https://example.com/aws'))
+    expect(setup.server.posts(/\/(command|prompt)$/).map((sent) => [sent.path, sent.body])).toEqual(
+      [
+        [`/api/session/${id}/prompt`, { text: '/aws check the logs', skills: [{ id: 'aws' }] }],
+        [
+          `/api/session/${id}/prompt`,
+          {
+            text: '/code-review Inspect auth and apply /security-audit checks',
+            skills: [{ id: 'code-review' }, { id: 'security-audit' }],
+          },
+        ],
+        [
+          `/api/session/${id}/prompt`,
+          {
+            text: 'Check /aws screenshot',
+            files: [
+              { uri: 'data:image/png;base64,AAAA', name: 'image.png', source: { type: 'inline' } },
+            ],
+            skills: [{ id: 'aws' }],
+          },
+        ],
+        [
+          `/api/session/${id}/command`,
+          {
+            name: 'review',
+            text: 'check auth with /security-audit',
+            skills: [{ id: 'security-audit' }],
+          },
+        ],
+        [
+          `/api/session/${id}/prompt`,
+          { text: 'Check /work/app/aws/config.ts and https://example.com/aws' },
+        ],
+      ],
+    )
+    expect(
+      mentionedSkillIds(
+        'Please use /code-review and /code and /review and /compact',
+        [{ id: 'code' }, { id: 'code-review' }, { id: 'review' }, { id: 'compact' }],
+        [{ name: 'review' }],
+      ),
+    ).toEqual(['code-review', 'code'])
+  })
+
+  it('drops a skill removed since the offer was cached when OpenCode rejects it as missing', async () => {
+    const setup = await connect()
+    let hasAws = true
+    setup.server.on('GET', /^\/api\/skill\?/, () => ({
+      data: hasAws
+        ? [
+            { id: 'aws', name: 'aws', description: 'AWS' },
+            { id: 'lint', name: 'lint', description: 'Lint' },
+          ]
+        : [{ id: 'lint', name: 'lint', description: 'Lint' }],
+    }))
+    const { id } = await session(setup)
+    hasAws = false
+    let tries = 0
+    setup.server.on('POST', /\/prompt$/, () => {
+      if (tries++ === 0) throw new ServerError(404, 'SkillNotFoundError', 'Skill not found: aws')
+      return { data: {} }
+    })
+    void setup.connection.prompt(id, text('/aws and /lint')).catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(setup.server.posts(/\/prompt$/).map((sent) => sent.body)).toEqual([
+      { text: '/aws and /lint', skills: [{ id: 'aws' }, { id: 'lint' }] },
+      { text: '/aws and /lint', skills: [{ id: 'lint' }] },
+    ])
+  })
+
+  it('does not attach skills from hidden sessions or prepended Kettu instructions', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/skill\?/, () => ({
+      data: [{ id: 'aws', name: 'aws', description: 'AWS' }],
+    }))
+    setup.server.on('PUT', /\/instructions\/entries\//, () => {
+      throw new ServerError(404, null, 'Not Found')
+    })
+    const hidden = await setup.connection.newSession(CWD, { hidden: 'titles' })
+    void setup.connection.prompt(hidden.sessionId, text('Title for: /aws logs')).catch(() => {})
+    const { id } = await session(setup, { memory: { text: 'Mention /aws in memory' } })
+    void setup.connection.prompt(id, text('hello')).catch(() => {})
+    await settle()
+    expect(setup.server.posts(/\/prompt$/).map((sent) => sent.body)).toEqual([
+      { text: 'Title for: /aws logs' },
+      { text: '<kettu-guide>\nMention /aws in memory\n</kettu-guide>\n\nhello' },
+    ])
+  })
 })
 
 describe('a command that starts no turn', () => {
@@ -816,6 +1007,23 @@ describe('steering', () => {
     })
     // A command is a turn of its own.
     expect(await setup.connection.steer(id, text('/compact'))).toBe('promptRequired')
+  })
+
+  it('attaches inline skills when steering a running turn', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/skill\?/, () => ({
+      data: [{ id: 'aws', name: 'aws', description: 'AWS' }],
+    }))
+    const { id } = await session(setup)
+    void setup.connection.prompt(id, text('work')).catch(() => {})
+    await settle()
+    setup.server.push({ type: 'session.execution.started', data: { sessionID: id } })
+    expect(await setup.connection.steer(id, text('also apply /aws'))).toBe('injected')
+    expect(setup.server.posts(/\/prompt$/).at(-1)!.body).toEqual({
+      text: 'also apply /aws',
+      skills: [{ id: 'aws' }],
+      delivery: 'steer',
+    })
   })
 })
 
