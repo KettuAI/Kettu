@@ -134,7 +134,7 @@ export function Clamp({
       <div
         ref={ref}
         className={cn(
-          'relative overflow-hidden transition-[max-height] duration-(--duration-base) ease-out-expo motion-reduce:transition-none',
+          'relative min-w-0 overflow-hidden transition-[max-height] duration-(--duration-base) ease-out-expo motion-reduce:transition-none',
           clamped && 'mask-b-from-[calc(100%-56px)] mask-b-to-100%',
           className,
         )}

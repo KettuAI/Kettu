@@ -89,7 +89,7 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     <div
       data-selectable=""
       data-thought-view-mode={showingTranslation ? 'translation' : 'original'}
-      className={cn('text-muted-foreground', className)}
+      className={cn('min-w-0 text-muted-foreground', className)}
     >
       {canTranslate && (
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">

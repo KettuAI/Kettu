@@ -68,7 +68,7 @@ export function ContentBlock({
   switch (content.type) {
     case 'markdown':
       return (
-        <div data-selectable="" data-search-body="">
+        <div data-selectable="" data-search-body="" className="min-w-0">
           <Clamp
             maxHeight={320}
             more={t('tool.showAll')}
@@ -76,7 +76,9 @@ export function ContentBlock({
             resetKey={fullKey}
             forceOpenNonce={forceOpenNonce}
           >
-            <Markdown markdown={content.markdown} className="markdown-compact" />
+            <div className="min-w-0">
+              <Markdown markdown={content.markdown} className="markdown-compact" />
+            </div>
           </Clamp>
         </div>
       )
