@@ -27,7 +27,8 @@ import {
   type Workbook,
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
-import { addXlsxParts, readXlsxParts } from './xlsx-parts'
+import { readXlsxParts } from '@shared/xlsx-read'
+import { addXlsxParts } from './xlsx-parts'
 
 /** Excel's day 0, from which it counts dates. */
 const EXCEL_EPOCH = Date.UTC(1899, 11, 30)

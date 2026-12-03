@@ -7,7 +7,10 @@ import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
+  CHART_HEIGHT,
+  CHART_WIDTH,
   chartLegend,
+  parseCell,
   parseWorkbook,
   resolveCells,
   sameWorkbook,
@@ -132,17 +135,21 @@ function ChartLayer({
   grid,
   container,
   editable,
+  onDrawn,
 }: {
   grid: Grid | null
   container: React.RefObject<HTMLDivElement | null>
   editable: boolean
+  /** How many charts it drew, each time that changes. */
+  onDrawn?: (count: number) => void
 }) {
   const { t } = useTranslation('viewers')
-  const [charts, setCharts] = useState<{ list: ShownChart[]; left: number; top: number }>({
-    list: [],
-    left: 0,
-    top: 0,
-  })
+  const [charts, setCharts] = useState<{
+    list: ShownChart[]
+    left: number
+    top: number
+    frozen: ReturnType<Grid['frozen']>
+  }>({ list: [], left: 0, top: 0, frozen: null })
   useEffect(() => {
     if (!grid) return
     let frame = 0
@@ -150,7 +157,12 @@ function ChartLayer({
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         const box = container.current?.getBoundingClientRect()
-        setCharts({ list: grid.shownCharts(), left: box?.left ?? 0, top: box?.top ?? 0 })
+        setCharts({
+          list: grid.shownCharts(),
+          left: box?.left ?? 0,
+          top: box?.top ?? 0,
+          frozen: grid.frozen(),
+        })
       })
     }
     read()
@@ -162,6 +174,8 @@ function ChartLayer({
       window.removeEventListener('resize', read)
     }
   }, [grid, container])
+  const drawn = charts.list.length
+  useEffect(() => onDrawn?.(drawn), [onDrawn, drawn])
   if (charts.list.length === 0) return null
   // The grid scrolls on its own canvas, so a wheel over a chart is handed to it.
   const onWheel = (event: React.WheelEvent) => {
@@ -172,40 +186,49 @@ function ChartLayer({
   }
   return (
     <div className="sheet-charts" style={{ top: COLUMN_HEADER_HEIGHT, left: ROW_HEADER_WIDTH }}>
-      {charts.list.map(({ index, chart, box, data }) => (
-        <figure
-          key={`${index}:${chart.at}:${chart.type}`}
-          className="sheet-chart"
-          style={{
-            transform: `translate(${box.x - charts.left - ROW_HEADER_WIDTH}px, ${box.y - charts.top - COLUMN_HEADER_HEIGHT}px)`,
-            width: box.width,
-            height: box.height,
-          }}
-          onWheel={onWheel}
-        >
-          {data && (
-            <SheetChartView
-              type={chart.type}
-              title={chart.title}
-              legend={chartLegend(chart, data.series.length)}
-              data={data}
-              width={box.width}
-              height={box.height}
-            />
-          )}
-          {editable && (
-            <button
-              type="button"
-              className="sheet-chart__remove"
-              aria-label={t('sheet.removeChart')}
-              title={t('sheet.removeChart')}
-              onClick={() => grid?.removeChart(index)}
-            >
-              <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={1.9} />
-            </button>
-          )}
-        </figure>
-      ))}
+      {charts.list.map(({ index, chart, box, data }) => {
+        // A chart that scrolls with the cells goes under the frozen rows and columns.
+        const frozen = charts.frozen
+        const at = parseCell(chart.at)
+        const top = frozen && at && at.row >= frozen.rows ? Math.max(0, frozen.bottom - box.y) : 0
+        const left =
+          frozen && at && at.col >= frozen.columns ? Math.max(0, frozen.right - box.x) : 0
+        return (
+          <figure
+            key={`${index}:${chart.at}:${chart.type}`}
+            className="sheet-chart"
+            style={{
+              transform: `translate(${box.x - charts.left - ROW_HEADER_WIDTH}px, ${box.y - charts.top - COLUMN_HEADER_HEIGHT}px)`,
+              width: box.width,
+              height: box.height,
+              ...((top > 0 || left > 0) && { clipPath: `inset(${top}px 0 0 ${left}px)` }),
+            }}
+            onWheel={onWheel}
+          >
+            {data && (
+              <SheetChartView
+                type={chart.type}
+                title={chart.title}
+                legend={chartLegend(chart, data.series.length)}
+                data={data}
+                width={box.width}
+                height={box.height}
+              />
+            )}
+            {editable && (
+              <button
+                type="button"
+                className="sheet-chart__remove"
+                aria-label={t('sheet.removeChart')}
+                title={t('sheet.removeChart')}
+                onClick={() => grid?.removeChart(index)}
+              >
+                <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={1.9} />
+              </button>
+            )}
+          </figure>
+        )
+      })}
     </div>
   )
 }
@@ -450,18 +473,23 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
   const grid = useGrid(container, events)
   const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const [settled, setSettled] = useState(false)
+  const [drawn, setDrawn] = useState(0)
   useEffect(() => {
     if (!grid || parsed === null || parsed === 'invalid') return
     grid.load(parsed, sheet, null)
     grid.setEditable(false)
     if (view !== 'thumbnail') return
     // A thumbnail is taken once the formula engine settled and the grid drew it.
-    const timer = setTimeout(
-      () => requestAnimationFrame(() => requestAnimationFrame(() => void markReady())),
-      300,
-    )
+    const timer = setTimeout(() => setSettled(true), 300)
     return () => clearTimeout(timer)
   }, [grid, parsed, sheet, view])
+  // ...and its charts, which lie over the grid, are drawn too.
+  const charts = parsed && parsed !== 'invalid' ? (parsed.sheets[sheet]?.charts?.length ?? 0) : 0
+  useEffect(() => {
+    if (!settled || drawn < charts) return
+    requestAnimationFrame(() => requestAnimationFrame(() => void markReady()))
+  }, [settled, drawn, charts])
   if (content.failed || parsed === 'invalid') return <Problem reason={null} />
   const book = parsed
   return (
@@ -471,7 +499,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
           ref={container}
           className={cn('sheet-grid absolute inset-0', view === 'thumbnail' && 'sheet-grid--still')}
         />
-        <ChartLayer grid={grid} container={container} editable={false} />
+        <ChartLayer grid={grid} container={container} editable={false} onDrawn={setDrawn} />
         {(!grid || !book) && <Loading />}
       </div>
       {view === 'normal' && book && book.sheets.length > 1 && (
@@ -556,6 +584,26 @@ function PrintBook({ config }: { config: ViewerConfig }) {
                     ))}
                   </tbody>
                 </table>
+                {sheet.charts.map(({ chart, data }, i) => {
+                  const width = chart.width ?? CHART_WIDTH
+                  const height = chart.height ?? CHART_HEIGHT
+                  return (
+                    <figure
+                      key={i}
+                      className="sheet-chart sheet-print__chart"
+                      style={{ width, height }}
+                    >
+                      <SheetChartView
+                        type={chart.type}
+                        title={chart.title}
+                        legend={chartLegend(chart, data.series.length)}
+                        data={data}
+                        width={width}
+                        height={height}
+                      />
+                    </figure>
+                  )
+                })}
               </section>
             )
           })}

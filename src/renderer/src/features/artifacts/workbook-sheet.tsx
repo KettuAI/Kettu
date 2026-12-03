@@ -159,8 +159,9 @@ export function WorkbookSheet({
   const sheetName = sheets[sheet] ?? null
   useEffect(() => onSheet?.(sheet), [onSheet, sheet])
 
-  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched.
-  const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'ranges'
+  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched. An
+  // older card lands on the latest version, where its cells are still where they were.
+  const marking = !!walk && latest && version >= walk.to && walk.changes.kind === 'ranges'
   const changedRanges = useMemo(
     () => (marking && walk.changes.kind === 'ranges' ? walk.changes.ranges : []),
     [marking, walk],
@@ -242,6 +243,9 @@ export function WorkbookSheet({
   if (reloads !== prevReloads) {
     setPrevReloads(reloads)
     setLoaded(false)
+    // A reloaded frame starts again from the version shown, so an edit it was saving is gone.
+    setSave(null)
+    setLayout(null)
   }
 
   useEffect(() => {

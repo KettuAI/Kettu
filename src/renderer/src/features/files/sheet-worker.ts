@@ -3,6 +3,8 @@
 // no macro is read, so nothing runs.
 
 import * as XLSX from 'xlsx'
+import { chartData, columnName, parseCell, type WorkbookSheet } from '@shared/artifact-sheet'
+import { readXlsxParts } from '@shared/xlsx-read'
 import { holdsEncryptedPackage, isOle2 } from './office-bytes'
 import {
   MAX_COLS,
@@ -11,6 +13,7 @@ import {
   SIGNAL,
   TEXT,
   sheetBuffers,
+  type SheetChartShown,
   type SheetData,
   type SheetMessage,
   type SheetRequest,
@@ -56,7 +59,7 @@ function sizes<T>(
   return out
 }
 
-function pack(name: string, sheet: XLSX.WorkSheet): SheetData {
+function pack(name: string, sheet: XLSX.WorkSheet, charts: SheetChartShown[]): SheetData {
   const data = sheet['!data'] ?? []
   const end = sheet['!ref'] ? XLSX.utils.decode_range(sheet['!ref']).e : { r: -1, c: -1 }
   const rows = Math.min(MAX_ROWS, Math.max(end.r + 1, data.length))
@@ -115,10 +118,47 @@ function pack(name: string, sheet: XLSX.WorkSheet): SheetData {
       (row) => row.hpx,
       (row) => row.hidden,
     ),
+    charts,
   }
 }
 
-function parse(bytes: Uint8Array): void {
+/** A sheet's column widths and row heights as a workbook keeps them, which place its charts. */
+function sizesOf(name: string, sheet: XLSX.WorkSheet): WorkbookSheet {
+  const columns: Record<string, number> = {}
+  const rows: Record<string, number> = {}
+  sheet['!cols']?.forEach((col, i) => {
+    if (col?.wpx !== undefined) columns[columnName(i)] = col.hidden ? 0 : col.wpx
+  })
+  sheet['!rows']?.forEach((row, i) => {
+    if (row?.hpx !== undefined) rows[String(i + 1)] = row.hidden ? 0 : row.hpx
+  })
+  return { name, cells: {}, columns, rows }
+}
+
+/** The charts of each sheet that can be drawn, with the values their cells were saved with. */
+async function chartsOf(
+  bytes: Uint8Array,
+  book: XLSX.WorkBook,
+): Promise<Map<string, SheetChartShown[]>> {
+  const out = new Map<string, SheetChartShown[]>()
+  const sizes = new Map(book.SheetNames.map((name) => [name, sizesOf(name, book.Sheets[name]!)]))
+  const parts = await readXlsxParts(bytes, sizes)
+  for (const [name, { charts }] of parts) {
+    const data = book.Sheets[name]?.['!data'] ?? []
+    const shown = (charts ?? []).flatMap((chart) => {
+      const at = parseCell(chart.at)
+      const values = chartData(chart, (cell) => {
+        const v = data[cell.row]?.[cell.col]?.v
+        return v === undefined || v instanceof Date ? null : v
+      })
+      return at && values ? [{ chart, data: values, row: at.row, col: at.col }] : []
+    })
+    if (shown.length > 0) out.set(name, shown)
+  }
+  return out
+}
+
+async function parse(bytes: Uint8Array): Promise<void> {
   const archive = ZIP_START.every((byte, i) => bytes[i] === byte)
   if (isOle2(bytes) && holdsEncryptedPackage(bytes)) {
     return void scope.postMessage({ kind: 'failed', reason: 'encrypted' })
@@ -138,19 +178,21 @@ function parse(bytes: Uint8Array): void {
       })()
     : undefined
   const book = XLSX.read(bytes, visible ? { ...options, sheets: visible } : options)
+  // Charts are a picture of cells, so a file whose charts cannot be read still shows its cells.
+  const charts = archive ? await chartsOf(bytes, book).catch(() => new Map()) : new Map()
   book.SheetNames.forEach((name, i) => {
     const sheet = book.Sheets[name]
     // A chart sheet has no cells.
     if (!sheet || book.Workbook?.Sheets?.[i]?.Hidden || sheet['!type'] === 'chart') return
-    const packed = pack(name, sheet)
+    const packed = pack(name, sheet, charts.get(name) ?? [])
     scope.postMessage({ kind: 'sheet', sheet: packed }, sheetBuffers(packed))
   })
   scope.postMessage({ kind: 'done' })
 }
 
-scope.onmessage = ({ data }) => {
+scope.onmessage = async ({ data }) => {
   try {
-    parse(data.bytes)
+    await parse(data.bytes)
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
     scope.postMessage({

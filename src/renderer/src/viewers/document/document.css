@@ -214,6 +214,11 @@ html[data-embed] {
   white-space: nowrap;
   pointer-events: none;
 }
+.kd-agent-flag[data-end] {
+  right: -1px;
+  left: auto;
+  border-radius: 6px 6px 1px 6px;
+}
 .kd-agent-mark {
   display: inline-flex;
 }

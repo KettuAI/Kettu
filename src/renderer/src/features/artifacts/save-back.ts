@@ -34,3 +34,12 @@ export function stopSaveBackSync(id: string, file: ArtifactOfficeFile): void {
     (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
   )
 }
+
+/** Syncing stopped on its own since the file changed outside Kettu; the file is left as it is. */
+export function saveBackSyncStopped(path: string): void {
+  const file = path.slice(path.lastIndexOf('/') + 1)
+  toast(i18n.t('artifacts:saveBack.syncStopped', { file }), undefined, {
+    tone: 'warning',
+    description: i18n.t('artifacts:saveBack.syncStoppedDescription'),
+  })
+}

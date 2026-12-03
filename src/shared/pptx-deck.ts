@@ -10,6 +10,7 @@ import type {
   Slide as PptxSlide,
   TableCell as PptxCell,
 } from 'pptxtojson/dist/index.js'
+import JSZip from 'jszip'
 import {
   LIMITS,
   slideSize,
@@ -22,6 +23,7 @@ import {
   type TextStyle,
 } from '@shared/artifact-slides'
 import { imageInfo } from './image-info'
+import { child, children, find, findAll, parseXml, readText, relations } from './office-xml'
 
 /** What became of what the file held that the deck format has no element for. */
 export interface PptxImportReport {
@@ -161,6 +163,7 @@ class Mapper {
     private readonly sx: number,
     private readonly sy: number,
     aspect: DeckAspect,
+    private readonly labels: PptxChartLabels,
   ) {
     const size = slideSize(aspect)
     this.width = size.width
@@ -286,7 +289,10 @@ class Mapper {
           break
         }
         case 'chart': {
-          const rows = 'data' in element && Array.isArray(element.data) ? chartRows(element) : null
+          const rows =
+            'data' in element && Array.isArray(element.data)
+              ? chartRows(element, this.labels.get(chartKey(slide, element.id)))
+              : null
           if (rows) {
             out.push({ type: 'table', ...at, rows })
             this.report.tables++
@@ -342,7 +348,10 @@ function markTitle(elements: SlideElement[], height: number): void {
 }
 
 /** A chart's numbers as rows: a heading of its series, then a row for each of its categories. */
-function chartRows(chart: Extract<PptxElement, { type: 'chart' }>): string[][] | null {
+function chartRows(
+  chart: Extract<PptxElement, { type: 'chart' }>,
+  labels: Readonly<Record<string, string>> | undefined,
+): string[][] | null {
   if (
     !('data' in chart) ||
     chart.chartType === 'scatterChart' ||
@@ -363,21 +372,71 @@ function chartRows(chart: Extract<PptxElement, { type: 'chart' }>): string[][] |
   first.values.slice(0, LIMITS.tableRows - 1).forEach((value, i) => {
     rows.push([
       // A category is named by the series' labels, its value only being its place.
-      clip(String(first.xlabels?.[value.x] ?? value.x ?? ''), LIMITS.cell),
+      clip(String(first.xlabels?.[value.x] ?? labels?.[value.x] ?? value.x ?? ''), LIMITS.cell),
       ...series.map((s) => (s.values[i] === undefined ? '' : String(s.values[i]!.y))),
     ])
   })
   return rows
 }
 
+/** A chart's category labels by point index, keyed by slide number and the chart's shape id. */
+export type PptxChartLabels = ReadonlyMap<string, Readonly<Record<string, string>>>
+
+const chartKey = (slide: number, id: string) => `${slide}:${id}`
+
+/**
+ * The category labels of the file's charts, read from their own parts: pptxtojson names categories
+ * only when a chart keeps them in one level, and many programs write them in levels.
+ */
+export async function pptxChartLabels(bytes: Uint8Array): Promise<PptxChartLabels> {
+  const out = new Map<string, Record<string, string>>()
+  let zip: JSZip
+  try {
+    zip = await JSZip.loadAsync(bytes)
+  } catch {
+    return out
+  }
+  const presentation = 'ppt/presentation.xml'
+  const xml = await readText(zip, presentation)
+  const rels = await relations(zip, presentation)
+  const parts = children(child(xml ? parseXml(xml) : null, 'sldIdLst'), 'sldId').flatMap((s) => {
+    const part = rels.get(s.attrs.id ?? '')
+    return part ? [part] : []
+  })
+  for (const [index, part] of parts.slice(0, LIMITS.slides).entries()) {
+    const slideXml = await readText(zip, part)
+    const slide = slideXml ? parseXml(slideXml) : null
+    if (!slide) continue
+    const slideRels = await relations(zip, part)
+    for (const frame of findAll(slide, 'graphicFrame')) {
+      const id = find(frame, 'cNvPr')?.attrs.id
+      const chartPart = slideRels.get(find(frame, 'chart')?.attrs.id ?? '')
+      const chartXml = id && chartPart ? await readText(zip, chartPart) : null
+      const cat = child(find(chartXml ? parseXml(chartXml) : null, 'ser'), 'cat')
+      // The first level of several is the one beside the axis.
+      const level = find(cat, 'lvl') ?? cat
+      const labels: Record<string, string> = {}
+      for (const pt of findAll(level, 'pt')) {
+        const v = child(pt, 'v')
+        if (pt.attrs.idx !== undefined && v) labels[pt.attrs.idx] = v.text
+      }
+      if (id && Object.keys(labels).length > 0) out.set(chartKey(index + 1, id), labels)
+    }
+  }
+  return out
+}
+
 /** The deck pptxtojson's reading of a file makes, with the pictures it names. */
-export function mapPresentation(found: PptxPresentation): PptxImport {
+export function mapPresentation(
+  found: PptxPresentation,
+  labels: PptxChartLabels = new Map(),
+): PptxImport {
   const width = found.size?.width || 720
   const height = found.size?.height || 405
   const ratio = width / height
   const aspect: DeckAspect = Math.abs(ratio - 4 / 3) < Math.abs(ratio - 16 / 9) ? '4:3' : '16:9'
   const size = slideSize(aspect)
-  const mapper = new Mapper(size.width / width, size.height / height, aspect)
+  const mapper = new Mapper(size.width / width, size.height / height, aspect, labels)
   const slides = found.slides.slice(0, LIMITS.slides).map((slide, i) => mapper.slide(slide, i + 1))
   if (slides.length === 0) slides.push({ layout: 'blank', elements: [] })
   return {

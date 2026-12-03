@@ -252,6 +252,8 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         label: t('saveBack.sync'),
         icon: RefreshIcon,
         checked: office.sync,
+        note:
+          !office.sync && office.stopped === 'changed' ? t('saveBack.stoppedChanged') : undefined,
         run: () =>
           office.sync
             ? stopSaveBackSync(target.id, office)

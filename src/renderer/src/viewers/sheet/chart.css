@@ -1,0 +1,72 @@
+/* A sheet chart, in a sheet artifact's grid, its print and the Files pane's preview. */
+.sheet-chart {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-card);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.sheet-chart__svg {
+  display: block;
+  font-family: var(--font-sans);
+  font-feature-settings: 'tnum';
+}
+.sheet-chart__title {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--text-primary);
+}
+.sheet-chart__axis text,
+.sheet-chart__legend text {
+  font-size: 10px;
+  fill: var(--text-tertiary);
+}
+.sheet-chart__legend text {
+  fill: var(--text-secondary);
+}
+.sheet-chart__grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+.sheet-chart__area {
+  opacity: 0.16;
+}
+.sheet-chart__slice {
+  stroke: var(--bg-surface);
+  stroke-width: 1.5;
+}
+.sheet-chart__hit {
+  fill: transparent;
+}
+.sheet-chart__remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+.sheet-chart:hover .sheet-chart__remove,
+.sheet-chart__remove:focus-visible {
+  opacity: 1;
+}
+.sheet-chart__remove:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-chart__remove {
+    transition: none;
+  }
+}

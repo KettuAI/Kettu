@@ -1,6 +1,7 @@
 // What the spreadsheet worker sends the Files pane for each sheet. Cells are packed into typed
 // arrays and one string, so receiving a large sheet costs the page almost nothing.
 
+import type { ChartData, SheetChart } from '@shared/artifact-sheet'
 import type { DocumentFailure } from './document-failure'
 
 /** Excel's own limits; a sheet is never larger. */
@@ -31,6 +32,16 @@ export interface SheetData {
   /** Pixels per column or row with 0 for a hidden one; null when the sheet sets none. */
   colWidths: Float32Array | null
   rowHeights: Float32Array | null
+  /** The charts it holds that can be drawn, with the values they draw. */
+  charts: SheetChartShown[]
+}
+
+/** A chart of a sheet, at the cell its top left corner is over. */
+export interface SheetChartShown {
+  chart: SheetChart
+  data: ChartData
+  row: number
+  col: number
 }
 
 export type SheetRequest = { bytes: Uint8Array }
