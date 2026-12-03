@@ -341,7 +341,10 @@ export class ArtifactStore {
         ? { project: reach.project, accountId: this.currentAccountId }
         : { project: null, deleted: reach.deleted ?? false, accountId: this.currentAccountId },
     )
-    return listed.map((artifact) => ({ ...artifact, editing: this.editing(artifact.id) }))
+    return listed.map((artifact) => {
+      const writing = this.writingPlace(artifact.id)
+      return { ...artifact, editing: this.editing(artifact.id), ...(writing ? { writing } : {}) }
+    })
   }
 
   /** The artifact and one of its versions, the latest by default, with the version's files. */

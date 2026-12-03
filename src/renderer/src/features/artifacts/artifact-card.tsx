@@ -139,7 +139,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   // Where the agent writes now, as its host tells; else as far as its last version tells, the
   // first place that version changed.
   const head = summary?.version ?? 0
-  const writingAt = useWritingPlace(id)
+  const writingAt = useWritingPlace(id) ?? summary?.writing ?? null
   const liveName = writing && writingAt ? writingName(writingAt, t) : null
   const lastWrite = useChanges(id, head - 1, head, writing && !liveName && head >= 2 && inView)
   const place = liveName ?? (writing && lastWrite ? placeName(lastWrite) : null)

@@ -225,6 +225,12 @@ function kettu(servers: readonly McpServer[]): Extract<McpServer, { type: 'http'
   return null
 }
 
+/** "Fake report" as the artifacts service lists it, or null before it is made. */
+async function findReport(call: Call): Promise<{ id: string; version: number } | null> {
+  const listed = await call('list_artifacts', { query: 'Fake report' })
+  return (listed.value.artifacts as { id: string; version: number }[] | undefined)?.[0] ?? null
+}
+
 async function say(turn: Turn, text: string): Promise<void> {
   await turn.send({
     sessionUpdate: 'agent_message_chunk',
@@ -238,8 +244,9 @@ async function say(turn: Turn, text: string): Promise<void> {
  * reads it back; `/artifacts --read <id>` reads that artifact, and `/artifacts --site <image>`
  * makes "Fake site" of several files, the image read by the host from the project; `--type
  * document` or `--type slides` makes "Fake report" or "Fake deck" from that type, with the
- * `--site` image in it when given; `--type sheet` makes "Fake sheet", and run again raises one of
- * its numbers in a new version. `--from <folder>`, which may repeat, makes one artifact of each
+ * `--site` image in it when given, and `--type document` run again revises "Fake report" in a new
+ * version; `--type sheet` makes "Fake sheet", and run again raises one of its numbers in a new
+ * version. `--from <folder>`, which may repeat, makes one artifact of each
  * folder of the project: an `artifact.json` there may give `title`, `capabilities` and `type`, and
  * every other file is one of its files. Each call shows as a tool call named as Claude Code names MCP
  * tools, and the reply lists what each call returned, or for `--from` names what it made, as an
@@ -270,6 +277,7 @@ export const artifacts: Scenario = async (turn) => {
   const lines: string[] = []
   // A reply in place of the list of what each call returned.
   let reply: string | null = null
+  let report: { id: string; version: number } | null
   const { child } = turn.options
   const named = turn.options.meta ?? child ?? turn.session.id
   const meta = named === 'none' ? undefined : { 'ai.opencode/sessionID': named }
@@ -383,6 +391,18 @@ export const artifacts: Scenario = async (turn) => {
             files: [{ path: 'workbook.json', content: workbookWith(false) }],
           })
       reply = result.isError ? `Could not write the sheet: ${result.text}` : 'Wrote Fake sheet.'
+    } else if (type === 'document' && !site && (report = await findReport(call))) {
+      const result = await call('update_artifact', {
+        id: report.id,
+        base_version: report.version,
+        edits: [
+          { old_text: '> A quote,', new_text: `> A quote, revised in v${report.version + 1},` },
+        ],
+        note: `Revision ${report.version + 1}`,
+      })
+      reply = result.isError
+        ? `Could not revise the report: ${result.text}`
+        : 'Revised Fake report.'
     } else if (type) {
       await call('list_artifact_types', {})
       await call('read_artifact_type', { type })

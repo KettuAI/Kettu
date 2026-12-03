@@ -101,6 +101,8 @@ export interface ArtifactSummary {
   updatedAt: number // when the latest version was made
   deletedAt: number | null
   editing: string[] // the sessions whose running turn changed it
+  /** Where agents write it as the list was read; `artifacts.writing` tells of each move after. */
+  writing?: ArtifactWritingPlace
   type: ArtifactTypeName | null // the type it was made from, shown by the type's viewer
   /**
    * The newest version its owner had open in a viewer, on any device; a card in a thread does not
