@@ -298,7 +298,8 @@ export const BOT_TOOLS: Tool[] = [
       'level. Use it when the work needs a project, computer or level the Bot is not granted; ' +
       'start_session to an ungranted target asks with the same card. Nothing is disclosed or ' +
       'changed until the user answers. If this call returns saying the user has not answered ' +
-      'yet, call it again with the exact same arguments to keep waiting for the same card.',
+      'yet, call it again with the exact same arguments to keep waiting for the same card, or ' +
+      'end your turn and wait for Kettu to report the answer.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -551,13 +552,31 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotTargetAccessAnswer> } | null
   settleTargetAccess?(sessionId: string, entryId: string, outcome: BotTargetAccessOutcome): void
+  /** Delivers a post-turn target authorization card outcome back to the session that asked. */
+  tell?(sessionId: string, text: string): void
 }
 
 interface CardJob {
   key: string
-  action: BotChangeAction | 'target_access'
+  action: BotChangeAction
   name: string
   result: Promise<CallToolResult>
+}
+
+interface TargetAccessJob {
+  key: string
+  name: string
+  result: Promise<CallToolResult>
+  /** Turns ended since this card opened; > 0 means its originating turn already finished. */
+  turn: number
+  /** Tool calls of the current turn currently awaiting this card. */
+  waiting: number
+  /** Outcome text once settled, kept to tell a session whose turn ended before the user answered. */
+  came: string | null
+  /** True when the card ended because its session closed or stopped. */
+  ended: boolean
+  /** True once the outcome has been delivered back to the session via `tell`. */
+  told: boolean
 }
 
 class Refusal extends Error {
@@ -580,6 +599,10 @@ function errResult(message: string): CallToolResult {
     structuredContent: { code: 'refused', message },
     isError: true,
   }
+}
+
+function resultText(result: CallToolResult): string {
+  return result.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n')
 }
 
 /** A card's grants with the computer list and scope clients that predate grants still draw. */
@@ -831,9 +854,26 @@ function parseOptionalHostIdArg(value: unknown): string | null {
 
 export class BotTools {
   private readonly jobs = new Map<string, CardJob>()
-  private readonly targetJobs = new Map<string, CardJob>()
+  private readonly targetJobs = new Map<string, TargetAccessJob>()
 
   constructor(private readonly deps: BotToolsDeps) {}
+
+  /**
+   * The session's turn ended: any pending target authorization card stays open for its own wait
+   * window, and an outcome no call took is reported back to the session. A card already reported
+   * clears once the turn it woke ends.
+   */
+  turnEnded(sessionId: string): void {
+    const job = this.targetJobs.get(sessionId)
+    if (!job) return
+    if (job.told) {
+      this.clearTargetJob(sessionId, job)
+      return
+    }
+    job.turn++
+    job.waiting = 0
+    if (job.came !== null) this.tellTarget(sessionId, job)
+  }
 
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
     if (!isBotToolName(name)) throw new Error(`Unknown Bot tool ${name}`)
@@ -1001,10 +1041,11 @@ export class BotTools {
     const key = `target_access:${botId}:${hostId ?? 'local'}:${projectPath ?? ''}:${level}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, inspected.card, waitMs, {
-      onApproved: async (grant) => {
+      onApproved: async (grant, { late }) => {
         // The user may only lower the level the card asked for.
         const allowed =
           grant.level && grantLevelRank(grant.level) < grantLevelRank(level) ? grant.level : level
+        const oneDispatch = forDispatch && !late
         const applied = await this.deps.applyTargetAccessGrant!({
           botId,
           sessionId: caller.sessionId,
@@ -1013,7 +1054,7 @@ export class BotTools {
           projectMode: grant.projectMode,
           projectPaths: grant.projectPaths,
           level: allowed,
-          ...(forDispatch ? { oneDispatch: true } : {}),
+          ...(oneDispatch ? { oneDispatch: true } : {}),
         })
         const scopeDesc =
           applied.projectMode === 'all_projects'
@@ -1022,7 +1063,7 @@ export class BotTools {
         const durationDesc =
           grant.decision === 'allow_permanent'
             ? 'added to the grants of'
-            : forDispatch
+            : oneDispatch
               ? 'allowed just this once for this work'
               : 'allowed just this once for this session on'
         const list =
@@ -1045,7 +1086,7 @@ export class BotTools {
             ? `The user declined access to "${inspected.card.hostName}". Do not attempt to access this target.`
             : decision === 'expired'
               ? `No answer arrived in time for "${inspected.card.hostName}"; access was not granted.`
-              : `The turn ended before the user answered for "${inspected.card.hostName}"; access was not granted.`
+              : `The session ended before the user answered for "${inspected.card.hostName}"; access was not granted.`
         return okResult(msg, { outcome: decision, authorized: false })
       },
     })
@@ -1420,24 +1461,30 @@ export class BotTools {
     ask: BotTargetAccessAsk,
     waitMs: number,
     handlers: {
-      onApproved(answer: {
-        decision: 'allow_once' | 'allow_permanent'
-        projectMode: BotHostProjectMode
-        projectPaths: string[]
-        level?: BotGrantLevel
-      }): Promise<CallToolResult>
+      onApproved(
+        answer: {
+          decision: 'allow_once' | 'allow_permanent'
+          projectMode: BotHostProjectMode
+          projectPaths: string[]
+          level?: BotGrantLevel
+        },
+        context: { late: boolean },
+      ): Promise<CallToolResult>
       onRejected(decision: 'decline' | 'expired' | 'ended'): CallToolResult
     },
   ): Promise<CallToolResult> {
     const existing = this.targetJobs.get(caller.sessionId)
     if (existing) {
-      if (existing.key !== key) {
+      if (existing.ended || (existing.came !== null && existing.key !== key)) {
+        this.clearTargetJob(caller.sessionId, existing)
+      } else if (existing.key !== key) {
         return errResult(
           `A target authorization card for "${existing.name}" is already waiting in this session. ` +
             'Wait for the user to answer it before requesting access to another target.',
         )
+      } else {
+        return this.followTargetJob(caller.sessionId, existing)
       }
-      return this.waitForJob(existing)
     }
 
     const asked = this.deps.askTargetAccess?.(caller.sessionId, ask, waitMs) ?? null
@@ -1445,32 +1492,98 @@ export class BotTools {
       return errResult('This session cannot display a target authorization card right now.')
     }
 
-    const result = asked.answer.then<CallToolResult>(async (answer) => {
+    const job: TargetAccessJob = {
+      key,
+      name: ask.hostName,
+      result: null!,
+      turn: 0,
+      waiting: 0,
+      came: null,
+      ended: false,
+      told: false,
+    }
+
+    job.result = asked.answer.then<CallToolResult>(async (answer) => {
+      job.ended = answer.decision === 'ended'
+      if (answer.decision !== 'allow_once' && answer.decision !== 'allow_permanent') {
+        return handlers.onRejected(answer.decision)
+      }
       try {
-        if (answer.decision !== 'allow_once' && answer.decision !== 'allow_permanent') {
-          return handlers.onRejected(answer.decision)
-        }
-        try {
-          return await handlers.onApproved(answer)
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          return errResult(message)
-        }
-      } finally {
-        if (this.targetJobs.get(caller.sessionId)?.key === key) {
-          this.targetJobs.delete(caller.sessionId)
-        }
+        // An answer arriving after the originating call stopped waiting stores a session temporary
+        // grant rather than a one-dispatch-only grant so the woken turn can retry immediately.
+        const late = job.turn > 0 || job.waiting === 0
+        return await handlers.onApproved(answer, { late })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return errResult(message)
       }
     })
+    void job.result.then(
+      (res) => this.targetCame(caller.sessionId, job, resultText(res)),
+      (error: unknown) =>
+        this.targetCame(
+          caller.sessionId,
+          job,
+          error instanceof Error ? error.message : String(error),
+        ),
+    )
 
-    const job: CardJob = {
-      key,
-      action: 'target_access',
-      name: ask.hostName,
-      result,
-    }
     this.targetJobs.set(caller.sessionId, job)
-    return this.waitForJob(job)
+    return this.followTargetJob(caller.sessionId, job)
+  }
+
+  private targetCame(sessionId: string, job: TargetAccessJob, text: string): void {
+    job.came = text
+    if (job.ended) {
+      this.clearTargetJob(sessionId, job)
+      return
+    }
+    if (job.waiting === 0 && job.turn > 0) this.tellTarget(sessionId, job)
+  }
+
+  private tellTarget(sessionId: string, job: TargetAccessJob): void {
+    if (job.told || job.came === null) return
+    job.told = true
+    if (job.ended || !this.deps.tell) {
+      this.clearTargetJob(sessionId, job)
+      return
+    }
+    this.deps.tell(
+      sessionId,
+      `What became of the target access request for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
+    )
+  }
+
+  private async followTargetJob(sessionId: string, job: TargetAccessJob): Promise<CallToolResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), CONTROL_WAIT_MS)
+    })
+    const turn = job.turn
+    job.waiting++
+    const taken = () => job.turn === turn && !job.told
+    try {
+      const res = await Promise.race([job.result, late])
+      if (res === null) {
+        return okResult(
+          `Still waiting for the user to answer the confirmation card for "${job.name}". ` +
+            'Call this tool again with the exact same arguments to keep waiting without creating a second card. ' +
+            'If your turn ends first, the card stays open and Kettu will tell you once the user answers.',
+          { outcome: 'waiting' },
+        )
+      }
+      if (taken()) this.clearTargetJob(sessionId, job)
+      return res
+    } finally {
+      if (job.turn === turn) job.waiting--
+      clearTimeout(timer)
+    }
+  }
+
+  private clearTargetJob(sessionId: string, job: TargetAccessJob): void {
+    if (this.targetJobs.get(sessionId) === job) {
+      this.targetJobs.delete(sessionId)
+    }
   }
 
   private waitForJob(job: CardJob): Promise<CallToolResult> {

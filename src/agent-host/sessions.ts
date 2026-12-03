@@ -906,6 +906,8 @@ export interface SessionManagerDeps {
   botMainContext?(botId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Extra client ports showing a session via another surface (such as `bots.show`). */
+  showingPorts?(sessionId: string): readonly string[]
   /** Notifies the host whenever a real user submits a prompt to a session (not `{ kettu: true }`). */
   onUserPrompt?(sessionId: string): void
   /** What a workflow step hears of its session; set once the task engine exists. */
@@ -4769,6 +4771,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`bot-target:${entryId}`)
+      live.lateCards.delete(entryId)
       const entry = live.thread.byId[entryId]
       if (entry?.kind === 'bot_target_access' && entry.outcome === null) {
         const outcome: BotTargetAccessOutcome =
@@ -8417,7 +8420,7 @@ export class SessionManager {
 
   private inFront(sessionId: string): boolean {
     for (const shown of this.shown.values()) if (shown.has(sessionId)) return true
-    return false
+    return (this.deps.showingPorts?.(sessionId).length ?? 0) > 0
   }
 
   watch(sessionId: string, portId: string): void {
@@ -8435,9 +8438,11 @@ export class SessionManager {
 
   /** The ports that show the session in front now. */
   showing(sessionId: string): string[] {
-    const ports: string[] = []
-    for (const [portId, shown] of this.shown) if (shown.has(sessionId)) ports.push(portId)
-    return ports
+    const ports = new Set<string>()
+    for (const [portId, shown] of this.shown) if (shown.has(sessionId)) ports.add(portId)
+    const extra = this.deps.showingPorts?.(sessionId)
+    if (extra) for (const portId of extra) ports.add(portId)
+    return [...ports]
   }
 
   /** The ports that watch or show the session now, each listed once. */
@@ -8478,26 +8483,31 @@ export class SessionManager {
     else this.shown.set(portId, next)
     const changed = new Set([...(previous ?? []), ...next])
     for (const id of changed) {
-      if (!this.has(id)) continue
-      const record = this.recordOf(id)
       if (previous?.has(id) && next.has(id)) continue
-      this.tellViewers(id)
-      this.markViewed(id, record)
-      const live = this.live.get(id)
-      if (!live) continue
-      live.hiddenSince = this.inFront(live.id) ? null : this.now()
-      if (this.inFront(live.id)) {
-        if (live.unloadTimer) {
-          clearTimeout(live.unloadTimer)
-          live.unloadTimer = null
-        }
-        this.refreshContext(live)
-      } else {
-        this.scheduleSubagentUnload(live)
-      }
-      this.refreshRelease(live)
+      this.syncShown(id)
     }
     this.followShown([...next].filter((id) => !previous?.has(id)))
+  }
+
+  /** Updates viewers, read timestamp, and idle timers when who shows `sessionId` changes. */
+  syncShown(sessionId: string): void {
+    if (!this.has(sessionId)) return
+    const record = this.recordOf(sessionId)
+    this.tellViewers(sessionId)
+    this.markViewed(sessionId, record)
+    const live = this.live.get(sessionId)
+    if (!live) return
+    live.hiddenSince = this.inFront(live.id) ? null : this.now()
+    if (this.inFront(live.id)) {
+      if (live.unloadTimer) {
+        clearTimeout(live.unloadTimer)
+        live.unloadTimer = null
+      }
+      this.refreshContext(live)
+    } else {
+      this.scheduleSubagentUnload(live)
+    }
+    this.refreshRelease(live)
   }
 
   /** The Claude Code sessions a port shows in front, which a program outside Kettu may share. */
@@ -18332,9 +18342,11 @@ export class SessionManager {
         this.settleBot(live.id, entryId, { decision: 'ended' })
         continue
       }
-      // End unanswered Bot target authorization cards when the turn finishes.
+      // A Bot target authorization card waits its own time past the turn; closing or stopping the
+      // session settles it as ended without granting access.
       if (requestId.startsWith('bot-target:')) {
-        this.settleBotTargetAccess(live.id, entryId, { decision: 'ended' })
+        if (keepNonBlocking) live.lateCards.add(entryId)
+        else this.settleBotTargetAccess(live.id, entryId, { decision: 'ended' })
         continue
       }
       // End unanswered blocking GenUI cards when the turn finishes.

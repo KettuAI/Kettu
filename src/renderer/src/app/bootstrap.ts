@@ -517,26 +517,42 @@ export function setWindowHidden(hidden: boolean): void {
 function showFront(again = false): void {
   const state = useViewStore.getState()
   const activeBotId = windowHidden ? null : shownBotId(state)
-  const activeBot = activeBotId ? useBotsStore.getState().byId[activeBotId] : undefined
+  const botsState = useBotsStore.getState()
+  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   const botMainSessionId = activeBot?.mainSessionId ?? null
+  const botHome =
+    activeBotId === null ? shownBotHost : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
+  if (
+    activeBotId !== null &&
+    botMainSessionId !== null &&
+    botHome !== null &&
+    sessionHost(botMainSessionId) === null
+  ) {
+    learnSessionHosts(botHome, [botMainSessionId])
+  }
+  const layoutShown = shownLayoutSessions(state)
   const sessionIds = windowHidden
     ? []
-    : botMainSessionId
-      ? [...shownLayoutSessions(state), botMainSessionId]
-      : shownLayoutSessions(state)
-  keepWatched(layoutSessions(state.layout))
-  const key = sessionIds.join('\n')
+    : botMainSessionId && !layoutShown.includes(botMainSessionId)
+      ? [...layoutShown, botMainSessionId]
+      : layoutShown
+  const layoutIds = layoutSessions(state.layout)
+  keepWatched(
+    botMainSessionId && !layoutIds.includes(botMainSessionId)
+      ? [...layoutIds, botMainSessionId]
+      : layoutIds,
+  )
+  const key = sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')
   if (key !== shownSessions || again) {
     shownSessions = key
     void host('sessions.show', { sessionIds }).catch(() => {})
   }
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
-  if (activeBotId !== shownBot || botUnreadWhileShown || again) {
+  if (activeBotId !== shownBot || botHome !== shownBotHost || botUnreadWhileShown || again) {
     shownBot = activeBotId
     if (activeBotId !== null) {
-      useBotsStore.getState().clearUnreadLocal(activeBotId)
+      botsState.clearUnreadLocal(activeBotId)
     }
-    const botHome = activeBotId === null ? shownBotHost : botHost(activeBotId)
     // The Bot's home host hears it is shown; the one that showed another hears none is now.
     if (botHome !== shownBotHost) {
       void hostAt(shownBotHost, 'bots.show', { botId: null }).catch(() => {})
@@ -601,6 +617,7 @@ export function bootstrap(): Promise<unknown> {
     const prevBot = prev.byId[activeBotId]
     if (
       nextBot?.mainSessionId !== prevBot?.mainSessionId ||
+      state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {
       showFront()

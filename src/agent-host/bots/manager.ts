@@ -268,6 +268,8 @@ export interface BotSessionBridge {
   isSessionWaiting?(sessionId: string): boolean
   /** Returns whether any client port currently shows this local session in front. */
   isSessionInFront?(sessionId: string): boolean
+  /** Notifies SessionManager when the set of client ports showing a Bot main session changes. */
+  shownChanged?(sessionId: string): void
   /** Marks a local session as read (clears unread attention). */
   markRead?(sessionId: string): void
   /**
@@ -953,12 +955,21 @@ export class BotManager {
 
   /** Reports which Bot workbench a client port currently shows (null when viewing another page). */
   async show(botId: string | null, portId: string): Promise<void> {
+    const previousBotId = this.shownBots.get(portId) ?? null
     if (botId === null) {
       this.shownBots.delete(portId)
+      if (previousBotId) {
+        const previousMain = this.bots.get(previousBotId)?.mainSessionId ?? null
+        if (previousMain) this.deps.sessions.shownChanged?.(previousMain)
+      }
       return
     }
     this.shownBots.set(portId, botId)
     await this.load()
+    if (previousBotId && previousBotId !== botId) {
+      const previousMain = this.bots.get(previousBotId)?.mainSessionId ?? null
+      if (previousMain) this.deps.sessions.shownChanged?.(previousMain)
+    }
     const bot = this.bots.get(botId)
     if (!bot) return
     if (bot.unread) {
@@ -966,12 +977,31 @@ export class BotManager {
     }
     if (bot.mainSessionId) {
       this.deps.sessions.markRead?.(bot.mainSessionId)
+      if (previousBotId !== botId) {
+        this.deps.sessions.shownChanged?.(bot.mainSessionId)
+      }
     }
   }
 
   /** Drops active Bot view tracking for a disconnected client port. */
   portClosed(portId: string): void {
+    const previousBotId = this.shownBots.get(portId) ?? null
     this.shownBots.delete(portId)
+    if (previousBotId) {
+      const previousMain = this.bots.get(previousBotId)?.mainSessionId ?? null
+      if (previousMain) this.deps.sessions.shownChanged?.(previousMain)
+    }
+  }
+
+  /** Returns client ports currently showing the Bot whose main conversation is `sessionId`. */
+  showingPortsForMainSession(sessionId: string): string[] {
+    const botId = this.botIdOfMainSession(sessionId)
+    if (!botId) return []
+    const ports: string[] = []
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId) ports.push(portId)
+    }
+    return ports
   }
 
   /** Clears a Bot's unread flag when a client views its main conversation directly. */
@@ -1645,8 +1675,15 @@ export class BotManager {
       this.deps.webhooks?.changed()
       for (const hook of bot.webhooks) this.forgetWebhookSecret(hook.id)
     }
+    let hadShownPort = false
     for (const [portId, shownId] of this.shownBots.entries()) {
-      if (shownId === botId) this.shownBots.delete(portId)
+      if (shownId === botId) {
+        this.shownBots.delete(portId)
+        hadShownPort = true
+      }
+    }
+    if (hadShownPort && bot.mainSessionId) {
+      this.deps.sessions.shownChanged?.(bot.mainSessionId)
     }
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
@@ -2561,6 +2598,16 @@ export class BotManager {
       }
       const updated: Bot = { ...latest, mainSessionId: sessionId, updatedAt: this.now() }
       this.bots.set(botId, updated)
+      let hasShownPort = false
+      for (const shownId of this.shownBots.values()) {
+        if (shownId === botId) {
+          hasShownPort = true
+          break
+        }
+      }
+      if (hasShownPort) {
+        this.deps.sessions.shownChanged?.(sessionId)
+      }
       await this.persistBot(botId)
       if (options?.emit !== false) {
         await this.emitBotChanged(updated)
@@ -2583,13 +2630,17 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
-    if (bot.mainSessionId) {
-      this.clearTemporaryGrantsForSession(bot.mainSessionId)
-      await this.retireMainSession(bot.mainSessionId)
+    const previousMainSessionId = bot.mainSessionId
+    if (previousMainSessionId) {
+      this.clearTemporaryGrantsForSession(previousMainSessionId)
+      await this.retireMainSession(previousMainSessionId)
     }
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     delete updated.unread
     this.bots.set(botId, updated)
+    if (previousMainSessionId) {
+      this.deps.sessions.shownChanged?.(previousMainSessionId)
+    }
     await this.persistBot(botId)
     this.unattendedRounds.delete(botId)
     this.unattendedLimitNoticed.delete(botId)

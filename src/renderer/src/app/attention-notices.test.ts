@@ -13,8 +13,21 @@ const mockState = {
   calls: [] as EventToastCall[],
   nextId: 1,
   shownSessions: [] as string[],
-  sessionsById: {} as Record<string, { id: string; projectPath: string; title: string }>,
+  shownBotId: null as string | null,
+  botsById: {} as Record<string, { id: string; name: string; mainSessionId: string | null }>,
+  sessionsById: {} as Record<
+    string,
+    {
+      id: string
+      projectPath: string
+      title: string
+      origin?: string
+      archivedAt?: number | null
+      bot?: { botId: string; role: 'main' | 'work' } | null
+    }
+  >,
   openedSessions: [] as Array<{ id: string; projectPath: string }>,
+  openedBots: [] as string[],
 }
 
 vi.mock('@renderer/components/ui/toast', () => ({
@@ -36,13 +49,23 @@ vi.mock('@renderer/stores/sessions', () => ({
   sessionTitle: (summary: { title: string }) => summary.title,
 }))
 
+vi.mock('@renderer/stores/bots', () => ({
+  useBotsStore: {
+    getState: () => ({ byId: mockState.botsById }),
+  },
+}))
+
 vi.mock('@renderer/stores/view', () => ({
   useViewStore: {
     getState: () => ({}),
   },
   shownLayoutSessions: () => mockState.shownSessions,
+  shownBotId: () => mockState.shownBotId,
   openSession: (id: string, projectPath: string) => {
     mockState.openedSessions.push({ id, projectPath })
+  },
+  openBot: (botId: string) => {
+    mockState.openedBots.push(botId)
   },
 }))
 
@@ -75,8 +98,11 @@ describe('attention-notices merging and folding', () => {
     mockState.calls = []
     mockState.nextId = 1
     mockState.shownSessions = []
+    mockState.shownBotId = null
+    mockState.botsById = {}
     mockState.sessionsById = {}
     mockState.openedSessions = []
+    mockState.openedBots = []
     await i18n.changeLanguage('en')
   })
 
@@ -305,5 +331,30 @@ describe('attention-notices merging and folding', () => {
     noticeOf(makeNotice(1))
     expect(mockState.calls).toHaveLength(0)
     expect(MAX_MERGED_TITLES).toBe(3)
+  })
+
+  it('ignores notices for the actively viewed Bot main session and opens the Bot page when clicked from elsewhere (#3825)', () => {
+    mockState.botsById['bot-1'] = { id: 'bot-1', name: 'Rules Bot', mainSessionId: 'session-bot-1' }
+    mockState.sessionsById['session-bot-1'] = {
+      id: 'session-bot-1',
+      projectPath: '/bots/bot-1',
+      title: 'Rules Bot',
+      origin: 'bot_main',
+      archivedAt: null,
+      bot: { botId: 'bot-1', role: 'main' },
+    }
+
+    // Suppressed while viewing the Bot workbench.
+    mockState.shownBotId = 'bot-1'
+    noticeOf(makeNotice(1, { sessionId: 'session-bot-1', kind: 'permission' }))
+    expect(mockState.calls).toHaveLength(0)
+
+    // Shown while on another view, and clicking Open routes directly to the Bot workbench.
+    mockState.shownBotId = null
+    noticeOf(makeNotice(1, { sessionId: 'session-bot-1', kind: 'permission' }))
+    expect(mockState.calls).toHaveLength(1)
+    mockState.calls[0]!.action.onClick()
+    expect(mockState.openedBots).toEqual(['bot-1'])
+    expect(mockState.openedSessions).toEqual([])
   })
 })

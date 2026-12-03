@@ -3053,6 +3053,42 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(false)
   })
 
+  it('tracks showingPortsForMainSession and notifies shownChanged across bots.show, ensureMainSession, resetMain, and portClosed (#3825)', async () => {
+    const shownChanges: string[] = []
+    sessions.bridge.shownChanged = (sid) => shownChanges.push(sid)
+
+    const bot = await manager.create({
+      name: 'Window Bot',
+      handle: 'windowbot',
+      agentId: 'claude-code',
+    })
+
+    // Opening the Bot page before mainSessionId exists records the port and syncs once main opens.
+    await manager.show(bot.id, 'port-desktop')
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    expect(manager.showingPortsForMainSession(mainSessionId)).toEqual(['port-desktop'])
+    expect(shownChanges).toContain(mainSessionId)
+
+    // Second port joins; leaving or disconnecting updates showingPortsForMainSession cleanly.
+    await manager.show(bot.id, 'port-remote')
+    expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([
+      'port-desktop',
+      'port-remote',
+    ])
+
+    await manager.show(null, 'port-desktop')
+    expect(manager.showingPortsForMainSession(mainSessionId)).toEqual(['port-remote'])
+
+    manager.portClosed('port-remote')
+    expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
+
+    // Resetting the main conversation stops treating the retired main session as shown.
+    await manager.show(bot.id, 'port-desktop')
+    expect(manager.showingPortsForMainSession(mainSessionId)).toEqual(['port-desktop'])
+    await manager.resetMain(bot.id)
+    expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
+  })
+
   it('runs owner dispatches up to a full grant with mode/serviceTier and caps external channels at read-only', async () => {
     const bot = await manager.create({
       name: 'Owner Ops Bot',

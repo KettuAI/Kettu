@@ -1384,6 +1384,14 @@ export class AgentHost {
         this.sessions.botTargetAccessAsked(sessionId, ask, waitMs),
       settleTargetAccess: (sessionId, entryId, outcome) =>
         this.sessions.botTargetAccessSettled(sessionId, entryId, outcome),
+      tell: (sessionId, text) => {
+        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+          log(
+            'warn',
+            `Could not tell session ${sessionId} about its Bot grant card: ${(error as Error).message}`,
+          )
+        })
+      },
     })
     this.projects = new Projects({
       file: projectsFile(options.userDataPath, log),
@@ -2514,6 +2522,7 @@ export class AgentHost {
           this.settingsTools.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
+          this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.sshTools.abortSession(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
@@ -2642,6 +2651,7 @@ export class AgentHost {
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      showingPorts: (sessionId) => this.bots?.showingPortsForMainSession(sessionId) ?? [],
       onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
       task: taskHooks,
       cards: {
@@ -2871,6 +2881,7 @@ export class AgentHost {
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => {
           if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
         },
@@ -3704,8 +3715,8 @@ export class AgentHost {
     )) {
       this.emitBrowserTabs(sessionId, tabs)
     }
-    this.sessions.portClosed(portId)
     this.bots.portClosed(portId)
+    this.sessions.portClosed(portId)
     this.artifacts.portClosed(portId)
     this.gitRetains.dropPort(portId)
     this.git?.releaseAll(portId)
