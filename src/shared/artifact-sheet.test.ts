@@ -10,11 +10,13 @@ import {
   groupCells,
   parseCsv,
   parseRange,
+  parseSheetResults,
   parseWorkbook,
   rangeName,
   resolveCells,
   sheetCsv,
   stylesOf,
+  withResults,
   writeCells,
   type CellStyle,
   type Workbook,
@@ -336,5 +338,53 @@ describe('filters and charts', () => {
     expect(compareWorkbooks(before, filter)).toEqual([
       { sheet: 'Q4', index: 0, range: 'A1', cells: 0 },
     ])
+  })
+})
+
+describe('formula results', () => {
+  const totals: Workbook = {
+    sheets: [
+      {
+        name: 'Q4',
+        cells: {
+          A1: 'Total',
+          B1: 4,
+          B2: 6,
+          B3: '=SUM(B1:B2)',
+          C3: { f: '=B3*2', s: { bold: true } },
+        },
+      },
+      { name: 'Notes', cells: { A1: 'none' } },
+    ],
+  }
+
+  it('keeps only the formula cells and plain values of what a viewer reports', () => {
+    const results = parseSheetResults(
+      [{ B3: 10, C3: 20, A1: 'not a formula', B1: 99, Z9: 1 }, { A1: 5 }],
+      totals,
+    )
+    expect(results).toEqual([{ B3: 10, C3: 20 }, {}])
+    expect(parseSheetResults([{ B3: Infinity, C3: { html: '<b>' } }], totals)).toEqual([{}, {}])
+    expect(parseSheetResults([{ B3: 'x'.repeat(40_000) }], totals)).toEqual([{}, {}])
+    expect(parseSheetResults({ B3: 10 }, totals)).toBeNull()
+    expect(parseSheetResults([{}, {}, {}], totals)).toBeNull()
+  })
+
+  it("writes each result as its formula cell's last value, keeping its style", () => {
+    const out = withResults(totals, [{ B3: 10, C3: 20 }, {}])
+    expect(out.sheets[0]!.cells).toEqual({
+      A1: 'Total',
+      B1: 4,
+      B2: 6,
+      B3: { f: '=SUM(B1:B2)', v: 10 },
+      C3: { f: '=B3*2', s: { bold: true }, v: 20 },
+    })
+    expect(out.sheets[1]).toBe(totals.sheets[1])
+    const cells = resolveCells(out, out.sheets[0]!)
+    expect(cells.find((c) => c.row === 2 && c.col === 1)).toMatchObject({
+      value: 10,
+      formula: '=SUM(B1:B2)',
+    })
+    expect(sheetCsv(out, out.sheets[0]!)).toContain('10')
   })
 })

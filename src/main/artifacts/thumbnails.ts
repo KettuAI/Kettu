@@ -23,7 +23,7 @@ import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
 import { WINDOW_PROXY } from './policy'
 import { CAPTURE_LOOK, partPlan, type Size, type ViewerPart } from './part-thumbnails'
-import { printViewer } from './print'
+import { printViewer, viewerResults } from './print'
 import { serveArtifacts, type ArtifactSource } from './protocol'
 
 const log = createLogger('artifacts')
@@ -476,11 +476,24 @@ export class Thumbnails {
    * thumbnails' session; one at a time, with the page images.
    */
   print(id: string, version: number): Promise<Buffer> {
+    return this.inPrintView(id, version, printViewer)
+  }
+
+  /** A workbook version's formula results, as its viewer works them out laid out for print. */
+  sheetResults(id: string, version: number): Promise<unknown> {
+    return this.inPrintView(id, version, viewerResults)
+  }
+
+  private inPrintView<T>(
+    id: string,
+    version: number,
+    read: (session: Session, page: string) => Promise<T>,
+  ): Promise<T> {
     const run = this.exports.then(async () => {
       if (!this.session) throw new Error(t('artifacts.printNotReady'))
       const found = await this.deps.content(id, version)
       if (found.kind !== 'found') throw new Error(t('artifacts.notFound'))
-      return printViewer(
+      return read(
         this.session,
         `${this.deps.serve(id).replace(/\/$/, '')}${versionUrlPath(version)}`,
       )

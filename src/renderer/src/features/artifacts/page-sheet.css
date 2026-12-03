@@ -277,3 +277,10 @@
   z-index: 3;
   max-width: 50%;
 }
+
+/* What a workbook's change pill names after its count: the sheets and the versions, lighter. */
+.aps-pill__sub {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}

@@ -260,6 +260,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.version,
             message.format,
             Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
+            message.results,
           ),
         )
         break

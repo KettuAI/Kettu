@@ -1,7 +1,7 @@
 // A typed artifact's PDF: its viewer laid out for print, every page on a sheet of the page's own
 // size, printed by Chromium in a hidden window of the thumbnails' session.
 
-import { BrowserWindow, type Session } from 'electron'
+import { BrowserWindow, type Session, type WebContents } from 'electron'
 import { t } from '../i18n'
 import { createLogger } from '../log'
 
@@ -15,8 +15,45 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** The most characters of formula results a workbook's viewer hands over for an export. */
+const MAX_RESULTS_CHARS = 16_000_000
+
 /** The viewer at `page` (a version's entry URL) printed as a PDF. */
-export async function printViewer(session: Session, page: string): Promise<Buffer> {
+export function printViewer(session: Session, page: string): Promise<Buffer> {
+  return withPrintView(session, page, (contents) =>
+    contents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+    }),
+  )
+}
+
+/**
+ * The formula results a workbook's viewer worked out once laid out for print, as it left them on
+ * its root; null when it left none. Only data: the export checks them against the version.
+ */
+export function viewerResults(session: Session, page: string): Promise<unknown> {
+  return withPrintView(session, page, async (contents) => {
+    const text: unknown = await contents.executeJavaScript(
+      'document.documentElement.dataset.results ?? null',
+      true,
+    )
+    if (typeof text !== 'string' || text.length > MAX_RESULTS_CHARS) return null
+    try {
+      return JSON.parse(text) as unknown
+    } catch {
+      return null
+    }
+  })
+}
+
+/** The viewer at `page` laid out for print in a hidden window, read once it is ready. */
+async function withPrintView<T>(
+  session: Session,
+  page: string,
+  read: (contents: WebContents) => Promise<T>,
+): Promise<T> {
   const window = new BrowserWindow({
     show: false,
     width: 1280,
@@ -56,11 +93,7 @@ export async function printViewer(session: Session, page: string): Promise<Buffe
       }
       await delay(POLL_MS)
     }
-    return await contents.printToPDF({
-      printBackground: true,
-      preferCSSPageSize: true,
-      margins: { top: 0, bottom: 0, left: 0, right: 0 },
-    })
+    return await read(contents)
   } finally {
     if (!window.isDestroyed()) window.destroy()
   }

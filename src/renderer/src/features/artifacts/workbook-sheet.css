@@ -163,10 +163,98 @@
   box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
-/* The change pill sits in the formula bar, and the dock clears the sheet tabs. */
-.avs-content:has(> .awb) > .avs-pill {
-  top: 4px;
+/* The pill sits in the formula bar: centred over it where wide, in place of the formula between
+   the address and the mode at middle width, and under the formula bar where narrow so it keeps its
+   width and never covers the mode pill. */
+.awb-fbar {
+  position: relative;
 }
-.avs-content:has(> .awb) > .avs-dock {
+.awb-fbar__pill {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  z-index: 20;
+  max-width: calc(100% - 520px);
+  transform: translateX(-50%);
+}
+.awb-fbar__pill:empty {
+  display: none;
+}
+.avs[data-tier='middle'] .awb-fbar__pill {
+  position: relative;
+  top: auto;
+  left: auto;
+  flex: 1;
+  align-self: flex-start;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+  max-width: none;
+  height: 36px;
+  margin-top: 4px;
+  transform: none;
+}
+.avs[data-tier='middle'] .awb-fbar:has(.awb-fbar__pill:not(:empty)) :is(.awb-fx, .awb-formula) {
+  display: none;
+}
+.avs[data-tier='narrow'] .awb-fbar__pill {
+  top: 50px;
+  max-width: calc(100% - 16px);
+}
+.awb-fbar__pill > .avs-pill__in {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The dock clears the sheet tabs. */
+.avs-content:has(.awb) > .avs-dock {
   bottom: calc(52px + var(--avs-content-b));
+}
+
+/* The card over a changed cell the pointer rests on: the cell, its text before and now, by whom. */
+.awb-cellcard {
+  position: absolute;
+  z-index: 4;
+  display: grid;
+  gap: 4px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
+  font: 400 13px / 1.3 var(--font-sans);
+  font-feature-settings: 'tnum';
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.awb-cellcard p {
+  margin: 0;
+}
+.awb-cellcard__where {
+  font: 500 12px / 1.2 var(--font-sans);
+  color: var(--text-tertiary);
+}
+.awb-cellcard__values {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.awb-cellcard s {
+  color: var(--text-tertiary);
+  text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent);
+}
+.awb-cellcard b {
+  font-weight: 600;
+}
+.awb-cellcard i {
+  font-style: normal;
+  color: var(--text-tertiary);
+}
+.awb-cellcard__by {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-tertiary);
 }

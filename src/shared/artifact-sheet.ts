@@ -1268,3 +1268,62 @@ export function chartData(
 export function chartLegend(chart: SheetChart, series: number): boolean {
   return chart.legend ?? (chart.type === 'pie' || series > 1)
 }
+
+/**
+ * What the grid worked out for each sheet's formula cells, by sheet in order and then by A1
+ * address. A workbook an agent wrote holds its formulas without results, so an export takes them
+ * from a viewer that calculated it.
+ */
+export type SheetResults = Record<string, CellValue>[]
+
+/**
+ * The results a viewer reported for `book`, kept only for its formula cells and as plain values a
+ * cell holds; null when the report is not a list of sheets. A viewer's report is untrusted.
+ */
+export function parseSheetResults(value: unknown, book: Workbook): SheetResults | null {
+  if (!Array.isArray(value) || value.length > book.sheets.length) return null
+  return book.sheets.map((sheet, index) => {
+    const reported: unknown = value[index]
+    const out: Record<string, CellValue> = {}
+    if (typeof reported !== 'object' || reported === null || Array.isArray(reported)) return out
+    for (const [address, input] of Object.entries(sheet.cells)) {
+      const formula =
+        typeof input === 'string'
+          ? input.startsWith('=')
+          : typeof input === 'object' && input !== null && input.f !== undefined
+      if (!formula || !Object.hasOwn(reported, address)) continue
+      const result = (reported as Record<string, unknown>)[address]
+      if (
+        result === null ||
+        typeof result === 'boolean' ||
+        (typeof result === 'number' && Number.isFinite(result)) ||
+        (typeof result === 'string' && result.length <= SHEET_LIMITS.text)
+      ) {
+        out[address] = result
+      }
+    }
+    return out
+  })
+}
+
+/** `book` with each formula cell's last value set to its result, where `results` has one. */
+export function withResults(book: Workbook, results: SheetResults): Workbook {
+  return {
+    ...book,
+    sheets: book.sheets.map((sheet, index) => {
+      const found = results[index]
+      if (!found || Object.keys(found).length === 0) return sheet
+      const cells: Record<string, CellInput> = {}
+      for (const [address, input] of Object.entries(sheet.cells)) {
+        const result = Object.hasOwn(found, address) ? found[address] : undefined
+        if (result === undefined) cells[address] = input
+        else if (typeof input === 'string' && input.startsWith('='))
+          cells[address] = { f: input, v: result }
+        else if (typeof input === 'object' && input !== null && input.f !== undefined)
+          cells[address] = { ...input, v: result }
+        else cells[address] = input
+      }
+      return { ...sheet, cells }
+    }),
+  }
+}

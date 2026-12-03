@@ -8,7 +8,8 @@ import { useShell } from './viewer-shell-context'
 /**
  * The pill at the top of the content that says what changed, for every kind alike: "4 frames
  * changed in v19", or "9 frames changed since v17" when versions came since the user last saw it,
- * "5 changed" where it is narrow. Its arrows walk the changes. A change newer versions followed
+ * "5 changed" where it is narrow; a workbook counts its cells and names its sheets and versions
+ * after them. Its arrows walk the changes. A change newer versions followed
  * says so under it, with a way to see the version it made.
  */
 export function ChangePill({
@@ -28,13 +29,25 @@ export function ChangePill({
   const { tier } = useShell()
   const { range, changes, places, at } = walk
   const changed = changesLabel(changes)
+  const cells = !label && changes.kind === 'ranges' ? changeCount(changes).count : null
+  const sheets =
+    changes.kind === 'ranges' ? [...new Set(changes.ranges.map((r) => r.sheet))].join(', ') : ''
+  const versions = range.since
+    ? t('sheet.sinceVersion', { version: range.from })
+    : t('sheet.fromTo', { from: range.from, to: range.to })
   const text =
     label ??
-    (tier === 'narrow'
-      ? t('sheet.changedShort', { count: changeCount(changes).count })
-      : range.since
-        ? t('sheet.changedSince', { changes: changed, version: range.from })
-        : t('sheet.changedIn', { changes: changed, version: range.to }))
+    (cells !== null
+      ? tier === 'narrow'
+        ? t('sheet.cellsShort', { count: cells })
+        : changed
+      : tier === 'narrow'
+        ? t('sheet.changedShort', { count: changeCount(changes).count })
+        : range.since
+          ? t('sheet.changedSince', { changes: changed, version: range.from })
+          : t('sheet.changedIn', { changes: changed, version: range.to }))
+  const sub =
+    cells === null ? null : tier === 'narrow' || !sheets ? versions : `${sheets} · ${versions}`
   return (
     <div
       role="status"
@@ -50,6 +63,7 @@ export function ChangePill({
         <span className="avs-pill__dot aps-pill__dot" aria-hidden />
         <span className="avs-pill__text">
           <b>{text}</b>
+          {sub && <span className="aps-pill__sub">{sub}</span>}
         </span>
         {walk.steps && (
           <>

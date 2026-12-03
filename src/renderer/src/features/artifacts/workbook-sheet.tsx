@@ -35,7 +35,7 @@ import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import type { PlaceAsk, SheetWalk } from './change-walk'
+import { rangeKey, type PlaceAsk, type SheetWalk } from './change-walk'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
 import { Waiting } from './page-frame'
@@ -76,6 +76,7 @@ interface Draft {
 }
 
 type Save = Extract<BookReport, { t: 'save' }>
+type Hover = Extract<BookReport, { t: 'hover'; cell: string }>
 type Layout = Extract<BookReport, { t: 'layout' }>
 
 const NUMBERS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
@@ -116,8 +117,10 @@ export function WorkbookSheet({
   onAsked,
   focusThread,
   endRef,
+  pillRef,
   follow = null,
   onSheet,
+  writerOf,
 }: {
   id: string
   url: string
@@ -141,10 +144,14 @@ export function WorkbookSheet({
   focusThread: { thread: string; seq: number } | null
   /** Takes the place at the formula bar's end where the viewer puts its mode. */
   endRef?: (el: HTMLElement | null) => void
+  /** Takes the place in the formula bar where the viewer puts its pill. */
+  pillRef?: (el: HTMLElement | null) => void
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
   /** The sheet shown, from 0, which a CSV export writes. */
   onSheet?: (index: number) => void
+  /** Who wrote a version, for a changed cell's card; null for the user or one not known. */
+  writerOf?: (version: number) => { name: string; mark: ReactNode } | null
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
@@ -153,6 +160,7 @@ export function WorkbookSheet({
   const [layout, setLayout] = useState<Layout | null>(null)
   const [save, setSave] = useState<Save | null>(null)
   const [select, setSelect] = useState<BookState['select']>(null)
+  const [hover, setHover] = useState<Hover | null>(null)
   useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
   const selectedRange = layout?.selection?.range ?? null
@@ -256,9 +264,10 @@ export function WorkbookSheet({
       track,
       marks,
       select,
+      before: marking ? walk.from : null,
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-book', channel: link.channel, state })
-  }, [link, sheet, latest, mode, version, track, marks, select])
+  }, [link, sheet, latest, mode, version, track, marks, select, marking, walk?.from])
 
   const onReport = useRef<(report: BookReport) => void>(() => {})
   useEffect(() => {
@@ -286,6 +295,9 @@ export function WorkbookSheet({
         }
         case 'save':
           setSave(report)
+          return
+        case 'hover':
+          setHover(report.cell === null ? null : report)
       }
     }
   })
@@ -441,6 +453,7 @@ export function WorkbookSheet({
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' })}
           onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'undo' })}
           endRef={endRef}
+          pillRef={pillRef}
         />
         <div className="awb-grid">
           <ArtifactIframe
@@ -495,6 +508,22 @@ export function WorkbookSheet({
                 </div>
               )
             })()}
+          {hover && marks.length > 0 && !draft && !open && (
+            <ChangedCell
+              hover={hover}
+              version={
+                walk?.marks.get(
+                  rangeKey(
+                    sheetName ?? '',
+                    marks.find((range) => inRange(range, hover.cell)) ?? '',
+                  ),
+                ) ??
+                walk?.to ??
+                version
+              }
+              writerOf={writerOf}
+            />
+          )}
           {draft && draft.sheet === sheet && (
             <div
               key={`${draft.sheet}:${draft.range}`}
@@ -674,6 +703,7 @@ function FormulaBar({
   onRetry,
   onUndo,
   endRef,
+  pillRef,
 }: {
   cell: string | null
   input: string
@@ -684,6 +714,7 @@ function FormulaBar({
   onRetry: () => void
   onUndo: () => void
   endRef?: (el: HTMLElement | null) => void
+  pillRef?: (el: HTMLElement | null) => void
 }) {
   const { t } = useTranslation('artifacts')
   const [address, setAddress] = useState(cell ?? '')
@@ -736,6 +767,7 @@ function FormulaBar({
           if (editable && text !== input) onInput(text)
         }}
       />
+      {pillRef && <span ref={pillRef} className="awb-fbar__pill" />}
       {save && (
         <span className="awb-fbar__end">
           <SaveChip save={sheetSave(save, t)} onRetry={onRetry} />
@@ -752,6 +784,49 @@ function FormulaBar({
         </span>
       )}
       {endRef && <span ref={endRef} className="awb-fbar__end" />}
+    </div>
+  )
+}
+
+/** Whether `cell` lies in `range`. */
+function inRange(range: string, cell: string): boolean {
+  const r = parseRange(range)
+  const at = parseCell(cell)
+  return !!r && !!at && at.row >= r.r1 && at.row <= r.r2 && at.col >= r.c1 && at.col <= r.c2
+}
+
+/** The card over a changed cell the pointer rests on: the cell, what it held and holds, by whom. */
+function ChangedCell({
+  hover,
+  version,
+  writerOf,
+}: {
+  hover: Hover
+  version: number
+  writerOf?: (version: number) => { name: string; mark: ReactNode } | null
+}) {
+  const { t } = useTranslation('artifacts')
+  const writer = writerOf?.(version) ?? null
+  return (
+    <div
+      role="tooltip"
+      className="awb-cellcard"
+      style={{ left: popLeft(hover.box.x), top: hover.box.y + hover.box.height + 6 }}
+    >
+      <p className="awb-cellcard__where">
+        {hover.label ? `${hover.cell} · ${hover.label}` : hover.cell}
+      </p>
+      <p className="awb-cellcard__values">
+        {hover.before ? <s>{hover.before}</s> : <i>{t('sheet.cellEmpty')}</i>}
+        <span aria-hidden>→</span>
+        {hover.after ? <b>{hover.after}</b> : <i>{t('sheet.cellEmpty')}</i>}
+      </p>
+      <p className="awb-cellcard__by">
+        {writer?.mark}
+        {writer
+          ? t('sheet.cellBy', { name: writer.name, version })
+          : t('sheet.cellIn', { version })}
+      </p>
     </div>
   )
 }

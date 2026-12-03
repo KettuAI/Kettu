@@ -348,6 +348,12 @@
     "changedIn": "v{{version}} {{changes}}",
     "changedSince": "自 v{{version}} 以来{{changes}}",
     "changedShort": "{{count}} 处改动",
+    "cellsShort_other": "{{count}} 个单元格",
+    "sinceVersion": "自 v{{version}} 以来",
+    "fromTo": "v{{from}} → v{{to}}",
+    "cellEmpty": "空",
+    "cellBy": "{{name}} · v{{version}}",
+    "cellIn": "v{{version}}",
     "ask": "问 {{agent}}",
     "width": {
       "label": "页面宽度",

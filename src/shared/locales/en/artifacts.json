@@ -363,6 +363,13 @@
     "changedIn": "{{changes}} in v{{version}}",
     "changedSince": "{{changes}} since v{{version}}",
     "changedShort": "{{count}} changed",
+    "cellsShort_one": "{{count}} cell",
+    "cellsShort_other": "{{count}} cells",
+    "sinceVersion": "since v{{version}}",
+    "fromTo": "v{{from}} → v{{to}}",
+    "cellEmpty": "Empty",
+    "cellBy": "{{name}} · v{{version}}",
+    "cellIn": "v{{version}}",
     "ask": "Ask {{agent}}",
     "width": {
       "label": "Page width",

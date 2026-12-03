@@ -38,6 +38,7 @@ import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { SheetResults } from './artifact-sheet'
 import type {
   BotAvatarMimeType,
   BotChannelBinding,
@@ -3001,8 +3002,15 @@ export interface HostContract {
   // A typed version converted on the host to one of its type's formats: one file, or Markdown with
   // its pictures under their paths. A deck's PDF is printed by a desktop app instead.
   'artifacts.export': {
-    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out.
-    params: { id: string; version: number; format: ArtifactExportFormat; sheet?: number }
+    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
+    // a workbook's formula cells' results as a viewer worked them out, checked against the version.
+    params: {
+      id: string
+      version: number
+      format: ArtifactExportFormat
+      sheet?: number
+      results?: SheetResults
+    }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
   // A desktop app's side of the browser calls the host sent its port, as main's is for the host's

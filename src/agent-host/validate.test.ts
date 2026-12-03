@@ -3500,5 +3500,15 @@ describe('artifact export requests', () => {
     for (const sheet of [-1, 1.5, 64, '1', null]) {
       rejects(() => posix['artifacts.export']({ id, version: 2, format: 'csv', sheet }))
     }
+    const results = [{ D2: 26500 }, {}]
+    expect(posix['artifacts.export']({ id, version: 2, format: 'xlsx', results })).toEqual({
+      id,
+      version: 2,
+      format: 'xlsx',
+      results,
+    })
+    for (const bad of [{ D2: 1 }, [1], [null], [[]], Array.from({ length: 65 }, () => ({}))]) {
+      rejects(() => posix['artifacts.export']({ id, version: 2, format: 'xlsx', results: bad }))
+    }
   })
 })
