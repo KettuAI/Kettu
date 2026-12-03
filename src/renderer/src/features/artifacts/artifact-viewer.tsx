@@ -1149,8 +1149,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const deckWriting = useMemo(() => {
     if (writerName === null) return null
     const slides = (writerPieces ?? []).flatMap((p) => (p.kind === 'slide' ? [p.number] : []))
-    return slides.length ? slides : null
-  }, [writerName, writerPieces])
+    if (slides.length) return slides
+    // A call that has written nothing yet holds only the slide it is writing, which the deck adds.
+    return writing?.place?.kind === 'slide' && !writerPieces?.length ? [] : null
+  }, [writerName, writerPieces, writing])
   const waitingFor = offline
     ? hostName
       ? t('viewer.offline.waiting', { host: hostName })
@@ -1540,7 +1542,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
   let chip: ReactNode = null
   // The canvas page holding the frame an agent's call writes now.
   const writingFrame = writing?.live && writing.place?.kind === 'frame' ? writing.place.id : null
-  const writingPage = (writingFrame && doc?.pages.find((p) => p.id === writingFrame)?.canvas) || null
+  const writingPage =
+    (writingFrame && doc?.pages.find((p) => p.id === writingFrame)?.canvas) || null
   if (showing && doc) {
     const at = Math.max(
       0,

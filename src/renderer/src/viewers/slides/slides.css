@@ -316,6 +316,25 @@ body:has(.deck-driven) {
   outline-offset: 4px;
 }
 
+/* An agent's words as its call writes them: the new ones tinted, ended by its caret. */
+.slide-writing__new {
+  border-radius: 0.08em;
+  background: var(--artifact-writing-tint);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.slide-writing::after {
+  content: '';
+  display: inline-block;
+  width: 0.06em;
+  min-width: 2px;
+  height: 1em;
+  margin-left: 0.04em;
+  border-radius: 1px;
+  background: var(--artifact-writing);
+  vertical-align: -0.12em;
+}
+
 /* Printing: each slide on a sheet of its own size, which the page's @page sets. */
 .slide-print {
   break-after: page;

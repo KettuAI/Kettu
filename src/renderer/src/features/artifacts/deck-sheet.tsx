@@ -34,7 +34,7 @@ import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { ArtifactIframe } from './artifact-iframe'
-import { jsonWords, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { jsonWords, jsonWordsSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
   setDeckNotes,
   setDeckSlide,
@@ -236,6 +236,16 @@ export function DeckSheet({
   const agentPlace = follow?.writing.place
   const agentSlide = agentPlace?.kind === 'slide' ? agentPlace.number : null
   const agentWords = follow ? jsonWords(follow.writing.replacing) : null
+  // The words the call has written so far, shown in place of those it replaces while it writes.
+  const agentSoFar =
+    follow?.writing.live && agentSlide !== null ? jsonWordsSoFar(follow.writing.text) : null
+  const agentWriting = useMemo(
+    () =>
+      agentWords && agentSoFar && agentSlide === current
+        ? { from: agentWords, to: agentSoFar }
+        : null,
+    [agentWords, agentSoFar, agentSlide, current],
+  )
   // The slide an agent is writing takes no edit of the user's until its turn ends; comments stay.
   const writesShown =
     !!writing &&
@@ -355,9 +365,10 @@ export function DeckSheet({
       track,
       focus: focusKey,
       ...(keptTexts && { kept: [...keptTexts] }),
+      writing: agentWriting,
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-deck', channel: link.channel, state })
-  }, [link, deck, current, latest, mode, version, track, focusKey, keptTexts])
+  }, [link, deck, current, latest, mode, version, track, focusKey, keptTexts, agentWriting])
 
   const onReport = useRef<(report: DeckReport) => void>(() => {})
   useEffect(() => {
@@ -445,6 +456,17 @@ export function DeckSheet({
     },
     [deck, current, id, grid],
   )
+  // Each place the viewer asks to follow turns to the agent's slide.
+  const followReveal = follow?.reveal ?? ''
+  const revealed = followScroll.revealed
+  useEffect(() => {
+    if (!followReveal || agentSlide === null) return
+    revealed()
+    setGrid(false)
+    go(agentSlide)
+    // Only a new ask turns the slide; the agent's slide alone does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followReveal])
   const openSlide = useCallback(
     (n: number) => {
       setGrid(false)

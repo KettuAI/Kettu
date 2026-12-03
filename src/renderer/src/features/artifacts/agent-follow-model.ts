@@ -55,7 +55,9 @@ export function useFollowScroll(follow: AgentFollow | null) {
 export function jsonWords(passage: string | null): string | null {
   if (!passage) return null
   let longest: string | null = null
-  for (const m of passage.matchAll(/"((?:[^"\\]|\\.)*)"(?!\s*:)/g)) {
+  for (const m of passage.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+    // A key is no words; skipping it here keeps the next string's quotes paired.
+    if (/^\s*:/.test(passage.slice(m.index + m[0].length))) continue
     let words: string
     try {
       words = JSON.parse(`"${m[1]}"`) as string
@@ -66,4 +68,14 @@ export function jsonWords(passage: string | null): string | null {
   }
   const found = (longest ?? (passage.includes('"') ? '' : passage)).replace(/\s+/g, ' ').trim()
   return found || null
+}
+
+/**
+ * The words of a JSON passage an agent is still writing, as `jsonWords` reads them, with a string
+ * cut where the passage ends read as far as it goes.
+ */
+export function jsonWordsSoFar(passage: string | null): string | null {
+  if (!passage) return null
+  const quotes = passage.match(/(?<!\\)"/g)?.length ?? 0
+  return jsonWords(quotes % 2 === 1 ? `${passage.replace(/\\+$/, '')}"` : passage)
 }
