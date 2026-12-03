@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useId, useMemo } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { create } from 'zustand'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -126,8 +126,11 @@ export function viewOf(data: SessionDragData): PaneView | null {
 
 /** A sidebar row as a drag source, which a press still clicks. */
 export function useSessionDragSource(sessionId: string, disabled = false) {
+  // A session can appear in more than one sidebar group at once (such as Needs you and its
+  // project), so each mounted row needs its own draggable id in SplitDragProvider.
+  const instanceId = useId()
   const data = useMemo<SessionDragData>(() => ({ sessionId }), [sessionId])
-  return useDraggable({ id: `session:${sessionId}`, data, disabled })
+  return useDraggable({ id: `session:${sessionId}:${instanceId}`, data, disabled })
 }
 
 /** A session pane's title as a drag source, for moving the pane. */
