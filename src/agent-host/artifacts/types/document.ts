@@ -1,5 +1,5 @@
-// The document type: Markdown with pictures, shown in a reading layout and exported to Word and
-// Markdown.
+// The document type: Markdown with pictures, shown and edited in a reading layout and exported to
+// Word, PDF and Markdown.
 
 import { imagePathOf, isImagePath, markdownImages } from '@shared/artifact-document'
 import type { ContentDraft, TypePackage } from './registry'
@@ -26,7 +26,8 @@ function checkDocument(draft: ContentDraft): string[] {
 
 const GUIDANCE =
   'A document is Markdown in document.md, with its pictures under images/. Kettu shows it in a ' +
-  'reading layout, the user can edit its text there, and it exports to Word (.docx) and Markdown. ' +
+  'reading layout, the user types straight into it there, and it exports to Word (.docx), PDF and ' +
+  'Markdown. ' +
   'To make one: write the whole text as Markdown in document.md, starting with one # heading; ' +
   'give each picture in files as images/<name>.png (PNG, JPEG or GIF), with source when it is a ' +
   'file in your working directory, and show it with ![what it shows](images/<name>.png); then call ' +
@@ -40,8 +41,12 @@ const MARKDOWN =
   'document.md is CommonMark with GitHub tables, strikethrough and task lists. Kettu shows ' +
   'headings # to ######, paragraphs, *emphasis*, **strong**, ~~strikethrough~~, `code`, links, ' +
   'bullet, numbered and task lists (nested by indenting), > quotes, fenced code blocks with a ' +
-  'language for colors, tables, --- rules and pictures. Raw HTML, footnotes and maths are left as ' +
-  'text or not shown. Links open in the browser after the user confirms; write them in full, such ' +
+  "language for colors, tables, --- rules and pictures, a picture's title in quotes as its caption. " +
+  'It also shows footnotes ([^1] and a [^1]: line), maths ($x^2$ inline, $$ on lines of their own ' +
+  'for a block), mermaid code blocks as diagrams and GitHub callouts (> [!NOTE], [!TIP], ' +
+  '[!IMPORTANT], [!WARNING], [!CAUTION]). Raw HTML is not shown. When the user edits, the blocks ' +
+  'they did not touch keep their Markdown as written. Links open in the browser after the user ' +
+  'confirms; write them in full, such ' +
   'as https://example.com. For Word, headings become Word headings, lists and tables stay lists ' +
   'and tables, code is set in a monospace face and pictures keep their size up to the page width. ' +
   'Write for reading: short sections under ## headings, paragraphs of a few sentences, a table ' +
@@ -60,7 +65,8 @@ const IMAGES =
 export const documentType: TypePackage = {
   name: 'document',
   title: 'Document',
-  summary: 'A document to read: Markdown with pictures, exported to Word and Markdown.',
+  summary:
+    'A document to read and edit: Markdown with pictures, exported to Word, PDF and Markdown.',
   formats: { 1: { check: checkDocument } },
   guidance: GUIDANCE,
   references: {
@@ -68,5 +74,5 @@ export const documentType: TypePackage = {
     images: { title: 'Pictures', text: IMAGES },
   },
   capabilities: ['content'],
-  exports: ['docx', 'md'],
+  exports: ['docx', 'pdf', 'md'],
 }

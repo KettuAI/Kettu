@@ -1,0 +1,408 @@
+// What the editor draws over the document's own nodes and never writes: the window's marks (what
+// changed, the block a comment is on, the room for that comment, the section an agent is writing),
+// colored code, drawn diagrams and the captions under pictures. It also keeps the section an agent
+// is writing from being typed in.
+
+import { Extension } from '@tiptap/core'
+import type { Node as PMNode } from '@tiptap/pm/model'
+import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import { wordDiff } from './word-diff'
+
+/** What the window marks, by the index of the document's top-level nodes. */
+export interface Marks {
+  changed: ReadonlyMap<number, 'added' | 'changed'>
+  /** The version tag after a changed section's heading. */
+  tags: ReadonlyMap<number, string>
+  /** Passages a version removed, before the node at `index` (the end for the last), with their words while Changes is on. */
+  removed: readonly { index: number; words: string | null }[]
+  /** A changed block's earlier and current words while Changes is on, shown in place of it. */
+  before: ReadonlyMap<number, { was: string; now: string; level: number | null }>
+  step: number | null
+  focus: number | null
+  quote: string | null
+  /** The nodes an agent is writing, from and to, and its tag. */
+  held: { from: number; to: number; tag: string } | null
+  room: { index: number; height: number } | null
+  byline: readonly string[] | null
+}
+
+export const NO_MARKS: Marks = {
+  changed: new Map(),
+  tags: new Map(),
+  removed: [],
+  before: new Map(),
+  step: null,
+  focus: null,
+  quote: null,
+  held: null,
+  room: null,
+  byline: null,
+}
+
+const marksKey = new PluginKey<{ marks: Marks; set: DecorationSet; held: Held | null }>('kdMarks')
+
+interface Held {
+  from: number
+  to: number
+}
+
+function el(tag: string, className: string, text?: string): HTMLElement {
+  const node = document.createElement(tag)
+  node.className = className
+  if (text !== undefined) node.textContent = text
+  node.contentEditable = 'false'
+  return node
+}
+
+/** A block's earlier and current words, the removed struck and the added marked. */
+function diffElement(was: string, now: string, level: number | null): HTMLElement {
+  const block = el(level ? `h${Math.min(6, level)}` : 'p', 'kd-diff')
+  for (const part of wordDiff(was, now)) {
+    const span = document.createElement(
+      part.op === 'same' ? 'span' : part.op === 'removed' ? 'del' : 'ins',
+    )
+    span.textContent = part.text
+    if (part.op !== 'same') span.className = part.op === 'removed' ? 'kd-del' : 'kd-ins'
+    block.append(span)
+  }
+  return block
+}
+
+function heldRange(doc: PMNode, marks: Marks): Held | null {
+  if (!marks.held) return null
+  let from = -1
+  let to = -1
+  doc.forEach((node, offset, index) => {
+    if (index === marks.held!.from) from = offset
+    if (index < marks.held!.to) to = offset + node.nodeSize
+  })
+  return from < 0 || to < 0 ? null : { from, to }
+}
+
+function build(doc: PMNode, marks: Marks): DecorationSet {
+  const out: Decoration[] = []
+  const count = doc.childCount
+  doc.forEach((node, offset, index) => {
+    const attrs: Record<string, string> = {}
+    const change = marks.changed.get(index)
+    if (change) attrs['data-changed'] = change
+    const tag = marks.tags.get(index)
+    if (tag && node.type.name === 'heading') attrs['data-tag'] = tag
+    if (marks.step === index) attrs['data-step'] = ''
+    if (marks.focus === index) attrs['data-on'] = ''
+    const held = marks.held && index >= marks.held.from && index < marks.held.to
+    if (held) attrs['data-writing'] = ''
+    const before = marks.before.get(index)
+    if (before) attrs['data-replaced'] = ''
+    if (Object.keys(attrs).length) {
+      out.push(Decoration.node(offset, offset + node.nodeSize, attrs))
+    }
+    for (const gone of marks.removed.filter((r) => r.index === index)) {
+      out.push(
+        Decoration.widget(
+          offset,
+          () => (gone.words ? el('div', 'kd-removed', gone.words) : el('div', 'kd-gone')),
+          { side: -1, key: `gone-${index}-${gone.words ?? ''}`, ignoreSelection: true },
+        ),
+      )
+    }
+    if (before) {
+      out.push(
+        Decoration.widget(offset, () => diffElement(before.was, before.now, before.level), {
+          side: -1,
+          key: `diff-${index}-${before.was}-${before.now}`,
+          ignoreSelection: true,
+        }),
+      )
+    }
+    if (held && index === marks.held!.from) {
+      out.push(
+        Decoration.widget(
+          offset,
+          () => {
+            const pill = el('div', 'kd-writer')
+            pill.append(el('span', 'kd-writer-dots'), el('span', '', marks.held!.tag))
+            return pill
+          },
+          { side: -1, key: `writer-${marks.held!.tag}`, ignoreSelection: true },
+        ),
+      )
+    }
+    if (marks.focus === index && marks.quote) {
+      const at = node.textContent.indexOf(marks.quote)
+      if (at >= 0) {
+        // The quote's characters, found again in the node's text positions.
+        let seen = 0
+        let from = -1
+        let to = -1
+        node.descendants((child, pos) => {
+          if (!child.isText || !child.text) return
+          const start = seen
+          const end = seen + child.text.length
+          if (from < 0 && at >= start && at < end) from = offset + 1 + pos + (at - start)
+          const last = at + marks.quote!.length
+          if (to < 0 && last > start && last <= end) to = offset + 1 + pos + (last - start)
+          seen = end
+        })
+        if (from >= 0 && to > from) out.push(Decoration.inline(from, to, { class: 'kd-cmark' }))
+      }
+    }
+    if (marks.room?.index === index) {
+      const height = marks.room.height
+      out.push(
+        Decoration.widget(
+          offset + node.nodeSize,
+          () => {
+            const room = el('div', 'kd-room')
+            room.style.height = `${height}px`
+            return room
+          },
+          { side: 1, key: `room-${height}`, ignoreSelection: true },
+        ),
+      )
+    }
+    if (index === 0 && marks.byline?.length) {
+      const words = marks.byline
+      const at = node.type.name === 'heading' ? offset + node.nodeSize : offset
+      out.push(
+        Decoration.widget(
+          at,
+          () => {
+            const line = el('div', 'kd-byline')
+            words.forEach((word, i) => {
+              if (i > 0) line.append(el('i', '', '·'))
+              line.append(el('span', '', word))
+            })
+            return line
+          },
+          { side: at === offset ? -1 : 1, key: `byline-${words.join('|')}`, ignoreSelection: true },
+        ),
+      )
+    }
+  })
+  for (const gone of marks.removed.filter((r) => r.index >= count)) {
+    out.push(
+      Decoration.widget(
+        doc.content.size,
+        () => (gone.words ? el('div', 'kd-removed', gone.words) : el('div', 'kd-gone')),
+        { side: 1, key: `gone-end-${gone.words ?? ''}`, ignoreSelection: true },
+      ),
+    )
+  }
+  return DecorationSet.create(doc, out)
+}
+
+/** Sets what the window marks. */
+export function setMarks(view: EditorView, marks: Marks): void {
+  view.dispatch(view.state.tr.setMeta(marksKey, marks).setMeta('addToHistory', false))
+}
+
+/** Whether the change at `from` to `to` touches what an agent is writing. */
+export function touchesHeld(state: EditorState, from: number, to: number): boolean {
+  const held = marksKey.getState(state)?.held
+  return !!held && from < held.to && to > held.from
+}
+
+/** A transaction that changes the document from the window's side, such as another version. */
+export const REMOTE = 'kdRemote'
+
+export const DocMarks = Extension.create({
+  name: 'kdMarks',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: marksKey,
+        state: {
+          init: (_, state) => ({
+            marks: NO_MARKS,
+            set: DecorationSet.empty,
+            held: heldRange(state.doc, NO_MARKS),
+          }),
+          apply: (tr, value, _old, state) => {
+            const marks = tr.getMeta(marksKey) as Marks | undefined
+            if (marks)
+              return { marks, set: build(state.doc, marks), held: heldRange(state.doc, marks) }
+            if (!tr.docChanged) return value
+            // A remote change can move the nodes the marks name, so they are placed again.
+            if (tr.getMeta(REMOTE)) {
+              return {
+                marks: value.marks,
+                set: build(state.doc, value.marks),
+                held: heldRange(state.doc, value.marks),
+              }
+            }
+            const held = value.held
+              ? { from: tr.mapping.map(value.held.from, 1), to: tr.mapping.map(value.held.to, -1) }
+              : null
+            return { marks: value.marks, set: value.set.map(tr.mapping, tr.doc), held }
+          },
+        },
+        props: {
+          decorations: (state) => marksKey.getState(state)?.set,
+        },
+        // A section an agent is writing takes no typing until its turn ends.
+        filterTransaction: (tr, state) => {
+          if (!tr.docChanged || tr.getMeta(REMOTE)) return true
+          const held = marksKey.getState(state)?.held
+          if (!held) return true
+          let touches = false
+          for (const step of tr.steps) {
+            step.getMap().forEach((from, to) => {
+              if (from <= held.to && to >= held.from) touches = true
+            })
+          }
+          return !touches
+        },
+      }),
+    ]
+  },
+})
+
+/** A code block's colors, from Shiki's tokens with the light and the dark color of each. */
+export type Highlight = (
+  code: string,
+  language: string,
+  done: () => void,
+) => { tokens: { content: string; htmlStyle?: Record<string, string> }[][] } | null
+
+const codeKey = new PluginKey<DecorationSet>('kdCode')
+const colored = new WeakMap<PMNode, { from: number; to: number; style: string }[]>()
+
+function codeColors(doc: PMNode, highlight: Highlight, again: () => void): DecorationSet {
+  const out: Decoration[] = []
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'codeBlock') return true
+    const language = String(node.attrs.language ?? '')
+    if (!language || language === 'mermaid') return false
+    let spans = colored.get(node)
+    if (!spans) {
+      const result = highlight(node.textContent, language, again)
+      if (!result) return false
+      spans = []
+      let at = 0
+      for (const line of result.tokens) {
+        for (const token of line) {
+          const style = token.htmlStyle
+          const css = style
+            ? Object.entries(style)
+                .map(([key, value]) => `${key}:${value}`)
+                .join(';')
+            : ''
+          if (css) spans.push({ from: at, to: at + token.content.length, style: css })
+          at += token.content.length
+        }
+        at += 1
+      }
+      colored.set(node, spans)
+    }
+    for (const span of spans) {
+      out.push(Decoration.inline(pos + 1 + span.from, pos + 1 + span.to, { style: span.style }))
+    }
+    return false
+  })
+  return DecorationSet.create(doc, out)
+}
+
+/** Colors code blocks by their language. */
+export function codeHighlight(highlight: Highlight): Extension {
+  return Extension.create({
+    name: 'kdCode',
+    addProseMirrorPlugins() {
+      let view: EditorView | null = null
+      const again = () => view?.dispatch(view.state.tr.setMeta(codeKey, true))
+      return [
+        new Plugin({
+          key: codeKey,
+          view: (editorView) => {
+            view = editorView
+            return { destroy: () => (view = null) }
+          },
+          state: {
+            init: (_, state) => codeColors(state.doc, highlight, again),
+            apply: (tr, set, _old, state) =>
+              tr.docChanged || tr.getMeta(codeKey) ? codeColors(state.doc, highlight, again) : set,
+          },
+          props: { decorations: (state) => codeKey.getState(state) },
+        }),
+      ]
+    },
+  })
+}
+
+/** Draws a diagram's picture into `into`, from its Mermaid source. */
+export type DrawDiagram = (code: string, into: HTMLElement) => void
+
+const pictureKey = new PluginKey<DecorationSet>('kdPictures')
+
+/**
+ * Diagrams drawn under their Mermaid source, which shows only while the caret is in it, and the
+ * words under a picture from its title.
+ */
+export function pictures(draw: DrawDiagram, theme: () => string): Extension {
+  const decorate = (state: EditorState, editable: boolean): DecorationSet => {
+    const out: Decoration[] = []
+    const { from, to } = state.selection
+    state.doc.descendants((node, pos) => {
+      if (node.type.name === 'codeBlock') {
+        if (node.attrs.language !== 'mermaid') return false
+        const code = node.textContent
+        const end = pos + node.nodeSize
+        const inside = editable && from >= pos && to <= end
+        if (!inside) out.push(Decoration.node(pos, end, { 'data-source-hidden': '' }))
+        out.push(
+          Decoration.widget(
+            end,
+            () => {
+              const box = el('div', 'kd-diagram')
+              box.dataset.pos = String(pos)
+              draw(code, box)
+              return box
+            },
+            { side: -1, key: `diagram-${theme()}-${code}`, ignoreSelection: true },
+          ),
+        )
+        return false
+      }
+      if (node.type.name === 'image') {
+        const title = String(node.attrs.title ?? '')
+        if (title) {
+          out.push(
+            Decoration.widget(pos + node.nodeSize, () => el('div', 'kd-caption', title), {
+              side: -1,
+              key: `caption-${title}`,
+              ignoreSelection: true,
+            }),
+          )
+        }
+        return false
+      }
+      return true
+    })
+    return DecorationSet.create(state.doc, out)
+  }
+  return Extension.create({
+    name: 'kdPictures',
+    addProseMirrorPlugins() {
+      const editor = this.editor
+      return [
+        new Plugin({
+          key: pictureKey,
+          state: {
+            init: (_, state) => decorate(state, editor.isEditable),
+            apply: (tr, set, old, state) =>
+              tr.docChanged || !old.selection.eq(state.selection) || tr.getMeta(pictureKey)
+                ? decorate(state, editor.isEditable)
+                : set,
+          },
+          props: { decorations: (state) => pictureKey.getState(state) },
+        }),
+      ]
+    },
+  })
+}
+
+/** Draws the pictures again, as after the theme or editing changed. */
+export function redrawPictures(view: EditorView): void {
+  view.dispatch(view.state.tr.setMeta(pictureKey, true).setMeta('addToHistory', false))
+}
