@@ -15,6 +15,8 @@ export interface ProcessRow {
   pgid: number
   /** Milliseconds since the epoch; from `ps`, to within a second. */
   startedAt: number
+  /** 完整命令行文本（仅在带命令行列表查询时填充，用于定位单个后台任务子进程）。 */
+  command?: string
 }
 
 /** A process named by its start time as well, so a reused pid is never taken for it. */
@@ -58,6 +60,28 @@ export function parsePs(text: string, now: number): ProcessRow[] {
   return rows
 }
 
+/** 解析 `ps -Aww -o pid=,ppid=,pgid=,etime=,args=` 的完整命令行输出。 */
+export function parsePsWithCommand(text: string, now: number): ProcessRow[] {
+  const rows: ProcessRow[] = []
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.*?)\s*$/.exec(
+      line,
+    )
+    if (!match) continue
+    const [, pid, ppid, pgid, days, hours, minutes, seconds, command] = match
+    const elapsed =
+      ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds)
+    rows.push({
+      pid: Number(pid),
+      ppid: Number(ppid),
+      pgid: Number(pgid),
+      startedAt: now - elapsed * 1000,
+      command: command ?? '',
+    })
+  }
+  return rows
+}
+
 // Windows file times count 100 ns intervals from 1601.
 const FILETIME_EPOCH_MS = 11_644_473_600_000
 
@@ -79,11 +103,42 @@ export function parseCim(text: string): ProcessRow[] {
   return rows
 }
 
+/** 解析带 CommandLine 的 Windows CIM 制表符输出：`pid\tppid\tfileTime\tcommandLine`。 */
+export function parseCimWithCommand(text: string): ProcessRow[] {
+  const rows: ProcessRow[] = []
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    if (parts.length < 3) continue
+    const pid = Number(parts[0]?.trim())
+    const ppid = Number(parts[1]?.trim())
+    const fileTime = Number(parts[2]?.trim())
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || !Number.isFinite(fileTime)) continue
+    const command = parts.slice(3).join('\t').trim()
+    rows.push({
+      pid,
+      ppid,
+      pgid: pid,
+      startedAt: fileTime > 0 ? Math.round(fileTime / 10_000) - FILETIME_EPOCH_MS : 0,
+      command,
+    })
+  }
+  return rows
+}
+
 // Windows has no `ps`; the processes' parents and creation times come from CIM.
 const CIM_SCRIPT =
   'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ' +
   "ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, " +
   '$(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }) }'
+
+// 带完整命令行的 Windows CIM 查询脚本（将命令行中的换行与制表符归一化为空格）。
+const CIM_COMMAND_SCRIPT =
+  'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,CommandLine | ' +
+  'ForEach-Object { ' +
+  "$cmd = if ($_.CommandLine) { ($_.CommandLine -replace '[\\r\\n\\t]+', ' ') } else { '' }; " +
+  '$ft = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }; ' +
+  '"{0}`t{1}`t{2}`t{3}" -f $_.ProcessId, $_.ParentProcessId, $ft, $cmd }'
 
 export interface ToolOptions {
   /** A quit waits for it, which main cuts short: it gets the quit's shorter limit. */
@@ -96,6 +151,8 @@ export const QUIT_REASON = new Error('Kettu is quitting')
 export interface ProcessControl {
   platform: Platform
   list(options?: ToolOptions): Promise<ProcessRow[]>
+  /** 查询包含完整命令行文本的系统进程快照，用于定向匹配单个后台命令子进程。 */
+  listWithCommand?(options?: ToolOptions): Promise<ProcessRow[]>
   /** `process.kill`: a negative target addresses a process group; throws `ESRCH` once it is gone. */
   kill(target: number, signal: NodeJS.Signals | 0): void
   /**
@@ -192,6 +249,7 @@ interface Listings {
 
 /** The real tool's listings, shared by every control of the process: one `ps` serves them all. */
 const toolListings: Listings = { next: new Map(), timedOutAt: new Map() }
+const toolCommandListings: Listings = { next: new Map(), timedOutAt: new Map() }
 
 /**
  * One run of the tool for the listings asked for within `LIST_BATCH_MS`, such as those of every
@@ -233,12 +291,21 @@ export function processControl(
   { limits = toolLimits(platform), run = runTool }: ProcessControlOptions = {},
 ): ProcessControl {
   const listings = run === runTool ? toolListings : { next: new Map(), timedOutAt: new Map() }
+  const commandListings =
+    run === runTool ? toolCommandListings : { next: new Map(), timedOutAt: new Map() }
   return {
     platform,
     list({ quitting = false } = {}) {
       const limitMs = quitting ? limits.quitListMs : limits.listMs
       const batchMs = quitting ? 0 : LIST_BATCH_MS
       return sharedListing(listings, limitMs, batchMs, () => listWith(platform, run, limitMs))
+    },
+    listWithCommand({ quitting = false } = {}) {
+      const limitMs = quitting ? limits.quitListMs : limits.listMs
+      const batchMs = quitting ? 0 : LIST_BATCH_MS
+      return sharedListing(commandListings, limitMs, batchMs, () =>
+        listWithCommandWith(platform, run, limitMs),
+      )
     },
     kill: (target, signal) => process.kill(target, signal),
     async taskkill(pids, { quitting = false } = {}) {
@@ -281,6 +348,32 @@ async function listWith(
     limitMs,
   )
   return parseCim(text)
+}
+
+/** 查询带完整命令行的进程快照：macOS/Linux 使用 `ps -Aww`，Windows 使用 CIM。 */
+async function listWithCommandWith(
+  platform: Platform,
+  run: typeof runTool,
+  limitMs: number,
+): Promise<ProcessRow[]> {
+  if (platform !== 'win32') {
+    const text = await run('ps', ['-Aww', '-o', 'pid=,ppid=,pgid=,etime=,args='], limitMs, {
+      ...process.env,
+      LC_ALL: 'C',
+    })
+    return parsePsWithCommand(text, Date.now())
+  }
+  const root = process.env.SystemRoot
+  const powershell = root
+    ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe'
+  const encoded = Buffer.from(CIM_COMMAND_SCRIPT, 'utf16le').toString('base64')
+  const text = await run(
+    powershell,
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    limitMs,
+  )
+  return parseCimWithCommand(text)
 }
 
 /**
@@ -447,4 +540,178 @@ export async function stopTrees(
   await control.delay(graceMs)
   terminated.failures.push(...killSurvivors(control, terminated))
   return terminated
+}
+
+const MIN_FALLBACK_NEEDLE_LENGTH = 6
+const COMMAND_START_EARLIER_SLACK_MS = 15_000
+const COMMAND_DISAMBIGUATE_WINDOW_MS = 5_000
+const STOP_COMMAND_POLL_MS = 100
+
+/** 归一化命令行空白，便于跨 shell 包装层进行子串匹配。 */
+function normalizeCommandLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** 提取去除前导 `cd ... &&` 后的主体命令，或首条有效命令行作为降级匹配锚点。 */
+function fallbackNeedles(command: string): string[] {
+  const needles: string[] = []
+  const strippedCd = normalizeCommandLine(command.replace(/^\s*cd\s+[^;&\n]+?&&\s*/i, ''))
+  if (strippedCd.length >= MIN_FALLBACK_NEEDLE_LENGTH) needles.push(strippedCd)
+  const firstLine = command
+    .split(/\r?\n/)
+    .map((line) => normalizeCommandLine(line))
+    .find((line) => line.length >= MIN_FALLBACK_NEEDLE_LENGTH && !line.startsWith('#'))
+  if (firstLine && !needles.includes(firstLine)) needles.push(firstLine)
+  return needles
+}
+
+/** 去除候选集合中已被同一集合内祖先覆盖的后代进程，只保留顶层命令根。 */
+function pruneMatchedDescendants(
+  candidates: readonly ProcessRow[],
+  byPid: ReadonlyMap<number, ProcessRow>,
+): ProcessRow[] {
+  const matchedPids = new Set(candidates.map((row) => row.pid))
+  return candidates.filter((row) => {
+    let cursor = row.ppid
+    const seen = new Set<number>([row.pid])
+    while (cursor > 1 && !seen.has(cursor)) {
+      if (matchedPids.has(cursor)) return false
+      seen.add(cursor)
+      const parent = byPid.get(cursor)
+      if (!parent) break
+      cursor = parent.ppid
+    }
+    return true
+  })
+}
+
+/**
+ * 在指定智能体进程树内定向查找与某条后台命令对应的顶层子进程。
+ * 严格排除智能体根进程自身与当前宿主进程，避免任何误杀风险。
+ */
+export function findCommandRoots(
+  rows: ProcessRow[],
+  root: TreeRoot,
+  platform: Platform,
+  command: string,
+  startedAt: number,
+): ProcessRow[] {
+  const full = normalizeCommandLine(command)
+  if (!full) return []
+  const tree = treeOf(rows, root, platform)
+  const byPid = new Map(tree.map((row) => [row.pid, row]))
+  const eligible = tree.filter((row) => {
+    if (row.pid === root.pid || row.pid === process.pid) return false
+    if (!row.command || !row.command.trim()) return false
+    // 排除明显早于该后台任务启动前就已存在的长驻子进程（如语言服务器等）。
+    if (
+      startedAt > 0 &&
+      row.startedAt > 0 &&
+      row.startedAt < startedAt - COMMAND_START_EARLIER_SLACK_MS
+    ) {
+      return false
+    }
+    return true
+  })
+  if (eligible.length === 0) return []
+
+  const exactMatches = eligible.filter((row) => normalizeCommandLine(row.command!).includes(full))
+  let matched = exactMatches
+  if (matched.length === 0) {
+    const needles = fallbackNeedles(command)
+    if (needles.length > 0) {
+      matched = eligible.filter((row) => {
+        const normalized = normalizeCommandLine(row.command!)
+        return needles.some((needle) => normalized.includes(needle))
+      })
+    }
+  }
+  const topLevel = pruneMatchedDescendants(matched, byPid)
+  if (topLevel.length <= 1 || startedAt <= 0) return topLevel
+
+  // 若存在多个同名候选，优先检查是否仅有唯一一个在任务启动时间窗附近创建。
+  const nearStart = topLevel.filter(
+    (row) =>
+      row.startedAt > 0 && Math.abs(row.startedAt - startedAt) <= COMMAND_DISAMBIGUATE_WINDOW_MS,
+  )
+  return nearStart.length === 1 ? nearStart : topLevel
+}
+
+/**
+ * 为单个后台命令子树计算安全信号目标：
+ * 仅当某个进程组由子树内进程领衔且进程表中不存在任何子树外成员共享该进程组时，才允许按 `-pgid` 广播；
+ * 否则一律只对精确正数 `pid` 发信号，严防与智能体主进程共享进程组时误杀整个智能体。
+ */
+export function safeSubtreeSignalTargets(
+  subtree: readonly ProcessRow[],
+  allRows: readonly ProcessRow[],
+): number[] {
+  const subtreePids = new Set(subtree.map((row) => row.pid))
+  const safeGroups = new Set<number>()
+  for (const row of subtree) {
+    if (row.pgid <= 1 || row.pgid !== row.pid) continue
+    const hasOutsider = allRows.some(
+      (other) => other.pgid === row.pgid && !subtreePids.has(other.pid),
+    )
+    if (!hasOutsider) safeGroups.add(row.pgid)
+  }
+  const targets = new Set<number>()
+  for (const row of subtree) {
+    targets.add(safeGroups.has(row.pgid) ? -row.pgid : row.pid)
+  }
+  return [...targets]
+}
+
+export type StopCommandResult =
+  | { status: 'stopped'; pids: number[]; failures: StopFailure[] }
+  | { status: 'missing' }
+  | { status: 'ambiguous'; pids: number[] }
+
+/**
+ * 在指定智能体进程树内安全定位并终止单条后台命令及其派生子进程。
+ * macOS/Linux 先发送 SIGTERM 并短暂轮询退出，超时后仅对幸存目标补发 SIGKILL；Windows 使用 taskkill /T /F。
+ */
+export async function stopCommandInTree(
+  control: ProcessControl,
+  root: TreeRoot,
+  command: string,
+  startedAt: number,
+  graceMs = 1_000,
+): Promise<StopCommandResult> {
+  if (!control.listWithCommand) return { status: 'missing' }
+  const rows = await control.listWithCommand()
+  const roots = findCommandRoots(rows, root, control.platform, command, startedAt)
+  if (roots.length === 0) return { status: 'missing' }
+  if (roots.length > 1) return { status: 'ambiguous', pids: roots.map((row) => row.pid) }
+
+  const targetRoot = roots[0]!
+  const subtree = [targetRoot, ...descendantsOf(rows, targetRoot.pid)].filter(
+    (row) => row.pid > 1 && row.pid !== root.pid && row.pid !== process.pid,
+  )
+  const pids = subtree.map((row) => row.pid)
+  if (pids.length === 0) return { status: 'missing' }
+
+  if (control.platform === 'win32') {
+    await control.taskkill(pids)
+    return { status: 'stopped', pids, failures: [] }
+  }
+
+  const failures: StopFailure[] = []
+  signalAll(control, safeSubtreeSignalTargets(subtree, rows), 'SIGTERM', failures)
+
+  // 短步长轮询，进程优雅退出时立即返回，避免无谓阻塞用户交互。
+  let remaining = Math.max(0, graceMs)
+  while (remaining > 0) {
+    const survivors = subtree.filter((row) => alive(control, row.pid))
+    if (survivors.length === 0) return { status: 'stopped', pids, failures }
+    const wait = Math.min(STOP_COMMAND_POLL_MS, remaining)
+    await control.delay(wait)
+    remaining -= wait
+  }
+
+  const survivors = subtree.filter((row) => alive(control, row.pid))
+  if (survivors.length > 0) {
+    signalAll(control, safeSubtreeSignalTargets(survivors, rows), 'SIGKILL', failures)
+  }
+  return { status: 'stopped', pids, failures }
 }

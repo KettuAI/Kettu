@@ -1,38 +1,45 @@
 import { useId, useState } from 'react'
 import {
-  ArrowUpRight01Icon,
   Clock01Icon,
   ComputerTerminal01Icon,
+  InformationCircleIcon,
+  Message01Icon,
   StopIcon,
   Timer02Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { BackgroundTaskView } from '@shared/thread'
+import {
+  backgroundTaskOutputReadable,
+  backgroundTaskStopCapability,
+  type BackgroundTaskView,
+} from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   useLoadSubagent,
   type SubagentDigestOf,
 } from '@renderer/features/session/subagent/progress'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
-import { openSession, toggleTerminal } from '@renderer/stores/view'
+import { useThreadsStore } from '@renderer/stores/threads'
+import { openSession } from '@renderer/stores/view'
 import { askedStep, currentStep, lastLine, subagentWaiting } from './board-model'
 import { Clock, Countdown, Fold } from './row-parts'
 import { StatusRow } from './status-row'
 import { TaskDetail } from './task-detail'
-import { useStopTask } from './use-stop-task'
+import { useStopAgent, useStopTask } from './use-stop-task'
 import { useTaskOutput } from './use-task-output'
 
-// A row that only shows a command's last line reads it less often than an opened one.
+// 未展开详情的行按较低频率刷新最后一行输出，展开详情后提高轮询频率。
 const GLANCE_MS = 5_000
 const OPEN_MS = 2_000
 
 /**
- * A live sub-agent or child session rendered with the unified `StatusRow` grammar:
- * - Row 1: agent mark (orange dot when waiting), title + type/role subinfo, elapsed clock + 2-char label
- * - Row 2: current step (shimmer) or waiting question, with hover-revealed open trigger in `trailing`
+ * 运行中的子智能体或子会话行（统一 StatusRow 语法）：
+ * - Row 1：代理图标（待答时橙点）、标题与角色标签、运行计时与状态徽标
+ * - Row 2：当前步骤或待答提示，右侧常驻显性停止按钮（不再隐藏于 hover）
  */
 export function AgentLive({
   child,
@@ -45,11 +52,15 @@ export function AgentLive({
 }) {
   const { t } = useTranslation('board')
   useLoadSubagent(child, true)
+  const canCancelSubagent = useThreadsStore(
+    (s) => s.replicas[child.id]?.state?.session.subagent?.canCancel,
+  )
+  const { stop, stopping, error } = useStopAgent(child.id)
   const waiting = subagentWaiting(child)
   const title = sessionTitle(child)
   const open = () => openSession(child.id, child.projectPath)
   const one = compact && !waiting
-  // A sub-agent that ran before keeps no start for this run unless turnStartedAt is reported.
+  // 曾经跑过的子智能体仅在后端上报 turnStartedAt 时按本轮计时。
   const startedAt = child.turnStartedAt ?? (digest?.durationMs == null ? child.createdAt : null)
   const shortRole =
     child.description && child.description.length <= 18 ? child.description : undefined
@@ -57,6 +68,7 @@ export function AgentLive({
     child.description && child.description.length > 18 ? child.description : undefined
   const subinfo = shortRole ?? (child.origin === 'subagent' ? 'subagent' : undefined)
   const step = currentStep(digest, child.projectPath)
+  const stopUnsupported = child.origin === 'subagent' && canCancelSubagent === false
 
   return (
     <div className="kb-item" data-wait={waiting || undefined}>
@@ -91,40 +103,46 @@ export function AgentLive({
           )
         }
         trailing={
-          <button
-            type="button"
-            className="kb-trail-btn"
-            aria-label={waiting ? t('actions.review') : t('actions.openTitle', { title })}
-            title={waiting ? t('actions.review') : t('actions.openTitle', { title })}
-            onClick={(event) => {
-              event.stopPropagation()
-              open()
-            }}
-          >
-            <PaneIcon icon={ArrowUpRight01Icon} size={11} />
-          </button>
+          stopUnsupported ? (
+            <button
+              type="button"
+              className="kb-stop-btn kb-stop-btn--unsupported"
+              disabled
+              title={t('actions.cannotStopAgentHint')}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <PaneIcon icon={InformationCircleIcon} size={10} />
+              <span>{t('actions.cannotStop')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="kb-stop-btn"
+              aria-label={t('actions.stopTitle', { title })}
+              title={t('actions.stopTitle', { title })}
+              disabled={stopping}
+              onClick={(event) => {
+                event.stopPropagation()
+                stop()
+              }}
+            >
+              {stopping ? (
+                <TurnDots phase="working" className="kb-stop-dots" />
+              ) : (
+                <PaneIcon icon={StopIcon} size={10} />
+              )}
+              <span>{t(stopping ? 'actions.stopping' : 'actions.stop')}</span>
+            </button>
+          )
         }
-        trailingOnHover
       />
+      {error && (
+        <p role="alert" className="kb-item__error">
+          {error}
+        </p>
+      )}
     </div>
   )
-}
-
-/**
- * A running command, monitor or schedule rendered with the unified `StatusRow` grammar.
- * Clicking a background task opens its command and tail output in place via `Fold`.
- */
-export function TaskLive({
-  sessionId,
-  task,
-  compact = false,
-}: {
-  sessionId: string
-  task: BackgroundTaskView
-  compact?: boolean
-}) {
-  if (task.entryId !== undefined) return <CallLive task={task} compact={compact} />
-  return <TaskRow sessionId={sessionId} task={task} compact={compact} />
 }
 
 function taskIcon(task: BackgroundTaskView) {
@@ -141,8 +159,33 @@ function taskSubinfo(task: BackgroundTaskView): string | undefined {
   return undefined
 }
 
-function CallLive({ task, compact }: { task: BackgroundTaskView; compact: boolean }) {
+/**
+ * 运行中的后台命令、监控或定时任务行：
+ * - 所有后台任务统一可点击原地展开详情（不再按 entryId 退化为只读不可点击行）；
+ * - Row 2 右侧常驻显性停止按钮，按后端停止能力分级显示「停止」「请求取消」或禁用态「不可直停」。
+ */
+export function TaskLive({
+  sessionId,
+  task,
+  compact = false,
+}: {
+  sessionId: string
+  task: BackgroundTaskView
+  compact?: boolean
+}) {
   const { t } = useTranslation('board')
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const capability = backgroundTaskStopCapability(task)
+  const outputReadable = backgroundTaskOutputReadable(task)
+  const output = useTaskOutput(sessionId, task.id, {
+    enabled: outputReadable,
+    live: true,
+    every: open ? OPEN_MS : GLANCE_MS,
+  })
+  const { stop, stopping, requested, error } = useStopTask(sessionId, task.id)
+  const command = task.command ?? task.title
+  const one = compact && !open
   const schedule = task.schedule
   const isScheduled = schedule?.mode === 'timer' || schedule?.mode === 'cron'
   const label = isScheduled
@@ -152,56 +195,72 @@ function CallLive({ task, compact }: { task: BackgroundTaskView; compact: boolea
       : t('status.terminal.running')
   const tone = isScheduled || task.kind === 'monitor' ? 'info' : 'success'
 
-  return (
-    <div className="kb-item">
-      <StatusRow
-        icon={<PaneIcon icon={taskIcon(task)} size={13} />}
-        iconTone={tone}
-        title={task.title}
-        subinfo={taskSubinfo(task)}
-        metric={
-          schedule?.mode === 'timer' && schedule.fireAt !== undefined ? (
-            <Countdown until={schedule.fireAt} />
+  const renderTrailing = () => {
+    if (capability === 'none') {
+      return (
+        <button
+          type="button"
+          className="kb-stop-btn kb-stop-btn--unsupported"
+          disabled
+          title={t('actions.cannotStopHint')}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <PaneIcon icon={InformationCircleIcon} size={10} />
+          <span>{t('actions.cannotStop')}</span>
+        </button>
+      )
+    }
+    if (capability === 'ask_agent') {
+      return (
+        <button
+          type="button"
+          className="kb-stop-btn kb-stop-btn--ask"
+          aria-label={t('actions.requestCancelTitle', { title: task.title })}
+          title={t('actions.requestCancelHint')}
+          disabled={stopping}
+          onClick={(event) => {
+            event.stopPropagation()
+            stop()
+          }}
+        >
+          {stopping ? (
+            <TurnDots phase="working" className="kb-stop-dots" />
           ) : (
-            <Clock since={task.startedAt} />
-          )
+            <PaneIcon icon={Message01Icon} size={10} />
+          )}
+          <span>
+            {stopping
+              ? t('actions.requestingCancel')
+              : t(requested ? 'actions.cancelRequested' : 'actions.requestCancel')}
+          </span>
+        </button>
+      )
+    }
+    return (
+      <button
+        type="button"
+        className="kb-stop-btn"
+        aria-label={t('actions.stopTitle', { title: task.title })}
+        title={
+          capability === 'process_tree'
+            ? t('actions.stopProcessTreeHint')
+            : t('actions.stopTitle', { title: task.title })
         }
-        label={label}
-        labelTone={tone}
-        subtitle={
-          compact ? undefined : (
-            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">
-              {task.command ?? task.title}
-            </span>
-          )
-        }
-      />
-    </div>
-  )
-}
-
-function TaskRow({
-  sessionId,
-  task,
-  compact,
-}: {
-  sessionId: string
-  task: BackgroundTaskView
-  compact: boolean
-}) {
-  const { t } = useTranslation('board')
-  const id = useId()
-  const [open, setOpen] = useState(false)
-  const output = useTaskOutput(sessionId, task.id, {
-    enabled: true,
-    live: true,
-    every: open ? OPEN_MS : GLANCE_MS,
-  })
-  const { stop, stopping, error } = useStopTask(sessionId, task.id)
-  const command = task.command ?? task.title
-  const one = compact && !open
-  const isMonitor = task.kind === 'monitor'
-  const tone = isMonitor ? 'info' : 'success'
+        disabled={stopping}
+        onClick={(event) => {
+          event.stopPropagation()
+          stop()
+        }}
+      >
+        {stopping ? (
+          <TurnDots phase="working" className="kb-stop-dots" />
+        ) : (
+          <PaneIcon icon={StopIcon} size={10} />
+        )}
+        <span>{t(stopping ? 'actions.stopping' : 'actions.stop')}</span>
+      </button>
+    )
+  }
 
   return (
     <div className="kb-item" data-open={open || undefined}>
@@ -216,50 +275,29 @@ function TaskRow({
             onClick={() => setOpen(!open)}
           />
         }
-        icon={<PaneIcon icon={isMonitor ? ViewIcon : ComputerTerminal01Icon} size={13} />}
+        icon={<PaneIcon icon={taskIcon(task)} size={13} />}
         iconTone={tone}
         title={task.title}
         subinfo={taskSubinfo(task)}
-        metric={<Clock since={task.startedAt} />}
-        label={isMonitor ? t('status.terminal.watching') : t('status.terminal.running')}
+        metric={
+          schedule?.mode === 'timer' && schedule.fireAt !== undefined ? (
+            <Countdown until={schedule.fireAt} />
+          ) : (
+            <Clock since={task.startedAt} />
+          )
+        }
+        label={label}
         labelTone={tone}
         subtitle={
           one ? undefined : (
             <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">
-              {open ? command : ((output.text ? lastLine(output.text) : null) ?? command)}
+              {open
+                ? command
+                : ((outputReadable && output.text ? lastLine(output.text) : null) ?? command)}
             </span>
           )
         }
-        trailing={
-          <>
-            <button
-              type="button"
-              className="kb-trail-btn"
-              aria-label={t('actions.openTerminal')}
-              title={t('actions.openTerminal')}
-              onClick={(event) => {
-                event.stopPropagation()
-                toggleTerminal(sessionId, true)
-              }}
-            >
-              <PaneIcon icon={ArrowUpRight01Icon} size={11} />
-            </button>
-            <button
-              type="button"
-              className="kb-trail-btn kb-trail-btn--danger"
-              aria-label={t('actions.stopTitle', { title: task.title })}
-              title={t('actions.stop')}
-              disabled={stopping}
-              onClick={(event) => {
-                event.stopPropagation()
-                stop()
-              }}
-            >
-              <PaneIcon icon={StopIcon} size={11} />
-            </button>
-          </>
-        }
-        trailingOnHover
+        trailing={renderTrailing()}
       />
       {error && (
         <p role="alert" className="kb-item__error">
@@ -267,7 +305,13 @@ function TaskRow({
         </p>
       )}
       <Fold id={id} open={open}>
-        <TaskDetail task={task} output={output} onStop={stop} stopping={stopping} />
+        <TaskDetail
+          task={task}
+          output={outputReadable ? output : null}
+          onStop={capability !== 'none' ? stop : undefined}
+          stopping={stopping}
+          requested={requested}
+        />
       </Fold>
     </div>
   )

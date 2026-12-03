@@ -214,6 +214,7 @@ export class DualAcpConnection implements AgentConnection {
     options?: SessionOptions,
   ) => Promise<SessionSetup>
   stopTask?: (sessionId: string, taskId: string) => Promise<void>
+  cancelTaskPrompt?: (sessionId: string, taskId: string) => string | null
   taskOutput?: (
     sessionId: string,
     taskId: string,
@@ -249,6 +250,15 @@ export class DualAcpConnection implements AgentConnection {
         if (d.loadStandaloneSubagent) return d.loadStandaloneSubagent(sessionId, cwd, options)
         return d.loadSession(sessionId, cwd, options)
       }
+      this.stopTask = (sessionId, taskId) => {
+        const d = this.requireDelegate()
+        if (!d.stopTask) {
+          throw new AgentRequestError('agent_error', 'stopTask is not available on this connection')
+        }
+        return d.stopTask(sessionId, taskId)
+      }
+      this.cancelTaskPrompt = (sessionId, taskId) =>
+        this.delegate?.cancelTaskPrompt?.(sessionId, taskId) ?? null
     }
   }
 
@@ -283,6 +293,9 @@ export class DualAcpConnection implements AgentConnection {
       : undefined
     this.stopTask = delegate.stopTask
       ? (sessionId, taskId) => delegate.stopTask!(sessionId, taskId)
+      : undefined
+    this.cancelTaskPrompt = delegate.cancelTaskPrompt
+      ? (sessionId, taskId) => delegate.cancelTaskPrompt!(sessionId, taskId)
       : undefined
     this.taskOutput = delegate.taskOutput
       ? (sessionId, taskId) => delegate.taskOutput!(sessionId, taskId)

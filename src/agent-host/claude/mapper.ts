@@ -1353,6 +1353,8 @@ export class ClaudeMapper {
       startedAt: Date.now(),
       endedAt: null,
       summary: null,
+      stopCapability: 'native',
+      outputReadable: true,
     }
     if (message.is_backgrounded === false) {
       this.foreground.set(taskId, view)
@@ -1418,6 +1420,8 @@ export class ClaudeMapper {
           startedAt: Date.now(),
           endedAt: null,
           summary: null,
+          stopCapability: 'native',
+          outputReadable: true,
         },
       )
       changed = true

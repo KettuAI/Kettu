@@ -13,33 +13,35 @@ export interface BoardSectionProps {
   title: string
   open: boolean
   onToggleOpen: () => void
-  /** Compact rollup shown on the right of the header only while the section itself is collapsed. */
+  /** 分区收起态在标题栏右侧显示的紧凑摘要。 */
   rollup?: ReactNode
-  /** Optional status dot drawn before the collapsed rollup text. */
-  rollupDot?: 'live' | 'green' | null
-  /** Number of folded/historical items behind the header `+N` drawer trigger. */
+  /** 分区收起态摘要前可选的状态圆点。 */
+  rollupDot?: 'live' | 'green' | 'danger' | null
+  /** 主区下方原地次级展开栏内折叠的历史或溢出条数。 */
   remainingCount?: number
-  /** Whether any hidden item inside the `+N` drawer has a failure/attention state. */
+  /** 折叠区中是否包含失败或需要关注的条目。 */
   remainingHasFailure?: boolean
-  /** Whether the `+N` drawer is currently expanded. */
+  /** 底部原地次级展开栏的语义文案（如“已结束”“已归档”“展开其余产物”）。 */
+  moreLabel?: string
+  /** 底部原地次级展开栏当前是否处于展开态。 */
   drawerOpen?: boolean
   onToggleDrawer?: () => void
-  /** Optional action button placed on the right edge of the section header (e.g. Git fetch). */
+  /** 标题栏右侧的非折展辅助动作（例如 Git 远端刷新按钮）。 */
   headerAction?: ReactNode
-  /** Main visible rows inside the section. */
+  /** 分区主体内容行。 */
   children: ReactNode
-  /** Folded/historical rows revealed by the `+N` drawer button. */
+  /** 底部次级展开栏内呈现的历史或溢出内容行。 */
   drawerContent?: ReactNode
-  /** Ref callback for scrolling this section into view when linked from the sidebar. */
+  /** 用于从侧边栏链接跳转时滚动定位到该分区的 ref 回调。 */
   sectionRef?: (element: HTMLElement | null) => void
-  /** Disables drag-to-reorder when only a single section is shown. */
+  /** 仅展示单个分区时禁用拖拽排序。 */
   sortableDisabled?: boolean
 }
 
 /**
- * Flat board section shell aligned to the 14px left vertical spine:
- * - Drag grip floats in the left 0..14px gutter so titles stay flush on 14px.
- * - Dual-state header shows collapsed rollup summary when closed, and `+N` drawer trigger when open.
+ * 看板分区外壳：
+ * - Header 仅保留唯一整区折展入口（标题 + 箭头 + 收起态平滑滑入的摘要），不再放置 `+N` 第二下拉。
+ * - 当同时存在主区活跃项与折叠历史/溢出项时，在主区与折叠区之间渲染原地底部展开栏。
  */
 export function BoardSection({
   id,
@@ -51,6 +53,7 @@ export function BoardSection({
   rollupDot = null,
   remainingCount = 0,
   remainingHasFailure = false,
+  moreLabel,
   drawerOpen = false,
   onToggleDrawer,
   headerAction,
@@ -105,7 +108,7 @@ export function BoardSection({
               <span className="kb-sec-title">{title}</span>
               <PaneIcon icon={ArrowRight01Icon} size={12} className="kb-sec-caret" />
               {rollup && (
-                <span className="kb-rollup">
+                <span className="kb-rollup" aria-hidden={open}>
                   {rollupDot && (
                     <span className={cn('kb-rollup-dot', `kb-rollup-dot--${rollupDot}`)} />
                   )}
@@ -114,22 +117,6 @@ export function BoardSection({
               )}
             </button>
             {headerAction}
-            {hasDrawer && (
-              <button
-                type="button"
-                className="kb-sec-history-btn"
-                aria-expanded={drawerOpen}
-                aria-controls={drawerId}
-                title={drawerTitle}
-                onClick={onToggleDrawer}
-              >
-                {remainingHasFailure && (
-                  <span className="kb-hist-dot" title={t('section.hasFailed')} />
-                )}
-                <span className="kb-hist-count">+{remainingCount}</span>
-                <PaneIcon icon={ArrowDown01Icon} size={11} className="kb-hist-chev" />
-              </button>
-            )}
           </div>
 
           <div className="kb-sec-fold">
@@ -137,9 +124,28 @@ export function BoardSection({
               <div className="kb-sec-body">
                 {children}
                 {hasDrawer && (
-                  <Fold id={drawerId} open={drawerOpen}>
-                    <div className="kb-history-drawer">{drawerContent}</div>
-                  </Fold>
+                  <div className="kb-more-block">
+                    <button
+                      type="button"
+                      className="kb-sec-more"
+                      aria-expanded={drawerOpen}
+                      aria-controls={drawerId}
+                      title={drawerTitle}
+                      onClick={onToggleDrawer}
+                    >
+                      {remainingHasFailure && (
+                        <span className="kb-sec-more__dot" title={t('section.hasFailed')} />
+                      )}
+                      <span className="kb-sec-more__label">
+                        {moreLabel ?? t('section.moreEnded')}
+                      </span>
+                      <span className="kb-sec-more__count">· {remainingCount}</span>
+                      <PaneIcon icon={ArrowDown01Icon} size={11} className="kb-sec-more__chev" />
+                    </button>
+                    <Fold id={drawerId} open={drawerOpen}>
+                      <div className="kb-more-drawer">{drawerContent}</div>
+                    </Fold>
+                  </div>
                 )}
               </div>
             </div>

@@ -161,6 +161,8 @@ import {
 } from '@shared/genui'
 import {
   applyPatchInPlace,
+  backgroundTaskOutputReadable,
+  backgroundTaskStopCapability,
   coalescePatches,
   entryMessageId,
   failedAfterTurnEnd,
@@ -175,6 +177,7 @@ import {
   threadFromSnapshot,
   UnknownEntryError,
   type AgentId,
+  type BackgroundTaskView,
   type ConfigOption,
   type FormValues,
   type FromDevice,
@@ -17822,16 +17825,16 @@ export class SessionManager {
     })
   }
 
-  /** The live session, with its connection, when the agent lists `taskId` as a background task. */
+  /** 查找会话当前连接及指定的后台任务记录（不再将停止能力与输出读取强绑定）。 */
   private backgroundTask(
     sessionId: string,
     taskId: string,
-  ): { live: Live; connection: TaskConnection; running: boolean } {
+  ): { live: Live; connection: AgentConnection; task: BackgroundTaskView } {
     const live = this.live.get(sessionId)
     if (!live?.connection) throw new HostError('busy', t('session.openFirst'))
     const { connection } = live
     const tasks = live.thread.session.background
-    if (!reportsTasks(connection) || tasks === undefined) {
+    if (tasks === undefined) {
       throw new HostError(
         'restricted',
         t('session.noBackgroundTasks', { agent: this.deps.agents.name(live.record.agentId) }),
@@ -17839,13 +17842,38 @@ export class SessionManager {
     }
     const task = tasks.find((item) => item.id === taskId)
     if (!task) throw new HostError('not_found', t('session.noBackgroundTask'))
-    return { live, connection, running: task.status === 'running' }
+    return { live, connection, task }
   }
 
   /** Stops a background task the session lists as running. */
   async stopTask(sessionId: string, taskId: string): Promise<void> {
-    const { live, connection, running } = this.backgroundTask(sessionId, taskId)
-    if (!running) throw new HostError('conflict', t('session.backgroundTaskEnded'))
+    const { live, connection, task } = this.backgroundTask(sessionId, taskId)
+    if (task.status !== 'running') throw new HostError('conflict', t('session.backgroundTaskEnded'))
+    const agent = this.deps.agents.name(live.record.agentId)
+    const capability = backgroundTaskStopCapability(task)
+    if (capability === 'none') {
+      throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
+    }
+    if (capability === 'ask_agent') {
+      const promptText =
+        connection.cancelTaskPrompt?.(live.record.acpSessionId, taskId) ??
+        defaultCancelTaskPrompt(task)
+      await this.sendFromKettu(
+        sessionId,
+        promptText,
+        () =>
+          this.live
+            .get(sessionId)
+            ?.thread.session.background?.some(
+              (item) => item.id === taskId && item.status === 'running',
+            ) === true,
+        { wakeInterruptible: true },
+      )
+      return
+    }
+    if (!connection.stopTask) {
+      throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
+    }
     try {
       await connection.stopTask(live.record.acpSessionId, taskId)
     } catch (error) {
@@ -17858,7 +17886,13 @@ export class SessionManager {
     sessionId: string,
     taskId: string,
   ): Promise<{ output: string; truncated: boolean }> {
-    const { live, connection } = this.backgroundTask(sessionId, taskId)
+    const { live, connection, task } = this.backgroundTask(sessionId, taskId)
+    if (!connection.taskOutput || !backgroundTaskOutputReadable(task)) {
+      throw new HostError(
+        'restricted',
+        t('session.noBackgroundTaskOutput', { agent: this.deps.agents.name(live.record.agentId) }),
+      )
+    }
     try {
       return await connection.taskOutput(live.record.acpSessionId, taskId)
     } catch (error) {
@@ -21577,21 +21611,24 @@ export class SessionManager {
     const stopped: string[] = []
     const tasks = live.thread.session.background ?? []
     const running = tasks.filter((task) => task.status === 'running')
-    const canStopTask = live.connection !== null && reportsTasks(live.connection)
+    const stopTask = live.connection?.stopTask
     let listedScheduled = 0
     for (const task of running) {
       if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') listedScheduled++
       stopped.push(task.title)
-      if (canStopTask && live.record.acpSessionId) {
-        await live.connection!.stopTask!(live.record.acpSessionId, task.id).catch(
-          (error: unknown) => {
-            needsDetach.add(live.id)
-            this.deps.diagnostics.log(
-              'warn',
-              `Could not stop background task ${task.id} in ${live.id}: ${(error as Error).message}`,
-            )
-          },
-        )
+      const capability = backgroundTaskStopCapability(task)
+      const canStopDirectly =
+        stopTask !== undefined &&
+        (capability === 'native' || capability === 'process_tree') &&
+        Boolean(live.record.acpSessionId)
+      if (canStopDirectly) {
+        await stopTask(live.record.acpSessionId, task.id).catch((error: unknown) => {
+          needsDetach.add(live.id)
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not stop background task ${task.id} in ${live.id}: ${(error as Error).message}`,
+          )
+        })
       } else {
         needsDetach.add(live.id)
       }
@@ -23736,6 +23773,12 @@ type TaskConnection = AgentConnection & Required<Pick<AgentConnection, 'stopTask
 
 function reportsTasks(connection: AgentConnection): connection is TaskConnection {
   return connection.stopTask !== undefined && connection.taskOutput !== undefined
+}
+
+/** 构造默认的请求智能体取消后台定时任务的指令文案。 */
+function defaultCancelTaskPrompt(task: BackgroundTaskView): string {
+  const detail = task.command && task.command !== task.title ? ` (${task.command})` : ''
+  return `Please cancel the scheduled background task "${task.title}"${detail}.`
 }
 
 /** JSON-RPC's code for a session the agent does not have. */

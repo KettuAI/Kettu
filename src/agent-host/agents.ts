@@ -1992,6 +1992,7 @@ export class AgentManager {
       hooks: this.connectionHooks(slot),
       spec,
       env,
+      platform: this.deps.platform,
       ...(home ? { home } : {}),
     }
     if (driver.kind === 'process') {
@@ -2006,7 +2007,15 @@ export class AgentManager {
         this.deps.trees?.launched({ pid: launched.pid, startedAt: launched.startedAt })
       }
       this.emitProcesses()
-      return { launched, connection: driver.connect(launched.transport, context) }
+      return {
+        launched,
+        connection: driver.connect(launched.transport, {
+          ...context,
+          ...(launched.pid !== null
+            ? { process: { pid: launched.pid, startedAt: launched.startedAt } }
+            : {}),
+        }),
+      }
     }
     const run = new HostedRun(this.deps.platform, this.hostedHooks(slot))
     slot.launched = run

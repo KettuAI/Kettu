@@ -24,6 +24,9 @@
     "drawerTitle_other": "还有 {{count}} 条未展开的{{section}}",
     "drawerTitleFailed_other": "还有 {{count}} 条未展开的{{section}}（含失败项）",
     "hasFailed": "包含失败项",
+    "moreEnded": "已结束",
+    "moreArchived": "已归档",
+    "moreArtifacts": "展开其余产物",
     "rollupNeeds_other": "{{count}} 待答",
     "rollupRunning_other": "{{count}} 运行中",
     "rollupEnded_other": "{{count}} 条历史",
@@ -132,8 +135,19 @@
   "actions": {
     "review": "查看",
     "stop": "停止",
+    "stopping": "停止中",
     "stopTitle": "停止 {{title}}",
+    "stopProcessTreeHint": "通过本机进程树直接停止该后台进程",
+    "requestCancel": "请求取消",
+    "requestCancelTitle": "请求取消 {{title}}",
+    "requestCancelHint": "向当前会话发送指令，请智能体取消该定时任务",
+    "requestingCancel": "通知中",
+    "cancelRequested": "已通知",
+    "cannotStop": "不可直停",
+    "cannotStopHint": "当前代理协议未开放此任务的直接停止接口",
+    "cannotStopAgentHint": "当前子智能体不支持从外部取消",
     "copy": "复制",
+    "copyCommand": "复制命令",
     "copied": "已复制",
     "openTitle": "打开 {{title}}",
     "openTerminal": "在终端面板打开"
@@ -148,7 +162,10 @@
     "readFailed": "无法读取输出：{{error}}",
     "truncated": "仅显示最后 8 KiB。",
     "refreshed": "运行时会自动刷新。",
-    "exit": "退出码 {{code}}"
+    "exit": "退出码 {{code}}",
+    "stopViaProcessTree": "支持通过本机进程树直接终止该后台进程。",
+    "stopViaAskAgent": "定时任务由智能体托管，点击“请求取消”将向当前会话发送取消指令。",
+    "stopUnsupported": "当前代理协议未开放该任务的实时输出与直接停止接口。"
   },
   "artifact": {
     "version": "v{{version}}"
