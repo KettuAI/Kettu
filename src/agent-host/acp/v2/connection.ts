@@ -977,15 +977,23 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    await this.call(() => this.connection.agent.request(methods.agent.session.close, { sessionId }))
-    this.forgetSession(sessionId)
+    try {
+      await this.call(() =>
+        this.connection.agent.request(methods.agent.session.close, { sessionId }),
+      )
+    } finally {
+      this.forgetSession(sessionId)
+    }
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    await this.call(() =>
-      this.connection.agent.request(methods.agent.session.delete, { sessionId }),
-    )
-    this.forgetSession(sessionId)
+    try {
+      await this.call(() =>
+        this.connection.agent.request(methods.agent.session.delete, { sessionId }),
+      )
+    } finally {
+      this.forgetSession(sessionId)
+    }
   }
 
   private forgetSession(sessionId: string): void {
@@ -996,6 +1004,8 @@ export class AcpV2Connection implements AgentConnection {
       active.resolve({ stopReason: 'cancelled', tokens: null, models: [] })
     }
     this.runs.delete(sessionId)
+    this.pending.delete(sessionId)
+    this.unprompted.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)

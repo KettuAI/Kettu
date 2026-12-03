@@ -75,6 +75,7 @@ async function setupHarness(
     seedRows?: AgyChild[]
     timings?: Partial<SessionTimings>
     idleRelease?: IdleRelease
+    now?: () => number
     standaloneReplies?: Record<string, string>
   } = {},
 ): Promise<Harness> {
@@ -305,6 +306,7 @@ async function setupHarness(
     ) as SessionEvents,
     settings: () => ({ startModes: {} }) as never,
     ...(options.idleRelease ? { idleRelease: options.idleRelease } : {}),
+    ...(options.now ? { now: options.now } : {}),
     timings: {
       flushMs: 5,
       checkpointMs: 20,
@@ -653,4 +655,74 @@ describe('agy subagent memory management (P0 + P1 + P2)', () => {
       ),
     ).toBe(true)
   })
+
+  it('tightens in-view agy release under tight memory pressure and enforces idle process limits', async () => {
+    let memState: 'plenty' | 'tight' = 'plenty'
+    let onChanged: () => void = () => {}
+    let now = 1_000_000
+    const idleRelease = new IdleRelease({
+      platform: 'darwin',
+      // Use a small total RAM budget so limit = floor(700 MB * 0.1 / 300 MB) is tested via custom mode
+      // and auto tight mode (inView = 5 min < releaseShownMs = 30 min).
+      settings: () => ({ release: 'auto', outOfView: 15, inView: 30, limit: 5 }),
+      log: () => {},
+      changed: () => onChanged(),
+      read: async () => ({
+        state: memState,
+        available: memState === 'tight' ? 15 : 50,
+        pressure: memState === 'tight' ? 2 : 1,
+      }),
+      // 3.5 GB total => limit = floor(3.5 GiB * 0.1 / 300 MiB) = 1 idle process.
+      totalBytes: () => Math.floor(3.5 * 1024 * 1024 * 1024),
+    })
+    idleRelease.start()
+    cleanups.push(() => idleRelease.stop())
+
+    const firstId = 'k-agy-first'
+    const secondId = 'k-agy-second'
+    const harness = await setupHarness({
+      seedRecords: [
+        record({ id: firstId, acpSessionId: PARENT_ACP, title: 'First agy' }),
+        record({ id: secondId, acpSessionId: 'acp-second-1', title: 'Second agy' }),
+      ],
+      seedThreads: {
+        [firstId]: ['First prompt.'],
+        [secondId]: ['Second prompt.'],
+      },
+      idleRelease,
+      now: () => now,
+      timings: {
+        releaseShownMs: 30 * 60_000,
+        releaseHiddenMs: 60_000,
+      },
+    })
+    onChanged = () => harness.sessions.idleRulesChanged()
+
+    // Keep both sessions in view (e.g. split panes) and run one turn on each so both are live and used.
+    harness.sessions.show([firstId, secondId], 'port-1')
+    await harness.sessions.prompt(firstId, [{ type: 'text', text: 'First turn' }])
+    await vi.waitFor(() => expect(harness.sessions.summary(firstId).status).toBe('ready'), {
+      timeout: 3_000,
+    })
+
+    // Under plenty memory, a single live idle agy session is within the limit (1) and stays alive.
+    expect(harness.isLive(firstId)).toBe(true)
+
+    // Starting and finishing a second idle agy session exceeds limit = 1; the older idle one releases.
+    now += 1_000
+    await harness.sessions.prompt(secondId, [{ type: 'text', text: 'Second turn' }])
+    await vi.waitFor(() => expect(harness.sessions.summary(secondId).status).toBe('ready'), {
+      timeout: 3_000,
+    })
+    await vi.waitFor(() => expect(harness.isLive(firstId)).toBe(false), { timeout: 3_000 })
+    expect(harness.isLive(secondId)).toBe(true)
+
+    // Entering tight memory pressure shrinks the in-view wait from 30 min to 5 min (rule.inView).
+    memState = 'tight'
+    await (idleRelease as unknown as { readNow(): Promise<void> }).readNow()
+    // Advance clock past the 5-minute tight in-view threshold (still far below 30-minute plenty timeout).
+    now += 5 * 60_000 + 1_000
+    harness.sessions.idleRulesChanged()
+    await vi.waitFor(() => expect(harness.isLive(secondId)).toBe(false), { timeout: 3_000 })
+  }, 15_000)
 })

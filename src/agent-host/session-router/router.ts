@@ -10,7 +10,7 @@
 // session goes to the parent's process, where the program runs its sub-agents. It imports Node's
 // built-ins only, so its bundle is one file.
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -981,7 +981,7 @@ export class SessionRouter {
       killer.on('error', () => {})
       return
     }
-    child.proc.kill('SIGKILL')
+    killPosixTree(child.proc.pid)
   }
 
   /**
@@ -1056,6 +1056,49 @@ export class SessionRouter {
     if (this.stopped) return
     this.stopped = true
     process.exit(code)
+  }
+}
+
+/** Kills `rootPid` and any live POSIX descendants without changing process groups. */
+function killPosixTree(rootPid: number): void {
+  const descendants: number[] = []
+  try {
+    const out = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], {
+      encoding: 'utf8',
+      timeout: 1_500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const byParent = new Map<number, number[]>()
+    for (const line of out.split('\n')) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line)
+      if (!match) continue
+      const pid = Number(match[1])
+      const ppid = Number(match[2])
+      if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue
+      const list = byParent.get(ppid)
+      if (list) list.push(pid)
+      else byParent.set(ppid, [pid])
+    }
+    const queue = [rootPid]
+    const seen = new Set<number>([rootPid, process.pid])
+    while (queue.length > 0) {
+      const parent = queue.shift()!
+      for (const childPid of byParent.get(parent) ?? []) {
+        if (seen.has(childPid)) continue
+        seen.add(childPid)
+        descendants.push(childPid)
+        queue.push(childPid)
+      }
+    }
+  } catch {
+    // Fall back to killing the direct child when `ps` is unavailable or times out.
+  }
+  for (const pid of [rootPid, ...descendants]) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // Already exited or not permitted.
+    }
   }
 }
 
