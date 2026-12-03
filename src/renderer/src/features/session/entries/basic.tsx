@@ -17,7 +17,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
-import { parseAgyInlineWarning } from '@shared/thread'
+import { parseAgyInlineWarning, sessionReportFrom } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   Collapsible,
@@ -91,8 +91,9 @@ export const UserEntry = memo(function UserEntry({
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
-  if (entry.from?.ended) {
-    return <ReportLine from={entry.from} ended={entry.from.ended} end={end} className={animation} />
+  const report = sessionReportFrom(entry)
+  if (report) {
+    return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
   }
   return (
     <div className={cn('ks-user', (entry.from || entry.kettu) && 'ks-user--agent', animation)}>

@@ -21,12 +21,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type {
-  Attachment,
-  FromSession,
-  FromSessionEnded,
-  QueuedPrompt,
-  SessionView,
+import {
+  sessionReportFrom,
+  type Attachment,
+  type FromSession,
+  type FromSessionEnded,
+  type QueuedPrompt,
+  type SessionView,
 } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -173,26 +174,31 @@ export function QueueStack({
   }
   const resume = () => act(host('sessions.resumeQueue', { sessionId }))
 
-  const actions = (item: QueuedPrompt) => (
-    <span className="ks-acts">
-      {running && canSendQueuedPromptNow(item) && (
-        <QueueAction
-          label={t('queue.sendNow')}
-          tip={t(steering ? 'queue.steer' : 'queue.stopAndSend')}
-          shortcut={canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined}
-          onClick={() => sendNow(item)}
-        >
-          <ReturnGlyph />
+  const actions = (item: QueuedPrompt) => {
+    const report = sessionReportFrom(item)
+    return (
+      <span className="ks-acts">
+        {running && canSendQueuedPromptNow(item) && (
+          <QueueAction
+            label={t('queue.sendNow')}
+            tip={t(steering ? 'queue.steer' : 'queue.stopAndSend')}
+            shortcut={canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined}
+            onClick={() => sendNow(item)}
+          >
+            <ReturnGlyph />
+          </QueueAction>
+        )}
+        {!report && !item.kettu && !item.approval && (
+          <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
+            <Glyph icon={PencilEdit02Icon} size={14} />
+          </QueueAction>
+        )}
+        <QueueAction label={t('queue.remove')} onClick={() => remove(item)}>
+          <Glyph icon={Cancel01Icon} size={14} />
         </QueueAction>
-      )}
-      <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
-        <Glyph icon={PencilEdit02Icon} size={14} />
-      </QueueAction>
-      <QueueAction label={t('queue.remove')} onClick={() => remove(item)}>
-        <Glyph icon={Cancel01Icon} size={14} />
-      </QueueAction>
-    </span>
-  )
+      </span>
+    )
+  }
   const resumeButton = (
     <button type="button" className="ks-tray-btn ks-tray-btn--quiet" onClick={resume}>
       <Glyph icon={PlayIcon} size={13} />
@@ -499,7 +505,7 @@ function QueueItem({
   actions: ReactNode
 }) {
   const { t } = useTranslation('session')
-  const reportEnded = item.from?.ended
+  const report = sessionReportFrom(item)
   const tags = itemTags(item, t)
   const text = item.comments ? item.comments.text : promptText(item)
   return (
@@ -515,8 +521,8 @@ function QueueItem({
       </span>
       <div className="ks-qi__body">
         <div className="ks-qi__text" title={compact ? itemTitle(item, t) : undefined}>
-          {reportEnded && item.from ? (
-            <QueueReportRow from={item.from} ended={reportEnded} />
+          {report ? (
+            <QueueReportRow from={report} ended={report.ended} />
           ) : (
             text || <span className="ks-row__sub">{t('queue.attachment')}</span>
           )}
@@ -579,20 +585,23 @@ function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
       label: t('queue.from', { device: item.device.name }),
     })
   }
-  if (item.from && !item.from.ended) {
+  const report = sessionReportFrom(item)
+  if (item.from && !report) {
     tags.push({
       key: 'session',
       icon: LinkSquare02Icon,
       label: t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
     })
   }
-  if (item.kettu) tags.push({ key: 'kettu', label: t('queue.fromKettu'), short: 'Kettu' })
+  if (item.kettu && !report) {
+    tags.push({ key: 'kettu', label: t('queue.fromKettu'), short: 'Kettu' })
+  }
   return tags
 }
 
 /** The whole of a queued message for its tooltip. */
 function itemTitle(item: QueuedPrompt, t: Translate): string | undefined {
-  if (item.from?.ended) return undefined
+  if (sessionReportFrom(item)) return undefined
   const text = item.comments ? item.comments.text : promptText(item)
   const tags = itemTags(item, t).map((tag) => tag.label)
   return [text, ...tags].filter(Boolean).join(' · ') || undefined
@@ -601,8 +610,8 @@ function itemTitle(item: QueuedPrompt, t: Translate): string | undefined {
 /** The next message on one line, as the queue's card at rest shows it. */
 function QueueLine({ item }: { item: QueuedPrompt }) {
   const { t } = useTranslation('session')
-  const reportEnded = item.from?.ended
-  if (reportEnded && item.from) return <QueueReportRow from={item.from} ended={reportEnded} />
+  const report = sessionReportFrom(item)
+  if (report) return <QueueReportRow from={report} ended={report.ended} />
   const attachments = queuedAttachments(item).length
   const text = item.comments
     ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
@@ -639,7 +648,8 @@ export function QueueReportRow({ from, ended }: { from: FromSession; ended: From
   const sender = useSender(from.sessionId)
   const today = useClock(queueDayStart)
   const title = sender?.title ?? from.title
-  const display = sessionReportDisplay(ended, title, today)
+  const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
+  const display = sessionReportDisplay(ended, displayTitle, today)
   return (
     <span className="ks-report">
       <span className="ks-report__sentence">{display.sentence}</span>
@@ -654,16 +664,16 @@ export function QueueReportRow({ from, ended }: { from: FromSession; ended: From
             openSessionReport(sender, ended)
           }}
         >
-          <span className="truncate">{title}</span>
+          <span className="truncate">{displayTitle}</span>
           {display.roundLabel && <span className="ks-report__round">· {display.roundLabel}</span>}
           <Glyph icon={ArrowUpRight01Icon} size={12} />
         </button>
-      ) : (
+      ) : displayTitle ? (
         <span className="ks-report__link">
-          <span className="truncate">{title}</span>
+          <span className="truncate">{displayTitle}</span>
           {display.roundLabel && <span className="ks-report__round">· {display.roundLabel}</span>}
         </span>
-      )}
+      ) : null}
       {display.time && (
         <time dateTime={display.time.iso} title={display.time.title} className="ks-report__time">
           {display.time.label}

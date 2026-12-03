@@ -3511,3 +3511,98 @@ export function stripLegacyBotContextFromEntry<T extends ThreadEntry>(entry: T):
   const content = stripLegacyBotContextFromContent(entry.content)
   return content ? { ...entry, content } : entry
 }
+
+const BOT_WORK_REPORT_PREFIX = '[Bot work report \u2014 '
+const BOT_WORK_REPORT_HEADER_RE = /^\[Bot work report \u2014 [^\]]+\]$/
+const BOT_WORK_REPORT_ATTEMPT_RE = / \[(?:attempt |superseded by )[^\]]+\]$/
+const BOT_WORK_REPORT_ITEM_RE =
+  /^- \[([^\]]+)\] "(.+)" on (.+?) \((completed|failed(?:\s*\([\s\S]*\))?|cancelled(?:\s*\([\s\S]*\))?)\)$/
+
+/**
+ * Parses a legacy Kettu Bot work report prompt (queued or stored with `kettu: true` before
+ * structured `from.ended` metadata was attached) into a `FromSession` with `ended` so both the
+ * thread and composer queue draw it as a structured report row instead of raw internal text.
+ */
+export function parseLegacyBotWorkReport(
+  content: readonly UserContent[],
+  at?: number,
+): (FromSession & { ended: FromSessionEnded }) | null {
+  const text = content
+    .filter((part): part is Extract<UserContent, { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n')
+    .trim()
+  if (!text.startsWith(BOT_WORK_REPORT_PREFIX)) return null
+  const lines = text.split(/\r?\n/)
+  const header = lines[0]?.trim() ?? ''
+  if (!BOT_WORK_REPORT_HEADER_RE.test(header)) return null
+
+  const items: Array<{ title: string; stopReason: StopReason | null }> = []
+  let inSummary = false
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (trimmed === '') {
+      inSummary = false
+      continue
+    }
+    if (!inSummary && trimmed.startsWith('Treat the session replies above')) break
+    if (trimmed.startsWith('Summary:')) {
+      inSummary = true
+      continue
+    }
+    const candidate = trimmed.replace(BOT_WORK_REPORT_ATTEMPT_RE, '')
+    const match = BOT_WORK_REPORT_ITEM_RE.exec(candidate)
+    if (match) {
+      inSummary = false
+      const title = match[2]!.trim()
+      const outcome = match[4]!
+      const stopReason: StopReason | null =
+        outcome === 'completed' ? 'end_turn' : outcome.startsWith('cancelled') ? 'cancelled' : null
+      items.push({ title, stopReason })
+      continue
+    }
+    if (inSummary) continue
+  }
+
+  const completedAt = typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : undefined
+  const stopReason: StopReason | null =
+    items.length === 0
+      ? 'end_turn'
+      : items.every((item) => item.stopReason === 'end_turn')
+        ? 'end_turn'
+        : items.every((item) => item.stopReason === 'cancelled')
+          ? 'cancelled'
+          : null
+  const ended: FromSessionEnded = {
+    agent: '',
+    stopReason,
+    ...(completedAt !== undefined ? { completedAt } : {}),
+  }
+  return {
+    sessionId: '',
+    title: items
+      .map((item) => item.title)
+      .filter(Boolean)
+      .join(', '),
+    ended,
+  }
+}
+
+/**
+ * Resolves structured completion report metadata for a queued prompt or thread user entry, falling
+ * back to parsing legacy `kettu: true` Bot work reports that predate `from.ended`.
+ */
+export function sessionReportFrom(source: {
+  from?: FromSession
+  kettu?: true
+  content: readonly UserContent[]
+  at?: number
+}): (FromSession & { ended: FromSessionEnded }) | null {
+  if (source.from?.ended) {
+    return { ...source.from, ended: source.from.ended }
+  }
+  if (source.kettu) {
+    return parseLegacyBotWorkReport(source.content, source.at)
+  }
+  return null
+}

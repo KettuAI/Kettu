@@ -173,7 +173,7 @@ export function ReportLine({
               className="size-3 shrink-0 text-muted-foreground"
             />
           </button>
-        ) : (
+        ) : displayTitle ? (
           <span className="flex min-w-0 items-center gap-1">
             <span className="truncate font-medium">{displayTitle}</span>
             {display.roundLabel && (
@@ -182,7 +182,7 @@ export function ReportLine({
               </span>
             )}
           </span>
-        )}
+        ) : null}
         {display.time && (
           <time
             dateTime={display.time.iso}
