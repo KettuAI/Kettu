@@ -25,6 +25,7 @@ import { CanvasError, parseCanvasOps, type CanvasOp } from '@shared/canvas-doc'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { projectFileProblem } from '@shared/artifact-project-file'
+import { officeFileProblem } from '@shared/artifact-office-file'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -4523,6 +4524,28 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'artifacts.stopSync': artifact,
+    'artifacts.openOfficeFile': (params) => {
+      const o = fields(params)
+      const path = relativePath(o, 'path', platform)
+      const problem = officeFileProblem(path)
+      if (problem !== null) throw invalidParams(`path ${problem}`)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path,
+        sync: flag(o, 'sync'),
+      }
+    },
+    'artifacts.saveBack': (params) => {
+      const o = fields(params)
+      const sync = optionalFlag(o, 'sync')
+      const ask = optionalFlag(o, 'ask')
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        ...(sync === undefined ? {} : { sync }),
+        ...(ask === undefined ? {} : { ask }),
+      }
+    },
     'artifacts.delete': (params) => {
       const o = fields(params)
       const permanently = optionalFlag(o, 'permanently')

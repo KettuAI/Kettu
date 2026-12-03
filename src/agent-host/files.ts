@@ -938,6 +938,18 @@ export class FilesService {
   }
 
   /**
+   * The bytes of the file at `relativePath`, which must be in the project, as `read` checks a path;
+   * refused past `limit` bytes.
+   */
+  async fileBytes(root: string, relativePath: string, limit: number): Promise<Buffer> {
+    const relative = this.normalize(relativePath)
+    const real = await this.resolveInside(root, relative)
+    const info = await this.fileStat(real, relative)
+    if (info.size > limit) throw invalidParams(t('artifacts.fileTooLarge'))
+    return this.readFile(real, info.size)
+  }
+
+  /**
    * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
    * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
    */
