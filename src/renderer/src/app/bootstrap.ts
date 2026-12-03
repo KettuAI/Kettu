@@ -14,6 +14,7 @@ import { restoreDraftAttachments } from '@renderer/features/session/composer/att
 import { allPanes } from '@renderer/features/split/layout'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
+  botHost,
   errorMessage,
   forgetSessionHost,
   host,
@@ -91,10 +92,8 @@ import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { sessionFolder } from '@renderer/lib/session-folder'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
-import { toast } from '@renderer/components/ui/toast'
-import { i18n } from '@renderer/lib/i18n'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import {
   autoFixHostClosed,
@@ -114,7 +113,7 @@ import {
   fleetHostOpened,
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
-import { initHosts, loadHosts, useHostsStore } from '@renderer/stores/hosts'
+import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
@@ -145,7 +144,6 @@ import {
   lastSessionId,
   layoutSessions,
   openArtifact,
-  openBot,
   openSession,
   resetLayout,
   restoreLayout,
@@ -283,31 +281,16 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useRoutinesStore.getState().receiveRun(event.run, hostId)
       return
     case 'bot.changed':
-      if (hostId === null) useBotsStore.getState().receiveBot(event.bot)
+      useBotsStore.getState().receiveBot(event.bot, hostId)
       return
     case 'bot.removed':
-      if (hostId === null) useBotsStore.getState().receiveRemoved(event.botId)
+      useBotsStore.getState().receiveRemoved(event.botId, hostId)
       return
     case 'bot.request':
-      if (hostId === null) useBotsStore.getState().receiveRequest(event.request)
+      useBotsStore.getState().receiveRequest(event.request, hostId)
       return
     case 'bot.channelsChanged':
       if (hostId === null) useBotsStore.getState().receiveChannels(event.channels)
-      return
-    case 'bot.hostOnline':
-      if (hostId === null) {
-        const firstBotId = event.botIds[0]
-        toast(
-          i18n.t('bots:work.hostBackOnline', {
-            host: event.hostName,
-            count: event.pendingCount,
-          }),
-          firstBotId
-            ? { label: i18n.t('bots:handoff.openBot'), onClick: () => openBot(firstBotId) }
-            : undefined,
-          { tone: 'info' },
-        )
-      }
       return
     case 'task.changed':
       useTasksStore.getState().receive(event.task, hostId)
@@ -504,6 +487,8 @@ function finishLaunch(): void {
 
 let shownSessions = ''
 let shownBot: string | null | undefined = undefined
+/** The host told last which of its Bots is shown, null being this computer. */
+let shownBotHost: string | null = null
 // macOS hid the window on close, keeping the page: it shows no session until it comes back.
 let windowHidden = false
 
@@ -541,7 +526,13 @@ function showFront(again = false): void {
     if (activeBotId !== null) {
       useBotsStore.getState().clearUnreadLocal(activeBotId)
     }
-    void host('bots.show', { botId: activeBotId }).catch(() => {})
+    const botHome = activeBotId === null ? shownBotHost : botHost(activeBotId)
+    // The Bot's home host hears it is shown; the one that showed another hears none is now.
+    if (botHome !== shownBotHost) {
+      void hostAt(shownBotHost, 'bots.show', { botId: null }).catch(() => {})
+    }
+    shownBotHost = botHome
+    void hostAt(botHome, 'bots.show', { botId: activeBotId }).catch(() => {})
   }
 }
 
@@ -638,6 +629,7 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
+    followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
     initFleetUpdates()
     void loadHosts()
     initHostSessions({
@@ -646,6 +638,7 @@ export function bootstrap(): Promise<unknown> {
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
+        botsHostOpened(hostId)
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         hostScopeOpened(hostId)
@@ -667,6 +660,7 @@ export function bootstrap(): Promise<unknown> {
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
+        botsHostClosed(hostId)
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
         fleetHostClosed(hostId)

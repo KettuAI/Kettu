@@ -3,8 +3,11 @@ import path from 'node:path'
 import {
   act,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
+  useContext,
+  useState,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -24,6 +27,7 @@ let mockMcpServers: SessionMcpServer[] = []
 let mockContextReports: Record<string, ContextReport | undefined> = {}
 let mockContextEstimates: ContextEstimates | null = null
 let mockLimitView: 'left' | 'used' = 'used'
+let mockNow = 1_700_000_000_000
 let mockReduceMotion: 'system' | 'always' = 'system'
 let capturedPopoverContentProps: Record<string, unknown> | null = null
 let capturedReviewDialogProps: {
@@ -148,15 +152,65 @@ vi.mock('@renderer/components/ui/tooltip', () => ({
   TooltipContent: () => null,
 }))
 
+const CollapsibleMockContext = createContext<{ open: boolean; toggle: () => void }>({
+  open: false,
+  toggle: () => {},
+})
+
 vi.mock('@renderer/components/ui/collapsible', () => ({
-  Collapsible: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  CollapsibleTrigger: ({
+  Collapsible: ({
+    open,
+    defaultOpen = false,
+    onOpenChange,
     children,
     ...props
-  }: { children?: ReactNode } & Record<string, unknown>) =>
-    createElement('button', { type: 'button', ...props }, children),
-  CollapsibleContent: ({ children }: { children?: ReactNode }) =>
-    createElement('div', null, children),
+  }: {
+    open?: boolean
+    defaultOpen?: boolean
+    onOpenChange?: (next: boolean) => void
+    children?: ReactNode
+  } & Record<string, unknown>) => {
+    const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
+    const isOpen = open ?? uncontrolledOpen
+    const toggle = () => {
+      const next = !isOpen
+      if (open === undefined) setUncontrolledOpen(next)
+      onOpenChange?.(next)
+    }
+    return createElement(
+      CollapsibleMockContext.Provider,
+      { value: { open: isOpen, toggle } },
+      createElement('div', { 'data-collapsible': isOpen ? 'open' : 'closed', ...props }, children),
+    )
+  },
+  CollapsibleTrigger: ({
+    children,
+    onClick,
+    ...props
+  }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+    const ctx = useContext(CollapsibleMockContext)
+    return createElement(
+      'button',
+      {
+        type: 'button',
+        onClick: () => {
+          ctx.toggle()
+          onClick?.()
+        },
+        ...props,
+      },
+      children,
+    )
+  },
+  CollapsibleContent: ({
+    children,
+    keepMounted = false,
+    ...props
+  }: { children?: ReactNode; keepMounted?: boolean } & Record<string, unknown>) => {
+    const ctx = useContext(CollapsibleMockContext)
+    if (!ctx.open && !keepMounted) return null
+    return createElement('div', { 'data-slot': 'collapsible-content', ...props }, children)
+  },
 }))
 
 vi.mock('@renderer/components/ui/button', () => ({
@@ -248,7 +302,7 @@ vi.mock('@renderer/hooks/use-limit-view', () => ({
 }))
 
 vi.mock('@renderer/lib/use-now', () => ({
-  useNow: () => 1_700_000_000_000,
+  useNow: () => mockNow,
 }))
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -663,6 +717,7 @@ describe('ContextButton popover', () => {
     mockContextReports = {}
     mockContextEstimates = null
     mockLimitView = 'used'
+    mockNow = 1_700_000_000_000
     mockReduceMotion = 'system'
     capturedPopoverContentProps = null
     capturedReviewDialogProps = null
@@ -1846,5 +1901,224 @@ describe('ContextButton popover', () => {
       setUnit('locale')
       await i18n.changeLanguage('en')
     }
+  })
+
+  it('zeros out expired plan limit windows and resets tier to safe in PlanLimitGroups to match rings (#3629)', async () => {
+    const { cardRings } = await import('@renderer/features/usage/plan-cards')
+    const { shownPercent } = await import('@renderer/lib/plan-limit')
+
+    const resetAt = 1_700_000_060_000
+    const limits: PlanLimit[] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 95,
+        resetsAt: resetAt,
+        state: 'reached',
+        observedAt: 1_700_000_000_000,
+      },
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 76,
+        resetsAt: resetAt + 5 * 24 * 60 * 60 * 1000,
+        state: 'warning',
+        observedAt: 1_700_000_000_000,
+      },
+      {
+        window: 'seven_day_opus',
+        label: 'Weekly · Opus',
+        usedPercent: null,
+        resetsAt: resetAt,
+        state: 'ok',
+        observedAt: 1_700_000_000_000,
+      },
+    ]
+
+    const cardByLabel = (root: FakeDomNode, name: string) =>
+      root
+        .findAll((el) => el.hasClass('kettu-limit'))
+        .find((card) => card.find((el) => el.hasClass('kettu-limit__label'))?.textContent === name)!
+    const valueOf = (card: FakeDomNode) => card.find((el) => el.hasClass('kettu-limit__value'))!
+
+    // Before reset (now < resetsAt): shows live percentage, crit/warn tiers, and countdown reset.
+    mockReduceMotion = 'always'
+    mockNow = resetAt - 30_000
+    mockLimitView = 'used'
+    const root = await mountContextButton({ account: ACCOUNT_WITH_PLAN, limits })
+    const beforeFive = cardByLabel(root, '5-hour')
+    const beforeWeek = cardByLabel(root, 'Weekly')
+    expect(valueOf(beforeFive).textContent).toBe('95%')
+    expect(beforeFive.getAttribute('aria-valuenow')).toBe('95')
+    expect(beforeFive.getAttribute('data-tier')).toBe('crit')
+    expect(beforeFive.getAttribute('data-zero')).toBeNull()
+    expect(beforeFive.findAll((el) => el.hasClass('kettu-limit__reset'))).toHaveLength(2)
+    expect(valueOf(beforeWeek).textContent).toBe('76%')
+    expect(beforeWeek.getAttribute('data-tier')).toBe('warn')
+
+    // Exactly at reset (now === resetsAt) in Used view: 5-hour drops to 0% and safe tier, matching cardRings.
+    mockNow = resetAt
+    await act(async () => {
+      mountedRoot!.render(
+        createElement(ContextButton, baseProps({ account: ACCOUNT_WITH_PLAN, limits })),
+      )
+      await Promise.resolve()
+    })
+    const ringsAtReset = cardRings(limits, mockNow)
+    const fiveRing = ringsAtReset.find((ring) => ring.limit.window === 'five_hour')!
+    const weekRing = ringsAtReset.find((ring) => ring.limit.window === 'seven_day')!
+    expect(fiveRing.percent).toBe(0)
+    expect(fiveRing.level).toBe('ok')
+    expect(weekRing.percent).toBe(76)
+
+    const expiredFiveUsed = cardByLabel(root, '5-hour')
+    const activeWeekUsed = cardByLabel(root, 'Weekly')
+    const expiredNullUsed = cardByLabel(root, 'Opus')
+    expect(valueOf(expiredFiveUsed).textContent).toBe(`${shownPercent(fiveRing.percent, 'used')}%`)
+    expect(expiredFiveUsed.getAttribute('aria-valuenow')).toBe('0')
+    expect(expiredFiveUsed.getAttribute('data-tier')).toBe('safe')
+    expect(expiredFiveUsed.getAttribute('data-zero')).toBe('')
+    expect(expiredFiveUsed.getAttribute('data-full')).toBeNull()
+    const expiredResets = expiredFiveUsed.findAll((el) => el.hasClass('kettu-limit__reset'))
+    expect(expiredResets).toHaveLength(1)
+    expect(expiredResets[0]!.textContent).toBe('\u00a0')
+    expect(valueOf(activeWeekUsed).textContent).toBe('76%')
+    expect(activeWeekUsed.getAttribute('data-tier')).toBe('warn')
+    expect(activeWeekUsed.findAll((el) => el.hasClass('kettu-limit__reset'))).toHaveLength(2)
+    expect(valueOf(expiredNullUsed).textContent).toBe('\u2014')
+    expect(expiredNullUsed.getAttribute('aria-valuenow')).toBe('0')
+
+    // After reset (now > resetsAt) in Left view: 5-hour shows 100% left and safe tier in both ContextButton and PlanPart.
+    mockNow = resetAt + 60_000
+    mockLimitView = 'left'
+    await act(async () => {
+      mountedRoot!.render(
+        createElement(ContextButton, baseProps({ account: ACCOUNT_WITH_PLAN, limits })),
+      )
+      await Promise.resolve()
+    })
+    const expiredFiveLeft = cardByLabel(root, '5-hour')
+    const activeWeekLeft = cardByLabel(root, 'Weekly')
+    expect(valueOf(expiredFiveLeft).textContent).toBe(`${shownPercent(fiveRing.percent, 'left')}%`)
+    expect(expiredFiveLeft.getAttribute('aria-valuenow')).toBe('100')
+    expect(expiredFiveLeft.getAttribute('data-tier')).toBe('safe')
+    expect(expiredFiveLeft.getAttribute('data-zero')).toBeNull()
+    expect(expiredFiveLeft.getAttribute('data-full')).toBe('')
+    expect(valueOf(activeWeekLeft).textContent).toBe('24%')
+    expect(activeWeekLeft.getAttribute('data-tier')).toBe('warn')
+
+    // Sidebar account hover card (`PlanPart`) shares `PlanLimitGroups` and stays consistent.
+    const planPartHtml = renderToStaticMarkup(
+      createElement(PlanPart, {
+        limits: [limits[0]!],
+        account: ACCOUNT_WITH_PLAN,
+        showHeader: false,
+      }),
+    )
+    expect(planPartHtml).toContain('aria-valuenow="100"')
+    expect(planPartHtml).toContain('data-tier="safe"')
+    expect(planPartHtml).toContain('data-compact=""')
+    expect(planPartHtml).toContain('data-full=""')
+    expect(planPartHtml).toContain('>100%<')
+    expect(planPartHtml).not.toContain('data-tier="crit"')
+    expect(planPartHtml).not.toContain('kettu-limit__meta')
+  })
+
+  it('animates collapsible context details, nested sub-lists, and MCP servers with bottom-anchored positioning and reduced-motion support', async () => {
+    mockMcpServers = [makeServer()]
+    const breakdownReport: ContextReport = {
+      key: '198800/512000',
+      loading: false,
+      error: null,
+      breakdown: {
+        model: 'Gemini 4 Neon',
+        used: 198_800,
+        size: 512_000,
+        observedAt: 1_700_000_000_000,
+        categories: [
+          { name: 'Messages', tokens: 169_300, share: 33.1 },
+          { name: 'Memory files', tokens: 29_500, share: 5.8 },
+          { name: 'Free space', tokens: 313_200, share: 61.1 },
+        ],
+        lists: [
+          {
+            name: 'Memory files',
+            items: [{ name: '/Users/dev/project/CLAUDE.md', detail: null, tokens: '29.5k' }],
+          },
+        ],
+      },
+    }
+    const root = await mountContextButton({
+      usage: { ...BASE_USAGE, used: 198_800, size: 512_000 },
+      context: breakdownReport,
+    })
+
+    // Bottom-anchored top positioner keeps the popover's lower edge fixed during height transitions.
+    expect(capturedPopoverContentProps?.positionerClassName).toBe('kettu-ctx__pos')
+
+    // Expanding Details renders an animated collapsible panel with an inner motion wrapper.
+    const detailsToggle = root.find((el) => el.hasClass('kettu-ctx__details-toggle'))!
+    await act(async () => {
+      detailsToggle.click()
+    })
+    const details = root.find((el) => el.hasClass('kettu-ctx__details'))!
+    expect(details.hasClass('kettu-ctx__collapse')).toBe(true)
+    expect(details.find((el) => el.hasClass('kettu-ctx__collapse-inner'))).not.toBeNull()
+
+    // Expanding a nested category list wraps its sub-items in the same collapsible transition shell.
+    const memoryBtn = root.find(
+      (el) => el.tagName === 'BUTTON' && el.hasClass('kettu-ctx__part-row'),
+    )!
+    await act(async () => {
+      memoryBtn.click()
+    })
+    const partPanels = details.findAll((el) => el.hasClass('kettu-ctx__collapse'))
+    expect(partPanels.length).toBeGreaterThanOrEqual(2)
+    expect(root.find((el) => el.hasClass('kettu-ctx__part-items'))).not.toBeNull()
+
+    // Expanding MCP servers wraps the server list in an animated collapsible panel outside the negative margin.
+    const mcpToggle = root.find((el) => el.hasClass('kettu-ctx__mcp-toggle'))!
+    await act(async () => {
+      mcpToggle.click()
+    })
+    const mcpPanel = root.find((el) => el.hasClass('kettu-ctx__mcp-panel'))
+    expect(mcpPanel).not.toBeNull()
+    expect(mcpPanel!.find((el) => el.hasClass('kettu-ctx__collapse'))).not.toBeNull()
+    expect(mcpPanel!.find((el) => el.hasClass('kettu-ctx__collapse-inner'))).not.toBeNull()
+
+    const css = readFileSync(
+      path.resolve(import.meta.dirname, '../../../styles/affect.css'),
+      'utf8',
+    )
+    const posBlock = /\.kettu-ctx__pos\[data-side='top'\]\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(posBlock).toContain('justify-content: flex-end;')
+    expect(posBlock).toContain('pointer-events: none;')
+
+    const collapseBlock = /\.kettu-ctx__collapse\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(collapseBlock).toContain('height: var(--collapsible-panel-height);')
+    expect(collapseBlock).toContain('overflow: hidden;')
+    expect(collapseBlock).toContain('transition:')
+
+    const endingBlocks = Array.from(
+      css.matchAll(/\.kettu-ctx__collapse\[data-ending-style\]\s*\{[^}]*\}/g),
+      (m) => m[0],
+    ).join('\n')
+    expect(endingBlocks).toContain('height: 0;')
+    expect(endingBlocks).toContain('opacity: 0;')
+    expect(endingBlocks).toContain('pointer-events: none;')
+
+    const reducedMedia = Array.from(
+      css.matchAll(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g),
+      (m) => m[0],
+    ).join('\n')
+    expect(reducedMedia).toContain('.kettu-ctx__collapse')
+    expect(reducedMedia).toContain('.kettu-ctx__collapse-inner')
+    expect(reducedMedia).toContain('.kettu-ctx__details-chevron')
+
+    const reducedAttr =
+      /:root\[data-reduce-motion='always'\]\s*:is\([\s\S]*?\.kettu-ctx__collapse[\s\S]*?\)\s*\{[^}]*\}/.exec(
+        css,
+      )?.[0] ?? ''
+    expect(reducedAttr).toContain('transition: none;')
   })
 })

@@ -31,6 +31,21 @@ const ATTACHED_PLURAL_HEADER = 'Attached artifacts (use `read_artifact` to inspe
 const ATTACHED_LINE =
   /^- \[(.+)\]\((kettu:\/\/artifact\/art_[0-9A-HJKMNP-TV-Z]{26})\) \(`(art_[0-9A-HJKMNP-TV-Z]{26})`, (document|slides|web|canvas)\)$/
 
+/** The drag data of an artifact dragged from a list into a composer: its id. */
+export const ARTIFACT_DRAG_TYPE = 'application/x-kettu-artifact'
+
+/** The reference a dropped artifact id makes, from the lists read so far; null when unknown. */
+export function droppedArtifact(id: string): AttachedArtifact | null {
+  if (!ARTIFACT_ID.test(id)) return null
+  const { list, awayLists } = useArtifactsStore.getState()
+  const summary =
+    list?.find((artifact) => artifact.id === id) ??
+    Object.values(awayLists)
+      .flat()
+      .find((artifact) => artifact.id === id)
+  return summary && summary.deletedAt === null ? toAttachedArtifact(summary) : null
+}
+
 /** Deduplicates attached artifacts by id while keeping their first occurrence order. */
 export function dedupeAttachedArtifacts(items: readonly AttachedArtifact[]): AttachedArtifact[] {
   const seen = new Set<string>()

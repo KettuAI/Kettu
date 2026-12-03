@@ -1,0 +1,710 @@
+// A Bot's grants as rows of a settings card, and the popover that adds more: shared by New Bot
+// and the Grants page of Manage.
+
+import { useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  Add01Icon,
+  ArrowDown01Icon,
+  ComputerIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  Search01Icon,
+  ServerStack02Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  botProjectBasename,
+  normalizeBotProjectPath,
+  type BotGrant,
+  type BotGrantLevel,
+  type BotHostTarget,
+  type BotSshGrantLevel,
+} from '@shared/bots'
+import type { Platform } from '@shared/platform'
+import type { ManagedSshServer } from '@shared/ssh-vault'
+import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/affect/button'
+import { Segmented } from '@renderer/features/settings/controls'
+import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
+import { cn } from '@renderer/lib/utils'
+import { useBotsStore } from '@renderer/stores/bots'
+import { openSettings } from '@renderer/stores/view'
+import { platformName, useLevelWords } from './bot-page-model'
+
+function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
+  return targets.find((t) => t.hostId === hostId)
+}
+
+function hostNameOf(
+  targets: readonly BotHostTarget[],
+  hostId: string | null,
+  fallback: string | undefined,
+): string {
+  return hostOf(targets, hostId)?.name ?? fallback ?? ''
+}
+
+/** Whether `grant` names the same resource as `other`. */
+function sameResource(grant: BotGrant, other: BotGrant, platform: Platform): boolean {
+  if (grant.kind === 'ssh' || other.kind === 'ssh') {
+    return grant.kind === 'ssh' && other.kind === 'ssh' && grant.serverId === other.serverId
+  }
+  if (grant.kind !== other.kind || grant.hostId !== other.hostId) return false
+  if (grant.kind === 'computer' || other.kind === 'computer') return true
+  return (
+    normalizeBotProjectPath(grant.path, platform) === normalizeBotProjectPath(other.path, platform)
+  )
+}
+
+/** A quiet level picker; with `onRemove`, the menu ends with Remove. */
+function LevelMenu<T extends string>({
+  label,
+  value,
+  levels,
+  words,
+  onChange,
+  onRemove,
+  side = 'bottom',
+}: {
+  label: string
+  value: T
+  levels: readonly T[]
+  words: (level: T) => string
+  onChange: (level: T) => void
+  onRemove?: () => void
+  side?: 'bottom' | 'top'
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <Dropdown
+      align="end"
+      side={side}
+      items={[
+        ...levels.map((level) => ({
+          label: words(level),
+          checked: level === value,
+          danger: level === 'full',
+          onSelect: () => {
+            if (level !== value) onChange(level)
+          },
+        })),
+        ...(onRemove
+          ? [{ label: t('grants.remove'), danger: true, divider: true, onSelect: onRemove }]
+          : []),
+      ]}
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          className="kbg-level"
+          aria-label={label}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-danger={value === 'full' || undefined}
+          onClick={toggle}
+        >
+          {words(value)}
+          <Icon icon={ArrowDown01Icon} size={12} />
+        </button>
+      )}
+    />
+  )
+}
+
+/**
+ * One grant: its kind's icon, its name, a line of where it is and the level at its end.
+ * `detail` shows paths and server addresses, as Manage does; New Bot shows the kind instead.
+ */
+export function GrantRow({
+  grant,
+  targets,
+  servers,
+  detail,
+  onChange,
+  onRemove,
+}: {
+  grant: BotGrant
+  targets: readonly BotHostTarget[]
+  servers: readonly ManagedSshServer[]
+  detail?: boolean
+  onChange: (grant: BotGrant) => void
+  onRemove: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const words = useLevelWords()
+  let icon = Folder01Icon
+  let name: string
+  let line: string
+  if (grant.kind === 'ssh') {
+    const server = servers.find((s) => s.id === grant.serverId)
+    icon = ServerStack02Icon
+    name = server?.alias ?? grant.name ?? grant.serverId
+    const parts: string[] = []
+    if (server?.tier === 'production') parts.push(t('grants.production'))
+    if (detail && server) parts.push(`${server.username}@${server.host}`)
+    if (!detail) parts.unshift(t('grants.sshKind'))
+    if (detail && server?.tier === 'production') parts.push(t('grants.highRisk'))
+    line = parts.join(' · ')
+  } else {
+    const host = hostNameOf(targets, grant.hostId, grant.hostName)
+    if (grant.kind === 'computer') {
+      icon = ComputerIcon
+      name = host
+      line = detail
+        ? `${t('grants.wholeComputer')} · ${t('grants.wholeComputerHint')}`
+        : t('grants.wholeComputer')
+    } else {
+      const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
+      name = grant.name ?? botProjectBasename(grant.path, platform)
+      const kind = grant.kind === 'project' ? t('grants.projectKind') : t('grants.folderKind')
+      line = `${host} · ${detail ? grant.path : kind}`
+    }
+  }
+  return (
+    <div className="k-row">
+      <div className="ui-sg-row kbg-row">
+        <span className="kbg-row__lead" aria-hidden>
+          <Icon icon={icon} size={16} />
+        </span>
+        <span className="ui-sg-label">
+          <b>{name}</b>
+          <small title={line}>{line}</small>
+        </span>
+        <span className="ui-sg-control">
+          {grant.kind === 'ssh' ? (
+            <LevelMenu
+              label={t('grants.levelLabel', { name })}
+              value={grant.level}
+              levels={BOT_SSH_GRANT_LEVELS}
+              words={words.ssh}
+              onChange={(level) => onChange({ ...grant, level })}
+              onRemove={onRemove}
+            />
+          ) : (
+            <LevelMenu
+              label={t('grants.levelLabel', { name })}
+              value={grant.level}
+              levels={BOT_GRANT_LEVELS}
+              words={words.level}
+              onChange={(level) => onChange({ ...grant, level })}
+              onRemove={onRemove}
+            />
+          )}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+type Tab = 'projects' | 'ssh'
+
+/**
+ * The last row of a grants card, which opens a popover upward to add projects, whole computers,
+ * a folder or SSH servers. `tabs` limits what it offers.
+ */
+export function AddGrantRow({
+  home,
+  grants,
+  targets,
+  servers,
+  tabs = ['projects', 'ssh'],
+  label,
+  onAdd,
+}: {
+  home: string | null
+  grants: readonly BotGrant[]
+  targets: readonly BotHostTarget[]
+  servers: readonly ManagedSshServer[]
+  tabs?: readonly Tab[]
+  label: string
+  onAdd: (grants: BotGrant[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  return (
+    <div className="k-row kbg-add">
+      <span className="ui-as-anchor kbg-add__anchor">
+        <button
+          ref={button}
+          type="button"
+          className="kbg-add__row"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <Icon icon={Add01Icon} size={15} />
+          {label}
+        </button>
+        <Popover
+          open={open}
+          onClose={() => setOpen(false)}
+          side="top"
+          align="start"
+          className="ui-as-menu kbg-pop"
+        >
+          {open && (
+            <AddGrantPanel
+              home={home}
+              grants={grants}
+              targets={targets}
+              servers={servers}
+              tabs={tabs}
+              onAdd={(added) => {
+                onAdd(added)
+                setOpen(false)
+                button.current?.focus()
+              }}
+            />
+          )}
+        </Popover>
+      </span>
+    </div>
+  )
+}
+
+/** A picked item before it becomes a grant: a project, a whole computer or an SSH server. */
+type Pick =
+  | { kind: 'project'; hostId: string | null; hostName: string; path: string; name: string }
+  | { kind: 'computer'; hostId: string | null; hostName: string }
+  | { kind: 'ssh'; serverId: string; name: string }
+
+function pickKey(pick: Pick): string {
+  if (pick.kind === 'ssh') return `ssh:${pick.serverId}`
+  if (pick.kind === 'computer') return `computer:${pick.hostId ?? ''}`
+  return `project:${pick.hostId ?? ''}:${pick.path}`
+}
+
+function AddGrantPanel({
+  home,
+  grants,
+  targets,
+  servers,
+  tabs,
+  onAdd,
+}: {
+  home: string | null
+  grants: readonly BotGrant[]
+  targets: readonly BotHostTarget[]
+  servers: readonly ManagedSshServer[]
+  tabs: readonly Tab[]
+  onAdd: (grants: BotGrant[]) => void
+}) {
+  const { t } = useTranslation('bots')
+  const words = useLevelWords()
+  const [tab, setTab] = useState<Tab>(tabs[0] ?? 'projects')
+  const [query, setQuery] = useState('')
+  const [picked, setPicked] = useState<Map<string, Pick>>(() => new Map())
+  const [level, setLevel] = useState<BotGrantLevel>('commands')
+  const [sshLevel, setSshLevel] = useState<BotSshGrantLevel>('read')
+  const [folderOpen, setFolderOpen] = useState(false)
+  const needle = query.trim().toLowerCase()
+
+  const toggle = (pick: Pick) => {
+    setPicked((prev) => {
+      const next = new Map(prev)
+      const key = pickKey(pick)
+      if (next.has(key)) next.delete(key)
+      else next.set(key, pick)
+      return next
+    })
+  }
+
+  const isGranted = (candidate: BotGrant, platform: Platform) =>
+    grants.some((g) => sameResource(g, candidate, platform))
+
+  const pickedHere = [...picked.values()].filter((p) =>
+    tab === 'ssh' ? p.kind === 'ssh' : p.kind !== 'ssh',
+  )
+
+  const add = () => {
+    const added: BotGrant[] = pickedHere.map((p) => {
+      if (p.kind === 'ssh')
+        return { kind: 'ssh', serverId: p.serverId, name: p.name, level: sshLevel }
+      if (p.kind === 'computer') {
+        return { kind: 'computer', hostId: p.hostId, hostName: p.hostName, level }
+      }
+      return {
+        kind: 'project',
+        hostId: p.hostId,
+        hostName: p.hostName,
+        path: p.path,
+        name: p.name,
+        level,
+      }
+    })
+    if (added.length > 0) onAdd(added)
+  }
+
+  const hosts = useMemo(
+    () =>
+      [...targets].sort((a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name)),
+    [targets],
+  )
+
+  return (
+    <div className="kbg-pop__panel" role="dialog" aria-label={t('grants.addTitle')}>
+      {tabs.length > 1 && (
+        <div className="kbg-pop__tabs">
+          <Segmented
+            label={t('grants.addTitle')}
+            value={tab}
+            size="md"
+            fullWidth
+            options={[
+              { value: 'projects', label: t('grants.tabProjects') },
+              { value: 'ssh', label: t('grants.tabSsh') },
+            ]}
+            onChange={(next) => {
+              setTab(next)
+              setQuery('')
+            }}
+          />
+        </div>
+      )}
+      <label className="kbg-pop__search">
+        <Icon icon={Search01Icon} size={14} />
+        <input
+          autoFocus
+          value={query}
+          placeholder={tab === 'ssh' ? t('grants.searchSsh') : t('grants.searchProjects')}
+          aria-label={tab === 'ssh' ? t('grants.searchSsh') : t('grants.searchProjects')}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
+      <div className="kbg-pop__list">
+        {tab === 'projects' ? (
+          <>
+            {hosts.map((host) => {
+              const projects = host.projects.filter(
+                (p) =>
+                  !needle ||
+                  p.name.toLowerCase().includes(needle) ||
+                  p.path.toLowerCase().includes(needle),
+              )
+              const hostMatches = !needle || host.name.toLowerCase().includes(needle)
+              if (!hostMatches && projects.length === 0) return null
+              const computer: Pick = { kind: 'computer', hostId: host.hostId, hostName: host.name }
+              const computerGranted = isGranted(
+                { kind: 'computer', hostId: host.hostId, level: 'read' },
+                host.platform,
+              )
+              const status =
+                host.self && home === null
+                  ? t('grants.thisComputer')
+                  : host.online
+                    ? t('grants.online', { platform: platformName(host.platform) })
+                    : t('grants.offline')
+              return (
+                <div
+                  key={host.hostId ?? ''}
+                  className="kbg-group"
+                  data-offline={!host.online || undefined}
+                >
+                  <div className="kbg-group__head">
+                    <span className="kbg-dot" data-on={host.online || undefined} aria-hidden />
+                    <span className="kbg-group__name">{host.name}</span>
+                    <span className="kbg-group__sub">{status}</span>
+                  </div>
+                  {hostMatches && (
+                    <PickRow
+                      icon={ComputerIcon}
+                      name={t('grants.wholeComputer')}
+                      sub={t('grants.wholeComputerHint')}
+                      granted={computerGranted}
+                      checked={picked.has(pickKey(computer))}
+                      onToggle={() => toggle(computer)}
+                    />
+                  )}
+                  {projects.map((project) => {
+                    const pick: Pick = {
+                      kind: 'project',
+                      hostId: host.hostId,
+                      hostName: host.name,
+                      path: project.path,
+                      name: project.name,
+                    }
+                    return (
+                      <PickRow
+                        key={project.path}
+                        icon={Folder01Icon}
+                        name={project.name}
+                        title={project.path}
+                        granted={isGranted(
+                          { ...pick, kind: 'project', level: 'read' },
+                          host.platform,
+                        )}
+                        checked={picked.has(pickKey(pick))}
+                        onToggle={() => toggle(pick)}
+                      />
+                    )
+                  })}
+                  {hostMatches && host.projects.length === 0 && (
+                    <p className="kbg-pop__empty">{t('grants.noProjects')}</p>
+                  )}
+                </div>
+              )
+            })}
+            {targets.length === 0 && <p className="kbg-pop__empty">{t('grants.loading')}</p>}
+            <FolderPicker
+              home={home}
+              targets={targets}
+              open={folderOpen}
+              onOpen={() => setFolderOpen(true)}
+              onPicked={(grant) => {
+                const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
+                if (!isGranted(grant, platform)) onAdd([{ ...grant, level }])
+              }}
+            />
+          </>
+        ) : (
+          <SshList
+            servers={servers}
+            needle={needle}
+            granted={(id) => grants.some((g) => g.kind === 'ssh' && g.serverId === id)}
+            picked={(id) => picked.has(`ssh:${id}`)}
+            onToggle={(server) => toggle({ kind: 'ssh', serverId: server.id, name: server.alias })}
+          />
+        )}
+      </div>
+      <footer className="kbg-pop__foot">
+        <span className="kbg-pop__level">{t('grants.newLevel')}</span>
+        {tab === 'ssh' ? (
+          <LevelMenu
+            label={t('grants.newLevel')}
+            value={sshLevel}
+            levels={BOT_SSH_GRANT_LEVELS}
+            words={words.ssh}
+            onChange={setSshLevel}
+            side="top"
+          />
+        ) : (
+          <LevelMenu
+            label={t('grants.newLevel')}
+            value={level}
+            levels={BOT_GRANT_LEVELS}
+            words={words.level}
+            onChange={setLevel}
+            side="top"
+          />
+        )}
+        <span className="kbg-pop__gap" />
+        <Button size="md" disabled={pickedHere.length === 0} onClick={add}>
+          {t('grants.addCount', { count: pickedHere.length })}
+        </Button>
+      </footer>
+    </div>
+  )
+}
+
+function PickRow({
+  icon,
+  name,
+  sub,
+  title,
+  granted,
+  checked,
+  onToggle,
+}: {
+  icon: typeof Folder01Icon
+  name: string
+  sub?: string
+  title?: string
+  granted: boolean
+  checked: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const on = granted || checked
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={on}
+      disabled={granted}
+      title={title}
+      className="kbg-pick"
+      onClick={onToggle}
+    >
+      <span className="kbg-check" data-on={on || undefined} aria-hidden>
+        {on && <Icon icon={Tick02Icon} size={11} />}
+      </span>
+      <span className="kbg-pick__lead" aria-hidden>
+        <Icon icon={icon} size={15} />
+      </span>
+      <span className="kbg-pick__name">{name}</span>
+      {sub && <span className="kbg-pick__sub">{sub}</span>}
+      {granted && <span className="kbg-pick__tag">{t('grants.added')}</span>}
+    </button>
+  )
+}
+
+function SshList({
+  servers,
+  needle,
+  granted,
+  picked,
+  onToggle,
+}: {
+  servers: readonly ManagedSshServer[]
+  needle: string
+  granted: (id: string) => boolean
+  picked: (id: string) => boolean
+  onToggle: (server: ManagedSshServer) => void
+}) {
+  const { t } = useTranslation('bots')
+  if (servers.length === 0) {
+    return (
+      <div className="kbg-pop__none">
+        <p>{t('grants.noSsh')}</p>
+        <button type="button" className="kbg-pop__link" onClick={() => openSettings('ssh-servers')}>
+          {t('grants.openSsh')}
+        </button>
+      </div>
+    )
+  }
+  const shown = servers.filter(
+    (s) =>
+      !needle ||
+      s.alias.toLowerCase().includes(needle) ||
+      s.host.toLowerCase().includes(needle) ||
+      s.groups.some((g) => g.toLowerCase().includes(needle)),
+  )
+  if (shown.length === 0) return <p className="kbg-pop__empty">{t('grants.noMatch')}</p>
+  return (
+    <div className="kbg-group">
+      {shown.map((server) => (
+        <PickRow
+          key={server.id}
+          icon={ServerStack02Icon}
+          name={server.alias}
+          sub={
+            (server.tier === 'production' ? `${t('grants.production')} · ` : '') +
+            `${server.username}@${server.host}`
+          }
+          granted={granted(server.id)}
+          checked={picked(server.id)}
+          onToggle={() => onToggle(server)}
+        />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * A folder that is no project, on the Bot's home computer: the system's folder dialog when that
+ * is this computer, otherwise its path typed in. The home host checks it before it is added.
+ */
+function FolderPicker({
+  home,
+  targets,
+  open,
+  onOpen,
+  onPicked,
+}: {
+  home: string | null
+  targets: readonly BotHostTarget[]
+  open: boolean
+  onOpen: () => void
+  onPicked: (grant: Extract<BotGrant, { path: string }>) => void
+}) {
+  const { t } = useTranslation('bots')
+  const checkFolder = useBotsStore((s) => s.checkFolder)
+  const [path, setPath] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const homeHost = hostOf(targets, null)
+  const platform = homeHost?.platform ?? 'linux'
+  const native = home === null && !isWeb
+
+  const check = async (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const checked = await checkFolder(null, trimmed, home)
+      if (!checked.ok) {
+        setError(t(`editor.extraFoldersErrors.${checked.code}`, { reason: checked.reason }))
+        return
+      }
+      onPicked({
+        kind: 'folder',
+        hostId: null,
+        ...(homeHost ? { hostName: homeHost.name } : {}),
+        path: checked.path,
+        name: checked.name || botProjectBasename(checked.path, platform),
+        level: 'read',
+      })
+      setPath('')
+    } catch (caught) {
+      setError(errorMessage(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const choose = async () => {
+    if (!native) {
+      onOpen()
+      return
+    }
+    try {
+      const picked = await window.kettu.dialogs.openProject()
+      if (picked) await check(picked)
+    } catch (caught) {
+      setError(errorMessage(caught))
+    }
+  }
+
+  return (
+    <div className="kbg-folder">
+      {open && !native ? (
+        <form
+          className="kbg-folder__form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void check(path)
+          }}
+        >
+          <input
+            autoFocus
+            value={path}
+            spellCheck={false}
+            placeholder={t('grants.folderPath', { host: homeHost?.name ?? '' })}
+            aria-label={t('grants.folderPath', { host: homeHost?.name ?? '' })}
+            onChange={(e) => setPath(e.target.value)}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            type="submit"
+            loading={busy}
+            disabled={!path.trim()}
+          >
+            {t('grants.folderAdd')}
+          </Button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          className="kbg-pick kbg-folder__row"
+          disabled={busy}
+          onClick={() => void choose()}
+        >
+          <span className="kbg-pick__lead" aria-hidden>
+            <Icon icon={FolderAddIcon} size={15} />
+          </span>
+          <span className="kbg-pick__name">{t('grants.chooseFolder')}</span>
+        </button>
+      )}
+      {error && <p className={cn('kbg-pop__error')}>{error}</p>}
+    </div>
+  )
+}
+
+/** A grants card: its rows and the add row last. */
+export function GrantsCard({ children }: { children: ReactNode }) {
+  return <div className="ui-sg-card kbg-card">{children}</div>
+}

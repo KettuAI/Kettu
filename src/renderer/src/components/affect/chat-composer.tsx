@@ -142,6 +142,8 @@ export type ChatComposerProps = {
   connectedApps?: string[];
   /** An app was connected or disconnected – with the ids of all connected apps */
   onAppsChange?: (connected: string[]) => void;
+  /** Your own rows on the gray layer above the writing area */
+  top?: ReactNode;
   /** Your own last row on the gray layer, in place of "Work in a folder" and "Connect apps" */
   foot?: ReactNode;
   /** Your own message field in place of the text area, such as a rich editor; it sets its own height */
@@ -242,6 +244,7 @@ export function ChatComposer({
   apps = defaultApps,
   connectedApps = ["gmail"],
   onAppsChange,
+  top,
   foot,
   field,
   onFieldFocus,
@@ -524,6 +527,7 @@ export function ChatComposer({
         aria-label={labels.composer}
         onKeyDown={onBodyKeyDown}
       >
+        {top}
         <div className="ui-ccc__write" onPointerDown={focusMessage}>
           <div className="ui-ccc__field" data-own={field ? "" : undefined}>
             {field ?? (<>

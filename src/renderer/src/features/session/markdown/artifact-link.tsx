@@ -17,7 +17,14 @@ import { artifactListShown, artifactStanding, useArtifactsStore } from '@rendere
 import { MAIN_ARTIFACT_PANEL, openArtifact, openArtifactTab } from '@renderer/stores/view'
 
 /** The kind a place belongs to, for a link whose artifact is not listed. */
-const PLACE_KIND = { frame: 'canvas', section: 'document', slide: 'slides' } as const
+const PLACE_KIND = {
+  page: 'canvas',
+  frame: 'canvas',
+  section: 'document',
+  slide: 'slides',
+  file: 'web',
+  range: 'sheet',
+} as const
 
 /**
  * A link in a reply to an artifact or a place in it, drawn like a file reference: the kind's icon
@@ -73,23 +80,25 @@ export function ArtifactLink({
     if (sessionId) openArtifactTab(sessionId, artifactId, { preview: true })
     else openArtifact(artifactId)
     if (place?.kind !== 'slide' || place.slug === null || !summary) {
-      landArtifact(panel, artifactId, { place })
+      landArtifact(panel, artifactId, 'link', { place })
       return
     }
     // A slide is found by its title in the version shown, as the hover card names it.
     void readPlaceOutline(artifactId, summary.version, 'slides').then((read) =>
-      landArtifact(panel, artifactId, { place: landingPlace(place, read) }),
+      landArtifact(panel, artifactId, 'link', { place: landingPlace(place, read) }),
     )
   }
 
   const name =
-    resolved?.kind === 'frame'
+    resolved?.kind === 'frame' || resolved?.kind === 'page'
       ? resolved.name
       : resolved?.kind === 'section'
         ? resolved.heading
         : resolved?.kind === 'slide'
           ? (resolved.title ?? t('link.slide', { number: resolved.number }))
-          : null
+          : place?.kind === 'file'
+            ? place.path
+            : null
   const state = erased
     ? t('link.erased')
     : summary?.deletedAt != null

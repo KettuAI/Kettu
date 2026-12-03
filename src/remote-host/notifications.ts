@@ -558,11 +558,13 @@ export class DeviceNotifications {
   }
 
   /**
-   * A job for a browser: an alert goes as Web Push. A withdrawal cannot, since every push shows
-   * something, so its tag is kept for the page to close and sent to it if it is connected.
+   * A job for a browser: an alert goes as Web Push. Discovery approval requests are excluded from
+   * Web Push because only the host computer and paired native mobile apps can approve them. A
+   * withdrawal cannot be silent in browsers, so its tag is kept for the page to close when open.
    */
   private sendWeb(job: PushJob): void {
-    if (job.type === 'activity' || !this.options.devices.push(job.deviceId)?.web) return
+    if (job.type === 'activity' || job.subject === DEVICE_REQUEST_SUBJECT) return
+    if (!this.options.devices.push(job.deviceId)?.web) return
     const kept = this.withdrawn.get(job.deviceId)
     if (job.type === 'alert') {
       kept?.delete(job.subject)

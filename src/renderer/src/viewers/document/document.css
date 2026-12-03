@@ -1,5 +1,5 @@
-/* One stylesheet per viewer, which its page links: the app's theme and the Markdown's look. */
-@import 'streamdown/styles.css';
+/* One stylesheet per viewer, which its page links: the app's theme and the document's look. */
+@import 'katex/dist/katex.min.css';
 @import '../common/viewer.css';
 
 /* Driven as a sheet, the window scrolls it, so the page is as tall as the document and no taller. */
@@ -11,160 +11,750 @@ html[data-embed] #root {
 html[data-embed] body {
   overflow: hidden;
 }
-/* A short document's frame still fills the sheet, on the sheet's own surface. */
 html[data-embed] {
-  background: var(--bg-surface);
+  background: var(--bg-app);
 }
 
-/* The sheet: the theme's surface in the app; a copy or an export stays on white. */
+/* The paper: the app's ground; a copy or an export stays on white. */
 .kd-page {
-  min-height: 100%;
-  background: var(--bg-surface);
-}
-
-/* Reading width: about 680 px of text, the room around it the window's. */
-.kd-doc {
-  --doc-pad: 40px;
-  --prose-scale: var(--doc-scale, 1);
-  max-width: calc(680px + 2 * var(--doc-pad));
-  margin: 0 auto;
-  padding: 56px var(--doc-pad) 72px;
-}
-.kd-doc[data-narrow] {
-  padding-top: 32px;
-}
-
-/* A document's headings stand out more than a reply's. */
-.kd-doc [data-streamdown='heading-1'] {
-  font-size: 2em;
-}
-.kd-doc [data-streamdown='heading-2'] {
-  font-size: 1.2667em;
-}
-.kd-doc [data-streamdown='heading-3'] {
-  font-size: 1.0333em;
-}
-
-/* Tables, code and pictures stand apart like the prose's other blocks; each is a block of its own
-   here, whose first child the renderer gives no margin. */
-.markdown [data-streamdown='table-wrapper'],
-.markdown [data-streamdown='code-block'],
-.markdown [data-streamdown='image-wrapper'] {
-  margin-block: 0.8em;
-}
-
-/* The object is a block: outlined under the pointer while comments are pinned or text typed. */
-.kd-block {
   position: relative;
-  scroll-margin-top: 32px;
-}
-.kd-doc[data-mode='comment'] .kd-block {
-  cursor: crosshair;
-}
-.kd-doc[data-mode='edit'] .kd-block:not([data-fixed], [data-writing]) {
-  cursor: text;
-}
-.kd-block::before {
-  content: '';
-  position: absolute;
-  inset: -5px -8px;
-  border-radius: 6px;
-  pointer-events: none;
-}
-.kd-doc[data-mode='comment'] .kd-block:hover::before,
-.kd-doc[data-mode='edit']
-  .kd-block:not([data-fixed], [data-editing], [data-writing]):hover::before {
-  outline: 1.5px dashed var(--control-on);
-  outline-offset: -0.75px;
-}
-.kd-block[data-on]::before {
-  outline: 1.5px solid var(--control-on);
-  outline-offset: -0.75px;
-  background: var(--control-on-tint);
-}
-.kd-block[data-editing]::before {
-  outline: 2px solid var(--control-on);
-  outline-offset: -1px;
-}
-.kd-block[data-editing] {
-  outline: none;
-  caret-color: var(--control-on);
-}
-.kd-block ::selection {
-  background: var(--control-on-tint);
+  min-height: 100%;
+  background: var(--bg-app);
 }
 
-/* What a new version changed: a bar in the left margin, the section's heading tagged. */
-.kd-block[data-changed]::after,
-.kd-block[data-step]::after,
-.kd-gone {
-  content: '';
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: calc(-1 * var(--doc-pad) / 2 - 1.5px);
-  width: 3px;
-  border-radius: 2px;
+/* Reading width: a 720 px column, wide tables stepping out to 920 px. */
+.kd-doc {
+  --doc-pad: 64px;
+  --col: 720px;
+  --wide: 920px;
+  --mark-x: -22px;
+  --mark-room: 24px;
+  max-width: calc(var(--col) + 2 * var(--doc-pad));
+  margin: 0 auto;
+  padding: 64px var(--doc-pad) 140px;
+  font-family: var(--font-prose);
+  font-feature-settings: var(--prose-features);
+  font-size: calc(16px * var(--doc-scale, 1));
+  line-height: 1.75;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+}
+.kd-doc[data-compact] {
+  --doc-pad: 28px;
+  --mark-x: -14px;
+  --mark-room: 16px;
+  padding: 56px var(--doc-pad) 120px;
+  font-size: calc(15px * var(--doc-scale, 1));
+  line-height: 1.72;
+}
+
+.kd-prose {
+  outline: none;
+  white-space: pre-wrap;
+  caret-color: var(--text-primary);
+}
+.kd-prose > * {
+  position: relative;
+}
+.kd-prose ::selection {
+  background: var(--selection);
+}
+.kd-prose p {
+  margin: 0 0 1em;
+}
+
+/* The title, sections and subsections. */
+.kd-prose h1,
+.kd-prose h2 {
+  font-family: var(--face-manrope);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.kd-prose h1 {
+  margin: 1.4em 0 0.4em;
+  font-size: 2.125em;
+  line-height: 1.2;
+  letter-spacing: -0.018em;
+}
+.kd-prose h1:first-child {
+  margin-top: 0;
+}
+.kd-prose h2 {
+  margin: 2.5em 0 0.75em;
+  font-size: 1.375em;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+}
+.kd-prose h3,
+.kd-prose h4,
+.kd-prose h5,
+.kd-prose h6 {
+  margin: 1.75em 0 0.5em;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 1.0625em;
+  line-height: 1.45;
+}
+.kd-doc[data-compact] .kd-prose h1 {
+  font-size: 1.667em;
+}
+.kd-doc[data-compact] .kd-prose h2 {
+  margin-top: 2.13em;
+  font-size: 1.267em;
+}
+.kd-prose > :first-child {
+  margin-top: 0;
+}
+
+/* Who wrote it, where and when, under the title. */
+.kd-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -0.2em 0 30px;
+  font: 400 13px/1.4 var(--font-sans);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.kd-byline span:first-child {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.kd-byline i {
+  font-style: normal;
+  opacity: 0.55;
+}
+
+.kd-prose ul,
+.kd-prose ol {
+  margin: 0 0 1em;
+  padding-left: 24px;
+}
+.kd-prose ul {
+  list-style: disc;
+}
+.kd-prose ol {
+  list-style: decimal;
+}
+.kd-prose li {
+  margin: 6px 0;
+  padding-left: 4px;
+}
+.kd-prose li > p {
+  margin: 0;
+}
+.kd-prose li > ul,
+.kd-prose li > ol {
+  margin: 6px 0 0;
+}
+.kd-prose li::marker {
+  color: var(--text-tertiary);
+}
+.kd-prose ol > li::marker {
+  font-feature-settings: 'tnum';
+}
+
+/* To-dos: a box that ticks, done ones dimmed. */
+.kd-prose ul[data-type='taskList'] {
+  padding-left: 2px;
+  list-style: none;
+}
+.kd-prose ul[data-type='taskList'] li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding-left: 0;
+}
+.kd-prose ul[data-type='taskList'] li > label {
+  flex: none;
+  margin-top: calc(0.875em - 8px);
+  user-select: none;
+}
+.kd-prose ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+.kd-prose ul[data-type='taskList'] input[type='checkbox'] {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4.5px;
+  background: var(--bg-app);
+  cursor: pointer;
+}
+.kd-prose ul[data-type='taskList'] input[type='checkbox']:checked {
+  border-color: var(--control-on);
   background: var(--control-on);
 }
-.kd-gone {
-  position: relative;
-  display: block;
-  height: 6px;
-  margin-block: -3px;
+.kd-prose ul[data-type='taskList'] input[type='checkbox']:checked::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  margin-top: -2px;
+  border: solid var(--on-fill);
+  border-width: 0 0 1.75px 1.75px;
+  rotate: -45deg;
 }
-.kd-block[data-step]::after {
-  box-shadow: 0 0 0 3px var(--control-on-tint);
+.kd-prose ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+}
+
+.kd-prose strong {
+  font-weight: 600;
+}
+.kd-prose a {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.kd-prose :not(pre) > code {
+  padding: 1.5px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code-inline, var(--bg-subtle));
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  color: var(--code-inline, var(--text-primary));
+}
+.kd-prose blockquote {
+  margin: 0 0 1em;
+  padding: 2px 0 2px 18px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+.kd-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+.kd-prose hr {
+  margin: 32px 0;
+  border: 0;
+  border-top: 1px solid var(--border-default);
+}
+
+/* Tables: a strong rule under the header, hairlines between rows; wide ones step out. The
+   scrolling wrapper reaches into the margin, so the bars there are not cut off. */
+.kd-prose .tableWrapper {
+  --out: 0px;
+  margin: 4px var(--out) 22px calc(var(--out) - var(--mark-room));
+  padding-left: var(--mark-room);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.kd-prose .tableWrapper:has(col:nth-child(4)) {
+  --out: calc(
+    (min(var(--wide), 100vw - 2 * var(--doc-pad)) - min(var(--col), 100vw - 2 * var(--doc-pad))) /
+      -2
+  );
+}
+.kd-prose table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: 0.906em;
+  line-height: 1.55;
+}
+.kd-prose th {
+  padding: 0 20px 9px 0;
+  border-bottom: 1px solid var(--border-strong);
+  font: 600 12.5px/1.4 var(--font-sans);
+  text-align: left;
+  vertical-align: bottom;
+  color: var(--text-secondary);
+}
+.kd-prose td {
+  padding: 10px 20px 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+.kd-prose th:last-child,
+.kd-prose td:last-child {
+  padding-right: 0;
+}
+.kd-prose th > p,
+.kd-prose td > p {
+  margin: 0;
+}
+.kd-prose td,
+.kd-prose th {
+  position: relative;
+}
+.kd-prose .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--control-on-tint);
+  pointer-events: none;
+}
+
+/* Code, callouts, pictures, diagrams, maths and footnotes. */
+.kd-prose pre {
+  margin: 4px 0 20px;
+  padding: 14px 18px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  font: 13px/1.7 var(--font-mono);
+  white-space: pre;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.kd-prose pre code {
+  font: inherit;
+}
+:root[data-theme='dark'] .kd-prose pre span[style] {
+  color: var(--shiki-dark) !important;
+}
+.kd-prose pre[data-source-hidden] {
+  display: none;
+}
+.kd-diagram {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0 22px;
+  min-height: 48px;
+}
+.kd-diagram img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.kd-diagram[data-state='drawing'],
+.kd-diagram[data-state='failed'] {
+  align-items: center;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+}
+
+.kd-prose div[data-callout] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 20px;
+  padding: 13px 16px;
+  border-radius: var(--radius-card);
+  background: var(--info-tint);
+}
+.kd-prose div[data-callout='warning'] {
+  background: var(--warning-tint);
+}
+.kd-prose div[data-callout='caution'] {
+  background: var(--danger-tint);
+}
+.kd-prose div[data-callout='tip'] {
+  background: var(--success-tint);
+}
+.kd-callout-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 14px/1.5 var(--font-sans);
+  color: var(--text-primary);
+  user-select: none;
+}
+.kd-callout-head svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+div[data-callout='warning'] .kd-callout-head,
+div[data-callout='warning'] .kd-callout-head svg {
+  color: var(--warning);
+}
+div[data-callout='caution'] .kd-callout-head,
+div[data-callout='caution'] .kd-callout-head svg {
+  color: var(--danger);
+}
+.kd-callout-body {
+  padding-left: 24px;
+  font-size: 0.9375em;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+.kd-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.kd-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 8px auto 0;
+  border-radius: var(--radius-md);
+}
+.kd-prose img + .kd-caption,
+.kd-caption {
+  margin: 8px 0 22px;
+  font: 400 13px/1.5 var(--font-sans);
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+.kd-prose [data-type='block-math'] {
+  margin: 6px 0 20px;
+  text-align: center;
+  font-size: 1.15em;
+  overflow-x: auto;
+}
+.kd-prose [data-type='inline-math'],
+.kd-prose [data-type='block-math'] {
+  cursor: default;
+}
+.kd-doc[data-mode='edit'] .kd-prose[contenteditable='true'] [data-type$='-math'] {
+  cursor: pointer;
+}
+
+.kd-prose sup[data-footnote] {
+  margin-left: 1px;
+  font: 600 11px/1 var(--font-sans);
+  color: var(--control-on);
+}
+.kd-prose div[data-footnote-definition] {
+  margin: 0 0 6px;
+  padding-left: 20px;
+  font-size: 0.844em;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  text-indent: -20px;
+}
+.kd-prose div[data-footnote-definition]::before {
+  content: attr(data-footnote-definition) '.';
+  display: inline-block;
+  width: 20px;
+  text-indent: 0;
+  color: var(--text-tertiary);
+}
+.kd-prose :not(div[data-footnote-definition]) + div[data-footnote-definition] {
+  margin-top: 36px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-default);
+}
+
+/* What the editor keeps as written: comments and link definitions unseen, raw HTML as its text
+   only while typing, so it is not typed around unseen. */
+.kd-prose div[data-raw='CommentBlock'],
+.kd-prose div[data-raw='LinkReference'],
+.kd-prose div[data-raw='ProcessingInstructionBlock'],
+.kd-prose:not([contenteditable='true']) div[data-raw] {
+  display: none;
+}
+.kd-prose div[data-raw][data-drawn] {
+  display: block;
+}
+.kd-prose div[data-raw][data-drawn] > :last-child {
+  margin-bottom: 1em;
+}
+.kd-prose div[data-raw] pre {
+  margin: 0 0 1em;
+  padding: 8px 12px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+  white-space: pre-wrap;
+  color: var(--text-tertiary);
+}
+
+/* Editing: the empty line's hint, a picked node and the drop line. */
+.kd-prose[contenteditable='true'] p.is-empty:first-child::before,
+.kd-prose[contenteditable='true'] .is-empty.has-focus::before,
+.kd-prose[contenteditable='true'] p.is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.kd-prose .ProseMirror-selectednode {
+  outline: 2px solid var(--control-on);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.kd-prose .ProseMirror-gapcursor::after {
+  border-top-color: var(--text-primary);
+}
+
+/* What a new version changed: a bar in the left margin, a changed section's heading tagged. */
+.kd-prose > [data-changed]::before,
+.kd-prose > [data-step]::before,
+.kd-gone::before,
+.kd-prose > [data-writing]::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: var(--mark-x);
+  width: 2px;
+  border-radius: 2px;
+  background: var(--control-on);
+  pointer-events: none;
+}
+.kd-prose > [data-writing]::before {
+  top: -0.5em;
+  bottom: -0.5em;
+  background: var(--artifact-writing);
+}
+.kd-prose > .tableWrapper::before {
+  left: calc(var(--mark-x) + var(--mark-room));
+}
+.kd-prose > [data-step] {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--control-on) 6%, transparent);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--control-on) 6%, transparent);
   animation: kd-flash 0.9s ease 2;
 }
 @keyframes kd-flash {
   50% {
-    opacity: 0.35;
+    box-shadow: 0 0 0 8px transparent;
+    background: transparent;
   }
 }
-.kd-block[style*='--kd-tag'] [data-streamdown^='heading-']::after {
-  content: var(--kd-tag);
-  margin-left: 8px;
-  padding: 1px 5px;
-  border-radius: 5px;
+.kd-gone {
+  position: relative;
+  height: 6px;
+  margin-block: -3px;
+}
+.kd-prose > [data-tag]::after {
+  content: attr(data-tag);
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  margin-left: 10px;
+  padding: 0 6px;
+  border-radius: 999px;
   background: var(--control-on-tint);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 500;
+  font: 600 11px/19px var(--font-sans);
   letter-spacing: 0;
-  vertical-align: 0.3em;
+  vertical-align: 3px;
   color: var(--control-on);
 }
+.kd-prose > [data-on] {
+  border-radius: 4px;
+  box-shadow: 0 0 0 6px var(--control-on-tint);
+  background: var(--control-on-tint);
+}
+.kd-cmark {
+  border-bottom: 2px solid color-mix(in srgb, var(--control-on) 55%, transparent);
+  background: var(--comment-mark);
+  box-decoration-break: clone;
+}
+.kd-room {
+  pointer-events: none;
+}
 
-/* Changes: the earlier words struck through, the new ones marked, in the text. */
+/* Changes: the earlier words struck, the new ones marked, in place of the changed block. */
+.kd-prose > [data-replaced] {
+  display: none;
+}
+.kd-diff {
+  position: relative;
+  margin: 0 0 1em;
+}
 .kd-del,
 .kd-ins {
-  padding: 0 2px;
+  padding: 0 1px;
   border-radius: 3px;
-  text-decoration-thickness: 1px;
 }
 .kd-del {
-  background: var(--diff-del);
-  color: var(--danger);
+  background: var(--diff-del-word, var(--diff-del));
+  color: var(--text-tertiary);
   text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent);
 }
 .kd-ins {
-  background: var(--diff-add);
+  background: var(--diff-add-word, var(--diff-add));
   text-decoration: none;
 }
-.kd-doc[data-changes] .kd-block[data-changed='added'] {
-  border-radius: 4px;
-  background: var(--diff-add);
-}
-.kd-block[data-removed] {
+.kd-removed {
+  position: relative;
+  margin: 0 0 1em;
+  padding: 2px 6px;
   border-radius: 4px;
   background: var(--diff-del);
-  color: var(--danger);
+  color: var(--text-tertiary);
   text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent);
 }
 
+/* An agent writing a section: its tag over the section and an orange bar down it. */
+.kd-writer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  margin: 0 0 8px calc(var(--mark-x) - 2px);
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
+  background: var(--artifact-writing-tint);
+  font: 500 12px/1 var(--font-sans);
+  white-space: nowrap;
+  color: var(--artifact-writing-ink, var(--artifact-writing));
+  user-select: none;
+}
+.kd-writer-dots {
+  width: 12px;
+  height: 3px;
+  border-radius: 1px;
+  background: radial-gradient(circle, var(--artifact-writing) 1.5px, transparent 1.6px) 0 0 / 4.5px
+    3px repeat-x;
+  animation: kd-dots 1.2s ease-in-out infinite;
+}
+@keyframes kd-dots {
+  50% {
+    opacity: 0.4;
+  }
+}
+.kd-prose > [data-writing] {
+  color: var(--text-secondary);
+}
+
+/* Floating cards in the page: the `/` menu, a table's bar, a link's or a formula's field. */
+.kd-pop {
+  position: absolute;
+  z-index: 6;
+  padding: 5px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--popover, var(--bg-raised));
+  box-shadow: var(--elevation-popover);
+  font-family: var(--font-sans);
+  scrollbar-width: thin;
+  animation: kd-in var(--duration-fast) ease both;
+}
+@keyframes kd-in {
+  from {
+    opacity: 0;
+    translate: 0 -2px;
+  }
+}
+.kd-pop__label {
+  padding: 8px 9px 5px;
+  font: 500 11.5px/1 var(--font-sans);
+  letter-spacing: 0.01em;
+  color: var(--text-tertiary);
+}
+.kd-pop__empty {
+  padding: 8px 9px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+}
+.kd-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 4px 9px 4px 5px;
+  border-radius: var(--radius-md);
+  font: 400 13.5px/1.35 var(--font-sans);
+  white-space: nowrap;
+  color: var(--text-primary);
+  cursor: default;
+}
+.kd-item[data-active] {
+  background: var(--bg-hover);
+}
+.kd-item__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  background: var(--bg-app);
+  color: var(--text-secondary);
+}
+.kd-item__hint {
+  margin-left: auto;
+  padding-left: 16px;
+  font: 400 12px/1 var(--font-mono);
+  color: var(--text-tertiary);
+}
+
+.kd-tbar {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
+}
+.kd-tbar__btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.kd-tbar__btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kd-tbar__btn:focus-visible,
+.kd-field__go:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+.kd-vsep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--border-default);
+}
+
+.kd-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+}
+.kd-field__input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  font: 400 13px/1 var(--font-sans);
+  color: var(--text-primary);
+  outline: none;
+}
+.kd-field__input--mono {
+  font-family: var(--font-mono);
+}
+.kd-field__input:focus {
+  box-shadow: 0 0 0 2px var(--control-on-tint);
+}
+.kd-field__go {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  font: 500 12.5px/1 var(--font-sans);
+  color: var(--text-secondary);
+}
+.kd-field__go:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* The app's Reduced motion, which the frame's own media query does not see. */
+.kd-doc[data-still] .kd-prose > [data-step],
+.kd-doc[data-still] .kd-writer-dots,
+.kd-doc[data-still] ~ .kd-pop {
+  animation: none;
+}
 @media (prefers-reduced-motion: reduce) {
-  .kd-block[data-step]::after {
+  .kd-prose > [data-step],
+  .kd-writer-dots,
+  .kd-pop {
     animation: none;
   }
 }
@@ -175,36 +765,35 @@ html[data-embed] {
   zoom: 1.6;
 }
 
-/* An agent writing a section: one orange bar in the left margin and its tag after the heading. */
-.kd-writing {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: calc(-1 * var(--doc-pad) / 2 - 1.5px);
-  width: 3px;
-  border-radius: 2px;
-  background: var(--artifact-writing);
-  pointer-events: none;
+/* Printed: A4 sheets on white, the column filling each. */
+@page {
+  size: A4;
+  margin: 18mm 16mm;
 }
-.kd-block[data-writer] [data-streamdown^='heading-']::after {
-  content: var(--kd-writer);
-  margin-left: 8px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--artifact-writing-tint);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0;
-  vertical-align: 0.3em;
-  color: var(--artifact-writing-ink);
+html[data-print],
+html[data-print] body,
+html[data-print] .kd-page {
+  height: auto;
+  overflow: visible;
+  background: var(--bg-app);
 }
-
-/* The app's Reduced motion, which the frame's own media query does not see. */
-.kd-doc[data-still] .kd-block[data-step]::after {
-  animation: none;
+html[data-print] .kd-doc {
+  max-width: none;
+  padding: 0;
 }
-/* One bar down the whole section, across the room between its blocks. */
-.kd-block[data-writing] + .kd-block[data-writing] > .kd-writing {
-  top: -1.5em;
+html[data-print] .kd-prose .tableWrapper {
+  margin-inline: 0;
+  padding-left: 0;
+  overflow: visible;
+}
+html[data-print] .kd-prose pre,
+html[data-print] .kd-prose .tableWrapper,
+html[data-print] .kd-diagram,
+html[data-print] .kd-prose img {
+  break-inside: avoid;
+}
+html[data-print] .kd-prose h1,
+html[data-print] .kd-prose h2,
+html[data-print] .kd-prose h3 {
+  break-after: avoid;
 }

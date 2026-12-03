@@ -48,6 +48,8 @@ export interface ArtifactIframeProps {
    * native onLoad on desktop and direct web clients.
    */
   onPortReady?: () => void
+  /** A link in the virtual page led to another of its version's files, by its path. */
+  onNavigate?: (path: string) => void
 }
 
 export function ArtifactIframe({
@@ -61,10 +63,17 @@ export function ArtifactIframe({
   iframeRef,
   onLoad,
   onPortReady,
+  onNavigate,
 }: ArtifactIframeProps) {
   const host = getVirtualFrameHost()
-  const [navigated, setNavigated] = useState<{ base: string; target: string } | null>(null)
-  const effectiveSrc = navigated && navigated.base === src ? navigated.target : src
+  // A reload loads `src` again, as direct mode does, so the one holding the frame says the page.
+  const [navigated, setNavigated] = useState<{
+    base: string
+    seq: number
+    target: string
+  } | null>(null)
+  const effectiveSrc =
+    navigated && navigated.base === src && navigated.seq === reloadSeq ? navigated.target : src
   const [strictSeq, setStrictSeq] = useState(0)
   // Bind a fresh key (nonce) on every reload so changing only the fragment remounts the shell
   // iframe instead of firing a same-document hashchange.
@@ -76,6 +85,7 @@ export function ArtifactIframe({
   const loadedRef = useRef(false)
   const onLoadRef = useRef(onLoad)
   const onPortReadyRef = useRef(onPortReady)
+  const onNavigateRef = useRef(onNavigate)
   const reloadMounted = useRef(reloadSeq)
   const [firstDirectSrc] = useState(src)
   const shownDirectSrc = useRef(src)
@@ -83,6 +93,7 @@ export function ArtifactIframe({
   useEffect(() => {
     onLoadRef.current = onLoad
     onPortReadyRef.current = onPortReady
+    onNavigateRef.current = onNavigate
   })
 
   // Direct mode (desktop and host-served web): native iframe with no extra indirection.
@@ -174,7 +185,10 @@ export function ArtifactIframe({
       if (data.kettuSandbox === 'navigate' && typeof data.path === 'string') {
         const nextSearch = typeof data.search === 'string' ? data.search : ''
         const nextUrl = siblingPageUrl(effectiveSrc, data.path, nextSearch)
-        if (nextUrl) setNavigated({ base: src, target: nextUrl })
+        if (nextUrl) {
+          setNavigated({ base: src, seq: reloadSeq, target: nextUrl })
+          onNavigateRef.current?.(data.path)
+        }
       }
     }
 

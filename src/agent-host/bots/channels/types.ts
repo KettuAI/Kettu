@@ -56,15 +56,16 @@ export interface ChannelReplyPayload {
   meta?: string
 }
 
-/** Parses built-in control commands (`/pair 123456`, `/status`, `/stop`) from external messages. */
+/** Parses built-in control commands (`/pair 123456`, `/status`, `/stop`, `/new`) from external messages. */
 export function parseChannelCommand(
   text: string,
-): { kind: 'pair'; code: string } | { kind: 'status' } | { kind: 'stop' } | null {
+): { kind: 'pair'; code: string } | { kind: 'status' } | { kind: 'stop' } | { kind: 'new' } | null {
   const trimmed = text.trim()
   const pair = trimmed.match(/^\/pair(?:@[a-z0-9_]+)?\s+(\d{6})$/i)
   if (pair) return { kind: 'pair', code: pair[1]! }
   if (/^\/status(?:@[a-z0-9_]+)?$/i.test(trimmed)) return { kind: 'status' }
   if (/^\/stop(?:@[a-z0-9_]+)?$/i.test(trimmed)) return { kind: 'stop' }
+  if (/^\/new(?:@[a-z0-9_]+)?$/i.test(trimmed)) return { kind: 'new' }
   return null
 }
 

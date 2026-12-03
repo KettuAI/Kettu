@@ -1546,6 +1546,131 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     })
   })
 
+  it('routes project and computer starts from Bot folder work through botDispatch, never from project work (#3711)', async () => {
+    const folder = {
+      ...session('bw-folder', null),
+      origin: 'bot_work' as const,
+      projectPath: '/bots/b1/workspace',
+    }
+    const inProject = {
+      ...session('bw-proj', null),
+      origin: 'bot_work' as const,
+      projectPath: '/repo',
+    }
+    const byId = new Map<string, ToolSession>([
+      ['bw-folder', folder],
+      ['bw-proj', inProject],
+      ['sub', { ...session('sub', 'bw-folder'), projectPath: '/bots/b1/workspace' }],
+    ])
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (params) => ({
+      requestId: 'req-9',
+      sessionId: 'work-9',
+      status: 'running',
+      targetHostName: params.hostId ? 'Office Linux' : 'MacBook',
+      projectName: 'api',
+      branch: null,
+      error: null,
+    }))
+    const start = vi.fn<SessionToolsDeps['start']>(async () => 'sub')
+    const host = {
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+      agents: [],
+      load: null,
+    }
+    const t = new SessionTools({
+      info: (id: string) => byId.get(id) ?? null,
+      botIdOfSession: (id: string) => (byId.has(id) ? 'bot-1' : null),
+      botFolderWork: (id: string) => id === 'bw-folder',
+      botDispatch,
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          signIn: 'signed_in',
+        },
+      ],
+      started: () => [],
+      limits: () => ({ maxRunning: 3, maxPerDay: 10 }),
+      agentOptions: () => null,
+      readOptions: async () => null,
+      carried: () => ({}),
+      mode: async () => ({ id: 'default', name: 'Default' }),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      start,
+      dispatcher: {
+        listTargets: async () => [
+          { ...host, hostId: null, name: 'MacBook', platform: 'darwin', self: true },
+          host,
+        ],
+        resolveHost: async () => host,
+        remoteStartedCandidates: () => [],
+        resolveProject: (target: { hostId: string | null }) =>
+          target.hostId
+            ? { path: '/srv/api', name: 'api' }
+            : { path: '/Users/dev/app', name: 'app' },
+      },
+    } as unknown as SessionToolsDeps)
+
+    const local = await t.call(
+      { sessionId: 'bw-folder', project: '/bots/b1/workspace' },
+      'start_session',
+      { project: 'app', prompt: 'Fix the build' },
+    )
+    expect(local.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        hostId: null,
+        projectPath: '/Users/dev/app',
+        sourceSessionId: 'bw-folder',
+        fromFolderWork: true,
+      }),
+    )
+
+    const remote = await t.call(
+      { sessionId: 'bw-folder', project: '/bots/b1/workspace' },
+      'start_session',
+      { host: 'Office Linux', project: 'api', prompt: 'Check the API' },
+    )
+    expect(remote.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        hostId: 'host-linux',
+        projectPath: '/srv/api',
+        fromFolderWork: true,
+      }),
+    )
+
+    // Without a project the folder work starts a local helper in its own folder as before.
+    const helper = await t.call(
+      { sessionId: 'bw-folder', project: '/bots/b1/workspace' },
+      'start_session',
+      { prompt: 'Local helper' },
+    )
+    expect(helper.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledTimes(1)
+
+    // Work already in a project keeps the hop rule.
+    botDispatch.mockClear()
+    for (const extra of [{ project: '/other-repo' }, { host: 'Office Linux', project: 'api' }]) {
+      const refused = await t.call({ sessionId: 'bw-proj', project: '/repo' }, 'start_session', {
+        prompt: 'hop',
+        ...extra,
+      })
+      expect(refused.isError).toBe(true)
+      expect(refused.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(botDispatch).not.toHaveBeenCalled()
+  })
+
   it('forwards mode and service_tier from bot_main start_session into botDispatch', async () => {
     const botMain = { ...session('bot-main-2', null), origin: 'bot_main' as const }
     const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
@@ -1927,5 +2052,133 @@ describe('unranked target modes, service_tier, and Routine subsession guard', ()
     })
     expect(allowed.isError).toBeUndefined()
     expect(start).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a Bot's reach into the user's sessions", () => {
+  const botCaller: Caller = { sessionId: 'bot-main', project: '/bot' }
+
+  function botTools() {
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), projectPath: '/bot', origin: 'bot_main', botId: 'b1' },
+      { ...session('mine', null), projectPath: '/granted', origin: 'bot_work', botId: 'b1' },
+      { ...session('sub', 'mine'), projectPath: '/granted', origin: 'user', botId: null },
+      { ...session('user-a', null), projectPath: '/granted', origin: 'user', botId: null },
+      { ...session('user-b', null), projectPath: '/other', origin: 'user', botId: null },
+      {
+        ...session('user-archived', null),
+        projectPath: '/granted',
+        origin: 'user',
+        botId: null,
+        archived: true,
+      },
+      { ...session('other-main', null), origin: 'bot_main', botId: 'b2' },
+      { ...session('other-work', null), projectPath: '/granted', origin: 'bot_work', botId: 'b2' },
+      { ...session('step', null), projectPath: '/granted', origin: 'task', botId: null },
+    ]
+    const info = (id: string) => sessions.find((item) => item.id === id) ?? null
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({
+      delivered: 'sent',
+    }))
+    const requestBotGrant = vi.fn<NonNullable<SessionToolsDeps['requestBotGrant']>>(
+      async () => 'The user said no.',
+    )
+    const stop = vi.fn<SessionToolsDeps['stop']>(async () => ({
+      stoppedTurn: true,
+      clearedQueue: 0,
+      stoppedSubagents: [],
+      stoppedSessions: [],
+      stoppedTasks: [],
+      alreadyIdle: false,
+    }))
+    const deps = {
+      info,
+      list: (projectPath: string) => sessions.filter((item) => item.projectPath === projectPath),
+      listAll: () => sessions,
+      name: () => 'Dev main',
+      agentName: () => 'Codex',
+      work: () => [],
+      lastReply: async () => 'done',
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      starterRank: () => 4,
+      send,
+      stop,
+      sendFromBot,
+      requestBotGrant,
+      botIdOfSession: (id: string) => info(id)?.botId ?? null,
+      botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
+        target.projectPath === '/granted' ? 'commands' : null,
+      botSender: () => ({ name: 'Dev' }),
+    } as unknown as SessionToolsDeps
+    return { tools: new SessionTools(deps), send, sendFromBot, requestBotGrant, stop }
+  }
+
+  it('messages a user session in a granted project as the Bot, at its grant', async () => {
+    const { tools: t, send, sendFromBot } = botTools()
+    const out = await t.call(botCaller, 'send_message', { id: 'user-a', text: 'check the build' })
+    expect(out.isError).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+    expect(sendFromBot).toHaveBeenCalledWith(
+      'user-a',
+      'check the build',
+      expect.objectContaining({
+        sessionId: 'bot-main',
+        bot: { id: 'b1', name: 'Dev', level: 'commands' },
+      }),
+    )
+    expect(out.structuredContent).toMatchObject({ id: 'user-a', level: 'commands' })
+  })
+
+  it('asks for a grant for an ungranted project and sends nothing when refused', async () => {
+    const { tools: t, sendFromBot, requestBotGrant } = botTools()
+    const read = await t.call(botCaller, 'get_session', { id: 'user-b' })
+    expect(read.isError).toBe(true)
+    expect(requestBotGrant).toHaveBeenCalledWith(
+      'bot-main',
+      { hostId: null, projectPath: '/other' },
+      'read',
+      expect.any(String),
+    )
+    const sent = await t.call(botCaller, 'send_message', { id: 'user-b', text: 'x' })
+    expect(sent.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(sendFromBot).not.toHaveBeenCalled()
+  })
+
+  it('keeps archived sessions, other Bots and workflow steps out of reach', async () => {
+    const { tools: t, send, sendFromBot, requestBotGrant } = botTools()
+    for (const id of ['user-archived', 'other-main', 'other-work', 'step']) {
+      const out = await t.call(botCaller, 'send_message', { id, text: 'x' })
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+      const read = await t.call(botCaller, 'read_session_history', { id })
+      expect(read.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(send).not.toHaveBeenCalled()
+    expect(sendFromBot).not.toHaveBeenCalled()
+    expect(requestBotGrant).not.toHaveBeenCalled()
+  })
+
+  it("cannot stop, archive or rename the user's session, only its own", async () => {
+    const { tools: t, stop } = botTools()
+    for (const [name, input] of [
+      ['stop_session', { id: 'user-a' }],
+      ['archive_session', { id: 'user-a' }],
+      ['rename_session', { id: 'user-a', title: 'mine now' }],
+    ] as const) {
+      const out = await t.call(botCaller, name, input)
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(stop).not.toHaveBeenCalled()
+    const own = await t.call(botCaller, 'stop_session', { id: 'sub' })
+    expect(own.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('sub', expect.any(Boolean))
+  })
+
+  it('lists only its own sessions and the user sessions of granted projects', async () => {
+    const { tools: t } = botTools()
+    const out = await t.call(botCaller, 'list_sessions', { project: '*' })
+    const ids = (out.structuredContent as { sessions: { id: string }[] }).sessions.map((s) => s.id)
+    expect(ids.sort()).toEqual(['bot-main', 'mine', 'sub', 'user-a'])
   })
 })

@@ -18,9 +18,11 @@ import {
   type TerminalCallErrorCode,
 } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
+import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import WebSocket from 'ws'
 import type {
   AgentOptions,
   AgentStatus,
@@ -53,7 +55,13 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
-import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import {
+  lastTurnError,
+  type BotGrantLevel,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+  type BotRemoteEvent,
+} from '@shared/bots'
 import type {
   HostBridgeAnswer,
   HostBridgeCall,
@@ -231,7 +239,8 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
-import { BotManager } from './bots/manager'
+import { BotManager, legacyView } from './bots/manager'
+import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
   SETTINGS_WAIT_MS,
@@ -311,7 +320,7 @@ import { Projects } from './projects'
 import { claudeOutside, type OutsideReader } from './outside-sessions'
 import { claudeCacheTtl, type CacheTtlReader } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
-import type { SystemProxyResolver } from './proxy-resolve'
+import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
@@ -464,6 +473,13 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+
+/** The address of Kettu's connector service, which development may point elsewhere. */
+function connectorUrl(): string {
+  return (
+    process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || 'https://connectors.kettu.sh'
+  )
+}
 
 /** How a session's agent reached a library server it was handed. */
 interface McpHanded {
@@ -727,6 +743,7 @@ export class AgentHost {
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
   private dispatcherNeedsBridgeEvents = false
+  private botWorking = false
   private tasksNeedBridgeEvents = false
   private bridgeEventsNeeded = false
   private nextTerminalCall = 1
@@ -742,6 +759,8 @@ export class AgentHost {
   private readonly deviceTurns = new Set<string>()
   private nextDeviceCall = 1
   private readonly deviceAccess: DeviceAccessStore
+  /** Where each of the owner's devices last left each artifact. */
+  private readonly artifactPositions: ArtifactPositionStore
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
   /** The running turns that use each session's page, whose end ends the page's agent state. */
@@ -785,6 +804,15 @@ export class AgentHost {
   /** Plugin secret changes awaiting main's answer: null once the store holds it, else why not. */
   private readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
   private nextPluginSecretCall = 1
+  /** The secrets of the Bots' webhook entries, by entry id, as main's key store holds them. */
+  private botWebhookSecrets: Record<string, string> = {}
+  private readonly botWebhookSecretCalls = new Map<number, (error: string | null) => void>()
+  private nextBotWebhookSecretCall = 1
+  /** The Kettu account signed in on this host, null for none; webhook entries need one. */
+  private accountId: string | null = null
+  /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
+  private readonly webhookConnector: WebhookConnector
+  private webhookHost: Promise<string> | null = null
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private readonly marketCatalog: MarketCatalogService
   /** The sign-ins of the Marketplace's OAuth servers. */
@@ -936,9 +964,7 @@ export class AgentHost {
           const accessToken = typeof token === 'string' && token.length > 0 ? token : null
           return {
             signedIn: accessToken !== null,
-            connectorUrl:
-              process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') ||
-              'https://connectors.kettu.sh',
+            connectorUrl: connectorUrl(),
             hostId: os.hostname(),
             accessToken,
           }
@@ -1149,6 +1175,7 @@ export class AgentHost {
         this.filesCall(folder, (root) => this.files.read(root, relative, true)),
     })
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
+    this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
@@ -1234,6 +1261,10 @@ export class AgentHost {
       recordAlert: (sessionId, draft) => this.sessions.sshAlertRecorded(sessionId, draft),
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
+      botGrants: (sessionId) => {
+        const ref = this.sessions.botRefOf(sessionId)
+        return ref ? this.bots.sshGrantsFor(ref) : null
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -1306,6 +1337,7 @@ export class AgentHost {
         return found
           ? {
               ...found,
+              ...legacyView(found),
               roleMarkdown: this.bots.roleOf(found.id),
               status: 'idle',
               unread: found.unread === true,
@@ -1321,16 +1353,11 @@ export class AgentHost {
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
       delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
-      listTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
-      listTargetsForBot: (botId, sessionId) => this.bots.listTargetsForBot(botId, sessionId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
-      checkDispatchTarget: (params) => this.bots.checkDispatchTarget(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
-      dispatch: (params) => this.bots.dispatch(params),
+      accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
       workOf: (botId) => this.bots.workOf(botId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
-      sendToWorkSession: (requestId, text) => this.bots.sendToWorkSession(requestId, text),
-      archiveRequest: (requestId) => this.bots.archiveRequest(requestId),
       handoff: (params) => this.bots.handoff(params),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
@@ -1906,9 +1933,73 @@ export class AgentHost {
         defaultMode: (agentId, callerId) =>
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
         dispatcher: this.dispatcher,
-        botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
+        botIdOfSession: (sessionId) =>
+          this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
+        botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
+        botUserSessionLevel: (callerId, target) => {
+          const botId =
+            this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
+          if (!botId) return null
+          return this.bots.userSessionLevel(
+            botId,
+            callerId,
+            this.sessions.botRefOf(callerId),
+            target,
+          )
+        },
+        requestBotGrant: async (callerId, target, level, reason) => {
+          const answer = await this.botTools.requestForDispatch(
+            { sessionId: callerId, project: '' },
+            { hostId: target.hostId, projectPath: target.projectPath, level, reason },
+          )
+          if (answer.kind === 'granted') return null
+          return answer.waiting
+            ? `${answer.message} Call the tool again with the same arguments to keep waiting.`
+            : answer.message
+        },
+        botSender: (botId) => this.bots.senderOf(botId),
+        sendFromBot: (sessionId, text, from) => this.sessions.sendFromBot(sessionId, text, from),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
+          // An ungranted target asks the user with a grant card before anything starts.
+          let once: BotGrantLevel | undefined
+          const checked = await this.bots.checkDispatchTarget({
+            botId: params.botId,
+            sessionId: params.sourceSessionId,
+            targetHostId: params.hostId,
+            projectPath: params.projectPath,
+          })
+          if (
+            !checked.verdict.ok &&
+            (checked.verdict.code === 'host_unauthorized' ||
+              checked.verdict.code === 'project_unauthorized')
+          ) {
+            const answer = await this.botTools.requestForDispatch(
+              { sessionId: params.sourceSessionId, project: '' },
+              {
+                hostId: params.hostId,
+                projectPath: params.projectPath,
+                level: params.fromFolderWork
+                  ? this.bots.folderDispatchLevel(params.sourceSessionId)
+                  : this.bots.mainDispatchLevel(params.botId),
+                reason: `Start "${params.title}"`,
+              },
+            )
+            if (answer.kind === 'not_granted') {
+              return {
+                requestId: '',
+                sessionId: null,
+                status: 'failed' as const,
+                targetHostName: checked.verdict.host?.name ?? '',
+                projectName: params.projectPath,
+                branch: null,
+                error: answer.waiting
+                  ? `${answer.message} Call start_session again with the same arguments to keep waiting.`
+                  : answer.message,
+              }
+            }
+            if (answer.once) once = answer.level
+          }
           const req = await this.bots.dispatch({
             botId: params.botId,
             targetHostId: params.hostId,
@@ -1917,10 +2008,15 @@ export class AgentHost {
             prompt: params.prompt,
             ...(params.agentId ? { agentId: params.agentId } : {}),
             ...(params.model !== undefined ? { model: params.model } : {}),
+            ...(params.effort !== undefined ? { effort: params.effort } : {}),
             ...(params.mode !== undefined ? { mode: params.mode } : {}),
             ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+            ...(once ? { once } : {}),
             worktree: params.worktree === true,
-            source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null },
+            ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+            ...(params.fromFolderWork
+              ? { parentSessionId: params.sourceSessionId }
+              : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
           })
           return {
             requestId: req.id,
@@ -2218,17 +2314,26 @@ export class AgentHost {
       attachments: this.attachments,
       mcp: {
         servers: (sessionId, record, connection, suggests, plan = true) => {
-          const gateway = this.agents.toolGateway(record.agentId)
+          const listing = this.agents.toolListing(record.agentId)
+          const skills = this.marketSkills.loadsSkills(record.agentId)
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
                 sessionId,
-                gateway,
+                listing,
                 suggests,
                 plan,
+                skills,
               )
-            : this.artifactService.servers(sessionId, record.projectPath, gateway, suggests, plan)
+            : this.artifactService.servers(
+                sessionId,
+                record.projectPath,
+                listing,
+                suggests,
+                plan,
+                skills,
+              )
         },
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
@@ -2341,7 +2446,7 @@ export class AgentHost {
         guide: (agentId, suggests, plan = true) =>
           this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
-            this.agents.toolGateway(agentId),
+            this.agents.toolListing(agentId),
             suggests,
             plan,
           ),
@@ -2477,6 +2582,7 @@ export class AgentHost {
         ),
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
+      botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
@@ -2520,9 +2626,13 @@ export class AgentHost {
             sessionId: summary.id,
             status: summary.status,
             permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
+            workPending: summary.workPending === true,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
           })
+          this.syncBotWorking()
         },
         removed: (sessionId, portIds, rev) => {
           const event: HostEvent =
@@ -2670,12 +2780,20 @@ export class AgentHost {
           await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
+        starterRank: (sessionId) => this.sessions.starterRank(sessionId),
+        syncBotModelOptions: (sessionId, changes) =>
+          this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: (sessionId) => this.sessions.delete(sessionId),
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        stopSession: async (sessionId) => {
+          await this.sessions.stopFromTool(sessionId)
+        },
+        deliverReport: (sessionId, text, from) =>
+          this.sessions.deliverBotReport(sessionId, text, from),
         detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
         deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
@@ -2684,6 +2802,17 @@ export class AgentHost {
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        workState: (sessionId) => {
+          if (!this.sessions.has(sessionId)) return null
+          const summary = this.sessions.summary(sessionId)
+          return {
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn),
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            workPending: summary.workPending === true,
+          }
+        },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
         markRead: (sessionId) => {
           if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
@@ -2713,8 +2842,68 @@ export class AgentHost {
       memoryIndex: (botId) => this.memory.botIndex(botId),
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
+      memoryDir: (botId) => this.memory.botFolder(botId),
+      notify: ({ mainSessionId, title, body }) =>
+        this.attend({
+          type: 'host:attention',
+          sessionId: mainSessionId,
+          kind: 'turn-ended',
+          title,
+          body,
+          front: this.front(mainSessionId),
+        }),
+      webhooks: {
+        secret: (entryId) =>
+          Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null,
+        setSecret: (entryId, secret) => this.askBotWebhookSecret(entryId, secret),
+        baseUrl: () => (this.accountId !== null ? `${connectorUrl()}/hooks/` : null),
+        changed: () => this.webhookConnector.sync(),
+        fetch: net,
+      },
       log,
     })
+    this.webhookConnector = new WebhookConnector({
+      url: connectorUrl,
+      hostId: () => {
+        this.webhookHost ??= webhookHostId(path.join(options.userDataPath, 'bot-webhooks.json'))
+        const pending = this.webhookHost
+        pending.catch(() => {
+          if (this.webhookHost === pending) this.webhookHost = null
+        })
+        return pending
+      },
+      token: async () => {
+        const res = await this.botRemoteCall({ kind: 'account_context' })
+        const token =
+          res.ok && res.data && typeof res.data === 'object'
+            ? (res.data as { accessToken?: unknown }).accessToken
+            : null
+        return typeof token === 'string' && token.length > 0 ? token : null
+      },
+      entryIds: () => this.bots.webhookIds(),
+      onCall: (call) => this.bots.handleWebhookCall(call),
+      open: async (url, headers) => {
+        const target = new URL(url)
+        const proxy = await resolveProxyForUrl(
+          new URL(url.replace(/^ws/i, 'http')),
+          this.env.agentEnv(),
+          platform,
+          resolveSystemProxy,
+        )
+        const agent = proxy.url ? createProxyAgent(proxy.url, target.protocol === 'wss:') : null
+        const socket = new WebSocket(url, {
+          headers,
+          handshakeTimeout: 15_000,
+          maxPayload: 512 * 1024,
+          ...(agent ? { agent } : {}),
+        })
+        socket.once('close', () => agent?.destroy())
+        return socket
+      },
+      log: (level, message) => writeLog(level, 'bots', message),
+    })
+    this.accountId = options.accountId ?? null
+    this.webhookConnector.setAccount(this.accountId)
     this.memory.onChange((scope) => {
       if (scope?.layer !== 'bot') return
       void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
@@ -3548,6 +3737,12 @@ export class AgentHost {
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
     this.artifacts.setAccount(accountId)
+    if (accountId === this.accountId) return
+    this.accountId = accountId
+    this.webhookConnector.setAccount(accountId)
+    void this.bots.refreshViews().catch((error: unknown) => {
+      writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
+    })
   }
 
   /** `host:artifact-claim-owner`: binds Kettu account ownership onto an unowned local artifact. */
@@ -4254,8 +4449,20 @@ export class AgentHost {
     agentEnv?: unknown,
     pluginSecrets?: unknown,
     sealKey?: unknown,
+    webhookSecrets?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
+    // Left out when there are none.
+    this.botWebhookSecrets =
+      typeof webhookSecrets === 'object' &&
+      webhookSecrets !== null &&
+      !Array.isArray(webhookSecrets)
+        ? Object.fromEntries(
+            Object.entries(webhookSecrets).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string',
+            ),
+          )
+        : {}
     const keys = parseMarketKeys(values)
     const signIns = oauth === undefined ? undefined : parseSignIns(oauth)
     if (!keys || signIns === null) {
@@ -4795,6 +5002,24 @@ export class AgentHost {
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
   }
 
+  /** Keeps a webhook entry's secret in main's or the daemon's key store, or clears it. */
+  private async askBotWebhookSecret(entryId: string, value: string | null): Promise<void> {
+    const callId = this.nextBotWebhookSecretCall++
+    const error = await new Promise<string | null>((resolve) => {
+      this.botWebhookSecretCalls.set(callId, resolve)
+      this.options.send({ type: 'host:bot-webhook-secret', callId, entryId, value })
+    })
+    if (error !== null) throw new HostError('unavailable', error)
+  }
+
+  /** `bot-webhook-secret-result`: main's or the daemon's answer to a secret's change. */
+  botWebhookSecretResult(callId: number, error: string | null): void {
+    const resolve = this.botWebhookSecretCalls.get(callId)
+    if (!resolve) return
+    this.botWebhookSecretCalls.delete(callId)
+    resolve(error)
+  }
+
   /** `plugin-secret-result`: main's or the daemon's answer to a secret's change. */
   pluginSecretResult(callId: number, error: string | null): void {
     const resolve = this.pluginSecretCalls.get(callId)
@@ -4823,6 +5048,17 @@ export class AgentHost {
   /** The computer slept or woke, so the routines' timer starts over from the wall clock. */
   power(state: 'suspend' | 'resume'): void {
     this.routines.power(state)
+    void this.bots.power(state).catch((error: unknown) => {
+      writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
+    })
+  }
+
+  /** Tells main whether Bot work runs here, which keeps the computer from idle sleep. */
+  private syncBotWorking(): void {
+    const working = this.sessions.hasWorkingBotWork()
+    if (working === this.botWorking) return
+    this.botWorking = working
+    this.options.send({ type: 'host:bot-work-working', working })
   }
 
   busy(requestId: number): void {
@@ -5241,7 +5477,10 @@ export class AgentHost {
           title: read.title,
           files: read.files,
           pages: read.pages,
-          note: null,
+          note: read.note ?? null,
+          ...(read.type && {
+            type: { name: read.type, format: this.artifactTypes.current(read.type) },
+          }),
         })
         result = { id }
       }
@@ -5676,6 +5915,9 @@ export class AgentHost {
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()
+    for (const resolve of this.botWebhookSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.botWebhookSecretCalls.clear()
   }
 
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
@@ -5828,6 +6070,7 @@ export class AgentHost {
     this.stopping ??= (async () => {
       this.autofix.beginShutdown()
       await this.routines.shutdown()
+      this.webhookConnector.dispose()
       await this.bots.dispose()
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
@@ -5878,6 +6121,7 @@ export class AgentHost {
         this.publishDrafts.flush(),
         this.workflowLibrary.flush(),
         this.workflowSuggestions.flush(),
+        this.artifactPositions.flush(),
         this.threads?.close(),
         this.usage.close(),
       ])
@@ -6286,7 +6530,13 @@ export class AgentHost {
         // A worktree is made with git, which is found as the agents find it.
         if (params.worktree) await this.env.ready()
         if (params.prompt) this.shareSurfaces(null, params.prompt)
-        return sessions.create(device ? { ...params, device: fromDevice(device) } : params, portId)
+        // Work a Bot sends from another computer records that computer as its home.
+        const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
+        const withHome = bot ? { ...params, bot } : params
+        return sessions.create(
+          device ? { ...withHome, device: fromDevice(device) } : withHome,
+          portId,
+        )
       },
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
@@ -6465,6 +6715,8 @@ export class AgentHost {
       },
       'sessions.toolSend': ({ sessionId, text, from, now }) =>
         sessions.sendFromTool(sessionId, text, from, now === true),
+      'sessions.botSend': ({ sessionId, text, from }) =>
+        sessions.sendFromBot(sessionId, text, from),
       'sessions.toolStop': ({ sessionId, cascade }) =>
         sessions.stopFromTool(sessionId, cascade !== false),
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
@@ -6543,6 +6795,13 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
+      'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
+      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveIn': (bundle, { device }) => {
+        // Only another computer moving its Bot here sends this, never a window of this one.
+        if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
+        return this.bots.moveIn(bundle, device.id)
+      },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.answerChange': ({ sessionId, entryId, decision, keepSessions }, { device }) =>
         this.sessions.answerBotChange(
@@ -6568,6 +6827,12 @@ export class AgentHost {
         this.bots.bindChannel(botId, channelKey, binding),
       'bots.channelTest': ({ channelKey }) => this.bots.testChannel(channelKey),
       'bots.channelPairStart': ({ channelKey }) => this.bots.startChannelPairing(channelKey),
+      'bots.webhookCreate': ({ botId, webhook }) => this.bots.createWebhook(botId, webhook),
+      'bots.webhookUpdate': ({ botId, webhookId, changes }) =>
+        this.bots.updateWebhook(botId, webhookId, changes),
+      'bots.webhookRotate': ({ botId, webhookId }) =>
+        this.bots.rotateWebhookSecret(botId, webhookId),
+      'bots.webhookRemove': ({ botId, webhookId }) => this.bots.removeWebhook(botId, webhookId),
       'bots.workspaceList': ({ botId, path }) => this.bots.listWorkspace(botId, path),
       'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
       'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),
@@ -7096,6 +7361,18 @@ export class AgentHost {
         artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),
       'artifacts.seen': async ({ id, version }) => ({ seen: await artifacts.see(id, version) }),
+      'artifacts.position': async ({ id }, { portId }) => {
+        await artifacts.reaches(id)
+        return this.artifactPositions.get(this.hub.deviceOf(portId)?.id ?? LOCAL_DEVICE, id)
+      },
+      'artifacts.keepPosition': async ({ id, position }, { portId }) => {
+        await artifacts.reaches(id)
+        await this.artifactPositions.keep(
+          this.hub.deviceOf(portId)?.id ?? LOCAL_DEVICE,
+          id,
+          position,
+        )
+      },
       'artifacts.setParams': ({ id, baseVersion, path, values }) =>
         artifacts.setParams({ id, baseVersion, path, values }),
       'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
@@ -7195,7 +7472,7 @@ export class AgentHost {
       'sessions.answerMemory': ({ sessionId, entryId, decision }, { device }) =>
         memoryCall(() => sessions.answerMemory(sessionId, entryId, decision, fromDevice(device))),
       'sessions.answerBotTargetAccess': (
-        { sessionId, entryId, decision, projectMode, projectPaths },
+        { sessionId, entryId, decision, projectMode, projectPaths, level },
         { device },
       ) =>
         sessions.answerBotTargetAccess(
@@ -7205,6 +7482,7 @@ export class AgentHost {
           projectMode,
           projectPaths,
           fromDevice(device),
+          level,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) =>
         memoryCall(() => sessions.undoMemory(sessionId, entryId)),

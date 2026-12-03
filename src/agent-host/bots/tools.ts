@@ -1,7 +1,6 @@
 // Bot MCP tool group for Kettu's MCP service:
-// 1. Read-only, JIT target access & dispatch tools: list_bots, list_bot_targets,
-//    request_bot_target_access, dispatch_bot_session, read_bot_work, send_to_bot_session,
-//    archive_bot_session, handoff_to_bot.
+// 1. list_bots, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows a card
+//    for a grant the Bot lacks. Dispatching goes through the unified session tools.
 // 2. Controlled self-management tools: create_bot, update_bot, delete_bot always show a mandatory
 //    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
 
@@ -12,60 +11,55 @@ import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   BOT_DESCRIPTION_CHARS,
-  BOT_FOLDER_ACCESS_LEVELS,
-  BOT_HOST_PROJECT_MODES,
-  BOT_MAX_AUTHORIZED_HOSTS,
-  BOT_MAX_EXTRA_FOLDERS,
-  BOT_MAX_TARGETS,
+  BOT_GRANT_LEVELS,
+  BOT_MAX_CONCURRENT_MAX,
+  BOT_MAX_CONCURRENT_MIN,
+  BOT_MAX_DAILY_MAX,
+  BOT_MAX_DAILY_MIN,
+  BOT_MAX_GRANTS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
-  BOT_TARGET_MODES,
-  BOT_UNASSIGNED_TARGET_POLICIES,
-  botProjectBasename,
-  isBotAuthorizedHost,
+  BOT_SSH_GRANT_LEVELS,
+  deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   isBotAvatarPreset,
+  isBotGrant,
+  isBotGrantLevel,
   isBotHandle,
-  isBotTargetMode,
-  isBotTargetRef,
-  isBotUnassignedTargetPolicy,
-  normalizeAuthorizedHosts,
   normalizeBotLimits,
-  resolveInitialBotTargetMode,
   slugifyBotHandle,
-  type AuthorizedBotTargetResult,
-  type Bot,
-  type BotAuthorizedHost,
   type BotAvatar,
   type BotCardFields,
   type BotChangeAction,
   type BotChangeOutcome,
   type BotChanges,
   type BotDraft,
+  type BotGrant,
+  type BotGrantLevel,
   type BotHostProjectMode,
   type BotHostTarget,
+  type BotLimits,
   type BotList,
   type BotRequest,
   type BotTargetAccessOutcome,
-  type BotTargetMode,
-  type BotTargetRef,
-  type BotUnassignedHostIndex,
-  type BotUnassignedTargetPolicy,
   type BotView,
 } from '@shared/bots'
+import {
+  authorizedHostsFromGrants,
+  grantLevelRank,
+  highestGrantLevel,
+  normalizeBotGrants,
+  scopeOfLevel,
+} from '@shared/bot-grants'
 import { CONTROL_WAIT_MS } from '@shared/control'
-import { TIME_LIMITS, type PermissionScope } from '@shared/routines'
+import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
 
 export const LIST_BOTS = 'list_bots'
-export const LIST_BOT_TARGETS = 'list_bot_targets'
 export const REQUEST_BOT_TARGET_ACCESS = 'request_bot_target_access'
-export const DISPATCH_BOT_SESSION = 'dispatch_bot_session'
 export const READ_BOT_WORK = 'read_bot_work'
-export const SEND_TO_BOT_SESSION = 'send_to_bot_session'
-export const ARCHIVE_BOT_SESSION = 'archive_bot_session'
 export const HANDOFF_TO_BOT = 'handoff_to_bot'
 export const CREATE_BOT = 'create_bot'
 export const UPDATE_BOT = 'update_bot'
@@ -73,12 +67,8 @@ export const DELETE_BOT = 'delete_bot'
 
 export const BOT_TOOL_NAMES = [
   LIST_BOTS,
-  LIST_BOT_TARGETS,
   REQUEST_BOT_TARGET_ACCESS,
-  DISPATCH_BOT_SESSION,
   READ_BOT_WORK,
-  SEND_TO_BOT_SESSION,
-  ARCHIVE_BOT_SESSION,
   HANDOFF_TO_BOT,
   CREATE_BOT,
   UPDATE_BOT,
@@ -111,13 +101,27 @@ const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
 const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   READ_BOT_WORK,
+  REQUEST_BOT_TARGET_ACCESS,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
 ])
 
 /** Bot 工作会话可见的最小 Bot 工具集合。 */
-const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([LIST_BOTS, READ_BOT_WORK, HANDOFF_TO_BOT])
+const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
+  LIST_BOTS,
+  READ_BOT_WORK,
+  HANDOFF_TO_BOT,
+  REQUEST_BOT_TARGET_ACCESS,
+])
+
+/** A request's place in its task, when it redoes earlier work or was redone. */
+function attemptMeta(request: BotRequest): string[] {
+  return [
+    ...(request.attempt ? [`task=${request.taskId}`, `attempt=${request.attempt}`] : []),
+    ...(request.supersededBy ? [`superseded_by=${request.supersededBy} (not the result)`] : []),
+  ]
+}
 
 export function isBotToolName(name: string): boolean {
   return NAMES.has(name)
@@ -167,75 +171,33 @@ const WAITS =
   'call returns saying the user has not answered yet, call it again with the same arguments to ' +
   'wait for the same card.'
 
-const AUTHORIZED_HOST_SCHEMA = {
+const GRANT_SCHEMA = {
   type: 'object',
   properties: {
+    kind: {
+      type: 'string',
+      enum: ['project', 'folder', 'computer', 'ssh'],
+      description:
+        'project (one project), folder (one non-project folder), computer (every project on a ' +
+        'computer, including ones added later) or ssh (one Kettu-managed SSH server).',
+    },
     hostId: {
       type: ['string', 'null'],
-      description: 'Target computer hostId from list_bot_targets, or null for this computer.',
+      description: 'Computer host id from list_targets, or null for this computer (not for ssh).',
     },
     hostName: { type: 'string', description: 'Optional display name of the computer.' },
-    projectMode: {
+    path: { type: 'string', description: 'Project or folder path (project and folder only).' },
+    name: { type: 'string', description: 'Optional display name.' },
+    serverId: { type: 'string', description: 'SSH server id (ssh only).' },
+    level: {
       type: 'string',
-      enum: [...BOT_HOST_PROJECT_MODES],
+      enum: [...BOT_GRANT_LEVELS, ...BOT_SSH_GRANT_LEVELS.filter((level) => level !== 'read')],
       description:
-        'all_projects (every registered project on this computer) or selected_projects (only listed projects).',
-    },
-    projects: {
-      type: 'array',
-      maxItems: BOT_MAX_TARGETS,
-      items: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          name: { type: 'string' },
-        },
-        required: ['path'],
-        additionalProperties: false,
-      },
-    },
-    extraFolders: {
-      type: 'array',
-      maxItems: BOT_MAX_EXTRA_FOLDERS,
-      description:
-        'Optional extra non-project folders on this computer (never added to the sidebar); access defaults to read.',
-      items: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          name: { type: 'string' },
-          access: {
-            type: 'string',
-            enum: [...BOT_FOLDER_ACCESS_LEVELS],
-            description: 'read (read-only) or write (read & write).',
-          },
-        },
-        required: ['path', 'access'],
-        additionalProperties: false,
-      },
+        'read, write (read-write files), commands (read-write + commands) or full (full access); ' +
+        'an ssh grant takes read or exec.',
     },
   },
-  required: ['hostId', 'projectMode', 'projects'],
-  additionalProperties: false,
-}
-
-const TARGET_SCHEMA = {
-  type: 'object',
-  properties: {
-    hostId: {
-      type: ['string', 'null'],
-      description: 'Target computer hostId from list_bot_targets, or null for this computer.',
-    },
-    projectPath: {
-      type: 'string',
-      description: 'Project folder path on that computer.',
-    },
-    projectName: {
-      type: 'string',
-      description: 'Optional display name of the project.',
-    },
-  },
-  required: ['hostId', 'projectPath'],
+  required: ['kind', 'level'],
   additionalProperties: false,
 }
 
@@ -280,58 +242,35 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     enum: [...BOT_AVATAR_PALETTES],
     description: 'Color palette for the Bot avatar.',
   },
-  authorizedHosts: {
+  grants: {
     type: 'array',
-    items: AUTHORIZED_HOST_SCHEMA,
-    maxItems: BOT_MAX_AUTHORIZED_HOSTS,
+    items: GRANT_SCHEMA,
+    maxItems: BOT_MAX_GRANTS,
     description:
-      'Explicit allowlist of authorized computers and project modes (all_projects or selected_projects).',
-  },
-  unassignedTargetPolicy: {
-    type: 'string',
-    enum: [...BOT_UNASSIGNED_TARGET_POLICIES],
-    description:
-      'What happens when targeting an unauthorized computer or project: ask (show interactive authorization card, default) or deny.',
-  },
-  targetMode: {
-    type: 'string',
-    enum: [...BOT_TARGET_MODES],
-    description:
-      'Legacy target authorization mode kept for backward compatibility (prefer authorizedHosts).',
-  },
-  targets: {
-    type: 'array',
-    items: TARGET_SCHEMA,
-    maxItems: BOT_MAX_TARGETS,
-    description:
-      'Explicit allowlist of computer + project targets used when targetMode is "selected".',
-  },
-  scope: {
-    type: 'string',
-    enum: ['read', 'edit', 'commands'],
-    description:
-      'Maximum permission level for work sessions dispatched by this Bot: read, edit or commands.',
-  },
-  web: {
-    type: 'boolean',
-    description: 'Whether work sessions dispatched by this Bot may access the web.',
+      'Everything the Bot may touch, each at a level: projects, folders and whole computers on ' +
+      'any paired computer, and Kettu-managed SSH servers. Replaces the whole list. Agents, MCP ' +
+      'servers, skills, network and the browser are not grants.',
   },
   maxConcurrent: {
     type: 'integer',
-    minimum: 1,
-    maximum: 20,
-    description: 'Max concurrent work sessions for this Bot.',
+    minimum: BOT_MAX_CONCURRENT_MIN,
+    maximum: BOT_MAX_CONCURRENT_MAX,
+    description:
+      'Max concurrent work sessions for this Bot (flat top-level integer 1-20; do not nest under limits).',
   },
   maxDaily: {
     type: 'integer',
-    minimum: 1,
-    maximum: 500,
-    description: 'Max daily dispatches for this Bot.',
+    minimum: BOT_MAX_DAILY_MIN,
+    maximum: BOT_MAX_DAILY_MAX,
+    description:
+      'Max daily dispatches for this Bot (flat top-level integer 1-500; do not nest under limits).',
   },
   timeLimitMinutes: {
     type: 'integer',
     enum: [...TIME_LIMITS],
-    description: 'Per-session time limit in minutes.',
+    description:
+      `Per-session time limit in minutes (flat top-level integer: ${TIME_LIMITS.join(', ')}; ` +
+      'do not nest under limits).',
   },
   roleMarkdown: {
     type: 'string',
@@ -351,39 +290,15 @@ export const BOT_TOOLS: Tool[] = [
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
-    name: LIST_BOT_TARGETS,
-    title: 'List cross-computer Bot targets',
-    description:
-      'Lists authorized computers and registered projects with online status, available agents ' +
-      'and active load for routing Bot work, plus a minimal name-only list of unassigned paired ' +
-      'computers (projects hidden until authorized). Automatically scoped to the calling Bot when ' +
-      'invoked from a Bot main or work session. If the user asks to work on an unassigned computer ' +
-      'or unlisted project, call request_bot_target_access (or dispatch_bot_session) to show an ' +
-      'interactive authorization card rather than refusing.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        botId: {
-          type: 'string',
-          description:
-            'Optional Bot id or @handle to scope the listed targets to that Bot. Ignored/enforced ' +
-            'to the calling Bot when invoked from a Bot session.',
-        },
-      },
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  },
-  {
     name: REQUEST_BOT_TARGET_ACCESS,
-    title: 'Request access to a computer or project for a Bot',
+    title: 'Request a grant for a Bot',
     description:
-      'Shows an interactive Just-In-Time authorization card asking the user to grant this Bot ' +
-      'one-time or permanent access to an unassigned paired computer (whose projects are hidden ' +
-      'until approved) or an unlisted project on an already-authorized computer. ' +
-      'Nothing is disclosed or changed until the user approves. If this call returns saying the ' +
-      'user has not answered yet, call it again with the exact same arguments to keep waiting ' +
-      'for the same card.',
+      'Shows a card asking the user to grant this Bot a project or a whole computer at a level, ' +
+      'just this once (until this work is done) or added to its grants; the user may lower the ' +
+      'level. Use it when the work needs a project, computer or level the Bot is not granted; ' +
+      'start_session to an ungranted target asks with the same card. Nothing is disclosed or ' +
+      'changed until the user answers. If this call returns saying the user has not answered ' +
+      'yet, call it again with the exact same arguments to keep waiting for the same card.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -393,12 +308,19 @@ export const BOT_TOOLS: Tool[] = [
         },
         hostId: {
           type: ['string', 'null'],
-          description: 'Target computer hostId from list_bot_targets, or null for this computer.',
+          description: 'Computer host id from list_targets, or null for this computer.',
         },
         projectPath: {
           type: 'string',
           description:
             'Optional project path or name to pre-select on the authorization card if known.',
+        },
+        level: {
+          type: 'string',
+          enum: [...BOT_GRANT_LEVELS],
+          description:
+            'Level the work needs: read, write (read-write files), commands (read-write + ' +
+            'commands) or full (full access). Defaults to read.',
         },
         reason: {
           type: 'string',
@@ -408,54 +330,6 @@ export const BOT_TOOLS: Tool[] = [
         },
       },
       required: ['hostId', 'reason'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  },
-  {
-    name: DISPATCH_BOT_SESSION,
-    title: 'Dispatch a Bot work session',
-    description:
-      'Dispatches a real Kettu work session on this computer or a paired remote computer for a ' +
-      'Bot. If the target computer is offline, saves a local pending item on Home Host without ' +
-      'uploading prompt content to the cloud and notifies the user once it comes back online.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        botId: {
-          type: 'string',
-          description: 'Bot id (optional when called from the Bot main session).',
-        },
-        hostId: {
-          type: ['string', 'null'],
-          description: 'Target computer hostId from list_bot_targets, or null for this computer.',
-        },
-        projectPath: {
-          type: 'string',
-          description: 'Absolute project path on the target computer.',
-        },
-        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Short task title.' },
-        prompt: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 30_000,
-          description: 'Self-contained instructions for the work session.',
-        },
-        agent: { type: 'string', description: 'Optional agent id on the target computer.' },
-        model: { type: ['string', 'null'], description: 'Optional model id.' },
-        scope: { type: 'string', enum: ['read', 'edit', 'commands'] },
-        web: { type: 'boolean' },
-        worktree: {
-          type: 'boolean',
-          description: 'Start the work session in an isolated git worktree.',
-        },
-        dedupKey: {
-          type: 'string',
-          maxLength: 120,
-          description: 'Optional idempotency key to prevent duplicate dispatches.',
-        },
-      },
-      required: ['projectPath', 'title', 'prompt'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -477,7 +351,7 @@ export const BOT_TOOLS: Tool[] = [
         requestId: {
           type: 'string',
           description:
-            'Optional work request id from dispatch_bot_session or read_bot_work to inspect ' +
+            'Optional work request id from read_bot_work to inspect ' +
             'that request and read its full latest reply.',
         },
         reply_offset: {
@@ -495,38 +369,6 @@ export const BOT_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  },
-  {
-    name: SEND_TO_BOT_SESSION,
-    title: 'Send follow-up to a Bot work session',
-    description: 'Sends a follow-up instruction to an active work session dispatched by a Bot.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        requestId: {
-          type: 'string',
-          description: 'Work request id from dispatch_bot_session or read_bot_work.',
-        },
-        text: { type: 'string', minLength: 1, maxLength: 30_000 },
-      },
-      required: ['requestId', 'text'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  },
-  {
-    name: ARCHIVE_BOT_SESSION,
-    title: 'Archive a finished Bot work session',
-    description: 'Archives a completed Bot work session so the sidebar stays clean.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        requestId: { type: 'string', description: 'Work request id to archive.' },
-      },
-      required: ['requestId'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
     name: HANDOFF_TO_BOT,
@@ -558,7 +400,11 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: CREATE_BOT,
     title: 'Create a Bot',
-    description: `Proposes creating a new Kettu Bot on this Home Host when the user asks. ${WAITS}`,
+    description:
+      'Proposes creating a new Kettu Bot on this Home Host when the user asks. ' +
+      'Pass what it may touch as grants, and limits as flat top-level arguments: maxConcurrent, ' +
+      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys and invalid field types ' +
+      `are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -570,7 +416,11 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: UPDATE_BOT,
     title: 'Update a Bot',
-    description: `Proposes updating an existing Bot's configuration or ROLE.md when the user asks. ${WAITS}`,
+    description:
+      "Proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
+      'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
+      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
+      `no-op updates with no effective changes are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -624,6 +474,7 @@ export type BotTargetAccessAsk = Pick<
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
+  | 'level'
 >
 
 export type BotTargetAccessAnswer =
@@ -631,6 +482,7 @@ export type BotTargetAccessAnswer =
       decision: 'allow_once' | 'allow_permanent'
       projectMode: BotHostProjectMode
       projectPaths: string[]
+      level?: BotGrantLevel
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
@@ -641,22 +493,13 @@ export interface BotToolsDeps {
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   delete(botId: string, keepSessions: boolean): Promise<void>
-  listTargets(botId?: string, sessionId?: string): Promise<BotHostTarget[]>
-  listTargetsForBot?(
-    botId: string,
-    sessionId?: string,
-  ): Promise<{
-    bot: Bot
-    authorized: BotHostTarget[]
-    authorizedHosts: BotAuthorizedHost[]
-    unassignedHosts: BotUnassignedHostIndex[]
-  }>
   inspectTargetAccess?(params: {
     botId: string
     sessionId: string
     hostId: string | null
     projectPath?: string | null
     reason: string
+    level?: BotGrantLevel
   }): Promise<
     | { kind: 'denied'; reason: string }
     | {
@@ -666,12 +509,6 @@ export interface BotToolsDeps {
       }
     | { kind: 'ask'; card: BotTargetAccessAsk }
   >
-  checkDispatchTarget?(params: {
-    botId: string
-    sessionId?: string
-    targetHostId: string | null
-    projectPath: string
-  }): Promise<{ bot: Bot; allTargets: BotHostTarget[]; verdict: AuthorizedBotTargetResult }>
   applyTargetAccessGrant?(params: {
     botId: string
     sessionId: string
@@ -679,28 +516,18 @@ export interface BotToolsDeps {
     decision: 'allow_once' | 'allow_permanent'
     projectMode: BotHostProjectMode
     projectPaths: string[]
+    level?: BotGrantLevel
+    oneDispatch?: boolean
   }): Promise<{
     host: BotHostTarget
     projectMode: BotHostProjectMode
     unlockedProjects: { path: string; name: string }[]
+    level: BotGrantLevel
   }>
-  dispatch(params: {
-    botId: string
-    targetHostId: string | null
-    projectPath: string
-    title: string
-    prompt: string
-    agentId?: AgentId
-    model?: string | null
-    scope?: PermissionScope
-    worktree?: boolean
-    dedupKey?: string | null
-    source: { kind: 'main' | 'handoff'; sessionId: string; hostId: null }
-  }): Promise<BotRequest>
+  /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
+  accessWaitMs?(sessionId: string): number
   workOf(botId: string): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
-  sendToWorkSession(requestId: string, text: string): Promise<BotRequest>
-  archiveRequest(requestId: string): Promise<BotRequest>
   handoff(params: {
     botId: string
     sessionId: string
@@ -755,6 +582,29 @@ function errResult(message: string): CallToolResult {
   }
 }
 
+/** A card's grants with the computer list and scope clients that predate grants still draw. */
+function legacyCardFields(
+  grants: readonly BotGrant[],
+): Pick<
+  BotCardFields,
+  'grants' | 'authorizedHosts' | 'unassignedTargetPolicy' | 'targetMode' | 'targets' | 'scope'
+> {
+  const authorizedHosts = authorizedHostsFromGrants(grants)
+  const derived = deriveLegacyTargetsFromAuthorizedHosts(authorizedHosts)
+  const high = highestGrantLevel(grants)
+  return {
+    grants: [...grants],
+    authorizedHosts,
+    unassignedTargetPolicy: 'ask',
+    targetMode: derived.targetMode,
+    targets: derived.targets,
+    scope:
+      high === null
+        ? { level: 'read', web: true }
+        : scopeOfLevel(high === 'full' ? 'commands' : high),
+  }
+}
+
 function toCardFields(view: BotView, keepSessions?: boolean): BotCardFields {
   return {
     name: view.name,
@@ -764,37 +614,219 @@ function toCardFields(view: BotView, keepSessions?: boolean): BotCardFields {
     agentId: view.agentId,
     model: view.model,
     effort: view.effort,
-    authorizedHosts: view.authorizedHosts,
-    unassignedTargetPolicy: view.unassignedTargetPolicy,
-    targetMode: view.targetMode,
-    targets: view.targets,
-    scope: view.scope,
+    ...legacyCardFields(view.grants),
     limits: view.limits,
     roleMarkdown: view.roleMarkdown,
     ...(keepSessions !== undefined ? { keepSessions } : {}),
   }
 }
 
-function parseScopeArg(o: Record<string, unknown>, fallback: PermissionScope): PermissionScope {
-  const level =
-    o.scope === 'read' || o.scope === 'edit' || o.scope === 'commands' ? o.scope : fallback.level
-  const web = typeof o.web === 'boolean' ? o.web : fallback.web
-  return { level, web }
+const TOOL_ALLOWED_KEYS: ReadonlyMap<string, readonly string[]> = new Map(
+  BOT_TOOLS.map((tool) => {
+    const props = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}
+    return [tool.name, Object.keys(props)]
+  }),
+)
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (typeof value === 'object' && value !== null) {
+    const o = value as Record<string, unknown>
+    return `{${Object.keys(o)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(o[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function parseToolArgs(name: string, input: unknown): Record<string, unknown> {
+  if (input === undefined) return {}
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new Refusal(`Arguments for ${name} must be a JSON object.`)
+  }
+  const o = input as Record<string, unknown>
+  const allowed = TOOL_ALLOWED_KEYS.get(name) ?? []
+  const allowedSet = new Set(allowed)
+  const unknown = Object.keys(o).filter((key) => !allowedSet.has(key))
+  if (unknown.length > 0) {
+    const hints: string[] = []
+    if (unknown.includes('limits') && (name === CREATE_BOT || name === UPDATE_BOT)) {
+      hints.push(
+        'Pass limit fields as flat top-level arguments (maxConcurrent, maxDaily, timeLimitMinutes) instead of a nested "limits" object.',
+      )
+    }
+    if (unknown.includes('ownerPermissionMode')) {
+      hints.push(
+        'ownerPermissionMode is intentionally not exposed to MCP tools and can only be configured by the user in the Bot editor.',
+      )
+    }
+    if (unknown.includes('avatar') && (name === CREATE_BOT || name === UPDATE_BOT)) {
+      hints.push(
+        'Pass flat "avatarPreset" and "avatarPalette" arguments instead of a nested "avatar" object.',
+      )
+    }
+    if (unknown.includes('agentId') && allowedSet.has('agent')) {
+      hints.push('Use "agent" instead of "agentId".')
+    }
+    const accepted = allowed.length > 0 ? allowed.join(', ') : '(none)'
+    const suffix = hints.length > 0 ? ` ${hints.join(' ')}` : ''
+    throw new Refusal(
+      `Unknown argument(s) for ${name}: ${unknown.join(', ')}. Accepted fields: ${accepted}.${suffix}`,
+    )
+  }
+  return o
 }
 
 function parseAvatarArg(o: Record<string, unknown>, fallback: BotAvatar): BotAvatar {
   if (o.avatarPreset === undefined && o.avatarPalette === undefined) return fallback
-  const preset = isBotAvatarPreset(o.avatarPreset)
-    ? o.avatarPreset
-    : fallback.kind === 'preset'
-      ? fallback.preset
-      : 'architect'
-  const palette = isBotAvatarPalette(o.avatarPalette)
-    ? o.avatarPalette
-    : fallback.kind !== 'image'
-      ? fallback.palette
-      : 'fox'
+  if (o.avatarPreset !== undefined && !isBotAvatarPreset(o.avatarPreset)) {
+    throw new Refusal(`avatarPreset must be one of: ${BOT_AVATAR_PRESETS.join(', ')}.`)
+  }
+  if (o.avatarPalette !== undefined && !isBotAvatarPalette(o.avatarPalette)) {
+    throw new Refusal(`avatarPalette must be one of: ${BOT_AVATAR_PALETTES.join(', ')}.`)
+  }
+  const preset =
+    o.avatarPreset !== undefined
+      ? o.avatarPreset
+      : fallback.kind === 'preset'
+        ? fallback.preset
+        : 'architect'
+  const palette =
+    o.avatarPalette !== undefined
+      ? o.avatarPalette
+      : fallback.kind !== 'image'
+        ? fallback.palette
+        : 'fox'
   return { kind: 'preset', preset, palette }
+}
+
+function parseNameArg(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Refusal(`name must be a non-empty string (1-${BOT_NAME_CHARS} characters).`)
+  }
+  const trimmed = value.trim()
+  if (trimmed.length > BOT_NAME_CHARS) {
+    throw new Refusal(`name must be at most ${BOT_NAME_CHARS} characters.`)
+  }
+  return trimmed
+}
+
+function parseHandleArg(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Refusal(
+      'handle must be a string starting with a-z/0-9 and containing only a-z, 0-9, -, _.',
+    )
+  }
+  const normalized = value.trim().toLowerCase()
+  if (!isBotHandle(normalized)) {
+    throw new Refusal('handle must start with a letter/digit and contain only a-z, 0-9, -, _.')
+  }
+  return normalized
+}
+
+function parseDescriptionArg(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Refusal('description must be a string.')
+  }
+  const trimmed = value.trim()
+  if (trimmed.length > BOT_DESCRIPTION_CHARS) {
+    throw new Refusal(`description must be at most ${BOT_DESCRIPTION_CHARS} characters.`)
+  }
+  return trimmed
+}
+
+function parseAgentArg(value: unknown): AgentId {
+  if (typeof value !== 'string' || !isAgentId(value)) {
+    throw new Refusal('agent must be a valid agent id string from list_agents.')
+  }
+  return value
+}
+
+function parseNullableStringArg(value: unknown, field: string): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string') {
+    throw new Refusal(`${field} must be a string or null.`)
+  }
+  return value
+}
+
+function parseRoleMarkdownArg(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Refusal('roleMarkdown must be a string.')
+  }
+  if (value.length > BOT_ROLE_CHARS) {
+    throw new Refusal(`roleMarkdown must be at most ${BOT_ROLE_CHARS} characters.`)
+  }
+  return value
+}
+
+function parseGrantsArg(value: unknown): BotGrant[] {
+  if (!Array.isArray(value) || value.length > BOT_MAX_GRANTS) {
+    throw new Refusal(`grants must be an array of at most ${BOT_MAX_GRANTS} grant objects.`)
+  }
+  for (const item of value) {
+    if (!isBotGrant(item)) {
+      throw new Refusal(
+        'Each grant must be { kind: "project" | "folder", hostId, path, level }, ' +
+          '{ kind: "computer", hostId, level } with level read, write, commands or full, or ' +
+          '{ kind: "ssh", serverId, level } with level read or exec.',
+      )
+    }
+  }
+  return normalizeBotGrants(value)
+}
+
+function parseLevelArg(value: unknown): BotGrantLevel {
+  if (!isBotGrantLevel(value)) {
+    throw new Refusal(`level must be one of: ${BOT_GRANT_LEVELS.join(', ')}.`)
+  }
+  return value
+}
+
+function parseLimitsOverrideArgs(o: Record<string, unknown>): Partial<BotLimits> {
+  const out: Partial<BotLimits> = {}
+  if (o.maxConcurrent !== undefined) {
+    if (
+      typeof o.maxConcurrent !== 'number' ||
+      !Number.isInteger(o.maxConcurrent) ||
+      o.maxConcurrent < BOT_MAX_CONCURRENT_MIN ||
+      o.maxConcurrent > BOT_MAX_CONCURRENT_MAX
+    ) {
+      throw new Refusal(
+        `maxConcurrent must be an integer from ${BOT_MAX_CONCURRENT_MIN} to ${BOT_MAX_CONCURRENT_MAX}.`,
+      )
+    }
+    out.maxConcurrent = o.maxConcurrent
+  }
+  if (o.maxDaily !== undefined) {
+    if (
+      typeof o.maxDaily !== 'number' ||
+      !Number.isInteger(o.maxDaily) ||
+      o.maxDaily < BOT_MAX_DAILY_MIN ||
+      o.maxDaily > BOT_MAX_DAILY_MAX
+    ) {
+      throw new Refusal(
+        `maxDaily must be an integer from ${BOT_MAX_DAILY_MIN} to ${BOT_MAX_DAILY_MAX}.`,
+      )
+    }
+    out.maxDaily = o.maxDaily
+  }
+  if (o.timeLimitMinutes !== undefined) {
+    if (!isTimeLimit(o.timeLimitMinutes)) {
+      throw new Refusal(`timeLimitMinutes must be one of: ${TIME_LIMITS.join(', ')}.`)
+    }
+    out.timeLimitMinutes = o.timeLimitMinutes
+  }
+  return out
+}
+
+function parseOptionalHostIdArg(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Refusal('hostId must be a non-empty string or null (for this computer).')
+  }
+  return value.trim()
 }
 
 export class BotTools {
@@ -805,26 +837,15 @@ export class BotTools {
 
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
     if (!isBotToolName(name)) throw new Error(`Unknown Bot tool ${name}`)
-    const o =
-      typeof input === 'object' && input !== null && !Array.isArray(input)
-        ? (input as Record<string, unknown>)
-        : {}
     try {
+      const o = parseToolArgs(name, input)
       switch (name) {
         case LIST_BOTS:
           return await this.listBots()
-        case LIST_BOT_TARGETS:
-          return await this.listTargets(caller, o)
         case REQUEST_BOT_TARGET_ACCESS:
           return await this.requestTargetAccess(caller, o)
-        case DISPATCH_BOT_SESSION:
-          return await this.dispatch(caller, o)
         case READ_BOT_WORK:
           return await this.readWork(caller, o)
-        case SEND_TO_BOT_SESSION:
-          return await this.sendToWork(o)
-        case ARCHIVE_BOT_SESSION:
-          return await this.archiveWork(o)
         case HANDOFF_TO_BOT:
           return await this.handoff(caller, o)
         case CREATE_BOT:
@@ -852,7 +873,10 @@ export class BotTools {
 
   private resolveCallerBotId(caller: Caller, explicit: unknown): string {
     const own = this.deps.botIdOfSession(caller.sessionId)
-    if (typeof explicit === 'string' && explicit.trim()) {
+    if (explicit !== undefined) {
+      if (typeof explicit !== 'string' || !explicit.trim()) {
+        throw new Refusal('botId must be a non-empty string.')
+      }
       const requested = explicit.trim()
       if (own && requested !== own) {
         throw new Refusal('A Bot session cannot act on behalf of another Bot.')
@@ -868,104 +892,79 @@ export class BotTools {
     if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
     const lines = bots.map(
       (b) =>
-        `- ${b.name} (@${b.handle}, id=${b.id}, agent=${b.agentId}, targetMode=${b.targetMode}, status=${b.status}, active=${b.activeCount}, needsYou=${b.needsYouCount}, pendingHost=${b.pendingHostCount})`,
+        `- ${b.name} (@${b.handle}, id=${b.id}, agent=${b.agentId}, grants=${b.grants.length}, status=${b.status}, active=${b.activeCount}, needsYou=${b.needsYouCount}, pendingHost=${b.pendingHostCount})`,
     )
     return okResult(lines.join('\n'), { bots })
   }
 
-  private async listTargets(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
-    let scopedBotId: string | undefined = ownBotId ?? undefined
-    if (typeof o.botId === 'string' && o.botId.trim()) {
-      const resolved = await this.resolveBot(o.botId)
-      if (ownBotId && resolved.id !== ownBotId) {
-        throw new Refusal('A Bot session may only inspect its own authorized targets.')
+  /**
+   * Asks the user for a target `start_session` from a Bot main conversation is not granted:
+   * granted (just this once or added), already granted, or a message for the agent when the
+   * user said no, the card is still waiting, or no card can be shown.
+   */
+  async requestForDispatch(
+    caller: Caller,
+    params: { hostId: string | null; projectPath: string; level: BotGrantLevel; reason: string },
+  ): Promise<
+    | { kind: 'granted'; level: BotGrantLevel; once: boolean }
+    | { kind: 'not_granted'; message: string; waiting: boolean }
+  > {
+    let result: CallToolResult
+    try {
+      result = await this.requestTargetAccess(
+        caller,
+        {
+          hostId: params.hostId,
+          projectPath: params.projectPath,
+          level: params.level,
+          reason: params.reason,
+        },
+        true,
+      )
+    } catch (error) {
+      return {
+        kind: 'not_granted',
+        message: error instanceof Error ? error.message : String(error),
+        waiting: false,
       }
-      scopedBotId = resolved.id
     }
-    if (scopedBotId && this.deps.listTargetsForBot) {
-      const { bot, authorized, authorizedHosts, unassignedHosts } =
-        await this.deps.listTargetsForBot(scopedBotId, caller.sessionId)
-      const modeByHost = new Map(authorizedHosts.map((h) => [h.hostId, h.projectMode]))
-      const unassignedPayload = unassignedHosts.map((h) => ({
-        hostId: h.hostId,
-        name: h.name,
-        platform: h.platform,
-        online: h.online,
-        authorized: false as const,
-      }))
-      const sections: string[] = []
-      if (authorized.length === 0) {
-        sections.push('Authorized computers & projects: (none)')
-      } else {
-        const authLines = authorized.map((t) => {
-          const id = t.hostId ?? 'local'
-          const scopeTag =
-            modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
-          const projects =
-            t.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(no projects)'
-          const extraFoldersLine =
-            t.extraFolders && t.extraFolders.length > 0
-              ? `\n  extra_folders: ${t.extraFolders
-                  .map(
-                    (f) =>
-                      `${f.name ?? botProjectBasename(f.path, t.platform)} (${f.path}, ${f.access === 'write' ? 'read-write' : 'read-only'})`,
-                  )
-                  .join(', ')}`
-              : ''
-          const agents = t.agents.map((a) => `${a.id}${a.ready ? '' : ' [not ready]'}`).join(', ')
-          return `- ${t.name} [hostId=${id}, ${t.platform}, ${t.online ? 'online' : 'offline'}, ${scopeTag}]\n  projects: ${projects}${extraFoldersLine}\n  agents: ${agents}`
-        })
-        sections.push(`Authorized computers & projects:\n${authLines.join('\n')}`)
+    const data = (result.structuredContent ?? {}) as Record<string, unknown>
+    const text = result.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    if (data.outcome === 'allow_once' || data.outcome === 'allow_permanent') {
+      return {
+        kind: 'granted',
+        level: isBotGrantLevel(data.level) ? data.level : 'read',
+        once: data.outcome === 'allow_once',
       }
-      if (unassignedPayload.length > 0) {
-        const unLines = unassignedPayload.map(
-          (h) =>
-            `- ${h.name} [hostId=${h.hostId ?? 'local'}, ${h.platform}, ${h.online ? 'online' : 'offline'}, authorized=false]`,
-        )
-        const hint =
-          bot.unassignedTargetPolicy === 'ask'
-            ? 'Call request_bot_target_access with hostId and reason to present an interactive authorization card to the user.'
-            : 'Unauthorized target policy is set to deny; ask the user to authorize the computer in Bot settings.'
-        sections.push(
-          `Unassigned paired computers (projects hidden until authorized):\n${unLines.join('\n')}\n${hint}`,
-        )
-      }
-      return okResult(sections.join('\n\n'), {
-        targets: authorized,
-        unassignedHosts: unassignedPayload,
-        unassignedTargetPolicy: bot.unassignedTargetPolicy,
-      })
     }
-
-    const targets = await this.deps.listTargets(scopedBotId, caller.sessionId)
-    if (targets.length === 0) {
-      return okResult('No authorized computers or projects are configured for this Bot.', {
-        targets: [],
-        unassignedHosts: [],
-      })
+    if (data.outcome === 'already_authorized') {
+      return { kind: 'granted', level: params.level, once: false }
     }
-    const lines = targets.map((t) => {
-      const id = t.hostId ?? 'local'
-      const projects = t.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(no projects)'
-      const agents = t.agents.map((a) => `${a.id}${a.ready ? '' : ' [not ready]'}`).join(', ')
-      return `- ${t.name} [hostId=${id}, ${t.platform}, ${t.online ? 'online' : 'offline'}]\n  projects: ${projects}\n  agents: ${agents}`
-    })
-    return okResult(lines.join('\n'), { targets, unassignedHosts: [] })
+    return { kind: 'not_granted', message: text, waiting: data.outcome === 'waiting' }
   }
 
   private async requestTargetAccess(
     caller: Caller,
     o: Record<string, unknown>,
+    forDispatch = false,
   ): Promise<CallToolResult> {
     const botId = this.resolveCallerBotId(caller, o.botId)
+    const level = o.level === undefined ? 'read' : parseLevelArg(o.level)
     if (typeof o.reason !== 'string' || !o.reason.trim()) {
       throw new Refusal('reason is required when requesting target access.')
     }
     const reason = o.reason.trim().slice(0, 500)
-    const hostId = typeof o.hostId === 'string' && o.hostId.trim() ? o.hostId.trim() : null
-    const projectPath =
-      typeof o.projectPath === 'string' && o.projectPath.trim() ? o.projectPath.trim() : null
+    if (o.hostId === undefined) {
+      throw new Refusal('hostId is required (target computer hostId or null for this computer).')
+    }
+    const hostId = parseOptionalHostIdArg(o.hostId)
+    if (
+      o.projectPath !== undefined &&
+      (typeof o.projectPath !== 'string' || !o.projectPath.trim())
+    ) {
+      throw new Refusal('projectPath must be a non-empty string when provided.')
+    }
+    const projectPath = typeof o.projectPath === 'string' ? o.projectPath.trim() : null
 
     if (
       !this.deps.inspectTargetAccess ||
@@ -981,6 +980,7 @@ export class BotTools {
       hostId,
       projectPath,
       reason,
+      level,
     })
     if (inspected.kind === 'denied') {
       throw new Refusal(inspected.reason)
@@ -998,9 +998,13 @@ export class BotTools {
       )
     }
 
-    const key = `target_access:${botId}:${hostId ?? 'local'}:${projectPath ?? ''}`
-    return this.runTargetAccessCard(caller, key, inspected.card, {
+    const key = `target_access:${botId}:${hostId ?? 'local'}:${projectPath ?? ''}:${level}`
+    const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
+    return this.runTargetAccessCard(caller, key, inspected.card, waitMs, {
       onApproved: async (grant) => {
+        // The user may only lower the level the card asked for.
+        const allowed =
+          grant.level && grantLevelRank(grant.level) < grantLevelRank(level) ? grant.level : level
         const applied = await this.deps.applyTargetAccessGrant!({
           botId,
           sessionId: caller.sessionId,
@@ -1008,6 +1012,8 @@ export class BotTools {
           decision: grant.decision,
           projectMode: grant.projectMode,
           projectPaths: grant.projectPaths,
+          level: allowed,
+          ...(forDispatch ? { oneDispatch: true } : {}),
         })
         const scopeDesc =
           applied.projectMode === 'all_projects'
@@ -1015,18 +1021,21 @@ export class BotTools {
             : `${applied.unlockedProjects.length} selected project(s)`
         const durationDesc =
           grant.decision === 'allow_permanent'
-            ? 'permanently authorized'
-            : 'temporarily allowed for this session'
+            ? 'added to the grants of'
+            : forDispatch
+              ? 'allowed just this once for this work'
+              : 'allowed just this once for this session on'
         const list =
           applied.unlockedProjects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
         return okResult(
-          `User ${durationDesc} "${applied.host.name}" (${scopeDesc}). Unlocked projects: ${list}`,
+          `User ${durationDesc} "${applied.host.name}" (${scopeDesc}) at level ${applied.level}. Unlocked projects: ${list}`,
           {
             outcome: grant.decision,
             hostId: applied.host.hostId,
             hostName: applied.host.name,
             projectMode: applied.projectMode,
             unlockedProjects: applied.unlockedProjects,
+            level: applied.level,
           },
         )
       },
@@ -1035,135 +1044,11 @@ export class BotTools {
           decision === 'decline'
             ? `The user declined access to "${inspected.card.hostName}". Do not attempt to access this target.`
             : decision === 'expired'
-              ? `No answer arrived within 10 minutes for "${inspected.card.hostName}"; access was not granted.`
+              ? `No answer arrived in time for "${inspected.card.hostName}"; access was not granted.`
               : `The turn ended before the user answered for "${inspected.card.hostName}"; access was not granted.`
         return okResult(msg, { outcome: decision, authorized: false })
       },
     })
-  }
-
-  private async dispatch(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    const botId = this.resolveCallerBotId(caller, o.botId)
-    if (typeof o.projectPath !== 'string' || !o.projectPath.trim()) {
-      throw new Refusal('projectPath is required.')
-    }
-    if (typeof o.title !== 'string' || !o.title.trim()) throw new Refusal('title is required.')
-    if (typeof o.prompt !== 'string' || !o.prompt.trim()) throw new Refusal('prompt is required.')
-    const hostId = typeof o.hostId === 'string' && o.hostId.trim() ? o.hostId.trim() : null
-    const projectPath = o.projectPath.trim()
-    const title = o.title.trim()
-    const prompt = o.prompt.trim()
-    const agentId = typeof o.agent === 'string' && isAgentId(o.agent) ? o.agent : undefined
-    const model = typeof o.model === 'string' ? o.model : o.model === null ? null : undefined
-    const scope =
-      o.scope !== undefined || o.web !== undefined
-        ? parseScopeArg(o, { level: 'edit', web: true })
-        : undefined
-
-    const dispatchInput = {
-      botId,
-      targetHostId: hostId,
-      projectPath,
-      title,
-      prompt,
-      agentId,
-      model,
-      scope,
-      worktree: o.worktree === true,
-      dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
-      source: {
-        kind: (this.deps.botIdOfSession(caller.sessionId) === botId ? 'main' : 'handoff') as
-          'main' | 'handoff',
-        sessionId: caller.sessionId,
-        hostId: null as null,
-      },
-    }
-
-    // Intercept unauthorized computer/project dispatches with the Just-In-Time authorization card.
-    if (
-      this.deps.checkDispatchTarget &&
-      this.deps.inspectTargetAccess &&
-      this.deps.applyTargetAccessGrant &&
-      this.deps.askTargetAccess
-    ) {
-      const checked = await this.deps.checkDispatchTarget({
-        botId,
-        sessionId: caller.sessionId,
-        targetHostId: hostId,
-        projectPath,
-      })
-      if (
-        !checked.verdict.ok &&
-        (checked.verdict.code === 'host_unauthorized' ||
-          checked.verdict.code === 'project_unauthorized')
-      ) {
-        if (checked.bot.unassignedTargetPolicy === 'deny') {
-          throw new Refusal(checked.verdict.reason)
-        }
-        const inspected = await this.deps.inspectTargetAccess({
-          botId,
-          sessionId: caller.sessionId,
-          hostId,
-          projectPath,
-          reason: `Dispatch "${title}"`,
-        })
-        if (inspected.kind === 'denied') {
-          throw new Refusal(inspected.reason)
-        }
-        if (inspected.kind === 'ask') {
-          const key = `dispatch_access:${botId}:${hostId ?? 'local'}:${projectPath}:${title}`
-          return this.runTargetAccessCard(caller, key, inspected.card, {
-            onApproved: async (grant) => {
-              const applied = await this.deps.applyTargetAccessGrant!({
-                botId,
-                sessionId: caller.sessionId,
-                hostId,
-                decision: grant.decision,
-                projectMode: grant.projectMode,
-                projectPaths: grant.projectPaths,
-              })
-              try {
-                return await this.executeDispatch(dispatchInput)
-              } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                const unlockedList =
-                  applied.unlockedProjects.map((p) => `${p.name} (${p.path})`).join(', ') ||
-                  '(none)'
-                return errResult(
-                  `${message} Newly authorized projects on "${applied.host.name}": ${unlockedList}`,
-                )
-              }
-            },
-            onRejected: (decision) => {
-              const msg =
-                decision === 'decline'
-                  ? `The user declined access to "${inspected.card.hostName}"; dispatch "${title}" was not started.`
-                  : decision === 'expired'
-                    ? `Authorization card for "${inspected.card.hostName}" expired; dispatch "${title}" was not started.`
-                    : `Turn ended before "${inspected.card.hostName}" was authorized; dispatch "${title}" was not started.`
-              return errResult(msg)
-            },
-          })
-        }
-      }
-    }
-
-    return this.executeDispatch(dispatchInput)
-  }
-
-  private async executeDispatch(
-    params: Parameters<BotToolsDeps['dispatch']>[0],
-  ): Promise<CallToolResult> {
-    const req = await this.deps.dispatch(params)
-    const msg =
-      req.status === 'waiting_host'
-        ? `Target computer "${req.targetHostName}" is offline. Saved locally as pending request ${req.id}; the user will be prompted to confirm dispatch when it comes back online.`
-        : req.status === 'queued'
-          ? `Concurrency limit reached. Queued request ${req.id} for "${req.title}" on ${req.targetHostName} / ${req.projectName}.`
-          : req.status === 'failed'
-            ? `Failed to dispatch "${req.title}": ${req.error ?? 'unknown error'}`
-            : `Dispatched session ${req.sessionId ?? ''} (request ${req.id}) on ${req.targetHostName} / ${req.projectName}. Kettu will report back when it finishes; do not poll in a loop.`
-    return okResult(msg, { request: req })
   }
 
   private parseWholeNumber(
@@ -1217,6 +1102,7 @@ export class BotTools {
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        ...attemptMeta(req),
         ...(req.sessionId ? [`session=${req.sessionId}`] : []),
         ...(req.branch ? [`branch=${req.branch}`] : []),
       ].join(', ')
@@ -1263,25 +1149,10 @@ export class BotTools {
         : r.summary
           ? ` — ${r.summary.slice(0, 140)}`
           : ''
-      return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status})${tail}`
+      const meta = [`status=${r.status}`, ...attemptMeta(r)].join(', ')
+      return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
     return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
-  }
-
-  private async sendToWork(o: Record<string, unknown>): Promise<CallToolResult> {
-    if (typeof o.requestId !== 'string' || typeof o.text !== 'string' || !o.text.trim()) {
-      throw new Refusal('requestId and text are required.')
-    }
-    const req = await this.deps.sendToWorkSession(o.requestId.trim(), o.text.trim())
-    return okResult(`Sent follow-up to work session ${req.sessionId ?? req.id}.`, { request: req })
-  }
-
-  private async archiveWork(o: Record<string, unknown>): Promise<CallToolResult> {
-    if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
-      throw new Refusal('requestId is required.')
-    }
-    const req = await this.deps.archiveRequest(o.requestId.trim())
-    return okResult(`Archived work request ${req.id} ("${req.title}").`, { request: req })
   }
 
   private async handoff(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
@@ -1290,6 +1161,9 @@ export class BotTools {
     }
     const target = await this.resolveBot(o.bot)
     if (typeof o.text !== 'string' || !o.text.trim()) throw new Refusal('text is required.')
+    if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
+      throw new Refusal('contextSummary must be a string.')
+    }
     const res = await this.deps.handoff({
       botId: target.id,
       sessionId: caller.sessionId,
@@ -1303,77 +1177,34 @@ export class BotTools {
   }
 
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    if (typeof o.name !== 'string' || !o.name.trim()) throw new Refusal('name is required.')
-    const name = o.name.trim().slice(0, BOT_NAME_CHARS)
-    const handle =
-      typeof o.handle === 'string' && o.handle.trim()
-        ? o.handle.trim().toLowerCase()
-        : slugifyBotHandle(name)
+    const name = parseNameArg(o.name)
+    const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
       throw new Refusal('handle must start with a letter/digit and contain only a-z, 0-9, -, _.')
     }
     const callerAgent = this.deps.sessionAgent(caller.sessionId)
     const fallbackAgent = callerAgent ?? this.deps.agents().find((a) => !a.disabled)?.id
-    const agentId = typeof o.agent === 'string' && isAgentId(o.agent) ? o.agent : fallbackAgent
+    const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : fallbackAgent
     if (!agentId) throw new Refusal('No enabled agent is available for this Bot.')
 
-    let authorizedHosts: BotAuthorizedHost[] | undefined
-    if (o.authorizedHosts !== undefined) {
-      if (
-        !Array.isArray(o.authorizedHosts) ||
-        o.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
-        !o.authorizedHosts.every(isBotAuthorizedHost)
-      ) {
-        throw new Refusal('authorizedHosts must be a valid list of computer/project permissions.')
-      }
-      authorizedHosts = normalizeAuthorizedHosts(o.authorizedHosts)
-    }
-    let unassignedTargetPolicy: BotUnassignedTargetPolicy | undefined
-    if (o.unassignedTargetPolicy !== undefined) {
-      if (!isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) {
-        throw new Refusal('unassignedTargetPolicy must be one of: ask, deny.')
-      }
-      unassignedTargetPolicy = o.unassignedTargetPolicy
-    }
-    const targets: BotTargetRef[] = Array.isArray(o.targets)
-      ? (o.targets.filter(isBotTargetRef) as BotTargetRef[]).slice(0, BOT_MAX_TARGETS)
-      : []
-    if (o.targetMode !== undefined && !isBotTargetMode(o.targetMode)) {
-      throw new Refusal('targetMode must be one of: local, selected, all.')
-    }
-    const targetMode: BotTargetMode = resolveInitialBotTargetMode(
-      o.targetMode as BotTargetMode | undefined,
-      targets,
-    )
-    const scope = parseScopeArg(o, { level: 'edit', web: true })
-    const limits = normalizeBotLimits({
-      maxConcurrent: typeof o.maxConcurrent === 'number' ? o.maxConcurrent : undefined,
-      maxDaily: typeof o.maxDaily === 'number' ? o.maxDaily : undefined,
-      timeLimitMinutes:
-        typeof o.timeLimitMinutes === 'number'
-          ? (o.timeLimitMinutes as (typeof TIME_LIMITS)[number])
-          : undefined,
-    })
+    const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
+    const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
+    const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
+    const grants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
+    const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'architect', palette: 'fox' })
+    const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
     const draft: BotDraft = {
       name,
       handle,
-      description:
-        typeof o.description === 'string'
-          ? o.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
-          : '',
+      description,
       avatar,
       agentId,
-      model: typeof o.model === 'string' ? o.model : null,
-      effort: typeof o.effort === 'string' ? o.effort : null,
-      ...(authorizedHosts !== undefined ? { authorizedHosts } : {}),
-      ...(unassignedTargetPolicy !== undefined ? { unassignedTargetPolicy } : {}),
-      targetMode,
-      targets,
-      scope,
+      model,
+      effort,
+      grants,
       limits,
-      roleMarkdown:
-        typeof o.roleMarkdown === 'string' ? o.roleMarkdown.slice(0, BOT_ROLE_CHARS) : '',
+      roleMarkdown,
     }
     const cardFields: BotCardFields = {
       name: draft.name,
@@ -1383,11 +1214,7 @@ export class BotTools {
       agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
-      ...(authorizedHosts !== undefined ? { authorizedHosts } : {}),
-      ...(unassignedTargetPolicy !== undefined ? { unassignedTargetPolicy } : {}),
-      targetMode,
-      targets,
-      scope,
+      ...legacyCardFields(grants),
       limits,
       roleMarkdown: draft.roleMarkdown,
     }
@@ -1408,70 +1235,65 @@ export class BotTools {
     const existing = await this.resolveBot(o.bot)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
-    if (typeof o.name === 'string' && o.name.trim()) changes.name = o.name.trim()
-    if (typeof o.handle === 'string' && o.handle.trim())
-      changes.handle = o.handle.trim().toLowerCase()
-    if (typeof o.description === 'string') changes.description = o.description.trim()
-    if (typeof o.agent === 'string' && isAgentId(o.agent)) changes.agentId = o.agent
-    if (typeof o.model === 'string' || o.model === null) changes.model = o.model
-    if (typeof o.effort === 'string' || o.effort === null) changes.effort = o.effort
+    if (o.name !== undefined) {
+      const name = parseNameArg(o.name)
+      if (name !== existing.name) changes.name = name
+    }
+    if (o.handle !== undefined) {
+      const handle = parseHandleArg(o.handle)
+      if (handle !== existing.handle) changes.handle = handle
+    }
+    if (o.description !== undefined) {
+      const description = parseDescriptionArg(o.description)
+      if (description !== existing.description) changes.description = description
+    }
+    if (o.agent !== undefined) {
+      const agentId = parseAgentArg(o.agent)
+      if (agentId !== existing.agentId) changes.agentId = agentId
+    }
+    if (o.model !== undefined) {
+      const model = parseNullableStringArg(o.model, 'model')
+      // Preserve explicit model when switching agent so BotManager.update does not reset it to null.
+      if (changes.agentId !== undefined || model !== existing.model) changes.model = model
+    }
+    if (o.effort !== undefined) {
+      const effort = parseNullableStringArg(o.effort, 'effort')
+      if (changes.agentId !== undefined || effort !== existing.effort) changes.effort = effort
+    }
     if (o.avatarPreset !== undefined || o.avatarPalette !== undefined) {
-      changes.avatar = parseAvatarArg(o, existing.avatar)
+      const avatar = parseAvatarArg(o, existing.avatar)
+      if (stableJson(avatar) !== stableJson(existing.avatar)) changes.avatar = avatar
     }
-    if (o.authorizedHosts !== undefined) {
-      if (
-        !Array.isArray(o.authorizedHosts) ||
-        o.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
-        !o.authorizedHosts.every(isBotAuthorizedHost)
-      ) {
-        throw new Refusal('authorizedHosts must be a valid list of computer/project permissions.')
+    if (o.grants !== undefined) {
+      const grants = parseGrantsArg(o.grants)
+      if (stableJson(grants) !== stableJson(normalizeBotGrants(existing.grants))) {
+        changes.grants = grants
       }
-      changes.authorizedHosts = normalizeAuthorizedHosts(o.authorizedHosts)
-    }
-    if (o.unassignedTargetPolicy !== undefined) {
-      if (!isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) {
-        throw new Refusal('unassignedTargetPolicy must be one of: ask, deny.')
-      }
-      changes.unassignedTargetPolicy = o.unassignedTargetPolicy
-    }
-    if (o.targetMode !== undefined) {
-      if (!isBotTargetMode(o.targetMode)) {
-        throw new Refusal('targetMode must be one of: local, selected, all.')
-      }
-      changes.targetMode = o.targetMode
-    }
-    if (Array.isArray(o.targets)) {
-      changes.targets = (o.targets.filter(isBotTargetRef) as BotTargetRef[]).slice(
-        0,
-        BOT_MAX_TARGETS,
-      )
-      if (
-        changes.targetMode === undefined &&
-        changes.targets.length > 0 &&
-        existing.targetMode !== 'selected'
-      ) {
-        changes.targetMode = 'selected'
-      }
-    }
-    if (o.scope !== undefined || o.web !== undefined) {
-      changes.scope = parseScopeArg(o, existing.scope)
     }
     if (
       o.maxConcurrent !== undefined ||
       o.maxDaily !== undefined ||
       o.timeLimitMinutes !== undefined
     ) {
-      changes.limits = normalizeBotLimits({
-        ...existing.limits,
-        ...(typeof o.maxConcurrent === 'number' ? { maxConcurrent: o.maxConcurrent } : {}),
-        ...(typeof o.maxDaily === 'number' ? { maxDaily: o.maxDaily } : {}),
-        ...(typeof o.timeLimitMinutes === 'number'
-          ? { timeLimitMinutes: o.timeLimitMinutes as (typeof TIME_LIMITS)[number] }
-          : {}),
-      })
+      const overrides = parseLimitsOverrideArgs(o)
+      const nextLimits = normalizeBotLimits({ ...existing.limits, ...overrides })
+      if (
+        nextLimits.maxConcurrent !== existing.limits.maxConcurrent ||
+        nextLimits.maxDaily !== existing.limits.maxDaily ||
+        nextLimits.timeLimitMinutes !== existing.limits.timeLimitMinutes
+      ) {
+        changes.limits = nextLimits
+      }
     }
-    if (typeof o.roleMarkdown === 'string') {
-      changes.roleMarkdown = o.roleMarkdown.slice(0, BOT_ROLE_CHARS)
+    if (o.roleMarkdown !== undefined) {
+      const roleMarkdown = parseRoleMarkdownArg(o.roleMarkdown)
+      if (roleMarkdown !== existing.roleMarkdown) changes.roleMarkdown = roleMarkdown
+    }
+    if (Object.keys(changes).length === 0) {
+      throw new Refusal(
+        `No effective changes to apply for Bot "${existing.name}" (@${existing.handle}): ` +
+          'all provided fields already match its current configuration (or no updatable fields were given).',
+      )
     }
     const onlyRoleEdit = Object.keys(changes).length === 1 && changes.roleMarkdown !== undefined
     const nextFields: BotCardFields = {
@@ -1483,15 +1305,7 @@ export class BotTools {
       ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
       ...(changes.model !== undefined ? { model: changes.model } : {}),
       ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
-      ...(changes.authorizedHosts !== undefined
-        ? { authorizedHosts: changes.authorizedHosts }
-        : {}),
-      ...(changes.unassignedTargetPolicy !== undefined
-        ? { unassignedTargetPolicy: changes.unassignedTargetPolicy }
-        : {}),
-      ...(changes.targetMode !== undefined ? { targetMode: changes.targetMode } : {}),
-      ...(changes.targets !== undefined ? { targets: changes.targets } : {}),
-      ...(changes.scope !== undefined ? { scope: changes.scope } : {}),
+      ...(changes.grants !== undefined ? legacyCardFields(changes.grants) : {}),
       ...(changes.limits !== undefined
         ? { limits: normalizeBotLimits({ ...existing.limits, ...changes.limits }) }
         : {}),
@@ -1513,6 +1327,9 @@ export class BotTools {
 
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const existing = await this.resolveBot(o.bot)
+    if (o.keepSessions !== undefined && typeof o.keepSessions !== 'boolean') {
+      throw new Refusal('keepSessions must be a boolean (true or false).')
+    }
     const keepSessions = o.keepSessions !== false
     const sessions = this.deps.countSessions(existing.id)
     const fields = toCardFields(existing, keepSessions)
@@ -1601,11 +1418,13 @@ export class BotTools {
     caller: Caller,
     key: string,
     ask: BotTargetAccessAsk,
+    waitMs: number,
     handlers: {
       onApproved(answer: {
         decision: 'allow_once' | 'allow_permanent'
         projectMode: BotHostProjectMode
         projectPaths: string[]
+        level?: BotGrantLevel
       }): Promise<CallToolResult>
       onRejected(decision: 'decline' | 'expired' | 'ended'): CallToolResult
     },
@@ -1621,7 +1440,7 @@ export class BotTools {
       return this.waitForJob(existing)
     }
 
-    const asked = this.deps.askTargetAccess?.(caller.sessionId, ask, BOT_CHANGE_WAIT_MS) ?? null
+    const asked = this.deps.askTargetAccess?.(caller.sessionId, ask, waitMs) ?? null
     if (!asked) {
       return errResult('This session cannot display a target authorization card right now.')
     }

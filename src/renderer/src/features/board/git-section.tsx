@@ -275,11 +275,7 @@ export function BoardGitSectionContent({
           title={reasonText(sync.pull.reason) ?? pullLabel}
           onClick={() => void runStep(repoKey, { kind: 'pull' })}
         >
-          <PaneIcon
-            icon={Download04Icon}
-            size={12}
-            className={pulling ? 'kb-icon-spin' : undefined}
-          />
+          <PaneIcon icon={Download04Icon} size={12} spin={pulling ? 'kb-icon-spin' : undefined} />
           <span>{pullLabel}</span>
         </button>
 
@@ -298,7 +294,7 @@ export function BoardGitSectionContent({
                 : Upload04Icon
             }
             size={12}
-            className={pushing ? 'kb-icon-spin' : undefined}
+            spin={pushing ? 'kb-icon-spin' : undefined}
           />
           <span>{pushLabel}</span>
         </button>

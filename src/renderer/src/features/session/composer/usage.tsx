@@ -101,6 +101,7 @@ import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   groupPlanLimits,
+  isPlanLimitStale,
   planWaveTier,
   type PlanLimitGroup,
   type PlanLimitItem,
@@ -528,6 +529,7 @@ export function ContextButton({
           sideOffset={8}
           collisionPadding={menuCollisionPadding}
           collisionAvoidance={{ fallbackAxisSide: 'none' }}
+          positionerClassName="kettu-ctx__pos"
           className="kettu-pop max-h-[calc(var(--available-height)-8px)] w-80 overflow-y-auto overscroll-contain"
         >
           <div className="kettu-ctx">
@@ -725,18 +727,24 @@ function McpServersPart({
           <Glyph icon={ArrowRight01Icon} size={11} />
         </button>
       </div>
-      {hasServers && expanded && (
-        <ul id={listId} className="kettu-ctx__mcp-list">
-          {servers.map((server) => (
-            <McpServerRow
-              key={server.serverId}
-              server={server}
-              act={(action) => act(server, action)}
-              open={() => page(server)}
-              review={() => review(server)}
-            />
-          ))}
-        </ul>
+      {hasServers && (
+        <Collapsible open={expanded} className="kettu-ctx__mcp-panel">
+          <CollapsibleContent className="kettu-ctx__collapse">
+            <div className="kettu-ctx__collapse-inner">
+              <ul id={listId} className="kettu-ctx__mcp-list">
+                {servers.map((server) => (
+                  <McpServerRow
+                    key={server.serverId}
+                    server={server}
+                    act={(action) => act(server, action)}
+                    open={() => page(server)}
+                    review={() => review(server)}
+                  />
+                ))}
+              </ul>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
       )}
       {changed.length > 0 && (
         <div className="kettu-ctx__mcp-notice" role="status">
@@ -1174,152 +1182,171 @@ function ContextPart({
         {pending && <p className="kettu-ctx__note">{t('usage.breakdown.pending')}</p>}
       </div>
 
-      {hasDetails && expanded && (
-        <div id={detailsId} className="kettu-ctx__details" data-busy={busy || undefined}>
-          {hasBreakdownRows && (
-            <ul className="kettu-ctx__parts" onPointerLeave={() => setHot(null)}>
-              {breakdownRows!.map((row) => {
-                const list = listOf(row.name)
-                const canOpen = Boolean(list)
-                const isOpen = opened === row.name
-                const isHot = hot === row.name
-                const paths = MEMORY_FILES.test(row.name)
-                // A skill's source is the agent's own key, such as `syncedSkills`; a plugin's skill
-                // already names its plugin.
-                const bare = SKILLS.test(row.name)
-                const rowContent = (
-                  <>
-                    <span
-                      className="kettu-ctx__swatch"
-                      data-kind={row.part.kind}
-                      data-color={row.part.kind === 'source' ? row.part.color : undefined}
-                      aria-hidden
-                    />
-                    <span className="kettu-ctx__part-label" title={row.name}>
-                      <span className="truncate" dir="auto">
-                        {row.name}
-                      </span>
-                      {canOpen && (
-                        <Glyph
-                          icon={ArrowDown01Icon}
-                          size={11}
-                          className={cn('kettu-ctx__part-chevron', isOpen && 'rotate-180')}
-                        />
-                      )}
-                    </span>
-                    <span className="kettu-ctx__part-share tabular">
-                      {formatPartShare(row.tokens, summary.cap)}
-                    </span>
-                    <span
-                      className="kettu-ctx__part-value tabular"
-                      title={t('usage.context.tokens', { tokens: exactCount(row.tokens) })}
-                    >
-                      {tokens(row.tokens, tokenUnit)}
-                    </span>
-                  </>
-                )
-                return (
-                  <li
-                    key={row.name}
-                    className="kettu-ctx__part"
-                    data-on={isHot ? '' : undefined}
-                    data-dim={hotRow && !isHot ? '' : undefined}
-                    onPointerEnter={(e) => {
-                      if (e.pointerType === 'mouse') setHot(row.name)
-                    }}
-                  >
-                    {canOpen ? (
-                      <button
-                        type="button"
-                        className="kettu-ctx__part-row"
-                        aria-expanded={isOpen}
-                        aria-controls={`${uid}-${row.name}`}
-                        onClick={() => setOpened(isOpen ? null : row.name)}
-                        onFocus={() => setHot(row.name)}
-                        onBlur={() => setHot(null)}
-                      >
-                        {rowContent}
-                      </button>
-                    ) : (
-                      <div className="kettu-ctx__part-row">{rowContent}</div>
-                    )}
-                    {list && isOpen && (
-                      <ul id={`${uid}-${row.name}`} className="kettu-ctx__part-items tabular">
-                        {list.items.length === 0 ? (
-                          <li className="kettu-ctx__part-empty">{t('usage.window.nothing')}</li>
-                        ) : (
-                          list.items.map((item, index) => {
-                            const itemLabel = paths
-                              ? middlePath(item.name)
-                              : item.detail && !bare
-                                ? `${item.name} · ${item.detail}`
-                                : item.name
-                            const parsed = parseTokens(item.tokens)
-                            return (
-                              <li key={index}>
-                                <span
-                                  className="truncate"
-                                  title={paths ? item.name : itemLabel}
-                                  dir="auto"
-                                >
-                                  {itemLabel}
-                                </span>
-                                <span
-                                  title={
-                                    parsed > 0
-                                      ? t('usage.context.tokens', { tokens: exactCount(parsed) })
-                                      : undefined
-                                  }
-                                >
-                                  {parsed > 0 ? tokens(parsed, tokenUnit) : item.tokens}
-                                </span>
-                              </li>
-                            )
-                          })
+      <Collapsible open={hasDetails && expanded}>
+        <CollapsibleContent
+          id={detailsId}
+          className="kettu-ctx__collapse kettu-ctx__details"
+          data-busy={busy || undefined}
+        >
+          <div className="kettu-ctx__collapse-inner">
+            {hasBreakdownRows && (
+              <ul className="kettu-ctx__parts" onPointerLeave={() => setHot(null)}>
+                {breakdownRows!.map((row) => {
+                  const list = listOf(row.name)
+                  const canOpen = Boolean(list)
+                  const isOpen = opened === row.name
+                  const isHot = hot === row.name
+                  const paths = MEMORY_FILES.test(row.name)
+                  // A skill's source is the agent's own key, such as `syncedSkills`; a plugin's skill
+                  // already names its plugin.
+                  const bare = SKILLS.test(row.name)
+                  const rowContent = (
+                    <>
+                      <span
+                        className="kettu-ctx__swatch"
+                        data-kind={row.part.kind}
+                        data-color={row.part.kind === 'source' ? row.part.color : undefined}
+                        aria-hidden
+                      />
+                      <span className="kettu-ctx__part-label" title={row.name}>
+                        <span className="truncate" dir="auto">
+                          {row.name}
+                        </span>
+                        {canOpen && (
+                          <Glyph
+                            icon={ArrowDown01Icon}
+                            size={11}
+                            className={cn('kettu-ctx__part-chevron', isOpen && 'rotate-180')}
+                          />
                         )}
-                      </ul>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          {/* A refresh in progress adds no line: the card opens upward, so a passing line jolts it. */}
-          {showStaleNote && (
-            <p className="kettu-ctx__note">
-              {t(report?.error ? 'usage.breakdown.refreshFailed' : 'usage.breakdown.stale')}
-            </p>
-          )}
-          {showSubagentNote && <p className="kettu-ctx__note">{t('usage.breakdown.subagent')}</p>}
-          {view.kind === 'loading' && <BreakdownRows label={t('usage.breakdown.loading')} />}
-          {view.kind === 'error' && (
-            <div className="kettu-ctx__pad">
-              <BreakdownError
-                message={t('usage.breakdown.error', { error: view.error })}
-                onRetry={retry}
+                      </span>
+                      <span className="kettu-ctx__part-share tabular">
+                        {formatPartShare(row.tokens, summary.cap)}
+                      </span>
+                      <span
+                        className="kettu-ctx__part-value tabular"
+                        title={t('usage.context.tokens', { tokens: exactCount(row.tokens) })}
+                      >
+                        {tokens(row.tokens, tokenUnit)}
+                      </span>
+                    </>
+                  )
+                  return (
+                    <li
+                      key={row.name}
+                      className="kettu-ctx__part"
+                      data-on={isHot ? '' : undefined}
+                      data-dim={hotRow && !isHot ? '' : undefined}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === 'mouse' && expanded) setHot(row.name)
+                      }}
+                    >
+                      {canOpen ? (
+                        <button
+                          type="button"
+                          className="kettu-ctx__part-row"
+                          aria-expanded={isOpen}
+                          aria-controls={`${uid}-${row.name}`}
+                          onClick={() => setOpened(isOpen ? null : row.name)}
+                          onFocus={() => setHot(row.name)}
+                          onBlur={() => setHot(null)}
+                        >
+                          {rowContent}
+                        </button>
+                      ) : (
+                        <div className="kettu-ctx__part-row">{rowContent}</div>
+                      )}
+                      {list && (
+                        <Collapsible open={isOpen}>
+                          <CollapsibleContent className="kettu-ctx__collapse">
+                            <div className="kettu-ctx__collapse-inner">
+                              <ul
+                                id={`${uid}-${row.name}`}
+                                className="kettu-ctx__part-items tabular"
+                              >
+                                {list.items.length === 0 ? (
+                                  <li className="kettu-ctx__part-empty">
+                                    {t('usage.window.nothing')}
+                                  </li>
+                                ) : (
+                                  list.items.map((item, index) => {
+                                    const itemLabel = paths
+                                      ? middlePath(item.name)
+                                      : item.detail && !bare
+                                        ? `${item.name} · ${item.detail}`
+                                        : item.name
+                                    const parsed = parseTokens(item.tokens)
+                                    return (
+                                      <li key={index}>
+                                        <span
+                                          className="truncate"
+                                          title={paths ? item.name : itemLabel}
+                                          dir="auto"
+                                        >
+                                          {itemLabel}
+                                        </span>
+                                        <span
+                                          title={
+                                            parsed > 0
+                                              ? t('usage.context.tokens', {
+                                                  tokens: exactCount(parsed),
+                                                })
+                                              : undefined
+                                          }
+                                        >
+                                          {parsed > 0 ? tokens(parsed, tokenUnit) : item.tokens}
+                                        </span>
+                                      </li>
+                                    )
+                                  })
+                                )}
+                              </ul>
+                            </div>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {/* A refresh in progress adds no line: the card opens upward, so a passing line jolts it. */}
+            {showStaleNote && (
+              <p className="kettu-ctx__note">
+                {t(report?.error ? 'usage.breakdown.refreshFailed' : 'usage.breakdown.stale')}
+              </p>
+            )}
+            {showSubagentNote && <p className="kettu-ctx__note">{t('usage.breakdown.subagent')}</p>}
+            {view.kind === 'loading' && <BreakdownRows label={t('usage.breakdown.loading')} />}
+            {view.kind === 'error' && (
+              <div className="kettu-ctx__pad">
+                <BreakdownError
+                  message={t('usage.breakdown.error', { error: view.error })}
+                  onRetry={retry}
+                />
+              </div>
+            )}
+            {view.kind === 'betweenTurns' && (
+              <p className="kettu-ctx__note">{t('usage.breakdown.betweenTurns')}</p>
+            )}
+            {unlisted.length > 0 && (
+              <div className="kettu-ctx__pad">
+                {unlisted.map((list) => (
+                  <ListPart key={list.name} list={list} />
+                ))}
+              </div>
+            )}
+            {showEstimates && (
+              <ContextEstimatePart
+                key={`${sessionId}/${agentId}`}
+                sessionId={sessionId}
+                closed={closed}
+                agentName={agentName}
               />
-            </div>
-          )}
-          {view.kind === 'betweenTurns' && (
-            <p className="kettu-ctx__note">{t('usage.breakdown.betweenTurns')}</p>
-          )}
-          {unlisted.length > 0 && (
-            <div className="kettu-ctx__pad">
-              {unlisted.map((list) => (
-                <ListPart key={list.name} list={list} />
-              ))}
-            </div>
-          )}
-          {showEstimates && (
-            <ContextEstimatePart
-              key={`${sessionId}/${agentId}`}
-              sessionId={sessionId}
-              closed={closed}
-              agentName={agentName}
-            />
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   )
 }
@@ -1785,7 +1812,9 @@ function PlanLimitGroups({
         // 组内预先计算各条目的重置时间与附加额度，使同组胶囊保持统一高度；全组均无元信息时走紧凑布局
         const prepared = group.items.map((item) => {
           const { limit } = item
-          const reset = limit.resetsAt ? planResetShort(limit.resetsAt, now) : null
+          const stale = isPlanLimitStale(limit, now)
+          const reset =
+            !stale && limit.resetsAt !== null ? planResetShort(limit.resetsAt, now) : null
           const unit =
             limit.amount?.unit === 'credits'
               ? t('usage:limits.units.credits')
@@ -1800,7 +1829,7 @@ function PlanLimitGroups({
                 unit ?? limit.amount.unit,
               )
             : null
-          return { item, reset, amountText }
+          return { item, stale, reset, amountText }
         })
         const groupHasMeta = prepared.some(({ reset, amountText }) => Boolean(reset || amountText))
 
@@ -1841,11 +1870,13 @@ function PlanLimitGroups({
               </div>
             )}
             <div className="kettu-plan-group__grid" data-single={single ? '' : undefined}>
-              {prepared.map(({ item, reset, amountText }, index) => {
+              {prepared.map(({ item, stale, reset, amountText }, index) => {
                 const { limit } = item
-                const shown = shownPercent(Math.round(limit.usedPercent ?? 0), view)
-                const fill = limit.usedPercent === null ? 0 : Math.min(100, Math.max(0, shown))
-                const tier = planWaveTier(limit)
+                const used =
+                  limit.usedPercent === null ? null : stale ? 0 : Math.round(limit.usedPercent)
+                const shown = used === null ? null : shownPercent(used, view)
+                const fill = shown === null ? 0 : Math.min(100, Math.max(0, shown))
+                const tier = planWaveTier(limit, now)
                 const isFullWidth =
                   single || (index === prepared.length - 1 && prepared.length % 2 === 1)
                 return (
@@ -1869,12 +1900,12 @@ function PlanLimitGroups({
                       <span className="kettu-limit__label" title={limitLabel(limit)}>
                         {itemLabel(item)}
                       </span>
-                      <AnimatedPercent value={limit.usedPercent === null ? null : shown} />
+                      <AnimatedPercent value={shown} />
                     </div>
                     {groupHasMeta && (
                       <div className="kettu-limit__meta">
                         <span className="kettu-limit__reset tabular">
-                          {reset && limit.resetsAt ? (
+                          {reset && limit.resetsAt !== null ? (
                             <Tooltip>
                               <TooltipTrigger render={<span className="kettu-limit__reset" />}>
                                 <Glyph icon={RefreshIcon} size={10} />

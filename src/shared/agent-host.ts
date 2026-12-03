@@ -28,6 +28,7 @@ import type { CommentAnchor, CommentThread } from './artifact-comments'
 import type { CanvasEvent, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
 import type { ParamValue } from './artifact-params'
+import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
 import type {
@@ -38,14 +39,17 @@ import type {
   BotChanges,
   BotCheckFolderResult,
   BotDraft,
+  BotGrantLevel,
   BotHostProjectMode,
   BotHostTarget,
   BotList,
+  BotMoveBundle,
   BotPairingCode,
   BotRequest,
   BotSessionRef,
   BotTargetAccessDecision,
   BotView,
+  BotWebhookInput,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from './bots'
@@ -400,6 +404,10 @@ export interface OutlineEntry {
   entryId: string
   text: string
   title: string | null
+  /** The message's text as far as the outline reads it, which its filter matches; older hosts leave it out. */
+  body?: string
+  /** When it was sent; absent for messages stored without a time and from older hosts. */
+  at?: number
 }
 
 export interface OutlineTitle {
@@ -1178,6 +1186,9 @@ export interface SessionSummary {
   // What runs on after its turn ended; null while a turn runs or nothing does; absent from older
   // hosts
   stillRunning?: StillRunning | null
+  // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
+  // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
+  workPending?: true
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -1940,6 +1951,12 @@ export interface HostContract {
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
+  // Moves work waiting for its computer to another computer, null for this one.
+  'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
+  // Moves a Bot whose work has finished to another home computer.
+  'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
+  // From the computer a Bot moves away from: takes the Bot in here.
+  'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   'bots.answerChange': {
     params: {
@@ -1998,6 +2015,24 @@ export interface HostContract {
   'bots.channelPairStart': {
     params: { channelKey: string }
     result: BotPairingCode
+  }
+  /** Adds a webhook entry; the result holds its secret, which nothing shows again. */
+  'bots.webhookCreate': {
+    params: { botId: string; webhook: BotWebhookInput }
+    result: { bot: BotView; webhookId: string; url: string; secret: string }
+  }
+  'bots.webhookUpdate': {
+    params: { botId: string; webhookId: string; changes: Partial<BotWebhookInput> }
+    result: BotView
+  }
+  /** Makes a new secret for a webhook entry; the old one stops working at once. */
+  'bots.webhookRotate': {
+    params: { botId: string; webhookId: string }
+    result: { bot: BotView; url: string; secret: string }
+  }
+  'bots.webhookRemove': {
+    params: { botId: string; webhookId: string }
+    result: BotView
   }
   /** 列出 Bot 专属工作域（workspace/）下的目录与文件。 */
   'bots.workspaceList': {
@@ -2477,6 +2512,11 @@ export interface HostContract {
     params: { sessionId: string; text: string; from?: FromSession; now?: boolean }
     result: RemoteToolDelivery
   }
+  // A Bot's message into one of the user's sessions, as a turn of its own at most at the Bot's level.
+  'sessions.botSend': {
+    params: { sessionId: string; text: string; from: FromSession }
+    result: RemoteToolDelivery
+  }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
   'sessions.toolStop': {
     params: { sessionId: string; cascade?: boolean }
@@ -2866,6 +2906,11 @@ export interface HostContract {
   // thread is no viewer. The seen version moves forward to it, never past the latest, and every
   // port hears `artifacts.seen`. The answer is the version now recorded.
   'artifacts.seen': { params: { id: string; version: number }; result: { seen: number | null } }
+  // Where the asking device last left the artifact, which a viewer opened from a list lands on;
+  // null when it never left it anywhere. This computer's own windows count as one device.
+  'artifacts.position': { params: { id: string }; result: ArtifactPosition | null }
+  // Where the asking device leaves the artifact now, kept across restarts.
+  'artifacts.keepPosition': { params: { id: string; position: ArtifactPosition }; result: void }
   // New values for the parameters a page declares, written into its file as the user's version;
   // `conflict` when the file changed since `baseVersion`.
   'artifacts.setParams': {
@@ -3030,6 +3075,8 @@ export interface HostContract {
       decision: BotTargetAccessDecision
       projectMode?: BotHostProjectMode
       projectPaths?: string[]
+      /** A lower level than the card asked for; the card's level when absent. */
+      level?: BotGrantLevel
     }
     result: void
   }
@@ -3342,6 +3389,7 @@ export const HOST_METHODS = [
   'sessions.toolInspect',
   'sessions.toolHistory',
   'sessions.toolSend',
+  'sessions.botSend',
   'sessions.toolStop',
   'sessions.dispatchRemote',
   'sessions.context',
@@ -3390,6 +3438,9 @@ export const HOST_METHODS = [
   'bots.dispatch',
   'bots.retryPending',
   'bots.cancelRequest',
+  'bots.moveRequest',
+  'bots.moveHome',
+  'bots.moveIn',
   'bots.archiveDone',
   'bots.answerChange',
   'bots.uploadAvatar',
@@ -3403,6 +3454,10 @@ export const HOST_METHODS = [
   'bots.channelBind',
   'bots.channelTest',
   'bots.channelPairStart',
+  'bots.webhookCreate',
+  'bots.webhookUpdate',
+  'bots.webhookRotate',
+  'bots.webhookRemove',
   'bots.workspaceList',
   'bots.workspaceRead',
   'bots.workspaceClean',
@@ -3548,6 +3603,8 @@ export const HOST_METHODS = [
   'artifacts.editElement',
   'artifacts.view',
   'artifacts.seen',
+  'artifacts.position',
+  'artifacts.keepPosition',
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
@@ -3703,13 +3760,6 @@ export type HostEvent =
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
-  | {
-      type: 'bot.hostOnline'
-      hostId: string
-      hostName: string
-      pendingCount: number
-      botIds: string[]
-    }
   // To the port of the desktop app that sent the turn: a call for its main to run on the session's
   // page, answered by `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }

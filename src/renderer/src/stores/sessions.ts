@@ -759,6 +759,39 @@ export function projectSessionTree(
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
+/**
+ * A sidebar group's tree from its own sessions, `projectGroupSummaries`' list: what
+ * `projectSessionTree` or `sessionTree` give for a record of just those sessions, without indexing
+ * them first, since that list changes with every update of one of them.
+ */
+export function groupSessionTree(
+  summaries: readonly SessionSummary[],
+  project: Project | null,
+  hostId: string | null,
+  allProjects?: readonly Project[],
+): SessionNode[] {
+  if (
+    project &&
+    (projectFolders(project).length !== 1 || summaries.some((s) => s.projectOwner === project.path))
+  ) {
+    return projectSessionTree(
+      Object.fromEntries(summaries.map((s) => [s.id, s])),
+      project,
+      allProjects,
+    )
+  }
+  const ids = new Set(summaries.map((s) => s.id))
+  const path = project?.path ?? null
+  return buildTree(
+    ids,
+    summaries,
+    path === null
+      ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
+      : (s) => listedOrigin(s) && s.projectPath === path,
+    (s) => !s.pinnedAt && !s.archivedAt,
+  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+}
+
 /** The pinned sessions across the projects as trees, in the order they were pinned. */
 export function pinnedTree(byId: Record<string, SessionSummary>): SessionNode[] {
   const index = indexOf(byId)
@@ -795,13 +828,45 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
 }
 
 /** Every top-level session on any host that is not archived, as trees, pinned ones included. */
-export function liveTree(byId: Record<string, SessionSummary>): SessionNode[] {
-  return buildTree(
+const liveTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
+
+/** Built once for each version of the sessions, which several views read on every update. */
+export function liveTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
+  let tree = liveTrees.get(byId)
+  if (!tree) {
+    tree = buildTree(
+      byId,
+      Object.values(byId),
+      (s) => listedOrigin(s),
+      (s) => !s.archivedAt,
+    )
+    liveTrees.set(byId, tree)
+  }
+  return tree
+}
+
+const botTrees = new WeakMap<Record<string, SessionSummary>, Map<string, SessionNode[]>>()
+
+/**
+ * Each Bot's work sessions on any host as trees, the latest first, by the Bot's id; they hang
+ * under the Bot in the sidebar instead of under a project.
+ */
+export function botWorkTrees(byId: Record<string, SessionSummary>): Map<string, SessionNode[]> {
+  let cached = botTrees.get(byId)
+  if (cached) return cached
+  cached = new Map()
+  const nodes = buildTree(
     byId,
     Object.values(byId),
-    (s) => listedOrigin(s),
-    (s) => !s.archivedAt,
-  )
+    (s) => s.origin === 'bot_work' || s.origin === 'subagent' || listedOrigin(s),
+    (s) => s.origin === 'bot_work' && !!s.bot,
+  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+  for (const node of nodes) {
+    const botId = node.summary.bot!.botId
+    cached.set(botId, [...(cached.get(botId) ?? []), node])
+  }
+  botTrees.set(byId, cached)
+  return cached
 }
 
 /** Whether the session is a pinned top-level session not archived, or one of its sub-sessions. */
@@ -879,16 +944,17 @@ export function archivedBotMainSessions(
 }
 
 function buildTree(
-  byId: Record<string, SessionSummary>,
+  byId: Record<string, SessionSummary> | Set<string>,
   candidates: readonly SessionSummary[],
   within: (s: SessionSummary) => boolean,
   rootKept: (s: SessionSummary) => boolean,
 ): SessionNode[] {
+  const listed = byId instanceof Set ? (id: string) => byId.has(id) : (id: string) => !!byId[id]
   const children = new Map<string, SessionSummary[]>()
   const roots: SessionSummary[] = []
   for (const s of candidates) {
     if (!within(s) || s.archivedAt) continue
-    if (s.parentId && byId[s.parentId]) {
+    if (s.parentId && listed(s.parentId)) {
       const list = children.get(s.parentId) ?? []
       list.push(s)
       children.set(s.parentId, list)

@@ -32,6 +32,8 @@ export interface MarketKeysPush {
   agentEnv: Record<string, Record<string, string>>
   /** The secrets the plugins declare, by plugin id then key; only that plugin's script reads one. */
   pluginSecrets: Record<string, Record<string, string>>
+  /** The secrets of Bots' webhook entries, by entry id, left out with none; they check calls alone. */
+  botWebhookSecrets?: Record<string, string>
   /** The key that seals the backups of agents' MCP files, once one was asked for. */
   backupKey?: string
 }
@@ -46,6 +48,9 @@ const MAX_INPUT_NAME = 128
 const MAX_INPUTS = 64
 /** The most plugins that may keep secrets. */
 const MAX_SECRET_PLUGINS = 1000
+/** The most webhook entries whose secrets may be kept. */
+const MAX_WEBHOOK_SECRETS = 2000
+const WEBHOOK_ID = /^[A-Za-z0-9_-]{16,64}$/
 const MAX_SEALED_CHARS = 64 * 1024 * 1024
 /** The most a server's OAuth sign-in may hold, in UTF-8 bytes. */
 export const MAX_OAUTH_BYTES = 64 * 1024
@@ -75,6 +80,7 @@ interface Contents {
   oauth: Map<string, string>
   agentEnv: Map<string, Map<string, string>>
   pluginSecrets: Keys
+  botWebhookSecrets: Map<string, string>
   backupKey: string | null
 }
 
@@ -160,6 +166,19 @@ function isOAuthState(value: unknown): value is string {
   }
 }
 
+function parseWebhookSecrets(raw: unknown): Map<string, string> | null {
+  if (!isRecord(raw)) return null
+  const entries = Object.entries(raw)
+  if (entries.length > MAX_WEBHOOK_SECRETS) return null
+  const secrets = new Map<string, string>()
+  for (const [id, secret] of entries) {
+    if (!WEBHOOK_ID.test(id) || typeof secret !== 'string') return null
+    if (secret.length === 0 || Buffer.byteLength(secret, 'utf8') > MAX_KEY_BYTES) return null
+    secrets.set(id, secret)
+  }
+  return secrets
+}
+
 function parseOAuth(raw: unknown): Map<string, string> | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
@@ -182,6 +201,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         oauth: new Map(),
         agentEnv: new Map(),
         pluginSecrets: new Map(),
+        botWebhookSecrets: new Map(),
         backupKey: null,
       }
     )
@@ -193,6 +213,8 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
   // Added within version 3: a file without it holds none.
   const pluginSecrets =
     raw.pluginSecrets === undefined ? new Map() : parseValues(raw.pluginSecrets, MAX_SECRET_PLUGINS)
+  const botWebhookSecrets =
+    raw.botWebhookSecrets === undefined ? new Map() : parseWebhookSecrets(raw.botWebhookSecrets)
   // Added within version 3 as well: 32 bytes in base64.
   const backupKey = raw.backupKey === undefined ? null : raw.backupKey
   if (backupKey !== null && !isBackupKey(backupKey)) return null
@@ -200,7 +222,8 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
     keys &&
     oauth &&
     agentEnv &&
-    pluginSecrets && { keys, oauth, agentEnv, pluginSecrets, backupKey }
+    pluginSecrets &&
+    botWebhookSecrets && { keys, oauth, agentEnv, pluginSecrets, botWebhookSecrets, backupKey }
   )
 }
 
@@ -215,6 +238,7 @@ function contentsObject({
   oauth,
   agentEnv,
   pluginSecrets,
+  botWebhookSecrets,
   backupKey,
 }: Contents): MarketKeysPush {
   return {
@@ -222,6 +246,9 @@ function contentsObject({
     oauth: Object.fromEntries(oauth),
     agentEnv: toObject(agentEnv),
     pluginSecrets: toObject(pluginSecrets),
+    ...(botWebhookSecrets.size > 0
+      ? { botWebhookSecrets: Object.fromEntries(botWebhookSecrets) }
+      : {}),
     ...(backupKey ? { backupKey } : {}),
   }
 }
@@ -242,10 +269,17 @@ function toObject(keys: Keys): MarketKeyValues {
  * of a server that is gone or no longer signs in with OAuth.
  */
 function pruned(
-  { keys, oauth, agentEnv, pluginSecrets, backupKey }: Contents,
+  { keys, oauth, agentEnv, pluginSecrets, botWebhookSecrets, backupKey }: Contents,
   servers: readonly MarketServer[],
 ): Contents {
-  const next: Contents = { keys: new Map(), oauth: new Map(), agentEnv, pluginSecrets, backupKey }
+  const next: Contents = {
+    keys: new Map(),
+    oauth: new Map(),
+    agentEnv,
+    pluginSecrets,
+    botWebhookSecrets,
+    backupKey,
+  }
   for (const server of servers) {
     const inputs = keys.get(server.id)
     if (inputs) {
@@ -342,6 +376,7 @@ export class MarketKeys {
       oauth: new Map(),
       agentEnv: new Map(),
       pluginSecrets: new Map(),
+      botWebhookSecrets: new Map(),
       backupKey: null,
     }
     let readOnly: ReadOnly | null = null
@@ -496,6 +531,32 @@ export class MarketKeys {
     })
   }
 
+  /**
+   * Keeps or, with a null value, clears the secret of a Bot's webhook entry. Settles once the file
+   * holds the change; a clearing is used at once.
+   */
+  async setBotWebhookSecret(entryId: unknown, value: unknown): Promise<void> {
+    if (typeof entryId !== 'string' || !WEBHOOK_ID.test(entryId)) {
+      throw invalid('Not a webhook entry')
+    }
+    if (value !== null && typeof value !== 'string') throw invalid('A secret is a text')
+    await this.run(async () => {
+      if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+      const botWebhookSecrets = new Map(this.contents.botWebhookSecrets)
+      if (value === null) {
+        if (!botWebhookSecrets.delete(entryId)) return
+      } else {
+        const problem = valueProblem(value, false)
+        if (problem) throw invalid(valueProblemText(problem, entryId))
+        if (!botWebhookSecrets.has(entryId) && botWebhookSecrets.size >= MAX_WEBHOOK_SECRETS) {
+          throw invalid('Too many webhook entries keep secrets')
+        }
+        botWebhookSecrets.set(entryId, value)
+      }
+      await this.commit({ ...this.contents, botWebhookSecrets }, value !== null)
+    })
+  }
+
   /** Everything the agent host is sent: the values, and every OAuth sign-in. */
   contentsForHost(): MarketKeysPush {
     return contentsObject(this.contents)
@@ -638,6 +699,7 @@ export class MarketKeys {
       contents.oauth.size === 0 &&
       contents.agentEnv.size === 0 &&
       contents.pluginSecrets.size === 0 &&
+      contents.botWebhookSecrets.size === 0 &&
       contents.backupKey === null
     ) {
       await rm(file, { force: true })

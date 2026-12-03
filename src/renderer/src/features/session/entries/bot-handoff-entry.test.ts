@@ -1,5 +1,5 @@
 // Verifies BotHandoffEntry rendering and button actions across legacy, dispatched,
-// completed, and failed states.
+// completed, and failed states; the result goes back to the session without a button.
 
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -197,7 +197,7 @@ describe('BotHandoffEntry (#3214)', () => {
     expect(html).toContain('Queued')
   })
 
-  it('shows the final conclusion and forwards that exact conclusion to the current session agent', async () => {
+  it('shows the final conclusion with no button to forward it, since it goes back on its own', () => {
     const html = renderCard(
       makeEntry({
         status: 'completed',
@@ -217,22 +217,13 @@ describe('BotHandoffEntry (#3214)', () => {
     )
     expect(html).toContain('Ops Bot replied')
     expect(html).toContain('Final fix verified: all 42 auth tests pass.')
-    expect(html).toContain('Send summary to current Agent')
     expect(html).toContain('Open session')
-
-    const sendBtn = state.buttons.find((b) => b.label === 'Send summary to current Agent')
-    expect(sendBtn).toBeDefined()
-    sendBtn?.onClick?.()
-    await Promise.resolve()
-    expect(state.hostRpc).toHaveBeenCalledWith('sessions.queue', {
-      sessionId: 'user-sess-1',
-      content: [
-        {
-          type: 'text',
-          text: '[Report from Bot Ops Bot (@ops)]\nFinal fix verified: all 42 auth tests pass.',
-        },
-      ],
-    })
+    expect(html).not.toContain('Send summary to current Agent')
+    expect(state.buttons.map((b) => b.label)).toEqual(['Open Bot', 'Open session'])
+    for (const button of state.buttons) button.onClick?.()
+    expect(state.hostRpc).not.toHaveBeenCalled()
+    expect(state.openBot).toHaveBeenCalledWith('bot-aabbcc112233')
+    expect(state.openSession).toHaveBeenCalledWith('work-1', '/Users/dev/app')
   })
 
   it('shows clear failure reason without a misleading Send summary button when failed', () => {

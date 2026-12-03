@@ -1619,7 +1619,7 @@ describe('Composer empty-box Cmd/Ctrl+Enter queue sendNow interaction (#3005)', 
   })
 })
 
-describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, and editor routing (#3005, #3183)', () => {
+describe('QueueStack sendNow eligibility, shortcut tooltip, and editor routing (#3005, #3183)', () => {
   it('shows Send now on all non-empty queued items including child reports, hides it on empty items, and places the shortcut hint only on the first shortcut-eligible entry', async () => {
     const { container } = installFakeDom()
     mountedRoot = createRoot(container as unknown as Element)
@@ -1633,6 +1633,9 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, an
       mountedRoot!.render(
         createElement(QueueStack, {
           session: makeSession({ queue: [report, userA, userB, empty] }),
+          open: true,
+          onOpenChange: vi.fn(),
+          error: null,
           onError,
         }),
       )
@@ -1698,6 +1701,9 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, an
       mountedRoot!.render(
         createElement(QueueStack, {
           session: makeSession({ queue: reports }),
+          open: true,
+          onOpenChange: vi.fn(),
+          error: null,
           onError,
         }),
       )
@@ -1716,84 +1722,6 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, an
       sessionId: 'sess-1',
       itemId: 'rep-3',
     })
-  })
-
-  it('keeps folded document-flow margin stable while expanding the queue as an upward overlay', () => {
-    const cases = [
-      { count: 1, foldedRise: 0, openRise: 0 },
-      { count: 2, foldedRise: 6, openRise: 34 },
-      { count: 3, foldedRise: 12, openRise: 68 },
-      { count: 4, foldedRise: 12, openRise: 74 },
-      { count: 5, foldedRise: 12, openRise: 80 },
-      { count: 6, foldedRise: 12, openRise: 86 },
-      { count: 10, foldedRise: 12, openRise: 86 },
-    ]
-
-    for (const { count, foldedRise, openRise } of cases) {
-      const { container } = installFakeDom()
-      const root = createRoot(container as unknown as Element)
-      mountedRoot = root
-      const onError = vi.fn()
-      const queue = Array.from({ length: count }, (_, idx) => makeReportItem(`rep-${idx + 1}`))
-
-      flushSync(() => {
-        root.render(
-          createElement(QueueStack, {
-            session: makeSession({ queue }),
-            onError,
-          }),
-        )
-      })
-
-      const region = container.find((el) => el.getAttribute('role') === 'region')
-      expect(region).not.toBeNull()
-
-      const maxUpwardOffset = () => {
-        const cards = region!.findAll((el) =>
-          (el.getAttribute('class') ?? '').includes('kettu-queue__card'),
-        )
-        return Math.max(
-          ...cards.map((card) => {
-            const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(
-              String(card.style.transform ?? ''),
-            )
-            return match ? -Number(match[1]) || 0 : 0
-          }),
-        )
-      }
-
-      // Folded: --folded-rise matches resting peek cards and --open-rise precomputes overlay reach.
-      expect(region!.style['--folded-rise']).toBe(`${foldedRise}px`)
-      expect(region!.style['--open-rise']).toBe(`${openRise}px`)
-      expect(maxUpwardOffset()).toBe(foldedRise)
-
-      // Opening via focus fans cards upward without altering the folded layout margin variable.
-      const firstCard = region!.find((el) =>
-        (el.getAttribute('class') ?? '').includes('kettu-queue__card'),
-      )
-      flushSync(() => {
-        firstCard!.dispatchEvent({ type: 'focusin' })
-      })
-      expect(region!.getAttribute('data-open')).toBe('true')
-      expect(region!.style['--folded-rise']).toBe(`${foldedRise}px`)
-      expect(region!.style['--open-rise']).toBe(`${openRise}px`)
-      expect(maxUpwardOffset()).toBe(openRise)
-
-      flushSync(() => root.unmount())
-      mountedRoot = null
-    }
-
-    // Verify CSS contract keeps flow margin fixed to --folded-rise while the open overlay lifts above
-    // SessionLiveDock (z-index: 5) and stays tucked behind Composer (z-index: 10).
-    const affectCss = readFileSync(join(import.meta.dirname, '../../styles/affect.css'), 'utf8')
-    const queueBlock = /\.kettu-queue\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
-    const openBlock = /\.kettu-queue\[data-open\]\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
-    const openBeforeBlock =
-      /\.kettu-queue\[data-open\]::before\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
-    expect(queueBlock).toContain('margin: var(--folded-rise, 0px) 14px -26px;')
-    expect(queueBlock).not.toContain('margin-top')
-    expect(openBlock).toContain('z-index: 8;')
-    expect(openBeforeBlock).toContain('height: calc(100% + var(--open-rise, 0px));')
   })
 
   it('routes Mod+Enter through ComposerEditor domEventHandlers at Prec.highest before CodeMirror keymap', () => {

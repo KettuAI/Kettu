@@ -32,6 +32,7 @@ import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
 import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
+import { useArtifactDrop } from './artifact-drop'
 import { AttachmentTray } from './attachment-tray'
 import { attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
@@ -193,6 +194,7 @@ export function PromptBox({
   // The highlighted row, for the list `list` names.
   const [highlight, setHighlight] = useState({ list: '', index: 0 })
   const group = useRef<HTMLDivElement>(null)
+  useArtifactDrop(group, draft, hostId, disabled)
   const popup = useRef<HTMLDivElement>(null)
   const listId = useId()
   const projects = useProjectsStore((s) => s.projects)
@@ -308,7 +310,9 @@ export function PromptBox({
     () => ({ ...files, bots: botRows, browserTabs, plugins }),
     [files, botRows, browserTabs, plugins],
   )
-  const filesReady = !!files.files && !(files.files.error && !files.files.paths.length)
+  const filesReady =
+    !!files.files &&
+    !(files.files.error && !files.files.paths.length && !files.files.folders.length)
   // With nothing typed it shows the files the session used and how many there are to search;
   // typed, only while something matches. With no project it says to choose one. Browser tabs and
   // what a plugin offers open it too, but a plugin still searching never does.
@@ -714,7 +718,7 @@ export function PromptBox({
                     ? (hashListing.repos?.length ?? 0) > 1
                       ? 'w-[440px] max-w-(--available-width)'
                       : 'w-96 max-w-(--available-width)'
-                    : 'w-85 max-w-(--available-width)',
+                    : 'w-[540px] max-w-(--available-width)',
               )}
             >
               {hashListing ? (

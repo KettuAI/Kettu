@@ -844,9 +844,6 @@
   "queue": {
     "label": "排队中的消息：{{count}} 条",
     "paused": "已暂停",
-    "position": "{{number}} / {{count}}",
-    "previous": "上一条排队消息",
-    "following": "下一条排队消息",
     "resume": "继续",
     "attachment": "附件",
     "from": "来自 {{device}}",
@@ -858,10 +855,19 @@
     "stopAndSend": "停止本轮，接着发送这条消息",
     "edit": "在输入框中编辑",
     "remove": "移除",
-    "count_other": "{{count}} 条排队",
-    "title": "排队",
-    "collapse": "收起队列",
-    "comments_other": "{{count}} 条评论 · {{text}}"
+    "comments_other": "{{count}} 条评论 · {{text}}",
+    "more_other": "还有 {{count}} 条",
+    "header_other": "排队 {{count}} 条",
+    "headerNote": "这一轮结束后从上往下依次发出",
+    "headerPaused": "已暂停，点继续后从上往下依次发出",
+    "next": "下一条",
+    "hide": "收起",
+    "removeAll": "全部移除",
+    "removeAllAsk_other": "移除全部 {{count}} 条排队的消息？",
+    "removeAllNote": "移除后不能恢复",
+    "above_other": "上面还有 {{count}} 条",
+    "below_other": "下面还有 {{count}} 条",
+    "commentsTag_other": "{{count}} 条评论"
   },
   "agentStart": {
     "installing": "正在安装 {{agent}}…",
@@ -1120,7 +1126,7 @@
     "workflow": {
       "label": "工作流",
       "chat": "对话",
-      "chatHint": "和一个智能体对话，和普通会话一样",
+      "chatHint": "一个智能体，一段对话",
       "heading": "工作流",
       "unreadableHint": "文件读不出来",
       "blocked": {
@@ -1136,7 +1142,8 @@
       "stepAgents": "工作流的步骤只能由 Claude Code、Codex 和 Pi 的智能体来做：请选其中一个。",
       "previewFoot": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
       "previewFootAuto": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
-      "heroTitle": "用工作流推进一条完整需求",
+      "workflowHint": "智能体分步推进，关键处等你确认",
+      "needsProject": "工作流要在项目里运行，请先选一个项目",
       "modeSwitch": "发起方式",
       "promptPlaceholder": "描述你的需求，将按下方「{{name}}」流程图分步推进…",
       "aiPromptPlaceholder": "描述你的目标与约束，Agent 将优先匹配市场 Schema 或为你生成流程图…",
@@ -1221,14 +1228,11 @@
     "stopped": "{{agent}} 已停止",
     "couldNotContinue": "{{agent}} 无法继续此会话。",
     "signInToContinue": "登录 {{agent}} 以继续",
-    "historyStays": "历史记录会保留在这里，会话会从中断的地方继续。",
     "accountMoved": "{{agent}} 用不了这个账号",
     "openHarness": "打开 {{name}}",
     "signIn": "登录…",
     "agentRemoved": "{{agent}} 已移除",
-    "agentRemovedBody": "历史仍留在这里。可以在输入框里选另一个智能体接着做，或重新添加这个智能体。",
     "agentTurnedOff": "{{agent}} 已停用",
-    "agentTurnedOffBody": "历史仍留在这里。到设置里启用这个智能体，或在输入框里选另一个智能体接着做。",
     "openAgent": "打开智能体",
     "archivedComposer": "这个会话已归档，不能再发消息。",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
@@ -1242,8 +1246,8 @@
       "titleUpdate": "应用更新重启时已中断",
       "titleRestart": "应用重启时已中断",
       "titleCrash": "Kettu 异常退出时已中断",
-      "body": "该会话在 Kettu 退出前仍在运行。确认当前进度后，可点击继续执行。",
-      "bodyWaiting": "该会话在 Kettu 退出前正在等待你的确认或输入。检查上下文后可继续执行或直接回复。",
+      "note": "确认进度后再继续执行",
+      "noteWaiting": "退出前在等你确认或输入",
       "continue": "继续执行",
       "continuing": "正在继续…",
       "dismiss": "忽略"
@@ -1335,22 +1339,12 @@
       "noText": "没有文字",
       "matches_other": "{{count}} 处",
       "copyPrompt": "复制提示词",
-      "copiedPrompt": "已复制提示词"
-    },
-    "promptJump": {
-      "title": "跳转到提问",
-      "railLabel_other": "提问跳转目录，共 {{count}} 轮",
-      "tickLabel": "跳转到第 #{{index}} 轮：{{preview}}",
-      "filterPlaceholder": "筛选提问…",
-      "filterLabel": "筛选提问",
-      "clearFilter": "清空筛选",
-      "close": "关闭",
-      "turnCount_other": "{{count}} 轮",
-      "filteredCount": "{{matched}} / {{total}}",
-      "empty": "没有匹配的提问",
+      "copiedPrompt": "已复制提示词",
+      "filter": "筛选消息",
+      "filterCount": "{{matched}}/{{total}}",
+      "noMatch": "没有消息包含“{{query}}”",
       "running": "运行中",
-      "attachmentOnly_other": "{{count}} 个附件",
-      "noText": "无文字提问"
+      "loading": "加载中"
     },
     "jump": {
       "label": "跳到最新",
@@ -1710,8 +1704,9 @@
     "failedWaits": "第一条消息会等工作树准备好再发给智能体。",
     "retry": "重试",
     "skip": "跳过并继续",
-    "missing": "工作树的文件夹在 Kettu 之外被删掉了。发下一条消息时会按分支 <branch/> 重建。",
-    "removed": "工作树的文件夹已删除。发下一条消息时会按分支 <branch/> 重建。",
+    "missingTitle": "工作树的文件夹在 Kettu 之外被删掉了",
+    "removedTitle": "工作树的文件夹已删除",
+    "recreate": "下一条消息会按分支 <branch/> 重建",
     "gone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "agentWorktree": "在自己的工作树 <branch/> 里工作过",
     "agentWorktreeUnnamed": "在自己的工作树里工作过",
@@ -2431,5 +2426,13 @@
       "unverifiedBody": "请先在「设置 › SSH 服务器」中测试并信任 {{host}} 的主机指纹，智能体才能发起连接。",
       "openSettings": "打开设置"
     }
+  },
+  "stateRow": {
+    "details": "详情",
+    "hide": "收起",
+    "signInNote": "历史记录会保留",
+    "removedNote": "换一个智能体接着做，或重新添加它",
+    "offNote": "启用它，或换一个智能体接着做",
+    "actionFailed": "操作没有完成"
   }
 }

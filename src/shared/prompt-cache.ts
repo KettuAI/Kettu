@@ -120,6 +120,11 @@ function isClaudeModel(model: string): boolean {
   return /^(?:[^/]+\/)?claude-/i.test(model)
 }
 
+/** Built-in Claude Code model aliases (e.g. "default", "opus", "sonnet[1m]"). */
+function isClaudeCodeAlias(model: string): boolean {
+  return /^(?:default|opus|sonnet|haiku|fable|opusplan)(?:\[[^\]]*\])?$/i.test(model)
+}
+
 export interface CacheExpiry {
   lastRequestAt: number
   /** How long the cache lasts after a request, or null when nothing says. */
@@ -149,10 +154,13 @@ export function endingWindow(ttl: number): number {
 }
 
 /**
- * The provider whose retention applies. codex-acp reports a model provider other than OpenAI as a
- * gateway account, and Bedrock as an external one, so Codex is OpenAI only on a ChatGPT account
- * or an OpenAI API key. Antigravity runs Claude models on Anthropic's prompt cache; Gemini uses
- * implicit server-managed caching with no fixed TTL. OpenCode names the provider in the model.
+ * The provider whose retention applies. Claude Code runs on Anthropic's prompt cache unless
+ * pointed at a non-Claude model through a third-party gateway, so it falls back to Anthropic's
+ * documented minimum when the transcript has no explicit ephemeral TTL. codex-acp reports a model
+ * provider other than OpenAI as a gateway account, and Bedrock as an external one, so Codex is
+ * OpenAI only on a ChatGPT account or an OpenAI API key. Antigravity runs Claude models on
+ * Anthropic's prompt cache; Gemini uses implicit server-managed caching with no fixed TTL.
+ * OpenCode names the provider in the model.
  */
 function providerOf(
   agentId: AgentId,
@@ -160,6 +168,9 @@ function providerOf(
   account: AgentAccount | null,
 ): string | null {
   const harness = harnessOf(agentId)
+  if (harness === 'claude-code') {
+    return model === null || isClaudeModel(model) || isClaudeCodeAlias(model) ? 'anthropic' : null
+  }
   if (harness === 'codex') {
     return account?.kind === 'account' || account?.kind === 'api_key' ? 'openai' : null
   }

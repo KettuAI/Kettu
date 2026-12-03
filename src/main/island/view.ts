@@ -11,6 +11,7 @@ import {
   type SessionActivity,
   type SessionSummary,
 } from '@shared/agent-host'
+import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
@@ -561,7 +562,7 @@ function buildRow(
     sessionId: summary.id,
     host: state.host,
     parent,
-    title: summary.title ?? '',
+    title: botSessionTitle(summary.bot, summary.title ?? ''),
     project: summary.scratch ? '' : basename(summary.projectPath),
     agent: {
       id: summary.agentId,

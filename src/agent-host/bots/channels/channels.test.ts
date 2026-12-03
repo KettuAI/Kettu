@@ -26,11 +26,7 @@ function makeBot(id: string, handle: string, overrides: Partial<Bot> = {}): Bot 
     agentId: 'fake-agent',
     model: null,
     effort: null,
-    authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
-    unassignedTargetPolicy: 'ask',
-    targetMode: 'local',
-    targets: [],
-    scope: { level: 'commands', web: true },
+    grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
     limits: { ...DEFAULT_BOT_LIMITS },
     paused: false,
     mainSessionId: null,
@@ -70,6 +66,7 @@ describe('Plugin-driven BotChannelManager', () => {
   let bots: Bot[] = []
   let deliveredEvents: { pluginId: string; trigger: string; event: string; payload: unknown }[] = []
   let inboundMessages: ChannelInboundMessage[] = []
+  let newTopics: string[] = []
   let broadcasts: BotChannelView[][] = []
   let manager: BotChannelManager
 
@@ -108,6 +105,7 @@ describe('Plugin-driven BotChannelManager', () => {
     ]
     deliveredEvents = []
     inboundMessages = []
+    newTopics = []
     broadcasts = []
 
     const transport: BotChannelPluginTransport = {
@@ -130,6 +128,9 @@ describe('Plugin-driven BotChannelManager', () => {
       },
       onStatusCommand: (botId) => `status:${botId}`,
       onStopCommand: async (botId) => `stopped:${botId}`,
+      onNewTopicCommand: async (botId) => {
+        newTopics.push(botId)
+      },
       onChannelsChanged: (list) => broadcasts.push(list),
       log: () => {},
     })
@@ -160,6 +161,45 @@ describe('Plugin-driven BotChannelManager', () => {
         (e) => e.pluginId === 'p111111111111' && e.event === PLUGIN_BOT_CHANNEL_EVENTS.stop,
       ),
     ).toBe(true)
+  })
+
+  it("starts a new topic on /new only from a paired owner's direct chat", async () => {
+    const key = botChannelKey('p111111111111', 'telegram')
+    await manager.configureChannel(key, { enabled: true, defaultBotId: 'bot-dev' })
+    const pair = manager.startPairing(key)
+    const base = { channel: 'telegram', chatId: 'chat-1', senderId: 'user-42', senderLabel: 'A' }
+    await manager.handlePluginInbound('p111111111111', {
+      ...base,
+      dedupId: 'n-1',
+      isDirect: true,
+      text: `/pair ${pair.code}`,
+    })
+
+    const group = await manager.handlePluginInbound('p111111111111', {
+      ...base,
+      dedupId: 'n-2',
+      isDirect: false,
+      text: '/new',
+    })
+    expect(group.accepted).toBe(false)
+    expect(newTopics).toEqual([])
+
+    const direct = await manager.handlePluginInbound('p111111111111', {
+      ...base,
+      dedupId: 'n-3',
+      isDirect: true,
+      text: '/new',
+    })
+    expect(direct).toEqual({ accepted: true, action: 'command', botId: 'bot-dev' })
+    const addressed = await manager.handlePluginInbound('p111111111111', {
+      ...base,
+      dedupId: 'n-4',
+      isDirect: true,
+      text: '@reviewer /new',
+    })
+    expect(addressed).toMatchObject({ accepted: true, botId: 'bot-rev' })
+    expect(newTopics).toEqual(['bot-dev', 'bot-rev'])
+    expect(inboundMessages).toEqual([])
   })
 
   it('enforces shared /pair binding across all Bots and routes by @handle, /handle or defaultBotId', async () => {

@@ -3,7 +3,14 @@
 // version, since a version never changes; the slides themselves are drawn only in the page.
 
 import { useEffect, useState } from 'react'
-import { DECK_PALETTES, parseDeck, slideSize, type Deck, type Slide } from '@shared/artifact-slides'
+import {
+  DECK_PALETTES,
+  parseDeck,
+  slideSize,
+  slideTitleText,
+  type Deck,
+  type Slide,
+} from '@shared/artifact-slides'
 import type { CommentAnchor } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { snippet } from '@shared/artifact-runtime/page-messages'
@@ -28,8 +35,7 @@ export interface DeckOutline {
 
 /** A slide's title as the Slides card and the Grid name it: its title, or its first words. */
 function titleOf(slide: Slide): string | null {
-  const words =
-    'title' in slide && slide.title ? slide.title : slide.layout === 'quote' ? slide.quote : null
+  const words = slideTitleText(slide) ?? (slide.layout === 'quote' ? slide.quote : null)
   const line = words?.replace(/\s+/g, ' ').trim()
   return line ? line : null
 }

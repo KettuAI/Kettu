@@ -53,7 +53,25 @@ describe('Settings device formatting consistency', () => {
         kind: 'desktop',
         model: '',
         platform: 'Windows 10.0.26100',
-        expected: 'Desktop app · Windows 10.0.26100',
+        expected: 'Desktop app · Windows 11 (26100)',
+      },
+      {
+        kind: 'desktop',
+        model: 'Surface Laptop',
+        platform: 'Windows 10.0.26300 (x64)',
+        expected: 'Desktop app · Surface Laptop · Windows 11 (26300, x64)',
+      },
+      {
+        kind: 'desktop',
+        model: '',
+        platform: 'Windows 10.0.19045',
+        expected: 'Desktop app · Windows 10 (19045)',
+      },
+      {
+        kind: 'desktop',
+        model: '',
+        platform: 'Windows 11 (26300)',
+        expected: 'Desktop app · Windows 11 (26300)',
       },
       { kind: 'web', model: 'Safari', platform: 'iPhone', expected: 'Web · Safari · iOS' },
       { kind: 'web', model: 'Chrome', platform: 'Mac', expected: 'Web · Chrome · macOS' },
@@ -78,6 +96,8 @@ describe('Settings device formatting consistency', () => {
     expect(systemLogoOf('macOS 27.0.1')).toBe('apple')
     expect(systemLogoOf('darwin')).toBe('apple')
     expect(systemLogoOf('Windows 10.0.26100')).toBe('windows')
+    expect(systemLogoOf('Windows 11 (26300)')).toBe('windows')
+    expect(systemLogoOf('Windows 10 (19045)')).toBe('windows')
     expect(systemLogoOf('win32')).toBe('windows')
     expect(systemLogoOf('Android 15')).toBe('android')
     expect(systemLogoOf('android 15')).toBe('android')

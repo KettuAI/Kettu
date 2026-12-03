@@ -8,17 +8,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { AlertCircleIcon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
-import { Button } from '@renderer/components/ui/button'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
-import { HarnessPageButton } from '@renderer/features/agents/fix-button'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { FloatingBoardRail } from '@renderer/features/board/board-pane'
@@ -42,7 +37,6 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
-import { AccountMovedAlert } from '@renderer/features/agents/moved-accounts'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { ensureFiles, ensureFreshFiles } from '@renderer/stores/files'
@@ -72,12 +66,18 @@ import { useFileDrop } from './attachments/use-file-drop'
 import { Composer } from './composer/composer'
 import { readDraft } from './composer/drafts'
 import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
-import { InterruptedBanner } from './interrupted-banner'
+import { InterruptedRow } from './interrupted-row'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
-import { QueueStack } from './queue-stack'
 import { SessionHeader } from './session-header'
-import { SessionLiveDock } from './session-live-dock'
+import {
+  AccountMovedRow,
+  ActionErrorRow,
+  AgentGoneRow,
+  FailedRow,
+  SignInRow,
+} from './session-state-row'
+import { ComposerTray } from './composer-tray'
 import { isSessionOverlayOpen } from './session-overlay'
 import {
   ArchivedComposer,
@@ -86,7 +86,6 @@ import {
   ComposerPlaceholder,
   FailedState,
   HostAway,
-  InstallCopyButton,
   StartingAgent,
   ThreadSkeleton,
 } from './session-states'
@@ -103,28 +102,35 @@ import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
   sessionId,
-  hideHeader = false,
+  header,
   archivedBar,
+  awayBar,
 }: {
   sessionId: string
-  /** Omits the standalone SessionHeader when embedded inside a host view such as BotWorkbench. */
-  hideHeader?: boolean
+  /** A top bar of the page that holds the session, such as a Bot's, in place of its own. */
+  header?: ReactNode
   /** Optional custom footer replacing the default ArchivedComposer when viewing archived sessions. */
   archivedBar?: ReactNode
+  /** What the composer's place says while the session's host is offline, in place of the default. */
+  awayBar?: ReactNode
 }) {
   const summary = useSessionsStore((s) => s.byId[sessionId])
   if (!summary) return null
-  return <SessionBody summary={summary} hideHeader={hideHeader} archivedBar={archivedBar} />
+  return (
+    <SessionBody summary={summary} header={header} archivedBar={archivedBar} awayBar={awayBar} />
+  )
 }
 
 function SessionBody({
   summary,
-  hideHeader,
+  header,
   archivedBar,
+  awayBar,
 }: {
   summary: SessionSummary
-  hideHeader: boolean
+  header?: ReactNode
   archivedBar?: ReactNode
+  awayBar?: ReactNode
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
@@ -176,8 +182,6 @@ function SessionBody({
   const folder = sessionFolder(summary)
 
   const [actionError, setActionError] = useState<string | null>(null)
-  // A queued message's failed action; the stack clears it with its next action or its last item.
-  const [queueError, setQueueError] = useState<string | null>(null)
   const gutter = useScrollbarGutter()
   const status = session?.status ?? summary.status
   // Idle-waiting on background tasks keeps the underlying prompt open, but the thread and
@@ -214,6 +218,69 @@ function SessionBody({
     session && !archived && !isSubagent ? sessionId : null,
     status === 'starting',
   )
+
+  // Where the session takes a message, its state is the composer tray's top row.
+  const takesMessages =
+    !away &&
+    !isSubagent &&
+    !sessionIsArchived &&
+    !archivedProject &&
+    summary.worktree?.state !== 'gone' &&
+    !!session
+  // One state at a time, the one that most stands in the way first.
+  const stateRow =
+    session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
+      <AccountMovedRow
+        agent={name}
+        to={movedToName ?? movedTo}
+        message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
+        error={actionError}
+        onRetry={isSubagent || agentRemoved ? undefined : retry}
+        onOpen={() => {
+          openHostSettings(hostId)
+          openHarnessSettings(movedTo)
+        }}
+      />
+    ) : session && status === 'failed' ? (
+      <FailedRow
+        title={t('view.stopped', { agent: name })}
+        message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
+        detail={session.error?.detail}
+        error={actionError}
+        onRetry={isSubagent || agentRemoved ? undefined : retry}
+        missingCopy={missingCopy}
+        harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
+        report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}
+      />
+    ) : session && status === 'auth_required' && !empty && !agentRemoved ? (
+      <SignInRow
+        agent={name}
+        error={actionError}
+        onRetry={isSubagent ? undefined : retry}
+        onSignIn={() => openAgents(summary.agentId)}
+      />
+    ) : agentRemoved || agentOff ? (
+      <AgentGoneRow
+        agent={name}
+        removed={agentRemoved}
+        onOpen={() => openAgents(agentRemoved ? null : summary.agentId)}
+      />
+    ) : interrupted && !archived && !away && !isSubagent && !running && status !== 'starting' ? (
+      // The rows above win over this one, so only a gone worktree keeps it from continuing.
+      <InterruptedRow
+        sessionId={sessionId}
+        interrupted={interrupted}
+        canResume={summary.worktree?.state !== 'gone'}
+      />
+    ) : summary.worktree &&
+      !archived &&
+      !isSubagent &&
+      summary.worktree.state !== 'ready' &&
+      summary.worktree.state !== 'gone' ? (
+      <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
+    ) : actionError ? (
+      <ActionErrorRow error={actionError} onDismiss={() => setActionError(null)} />
+    ) : null
 
   let body
   if (!session && away) {
@@ -294,7 +361,7 @@ function SessionBody({
 
   const stageRef = useRef<HTMLDivElement>(null)
   const phone = usePhoneWindow()
-  const boardHost = !hideHeader && summary.origin !== 'subagent'
+  const boardHost = summary.origin !== 'subagent'
 
   const boardAvailable = useViewStore((s) => boardHost && isBoardFloatingNow(s, sessionId, phone))
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
@@ -596,7 +663,7 @@ function SessionBody({
         className="ks-session relative flex h-full min-h-0 flex-col"
         {...drop.handlers}
       >
-        {!hideHeader && <SessionHeader summary={summary} session={session} />}
+        {header ?? <SessionHeader summary={summary} session={session} />}
         <div
           ref={stageRef}
           className="ks-session-stage relative flex min-h-0 flex-1"
@@ -621,143 +688,17 @@ function SessionBody({
             >
               <div className="px-8 pb-6">
                 <div className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
-                  {session &&
-                  status === 'failed' &&
-                  movedTo &&
-                  agentStatus?.movedAccounts?.refused ? (
-                    <AccountMovedAlert
-                      agent={name}
-                      to={movedToName ?? movedTo}
-                      message={
-                        session.error?.message ?? t('view.couldNotContinue', { agent: name })
-                      }
-                      onRetry={isSubagent || agentRemoved ? undefined : retry}
-                      onOpen={() => {
-                        openHostSettings(hostId)
-                        openHarnessSettings(movedTo)
-                      }}
-                    />
-                  ) : session && status === 'failed' ? (
-                    <FailedState
-                      title={t('view.stopped', { agent: name })}
-                      message={
-                        session.error?.message ?? t('view.couldNotContinue', { agent: name })
-                      }
-                      detail={session.error?.detail}
-                      onRetry={isSubagent || agentRemoved ? undefined : retry}
-                      action={
-                        missingCopy ? (
-                          <InstallCopyButton missing={missingCopy} />
-                        ) : (
-                          harnessAtFault(agentStatus) && (
-                            <HarnessPageButton status={agentStatus} hostId={hostId} />
-                          )
-                        )
-                      }
-                      report={{
-                        hostId: otherHost?.id ?? null,
-                        sessionId,
-                        agentId: summary.agentId,
-                      }}
-                    />
-                  ) : null}
-                  {session && status === 'auth_required' && !empty && !agentRemoved && (
-                    <Alert variant="warning" className="has-data-[slot=alert-action]:pr-36">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-                      <AlertTitle>{t('view.signInToContinue', { agent: name })}</AlertTitle>
-                      <AlertDescription>{t('view.historyStays')}</AlertDescription>
-                      <AlertAction className="flex gap-1.5">
-                        {!isSubagent && (
-                          <Button size="xs" variant="outline" onClick={retry}>
-                            {t('common:actions.retry')}
-                          </Button>
-                        )}
-                        <Button size="xs" onClick={() => openAgents(summary.agentId)}>
-                          {t('view.signIn')}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
+                  {!takesMessages && stateRow && (
+                    <ComposerTray key={sessionId} alone state={stateRow} />
                   )}
-                  {agentRemoved && (
-                    <Alert variant="warning">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-                      <AlertTitle>{t('view.agentRemoved', { agent: name })}</AlertTitle>
-                      <AlertDescription>{t('view.agentRemovedBody')}</AlertDescription>
-                      <AlertAction>
-                        <Button size="xs" variant="outline" onClick={() => openAgents(null)}>
-                          {t('view.openAgents')}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
-                  )}
-                  {agentOff && !agentRemoved && (
-                    <Alert variant="warning">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-                      <AlertTitle>{t('view.agentTurnedOff', { agent: name })}</AlertTitle>
-                      <AlertDescription>{t('view.agentTurnedOffBody')}</AlertDescription>
-                      <AlertAction>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => openAgents(summary.agentId)}
-                        >
-                          {t('view.openAgent')}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
-                  )}
-                  {summary.worktree && !archived && summary.origin !== 'subagent' && (
-                    <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
-                  )}
-                  {interrupted &&
-                    !archived &&
-                    !away &&
-                    !isSubagent &&
-                    !running &&
-                    status !== 'starting' && (
-                      <InterruptedBanner
-                        sessionId={sessionId}
-                        interrupted={interrupted}
-                        canResume={
-                          !agentRemoved &&
-                          !agentOff &&
-                          summary.worktree?.state !== 'gone' &&
-                          status !== 'failed' &&
-                          status !== 'auth_required'
-                        }
-                      />
-                    )}
-                  {(actionError || queueError) && (
-                    <p role="alert" className="animate-in px-1 text-xs text-danger fade-in">
-                      {actionError ?? queueError}
-                    </p>
-                  )}
-                  <SessionLiveDock
-                    sessionId={sessionId}
-                    agentId={summary.agentId}
-                    hostId={hostId}
-                    computerView={session && computer ? (session.computer ?? null) : null}
-                    showSurfaces={!archived && !away && summary.origin !== 'subagent'}
-                    showBackground={
-                      !!session && !archived && !away && !running && !showFloatingBoard
-                    }
-                    onError={setQueueError}
-                  />
                   <ExtensionWidgets
                     sessionId={sessionId}
                     placement="aboveEditor"
                     enabled={!!session && !archived && !away}
                   />
                   <div className="flex flex-col">
-                    {/* Mounted only while something waits; its cards sit behind the composer. */}
-                    {session &&
-                      !archived &&
-                      summary.origin !== 'subagent' &&
-                      session.queue.length > 0 && (
-                        <QueueStack session={session} onError={setQueueError} />
-                      )}
                     {away ? (
-                      session && <HostAway host={away} inline />
+                      (awayBar ?? (session && <HostAway host={away} inline />))
                     ) : summary.origin === 'subagent' ? (
                       <SubagentBar summary={summary} session={session} />
                     ) : sessionIsArchived ? (
@@ -772,7 +713,7 @@ function SessionBody({
                       // Its history stays readable; nothing more can run without the branch.
                       <WorktreeGoneComposer />
                     ) : session ? (
-                      // Its menus open inside it, so while one is open it rises over the computer label.
+                      // Its menus and its tray, grown upward, open over the thread above it.
                       <div className="relative z-10 has-aria-expanded:z-20">
                         {/* An agent removed or turned off: the session goes on with another one. */}
                         <Composer
@@ -781,6 +722,17 @@ function SessionBody({
                           agentName={name}
                           mustSwitch={agentRemoved || agentOff}
                           floatingBoardVisible={showFloatingBoard}
+                          top={
+                            <ComposerTray
+                              key={sessionId}
+                              state={stateRow}
+                              session={session}
+                              agentId={summary.agentId}
+                              hostId={hostId}
+                              computerView={computer ? (session.computer ?? null) : null}
+                              showBackground={!running && !showFloatingBoard}
+                            />
+                          }
                         />
                       </div>
                     ) : (

@@ -22,6 +22,10 @@
   --k-glow-1: var(--kind-slides-glow);
   --k-glow-2: var(--kind-canvas-glow);
 }
+.k-art[data-kind='sheet'] {
+  --k-glow-1: var(--kind-sheet-glow);
+  --k-glow-2: var(--kind-web-glow);
+}
 .k-art__open {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

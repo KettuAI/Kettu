@@ -19,16 +19,33 @@ export type ArtifactStatus = 'updated' | 'reply' | 'published'
 
 export const ARTIFACT_STATUSES: readonly ArtifactStatus[] = ['updated', 'reply', 'published']
 
-/** The kinds Kettu makes: the types first, then pages; spreadsheets join when it makes them. */
-export type ArtifactKind = 'document' | 'slides' | 'web' | 'canvas'
+/** The kinds Kettu makes: the types first, then pages. */
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'web' | 'canvas'
 
-export const ARTIFACT_KINDS: readonly ArtifactKind[] = ['document', 'slides', 'web', 'canvas']
+export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
+  'document',
+  'slides',
+  'sheet',
+  'web',
+  'canvas',
+]
 
 export function artifactKind(
   artifact: Pick<ArtifactSummary, 'type' | 'pages' | 'canvas'>,
 ): ArtifactKind {
   if (artifact.type) return artifact.type
   return artifact.canvas || artifact.pages >= 2 ? 'canvas' : 'web'
+}
+
+/** Changed since the owner last opened it, on a host that keeps that; never while being written. */
+export function isUnseen(artifact: ArtifactSummary): boolean {
+  const seen = artifact.seen
+  return (
+    seen !== undefined &&
+    artifact.deletedAt === null &&
+    artifact.editing.length === 0 &&
+    (seen === null || seen < artifact.version)
+  )
 }
 
 /** When this device last showed each artifact, by id. */

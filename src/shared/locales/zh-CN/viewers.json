@@ -17,7 +17,62 @@
     "invalid": "这份内容不符合它的格式：{{reason}}"
   },
   "document": {
-    "label": "文档"
+    "label": "文档",
+    "placeholder": "输入 / 插入内容块",
+    "blocks": {
+      "paragraph": "正文",
+      "heading1": "标题 1",
+      "heading2": "标题 2",
+      "heading3": "标题 3",
+      "bulletList": "无序列表",
+      "orderedList": "有序列表",
+      "taskList": "待办列表",
+      "quote": "引用",
+      "table": "表格",
+      "codeBlock": "代码块",
+      "callout": "提示框",
+      "rule": "分隔线",
+      "math": "公式",
+      "diagram": "图表"
+    },
+    "slash": {
+      "label": "内容块",
+      "basic": "基础",
+      "insert": "插入",
+      "none": "没有匹配的内容块"
+    },
+    "callout": {
+      "note": "注意",
+      "tip": "提示",
+      "important": "重要",
+      "warning": "警告",
+      "caution": "小心"
+    },
+    "link": {
+      "label": "链接地址",
+      "placeholder": "https://",
+      "remove": "移除"
+    },
+    "maths": {
+      "label": "LaTeX 公式",
+      "placeholder": "E = mc^2"
+    },
+    "field": {
+      "apply": "应用"
+    },
+    "table": {
+      "label": "表格",
+      "rowAbove": "在上方插入行",
+      "rowBelow": "在下方插入行",
+      "columnLeft": "在左侧插入列",
+      "columnRight": "在右侧插入列",
+      "alignLeft": "整列左对齐",
+      "alignCenter": "整列居中",
+      "alignRight": "整列右对齐",
+      "deleteRow": "删除行",
+      "deleteColumn": "删除列",
+      "deleteTable": "删除表格"
+    }
   },
   "slides": {
     "label": "幻灯片",
@@ -27,6 +82,7 @@
     "counter": "{{number}} / {{count}}",
     "present": "演示",
     "exit": "按 Esc 退出",
-    "editHint": "点击幻灯片上的文字来修改。"
+    "editHint": "点击幻灯片上的文字来修改。",
+    "selected": "已选中：方向键移动，Enter 修改文字，Esc 取消选中"
   }
 }

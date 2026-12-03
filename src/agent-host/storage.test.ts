@@ -480,6 +480,28 @@ describe('the host files', () => {
     ).toEqual({ version: 1, sessions: [session] })
   })
 
+  it("keeps a Bot's waiting message with its level and drops one without it", () => {
+    const item = { id: 'q1', content: [{ type: 'text' as const, text: 'Check CI' }], at: 1 }
+    const from = { sessionId: 'bot-main', title: 'Dev' }
+    const bot = { id: 'b1', name: 'Dev', level: 'write' as const }
+    const kept: SessionRecord = {
+      ...session,
+      pendingInterSession: [{ ...item, from: { ...from, bot } }],
+      botTurnRestore: { optionId: 'mode', value: 'bypassPermissions', applied: 'default' },
+    }
+    expect(parseSessionsFile({ sessions: [kept] })).toEqual({ version: 1, sessions: [kept] })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            pendingInterSession: [{ ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } }],
+          },
+        ],
+      }),
+    ).toEqual({ version: 1, sessions: [session] })
+  })
+
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
     const from = { sessionId: 's-parent', title: 'Build login' }
     const item = { id: 'q1', content: [{ type: 'text' as const, text: 'Review it' }], at: 1 }

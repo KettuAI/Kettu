@@ -1,14 +1,27 @@
 // The one rule for what the viewer's change pill walks, the same for every kind of artifact: which
-// two versions it compares, the places it steps through and the version that last changed each.
+// two versions it compares, the places it steps through and the version that last changed each,
+// and where an open request lands.
 
 import type { ArtifactChanges } from '@shared/artifact-changes'
-import { resolvePlace, type ArtifactOutline, type ArtifactPlace } from '@shared/artifact-links'
+import type { ThumbnailPart } from '@shared/artifacts'
+import { isHtmlPath } from '@shared/artifact-files'
+import {
+  headingSlug,
+  resolvePlace,
+  type ArtifactOutline,
+  type ArtifactPlace,
+} from '@shared/artifact-links'
+import type { OpenSource } from '@renderer/stores/artifact-walk'
 
-/** Two versions the pill compares; `since` when it counts from one the user saw, not the one before. */
+/**
+ * Two versions the pill compares; `since` when it counts from one the user saw, not the one before;
+ * `later`, the newest version, when the range ends before it.
+ */
 export interface WalkRange {
   from: number
   to: number
   since: boolean
+  later: number | null
 }
 
 export interface WalkInput {
@@ -21,6 +34,8 @@ export interface WalkInput {
    * host keeps no record.
    */
   seenAtOpen: number | null | undefined
+  /** Where the request that opened it came from; null when none did, as a list opens it. */
+  source: OpenSource | null
   /** The versions a card that opened the viewer said changed, as it compared them. */
   asked: { from: number; to: number } | null
   /** The last version that arrived while the viewer was open, and the newest before it. */
@@ -31,17 +46,21 @@ export interface WalkInput {
 
 /**
  * What the pill compares: a version that arrived while viewing against the one before it; else
- * what the card that opened it compared; else what came since the version the user last saw. Only
- * ever up to the newest version, and nothing for an artifact the user never saw.
+ * what the card that opened it compared, which may end before the newest version; else, opened
+ * from a list, what came since the version the user last saw. Nothing for a creation or a link,
+ * nor for an artifact the user never saw.
  */
 export function walkRange(input: WalkInput): WalkRange | null {
-  const { head, arrived, asked, seenAtOpen, openedAt } = input
+  const { head, arrived, asked, seenAtOpen, openedAt, source } = input
   if (head === null) return null
   const range = (from: number, to: number): WalkRange | null =>
-    to === head && from >= 1 && from < to ? { from, to, since: to - from >= 2 } : null
+    from >= 1 && from < to && to <= head
+      ? { from, to, since: to - from >= 2, later: to < head ? head : null }
+      : null
   if (arrived) return input.arrivedOwn ? null : range(arrived.from, arrived.to)
   if (asked) return range(asked.from, asked.to)
-  if (seenAtOpen == null || openedAt === null) return null
+  if (source !== null && source !== 'list') return null
+  if (seenAtOpen == null || openedAt === null || openedAt !== head) return null
   return range(seenAtOpen, openedAt)
 }
 
@@ -49,16 +68,25 @@ export function walkRange(input: WalkInput): WalkRange | null {
 export type WalkPlace =
   | { kind: 'frame'; key: string; id: string; name: string }
   | { kind: 'passage'; key: string; section: string | null; at: number }
-  | { kind: 'slide'; key: string; number: number }
+  | { kind: 'slide'; key: string; number: number; title: string | null }
   | { kind: 'file'; key: string; path: string }
+  | { kind: 'range'; key: string; sheet: string; index: number; range: string; cells: number }
 
-/** The places in the order the pill walks them; a web page's files are counted, not walked. */
+/**
+ * The places in the order the pill walks them; a web page's HTML files one by one, its other files
+ * only counted.
+ */
 export function walkPlaces(changes: ArtifactChanges): WalkPlace[] {
   switch (changes.kind) {
     case 'frames':
       return changes.frames.map((f) => ({ kind: 'frame', key: f.id, id: f.id, name: f.name }))
     case 'slides':
-      return changes.slides.map((s) => ({ kind: 'slide', key: `${s.number}`, number: s.number }))
+      return changes.slides.map((s) => ({
+        kind: 'slide',
+        key: `${s.number}`,
+        number: s.number,
+        title: s.title,
+      }))
     case 'sections':
       return changes.passages.map((p) => ({
         kind: 'passage',
@@ -66,14 +94,55 @@ export function walkPlaces(changes: ArtifactChanges): WalkPlace[] {
         section: p.section,
         at: p.from,
       }))
-    case 'files':
-      return changes.paths.map((path) => ({ kind: 'file', key: path, path }))
+    case 'ranges':
+      return changes.ranges.map((r) => ({
+        kind: 'range',
+        key: rangeKey(r.sheet, r.range),
+        sheet: r.sheet,
+        index: r.index,
+        range: r.range,
+        cells: r.cells,
+      }))
+    case 'files': {
+      const pages = changes.paths.filter((path) => isHtmlPath(path))
+      return (pages.length > 0 ? pages : changes.paths).map((path) => ({
+        kind: 'file',
+        key: path,
+        path,
+      }))
+    }
   }
 }
 
-/** Whether the arrows step through the places, which a web page of one page has nothing to do. */
+/**
+ * What an update card draws of the version it shows: the place it lands on, its first changed
+ * frame, slide or page file. Null for the whole version, as a document draws it.
+ */
+export function cardPart(changes: ArtifactChanges): ThumbnailPart | null {
+  const first = walkPlaces(changes)[0]
+  if (!first) return null
+  switch (first.kind) {
+    case 'frame':
+      return { frame: first.id }
+    case 'slide':
+      return { slide: first.number }
+    case 'file':
+      return isHtmlPath(first.path) ? { file: first.path } : null
+    case 'passage':
+      return null
+    case 'range':
+      return { sheet: first.index }
+  }
+}
+
+/** The key a workbook's range goes by in a walk and its marks. */
+export function rangeKey(sheet: string, range: string): string {
+  return `${sheet}!${range}`
+}
+
+/** Whether the arrows step through the places: two or more, and pages when they are files. */
 export function walks(places: readonly WalkPlace[]): boolean {
-  return places.length > 1 && places[0]!.kind !== 'file'
+  return places.length > 1 && places.every((p) => p.kind !== 'file' || isHtmlPath(p.path))
 }
 
 /** What carries a version mark: a frame, a document's section, a slide or a file. */
@@ -87,6 +156,8 @@ export function markKeys(changes: ArtifactChanges): string[] {
       return changes.sections.flatMap((s) => (s.slug === null ? [] : [s.slug]))
     case 'files':
       return changes.paths
+    case 'ranges':
+      return changes.ranges.map((r) => rangeKey(r.sheet, r.range))
   }
 }
 
@@ -134,18 +205,132 @@ export interface SheetWalk {
   marks: ReadonlyMap<string, number>
 }
 
+/** Where a place lies, as the kind that shows it is asked for it. */
+export interface AskedPlace {
+  /** A canvas page, a canvas document's canvas by its id. */
+  page?: string
+  frame?: string
+  slide?: number
+  /** A slide's title's slug, which finds it in a version where it moved. */
+  slug?: string
+  /** A document's section, by its slug, or a block of it, by where it starts. */
+  section?: string
+  at?: number
+  /** A web page's HTML file. */
+  file?: string
+  /** A workbook's sheet by its name, and cells on it such as `B4:D6`. */
+  sheet?: string
+  range?: string
+  /** The start of the version: the first canvas page, the entry file, the top, the first slide. */
+  start?: true
+}
+
 /** A place a kind is asked to bring into view, once per `seq`. */
-export interface PlaceAsk {
+export interface PlaceAsk extends AskedPlace {
   seq: number
   /** Flash it once there. */
   flash: boolean
   /** Open a canvas frame at reading size rather than bring it into view. */
   open: boolean
-  frame?: string
-  slide?: number
-  /** A document's section, by its slug, or a block of it, by where it starts. */
-  section?: string
-  at?: number
+}
+
+/**
+ * Where a changed place lies in the newest version: as compared when the range ends there, else by
+ * what outlasts a version, a passage by its section and a slide by its title too.
+ */
+export function placeOf(place: WalkPlace, current: boolean): AskedPlace {
+  switch (place.kind) {
+    case 'frame':
+      return { frame: place.id }
+    case 'slide':
+      return current || place.title === null
+        ? { slide: place.number }
+        : { slide: place.number, slug: headingSlug(place.title) }
+    case 'passage':
+      if (current) return { at: place.at }
+      return place.section === null ? { start: true } : { section: place.section }
+    case 'file':
+      return { file: place.path }
+    case 'range':
+      return { sheet: place.sheet, range: place.range }
+  }
+}
+
+/** Where a place a link or a card names lies. */
+export function askedPlaceOf(place: ArtifactPlace): AskedPlace {
+  switch (place.kind) {
+    case 'page':
+      return { page: place.id }
+    case 'frame':
+      return { frame: place.id }
+    case 'slide':
+      return place.slug === null
+        ? { slide: place.number }
+        : { slide: place.number, slug: place.slug }
+    case 'section':
+      return { section: place.slug }
+    case 'file':
+      return { file: place.path }
+    case 'range':
+      return { sheet: place.sheet, range: place.range }
+  }
+}
+
+/** The key a place the walk holds goes by, for a place a link or a card names. */
+export function placeKey(place: ArtifactPlace): string {
+  switch (place.kind) {
+    case 'page':
+    case 'frame':
+      return place.id
+    case 'slide':
+      return `${place.number}`
+    case 'section':
+      return place.slug
+    case 'file':
+      return place.path
+    case 'range':
+      return rangeKey(place.sheet, place.range)
+  }
+}
+
+export interface LandingInput {
+  /** Where the request came from; null when the viewer opened with none, as a list opens it. */
+  source: OpenSource | null
+  /** The place the request names. */
+  place: ArtifactPlace | null
+  /** What the pill walks. */
+  places: readonly WalkPlace[]
+  range: WalkRange | null
+  /** The range is a version that arrived while viewing. */
+  arrived: boolean
+  /** Where this device last left the artifact. */
+  kept: ArtifactPlace | null
+}
+
+/** Where a request lands: the start, a place it names or this device kept, or a change. */
+export type Landing =
+  | { kind: 'start' }
+  | { kind: 'place'; place: ArtifactPlace; index: number }
+  | { kind: 'change'; index: number }
+
+/**
+ * Where an open request lands, by the one rule every entry follows: on the place it names; on the
+ * start for a creation; on the first change of an update card's range, else the start; opened
+ * from a list, on the first change since the user last saw it, else where this device left it. A
+ * version that arrives while viewing moves nothing.
+ */
+export function landingOf(input: LandingInput): Landing | null {
+  const { source, place, places, range } = input
+  if (place) {
+    const key = placeKey(place)
+    return { kind: 'place', place, index: places.findIndex((p) => p.key === key) }
+  }
+  if (input.arrived) return null
+  if (source === 'created') return { kind: 'start' }
+  if (range && places.length > 0) return { kind: 'change', index: startAt(places, null) }
+  if (source === 'updated') return { kind: 'start' }
+  if (source === 'link') return null
+  return input.kept ? { kind: 'place', place: input.kept, index: -1 } : null
 }
 
 /**

@@ -17,35 +17,45 @@ import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
+  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
-  DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
   authorizedHostsFromLegacy,
   checkBotExtraFolderSafety,
-  deriveLegacyTargetsFromAuthorizedHosts,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
   isBotAvatar,
   isBotFolderAccess,
+  isBotGrantLevel,
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
-  isBotUnassignedTargetPolicy,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
   normalizeBotLimits,
+  normalizeBotWebhooks,
   type Bot,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
+  type BotGrant,
+  type BotGrantLevel,
+  type BotMoveFile,
   type BotRequest,
+  type BotTemporaryGrant,
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import {
+  grantLevelOfScope,
+  grantsFromAuthorizedHosts,
+  normalizeBotGrants,
+} from '@shared/bot-grants'
 import { isAgentId } from '@shared/agents'
+import { isBotChannelReplyMode, type BotChannelReplyMode } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
@@ -88,8 +98,133 @@ export interface BotHandoffRecord {
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
+  callerLevel?: BotGrantLevel
   createdAt: number
   updatedAt: number
+}
+
+/** Which turn of a Bot's main conversation answers which hand-off, in the order they run. */
+export type BotMainTurnSlot =
+  | { kind: 'handoff_initial'; handoffId: string }
+  | { kind: 'handoff_summary'; handoffId: string }
+  | { kind: 'other' }
+
+/** An owner's direct message waiting for the main conversation's turn to end. */
+export interface BotPendingMainReply {
+  channelKey: string
+  chatId: string
+  threadId: string | null
+  messageId: string | null
+  deliveryId: string | null
+  replyMode: BotChannelReplyMode
+  at: number
+  notifiedWaiting?: boolean
+}
+
+/** What the coordinator holds between turns, kept so a restart loses none of it. */
+export interface BotRuntimeState {
+  /** Finished request IDs not yet reported to each Bot's main conversation. */
+  pendingReports: Record<string, string[]>
+  unattendedRounds: Record<string, number>
+  unattendedLimitNoticed: string[]
+  pendingMainReplies: Record<string, BotPendingMainReply[]>
+  /** One-time grants keyed by `${botId}::${sessionId}`. */
+  temporaryGrants: Record<string, BotTemporaryGrant[]>
+  mainTurnQueues: Record<string, BotMainTurnSlot[]>
+  mainTurnArmed: string[]
+}
+
+export function emptyBotRuntimeState(): BotRuntimeState {
+  return {
+    pendingReports: {},
+    unattendedRounds: {},
+    unattendedLimitNoticed: [],
+    pendingMainReplies: {},
+    temporaryGrants: {},
+    mainTurnQueues: {},
+    mainTurnArmed: [],
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+function botKeyed<T>(value: unknown, parse: (item: unknown) => T | null): Record<string, T> {
+  const out: Record<string, T> = {}
+  if (!isRecord(value)) return out
+  for (const [key, item] of Object.entries(value)) {
+    if (!BOT_ID_RE.test(key.split('::')[0] ?? '')) continue
+    const parsed = parse(item)
+    if (parsed !== null) out[key] = parsed
+  }
+  return out
+}
+
+function parseSlot(raw: unknown): BotMainTurnSlot | null {
+  if (!isRecord(raw)) return null
+  if (raw.kind === 'other') return { kind: 'other' }
+  if (
+    (raw.kind === 'handoff_initial' || raw.kind === 'handoff_summary') &&
+    typeof raw.handoffId === 'string'
+  ) {
+    return { kind: raw.kind, handoffId: raw.handoffId }
+  }
+  return null
+}
+
+function parsePendingReply(raw: unknown): BotPendingMainReply | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.channelKey !== 'string' || typeof raw.chatId !== 'string') return null
+  if (!isBotChannelReplyMode(raw.replyMode)) return null
+  const nullable = (v: unknown) => (typeof v === 'string' ? v : null)
+  return {
+    channelKey: raw.channelKey,
+    chatId: raw.chatId,
+    threadId: nullable(raw.threadId),
+    messageId: nullable(raw.messageId),
+    deliveryId: nullable(raw.deliveryId),
+    replyMode: raw.replyMode,
+    at: typeof raw.at === 'number' ? raw.at : 0,
+    ...(raw.notifiedWaiting === true ? { notifiedWaiting: true } : {}),
+  }
+}
+
+function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
+  if (!isRecord(raw)) return null
+  if (raw.projectMode !== 'all_projects' && raw.projectMode !== 'selected_projects') return null
+  return {
+    hostId: typeof raw.hostId === 'string' ? raw.hostId : null,
+    projectMode: raw.projectMode,
+    projectPaths: stringList(raw.projectPaths),
+    ...(isBotGrantLevel(raw.level) ? { level: raw.level } : {}),
+  }
+}
+
+function parseRuntime(raw: unknown): BotRuntimeState {
+  const state = emptyBotRuntimeState()
+  if (!isRecord(raw)) return state
+  const list =
+    <T>(parse: (item: unknown) => T | null) =>
+    (value: unknown): T[] | null =>
+      Array.isArray(value) ? value.map(parse).filter((item): item is T => item !== null) : null
+  state.pendingReports = botKeyed(raw.pendingReports, (v) =>
+    Array.isArray(v) ? stringList(v) : null,
+  )
+  state.unattendedRounds = botKeyed(raw.unattendedRounds, (v) =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null,
+  )
+  state.unattendedLimitNoticed = stringList(raw.unattendedLimitNoticed)
+  state.pendingMainReplies = botKeyed(raw.pendingMainReplies, list(parsePendingReply))
+  state.temporaryGrants = botKeyed(raw.temporaryGrants, list(parseTemporaryGrant))
+  state.mainTurnQueues = botKeyed(raw.mainTurnQueues, list(parseSlot))
+  state.mainTurnArmed = stringList(raw.mainTurnArmed)
+  return state
 }
 
 /** On-disk dispatch ledger envelope. */
@@ -264,6 +399,35 @@ async function readText(file: string): Promise<string | null> {
   }
 }
 
+/**
+ * Grants for a Bot saved before grants existed: each selected project, every project of a whole
+ * computer and each extra folder at the old scope (read-only extra folders stay read-only).
+ */
+function isSafeFolder(path: string): boolean {
+  return checkBotExtraFolderSafety(path, inferBotFolderPlatform(path)).ok
+}
+
+/** Drops folder grants a hand-edited file points at a dangerous path. */
+function safeGrants(grants: BotGrant[]): BotGrant[] {
+  return grants.filter((grant) => grant.kind !== 'folder' || isSafeFolder(grant.path))
+}
+
+function legacyGrants(o: Record<string, unknown>): BotGrant[] {
+  const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  let hosts: BotAuthorizedHost[]
+  if (Array.isArray(o.authorizedHosts)) {
+    hosts = normalizeAuthorizedHosts(o.authorizedHosts.filter(isBotAuthorizedHost)).map((host) => {
+      if (!host.extraFolders || host.extraFolders.length === 0) return host
+      return { ...host, extraFolders: host.extraFolders.filter((f) => isSafeFolder(f.path)) }
+    })
+  } else {
+    const targets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
+    const mode = migrateLegacyBotTargetMode(o.targetMode, targets)
+    hosts = authorizedHostsFromLegacy(mode, targets).authorizedHosts
+  }
+  return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
+}
+
 function parseBotJson(raw: unknown): Bot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -283,38 +447,12 @@ function parseBotJson(raw: unknown): Bot | null {
   const avatar = isBotAvatar(o.avatar)
     ? o.avatar
     : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
-  const legacyTargets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
-  let authorizedHosts: BotAuthorizedHost[]
-  let legacyExpandAllPending: boolean
-  if (Array.isArray(o.authorizedHosts)) {
-    const rawHosts = normalizeAuthorizedHosts(o.authorizedHosts.filter(isBotAuthorizedHost))
-    authorizedHosts = rawHosts.map((host) => {
-      if (!host.extraFolders || host.extraFolders.length === 0) return host
-      const safeFolders = host.extraFolders.filter(
-        (folder) => checkBotExtraFolderSafety(folder.path, inferBotFolderPlatform(folder.path)).ok,
-      )
-      if (safeFolders.length === host.extraFolders.length) return host
-      if (safeFolders.length === 0) {
-        const copy = { ...host }
-        delete copy.extraFolders
-        return copy
-      }
-      return { ...host, extraFolders: safeFolders }
-    })
-    legacyExpandAllPending = o.legacyExpandAllPending === true
-  } else {
-    const legacyMode = migrateLegacyBotTargetMode(o.targetMode, legacyTargets)
-    const migrated = authorizedHostsFromLegacy(legacyMode, legacyTargets)
-    authorizedHosts = migrated.authorizedHosts
-    legacyExpandAllPending = migrated.legacyExpandAllPending === true
-  }
-  const derived = deriveLegacyTargetsFromAuthorizedHosts(authorizedHosts, legacyExpandAllPending)
-  const unassignedTargetPolicy = isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)
-    ? o.unassignedTargetPolicy
-    : DEFAULT_BOT_UNASSIGNED_TARGET_POLICY
-  const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  const grants = safeGrants(
+    Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
+  )
   const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
+  const webhooks = normalizeBotWebhooks(o.webhooks)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -328,23 +466,33 @@ function parseBotJson(raw: unknown): Bot | null {
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
-    authorizedHosts,
-    unassignedTargetPolicy,
-    ...(legacyExpandAllPending ? { legacyExpandAllPending: true } : {}),
-    targetMode: derived.targetMode,
-    targets: derived.targets,
-    scope,
-    ...(isWorkflowPermissionMode(o.ownerPermissionMode)
-      ? { ownerPermissionMode: o.ownerPermissionMode }
-      : {}),
+    grants,
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
+    ...(webhooks.length > 0 ? { webhooks } : {}),
     paused: o.paused === true,
     mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
     ...(o.unread === true ? { unread: true } : {}),
     createdAt,
     updatedAt,
   }
+}
+
+const LEGACY_BOT_KEYS = [
+  'authorizedHosts',
+  'unassignedTargetPolicy',
+  'legacyExpandAllPending',
+  'targetMode',
+  'targets',
+  'scope',
+  'ownerPermissionMode',
+] as const
+
+/** A Bot as written to bot.json, without the fields grants replaced. */
+function storedBot(bot: Bot): Bot {
+  const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
+  for (const key of LEGACY_BOT_KEYS) delete copy[key]
+  return copy
 }
 
 function parseRequest(raw: unknown): BotRequest | null {
@@ -385,10 +533,14 @@ function parseRequest(raw: unknown): BotRequest | null {
     projectName: o.projectName,
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
+    ...(o.workspace === true ? { workspace: true as const } : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
+    ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
+    ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }
       : {}),
@@ -406,8 +558,99 @@ function parseRequest(raw: unknown): BotRequest | null {
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
     startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
     endedAt: typeof o.endedAt === 'number' ? o.endedAt : null,
+    ...(typeof o.workedMs === 'number' && Number.isFinite(o.workedMs) && o.workedMs > 0
+      ? { workedMs: o.workedMs }
+      : {}),
+    ...(isTime(o.waitingSince) ? { waitingSince: o.waitingSince } : {}),
+    ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
+    ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
+    ...(typeof o.interruptions === 'number' &&
+    Number.isInteger(o.interruptions) &&
+    o.interruptions > 0
+      ? { interruptions: o.interruptions }
+      : {}),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
+    ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),
+    ...(typeof o.attempt === 'number' && Number.isInteger(o.attempt) && o.attempt > 1
+      ? { attempt: o.attempt }
+      : {}),
+    ...(typeof o.supersededBy === 'string' && o.supersededBy.length > 0
+      ? { supersededBy: o.supersededBy }
+      : {}),
   }
+}
+
+/** A stored Bot definition read from untrusted input, or null when it is not one. */
+export function parseMovedBot(raw: unknown): Bot | null {
+  return parseBotJson(raw)
+}
+
+/** A stored work request read from untrusted input, or null when it is not one. */
+export function parseMovedRequest(raw: unknown): BotRequest | null {
+  return parseRequest(raw)
+}
+
+/** Whether a path from another computer stays inside the folder it is written to. */
+export function isSafeMovePath(relPath: string): boolean {
+  if (relPath.length === 0 || relPath.length > 1024) return false
+  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) return false
+  return relPath
+    .split('/')
+    .every((part) => part.length > 0 && part !== '.' && part !== '..' && !/^[a-z]:$/i.test(part))
+}
+
+/**
+ * Reads every regular file under `root` for a move, skipping links; refuses once the files
+ * pass `budget.left` bytes, which it lowers.
+ */
+export async function collectMoveFiles(
+  root: string,
+  budget: { left: number },
+): Promise<BotMoveFile[]> {
+  const files: BotMoveFile[] = []
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full, rel)
+      else if (entry.isFile()) {
+        const bytes = await readFile(full)
+        budget.left -= bytes.byteLength
+        if (budget.left < 0) {
+          throw new Error(
+            `The Bot's files are larger than ${Math.round(BOT_MOVE_MAX_BYTES / 1024 / 1024)} MB.`,
+          )
+        }
+        files.push({ path: rel, data: bytes.toString('base64') })
+      }
+    }
+  }
+  await walk(root, '')
+  return files
+}
+
+/** Writes files another computer sent under `root`, refusing any path that leaves it. */
+export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]): Promise<void> {
+  for (const file of files) {
+    if (!isSafeMovePath(file.path)) throw invalidParams(`Unsafe path in moved files: ${file.path}`)
+  }
+  await mkdir(root, { recursive: true })
+  for (const file of files) {
+    const target = path.join(root, ...file.path.split('/'))
+    await mkdir(path.dirname(target), { recursive: true })
+    await writeFile(target, Buffer.from(file.data, 'base64'))
+  }
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
 function parseHandoff(raw: unknown): BotHandoffRecord | null {
@@ -450,6 +693,8 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     prompt: typeof o.prompt === 'string' ? o.prompt : '',
     phase: o.phase,
     requestIds,
+    // A hand-off saved before levels existed stays read-only rather than reaching the grant.
+    callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
     createdAt,
     updatedAt,
   }
@@ -460,6 +705,7 @@ export class BotStorage {
   readonly botsRoot: string
   readonly requestsFile: string
   readonly handoffsFile: string
+  readonly runtimeFile: string
 
   constructor(
     userDataPath: string,
@@ -468,6 +714,7 @@ export class BotStorage {
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
+    this.runtimeFile = path.join(userDataPath, 'state', 'bots-runtime.json')
   }
 
   /** Directory holding a single Bot's files. */
@@ -525,7 +772,6 @@ export class BotStorage {
   /** 列出 Bot 专属工作域下指定相对目录的条目并统计整个工作域的总大小。 */
   async listWorkspace(
     botId: string,
-    handle: string,
     relPath: string | undefined,
     platform: Platform,
   ): Promise<BotWorkspaceList> {
@@ -588,7 +834,7 @@ export class BotStorage {
     entries.sort(compareWorkspaceEntries)
     return {
       botId,
-      displayPath: `bots/${handle}/workspace`,
+      displayPath: rootReal,
       currentPath: relPosix,
       totalBytes,
       entries,
@@ -756,7 +1002,10 @@ export class BotStorage {
   async saveBot(bot: Bot, roleMarkdown: string): Promise<void> {
     const dir = this.botDir(bot.id)
     await mkdir(this.workspaceDir(bot.id), { recursive: true })
-    await writeFileAtomic(path.join(dir, 'bot.json'), `${JSON.stringify(bot, null, 2)}\n`)
+    await writeFileAtomic(
+      path.join(dir, 'bot.json'),
+      `${JSON.stringify(storedBot(bot), null, 2)}\n`,
+    )
     await writeFileAtomic(path.join(dir, 'ROLE.md'), roleMarkdown)
   }
 
@@ -869,5 +1118,24 @@ export class BotStorage {
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const payload: HandoffsEnvelope = { version: 1, handoffs: ordered }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload, null, 2)}\n`)
+  }
+
+  /** Loads what the coordinator held between turns before the host stopped. */
+  async loadRuntime(): Promise<BotRuntimeState> {
+    const text = await readText(this.runtimeFile)
+    if (!text) return emptyBotRuntimeState()
+    try {
+      return parseRuntime(JSON.parse(text))
+    } catch (error) {
+      this.log('warn', `Could not read bot runtime state: ${(error as Error).message}`)
+      return emptyBotRuntimeState()
+    }
+  }
+
+  async saveRuntime(state: BotRuntimeState): Promise<void> {
+    await writeFileAtomic(
+      this.runtimeFile,
+      `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`,
+    )
   }
 }

@@ -20,16 +20,25 @@ import {
   SNIPPET_CHARS,
 } from '@shared/artifact-runtime/page-messages'
 import { ARTIFACT_ID, ARTIFACT_TITLE_CHARS, longer } from '@shared/artifacts'
+import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import { CanvasError, parseCanvasOps, type CanvasOp } from '@shared/canvas-doc'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
+import { parseArtifactPosition } from '@shared/artifact-positions'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
+  BOT_MAX_GRANTS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_WEBHOOK_ID_RE,
+  BOT_WEBHOOK_INSTRUCTION_CHARS,
+  BOT_WEBHOOK_NAME_CHARS,
+  BOT_WEBHOOK_URL_CHARS,
   isBotAuthorizedHost,
+  isBotGrant,
+  isBotGrantLevel,
   isBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
@@ -45,8 +54,13 @@ import {
   type BotChannelConfig,
   type BotChanges,
   type BotDraft,
+  type BotGrant,
+  type BotGrantLevel,
   type BotHostProjectMode,
+  type BotMoveBundle,
+  type BotMoveFile,
   type BotTargetAccessDecision,
+  type BotWebhookInput,
 } from '@shared/bots'
 import {
   parseSessionBrowserTabs,
@@ -1235,6 +1249,46 @@ function boundedText(o: Fields, key: string, max: number): string {
   return value
 }
 
+function webhookId(o: Fields): string {
+  const value = string(o, 'webhookId', 64)
+  if (!BOT_WEBHOOK_ID_RE.test(value)) throw invalidParams('webhookId must name a webhook entry')
+  return value
+}
+
+/** A webhook entry's fields; `partial` lets each be left out, as a change does. */
+function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInput> {
+  const o = fields(raw)
+  const out: Partial<BotWebhookInput> = {}
+  if (!partial || o.name !== undefined) out.name = string(o, 'name', BOT_WEBHOOK_NAME_CHARS)
+  if (!partial || o.instruction !== undefined) {
+    out.instruction = string(o, 'instruction', BOT_WEBHOOK_INSTRUCTION_CHARS)
+  }
+  if (o.maxLevel !== undefined) {
+    if (o.maxLevel !== 'read' && o.maxLevel !== 'write' && o.maxLevel !== 'commands') {
+      throw invalidParams('maxLevel must be read, write or commands')
+    }
+    out.maxLevel = o.maxLevel
+  }
+  if (o.callbackUrl !== undefined) {
+    out.callbackUrl =
+      o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
+  }
+  return out
+}
+
+/** Validates a Bot's whole list of grants. */
+function botGrants(value: unknown): BotGrant[] {
+  if (!Array.isArray(value) || value.length > BOT_MAX_GRANTS || !value.every(isBotGrant)) {
+    throw invalidParams(`grants must be a list of at most ${BOT_MAX_GRANTS} valid grants`)
+  }
+  return value
+}
+
+function grantLevel(value: unknown): BotGrantLevel {
+  if (!isBotGrantLevel(value)) throw invalidParams('level must be read, write, commands or full')
+  return value
+}
+
 /** Validates input parameters for creating a Bot. */
 function botDraft(value: unknown): BotDraft {
   const o = fields(value)
@@ -1304,6 +1358,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
       ? {}
@@ -1328,6 +1383,7 @@ function botChanges(value: unknown): BotChanges {
     'agentId',
     'model',
     'effort',
+    'grants',
     'authorizedHosts',
     'unassignedTargetPolicy',
     'targetMode',
@@ -1364,6 +1420,7 @@ function botChanges(value: unknown): BotChanges {
   if (o.effort !== undefined) {
     changes.effort = o.effort === null ? null : string(o, 'effort', 200)
   }
+  if (o.grants !== undefined) changes.grants = botGrants(o.grants)
   if (o.authorizedHosts !== undefined) {
     if (
       !Array.isArray(o.authorizedHosts) ||
@@ -1430,6 +1487,40 @@ function optionalFlag(o: Fields, key: string): boolean | undefined {
   if (value !== undefined && typeof value !== 'boolean')
     throw invalidParams(`${key} must be a boolean`)
   return value
+}
+
+/** A moved Bot's shape; the Bot manager reads its definition and requests as it reads its own. */
+function botMoveBundle(params: unknown): BotMoveBundle {
+  const o = fields(params)
+  const files = (key: string): BotMoveFile[] => {
+    const list = o[key]
+    if (!Array.isArray(list) || list.length > 100_000) throw invalidParams(`${key} must be a list`)
+    return list.map((item) => {
+      const f = fields(item)
+      return { path: string(f, 'path', 1024), data: string(f, 'data', 32 * 1024 * 1024) }
+    })
+  }
+  const bot = o.bot
+  if (typeof bot !== 'object' || bot === null || Array.isArray(bot)) {
+    throw invalidParams('bot must be an object')
+  }
+  if (!Array.isArray(o.requests) || o.requests.length > 10_000) {
+    throw invalidParams('requests must be a list')
+  }
+  let avatar: BotMoveBundle['avatar'] = null
+  if (o.avatar !== null && o.avatar !== undefined) {
+    const a = fields(o.avatar)
+    avatar = { fileName: string(a, 'fileName', 64), data: string(a, 'data', 200_000) }
+  }
+  return {
+    toHostId: string(o, 'toHostId', ID_CHARS),
+    bot: bot as BotMoveBundle['bot'],
+    roleMarkdown: typeof o.roleMarkdown === 'string' ? o.roleMarkdown : '',
+    avatar,
+    memory: files('memory'),
+    workspace: files('workspace'),
+    requests: o.requests as BotMoveBundle['requests'],
+  }
 }
 
 function flag(o: Fields, key: string): boolean {
@@ -3314,6 +3405,12 @@ export function createValidators(platform: Platform): Validators {
         ...(o.now !== undefined ? { now: o.now } : {}),
       }
     },
+    'sessions.botSend': (params) => {
+      const o = fields(params)
+      const from = parseFromSession(o.from)
+      if (!from?.bot) throw invalidParams('from must be a valid session origin naming its Bot')
+      return { sessionId: sessionId(o), text: string(o, 'text', PROMPT_BYTES), from }
+    },
     'sessions.toolStop': (params) => {
       const o = fields(params)
       if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {
@@ -3574,6 +3671,18 @@ export function createValidators(platform: Platform): Validators {
     'bots.cancelRequest': (params) => ({
       requestId: string(fields(params), 'requestId', ID_CHARS),
     }),
+    'bots.moveRequest': (params) => {
+      const o = fields(params)
+      return {
+        requestId: string(o, 'requestId', ID_CHARS),
+        hostId: o.hostId === null ? null : string(o, 'hostId', ID_CHARS),
+      }
+    },
+    'bots.moveHome': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), hostId: string(o, 'hostId', ID_CHARS) }
+    },
+    'bots.moveIn': (params) => botMoveBundle(params),
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.answerChange': (params) => {
       const o = fields(params)
@@ -3705,6 +3814,29 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('channelKey must be a plugin Bot channel key')
       }
       return { channelKey }
+    },
+    'bots.webhookCreate': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        webhook: botWebhookInput(o.webhook, false) as BotWebhookInput,
+      }
+    },
+    'bots.webhookUpdate': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        webhookId: webhookId(o),
+        changes: botWebhookInput(o.changes, true),
+      }
+    },
+    'bots.webhookRotate': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), webhookId: webhookId(o) }
+    },
+    'bots.webhookRemove': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), webhookId: webhookId(o) }
     },
     'bots.workspaceList': (params) => {
       const o = fields(params)
@@ -4461,6 +4593,15 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { id: artifactId(o), version: version(o, 'version') }
     },
+    'artifacts.position': (params) => ({ id: artifactId(fields(params)) }),
+    'artifacts.keepPosition': (params) => {
+      const o = fields(params)
+      const position = parseArtifactPosition(o.position)
+      if (!position) {
+        throw invalidParams('position must be a place in the artifact, with a canvas page camera')
+      }
+      return { id: artifactId(o), position }
+    },
     'artifacts.setParams': (params) => {
       const o = fields(params)
       const values = o.values
@@ -4524,10 +4665,15 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const format = o.format
       // The type decides which of them a version takes; the host refuses the others.
-      if (format !== 'docx' && format !== 'md' && format !== 'pptx' && format !== 'pdf') {
-        throw invalidParams('format must be docx, md, pptx or pdf')
+      const formats = new Set<unknown>(Object.values(EXPORT_FORMATS).flat())
+      if (!formats.has(format)) {
+        throw invalidParams(`format must be one of ${[...formats].join(', ')}`)
       }
-      return { id: artifactId(o), version: version(o, 'version'), format }
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        format: format as ArtifactExportFormat,
+      }
     },
     // The host checks the answer's shape as it checks main's.
     'browser.answer': (params) => {
@@ -4738,6 +4884,7 @@ export function createValidators(platform: Platform): Validators {
         decision,
         ...(projectMode === undefined ? {} : { projectMode }),
         ...(projectPaths === undefined ? {} : { projectPaths }),
+        ...(o.level === undefined ? {} : { level: grantLevel(o.level) }),
       }
     },
     'sessions.undoMemory': (params) => {

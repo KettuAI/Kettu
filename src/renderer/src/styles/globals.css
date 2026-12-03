@@ -12,6 +12,7 @@
 @import './affect.css';
 @import './session.css';
 @import './control.css';
+@import './composer-tray.css';
 @import './genui.css';
 
 /* Chinese: the platform's face with pinned weights, since CSS would match the dark theme's 360 to
@@ -127,6 +128,8 @@
   --color-kind-document-tint: var(--kind-document-tint);
   --color-kind-slides: var(--kind-slides);
   --color-kind-slides-tint: var(--kind-slides-tint);
+  --color-kind-sheet: var(--kind-sheet);
+  --color-kind-sheet-tint: var(--kind-sheet-tint);
   --color-warning: var(--warning);
   --color-warning-tint: var(--warning-tint);
   --color-link: var(--link);
@@ -1041,9 +1044,8 @@
   }
 }
 
-/* The running turn's dots (features/session/turn-dots.tsx): each runs one of these on its own
-   delay into the phase's loop, so phases differ only in which dot lights when. `contain: strict`
-   isolates the 3x3 grid and keeps the opacity keyframes on the compositor thread. */
+/* The running turn's dots (features/session/turn-dots.tsx), whose loops are Web Animations set
+   there. `contain: strict` isolates the 3x3 grid. */
 [data-turn-dots] {
   contain: strict;
 }
@@ -1054,79 +1056,6 @@
   background: currentColor;
   opacity: 0.22;
 }
-@keyframes turn-dot-trail {
-  0% {
-    opacity: 1;
-  }
-  40%,
-  100% {
-    opacity: 0.22;
-  }
-}
-@keyframes turn-dot-twinkle {
-  0%,
-  30%,
-  100% {
-    opacity: 0.22;
-  }
-  15% {
-    opacity: 1;
-  }
-}
-@keyframes turn-dot-swap {
-  0%,
-  100% {
-    opacity: 0.22;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-/* A soft bar sweeping across the columns and back: the edge columns light once a loop, the middle
-   one on the way over and on the way back. */
-@keyframes turn-dot-sweep-edge {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  12.5%,
-  87.5% {
-    opacity: 0.74;
-  }
-  25%,
-  75% {
-    opacity: 0.22;
-  }
-}
-@keyframes turn-dot-sweep-mid {
-  0%,
-  50%,
-  100% {
-    opacity: 0.22;
-  }
-  12.5%,
-  37.5%,
-  62.5%,
-  87.5% {
-    opacity: 0.36;
-  }
-  25%,
-  75% {
-    opacity: 1;
-  }
-}
-/* Lit for most of the loop, so dots lit one after another fill the grid before it clears. */
-@keyframes turn-dot-fill {
-  0%,
-  55% {
-    opacity: 1;
-  }
-  62%,
-  100% {
-    opacity: 0.22;
-  }
-}
-
 /* A session's row becoming its task's (features/sidebar/task-row.tsx): the ring turns in where
    the agent's mark was. */
 @keyframes ring-in {
@@ -1171,10 +1100,6 @@
   [data-sd-animate-marker]::marker {
     animation: none !important;
   }
-  /* Held, not removed: each dot keeps the frame its delay starts it on. */
-  [data-turn-dots] > span {
-    animation-play-state: paused !important;
-  }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
   [data-jump-dots] circle {
     animation-play-state: paused !important;
@@ -1215,9 +1140,6 @@
   & [data-sd-animate-marker]::marker {
     animation: none !important;
   }
-  & [data-turn-dots] > span {
-    animation-play-state: paused !important;
-  }
   & [data-jump-dots] circle {
     animation-play-state: paused !important;
     transition-duration: 0s !important;
@@ -1243,7 +1165,6 @@
   & .animate-breathe,
   & .shimmer,
   & [data-caret],
-  & [data-turn-dots] > span,
   & [data-jump-dots] circle,
   & .ks-status__glint,
   & .ks-status__glint::after,
@@ -1927,16 +1848,20 @@
   align-items: center;
   border-radius: var(--radius-tile);
   background: color-mix(in srgb, var(--bg-code-block) 88%, transparent);
-  backdrop-filter: blur(6px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--duration-fast);
+  /* Hidden, it drops its blur once faded out, so code blocks out of hover keep no backdrop layer. */
+  transition:
+    opacity var(--duration-fast),
+    backdrop-filter 0s var(--duration-fast);
 }
 .block-frame:hover > .block-frame-float,
 .block-frame:focus-within > .block-frame-float,
 .block-frame-float:has([data-copied]) {
+  backdrop-filter: blur(6px);
   opacity: 1;
   pointer-events: auto;
+  transition: opacity var(--duration-fast);
 }
 .block-frame-icon {
   width: 14px;
@@ -2270,6 +2195,9 @@ body > div[id^='dkettu-mermaid-'] {
     opacity: 1;
     pointer-events: auto;
   }
+  .block-frame-float {
+    backdrop-filter: blur(6px);
+  }
   .command-bar-main {
     padding-right: 8px;
   }
@@ -2431,6 +2359,7 @@ body > div[id^='dkettu-mermaid-'] {
 }
 .command-run-state {
   display: inline-flex;
+  isolation: isolate;
   align-items: center;
   gap: 7px;
   min-width: 0;
@@ -2477,26 +2406,43 @@ body > div[id^='dkettu-mermaid-'] {
   text-overflow: ellipsis;
 }
 .command-run-state__dot {
+  position: relative;
   flex: none;
   width: 7px;
   height: 7px;
   margin: 0 2px;
   border-radius: 50%;
   background: var(--pane-live);
+}
+/* The pulse: a disc under the dot growing from its 3.5px radius to 9.5px as it fades, as a
+   box-shadow spread from 0 to 6px would draw it, but scaled on the compositor instead of
+   repainted every frame. */
+.command-run-state__dot::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--pane-live) 45%, transparent);
   animation: command-run-pulse 1.6s ease-out infinite;
 }
 @keyframes command-run-pulse {
   from {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pane-live) 45%, transparent);
+    opacity: 1;
+    transform: scale(1);
   }
   to {
-    box-shadow: 0 0 0 6px transparent;
+    opacity: 0;
+    transform: scale(calc(19 / 7));
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .command-run,
-  .command-run-state__dot {
+  .command-run-state__dot::before {
     animation: none;
+  }
+  .command-run-state__dot::before {
+    opacity: 0;
   }
 }
 .command-run-action {

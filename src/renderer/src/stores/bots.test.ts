@@ -15,6 +15,9 @@ const { hostMock } = vi.hoisted(() => ({
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params: unknown) => hostMock(method, params),
+  hostAt: (_hostId: string | null, method: string, params: unknown) => hostMock(method, params),
+  botHost: () => null,
+  learnBotHost: () => true,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
@@ -53,6 +56,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',

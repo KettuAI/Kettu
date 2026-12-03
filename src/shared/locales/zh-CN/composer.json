@@ -433,7 +433,9 @@
     "attachedLabel": "已添加的产物",
     "remove": "移除 {{title}}",
     "open": "打开 {{title}}",
-    "sentLabel": "引用的产物"
+    "sentLabel": "引用的产物",
+    "dropToReference": "松手即可引用",
+    "otherHost": "只能引用这条消息要发去的那台电脑上的产物"
   },
   "browserAnnotations": {
     "label": "引用的页面元素",

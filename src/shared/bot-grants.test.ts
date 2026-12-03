@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest'
+import {
+  botTurnLevel,
+  callerLevelOfRank,
+  entryCeiling,
+  grantLevelForTarget,
+  grantsFromAuthorizedHosts,
+  minGrantLevel,
+  normalizeBotGrants,
+  scopeOfLevel,
+  sshGrantsAt,
+} from './bot-grants'
+import type { BotGrant } from './bots'
+
+describe('Bot grant levels', () => {
+  it('runs a session at the lowest of its grant, its entry ceiling and what was asked for', () => {
+    expect(minGrantLevel('full', 'commands')).toBe('commands')
+    expect(minGrantLevel('write', 'full', 'read')).toBe('read')
+    expect(minGrantLevel('commands', null, undefined)).toBe('commands')
+
+    // The owner and the owner's Routines go up to the grant.
+    expect(minGrantLevel('full', entryCeiling({ kind: 'owner' }))).toBe('full')
+    // Other people's text is read-only by default and never passes read-write + commands.
+    expect(entryCeiling({ kind: 'external' })).toBe('read')
+    expect(entryCeiling({ kind: 'external', maxLevel: 'write' })).toBe('write')
+    expect(entryCeiling({ kind: 'external', maxLevel: 'commands' })).toBe('commands')
+    expect(minGrantLevel('full', entryCeiling({ kind: 'external', maxLevel: 'commands' }))).toBe(
+      'commands',
+    )
+    // A hand-off goes no wider than its caller.
+    expect(minGrantLevel('full', entryCeiling({ kind: 'handoff', callerLevel: 'write' }))).toBe(
+      'write',
+    )
+    expect(callerLevelOfRank(4)).toBe('full')
+    expect(callerLevelOfRank(3)).toBe('commands')
+    expect(callerLevelOfRank(2)).toBe('commands')
+    expect(callerLevelOfRank(1)).toBe('read')
+    expect(callerLevelOfRank(null)).toBe('read')
+  })
+
+  it('maps non-full levels to the scope the gate enforces, with the network always on', () => {
+    expect(scopeOfLevel('read')).toEqual({ level: 'read', web: true })
+    expect(scopeOfLevel('write')).toEqual({ level: 'edit', web: true })
+    expect(scopeOfLevel('commands')).toEqual({ level: 'commands', web: true })
+  })
+
+  it('finds the level a target is granted at', () => {
+    const grants: BotGrant[] = [
+      { kind: 'computer', hostId: null, level: 'write' },
+      { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+      { kind: 'folder', hostId: null, path: '/Users/dev/notes', level: 'read' },
+      { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+      { kind: 'ssh', serverId: 'prod-1', level: 'exec' },
+    ]
+    const at = (hostId: string | null, path: string, source: 'project' | 'extra_folder') =>
+      grantLevelForTarget(grants, [], { hostId, path, source }, 'darwin')
+
+    // The highest matching grant wins; a computer grant covers projects added later.
+    expect(at(null, '/Users/dev/app/', 'project')).toBe('full')
+    expect(at(null, '/Users/dev/later', 'project')).toBe('write')
+    // A computer grant does not cover folders that are not projects.
+    expect(at(null, '/Users/dev/other', 'extra_folder')).toBeNull()
+    expect(at(null, '/Users/dev/notes', 'extra_folder')).toBe('read')
+    // Grants never cross computers.
+    expect(at('host-linux', '/srv/api', 'project')).toBe('commands')
+    expect(at('host-linux', '/srv/billing', 'project')).toBeNull()
+    expect(at('host-gpu', '/srv/api', 'project')).toBeNull()
+
+    // A one-time grant adds its level; one without a level is read-only.
+    const once = grantLevelForTarget(
+      [],
+      [
+        {
+          hostId: 'host-gpu',
+          projectMode: 'selected_projects',
+          projectPaths: ['/srv/models'],
+          level: 'write',
+        },
+        {
+          hostId: 'host-gpu',
+          projectMode: 'all_projects',
+          projectPaths: [],
+        },
+      ],
+      { hostId: 'host-gpu', path: '/srv/models', source: 'project' },
+      'linux',
+    )
+    expect(once).toBe('write')
+  })
+
+  it('keeps one grant per resource and drops malformed ones', () => {
+    expect(
+      normalizeBotGrants([
+        { kind: 'project', hostId: null, path: ' /a ', level: 'read' },
+        { kind: 'project', hostId: null, path: '/a', level: 'commands' },
+        { kind: 'ssh', serverId: 's1', level: 'full' },
+        { kind: 'ssh', serverId: 's1', level: 'exec', extra: true },
+        { kind: 'computer', hostId: 'h1', level: 'write' },
+        'junk',
+      ]),
+    ).toEqual([
+      { kind: 'project', hostId: null, path: '/a', level: 'commands' },
+      { kind: 'computer', hostId: 'h1', level: 'write' },
+    ])
+  })
+
+  it('turns an allowlist of computers into grants, keeping read-only folders read-only', () => {
+    expect(
+      grantsFromAuthorizedHosts(
+        [
+          { hostId: null, projectMode: 'all_projects', projects: [] },
+          {
+            hostId: 'host-linux',
+            projectMode: 'selected_projects',
+            projects: [{ path: '/srv/api', name: 'api' }],
+            extraFolders: [
+              { path: '/data/logs', access: 'read' },
+              { path: '/data/out', access: 'write' },
+            ],
+          },
+        ],
+        'commands',
+      ),
+    ).toEqual([
+      { kind: 'computer', hostId: null, level: 'commands' },
+      { kind: 'project', hostId: 'host-linux', path: '/srv/api', name: 'api', level: 'commands' },
+      { kind: 'folder', hostId: 'host-linux', path: '/data/logs', level: 'read' },
+      { kind: 'folder', hostId: 'host-linux', path: '/data/out', level: 'commands' },
+    ])
+  })
+
+  it('lowers SSH grants to read for a session below read-write + commands', () => {
+    const grants: BotGrant[] = [
+      { kind: 'ssh', serverId: 'a', level: 'exec' },
+      { kind: 'ssh', serverId: 'b', level: 'read' },
+      { kind: 'computer', hostId: null, level: 'full' },
+    ]
+    expect(sshGrantsAt(grants, 'commands')).toEqual([
+      { serverId: 'a', level: 'exec' },
+      { serverId: 'b', level: 'read' },
+    ])
+    expect(sshGrantsAt(grants, 'write')).toEqual([
+      { serverId: 'a', level: 'read' },
+      { serverId: 'b', level: 'read' },
+    ])
+  })
+})
+
+describe("a Bot's turn in the user's session", () => {
+  it('runs at the lower of the grant and the session mode', () => {
+    // The session asks before any change: the Bot's wider grant changes nothing.
+    expect(botTurnLevel('full', 1)).toEqual({ level: 'read', lowers: false })
+    expect(botTurnLevel('commands', 3)).toEqual({ level: 'commands', lowers: false })
+    // The session goes further than the Bot may: Kettu lowers that turn.
+    expect(botTurnLevel('read', 4)).toEqual({ level: 'read', lowers: true })
+    expect(botTurnLevel('write', 2)).toEqual({ level: 'write', lowers: true })
+    expect(botTurnLevel('commands', 4)).toEqual({ level: 'commands', lowers: true })
+    expect(botTurnLevel('full', 4)).toEqual({ level: 'full', lowers: false })
+  })
+
+  it('lowers a mode Kettu cannot rank unless the grant is full access', () => {
+    expect(botTurnLevel('commands', null)).toEqual({ level: 'commands', lowers: true })
+    expect(botTurnLevel('full', null)).toEqual({ level: 'full', lowers: false })
+  })
+})

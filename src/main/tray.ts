@@ -3,7 +3,7 @@
 // down; on macOS a left click opens the menu bar panel and a right click the short menu.
 
 import { execFile } from 'node:child_process'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import {
   app,
   Menu,
@@ -21,7 +21,10 @@ import { createLogger } from './log'
 
 const log = createLogger('tray')
 
-const PORTAL_TIMEOUT_MS = 2000
+const THEME_QUERY_TIMEOUT_MS = 2000
+const WINDOWS_PERSONALIZE_KEY =
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'
+const WINDOWS_SYSTEM_LIGHT_VALUE = 'SystemUsesLightTheme'
 // The light value of the XDG desktop portal's org.freedesktop.appearance color-scheme.
 const PREFERS_LIGHT = 2
 // The running dot's opacity steps in resources/tray, from full to faintest, and how long each shows.
@@ -91,6 +94,30 @@ export function linuxTrayIsWhite(
   return gnome || scheme !== PREFERS_LIGHT
 }
 
+/**
+ * Parses `reg.exe query ... /v SystemUsesLightTheme` output. Returns `true` when the Windows
+ * taskbar/system UI uses the dark theme (`0x0`, needing a white tray glyph), `false` when it uses
+ * the light theme (`0x1`), or `null` when the value is absent or malformed.
+ */
+export function parseWindowsSystemDark(output: string): boolean | null {
+  const match = /^\s*SystemUsesLightTheme\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)\s*$/im.exec(output)
+  if (!match) return null
+  const raw = match[1]!
+  const value = raw.toLowerCase().startsWith('0x') ? Number.parseInt(raw, 16) : Number(raw)
+  if (value === 0) return true
+  if (value === 1) return false
+  return null
+}
+
+/**
+ * Windows trays follow the taskbar's system theme (`SystemUsesLightTheme`) rather than the app's
+ * theme, falling back to Electron's `shouldUseDarkColorsForSystemIntegratedUI` when the registry
+ * value cannot be read.
+ */
+export function windowsTrayIsWhite(systemDark: boolean | null, fallbackDark: boolean): boolean {
+  return systemDark ?? fallbackDark
+}
+
 /** The menu's first line: how many sessions run and how many of them need approval. */
 export function stateLine(counts: BusyCounts): string {
   const parts: string[] = []
@@ -132,7 +159,8 @@ export function relayLine(status: Pick<RemoteStatus, 'state' | 'relay'>): string
   }
 }
 
-function callPortal(method: 'ReadOne' | 'Read'): Promise<string | null> {
+function callPortal(method: 'ReadOne' | 'Read', signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return Promise.resolve(null)
   const args = [
     'call',
     '--session',
@@ -146,8 +174,11 @@ function callPortal(method: 'ReadOne' | 'Read'): Promise<string | null> {
     'color-scheme',
   ]
   return new Promise((resolve) => {
-    execFile('gdbus', args, { timeout: PORTAL_TIMEOUT_MS }, (error, stdout) =>
-      resolve(error ? null : stdout),
+    execFile(
+      'gdbus',
+      args,
+      { timeout: THEME_QUERY_TIMEOUT_MS, maxBuffer: 64 * 1024, signal },
+      (error, stdout) => resolve(error ? null : String(stdout)),
     )
   })
 }
@@ -156,18 +187,58 @@ function callPortal(method: 'ReadOne' | 'Read'): Promise<string | null> {
  * Kettu's own theme sets `nativeTheme.themeSource`, so `shouldUseDarkColors` cannot tell the
  * desktop's scheme; the portal can. Portals before version 2 have only the deprecated Read.
  */
-async function readColorScheme(): Promise<number | null> {
-  const reply = (await callPortal('ReadOne')) ?? (await callPortal('Read'))
+async function readColorScheme(signal?: AbortSignal): Promise<number | null> {
+  const reply = (await callPortal('ReadOne', signal)) ?? (await callPortal('Read', signal))
   return reply === null ? null : parseColorScheme(reply)
 }
 
 /**
- * Windows follows the taskbar's mode, the system's rather than the apps'. macOS follows the
- * system's mode, which Kettu's own theme hides from `nativeTheme`.
+ * Reads Windows' `SystemUsesLightTheme` registry value directly so the tray matches the taskbar
+ * theme on startup even when the app uses a light theme (Electron's
+ * `shouldUseDarkColorsForSystemIntegratedUI` falls back to the app theme before the first native
+ * theme update).
  */
-function whiteGlyph(platform: NodeJS.Platform, scheme: number | null): boolean {
-  if (platform === 'win32') return nativeTheme.shouldUseDarkColorsForSystemIntegratedUI
-  if (platform === 'linux') return linuxTrayIsWhite(process.env['XDG_CURRENT_DESKTOP'], scheme)
+function readWindowsSystemDark(signal?: AbortSignal): Promise<boolean | null> {
+  if (signal?.aborted) return Promise.resolve(null)
+  const root = process.env['SystemRoot']
+  const regExe = root ? win32.join(root, 'System32', 'reg.exe') : 'reg.exe'
+  const args = ['query', WINDOWS_PERSONALIZE_KEY, '/v', WINDOWS_SYSTEM_LIGHT_VALUE]
+  return new Promise((resolve) => {
+    execFile(
+      regExe,
+      args,
+      {
+        timeout: THEME_QUERY_TIMEOUT_MS,
+        windowsHide: true,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024,
+        signal,
+      },
+      (error, stdout) => resolve(error ? null : parseWindowsSystemDark(String(stdout))),
+    )
+  })
+}
+
+interface SystemThemeHint {
+  linuxScheme?: number | null
+  windowsDark?: boolean | null
+}
+
+/**
+ * Windows follows the taskbar's mode (`SystemUsesLightTheme`), falling back to Electron's system
+ * UI hint when the registry cannot be read. Linux reads the XDG desktop portal scheme, and macOS
+ * reads the system's appearance directly, since Kettu's own theme hides it from `nativeTheme`.
+ */
+function whiteGlyph(platform: NodeJS.Platform, hint: SystemThemeHint = {}): boolean {
+  if (platform === 'win32') {
+    return windowsTrayIsWhite(
+      hint.windowsDark ?? null,
+      nativeTheme.shouldUseDarkColorsForSystemIntegratedUI,
+    )
+  }
+  if (platform === 'linux') {
+    return linuxTrayIsWhite(process.env['XDG_CURRENT_DESKTOP'], hint.linuxScheme ?? null)
+  }
   if (platform === 'darwin')
     return systemPreferences.getUserDefault('AppleInterfaceStyle', 'string') === 'Dark'
   return false
@@ -213,16 +284,17 @@ export class KettuTray {
   private breathing: ReturnType<typeof setInterval> | null = null
   // Read once each: an image comes from disk, which the running dot would read several times a second.
   private readonly images = new Map<string, Electron.NativeImage>()
-  // Only the latest theme reading applies, since the portal answers out of order.
+  // Only the latest theme reading applies, since async OS queries can answer out of order.
   private reading = 0
+  private themeAbort: AbortController | null = null
 
   constructor(private readonly deps: TrayDeps) {
     this.platform = deps.platform ?? process.platform
   }
 
   start(): void {
-    // Until the portal answers, Linux takes the white glyph it falls back to.
-    this.white = whiteGlyph(this.platform, null)
+    // Until the async OS query answers, Linux defaults to white and Windows uses Electron's hint.
+    this.white = whiteGlyph(this.platform)
     this.tray = new Tray(this.image())
     this.tray.setToolTip(app.name)
     if (this.platform === 'darwin') {
@@ -367,10 +439,25 @@ export class KettuTray {
 
   private async readTheme(): Promise<void> {
     const reading = ++this.reading
-    const scheme = this.platform === 'linux' ? await readColorScheme() : null
-    const white = whiteGlyph(this.platform, scheme)
-    if (reading !== this.reading || white === this.white) return
-    this.white = white
-    this.tray?.setImage(this.image())
+    this.themeAbort?.abort()
+    let controller: AbortController | null = null
+    try {
+      let hint: SystemThemeHint = {}
+      if (this.platform === 'linux') {
+        controller = new AbortController()
+        this.themeAbort = controller
+        hint = { linuxScheme: await readColorScheme(controller.signal) }
+      } else if (this.platform === 'win32') {
+        controller = new AbortController()
+        this.themeAbort = controller
+        hint = { windowsDark: await readWindowsSystemDark(controller.signal) }
+      }
+      const white = whiteGlyph(this.platform, hint)
+      if (reading !== this.reading || white === this.white) return
+      this.white = white
+      this.tray?.setImage(this.image())
+    } finally {
+      if (controller && this.themeAbort === controller) this.themeAbort = null
+    }
   }
 }

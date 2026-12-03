@@ -1402,6 +1402,10 @@
     "changedSince": "{{id}} 已是版本 {{head}}，自版本 {{base}} 起 {{changed}} 有改动",
     "canvasInvalid": "{{id}} 的 {{file}} 无效：{{reason}}",
     "pptxNoBytes": "导出 PowerPoint 没有得到任何内容",
+    "importedFrom": "从 {{file}} 导入",
+    "importedPictures_other": "{{count}} 个元素转成了图片",
+    "importedTables_other": "{{count}} 个图表转成了表格",
+    "importedDropped_other": "{{count}} 个元素没有导入",
     "noQuestion": "这个问题已经不在了"
   },
   "workflow": {
@@ -2056,5 +2060,13 @@
     "copyPaths": "要复制的文件必须写成路径",
     "copyEntry": "复制 {{entry}}：{{reason}}",
     "setupCommand": "初始化命令最多 {{max}} 个字符"
+  },
+  "bot": {
+    "work": {
+      "startedTitle": "{{bot}} 开始了等待中的活",
+      "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
+      "expiredTitle": "{{bot}} 的活过期了",
+      "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。"
+    }
   }
 }

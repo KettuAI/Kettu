@@ -440,10 +440,6 @@
   pointer-events: none;
   user-select: none;
 }
-/* Written, the hidden dots stop instead of looping on; their loop is set inline. */
-.ks-answer .ui-ansc:is([data-phase='done'], [data-phase='stopped']) [data-turn-dots] > span {
-  animation: none !important;
-}
 .ks-answer .ui-ansc__answer {
   font-size: inherit;
   line-height: inherit;
@@ -1842,6 +1838,66 @@
 }
 .ui-prc.ui-prc.ks-routine-card--danger .ui-prc__btn--primary:hover {
   background: var(--shell-danger-hover);
+}
+
+/* A Bot's missing grant: what to grant when it named no project, and the level to add at. */
+.ks-bot-access__body {
+  display: grid;
+  gap: 8px;
+  padding-left: 38px;
+}
+.ks-bot-access__picks {
+  display: grid;
+  max-height: 176px;
+  overflow-y: auto;
+}
+.ks-bot-access__pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.ks-bot-access__pick > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.ks-bot-access__pick > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-bot-access__pick > small {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-bot-access__level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-bot-access__levelbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.ks-bot-access__levelbtn:hover,
+.ks-bot-access__levelbtn[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-bot-access__hint {
+  font-size: 12px;
+  color: var(--warning);
 }
 
 /* What came of a settings change, as the turn's end reads: one muted line, Undo at its end. */
@@ -3340,11 +3396,11 @@
   opacity: 0;
   transform: scale(0.8);
 }
+/* The waiting beat stops while pointed at and holds still out of view at the thread's end, as the
+   phase loops do in jump-to-latest.tsx. */
 .ks-jump:is(:hover, :focus-visible) circle[data-cell] {
   animation: none !important;
 }
-/* Out of view at the thread's end, the button's dots hold still instead of animating unseen; the
-   inline animation sets its own play state, so this one must outrank it. */
 .ks-jump[data-active='false'] circle[data-cell] {
   animation-play-state: paused !important;
 }
@@ -3502,6 +3558,46 @@
   opacity: 0.7;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+/* What a row ends with when it has no matches: when it was sent, or the running or loading dots. */
+.ks-outline__time,
+.ks-outline__count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-faint);
+}
+.ks-outline__item[data-highlighted] .ks-outline__time,
+.ks-outline__item[data-reading] .ks-outline__time {
+  color: var(--thread-muted);
+}
+.ks-outline__state {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 16px;
+}
+/* The card's filter: the words it matched, and a line of the text for a match only there. */
+.ks-outline__item mark {
+  border-radius: 3px;
+  background: var(--match);
+  color: inherit;
+}
+.ks-outline__item--two > :last-child {
+  line-height: 18px;
+}
+.ks-outline__lines {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+.ks-outline__snippet {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--thread-faint);
 }
 
 /* Quote, reply to, or ask in side chat about a selected passage: one ink capsule above it. */

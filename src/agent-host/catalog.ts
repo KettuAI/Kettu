@@ -217,6 +217,12 @@ export interface AgentDefinition {
    * lists it only its core tools and a gateway that runs the rest.
    */
   toolGateway?: boolean
+  /**
+   * Declares MCP tools to its model only as it needs them, so Kettu's server lists it all of its
+   * tools. Any other agent without `toolGateway` declares every tool it is given, and gets all but
+   * those that act only when the user asks, with a gateway to those.
+   */
+  defersMcpTools?: boolean
   /** How Kettu can install the harness's program for the user, by its vendor's routes. */
   installs?: BinaryInstalls
   /** The user's own CLI that runs: the SDK's for Claude Code, the program itself for Codex. */

@@ -1,25 +1,31 @@
-/* A document artifact: one sheet at reading width on the shell's ground, scrolled here, with the
-   document's frame as tall as the document inside it, and the pins, a thread and the bar over
-   selected words on the sheet with the text. */
+/* A document artifact: paper filling the viewer, scrolled here, with the document's frame as tall
+   as the document inside it, the pins, a comment and the bar over selected words on the page with
+   the text, and the controls floating over its corners and its foot. */
 
 .ads-room {
   position: absolute;
   inset: 0;
+  background: var(--bg-app);
+}
+/* The text scrolls under the floating controls through a short fade. */
+.ads-room::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 52px;
+  background: linear-gradient(var(--bg-app) 55%, color-mix(in srgb, var(--bg-app) 0%, transparent));
+  pointer-events: none;
 }
 .ads-sheet {
   position: absolute;
+  inset: 0;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  border-radius: var(--radius-card);
-  background: var(--bg-surface);
-  box-shadow:
-    0 0 0 0.5px var(--line-strong),
-    var(--elevation-float);
+  background: var(--bg-app);
   scrollbar-width: thin;
-  transition:
-    left var(--duration-card-in) var(--ease-out-quint),
-    top var(--duration-card-in) var(--ease-out-quint),
-    width var(--duration-card-in) var(--ease-out-quint);
 }
 .ads-content {
   position: relative;
@@ -42,63 +48,135 @@
   opacity: 1;
 }
 
-/* A thread's pin in the margin beside its block, drawn as the pins on pages and in the card. */
+/* The Outline at the top left. */
+.ads-float {
+  position: absolute;
+  top: 12px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ads-float--start {
+  left: 14px;
+}
+.ads-room[data-compact] .ads-float--start {
+  left: 8px;
+}
+.ads-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  transition: background-color var(--duration-fast) ease;
+}
+.ads-icon:hover,
+.ads-icon[aria-pressed='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ads-icon:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+/* The capsule at the foot: the writing tools, or the reading ones. */
+.ads-capsule {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 24px);
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
+  white-space: nowrap;
+  translate: -50% 0;
+}
+.ads-capsule .avs-dock__btn {
+  min-width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+}
+.ads-capsule .avs-dock__btn[data-text] {
+  padding: 0 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.ads-room[data-compact] .ads-capsule .avs-dock__btn {
+  min-width: 30px;
+  height: 30px;
+}
+.ads-capsule__style {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 70px;
+  color: var(--text-primary);
+}
+.ads-capsule__ask.avs-dock__btn[data-text] {
+  padding: 0 12px 0 9px;
+  color: var(--text-primary);
+}
+.ads-capsule .avs-dock__rule {
+  margin: 0 3px;
+}
+
+/* A thread's pin in the margin beside its block. */
 .ads-pin {
   position: absolute;
   z-index: 2;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px 999px 999px 4px;
   background: var(--fill-ink);
-  font-size: 12px;
-  font-weight: 600;
+  font: 600 11px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
-  line-height: 1;
-  color: var(--bg-surface);
-  box-shadow: var(--elevation-float);
+  color: var(--bg-app);
+  box-shadow: 0 0 0 2px var(--bg-app);
   animation: ads-in var(--duration-fast) ease both;
-}
-.ads-pin[data-small] {
-  width: 20px;
-  height: 20px;
-  font-size: 11px;
 }
 .ads-pin[data-active] {
   background: var(--control-on);
   color: var(--on-fill);
-  box-shadow:
-    0 0 0 2px var(--bg-surface),
-    var(--elevation-float);
 }
 .ads-pin:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
-/* A thread or a draft opens under its block, at the pins' column, and never over the block. */
+/* A thread or a draft opens under its block, in the room the text leaves for it. */
 .ads-pop {
   position: absolute;
   z-index: 3;
-  width: min(320px, calc(100% - 32px));
   animation: ads-in var(--duration-fast) ease both;
 }
 
-/* The small bar over words selected in View. */
+/* The small bar over selected words. */
 .ads-selbar {
   position: absolute;
   z-index: 4;
   display: flex;
+  width: max-content;
   align-items: center;
   gap: 2px;
-  height: 32px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--card);
-  box-shadow:
-    0 0 0 0.5px var(--line-strong),
-    var(--elevation-float);
+  height: 36px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
   translate: -50% 0;
   animation: ads-in var(--duration-fast) ease both;
 }
@@ -110,7 +188,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ads-sheet,
+  .ads-frame,
   .ads-pin,
   .ads-pop,
   .ads-selbar {
@@ -119,7 +197,7 @@
   }
 }
 :root[data-reduce-motion='always'] {
-  & .ads-sheet,
+  & .ads-frame,
   & .ads-pin,
   & .ads-pop,
   & .ads-selbar {
@@ -133,4 +211,34 @@
   margin-left: 6px;
   font-weight: 400;
   color: var(--muted);
+}
+
+/* A document's Export menu: a colored tile per format, its extension at the row's end. */
+.ads-export .ui-as-menu {
+  width: 268px;
+}
+.ads-export .ui-as-menu__logo {
+  width: 26px;
+  height: 26px;
+}
+.ads-export__tile {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+  background: var(--tile-slate);
+  color: var(--on-fill);
+}
+.ads-export__tile[data-format='docx'] {
+  background: var(--tile-word);
+}
+.ads-export__tile[data-format='pdf'] {
+  background: var(--tile-pdf);
+}
+.ads-export__tile[data-format='pptx'] {
+  background: var(--tile-powerpoint);
+}
+.ads-export__tile[data-format='xlsx'] {
+  background: var(--tile-excel);
 }

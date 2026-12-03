@@ -14,6 +14,7 @@ import {
 } from '../artifact-params'
 import { capabilityNamespace, type CapabilityTransport } from './capabilities'
 import { DECK_REPORT_EVENT } from './deck-sheet'
+import { BOOK_REPORT_EVENT } from './workbook-sheet'
 import { DOC_REPORT_EVENT } from './document-sheet'
 import { findMarqueeElements, unionPageBoxes } from './marquee'
 import {
@@ -1142,7 +1143,8 @@ export function start(config: RuntimeConfig): void {
         return
       case 'select-doc':
       case 'select-deck':
-        // The document and slides viewers read the state themselves; their reports go out on
+      case 'select-book':
+        // The document, slides and sheet viewers read the state themselves; their reports go out on
         // this channel.
         if (typeof message.channel === 'string' && message.channel !== '') channel = message.channel
         return
@@ -1151,7 +1153,7 @@ export function start(config: RuntimeConfig): void {
 
   // What a document or slides viewer reports of itself, once the client drives it in the viewer;
   // the client checks it like any pick.
-  const passReport = (field: 'doc' | 'deck') => (event: Event) => {
+  const passReport = (field: 'doc' | 'deck' | 'book') => (event: Event) => {
     if (!channel || !(event instanceof CustomEvent)) return
     const message: Message = {
       v: RUNTIME_VERSION,
@@ -1166,8 +1168,10 @@ export function start(config: RuntimeConfig): void {
   }
   window.addEventListener(DOC_REPORT_EVENT, passReport('doc'))
   window.addEventListener(DECK_REPORT_EVENT, passReport('deck'))
+  window.addEventListener(BOOK_REPORT_EVENT, passReport('book'))
 
-  // Keys the viewer steps with, once the user clicked into the page; typing in a field keeps them.
+  // Keys the viewer steps with, once the user clicked into the page; typing in a field keeps them,
+  // as does an element of the page marked data-kettu-keys, such as a selection it moves by keys.
   window.addEventListener(
     'keydown',
     (event) => {
@@ -1177,7 +1181,7 @@ export function start(config: RuntimeConfig): void {
       const target = event.target as HTMLElement | null
       if (
         target?.closest?.(
-          'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [data-kettu-keys]',
         )
       ) {
         return

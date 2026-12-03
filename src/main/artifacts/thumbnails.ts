@@ -39,6 +39,12 @@ const PAGE_LOAD_WAIT_MS = 1_000
 const MAX_LOAD_WAIT_MS = 30_000
 /** The wait after a load, before the capture. */
 const SETTLE_MS = 400
+/**
+ * How long a viewer that draws after its load, a workbook's grid, may take to say it is drawn
+ * before the capture takes what it painted by then.
+ */
+const READY_WAIT_MS = 5_000
+const READY_POLL_MS = 100
 /** Enough for a card two across on a 2x display. */
 const OUTPUT_WIDTH = 720
 const JPEG_QUALITY = 82
@@ -123,6 +129,7 @@ export function thumbnailDocument(
   if (view) query.set('view', view)
   if (part.slide !== undefined) query.set('slide', String(part.slide))
   if (part.theme) query.set('theme', part.theme)
+  if (part.sheet !== undefined) query.set('sheet', String(part.sheet))
   const search = query.size > 0 ? `?${query.toString().replace(/&/g, '&amp;')}` : ''
   const page = `${root}${versionUrlPath(version)}${search}`
   // A page file's path is escaped segment by segment, so it cannot leave the attribute.
@@ -283,9 +290,9 @@ export class Thumbnails {
   }
 
   /**
-   * `artifact:part-thumbnail`: one frame of a canvas at its own size, one slide of a deck, or a
-   * document in one theme, kept on disk under what it is drawn from, so a frame or slide that a new
-   * version leaves alone keeps its image. Null when the version has no such part or it cannot render.
+   * `artifact:part-thumbnail`: one frame of a canvas at its own size, one slide of a deck, a
+   * document in one theme, or one file of a web page, kept on disk under what it is drawn from, so
+   * a part that a new version leaves alone keeps its image. Null when the version has no such part or it cannot render.
    */
   part(id: string, version: number, part: ThumbnailPart): Promise<string | null> {
     const key = `${id}\0${version}\0${JSON.stringify(part)}`
@@ -318,7 +325,7 @@ export class Thumbnails {
             height: Math.min(plan.size.height, plan.size.width * FRAME_ASPECT),
           }
         : { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
-    const image = await this.capture(document, window, false, 1)
+    const image = await this.capture(document, window, false, 1, drawsLate(found))
       .then((captured) => {
         if (!captured) return null
         const wide = captured.getSize().width > OUTPUT_WIDTH
@@ -369,12 +376,16 @@ export class Thumbnails {
     const cached = await readFile(file).catch(() => null)
     if (cached) return dataUrl(type, cached)
     const view = found.type ? 'thumbnail' : null
-    const image = await this.render(this.deps.serve(id), version, layout, view).catch(
-      (error: unknown) => {
-        log.warn(`Could not render a thumbnail of ${id} version ${version}: ${String(error)}`)
-        return null
-      },
-    )
+    const image = await this.render(
+      this.deps.serve(id),
+      version,
+      layout,
+      view,
+      drawsLate(found),
+    ).catch((error: unknown) => {
+      log.warn(`Could not render a thumbnail of ${id} version ${version}: ${String(error)}`)
+      return null
+    })
     if (!image) return null
     await this.keep(file, image).catch((error: unknown) => {
       log.warn(`Could not keep a thumbnail: ${String(error)}`)
@@ -387,24 +398,30 @@ export class Thumbnails {
     version: number,
     layout: ThumbnailPage[] | null,
     view: 'thumbnail' | null,
+    ready: boolean,
   ): Promise<Buffer | null> {
     const captured = await this.capture(
       thumbnailDocument(origin, version, layout, view),
       { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT },
       layout !== null,
       layout?.length ?? 1,
+      ready,
     )
     if (!captured) return null
     const scaled = captured.resize({ width: OUTPUT_WIDTH, quality: 'good' })
     return layout ? scaled.toPNG() : scaled.toJPEG(JPEG_QUALITY)
   }
 
-  /** Loads `document` in an offscreen window of `size` and captures what it painted. */
+  /**
+   * Loads `document` in an offscreen window of `size` and captures what it painted; with `ready`,
+   * once the viewer in it marked itself drawn, or after a limit.
+   */
   private async capture(
     document: string,
     size: Size,
     transparent: boolean,
     pages: number,
+    ready = false,
   ): Promise<NativeImage | null> {
     if (!this.session) return null
     const window = new BrowserWindow({
@@ -438,6 +455,7 @@ export class Thumbnails {
         delay(loadWait(pages)).then(() => 'waited' as const),
       ])
       if (loaded === 'failed' || window.isDestroyed()) return null
+      if (loaded === 'loaded' && ready) await viewerReady(contents)
       if (loaded === 'loaded') await delay(SETTLE_MS)
       if (window.isDestroyed()) return null
       const captured = await contents.capturePage()
@@ -483,6 +501,30 @@ export class Thumbnails {
         rm(path.join(this.deps.dir, name), { force: true }),
       ),
     )
+  }
+}
+
+/** Whether a version's viewer draws after its page loads, so its capture waits for it. */
+function drawsLate(found: { type?: { name: string } | null }): boolean {
+  return found.type?.name === 'sheet'
+}
+
+/** Waits until the viewer's frame marks its document ready, as it does for a print. */
+async function viewerReady(contents: Electron.WebContents): Promise<void> {
+  const until = Date.now() + READY_WAIT_MS
+  while (Date.now() < until && !contents.isDestroyed()) {
+    const frames = contents.mainFrame.framesInSubtree.filter(
+      (frame) => frame !== contents.mainFrame,
+    )
+    const marked = await Promise.all(
+      frames.map((frame) =>
+        frame
+          .executeJavaScript("document.documentElement.dataset.ready === 'true'")
+          .catch(() => false),
+      ),
+    )
+    if (marked.length > 0 && marked.every(Boolean)) return
+    await delay(READY_POLL_MS)
   }
 }
 

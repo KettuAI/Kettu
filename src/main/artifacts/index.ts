@@ -202,6 +202,7 @@ export class Artifacts {
       blocked: (event) => sendEvent(contents, 'artifact:blocked', event),
       stopped: (event) => sendEvent(contents, 'artifact:stopped', event),
       failed: (event) => sendEvent(contents, 'artifact:frame-failed', event),
+      navigated: (event) => sendEvent(contents, 'artifact:navigated', event),
       shortcut: (key) => sendEvent(contents, 'app:shortcut', key),
     })
   }
@@ -221,7 +222,7 @@ export class Artifacts {
     return this.thumbnails.thumbnail(wanted.id, wanted.version, parseLayout(layout))
   }
 
-  /** `artifact:part-thumbnail`: a frame, a slide or a document in one theme. */
+  /** `artifact:part-thumbnail`: a frame, a slide, a document in one theme or a web page's file. */
   async partThumbnail(id: unknown, version: unknown, part: unknown): Promise<string | null> {
     const wanted = parseVersion(id, version)
     const checked = parseThumbnailPart(part)

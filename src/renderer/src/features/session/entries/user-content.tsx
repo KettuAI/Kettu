@@ -319,7 +319,7 @@ function useSentResolver(
   return useMemo(() => {
     const resolve = mentionResolver(
       attachments.map((a) => ({ key: a.id, name: a.name, kind: a.type, thumb: a.thumb })),
-      files ? projectOf(files.paths, files.known) : null,
+      files ? projectOf(files.paths, files.known, files.folders) : null,
       surfaces,
       plugins,
       bots,

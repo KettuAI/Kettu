@@ -1,16 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
 import { countBotHistoricalSessions } from './bots'
 import {
   archivedBotMainSessions,
   archivedSessions,
+  groupSessionTree,
   hasNoProjectSessions,
   localHarnessCounts,
   needsYouSummaries,
   needsYouTree,
   pinnedSummaries,
   pinnedTree,
+  projectGroupSummaries,
+  projectSessionTree,
   projectSummaries,
   sessionTree,
   sidebarTabStop,
@@ -417,5 +420,59 @@ describe('sessions store indexing and deduplication', () => {
     useSessionsStore.getState().remove('s2')
     settleAfterEvent(false)
     expect(useSessionsStore.getState().byId).toEqual({})
+  })
+})
+
+describe('groupSessionTree', () => {
+  const project = (path: string, folders?: string[]): Project => ({
+    path,
+    name: path,
+    missing: false,
+    lastOpenedAt: 0,
+    ...(folders ? { folders } : {}),
+  })
+  const sessions = [
+    makeSummary('root', { updatedAt: 5 }),
+    makeSummary('child-b', { parentId: 'root', createdAt: 3 }),
+    makeSummary('child-a', { parentId: 'root', createdAt: 2 }),
+    makeSummary('agent', { parentId: 'root', origin: 'subagent', permissionCount: 2 }),
+    makeSummary('agent-child', { parentId: 'agent', createdAt: 4, status: 'running' }),
+    makeSummary('tie-1', { updatedAt: 3 }),
+    makeSummary('tie-2', { updatedAt: 3 }),
+    makeSummary('pinned', { pinnedAt: 1 }),
+    makeSummary('archived', { archivedAt: 1 }),
+    makeSummary('orphan', { parentId: 'elsewhere', updatedAt: 2 }),
+    makeSummary('elsewhere', { projectPath: '/proj/b' }),
+    makeSummary('extra', { projectPath: '/proj/a-extra', updatedAt: 9 }),
+    makeSummary('owned', { projectPath: '/proj/gone', projectOwner: '/proj/a', updatedAt: 7 }),
+    makeSummary('scratch-1', { projectPath: '/tmp/s1', scratch: true, updatedAt: 4 }),
+    makeSummary('scratch-2', { projectPath: '/tmp/s2', scratch: true, parentId: 'scratch-1' }),
+  ]
+  const byId = Object.fromEntries(sessions.map((s) => [s.id, s]))
+  const asRecord = (list: SessionSummary[]) => Object.fromEntries(list.map((s) => [s.id, s]))
+
+  it('gives the tree of a record of just the group sessions', () => {
+    const withoutOwned = asRecord(sessions.filter((s) => s.id !== 'owned'))
+    const multi = project('/proj/a', ['/proj/a', '/proj/a-extra'])
+    const cases: [Record<string, SessionSummary>, Project | null, Project[]][] = [
+      [withoutOwned, project('/proj/a'), [project('/proj/a'), project('/proj/b')]],
+      [byId, project('/proj/a'), [project('/proj/a'), project('/proj/b')]],
+      [byId, multi, [multi]],
+      [byId, null, []],
+    ]
+    for (const [record, group, all] of cases) {
+      const list = projectGroupSummaries(record, group, null, all)
+      const expected = group
+        ? projectSessionTree(asRecord(list), group, all)
+        : sessionTree(asRecord(list), null, null)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(groupSessionTree(list, group, null, all)).toEqual(expected)
+    }
+  })
+
+  it('keeps the sessions of another project group out', () => {
+    const list = projectGroupSummaries(byId, project('/proj/b'), null, [])
+    const tree = groupSessionTree(list, project('/proj/b'), null, [])
+    expect(tree.map((node) => node.summary.id)).toEqual(['elsewhere'])
   })
 })

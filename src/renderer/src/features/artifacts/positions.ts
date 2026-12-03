@@ -1,0 +1,51 @@
+// Where this device left each artifact, which its host keeps: read when a viewer opens from a list,
+// and kept a moment after the place on screen settles.
+
+import { useEffect, useState } from 'react'
+import type { ArtifactPosition } from '@shared/artifact-positions'
+import { host } from '@renderer/lib/host'
+
+/** How long the place on screen stays put before it is kept. */
+const KEEP_AFTER_MS = 1_500
+
+/**
+ * Where this device left the artifact: undefined while it is read, null when it never left it
+ * anywhere or its host keeps no positions.
+ */
+export function useKeptPosition(id: string, enabled: boolean): ArtifactPosition | null | undefined {
+  const [read, setRead] = useState<{ id: string; position: ArtifactPosition | null } | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    host('artifacts.position', { id })
+      .catch(() => null)
+      .then((position) => {
+        if (live) setRead({ id, position })
+      })
+    return () => {
+      live = false
+    }
+  }, [id, enabled])
+  return read?.id === id ? read.position : undefined
+}
+
+const keeping = new Map<string, { timer: ReturnType<typeof setTimeout>; key: string }>()
+const kept = new Map<string, string>()
+
+/** Keeps where this device is in the artifact once it stays there; the same place is kept once. */
+export function keepPosition(id: string, position: ArtifactPosition): void {
+  const key = JSON.stringify(position)
+  const waiting = keeping.get(id)
+  if (waiting?.key === key) return
+  if (waiting) clearTimeout(waiting.timer)
+  if (kept.get(id) === key) {
+    keeping.delete(id)
+    return
+  }
+  const timer = setTimeout(() => {
+    keeping.delete(id)
+    kept.set(id, key)
+    void host('artifacts.keepPosition', { id, position }).catch(() => kept.delete(id))
+  }, KEEP_AFTER_MS)
+  keeping.set(id, { timer, key })
+}

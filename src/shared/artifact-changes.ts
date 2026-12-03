@@ -1,10 +1,12 @@
 // What changed between two versions of an artifact, worked out from their content alike by the
 // host and by every client: a canvas's frames, a web page's files, a document's sections and the
-// passages in them, a deck's slides. Nothing here trusts a writer's own account of its change.
+// passages in them, a deck's slides, a workbook's cells. Nothing here trusts a writer's own
+// account of its change.
 
 import { markdownBlocks } from './artifact-document'
 import { headingSlug } from './artifact-links'
-import { parseDeck, type Slide } from './artifact-slides'
+import { compareWorkbooks, parseWorkbook, type ChangedRange } from './artifact-sheet'
+import { parseDeck, slideTitleText, type Slide } from './artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from './artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from './canvas-doc'
 
@@ -60,6 +62,8 @@ export type ArtifactChanges =
       passages: ChangedPassage[]
     }
   | { kind: 'slides'; slides: ChangedSlide[] }
+  /** A workbook's changed cells, by sheet and range. */
+  | { kind: 'ranges'; ranges: ChangedRange[] }
 
 /** A version as a comparison needs it: its files with their hashes, and its type. */
 export interface ComparedVersion {
@@ -101,6 +105,13 @@ export async function compareVersions(
   if (type === 'slides' && entry && changed.has(entry) && has(before, entry)) {
     const slides = compareDecks(await read(before.version, entry), await read(after.version, entry))
     if (slides && slides.length > 0) return { kind: 'slides', slides }
+  }
+  if (type === 'sheet' && entry && changed.has(entry) && has(before, entry)) {
+    const ranges = compareSheets(
+      await read(before.version, entry),
+      await read(after.version, entry),
+    )
+    if (ranges && ranges.length > 0) return { kind: 'ranges', ranges }
   }
   return { kind: 'files', paths }
 }
@@ -318,7 +329,7 @@ export function compareDocuments(
 // Decks.
 
 export function slideTitle(slide: Slide): string | null {
-  return 'title' in slide && slide.title ? slide.title : null
+  return slideTitleText(slide)
 }
 
 /** The later deck's slides that differ from the earlier one's at the same place; null if one fails. */
@@ -331,4 +342,12 @@ export function compareDecks(before: string, after: string): ChangedSlide[] | nu
       ? []
       : [{ number: i + 1, title: slideTitle(slide) }],
   )
+}
+
+/** The ranges a later workbook changed; null when either does not read. */
+export function compareSheets(before: string, after: string): ChangedRange[] | null {
+  const old = parseWorkbook(before)
+  const now = parseWorkbook(after)
+  if (!('book' in old) || !('book' in now)) return null
+  return compareWorkbooks(old.book, now.book)
 }

@@ -13,6 +13,7 @@ const {
   localeRef,
   paneRef,
   sideOnRef,
+  popoverOnOpenChangeRef,
   openSideChatMock,
   addCommentMock,
   readDraftMock,
@@ -45,6 +46,14 @@ const {
       current: { paneId: 'pane-1', focused: true } as { paneId: string; focused: boolean } | null,
     },
     sideOnRef: { current: true },
+    popoverOnOpenChangeRef: {
+      current: null as
+        | ((
+            next: boolean,
+            details: { reason: string; event?: FakeEvent; cancel: () => void },
+          ) => void)
+        | null,
+    },
     openSideChatMock: vi.fn(),
     addCommentMock: vi.fn(),
     readDraftMock: vi.fn(() => ''),
@@ -76,8 +85,21 @@ vi.mock('react-i18next', () => ({
 const PopoverCtx = createContext<{ open: boolean }>({ open: false })
 
 vi.mock('@renderer/components/ui/popover', () => ({
-  Popover: ({ open = false, children }: { open?: boolean; children?: ReactNode }) =>
-    createElement(PopoverCtx.Provider, { value: { open } }, children),
+  Popover: ({
+    open = false,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean
+    onOpenChange?: (
+      next: boolean,
+      details: { reason: string; event?: FakeEvent; cancel: () => void },
+    ) => void
+    children?: ReactNode
+  }) => {
+    popoverOnOpenChangeRef.current = onOpenChange ?? null
+    return createElement(PopoverCtx.Provider, { value: { open } }, children)
+  },
   PopoverContent: ({ children }: { children?: ReactNode }) => {
     const { open } = useContext(PopoverCtx)
     return open ? createElement('div', { 'data-slot': 'popover-content' }, children) : null
@@ -220,11 +242,18 @@ vi.mock('./composer/attachments', () => ({
 // Minimal DOM harness matching Kettu's node-environment UI tests.
 class FakeStyle {
   private readonly props = new Map<string, string>()
+  userSelect = ''
   setProperty(name: string, value: string): void {
     this.props.set(name, value)
+    if (name === 'user-select') this.userSelect = value
+  }
+  getPropertyValue(name: string): string {
+    if (name === 'user-select') return this.userSelect || (this.props.get(name) ?? '')
+    return this.props.get(name) ?? ''
   }
   removeProperty(name: string): void {
     this.props.delete(name)
+    if (name === 'user-select') this.userSelect = ''
   }
 }
 
@@ -354,9 +383,32 @@ class FakeDomNode extends FakeElementBase {
     }
     return false
   }
+  get isContentEditable(): boolean {
+    if (this.attributes.has('contenteditable')) {
+      return this.attributes.get('contenteditable') !== 'false'
+    }
+    return this.parentNode?.isContentEditable ?? false
+  }
+  private matchesPart(part: string): boolean {
+    if (this.nodeType !== FakeNodeBase.ELEMENT_NODE) return false
+    const sel = part.trim()
+    if (!sel) return false
+    if (sel === '[contenteditable]:not([contenteditable="false"])') {
+      return (
+        this.attributes.has('contenteditable') && this.attributes.get('contenteditable') !== 'false'
+      )
+    }
+    if (sel.startsWith('[') && sel.endsWith(']')) {
+      return this.attributes.has(sel.slice(1, -1))
+    }
+    if (sel.startsWith('.')) {
+      return this.className.split(/\s+/).includes(sel.slice(1))
+    }
+    return this.tagName === sel.toUpperCase()
+  }
   closest(selector: string): FakeDomNode | null {
-    if (selector !== '[data-agent-message]') return null
-    if (this.attributes.has('data-agent-message')) return this
+    const parts = selector.split(',')
+    if (parts.some((part) => this.matchesPart(part))) return this
     return this.parentNode?.closest(selector) ?? null
   }
   getBoundingClientRect(): DOMRect {
@@ -616,6 +668,7 @@ describe('ReplyToSelection Quote action and composer integration', () => {
     localeRef.current = 'en'
     paneRef.current = { paneId: 'pane-1', focused: true }
     sideOnRef.current = true
+    popoverOnOpenChangeRef.current = null
     openSideChatMock.mockReset()
     addCommentMock.mockReset()
     readDraftMock.mockReset()
@@ -657,6 +710,21 @@ describe('ReplyToSelection Quote action and composer integration', () => {
       kettu: { platform: 'darwin', client: 'desktop' },
       addEventListener() {},
       removeEventListener() {},
+      getComputedStyle: (el: FakeDomNode) => {
+        let cur: FakeDomNode | null = el
+        while (cur) {
+          if (cur.style.userSelect) {
+            const resolved = cur.style.userSelect
+            return {
+              userSelect: resolved,
+              getPropertyValue: (name: string) =>
+                name === 'user-select' || name === '-webkit-user-select' ? resolved : '',
+            }
+          }
+          cur = cur.parentNode
+        }
+        return { userSelect: '', getPropertyValue: () => '' }
+      },
       getSelection: () =>
         currentSelectionText && currentSelectionNode
           ? {
@@ -1046,5 +1114,292 @@ describe('ReplyToSelection Quote action and composer integration', () => {
     expect(
       container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
     ).toHaveLength(0)
+  })
+
+  it('clears the selection and stays dismissed when clicking non-selectable whitespace outside the selection', async () => {
+    const { ReplyToSelection } = await import('./reply-selection')
+    doc.body.style.userSelect = 'none'
+    const contentEl = doc.createElement('div')
+    const viewportEl = doc.createElement('div')
+    const blankChromeEl = doc.createElement('div')
+    const msgEl = doc.createElement('div')
+    msgEl.setAttribute('data-selectable', '')
+    msgEl.setAttribute('data-agent-message', '')
+    msgEl.setAttribute('data-entry-id', 'entry-1')
+    msgEl.style.userSelect = 'text'
+    contentEl.appendChild(msgEl)
+    doc.body.appendChild(blankChromeEl)
+
+    flushSync(() => {
+      root.render(
+        createElement(ReplyToSelection, {
+          sessionId: 'session-1',
+          agentName: 'Claude',
+          content: { current: contentEl as unknown as HTMLElement },
+          viewport: { current: viewportEl as unknown as HTMLElement },
+          commenting: true,
+        }),
+      )
+    })
+
+    selectPassage(msgEl, 'Selected passage text')
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(1)
+
+    // Case 1: outside-press fires on pointerdown, followed immediately by pointerup -> settle().
+    const cancel = vi.fn()
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('pointerdown', { target: blankChromeEl }),
+        cancel,
+      })
+    })
+    expect(cancel).not.toHaveBeenCalled()
+    expect(removeAllRangesMock).toHaveBeenCalledTimes(1)
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Trailing pointerup must not reopen the popover.
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: blankChromeEl }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Re-selecting the same passage later opens the toolbar normally again.
+    selectPassage(msgEl, 'Selected passage text')
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(1)
+
+    // Case 2: intentional mouse timing where pointerup queues rAF before click fires outside-press.
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: blankChromeEl }))
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('click', { target: blankChromeEl }),
+        cancel,
+      })
+    })
+    expect(removeAllRangesMock).toHaveBeenCalledTimes(2)
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Case 3: non-selectable button inside a selectable message still clears selection on outside-press.
+    const inlineButton = doc.createElement('button')
+    inlineButton.style.userSelect = 'none'
+    msgEl.appendChild(inlineButton)
+    selectPassage(msgEl, 'Inside message button check')
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('click', { target: inlineButton }),
+        cancel,
+      })
+    })
+    expect(removeAllRangesMock).toHaveBeenCalledTimes(3)
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+  })
+
+  it('keeps editable focus intact and allows starting a fresh drag selection in selectable text', async () => {
+    const { ReplyToSelection } = await import('./reply-selection')
+    doc.body.style.userSelect = 'none'
+    const contentEl = doc.createElement('div')
+    const viewportEl = doc.createElement('div')
+    const msg1 = doc.createElement('div')
+    msg1.setAttribute('data-selectable', '')
+    msg1.setAttribute('data-agent-message', '')
+    msg1.setAttribute('data-entry-id', 'entry-1')
+    msg1.style.userSelect = 'text'
+    const msg2 = doc.createElement('div')
+    msg2.setAttribute('data-selectable', '')
+    msg2.setAttribute('data-agent-message', '')
+    msg2.setAttribute('data-entry-id', 'entry-2')
+    msg2.style.userSelect = 'text'
+    contentEl.appendChild(msg1)
+    contentEl.appendChild(msg2)
+
+    const composerEl = doc.createElement('div')
+    composerEl.setAttribute('contenteditable', 'true')
+    const composerChild = doc.createElement('span')
+    composerEl.appendChild(composerChild)
+    doc.body.appendChild(composerEl)
+
+    const inputEl = doc.createElement('input')
+    doc.body.appendChild(inputEl)
+
+    flushSync(() => {
+      root.render(
+        createElement(ReplyToSelection, {
+          sessionId: 'session-1',
+          agentName: 'Claude',
+          content: { current: contentEl as unknown as HTMLElement },
+          viewport: { current: viewportEl as unknown as HTMLElement },
+          commenting: true,
+        }),
+      )
+    })
+
+    // Clicking a contenteditable composer dismisses without clearing ranges or reopening on pointerup.
+    selectPassage(msg1, 'First passage')
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('pointerdown', { target: composerChild }),
+        cancel: vi.fn(),
+      })
+    })
+    expect(removeAllRangesMock).not.toHaveBeenCalled()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: composerChild }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Clicking an input element also preserves ranges without reopening.
+    currentSelectionText = ''
+    currentSelectionNode = null
+    doc.dispatchDocEvent(makeEvent('selectionchange'))
+    selectPassage(msg1, 'Second passage')
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('pointerdown', { target: inputEl }),
+        cancel: vi.fn(),
+      })
+    })
+    expect(removeAllRangesMock).not.toHaveBeenCalled()
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: inputEl }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Pressing on another selectable message dismisses without clearing ranges, suppresses a no-op
+    // pointerup on the old selection, and lets a fresh drag selection open the toolbar cleanly.
+    currentSelectionText = ''
+    currentSelectionNode = null
+    doc.dispatchDocEvent(makeEvent('selectionchange'))
+    selectPassage(msg1, 'Passage in first message')
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('pointerdown', { target: msg2 }),
+        cancel: vi.fn(),
+      })
+    })
+    expect(removeAllRangesMock).not.toHaveBeenCalled()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // If the selection did not change before pointerup, the old toolbar stays closed.
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: msg2 }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Dragging a new passage in msg2 updates selection and opens the toolbar for the new text.
+    currentSelectionNode = msg2
+    currentSelectionText = 'Freshly dragged passage'
+    doc.dispatchDocEvent(makeEvent('selectionchange'))
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: msg2 }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(1)
+
+    const sideBtn = container.findAll((n) => n.className.split(/\s+/).includes('ks-reply-pill'))[2]!
+    flushSync(() => {
+      getReactProps(sideBtn).onClick?.(makeEvent('click'))
+    })
+    expect(openSideChatMock).toHaveBeenCalledWith('session-1', 'Freshly dragged passage')
+  })
+
+  it('preserves Escape dismissal without clearing the selection and keeps non-empty reply drafts open on outside press', async () => {
+    const { ReplyToSelection } = await import('./reply-selection')
+    doc.body.style.userSelect = 'none'
+    const contentEl = doc.createElement('div')
+    const viewportEl = doc.createElement('div')
+    const blankEl = doc.createElement('div')
+    const msgEl = doc.createElement('div')
+    msgEl.setAttribute('data-selectable', '')
+    msgEl.setAttribute('data-agent-message', '')
+    msgEl.setAttribute('data-entry-id', 'entry-1')
+    msgEl.style.userSelect = 'text'
+    contentEl.appendChild(msgEl)
+    doc.body.appendChild(blankEl)
+
+    flushSync(() => {
+      root.render(
+        createElement(ReplyToSelection, {
+          sessionId: 'session-1',
+          agentName: 'Claude',
+          content: { current: contentEl as unknown as HTMLElement },
+          viewport: { current: viewportEl as unknown as HTMLElement },
+          commenting: true,
+        }),
+      )
+    })
+
+    // Escape dismisses the popover while keeping the selection highlighted and prevents reopen.
+    selectPassage(msgEl, 'Escape keeps selection')
+    flushSync(() => {
+      doc.dispatchDocEvent(makeEvent('keydown', { key: 'Escape' }))
+    })
+    expect(removeAllRangesMock).not.toHaveBeenCalled()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: blankEl }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(0)
+
+    // Selecting a different passage after Escape opens the toolbar again.
+    currentSelectionText = 'Another selected text'
+    doc.dispatchDocEvent(makeEvent('selectionchange'))
+    doc.dispatchDocEvent(makeEvent('pointerup', { target: msgEl }))
+    flushFrames()
+    expect(
+      container.findAll((n) => n.getAttribute('data-slot') === 'popover-content'),
+    ).toHaveLength(1)
+
+    // Enter writing mode with a non-empty draft: outside-press cancels dismissal and keeps draft.
+    const replyBtn = container.findAll((n) =>
+      n.className.split(/\s+/).includes('ks-reply-pill'),
+    )[1]!
+    flushSync(() => {
+      getReactProps(replyBtn).onClick?.(makeEvent('click'))
+    })
+    const textarea = container.findAll((n) => n.tagName === 'TEXTAREA')[0]!
+    flushSync(() => {
+      getReactProps(textarea).onChange?.({ target: { value: 'Unsaved note' } })
+    })
+    const cancel = vi.fn()
+    flushSync(() => {
+      popoverOnOpenChangeRef.current?.(false, {
+        reason: 'outside-press',
+        event: makeEvent('click', { target: blankEl }),
+        cancel,
+      })
+    })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(removeAllRangesMock).not.toHaveBeenCalled()
+    expect(container.findAll((n) => n.tagName === 'TEXTAREA')).toHaveLength(1)
   })
 })

@@ -62,6 +62,7 @@ import { HostError } from '../errors'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
+import { readSheetFile, readSlidesFile } from './import'
 import { changedPlaces, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
@@ -543,7 +544,7 @@ export const TOOLS: Tool[] = [
     name: 'list_artifact_types',
     title: 'List artifact types',
     description:
-      'Lists the types an artifact can be made from, such as a document or a slide deck, which ' +
+      'Lists the types an artifact can be made from, such as a document, a slide deck or a sheet, which ' +
       "Kettu shows with a viewer of its own and exports, and the templates of the user's plugins, " +
       'each of a type and marked with its plugin; read_artifact_type explains one.',
     inputSchema: object({}),
@@ -885,16 +886,33 @@ function fileSpecs(o: Args, update: boolean): FileSpec[] {
       const label = `files[${i}] (${path})`
       if (named.has(path)) throw invalid(`${label}: the path is named twice.`)
       named.add(path)
-      const given = keys.slice(1).filter((key) => entry[key] !== undefined && entry[key] !== null)
+      // Strict-schema tool callers often fill omitted optional file fields with empty strings or
+      // remove: false; ignore blank source, false remove, and blank content when paired with a
+      // valid source or remove: true, while keeping explicit empty-file writes ({ content: "" }).
+      const hasSource = !isBlankOptional(entry.source)
+      const hasRemove =
+        update && entry.remove !== undefined && entry.remove !== null && entry.remove !== false
+      const hasValidOther =
+        (typeof entry.source === 'string' && entry.source.trim() !== '') ||
+        (update && entry.remove === true)
+      const hasContent =
+        entry.content !== undefined &&
+        entry.content !== null &&
+        !(hasValidOther && typeof entry.content === 'string' && entry.content.trim() === '')
+      const given: ('content' | 'source' | 'remove')[] = []
+      if (hasContent) given.push('content')
+      if (hasSource) given.push('source')
+      if (hasRemove) given.push('remove')
       if (given.length !== 1) {
         throw invalid(
           `${label}: give exactly one of ${update ? 'content, source or remove' : 'content or source'}.`,
         )
       }
-      if (entry.remove !== undefined && entry.remove !== null) {
+      const kind = given[0]
+      if (kind === 'remove') {
         if (entry.remove !== true) throw invalid(`${label}: remove must be true.`)
         specs.push({ path, remove: true })
-      } else if (entry.content !== undefined && entry.content !== null) {
+      } else if (kind === 'content') {
         if (typeof entry.content !== 'string') throw invalid(`${label}: content must be text.`)
         const bytes = Buffer.byteLength(entry.content, 'utf8')
         if (bytes > INLINE_FILE_BYTES) throw tooLarge(label, bytes, INLINE_FILE_BYTES)
@@ -1397,6 +1415,8 @@ export class ArtifactTools {
         throw invalid(`${path} is not UTF-8 text; HTML files must be.`)
       }
     }
+    if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
+    if (type?.name === 'slides') await slidesFromFile(sizes, changed)
     if (type) await this.checkType(type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
@@ -2146,5 +2166,69 @@ export class ArtifactTools {
         { id, version, type: name, format: type.format, ...placeFields(id, places) },
       )
     })
+  }
+}
+
+/**
+ * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
+ * place, as the type takes its content.
+ */
+async function sheetFromFile(
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+): Promise<void> {
+  const entry = CONTENT_ENTRIES.sheet
+  const given = [...changed].filter(([path, bytes]) => bytes && /\.(?:csv|xlsx)$/i.test(path)) as [
+    string,
+    Buffer,
+  ][]
+  if (given.length === 0 || changed.get(entry)) return
+  if (given.length > 1) {
+    throw invalid(`Give one .csv or .xlsx file for a sheet, not ${given.length}.`)
+  }
+  const [path, bytes] = given[0]!
+  const read = await readSheetFile(path, bytes)
+  if (!read || 'failed' in read) {
+    throw invalid(
+      `${path} could not be read as ${path.toLowerCase().endsWith('.csv') ? 'UTF-8 CSV' : 'an Excel workbook'}.`,
+    )
+  }
+  const data = Buffer.from(read.files[0]!.data)
+  changed.delete(path)
+  sizes.delete(path)
+  changed.set(entry, data)
+  sizes.set(entry, data.length)
+}
+
+/**
+ * A deck given as one .pptx file instead of its slides.json: the file converted in its place, its
+ * pictures added under images/, as the type takes its content.
+ */
+async function slidesFromFile(
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+): Promise<void> {
+  const entry = CONTENT_ENTRIES.slides
+  const given = [...changed].filter(([path, bytes]) => bytes && /\.pptx$/i.test(path)) as [
+    string,
+    Buffer,
+  ][]
+  if (given.length === 0 || changed.get(entry)) return
+  if (given.length > 1) throw invalid(`Give one .pptx file for a deck, not ${given.length}.`)
+  const [path, bytes] = given[0]!
+  const read = await readSlidesFile(path, bytes)
+  if (!read || 'failed' in read) {
+    throw invalid(
+      read && 'failed' in read && read.failed === 'too_large'
+        ? `${path} holds more pictures than a version can.`
+        : `${path} could not be read as a PowerPoint file.`,
+    )
+  }
+  changed.delete(path)
+  sizes.delete(path)
+  for (const file of read.files) {
+    const data = Buffer.from(file.data)
+    changed.set(file.path, data)
+    sizes.set(file.path, data.length)
   }
 }

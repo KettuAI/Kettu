@@ -219,7 +219,7 @@
     "noSubmit": "这台电脑不提交问题报告",
     "noReverseHost": "这台电脑没能把另一台加为主机",
     "pairHostOnly": "只能在主机电脑上配对新设备",
-    "discoveryHostOnly": "只能在主机电脑上批准设备的连接请求",
+    "discoveryHostOnly": "只能在主机电脑或已配对的手机上批准设备的连接请求",
     "resetHostOnly": "只能在主机电脑上重置远程访问",
     "ownRelayHostOnly": "只能在主机电脑上配置自建中继",
     "removeOtherDeviceHostOnly": "已配对的设备只能移除自己；移除其他设备请在主机电脑上操作"

@@ -538,7 +538,8 @@
     "all": "全部电脑",
     "thisComputer": "本机",
     "unknown": "另一台电脑",
-    "empty": "这台电脑上还没有会话。"
+    "empty": "这台电脑上还没有会话。",
+    "addOn": "在 {{host}} 上添加"
   },
   "account": {
     "menuLabel": "账号与电脑",

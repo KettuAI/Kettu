@@ -2,6 +2,7 @@ import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
+import { platformName } from '@shared/platform'
 import { windowParts } from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
 import type { UpdateItem } from '@renderer/features/updates/card-model'
@@ -410,9 +411,9 @@ export function chosenHost(filter: string | null, hostIds: readonly string[]): s
   return hostIds.includes(filter) ? filter : null
 }
 
-/** "macOS 26.1" from the system as a bug report names it, "macOS 26.1 (arm64)". */
+/** "macOS 26.1" or "Windows 11" from the system as a bug report names it. */
 export function systemName(system: string): string {
-  return system.replace(/\s*\([^)]*\)\s*$/, '')
+  return platformName(system).replace(/\s*\([^)]*\)\s*$/, '')
 }
 
 /**

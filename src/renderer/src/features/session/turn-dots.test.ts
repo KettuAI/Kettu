@@ -3,6 +3,7 @@ import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { BY_PHASE, turnDotAnimations } from './turn-dot-patterns'
 import { BackgroundDots, TurnDots } from './turn-dots'
 
 const ROOT = path.resolve(import.meta.dirname, '../../..')
@@ -45,14 +46,34 @@ describe('TurnDots and composited animation contracts', () => {
     // 1 outer container span + 9 inner dot spans = 10 spans.
     expect(html.match(/<span\b/g)).toHaveLength(10)
     // Chase pattern animates 8 edge dots at 960 * 1.5 = 1440ms and leaves center dot still.
-    expect(html.match(/turn-dot-trail 1440ms linear/g)).toHaveLength(8)
+    const chase = turnDotAnimations(BY_PHASE.working, 1.5)
+    expect(chase.filter((dot) => dot?.timing.duration === 1440)).toHaveLength(8)
+    expect(chase[4]).toBeNull()
+    expect(chase[0]?.keyframes).toEqual([
+      { offset: 0, opacity: 1, easing: 'linear' },
+      { offset: 0.4, opacity: 0.22, easing: 'linear' },
+      { offset: 1, opacity: 0.22, easing: 'linear' },
+    ])
+    expect(chase.map((dot) => dot?.timing.delay ?? null)).toEqual([
+      -1440,
+      -1260,
+      -1080,
+      -180,
+      null,
+      -900,
+      -360,
+      -540,
+      -720,
+    ])
 
     const bgHtml = renderToStaticMarkup(createElement(BackgroundDots))
     expect(bgHtml).not.toContain('<svg')
     expect(bgHtml).toContain('data-turn-dots')
     expect(bgHtml).toContain('text-secondary')
     expect(bgHtml.match(/<span\b/g)).toHaveLength(10)
-    expect(bgHtml.match(/turn-dot-trail 1920ms linear/g)).toHaveLength(8)
+    expect(
+      turnDotAnimations(BY_PHASE.working, 2).filter((dot) => dot?.timing.duration === 1920),
+    ).toHaveLength(8)
   })
 
   it('enforces contain: strict on TurnDots and pauses ks-caret when page is hidden', () => {
@@ -63,7 +84,6 @@ describe('TurnDots and composited animation contracts', () => {
     expect(globals).toContain('[data-turn-dots] > span')
     expect(globals).not.toContain('[data-turn-dots] circle')
     expect(sessionCss).not.toContain('[data-turn-dots] circle')
-    expect(sessionCss).toContain('[data-turn-dots] > span')
 
     // `:root[data-page-hidden]` must pause ks-caret pseudo-elements and composited glints.
     const hiddenBlock = globals.slice(globals.indexOf(':root[data-page-hidden]'))

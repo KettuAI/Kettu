@@ -17,7 +17,62 @@
     "invalid": "This content does not fit its format: {{reason}}"
   },
   "document": {
-    "label": "Document"
+    "label": "Document",
+    "placeholder": "Type / for blocks",
+    "blocks": {
+      "paragraph": "Text",
+      "heading1": "Heading 1",
+      "heading2": "Heading 2",
+      "heading3": "Heading 3",
+      "bulletList": "Bulleted list",
+      "orderedList": "Numbered list",
+      "taskList": "To-do list",
+      "quote": "Quote",
+      "table": "Table",
+      "codeBlock": "Code block",
+      "callout": "Callout",
+      "rule": "Divider",
+      "math": "Formula",
+      "diagram": "Diagram"
+    },
+    "slash": {
+      "label": "Blocks",
+      "basic": "Basic blocks",
+      "insert": "Insert",
+      "none": "No blocks match"
+    },
+    "callout": {
+      "note": "Note",
+      "tip": "Tip",
+      "important": "Important",
+      "warning": "Warning",
+      "caution": "Caution"
+    },
+    "link": {
+      "label": "Link address",
+      "placeholder": "https://",
+      "remove": "Remove"
+    },
+    "maths": {
+      "label": "Formula in LaTeX",
+      "placeholder": "E = mc^2"
+    },
+    "field": {
+      "apply": "Apply"
+    },
+    "table": {
+      "label": "Table",
+      "rowAbove": "Insert row above",
+      "rowBelow": "Insert row below",
+      "columnLeft": "Insert column left",
+      "columnRight": "Insert column right",
+      "alignLeft": "Align column left",
+      "alignCenter": "Center column",
+      "alignRight": "Align column right",
+      "deleteRow": "Delete row",
+      "deleteColumn": "Delete column",
+      "deleteTable": "Delete table"
+    }
   },
   "slides": {
     "label": "Slides",
@@ -27,6 +82,7 @@
     "counter": "{{number}} / {{count}}",
     "present": "Present",
     "exit": "Esc to exit",
-    "editHint": "Click text on the slide to change it."
+    "editHint": "Click text on the slide to change it.",
+    "selected": "Selected on the slide: arrow keys move it, Enter edits its text, Esc lets go"
   }
 }

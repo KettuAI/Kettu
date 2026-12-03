@@ -8,6 +8,7 @@ import {
 } from '@shared/artifacts'
 import type { ArtifactEntry as Entry } from '@shared/thread'
 import { ArtifactCard, type CardForm } from '@renderer/features/artifacts/artifact-card'
+import { cardPart } from '@renderer/features/artifacts/change-walk'
 import { changesLabel } from '@renderer/features/artifacts/change-words'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { usePartThumbnails } from '@renderer/features/artifacts/artifact-host'
@@ -26,7 +27,7 @@ import {
   useArtifactsStore,
   type ArtifactStanding,
 } from '@renderer/stores/artifacts'
-import { landArtifact, useArtifactWalk } from '@renderer/stores/artifact-walk'
+import { landArtifact, useArtifactWalk, type OpenSource } from '@renderer/stores/artifact-walk'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactShown, openArtifact, openArtifactTab, useViewStore } from '@renderer/stores/view'
@@ -153,6 +154,14 @@ const DONE = {
   restore: 'artifactEntry.restored',
 } as const
 
+// Where a card's open lands: a creation on its start, an update on what it changed.
+const SOURCES: Record<Entry['action'], OpenSource> = {
+  create: 'created',
+  update: 'updated',
+  restore: 'updated',
+  delete: 'list',
+}
+
 const FORMS: Record<Entry['action'], Exclude<CardForm, 'tile'>> = {
   create: 'created',
   update: 'updated',
@@ -214,9 +223,11 @@ function EntryCard({
   // The frame the open viewer's pill is at, which this card rings while it shows the artifact.
   const walkAt = useArtifactWalk((s) => (pressed ? (s.at[entry.artifactId] ?? null) : null))
   if (standing === 'hidden') return null
+  const source = SOURCES[entry.action]
+  // Every click lands again, on an artifact already open too.
   const open = () => {
     if (!accessible) return
-    if (!pressed) landArtifact(sessionId, entry.artifactId, { range })
+    landArtifact(sessionId, entry.artifactId, source, { range })
     openArtifactTab(sessionId, entry.artifactId, PREVIEW)
   }
   let what = ''
@@ -251,6 +262,7 @@ function EntryCard({
         standing={standing}
         form={form}
         still={deletion ? null : entry.version}
+        part={update && changes ? cardPart(changes) : null}
         stacked={update}
         agent={agent}
         agentHost={agentHost}
@@ -270,7 +282,7 @@ function EntryCard({
               inView={inView}
               ringed={walkAt}
               onFrame={(frame) => {
-                landArtifact(sessionId, entry.artifactId, {
+                landArtifact(sessionId, entry.artifactId, source, {
                   range,
                   place: { kind: 'frame', id: frame.id },
                   open: true,
@@ -285,7 +297,7 @@ function EntryCard({
         onOpen={open}
         menu={{
           onOpen: () => {
-            if (!pressed) landArtifact(sessionId, entry.artifactId, { range })
+            landArtifact(sessionId, entry.artifactId, source, { range })
             openArtifactTab(sessionId, entry.artifactId)
           },
           onVersionHistory: () => openArtifact(entry.artifactId, { history: true }),
@@ -357,6 +369,12 @@ function ChangedLine({
     chips = changes.headings.map((heading, i) => ({
       key: `${i}`,
       text: heading ?? t('artifactEntry.changes.start'),
+    }))
+  } else if (changes.kind === 'ranges') {
+    label = changesLabel(changes)
+    chips = changes.ranges.map((r) => ({
+      key: `${r.sheet}!${r.range}`,
+      text: `${r.sheet} ${r.range}`,
     }))
   } else {
     label = t('artifactEntry.changes.slides', { count: changes.slides.length })

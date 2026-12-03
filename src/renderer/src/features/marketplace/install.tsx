@@ -13,7 +13,8 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { installServer, type AgentChoice } from './actions'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useChoosableAgents } from './hooks'
+import { useChoosableAgents, useInstalling } from './hooks'
+import { asksFirst } from './model'
 
 /**
  * All agents, or some of them: All takes in agents added later; picking an agent narrows the
@@ -175,5 +176,24 @@ export function CatalogInstallConfirmation({
         />
       </div>
     </McpConfirmation>
+  )
+}
+
+/** Install, at once or through the install form when the server asks for values. */
+export function InstallButton({ server }: { server: CatalogServer }) {
+  const { t } = useTranslation('marketplace')
+  const [open, setOpen] = useState(false)
+  const busy = useInstalling(server.id)
+  return (
+    <>
+      <Button loading={busy} onClick={() => setOpen(true)}>
+        {busy
+          ? t('install.installing')
+          : asksFirst(server.spec)
+            ? t('row.setUp')
+            : t('row.install')}
+      </Button>
+      <CatalogInstallConfirmation server={server} open={open} setOpen={setOpen} />
+    </>
   )
 }

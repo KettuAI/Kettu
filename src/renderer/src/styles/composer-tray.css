@@ -1,0 +1,774 @@
+/* The rows in the composer's gray tray above the white input: from the bottom up, the queue, then
+   who is operating or the background work. Each kind takes one row at rest; opening one grows the
+   tray upward over the thread while the input stays where it is. */
+
+.ks-tray {
+  position: relative;
+}
+.ks-tray:not(:has(.ks-tray__section)) {
+  display: none;
+}
+.ks-tray__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+}
+.ks-tray[data-open] .ks-tray__stack {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 3;
+  border-radius: 16px 16px 0 0;
+  background: var(--ui-ccc-tray);
+  box-shadow:
+    0 0 0 var(--hairline) var(--composer-line-strong),
+    var(--elevation-tray-pop);
+  /* The tray goes on below; only the top and the sides cast. */
+  clip-path: inset(-48px -48px 0 -48px);
+  animation: ks-tray-rise 200ms var(--ease-out-quint) both;
+}
+@keyframes ks-tray-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.ks-tray__section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  animation: ks-tray-in var(--duration-base) var(--ease-out-quint) both;
+}
+@keyframes ks-tray-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------- One row ---------- */
+.ks-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 5px 0 8px;
+  border-radius: 11px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ui-ccc-text);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+button.ks-row {
+  cursor: pointer;
+}
+button.ks-row:hover,
+.ks-row[data-item]:hover {
+  background: var(--ui-ccc-tray-hover);
+}
+button.ks-row:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+.ks-row--head {
+  height: 32px;
+}
+.ks-row__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--ui-ccc-icon);
+}
+.ks-row__dots {
+  width: 12px;
+  height: 12px;
+}
+.ks-row__text {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-row__text b {
+  font-weight: var(--weight-medium);
+  color: var(--ui-ccc-ink);
+}
+.ks-row__text i {
+  margin: 0 6px;
+  font-style: normal;
+  color: var(--ui-ccc-faint);
+}
+.ks-row__sub {
+  color: var(--ui-ccc-muted);
+}
+.ks-row__error {
+  color: var(--danger);
+}
+.ks-row__mark--danger {
+  color: var(--danger);
+}
+.ks-row__note {
+  margin-left: 8px;
+}
+.ks-row__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+/* What needs the user, the whole computer, the user holding something. */
+.ks-row[data-tone='amber'] {
+  background: var(--tone-amber-fill);
+}
+.ks-row[data-tone='amber'] .ks-row__mark {
+  color: var(--tone-amber);
+}
+.ks-row[data-tone='computer'] {
+  background: var(--computer-label);
+  color: color-mix(in srgb, var(--on-fill) 88%, transparent);
+}
+.ks-row[data-tone='computer'] .ks-row__mark,
+.ks-row[data-tone='computer'] .ks-row__text b {
+  color: var(--on-fill);
+}
+.ks-row[data-tone='computer'] .ks-row__text b {
+  font-weight: var(--weight-semibold);
+}
+.ks-row[data-tone='computer'] .ks-row__error {
+  color: var(--on-fill);
+  font-weight: var(--weight-medium);
+}
+.ks-row[data-you] .ks-row__mark {
+  color: var(--ui-ccc-ink);
+}
+
+/* ---------- Buttons ---------- */
+.ks-tray-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-tray-btn:focus-visible,
+.ks-more:focus-visible,
+.ks-ibtn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-tray-btn--quiet {
+  background: var(--bg-selected);
+  color: var(--ui-ccc-ink);
+}
+.ks-tray-btn--quiet:hover {
+  background: color-mix(in srgb, var(--bg-selected), var(--ui-ccc-ink) 8%);
+}
+.ks-tray-btn--ghost {
+  background: transparent;
+  color: var(--ui-ccc-text);
+}
+.ks-tray-btn--ghost:hover {
+  background: var(--bg-selected);
+  color: var(--ui-ccc-ink);
+}
+.ks-tray-btn--ink {
+  background: var(--ui-ccc-solid);
+  color: var(--ui-ccc-on-solid);
+}
+.ks-tray-btn--amber {
+  background: var(--tone-amber-halo);
+  color: var(--tone-amber);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+}
+.ks-tray-btn--amber:hover {
+  background: color-mix(in srgb, var(--tone-amber-dot) 26%, transparent);
+}
+.ks-tray-btn--on-fox {
+  background: color-mix(in srgb, var(--on-fill) 20%, transparent);
+  color: var(--on-fill);
+}
+.ks-tray-btn--on-fox:hover {
+  background: color-mix(in srgb, var(--on-fill) 30%, transparent);
+}
+.ks-tray-btn--on-fox-white {
+  background: var(--on-fill);
+  color: var(--computer-label);
+}
+.ks-tray-btn--danger {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.ks-tray-btn--danger:hover {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+.ks-ibtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ui-ccc-icon);
+  cursor: pointer;
+}
+.ks-ibtn:hover {
+  background: var(--bg-selected);
+  color: var(--ui-ccc-ink);
+}
+/* "N more", "Collapse", "Remove all": quiet words that open, close or act on a whole kind. */
+.ks-more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  color: var(--ui-ccc-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ks-more:hover {
+  background: var(--bg-selected);
+  color: var(--ui-ccc-ink);
+}
+.ks-row[data-tone='computer'] .ks-more {
+  color: var(--on-fill);
+}
+.ks-row[data-tone='computer'] .ks-more:hover {
+  background: color-mix(in srgb, var(--on-fill) 16%, transparent);
+}
+.ks-tray-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-selected);
+  font-size: 11.5px;
+  font-weight: var(--weight-medium);
+  color: var(--ui-ccc-text);
+}
+
+/* ---------- Live list: terminals or devices folded into one row ---------- */
+.ks-row__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--bg-selected);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--ui-ccc-text);
+  font-variant-numeric: tabular-nums;
+}
+.ks-row__chev {
+  color: var(--ui-ccc-muted);
+  transition: transform var(--duration-base) var(--ease-out-quint);
+}
+.ks-row__chev[data-open] {
+  transform: rotate(180deg);
+}
+.ks-sublist {
+  display: flex;
+  flex-direction: column;
+  max-height: 132px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 0 2px;
+}
+.ks-subitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 5px 0 34px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: var(--ui-ccc-text);
+}
+.ks-subitem:hover {
+  background: var(--ui-ccc-tray-hover);
+  color: var(--ui-ccc-ink);
+}
+.ks-subitem__dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.ks-subitem[data-acting] .ks-subitem__dot {
+  background: var(--pane-agent);
+  box-shadow: 0 0 0 2px var(--thread-fox-halo);
+}
+.ks-subitem__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Queue at rest: the user's own words on a white card, the rest peeking below ---------- */
+.ks-q {
+  position: relative;
+  margin-top: 2px;
+}
+.ks-q[data-depth='1'] {
+  margin-bottom: 6px;
+}
+.ks-q[data-depth='2'] {
+  margin-bottom: 12px;
+}
+.ks-q__card {
+  position: relative;
+  z-index: 3;
+  height: 36px;
+  padding-left: 9px;
+  border-radius: 10px;
+  background: var(--ui-ccc-card);
+  box-shadow:
+    0 0 0 var(--hairline) var(--composer-line-strong),
+    var(--elevation-card);
+}
+.ks-q[data-depth] .ks-q__card {
+  cursor: pointer;
+}
+.ks-q__card .ks-row__text {
+  color: var(--ui-ccc-ink);
+}
+.ks-q__card:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-q__edge {
+  position: absolute;
+  z-index: 2;
+  height: 14px;
+  border-radius: 0 0 9px 9px;
+  background: color-mix(in srgb, var(--ui-ccc-card) 88%, var(--ui-ccc-tray));
+  box-shadow:
+    0 0 0 var(--hairline) var(--composer-line-strong),
+    var(--elevation-card);
+}
+.ks-q__edge[data-edge='1'] {
+  inset-inline: 8px;
+  bottom: -6px;
+}
+.ks-q__edge[data-edge='2'] {
+  z-index: 1;
+  inset-inline: 17px;
+  bottom: -12px;
+  background: color-mix(in srgb, var(--ui-ccc-card) 55%, var(--ui-ccc-tray));
+}
+.ks-q__more {
+  height: 22px;
+  border-radius: 6px;
+  background: var(--bg-selected);
+  color: var(--ui-ccc-ink);
+}
+.ks-q__from {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--ui-ccc-faint);
+}
+/* With more than one, the actions show while the card is pointed at or focused. */
+.ks-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.ks-q[data-depth] .ks-q__card:not(:hover, :focus-within) .ks-acts {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .ks-q[data-depth] .ks-q__card .ks-acts {
+    display: inline-flex;
+  }
+}
+
+/* ---------- Queue open: one white card, top to bottom is the order they go out ---------- */
+.ks-qlist {
+  position: relative;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--ui-ccc-card);
+  box-shadow:
+    0 0 0 var(--hairline) var(--composer-line-strong),
+    var(--elevation-card);
+}
+.ks-qlist__in {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ks-qlist__in:focus-visible {
+  outline: none;
+}
+.ks-qlist__in[data-fade='top'] {
+  mask-image: linear-gradient(to top, black calc(100% - 36px), transparent);
+}
+.ks-qlist__in[data-fade='bottom'] {
+  mask-image: linear-gradient(to bottom, black calc(100% - 36px), transparent);
+}
+.ks-qlist__in[data-fade='both'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 36px,
+    black calc(100% - 36px),
+    transparent
+  );
+}
+.ks-qi {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 20px;
+  padding: 8px 6px 8px 8px;
+  border-radius: 9px;
+  outline: none;
+}
+.ks-qi:hover,
+.ks-qi:focus-within,
+.ks-qi:focus-visible {
+  background: var(--bg-hover);
+}
+.ks-qi:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
+}
+.ks-qi__n {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--ui-ccc-card);
+  box-shadow: inset 0 0 0 1px var(--composer-line-strong);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  color: var(--ui-ccc-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ks-qi__n[data-next] {
+  background: var(--ui-ccc-solid);
+  box-shadow: none;
+  color: var(--ui-ccc-on-solid);
+}
+.ks-q__card .ks-qi__n {
+  width: 18px;
+  height: 18px;
+  font-size: 10.5px;
+}
+/* The line that joins the numbers, from this one down to the next. */
+.ks-qi:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 30px;
+  bottom: -6px;
+  left: 17.5px;
+  width: 1px;
+  background: var(--composer-line-strong);
+}
+.ks-qi__body {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.ks-qi__text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ui-ccc-ink);
+  overflow-wrap: anywhere;
+}
+.ks-qi__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.ks-qtag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px 0 6px;
+  border-radius: 6px;
+  background: var(--bg-selected);
+  font-size: 11.5px;
+  color: var(--ui-ccc-muted);
+}
+.ks-qi__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 20px;
+  margin-top: -3px;
+}
+.ks-qi__icons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ui-ccc-faint);
+  font-variant-numeric: tabular-nums;
+}
+.ks-qi__icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ks-qi .ks-acts {
+  display: none;
+}
+.ks-qi:is(:hover, :focus-within) .ks-acts {
+  display: inline-flex;
+}
+.ks-qi:is(:hover, :focus-within) :is(.ks-qnext, .ks-qi__icons) {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .ks-qi .ks-acts {
+    display: inline-flex;
+  }
+  .ks-qi .ks-qnext {
+    display: none;
+  }
+}
+.ks-qnext {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  margin-top: 3px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--primary-from);
+  font-size: 11.5px;
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
+
+/* Past five: one line each, scrolling inside the card. */
+.ks-qlist[data-compact] .ks-qi {
+  align-items: center;
+  height: 32px;
+  padding: 6px 14px 6px 8px;
+}
+.ks-qlist[data-compact] .ks-qi__text {
+  -webkit-line-clamp: 1;
+}
+.ks-qlist[data-compact] .ks-qi:not(:last-child)::after {
+  top: 26px;
+}
+.ks-qlist[data-compact] :is(.ks-qi__end, .ks-qnext) {
+  margin-top: 0;
+}
+.ks-qpill {
+  position: absolute;
+  left: 50%;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--popover);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-strong),
+    var(--elevation-control);
+  font-size: 11.5px;
+  font-weight: var(--weight-medium);
+  color: var(--ui-ccc-text);
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+.ks-qpill:hover {
+  color: var(--ui-ccc-ink);
+}
+.ks-qpill[data-at='top'] {
+  top: 7px;
+}
+.ks-qpill[data-at='bottom'] {
+  bottom: 7px;
+}
+
+/* Report rows from another session, drawn from their fields as in the thread. */
+.ks-report {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-ccc-text);
+  vertical-align: top;
+}
+.ks-report__sentence {
+  flex: none;
+}
+.ks-report__link {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: var(--weight-medium);
+  color: var(--ui-ccc-ink);
+  cursor: pointer;
+}
+.ks-report__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ks-report__round,
+.ks-report__time {
+  flex: none;
+  color: var(--ui-ccc-faint);
+}
+
+/* ---------- The session's state: the tray's top row, its whole error in Details ---------- */
+.ks-row[data-tone='danger'] {
+  background: var(--tone-red-fill);
+}
+.ks-row__mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ks-row__branch {
+  color: var(--ui-ccc-ink);
+}
+.ks-state__details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  border-radius: 12px;
+  background: var(--ui-ccc-card);
+  box-shadow:
+    0 0 0 var(--hairline) var(--composer-line-strong),
+    var(--elevation-card);
+}
+.ks-state__pre {
+  max-height: min(40vh, 280px);
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ui-ccc-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ks-state__pre:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.ks-state__note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ui-ccc-muted);
+}
+.ks-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Where the session takes no message, the state row stands above the bar in the composer's own
+   tray. */
+.ui-ccc.ks-tray-alone {
+  z-index: 10;
+  max-width: none;
+}
+/* Until a composer has put its styles on the page. */
+:where(.ks-tray-alone) {
+  --ui-ccc-card: var(--composer-card);
+  --ui-ccc-ink: var(--composer-ink);
+  --ui-ccc-text: var(--composer-text);
+  --ui-ccc-muted: var(--composer-muted);
+  --ui-ccc-faint: var(--composer-faint);
+  --ui-ccc-icon: var(--icon-default);
+  --ui-ccc-tray: var(--bg-subtle);
+  --ui-ccc-tray-hover: var(--bg-hover);
+  --ui-ccc-solid: var(--composer-ink);
+  --ui-ccc-on-solid: var(--composer-card);
+  position: relative;
+}
+:where(.ks-tray[data-alone]) {
+  border-radius: 16px;
+  background: var(--ui-ccc-tray);
+  box-shadow:
+    0 0 0 0.5px var(--border-subtle),
+    var(--elevation-card);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ui-ccc-text);
+}
+.ks-tray[data-alone][data-open] .ks-tray__stack {
+  border-radius: 16px;
+  clip-path: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ks-tray[data-open] .ks-tray__stack,
+  .ks-tray__section {
+    animation: none;
+  }
+  .ks-row__chev {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ks-tray[data-open] .ks-tray__stack,
+  & .ks-tray__section {
+    animation: none;
+  }
+  & .ks-row__chev {
+    transition: none;
+  }
+}

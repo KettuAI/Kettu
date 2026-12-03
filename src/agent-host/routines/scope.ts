@@ -43,13 +43,15 @@ function allowedKinds(level: PermissionScope['level']): readonly ToolKind[] {
 
 /**
  * Whether the request is inside the scope: its kind at the level, every location it names in
- * the project and outside `.git`, and no location only for the kinds that name none.
+ * the project and outside `.git`, and no location only for the kinds that name none. Reads and
+ * searches may also name locations under `readRoots`.
  */
 export function withinScope(
   scope: PermissionScope,
   projectPath: string,
   request: Pick<ScopeRequest, 'toolKind' | 'locations'>,
   platform: Platform,
+  readRoots: readonly string[] = [],
 ): boolean {
   const { toolKind, locations } = request
   if (!allowedKinds(scope.level).includes(toolKind)) return false
@@ -60,9 +62,13 @@ export function withinScope(
   const project = pathKey(projectPath, platform)
   const git = pathKey(`${projectPath}${separator(platform)}.git`, platform)
   const edit = toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move'
+  const reading = toolKind === 'read' || toolKind === 'search'
+  const roots = reading ? readRoots.map((root) => pathKey(root, platform)) : []
   return locations.every((location) => {
     const key = locationKey(projectPath, location, platform)
-    if (!inside(key, project, platform)) return false
+    if (!inside(key, project, platform)) {
+      return roots.some((root) => inside(key, root, platform))
+    }
     return !edit || !inside(key, git, platform)
   })
 }
@@ -76,8 +82,9 @@ export function scopeAnswer(
   projectPath: string,
   request: ScopeRequest,
   platform: Platform,
+  readRoots: readonly string[] = [],
 ): string | null {
-  if (!withinScope(scope, projectPath, request, platform)) return null
+  if (!withinScope(scope, projectPath, request, platform, readRoots)) return null
   return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
 }
 

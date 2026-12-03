@@ -34,6 +34,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -42,7 +43,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { ConnectButton } from '@renderer/features/marketplace/connect'
 import { useConnection } from '@renderer/features/marketplace/hooks'
-import { InstallButton } from '@renderer/features/marketplace/listing'
+import { InstallButton } from '@renderer/features/marketplace/install'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -542,48 +543,53 @@ function PermissionPicker({
         <Glyph icon={ArrowDown01Icon} size={11} className="shrink-0 text-tertiary" />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-76">
-        <DropdownMenuLabel>{t('workflow.permission.label')}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={value}
-          onValueChange={(next) => {
-            const str = String(next)
-            if (str === 'inherit' || isWorkflowPermissionMode(str)) onChange(str)
-          }}
-        >
-          <DropdownMenuRadioItem value="inherit" closeOnClick className="py-1.5">
-            <Glyph
-              icon={MODE_GLYPH[inheritedLook]}
-              size={14}
-              className="mt-0.5 shrink-0 self-start text-icon"
-            />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium">{t('workflow.permission.inherit')}</span>
-              <span className="truncate text-meta text-tertiary">{inheritHint}</span>
-            </span>
-          </DropdownMenuRadioItem>
-          <DropdownMenuSeparator />
-          {WORKFLOW_PERMISSION_MODES.map((level) => {
-            const look = modeLook(level)
-            const danger = look === 'full'
-            return (
-              <DropdownMenuRadioItem key={level} value={level} closeOnClick className="py-1.5">
-                <Glyph
-                  icon={MODE_GLYPH[look]}
-                  size={14}
-                  className={cn('mt-0.5 shrink-0 self-start', danger ? 'text-danger' : 'text-icon')}
-                />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className={cn('truncate font-medium', danger && 'text-danger')}>
-                    {t(`workflow.permission.modes.${level}.name`)}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t('workflow.permission.label')}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={value}
+            onValueChange={(next) => {
+              const str = String(next)
+              if (str === 'inherit' || isWorkflowPermissionMode(str)) onChange(str)
+            }}
+          >
+            <DropdownMenuRadioItem value="inherit" closeOnClick className="py-1.5">
+              <Glyph
+                icon={MODE_GLYPH[inheritedLook]}
+                size={14}
+                className="mt-0.5 shrink-0 self-start text-icon"
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-medium">{t('workflow.permission.inherit')}</span>
+                <span className="truncate text-meta text-tertiary">{inheritHint}</span>
+              </span>
+            </DropdownMenuRadioItem>
+            <DropdownMenuSeparator />
+            {WORKFLOW_PERMISSION_MODES.map((level) => {
+              const look = modeLook(level)
+              const danger = look === 'full'
+              return (
+                <DropdownMenuRadioItem key={level} value={level} closeOnClick className="py-1.5">
+                  <Glyph
+                    icon={MODE_GLYPH[look]}
+                    size={14}
+                    className={cn(
+                      'mt-0.5 shrink-0 self-start',
+                      danger ? 'text-danger' : 'text-icon',
+                    )}
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className={cn('truncate font-medium', danger && 'text-danger')}>
+                      {t(`workflow.permission.modes.${level}.name`)}
+                    </span>
+                    <span className="truncate text-meta text-tertiary">
+                      {t(`workflow.permission.modes.${level}.description`)}
+                    </span>
                   </span>
-                  <span className="truncate text-meta text-tertiary">
-                    {t(`workflow.permission.modes.${level}.description`)}
-                  </span>
-                </span>
-              </DropdownMenuRadioItem>
-            )
-          })}
-        </DropdownMenuRadioGroup>
+                </DropdownMenuRadioItem>
+              )
+            })}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )

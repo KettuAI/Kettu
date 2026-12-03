@@ -1,6 +1,7 @@
 // A deck in the artifact viewer: the one slide the window asks for, filling the frame the window
 // sized for it. The window draws the pager, the notes, the pins and every card; this page shows the
-// slide, finds elements on it, reports a pick and saves the text typed into it.
+// slide, finds elements on it, reports a pick and saves the text typed into it and where the user
+// moved what is on it.
 
 import {
   useCallback,
@@ -28,7 +29,9 @@ import { parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
 import type { ViewerConfig } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { useSource, type Loaded } from '../common/use-source'
-import { deckStyle, withText, type TextPath } from './deck'
+import { canSet, deckStyle, valueAt, withText, withValue, type TextPath } from './deck'
+import { applyChanges, type DeckChange } from './placement'
+import { usePlacing } from './placing'
 import { SlideView, type SlideEditing } from './slide'
 import { Stage } from './stage'
 import { report, type DeckAsk } from './use-drive'
@@ -57,14 +60,26 @@ function boxOn(slide: HTMLElement, element: Element, width: number): DeckBox {
   }
 }
 
-/** The deck with `text` at `path`, or the notes at `path` gone when they are emptied. */
-function withTyped(deck: Deck, path: TextPath, text: string): Deck {
-  if (path.at(-1) === 'notes' && text.trim() === '') {
+/**
+ * The deck with `value` at `path`, or the notes at `path` gone when they are emptied; unchanged
+ * when a newer version no longer has the place.
+ */
+function withTyped(deck: Deck, path: TextPath, value: unknown): Deck {
+  if (path.at(-1) === 'notes' && typeof value === 'string' && value.trim() === '') {
     const copy = structuredClone(deck)
     delete copy.slides[path[1] as number]?.notes
     return copy
   }
-  return withText(deck, path, text)
+  return canSet(deck, path) ? withValue(deck, path, value) : deck
+}
+
+/** What waits to save, as the window keeps it: the texts only. */
+function keptTexts(pending: Iterable<{ path: TextPath; value: unknown }>): DeckKept[] {
+  const out: DeckKept[] = []
+  for (const { path, value } of pending) {
+    if (typeof value === 'string') out.push({ path, text: value })
+  }
+  return out.slice(0, DECK_KEPT_TEXTS)
 }
 
 /** Whether `path` names a text of the deck, or the notes of one of its slides. */
@@ -106,10 +121,11 @@ export function DrivenDeck({
   const size = slideSize(deck?.aspect)
   const mode = state.mode
   const slideRef = useRef<HTMLDivElement>(null)
+  const placeRef = useRef<HTMLDivElement>(null)
 
-  // Saving what was typed: every text changed since the last save, by its path.
+  // Saving what was changed: every text typed and every place moved since the last save, by path.
   const run = useRef<{
-    pending: Map<string, { path: TextPath; text: string }>
+    pending: Map<string, { path: TextPath; value: unknown }>
     timer: number
     busy: boolean
     again: boolean
@@ -133,6 +149,11 @@ export function DrivenDeck({
 
   // What an earlier frame typed and could not save, shown over the deck until it saves.
   const [shownKept, setShownKept] = useState<readonly DeckKept[] | null>(null)
+  // Where the user moved things, shown until the deck read has them; a drag's slide while it runs.
+  const [moved, setMoved] = useState<readonly DeckChange[]>([])
+  const [preview, setPreview] = useState<{ index: number; slide: Deck['slides'][number] } | null>(
+    null,
+  )
   const showsKept = useRef(false)
 
   const tell = useCallback((next: DeckSaveState, saved: number | null = run.current.last) => {
@@ -144,7 +165,7 @@ export function DrivenDeck({
       state: next,
       version: saved,
       undo: run.current.before !== null,
-      ...(ended && { kept: [...run.current.pending.values()].slice(0, DECK_KEPT_TEXTS) }),
+      ...(ended && { kept: keptTexts(run.current.pending.values()) }),
     })
   }, [])
 
@@ -165,14 +186,14 @@ export function DrivenDeck({
     const apply = (text: string): string | null => {
       let next = deckOf(text)
       if (!next) return null
-      for (const [, change] of typed) next = withTyped(next, change.path, change.text)
+      for (const [, change] of typed) next = withTyped(next, change.path, change.value)
       return `${JSON.stringify(next, null, 2)}\n`
     }
     let text = apply(base.text)
     if (text === null) return tell('refused')
     if (text === base.text) {
       for (const [key, change] of typed) {
-        if (now.pending.get(key)?.text === change.text) now.pending.delete(key)
+        if (now.pending.get(key)?.value === change.value) now.pending.delete(key)
       }
       return tell(now.last === null ? 'editing' : 'saved')
     }
@@ -202,7 +223,7 @@ export function DrivenDeck({
       now.last = written.version
       // What was typed while it saved stays to save next.
       for (const [key, change] of typed) {
-        if (now.pending.get(key)?.text === change.text) now.pending.delete(key)
+        if (now.pending.get(key)?.value === change.value) now.pending.delete(key)
       }
       showsKept.current = false
       setShownKept(null)
@@ -226,6 +247,7 @@ export function DrivenDeck({
     now.pending.clear()
     showsKept.current = false
     setShownKept(null)
+    setMoved([])
     now.busy = true
     tell('saving')
     const written = await src.write(src.head, before.text)
@@ -239,10 +261,10 @@ export function DrivenDeck({
   }, [tell])
 
   const typed = useCallback(
-    (path: TextPath, text: string, at: 'input' | 'leave') => {
+    (path: TextPath, value: unknown, at: 'input' | 'leave') => {
       const now = run.current
-      now.pending.set(JSON.stringify(path), { path, text })
-      if (showsKept.current) setShownKept([...now.pending.values()])
+      now.pending.set(JSON.stringify(path), { path, value })
+      if (showsKept.current) setShownKept(keptTexts(now.pending.values()))
       clearTimeout(now.timer)
       if (at === 'leave') {
         void save()
@@ -281,7 +303,9 @@ export function DrivenDeck({
     if (now.pending.size > 0) return
     // A text a newer version no longer has is left out; with none left, nothing can show.
     const found = keptAsked.filter(({ path }) => hasText(deck, path))
-    for (const change of found) now.pending.set(JSON.stringify(change.path), change)
+    for (const change of found) {
+      now.pending.set(JSON.stringify(change.path), { path: change.path, value: change.text })
+    }
     showsKept.current = found.length > 0
     // After this pass, as typing would set it.
     queueMicrotask(() => {
@@ -289,13 +313,24 @@ export function DrivenDeck({
       tell(found.length > 0 ? 'failed' : 'conflict')
     })
   }, [keptAsked, deck, mode, source.head, version, tell])
+  // A place moved shows until a version read from the host has it.
+  const [movedFor, setMovedFor] = useState(deck)
+  if (movedFor !== deck) {
+    setMovedFor(deck)
+    if (deck && moved.length > 0) {
+      const waiting = moved.filter(
+        ({ path, value }) => JSON.stringify(valueAt(deck, path)) !== JSON.stringify(value),
+      )
+      if (waiting.length !== moved.length) setMoved(waiting)
+    }
+  }
   const shownDeck = useMemo(() => {
-    if (!deck || !shownKept) return deck
-    let next = deck
-    for (const { path, text } of shownKept)
+    if (!deck) return deck
+    let next = moved.length > 0 ? applyChanges(deck, moved) : deck
+    for (const { path, text } of shownKept ?? [])
       if (hasText(next, path)) next = withText(next, path, text)
     return next
-  }, [deck, shownKept])
+  }, [deck, shownKept, moved])
 
   const editing = useMemo<SlideEditing | null>(
     () =>
@@ -358,6 +393,32 @@ export function DrivenDeck({
     }
   }, [measure])
 
+  const shownSlide = (shownDeck ?? deck)?.slides[index]
+  const placing = usePlacing({
+    slideRef: placeRef,
+    slide: preview?.index === index ? preview.slide : (shownSlide ?? { layout: 'blank' }),
+    index,
+    width: size.width,
+    height: size.height,
+    active: mode === 'edit' && source.head !== null && source.head === version && !!shownSlide,
+    onPreview: (slide) => setPreview(slide ? { index, slide } : null),
+    onChange: (changes, rest) => {
+      setMoved((was) => [
+        ...was.filter(
+          (m) => !changes.some((c) => JSON.stringify(c.path) === JSON.stringify(m.path)),
+        ),
+        ...changes,
+      ])
+      // One version for the whole move.
+      const last = changes.at(-1)
+      if (!last) return
+      for (const change of changes.slice(0, -1)) {
+        run.current.pending.set(JSON.stringify(change.path), change)
+      }
+      typed(last.path, last.value, rest ? 'input' : 'leave')
+    },
+  })
+
   if (source.failed || (source.loaded && !deck)) {
     return (
       <Empty className="h-full">
@@ -393,12 +454,22 @@ export function DrivenDeck({
       onClick={onClick}
     >
       <Stage size={size}>
-        <SlideView
-          slide={(shownDeck ?? deck).slides[index]!}
-          index={index}
-          editing={editing}
-          label={t('slides.slide', { number: index + 1 })}
-        />
+        <div
+          ref={placeRef}
+          className="deck-place"
+          onPointerDown={placing.onPointerDown}
+          onPointerMove={placing.onPointerMove}
+          onPointerUp={placing.onPointerUp}
+          onPointerCancel={placing.onPointerUp}
+        >
+          <SlideView
+            slide={preview?.index === index ? preview.slide : shownSlide!}
+            index={index}
+            editing={editing}
+            label={t('slides.slide', { number: index + 1 })}
+          />
+          {placing.overlay}
+        </div>
       </Stage>
     </main>
   )

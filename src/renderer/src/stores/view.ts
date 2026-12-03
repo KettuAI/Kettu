@@ -62,7 +62,13 @@ type PageView =
   | { kind: 'routine'; routineId: string | null; example?: RoutineExampleId }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
-  | { kind: 'bot-edit'; botId: string | null; example?: BotExampleId }
+  | {
+      kind: 'bot-edit'
+      botId: string | null
+      example?: BotExampleId
+      /** The host a new Bot is made on, null being this computer. */
+      hostId?: string | null
+    }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
   // The Marketplace, opened from the sidebar: its directory on a tab, or with `item`, the listing
@@ -146,12 +152,15 @@ export type SidePane =
   | 'surfaces'
   | 'computer'
   | 'requests'
+  | 'artifacts'
   | 'file'
   | 'diff'
   | 'artifact'
   | 'plugin'
   | 'board'
   | 'sideChat'
+  | 'botWork'
+  | 'botMemory'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -219,7 +228,10 @@ const SINGLE_TABS: readonly SidePane[] = [
   'board',
   'sideChat',
   'requests',
+  'artifacts',
   'computer',
+  'botWork',
+  'botMemory',
 ]
 
 export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTab {
@@ -229,6 +241,7 @@ export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTa
 // No session id takes these forms, so New session's and task pages' panels have keys of their own.
 const NEW_SESSION_PANEL = 'new-session:'
 const TASK_PANEL = 'task:'
+const BOT_PANEL = 'bot:'
 
 /** How many sessions' open panes a restart brings back; the most recently changed win. */
 const REMEMBERED_PANELS = 200
@@ -286,6 +299,10 @@ interface ViewStore {
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
+  /** A Bot's Manage dialog and the page it shows, over whatever the window shows. Not persisted. */
+  botManage: { botId: string; page: BotManagePage } | null
+  /** The side panel the shown Bot page uses: its main chat's once it has one. */
+  botPagePanel: { botId: string; panel: string } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
   shortcutsOpen: boolean
   /** Search, over whatever the window shows. Not persisted. */
@@ -313,6 +330,11 @@ interface ViewStore {
    * then. It is this window's, since each computer connects to hosts of its own.
    */
   hostOrder: string[]
+  /**
+   * The order the user dragged each host's Bots into, by the host's id or `THIS_COMPUTER`; kept on
+   * this device, like the hosts' order.
+   */
+  botOrder: Record<string, string[]>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
   expandedParents: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
@@ -371,6 +393,7 @@ interface Persisted {
   collapsedProjects: Record<string, true>
   hostFilter?: string | null
   hostOrder?: string[]
+  botOrder?: Record<string, string[]>
   expandedParents: Record<string, boolean>
   showFinishedSubagents?: boolean
   /** Per panel; the per-project `sidePane` of earlier versions is not read. */
@@ -410,6 +433,8 @@ export const useViewStore = create<ViewStore>()(() => ({
   layout: readLayout(saved.layout) ?? createLayout(),
   visiblePanes: [],
   settings: { open: false, section: null, item: null },
+  botManage: null,
+  botPagePanel: null,
   shortcutsOpen: false,
   searchOpen: false,
   searchInit: null,
@@ -423,6 +448,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   hostOrder: Array.isArray(saved.hostOrder)
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],
+  botOrder: savedBotOrder(saved.botOrder),
   expandedParents: saved.expandedParents ?? {},
   allRowsShown: {},
   showFinishedSubagents: saved.showFinishedSubagents === true,
@@ -642,6 +668,16 @@ function savedArrange(saved: Persisted['artifactsDisplay']): ArtifactArrange {
   return saved?.sort === 'name' ? 'name' : 'recent'
 }
 
+function savedBotOrder(value: unknown): Record<string, string[]> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).map(([host, ids]) => [
+      host,
+      Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+    ]),
+  )
+}
+
 function remembered<T>(panels: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(panels).slice(-REMEMBERED_PANELS))
 }
@@ -657,6 +693,7 @@ useViewStore.subscribe((state) => {
       collapsedProjects: state.collapsedProjects,
       hostFilter: state.hostFilter,
       hostOrder: state.hostOrder,
+      botOrder: state.botOrder,
       expandedParents: state.expandedParents,
       showFinishedSubagents: state.showFinishedSubagents,
       sidePanes: remembered(state.sidePane),
@@ -739,9 +776,23 @@ export function isTaskPanel(panel: string): boolean {
   return panel.startsWith(TASK_PANEL)
 }
 
-/** The session a panel belongs to; null for New session's and task pages'. */
+/** The session a panel belongs to; null for New session's, task pages' and Bot pages' own. */
 export function panelSession(panel: string): string | null {
-  return panel.startsWith(NEW_SESSION_PANEL) || panel.startsWith(TASK_PANEL) ? null : panel
+  return panel.startsWith(NEW_SESSION_PANEL) ||
+    panel.startsWith(TASK_PANEL) ||
+    panel.startsWith(BOT_PANEL)
+    ? null
+    : panel
+}
+
+/** The side panel of a Bot's page before its main chat exists; after that it is the chat's own. */
+export function botPanel(botId: string): string {
+  return `${BOT_PANEL}${botId}`
+}
+
+/** The Bot a `botPanel` key belongs to, or null for any other panel. */
+export function botOfPanel(panel: string): string | null {
+  return panel.startsWith(BOT_PANEL) ? panel.slice(BOT_PANEL.length) : null
 }
 
 /**
@@ -776,8 +827,15 @@ export function panelOf(
   return path ? newSessionPanel(path) : null
 }
 
-/** The panel the side panel shows, the pane in focus's; null at New session with No project. */
+/**
+ * The panel the side panel shows: a Bot page's, else the pane in focus's; null at New session
+ * with No project.
+ */
 export function shownPanel(state: ViewStore, projects?: readonly Project[]): string | null {
+  if (state.main.kind === 'bot') {
+    const page = state.botPagePanel
+    return page && page.botId === state.main.botId ? page.panel : botPanel(state.main.botId)
+  }
   return panelOf(focusedPane(state.layout).view, state.projectPath, projects)
 }
 
@@ -1164,14 +1222,42 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
   else open()
 }
 
-/** Opens the Bot create/edit view (botId === null creates a new Bot). */
+/** The pages of a Bot's Manage dialog. */
+export type BotManagePage = 'profile' | 'grants' | 'entries' | 'advanced'
+
+/** Opens a Bot's Manage dialog on `page`, Profile unless given. */
+export function openBotManage(botId: string, page: BotManagePage = 'profile'): void {
+  useViewStore.setState((s) => ({
+    botManage: { botId, page },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+export function closeBotManage(): void {
+  useViewStore.setState({ botManage: null })
+}
+
+/** New Bot on `hostId` for a null botId, or the Manage dialog of an existing Bot. */
 export function openBotEditor(
   botId: string | null,
-  { replace = false, example }: { replace?: boolean; example?: BotExampleId } = {},
+  {
+    replace = false,
+    example,
+    hostId = null,
+  }: { replace?: boolean; example?: BotExampleId; hostId?: string | null } = {},
 ): void {
+  if (botId !== null) {
+    openBotManage(botId)
+    return
+  }
   const open = () =>
     useViewStore.setState((s) => ({
-      main: example ? { kind: 'bot-edit', botId, example } : { kind: 'bot-edit', botId },
+      main: {
+        kind: 'bot-edit',
+        botId,
+        ...(example ? { example } : {}),
+        ...(botId === null && hostId !== null ? { hostId } : {}),
+      },
       settings: { ...s.settings, open: false },
     }))
   if (replace) inPlace(open)
@@ -2637,7 +2723,7 @@ export function viewKey(view: HistoryView): string {
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':
-      return `bot-edit:${view.botId ?? view.example ?? 'new'}`
+      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}`
     case 'artifacts':
       return view.deleted ? 'artifacts:deleted' : 'artifacts'
     case 'marketplace': {

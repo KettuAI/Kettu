@@ -40,7 +40,9 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { openRoutine, openSession } from '@renderer/stores/view'
+import { useBotsStore } from '@renderer/stores/bots'
+import { openBot, openRoutine, openSession } from '@renderer/stores/view'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
 
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
@@ -78,6 +80,32 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
       </Tooltip>
       <span aria-hidden className="mx-1.5 shrink-0 text-ui text-border-strong">
         /
+      </span>
+    </>
+  )
+}
+
+/** A Bot's work session starts its top bar with the Bot, which goes back to the Bot's page. */
+function BotCrumb({ summary }: { summary: SessionSummary }) {
+  const { t } = useTranslation('bots')
+  const ref = summary.bot!
+  const bot = useBotsStore((s) => s.byId[ref.botId])
+  const name = bot?.name ?? ref.botName ?? ''
+  return (
+    <>
+      <Button
+        variant="quiet"
+        size="compact"
+        className="ks-crumb min-w-16 shrink-1000 gap-1.5 px-1.5"
+        aria-label={t('page.back', { name })}
+        title={t('page.back', { name })}
+        onClick={() => openBot(ref.botId)}
+      >
+        {bot && <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
+        <span className="truncate">{name}</span>
+      </Button>
+      <span className="ks-crumb-sep">
+        <Icon icon={ArrowRight01Icon} size={14} />
       </span>
     </>
   )
@@ -145,6 +173,7 @@ export const SessionHeader = memo(function SessionHeader({
             </span>
           </>
         )}
+        {summary.bot?.role === 'work' && <BotCrumb summary={summary} />}
         {family?.parent && <SessionFamilyMenu family={family} variant="crumb" />}
         {summary.task && <TaskCrumb summary={summary} />}
         {originTask && <TaskCrumbLink task={originTask} />}

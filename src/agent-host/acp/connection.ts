@@ -905,6 +905,7 @@ export class AcpConnection implements AgentConnection {
           env: hooks.home && hooks.env ? withHome(hooks.env, hooks.home, platform) : hooks.env,
           platform,
           ...(hooks.home ? { home: hooks.home } : {}),
+          ...(hooks.isBusy ? { canSpawnCli: () => !hooks.isBusy!() } : {}),
         })
       this.offersFullAccess = () => this.fullAccess
       this.readContext = async (sessionId) => {

@@ -213,7 +213,8 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
         answer=""
         streaming={writing}
         glideHeight={false}
-        mark={wrote && <TurnDots phase="writing" />}
+        // Written, the hidden dots stop instead of looping on.
+        mark={wrote && <TurnDots phase="writing" still={!writing} />}
         // Keep the localized writing text while the label fades out so AIAnswer never flashes its
         // English "Answer" fallback, and leave settled replies loaded from history unlabeled.
         labels={{ writing: writingLabel, answer: wrote ? writingLabel : '' }}

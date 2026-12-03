@@ -1,6 +1,6 @@
-// Renderer Zustand store for Kettu Bots: manages local Home Host Bots, cross-computer work
-// ledger, target host snapshots, installed plugin Bot channels, custom avatar cache,
-// and bots.* RPC wrappers.
+// Renderer Zustand store for Kettu Bots: the Bots of this computer and of every host it connects
+// to, each kept with its home host, their work ledger, target host snapshots, this computer's
+// plugin Bot channels, custom avatar cache, and bots.* RPC wrappers.
 
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
@@ -17,10 +17,11 @@ import type {
   BotPairingCode,
   BotRequest,
   BotView,
+  BotWebhookInput,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from '@shared/bots'
-import { errorMessage, host } from '@renderer/lib/host'
+import { botHost, errorMessage, host, hostAt, learnBotHost } from '@renderer/lib/host'
 
 /**
  * Grace window (ms) during which a previously connected external channel keeps its
@@ -112,21 +113,32 @@ export function nextBotChannelGraceExpiry(grace: BotChannelGraceMap): number | n
 }
 
 interface BotsStore {
+  /** Every host's Bots, this computer's and those of the hosts it connects to. */
   byId: Record<string, BotView>
+  /** The host each Bot lives on, null being this computer. */
+  homes: Record<string, string | null>
   requestsById: Record<string, BotRequest>
   channels: BotChannelView[]
   channelGrace: BotChannelGraceMap
   targets: BotHostTarget[]
   /** Cached custom image avatar data URLs keyed by `${botId}:${file}`. */
   avatars: Record<string, string>
+  /** This computer's read, as the rest of the window waits for it. */
   loaded: boolean
   error: string | null
 
-  load(): Promise<void>
-  refreshTargets(): Promise<BotHostTarget[]>
-  checkFolder(hostId: string | null, path: string): Promise<BotCheckFolderResult>
+  /** Reads the Bots of the host named, null being this computer. */
+  load(hostId?: string | null): Promise<void>
+  /** Reads the computers a Bot can work on, as the home host named sees them. */
+  refreshTargets(home?: string | null): Promise<BotHostTarget[]>
+  checkFolder(
+    hostId: string | null,
+    path: string,
+    home?: string | null,
+  ): Promise<BotCheckFolderResult>
   refreshChannels(): Promise<BotChannelView[]>
-  create(draft: BotDraft): Promise<BotView>
+  /** Creates the Bot on the host named, null being this computer. */
+  create(draft: BotDraft, hostId?: string | null): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   remove(botId: string, keepSessions?: boolean): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
@@ -152,6 +164,8 @@ interface BotsStore {
   }): Promise<BotRequest>
   retryPending(requestId: string): Promise<BotRequest>
   cancelRequest(requestId: string): Promise<BotRequest>
+  moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
+  moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
   detachSession(sessionId: string): Promise<boolean>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
@@ -162,6 +176,19 @@ interface BotsStore {
   ): Promise<BotView>
   testChannel(channelKey: string): Promise<{ ok: boolean; label?: string; error?: string }>
   startPairing(channelKey: string): Promise<BotPairingCode>
+  /** Adds a webhook entry; its secret comes back only here. */
+  createWebhook(
+    botId: string,
+    webhook: BotWebhookInput,
+  ): Promise<{ webhookId: string; url: string; secret: string }>
+  updateWebhook(
+    botId: string,
+    webhookId: string,
+    changes: Partial<BotWebhookInput>,
+  ): Promise<BotView>
+  /** Makes a new secret for a webhook entry, which comes back only here. */
+  rotateWebhook(botId: string, webhookId: string): Promise<{ url: string; secret: string }>
+  removeWebhook(botId: string, webhookId: string): Promise<BotView>
   uploadAvatar(
     botId: string,
     mimeType: BotAvatarMimeType,
@@ -180,9 +207,9 @@ interface BotsStore {
   cleanWorkspace(botId: string, path?: string): Promise<{ removed: number }>
   revealWorkspace(botId: string, path?: string): Promise<{ ok: boolean }>
 
-  receiveBot(bot: BotView): void
-  receiveRemoved(botId: string): void
-  receiveRequest(request: BotRequest): void
+  receiveBot(bot: BotView, hostId?: string | null): void
+  receiveRemoved(botId: string, hostId?: string | null): void
+  receiveRequest(request: BotRequest, hostId?: string | null): void
   receiveChannels(channels: BotChannelView[]): void
   clearUnreadLocal(botId: string): void
 }
@@ -233,8 +260,28 @@ function applyChannelsUpdate(
   scheduleChannelGraceExpiry(nextGrace, now)
 }
 
+/** Whether this window connects to the host; the window's hosts store answers once it is up. */
+let connectsTo: (hostId: string) => boolean = () => true
+
+/** Tells the store which hosts this window connects to, to name where a request runs. */
+export function followBotHosts(test: (hostId: string) => boolean): void {
+  connectsTo = test
+}
+
+/**
+ * A request as this window sees it: its home host names the computer it runs on by that host's own
+ * terms, null being the home host itself, and this computer by its id.
+ */
+function seenFrom(home: string | null, request: BotRequest): BotRequest {
+  if (home === null) return request
+  const target = request.targetHostId
+  if (target === null) return { ...request, targetHostId: home }
+  return connectsTo(target) ? request : { ...request, targetHostId: null }
+}
+
 export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
+  homes: {},
   requestsById: {},
   channels: [],
   channelGrace: {},
@@ -243,28 +290,48 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   loaded: false,
   error: null,
 
-  async load() {
+  async load(hostId = null) {
     try {
-      const list = await host('bots.list', undefined)
-      const byId: Record<string, BotView> = {}
-      for (const bot of list.bots) byId[bot.id] = bot
-      const requestsById: Record<string, BotRequest> = {}
-      for (const req of list.requests) requestsById[req.id] = req
-      const nextChannels = list.channels ?? []
-      applyChannelsUpdate(set, () => nextChannels, {
-        byId,
-        requestsById,
-        loaded: true,
-        error: null,
+      const list = await hostAt(hostId, 'bots.list', undefined)
+      const bots = list.bots.filter((bot) => learnBotHost(bot.id, hostId))
+      const ids = new Set(bots.map((bot) => bot.id))
+      const requests = list.requests
+        .filter((req) => ids.has(req.botId))
+        .map((req) => seenFrom(hostId, req))
+      set((state) => {
+        const byId: Record<string, BotView> = {}
+        const homes: Record<string, string | null> = {}
+        for (const [id, bot] of Object.entries(state.byId)) {
+          if ((state.homes[id] ?? null) === hostId) continue
+          byId[id] = bot
+          homes[id] = state.homes[id] ?? null
+        }
+        for (const bot of bots) {
+          byId[bot.id] = bot
+          homes[bot.id] = hostId
+        }
+        const requestsById: Record<string, BotRequest> = {}
+        for (const [id, req] of Object.entries(state.requestsById)) {
+          if ((state.homes[req.botId] ?? null) !== hostId) requestsById[id] = req
+        }
+        for (const req of requests) requestsById[req.id] = req
+        return hostId === null
+          ? { byId, homes, requestsById, loaded: true, error: null }
+          : { byId, homes, requestsById }
       })
+      // Plugin channels are this computer's own settings.
+      if (hostId === null) {
+        const nextChannels = list.channels ?? []
+        applyChannelsUpdate(set, () => nextChannels)
+      }
     } catch (error) {
-      set({ error: errorMessage(error), loaded: true })
+      if (hostId === null) set({ error: errorMessage(error), loaded: true })
     }
   },
 
-  async refreshTargets() {
+  async refreshTargets(home = null) {
     try {
-      const res = await host('bots.listTargets', undefined)
+      const res = await hostAt(home, 'bots.listTargets', undefined)
       set({ targets: res.targets })
       return res.targets
     } catch {
@@ -272,8 +339,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     }
   },
 
-  async checkFolder(hostId, path) {
-    return host('bots.checkFolder', { hostId, path })
+  async checkFolder(hostId, path, home = null) {
+    return hostAt(home, 'bots.checkFolder', { hostId, path })
   },
 
   async refreshChannels() {
@@ -286,9 +353,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     }
   },
 
-  async create(draft) {
-    const bot = await host('bots.create', draft)
-    get().receiveBot(bot)
+  async create(draft, hostId = null) {
+    const bot = await hostAt(hostId, 'bots.create', draft)
+    get().receiveBot(bot, hostId)
     return bot
   },
 
@@ -299,8 +366,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   async remove(botId, keepSessions = true) {
+    const home = botHost(botId)
     await host('bots.delete', { botId, keepSessions })
-    get().receiveRemoved(botId)
+    get().receiveRemoved(botId, home)
   },
 
   async setPaused(botId, paused) {
@@ -345,9 +413,21 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return req
   },
 
+  async moveRequest(requestId, hostId) {
+    const req = await host('bots.moveRequest', { requestId, hostId })
+    get().receiveRequest(req)
+    return req
+  },
+
+  async moveHome(botId, hostId) {
+    const home = botHost(botId)
+    await host('bots.moveHome', { botId, hostId })
+    await get().load(home)
+  },
+
   async archiveDone(botId) {
     const res = await host('bots.archiveDone', { botId })
-    await get().load()
+    await get().load(botHost(botId))
     return res.archived
   },
 
@@ -380,6 +460,30 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async startPairing(channelKey) {
     return host('bots.channelPairStart', { channelKey })
+  },
+
+  async createWebhook(botId, webhook) {
+    const res = await host('bots.webhookCreate', { botId, webhook })
+    get().receiveBot(res.bot)
+    return { webhookId: res.webhookId, url: res.url, secret: res.secret }
+  },
+
+  async updateWebhook(botId, webhookId, changes) {
+    const bot = await host('bots.webhookUpdate', { botId, webhookId, changes })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async rotateWebhook(botId, webhookId) {
+    const res = await host('bots.webhookRotate', { botId, webhookId })
+    get().receiveBot(res.bot)
+    return { url: res.url, secret: res.secret }
+  },
+
+  async removeWebhook(botId, webhookId) {
+    const bot = await host('bots.webhookRemove', { botId, webhookId })
+    get().receiveBot(bot)
+    return bot
   },
 
   async uploadAvatar(botId, mimeType, dataBase64, crop) {
@@ -431,24 +535,34 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return host('bots.workspaceReveal', { botId, ...(path ? { path } : {}) })
   },
 
-  receiveBot(bot) {
-    set((state) => ({ byId: { ...state.byId, [bot.id]: bot } }))
+  receiveBot(bot, hostId = botHost(bot.id)) {
+    if (!learnBotHost(bot.id, hostId)) return
+    set((state) => ({
+      byId: { ...state.byId, [bot.id]: bot },
+      homes: state.homes[bot.id] === hostId ? state.homes : { ...state.homes, [bot.id]: hostId },
+    }))
   },
 
-  receiveRemoved(botId) {
+  receiveRemoved(botId, hostId = null) {
+    // A host removes only its own.
+    if (botHost(botId) !== hostId) return
     set((state) => {
       const byId = { ...state.byId }
       delete byId[botId]
+      const homes = { ...state.homes }
+      delete homes[botId]
       const requestsById = Object.fromEntries(
         Object.entries(state.requestsById).filter(([, req]) => req.botId !== botId),
       )
-      return { byId, requestsById }
+      return { byId, homes, requestsById }
     })
   },
 
-  receiveRequest(request) {
+  receiveRequest(request, hostId = botHost(request.botId)) {
+    if (botHost(request.botId) !== hostId) return
+    const seen = seenFrom(hostId, request)
     set((state) => ({
-      requestsById: { ...state.requestsById, [request.id]: request },
+      requestsById: { ...state.requestsById, [seen.id]: seen },
     }))
   },
 
@@ -527,4 +641,40 @@ export function countBotHistoricalSessions(
     extraRequestCount++
   }
   return localWorkIds.size + extraRequestCount + mainCount
+}
+
+/** A connection to another host opened: its Bots are read again. */
+export function botsHostOpened(hostId: string): void {
+  void useBotsStore.getState().load(hostId)
+}
+
+/**
+ * The connection to another host ended: its Bots stay as last read while this computer still knows
+ * the host, and leave the list once it does not.
+ */
+export function botsHostClosed(hostId: string): void {
+  if (connectsTo(hostId)) return
+  useBotsStore.setState((state) => {
+    const gone = new Set(Object.keys(state.homes).filter((id) => state.homes[id] === hostId))
+    if (gone.size === 0) return state
+    const byId = { ...state.byId }
+    const homes = { ...state.homes }
+    for (const id of gone) {
+      delete byId[id]
+      delete homes[id]
+    }
+    const requestsById = Object.fromEntries(
+      Object.entries(state.requestsById).filter(([, req]) => !gone.has(req.botId)),
+    )
+    return { byId, homes, requestsById }
+  })
+}
+
+/** The Bots living on `hostId`, null being this computer. */
+export function botsOn(
+  byId: Record<string, BotView>,
+  homes: Record<string, string | null>,
+  hostId: string | null,
+): BotView[] {
+  return Object.values(byId).filter((bot) => (homes[bot.id] ?? null) === hostId)
 }

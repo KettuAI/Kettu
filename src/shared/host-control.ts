@@ -159,6 +159,8 @@ export type MainToHost =
       agentEnv?: Record<string, Record<string, string>>
       // The secrets the plugins declare, by plugin id then key; read by the plugin's own script only.
       pluginSecrets?: Record<string, Record<string, string>>
+      // The secrets of Bots' webhook entries, by entry id; they only check calls' signatures.
+      botWebhookSecrets?: Record<string, string>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
     }
@@ -242,6 +244,8 @@ export type MainToHost =
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
   | { type: 'plugin-secret-result'; callId: number; error: string | null }
+  // The answer to a host:bot-webhook-secret: null once the key store holds the change, else why not.
+  | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -512,6 +516,8 @@ export type HostToMain =
   | ({ type: 'host:busy-changed' } & BusyCounts) // for the tray's state line
   // Whether any routine run is starting or running, for keeping the computer from idle sleep.
   | { type: 'host:routines-working'; working: boolean }
+  // Bot work runs on this host, which keeps the computer from idle sleep.
+  | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
   | { type: 'host:report'; requestId: number; result: ReportBuildResult }
@@ -580,6 +586,9 @@ export type HostToMain =
       key: string | null
       value: string | null
     }
+  // Keeps a Bot webhook entry's secret in the key store, or with a null value clears it.
+  // Answered by bot-webhook-secret-result, after host:market-keys.
+  | { type: 'host:bot-webhook-secret'; callId: number; entryId: string; value: string | null }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
@@ -646,12 +655,16 @@ export type MainToDeviceHost =
       /** The packaged app's resources, which hold the helpers; null in development. */
       resourcesPath: string | null
       allowDevices: boolean
+      /** Whether a desktop window shows; the daemon, which has none, leaves it out. */
+      windowsVisible?: boolean
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
   | { type: 'device-host:connect'; windowId: number; device?: PortDevice }
   | { type: 'device-host:allow-devices'; allowed: boolean }
+  // Every desktop window was hidden or minimized, or one shows again.
+  | { type: 'device-host:windows-visible'; visible: boolean }
   | { type: 'device-host:locale'; locale: Locale }
   | { type: 'device-host:sessions-ended'; sessionIds: string[] }
   /** An agent's device tool call, which the agent host sent its parent. */

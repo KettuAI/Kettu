@@ -392,8 +392,8 @@ vi.mock('@renderer/features/session/composer/attachment-tray', () => ({
   },
 }))
 
-vi.mock('./bot-projects-chip', () => ({
-  BotProjectsChip: () => createElement('div', { 'data-bot-projects-chip': '' }),
+vi.mock('@renderer/features/session/composer/host-chip', () => ({
+  HostChip: () => null,
 }))
 
 vi.mock('./bot-avatar', () => ({
@@ -629,6 +629,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
@@ -833,29 +834,11 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     setDraftAttachments(draft, [])
   })
 
-  function mount(
-    overrideBot: BotView = bot,
-    callbacks?: {
-      onSent?: () => void
-      onQuickDispatch?: () => void
-      onOpenChannels?: () => void
-    },
-  ) {
-    const onSent = callbacks?.onSent ?? vi.fn()
-    const onQuickDispatch = callbacks?.onQuickDispatch ?? vi.fn()
-    const onOpenChannels = callbacks?.onOpenChannels ?? vi.fn()
+  function mount(overrideBot: BotView = bot) {
     root = createRoot(container as unknown as Element)
     flushSync(() => {
-      root!.render(
-        createElement(BotEmptyComposer, {
-          bot: overrideBot,
-          onSent,
-          onQuickDispatch,
-          onOpenChannels,
-        }),
-      )
+      root!.render(createElement(BotEmptyComposer, { bot: overrideBot }))
     })
-    return { onSent, onQuickDispatch, onOpenChannels }
   }
 
   it('pastes clipboard images, displays and removes attachment chips, and sends image-only first turn', async () => {
@@ -867,7 +850,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
       return undefined
     })
 
-    const { onSent } = mount()
+    mount()
     expect(capturedSendDisabled).toBe(true)
 
     const png = new File([new Uint8Array([1, 2, 3])], 'clipboard.png', { type: 'image/png' })
@@ -929,11 +912,10 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     expect(mockSendMain).toHaveBeenCalledWith(bot.id, '', {
       content: [{ type: 'ref', ref: { kind: 'attachment', attachment: uploadedImage } }],
     })
-    expect(onSent).toHaveBeenCalledTimes(1)
     expect(draftAttachments(draft)).toHaveLength(0)
   })
 
-  it('exposes standard file/folder/artifact entries in the + menu alongside Bot shortcuts and picks files', async () => {
+  it('exposes the standard file/folder/artifact entries in the + menu and picks files', async () => {
     const fileAttachment = makeAttachment({
       id: 'att-picked-1',
       type: 'file',
@@ -949,7 +931,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
       return undefined
     })
 
-    const { onQuickDispatch, onOpenChannels } = mount()
+    mount()
     const rowIds = (capturedComposerProps?.addSections ?? []).flatMap((section) =>
       section.rows.map((row) => row.id),
     )
@@ -957,9 +939,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     expect(rowIds).toContain('folder')
     expect(rowIds).toContain('artifact')
     expect(rowIds).toContain('mention')
-    expect(rowIds).toContain('dispatch')
-    expect(rowIds).toContain('channels')
-    expect(rowIds).toContain('edit')
+    expect(rowIds).not.toContain('dispatch')
 
     // Pick files from the + menu.
     flushSync(() => {
@@ -974,14 +954,6 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
       thumb: null,
     })
     expect(draftAttachments(draft)[0]?.attachment).toEqual(fileAttachment)
-
-    // Bot-specific shortcuts remain wired.
-    capturedComposerProps?.onAttach?.('dispatch')
-    capturedComposerProps?.onAttach?.('channels')
-    capturedComposerProps?.onAttach?.('edit')
-    expect(onQuickDispatch).toHaveBeenCalledTimes(1)
-    expect(onOpenChannels).toHaveBeenCalledTimes(1)
-    expect(openBotEditorMock).toHaveBeenCalledWith(bot.id)
   })
 
   it('shows DropOverlay on drag-enter, attaches dropped files, and sends text + attachments together', async () => {
@@ -1125,9 +1097,6 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     expect(capturedEditorDisabled).toBe(true)
     const rows = (capturedComposerProps?.addSections ?? []).flatMap((section) => section.rows)
     expect(rows.find((row) => row.id === 'files')?.disabled).toBe(true)
-    expect(rows.find((row) => row.id === 'dispatch')?.disabled).toBe(true)
-    expect(rows.find((row) => row.id === 'channels')?.disabled).toBeFalsy()
-    expect(rows.find((row) => row.id === 'edit')?.disabled).toBeFalsy()
     expect(capturedEditorSetText).not.toBeNull()
   })
 

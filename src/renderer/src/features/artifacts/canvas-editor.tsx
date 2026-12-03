@@ -608,9 +608,18 @@ export const CanvasEditor = memo(function CanvasEditor({
     [moveTo],
   )
 
+  // The cards over the view's sides hide what lies under them, so a frame is brought out beside them.
   const revealFrame = useCallback(
-    (box: Box) => moveTo(reveal(camera.current, box, view.current)),
-    [moveTo],
+    (box: Box) => {
+      const at = camera.current
+      const room = {
+        width: Math.max(1, view.current.width - leftRoom - rightRoom),
+        height: view.current.height,
+      }
+      const seen = reveal({ ...at, x: at.x - leftRoom }, box, room)
+      moveTo({ ...seen, x: seen.x + leftRoom })
+    },
+    [moveTo, leftRoom, rightRoom],
   )
 
   // The camera the page was left at, when the viewer showed it before, else the landing.

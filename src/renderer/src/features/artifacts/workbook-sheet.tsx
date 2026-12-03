@@ -1,0 +1,770 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  Add01Icon,
+  ArrowExpandIcon,
+  BorderAll02Icon,
+  Clock01Icon,
+  Comment01Icon,
+  FilterIcon,
+  FunctionIcon,
+  MoreHorizontalIcon,
+  PaintBucketIcon,
+  PercentIcon,
+  SortingAZ01Icon,
+  TextBoldIcon,
+  TextItalicIcon,
+  Undo02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
+import { ARTIFACT_ENTRY } from '@shared/artifact-files'
+import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
+import {
+  BOOK_INPUT_CHARS,
+  BOOK_TRACKED,
+  type BookBox,
+  type BookFormat,
+  type BookReport,
+  type BookState,
+  type BookTrack,
+} from '@shared/artifact-runtime/workbook-sheet'
+import { parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-sheet'
+import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import type { ViewerMode } from '@renderer/stores/artifact-viewer'
+import { ArtifactIframe } from './artifact-iframe'
+import type { PlaceAsk, SheetWalk } from './change-walk'
+import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { FrameLink } from './frame-link'
+import { Waiting } from './page-frame'
+import type { SheetAgent } from './page-sheet'
+import { sheetSave } from './sheet-save'
+import { SaveChip } from './tool-parts'
+import { useUnsaved } from './unsaved'
+import { pageUrl, type ShownVersion } from './use-artifact'
+import { rangeAnchor, type WorkbookOutline } from './use-workbook'
+import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
+import { useShell } from './viewer-shell-context'
+import './document-sheet.css'
+import './workbook-sheet.css'
+
+const PIN = 26
+
+/** What the workbook does with comments, which the viewer's comment tools take over from here. */
+export interface BookComments {
+  threads: CommentThread[] | null
+  /** Pins show while comments are on screen: in Comment, or with the comments card open. */
+  shown: boolean
+  draft: (anchor: CommentAnchor, close: () => void) => ReactNode
+  thread: (
+    thread: CommentThread,
+    number: number,
+    close: () => void,
+    onNewThread?: (() => void) | null,
+  ) => ReactNode
+}
+
+interface Draft {
+  sheet: number
+  range: string
+  box: BookBox
+}
+
+type Save = Extract<BookReport, { t: 'save' }>
+type Layout = Extract<BookReport, { t: 'layout' }>
+
+const NUMBERS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+
+function numberText(value: number): string {
+  return NUMBERS.format(value)
+}
+
+/** A card's left edge under the cells it is for, kept inside the grid as `.ads-pop` is sized. */
+function popLeft(x: number): string {
+  return `clamp(8px, ${x}px, calc(100% - min(320px, calc(100% - 32px)) - 8px))`
+}
+
+/**
+ * A sheet artifact in the viewer: Kettu's formula bar on top, the grid in the sheet's own viewer
+ * in a frame the window drives, the sheet tabs and the selection's sum under it, and the tools in
+ * the dock. The frame reports the selection, where pinned cells lie, cells picked and how an edit
+ * saves, and nothing it reports is more than data.
+ */
+export function WorkbookSheet({
+  id,
+  url,
+  shown,
+  title,
+  reloads,
+  since,
+  latest,
+  mode,
+  book,
+  walk,
+  comments,
+  agent,
+  onAsk,
+  asked,
+  onAsked,
+  focusThread,
+  endRef,
+}: {
+  id: string
+  url: string
+  shown: ShownVersion
+  title: string
+  reloads: number
+  since: number
+  latest: boolean
+  mode: ViewerMode
+  book: WorkbookOutline | null
+  /** What changed, which the grid tints and the viewer's pill walks. */
+  walk: SheetWalk | null
+  comments: BookComments
+  agent: SheetAgent | null
+  /** Asks the agent about the workbook, or cells of it. */
+  onAsk: ((anchor: CommentAnchor) => void) | null
+  /** Cells asked for by a link, a card or the pill, until they are shown. */
+  asked: Pick<PlaceAsk, 'seq' | 'sheet' | 'range' | 'start' | 'flash'> | null
+  onAsked: (seq: number) => void
+  /** A thread chosen in the comments card, to go to and open. */
+  focusThread: { thread: string; seq: number } | null
+  /** Takes the place at the formula bar's end where the viewer puts its mode. */
+  endRef?: (el: HTMLElement | null) => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const { tier } = useShell()
+  const version = shown.version
+  const [sheet, setSheet] = useState(0)
+  const [layout, setLayout] = useState<Layout | null>(null)
+  const [save, setSave] = useState<Save | null>(null)
+  const [select, setSelect] = useState<BookState['select']>(null)
+  useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
+  const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
+  const selectedRange = layout?.selection?.range ?? null
+  const sheetName = sheets[sheet] ?? null
+
+  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched.
+  const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'ranges'
+  const changedRanges = useMemo(
+    () => (marking && walk.changes.kind === 'ranges' ? walk.changes.ranges : []),
+    [marking, walk],
+  )
+  const marks = useMemo(
+    () =>
+      changedRanges
+        .filter((r) => r.sheet.toLowerCase() === sheetName?.toLowerCase())
+        .map((r) => r.range),
+    [changedRanges, sheetName],
+  )
+  const changedSheets = useMemo(
+    () => new Set(changedRanges.map((r) => r.sheet.toLowerCase())),
+    [changedRanges],
+  )
+
+  // Pins: the open threads on the sheet shown, numbered as their cards are.
+  const numbered = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter((thread) => thread.resolvedAt === null)
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+  }, [comments.threads])
+  const pins = useMemo(
+    () =>
+      comments.shown && latest
+        ? numbered.filter(
+            ({ thread: { anchor } }) =>
+              anchor.path === ARTIFACT_ENTRY &&
+              anchor.page?.number === sheet + 1 &&
+              anchor.tag === 'cells' &&
+              parseRange(anchor.text) !== null,
+          )
+        : [],
+    [comments.shown, latest, numbered, sheet],
+  )
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [openThread, setOpenThread] = useState<string | null>(null)
+  const open = pins.find((p) => p.thread.id === openThread) ?? null
+  const track = useMemo<BookTrack[]>(() => {
+    const out: BookTrack[] = pins.map(({ thread }, i) => ({
+      key: `p${i}`,
+      range: thread.anchor.text,
+    }))
+    if (draft && draft.sheet === sheet) out.push({ key: 'draft', range: draft.range })
+    if (selectedRange) out.push({ key: 'sel', range: selectedRange })
+    return out.slice(0, BOOK_TRACKED)
+  }, [pins, draft, sheet, selectedRange])
+  const placeOf = (key: string) => layout?.places.find((p) => p.key === key)?.box ?? null
+
+  // The sheet's frame, loaded once for the artifact; versions come in through the viewer.
+  const origin = url.slice(0, -1)
+  const [src] = useState(() => pageUrl(url, shown.version))
+  const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  const [loaded, setLoaded] = useState(false)
+  const [prevReloads, setPrevReloads] = useState(reloads)
+  if (reloads !== prevReloads) {
+    setPrevReloads(reloads)
+    setLoaded(false)
+  }
+
+  useEffect(() => {
+    const state: BookState = {
+      sheet,
+      mode: latest ? mode : 'view',
+      version,
+      track,
+      marks,
+      select,
+    }
+    link.post({ v: RUNTIME_VERSION, kind: 'select-book', channel: link.channel, state })
+  }, [link, sheet, latest, mode, version, track, marks, select])
+
+  const onReport = useRef<(report: BookReport) => void>(() => {})
+  useEffect(() => {
+    onReport.current = (report) => {
+      switch (report.t) {
+        case 'layout':
+          setLayout(report)
+          return
+        case 'pick': {
+          const anchor = rangeAnchor(
+            version,
+            report.sheet,
+            sheets[report.sheet] ?? null,
+            report.range,
+          )
+          const existing = matchingOpenThread(comments.threads ?? [], anchor, openThread)
+          if (existing) {
+            setDraft(null)
+            setOpenThread(existing.id)
+          } else {
+            setOpenThread(null)
+            setDraft({ sheet: report.sheet, range: report.range, box: report.box })
+          }
+          return
+        }
+        case 'save':
+          setSave(report)
+      }
+    }
+  })
+  useEffect(() => {
+    link.open()
+    link.books((report) => onReport.current(report))
+    return () => link.dispose()
+  }, [link])
+
+  const goTo = useCallback(
+    (range: string) => setSelect((was) => ({ range, seq: (was?.seq ?? 0) + 1 })),
+    [],
+  )
+  const showSheet = useCallback((index: number) => {
+    setSheet(index)
+    setDraft(null)
+    setOpenThread(null)
+  }, [])
+
+  // Cells asked for by a card, a link or the pill: their sheet, then the cells selected.
+  const [askedSeen, setAskedSeen] = useState(0)
+  const landing =
+    asked &&
+    askedSeen !== asked.seq &&
+    sheets.length > 0 &&
+    (asked.sheet !== undefined || asked.start)
+      ? asked
+      : null
+  if (landing) {
+    setAskedSeen(landing.seq)
+    const index = landing.sheet
+      ? sheets.findIndex((name) => name.toLowerCase() === landing.sheet!.toLowerCase())
+      : 0
+    showSheet(Math.max(0, index))
+    goTo(index >= 0 && landing.range ? landing.range : 'A1')
+  }
+  useEffect(() => {
+    if (askedSeen > 0) onAsked(askedSeen)
+  }, [askedSeen, onAsked])
+
+  // A thread chosen in the comments card: its sheet, with its cells selected and the thread open.
+  const [focusSeen, setFocusSeen] = useState(focusThread?.seq ?? 0)
+  if (focusThread && focusSeen !== focusThread.seq) {
+    setFocusSeen(focusThread.seq)
+    const thread = comments.threads?.find((th) => th.id === focusThread.thread)
+    const at = thread?.anchor.page?.number
+    if (thread && at) {
+      setSheet(at - 1)
+      setDraft(null)
+      setOpenThread(thread.id)
+      if (parseRange(thread.anchor.text)) goTo(thread.anchor.text)
+    }
+  }
+
+  // Leaving Comment puts the comment being written away; a change saved leaves Edit quietly.
+  const [modeWas, setModeWas] = useState(mode)
+  if (modeWas !== mode) {
+    setModeWas(mode)
+    if (mode !== 'comment') setDraft(null)
+    if (mode !== 'edit' && save && ['saved', 'editing', 'saving'].includes(save.state))
+      setSave(null)
+  }
+
+  // Esc lets go of the comment being written, then the thread open, before the viewer's own.
+  useEffect(() => {
+    if (!draft && !openThread) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (draft) setDraft(null)
+      else setOpenThread(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [draft, openThread])
+
+  const editing = mode === 'edit' && latest
+  const selection = layout?.selection ?? null
+  const ask =
+    onAsk && agent ? { label: t('sheet.ask', { agent: agent.name }), mark: agent.mark } : null
+  const askCells = () => {
+    if (!onAsk) return
+    onAsk(
+      selection
+        ? rangeAnchor(version, sheet, sheetName, selection.range)
+        : rangeAnchor(version, sheet, sheetName, 'A1'),
+    )
+  }
+  const format = (value: BookFormat, color?: string) =>
+    link.post({
+      v: RUNTIME_VERSION,
+      kind: 'select-book-format',
+      format: value,
+      ...(color && { color }),
+    })
+
+  return (
+    <>
+      <div className="awb" data-tier={tier}>
+        <FormulaBar
+          key={`${sheet}:${selection?.cell ?? ''}:${selection?.input ?? ''}`}
+          cell={selection?.cell ?? null}
+          input={selection?.input ?? ''}
+          editable={editing}
+          save={
+            save?.state === 'saved' && save.version !== null && save.version < version
+              ? null
+              : editing || (save && save.state !== 'saved')
+                ? save
+                : null
+          }
+          onGo={(address) => goTo(address)}
+          onInput={(text) =>
+            link.post({
+              v: RUNTIME_VERSION,
+              kind: 'select-book-input',
+              text: text.slice(0, BOOK_INPUT_CHARS),
+            })
+          }
+          onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' })}
+          onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'undo' })}
+          endRef={endRef}
+        />
+        <div className="awb-grid">
+          <ArtifactIframe
+            iframeRef={(el) => link.attach(el)}
+            src={src}
+            reloadSeq={reloads}
+            title={sheetName ?? title}
+            onPortReady={() => link.loaded()}
+            onLoad={() => setLoaded(true)}
+            className="awb-frame"
+            dataLoaded={loaded}
+          />
+          {pins.map(({ thread, n }, i) => {
+            const box = placeOf(`p${i}`)
+            if (!box) return null
+            const active = openThread === thread.id
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                className="ads-pin"
+                data-active={active || undefined}
+                style={{ left: box.x + box.width - PIN / 2, top: Math.max(0, box.y - PIN / 2) }}
+                aria-label={t('doc.pin', { number: n })}
+                aria-expanded={active}
+                onClick={() => {
+                  setDraft(null)
+                  setOpenThread(active ? null : thread.id)
+                }}
+              >
+                {n}
+              </button>
+            )
+          })}
+          {open &&
+            (() => {
+              const box = placeOf(`p${pins.indexOf(open)}`)
+              return (
+                <div
+                  className="ads-pop"
+                  style={{ left: popLeft(box?.x ?? 8), top: box ? box.y + box.height + 8 : 40 }}
+                >
+                  {comments.thread(
+                    open.thread,
+                    open.n,
+                    () => setOpenThread(null),
+                    () => {
+                      setOpenThread(null)
+                      if (box) setDraft({ sheet, range: open.thread.anchor.text, box })
+                    },
+                  )}
+                </div>
+              )
+            })()}
+          {draft && draft.sheet === sheet && (
+            <div
+              key={`${draft.sheet}:${draft.range}`}
+              className="ads-pop"
+              style={{
+                left: popLeft((placeOf('draft') ?? draft.box).x),
+                top: (() => {
+                  const box = placeOf('draft') ?? draft.box
+                  return box.y + box.height + 8
+                })(),
+              }}
+            >
+              {comments.draft(rangeAnchor(version, sheet, sheetName, draft.range), () =>
+                setDraft(null),
+              )}
+            </div>
+          )}
+          {!loaded && <Waiting since={since} id={id} look="sheet" />}
+        </div>
+        <div className="awb-tabs" role="tablist" aria-label={t('sheet.tabs')}>
+          {editing && (
+            <button
+              type="button"
+              className="awb-tabadd"
+              aria-label={t('sheet.addSheet')}
+              title={t('sheet.addSheet')}
+              onClick={() => {
+                link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'add-sheet' })
+                showSheet(sheets.length)
+              }}
+            >
+              <Icon icon={Add01Icon} size={15} />
+            </button>
+          )}
+          {sheets.map((name, i) => (
+            <button
+              key={`${i}:${name}`}
+              type="button"
+              role="tab"
+              aria-selected={i === sheet}
+              className="awb-tab"
+              data-on={i === sheet || undefined}
+              data-changed={changedSheets.has(name.toLowerCase()) || undefined}
+              onClick={() => showSheet(i)}
+            >
+              {name}
+            </button>
+          ))}
+          {selection?.stats && (
+            <span className="awb-status" aria-live="polite">
+              <span>
+                {t('sheet.sum')} <b>{numberText(selection.stats.sum)}</b>
+              </span>
+              <i aria-hidden>·</i>
+              <span>
+                {t('sheet.average')} <b>{numberText(selection.stats.average)}</b>
+              </span>
+              <i aria-hidden>·</i>
+              <span>
+                {t('sheet.count')} <b>{NUMBERS.format(selection.stats.count)}</b>
+              </span>
+            </span>
+          )}
+        </div>
+      </div>
+      <BookDock
+        editing={editing}
+        narrow={tier === 'narrow'}
+        changes={changedRanges.length > 0 ? changedRanges.length : null}
+        ask={ask}
+        commentOn={mode === 'comment'}
+        onFormat={format}
+        onComment={() => {
+          const box = placeOf('sel')
+          if (!selection || !box) return
+          setOpenThread(null)
+          setDraft({ sheet, range: selection.range, box })
+        }}
+        onChanges={() => {
+          const first = changedRanges[0]
+          if (!first) return
+          const index = sheets.findIndex((name) => name.toLowerCase() === first.sheet.toLowerCase())
+          if (index >= 0) showSheet(index)
+          goTo(first.range)
+        }}
+        onAsk={ask ? askCells : null}
+      />
+    </>
+  )
+}
+
+/** The cell's address, fx and what the cell holds, typed into in Edit; the save state at its end. */
+function FormulaBar({
+  cell,
+  input,
+  editable,
+  save,
+  onGo,
+  onInput,
+  onRetry,
+  onUndo,
+  endRef,
+}: {
+  cell: string | null
+  input: string
+  editable: boolean
+  save: Save | null
+  onGo: (address: string) => void
+  onInput: (text: string) => void
+  onRetry: () => void
+  onUndo: () => void
+  endRef?: (el: HTMLElement | null) => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const [address, setAddress] = useState(cell ?? '')
+  const [text, setText] = useState(input)
+  return (
+    <div className="awb-fbar">
+      <input
+        className="awb-ref"
+        value={address}
+        aria-label={t('sheet.address')}
+        spellCheck={false}
+        onChange={(event) => setAddress(event.target.value.toUpperCase())}
+        onFocus={(event) => event.target.select()}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Enter') {
+            const range = address.trim()
+            if (parseRange(range)) onGo(range)
+            else setAddress(cell ?? '')
+          } else if (event.key === 'Escape') {
+            event.stopPropagation()
+            setAddress(cell ?? '')
+            event.currentTarget.blur()
+          }
+        }}
+      />
+      <span className="awb-fx" aria-hidden>
+        <Icon icon={FunctionIcon} size={15} />
+      </span>
+      <input
+        className="awb-formula"
+        value={text}
+        readOnly={!editable || cell === null || parseCell(cell) === null}
+        aria-label={t('sheet.formula')}
+        spellCheck={false}
+        maxLength={BOOK_INPUT_CHARS}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Enter' && editable) {
+            event.preventDefault()
+            if (text !== input) onInput(text)
+          } else if (event.key === 'Escape') {
+            event.stopPropagation()
+            setText(input)
+            event.currentTarget.blur()
+          }
+        }}
+        onBlur={() => {
+          if (editable && text !== input) onInput(text)
+        }}
+      />
+      {save && (
+        <span className="awb-fbar__end">
+          <SaveChip save={sheetSave(save, t)} onRetry={onRetry} />
+          <button
+            type="button"
+            className="awb-undo"
+            aria-label={t('doc.undo')}
+            title={t('doc.undo')}
+            disabled={!save.undo || save.state === 'saving'}
+            onClick={onUndo}
+          >
+            <Icon icon={Undo02Icon} size={14} />
+          </button>
+        </span>
+      )}
+      {endRef && <span ref={endRef} className="awb-fbar__end" />}
+    </div>
+  )
+}
+
+/** The tools: formats while editing; what changed and the filter while viewing; comment and ask. */
+function BookDock({
+  editing,
+  narrow,
+  changes,
+  ask,
+  commentOn,
+  onFormat,
+  onComment,
+  onChanges,
+  onAsk,
+}: {
+  editing: boolean
+  narrow: boolean
+  changes: number | null
+  ask: { label: string; mark: ReactNode } | null
+  commentOn: boolean
+  onFormat: (format: BookFormat, color?: string) => void
+  onComment: () => void
+  onChanges: () => void
+  onAsk: (() => void) | null
+}) {
+  const { t } = useTranslation('artifacts')
+  const numberItems: MenuItem[] = (['plain', 'number', 'currency', 'percent'] as const).map(
+    (f) => ({
+      label: t(`sheet.format.${f}`),
+      onSelect: () => onFormat(f),
+    }),
+  )
+  const fillItems: MenuItem[] = [
+    ...SHEET_FILLS.map((fill) => ({
+      label: t(`sheet.fill.${fill.name}`),
+      logo: <span className="awb-swatch" style={{ background: fill.color }} aria-hidden />,
+      onSelect: () => onFormat('fill', fill.color),
+    })),
+    { label: t('sheet.fill.none'), divider: true, onSelect: () => onFormat('fill-none') },
+  ]
+  const borderItems: MenuItem[] = (
+    ['border-all', 'border-outer', 'border-bottom', 'border-none'] as const
+  ).map((f) => ({ label: t(`sheet.border.${f}`), onSelect: () => onFormat(f) }))
+  const menu = (
+    label: string,
+    icon: Parameters<typeof Icon>[0]['icon'],
+    items: MenuItem[],
+    words?: string,
+  ) => (
+    <Dropdown
+      side="top"
+      align="start"
+      items={items}
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          aria-label={words ? undefined : label}
+          title={label}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          onClick={toggle}
+          className="avs-dock__btn"
+          data-text={words ? '' : undefined}
+        >
+          <Icon icon={icon} size={15} />
+          {words}
+        </button>
+      )}
+    />
+  )
+  const askButton = ask && onAsk && (
+    <button
+      type="button"
+      title={ask.label}
+      onClick={onAsk}
+      className="avs-dock__btn aps-ask"
+      data-text=""
+    >
+      <span className="aps-ask__mark" aria-hidden>
+        {ask.mark}
+      </span>
+      {!narrow && ask.label}
+    </button>
+  )
+  const comment = (
+    <DockButton
+      label={t('sheet.comment')}
+      icon={Comment01Icon}
+      pressed={commentOn}
+      onClick={onComment}
+    />
+  )
+  if (!editing) {
+    return (
+      <ViewerSlot slot="dock">
+        {changes !== null && (
+          <DockButton label={t('doc.changes')} icon={Clock01Icon} onClick={onChanges}>
+            {narrow ? undefined : t('doc.changes')}
+          </DockButton>
+        )}
+        <DockButton
+          label={t('sheet.filter')}
+          icon={FilterIcon}
+          onClick={() => onFormat('filter')}
+        />
+        <DockRule />
+        {comment}
+        {askButton}
+      </ViewerSlot>
+    )
+  }
+  if (narrow) {
+    const more: MenuItem[] = [
+      ...numberItems,
+      { label: t('sheet.bold'), divider: true, onSelect: () => onFormat('bold') },
+      { label: t('sheet.italic'), onSelect: () => onFormat('italic') },
+      { label: t('sheet.merge'), onSelect: () => onFormat('merge') },
+      { label: t('sheet.sortAsc'), divider: true, onSelect: () => onFormat('sort-asc') },
+      { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
+    ]
+    return (
+      <ViewerSlot slot="dock">
+        {menu(t('viewer.more'), MoreHorizontalIcon, more)}
+        {menu(t('sheet.fill.label'), PaintBucketIcon, fillItems)}
+        {menu(t('sheet.border.label'), BorderAll02Icon, borderItems)}
+        <DockRule />
+        {comment}
+        {askButton}
+      </ViewerSlot>
+    )
+  }
+  return (
+    <ViewerSlot slot="dock">
+      {menu(t('sheet.format.label'), PercentIcon, numberItems, t('sheet.format.label'))}
+      <DockButton
+        label={t('sheet.format.percent')}
+        icon={PercentIcon}
+        onClick={() => onFormat('percent')}
+      />
+      <DockRule />
+      <DockButton label={t('sheet.bold')} icon={TextBoldIcon} onClick={() => onFormat('bold')} />
+      <DockButton
+        label={t('sheet.italic')}
+        icon={TextItalicIcon}
+        onClick={() => onFormat('italic')}
+      />
+      {menu(t('sheet.fill.label'), PaintBucketIcon, fillItems)}
+      {menu(t('sheet.border.label'), BorderAll02Icon, borderItems)}
+      <DockButton
+        label={t('sheet.merge')}
+        icon={ArrowExpandIcon}
+        onClick={() => onFormat('merge')}
+      />
+      <DockRule />
+      {menu(t('sheet.sort'), SortingAZ01Icon, [
+        { label: t('sheet.sortAsc'), onSelect: () => onFormat('sort-asc') },
+        { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
+      ])}
+      <DockButton label={t('sheet.filter')} icon={FilterIcon} onClick={() => onFormat('filter')} />
+      <DockRule />
+      {comment}
+      {askButton}
+    </ViewerSlot>
+  )
+}

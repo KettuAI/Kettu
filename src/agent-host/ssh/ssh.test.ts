@@ -2,7 +2,12 @@ import { generateKeyPairSync } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { Server as SshServer, utils as sshUtils } from 'ssh2'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ManagedSshServer, SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
+import type {
+  ManagedSshServer,
+  SshAuditRecord,
+  SshSecretsPush,
+  SshVaultSnapshot,
+} from '@shared/ssh-vault'
 import type { SshExecEntry } from '@shared/thread'
 import { probeManagedSshServer } from './client-pool'
 import { evaluateSshExecPolicy } from './policy'
@@ -51,7 +56,10 @@ async function startMockSshd(options: {
   const server = new SshServer({ hostKeys: [options.hostKeyPem] }, (client) => {
     client.on('error', () => {})
     client.on('authentication', (ctx) => {
-      if (ctx.username === options.allowedUser && (ctx.method === 'publickey' || ctx.method === 'password')) {
+      if (
+        ctx.username === options.allowedUser &&
+        (ctx.method === 'publickey' || ctx.method === 'password')
+      ) {
         ctx.accept()
       } else {
         ctx.reject()
@@ -152,8 +160,12 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     const prod: ManagedSshServer = { ...std, id: 'p1', alias: 'prod-01', tier: 'production' }
 
     expect(
-      evaluateSshExecPolicy({ mode: 'full_access', unattended: false, servers: [prod], command: 'uptime' })
-        .decision,
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
     ).toBe('ask')
     expect(
       evaluateSshExecPolicy({
@@ -180,8 +192,12 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
         .decision,
     ).toBe('deny')
     expect(
-      evaluateSshExecPolicy({ mode: 'full_access', unattended: true, servers: [std], command: 'uptime' })
-        .decision,
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: true,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
     ).toBe('deny')
   })
 
@@ -399,5 +415,112 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(audits.some((a) => a.action === 'blocked')).toBe(true)
 
     tools.disconnectAll()
+  })
+})
+
+describe('Managed SSH tools in a Bot session', () => {
+  const base: ManagedSshServer = {
+    id: 'exec-1',
+    alias: 'build-01',
+    host: '127.0.0.1',
+    port: 22,
+    username: 'ops',
+    groups: ['build'],
+    tier: 'standard',
+    note: '',
+    updatedAt: 1,
+  }
+  const vault: SshVaultSnapshot = {
+    enabled: true,
+    servers: [
+      base,
+      { ...base, id: 'read-1', alias: 'logs-01' },
+      { ...base, id: 'other-1', alias: 'db-01' },
+    ],
+    credentials: [],
+    plainTextSecrets: false,
+  }
+
+  function makeTools(bot: boolean) {
+    const accessCards: string[] = []
+    const alerts: SshAlertDraft[] = []
+    const tools = new SshTools({
+      hostName: () => 'Test Mac',
+      vault: () => vault,
+      secrets: () => ({ byId: {}, plainText: false }),
+      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Codex' }),
+      askAccess: (sid) => {
+        accessCards.push(sid)
+        return null
+      },
+      settleAccess: () => {},
+      askExec: () => null,
+      recordExecDirect: () => 'exec-direct',
+      updateExec: () => {},
+      askRollout: () => Promise.resolve({ decision: 'stop' }),
+      recordAlert: (_sid, draft) => alerts.push(draft),
+      audit: () => {},
+      botGrants: () =>
+        bot
+          ? {
+              botName: 'Ops',
+              servers: [
+                { serverId: 'exec-1', level: 'exec' },
+                { serverId: 'read-1', level: 'read' },
+              ],
+            }
+          : null,
+    })
+    return { tools, accessCards, alerts }
+  }
+
+  const caller = { sessionId: 'bot-work-1' } as never
+
+  it('lists only granted servers at their grant level and never asks for a lease', async () => {
+    const { tools, accessCards } = makeTools(true)
+    const listed = await tools.call(SSH_LIST_SERVERS, {}, caller)
+    const servers = (
+      listed.structuredContent as {
+        servers: { alias: string; activeLease: { level: string } | null }[]
+      }
+    ).servers
+    expect(servers.map((s) => [s.alias, s.activeLease?.level])).toEqual([
+      ['build-01', 'exec'],
+      ['logs-01', 'read'],
+    ])
+    expect(JSON.stringify(listed)).not.toContain('db-01')
+
+    const leased = await tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['db-01'], level: 'exec', reason: 'Inspect' },
+      caller,
+    )
+    expect(leased.isError).toBe(true)
+    expect(accessCards).toEqual([])
+  })
+
+  it('runs commands only on exec grants and treats ungranted servers as unknown', async () => {
+    const { tools, alerts } = makeTools(true)
+    const ungranted = await tools.call(SSH_EXEC, { servers: ['db-01'], command: 'uptime' }, caller)
+    expect(ungranted.isError).toBe(true)
+    expect((ungranted.content[0] as { text: string }).text).toContain('Unknown managed SSH')
+
+    const readOnly = await tools.call(SSH_EXEC, { servers: ['logs-01'], command: 'uptime' }, caller)
+    expect(readOnly.isError).toBe(true)
+    expect((readOnly.content[0] as { text: string }).text).toContain('exec grant')
+
+    // An exec grant passes without a lease; this server then stops at its unverified host key.
+    const exec = await tools.call(SSH_EXEC, { servers: ['build-01'], command: 'uptime' }, caller)
+    expect(exec.isError).toBe(true)
+    expect((exec.content[0] as { text: string }).text).toContain('unverified')
+    expect(alerts.map((a) => a.alias)).toEqual(['build-01'])
+  })
+
+  it('leaves sessions outside Bots on leases over every server', async () => {
+    const { tools } = makeTools(false)
+    const listed = await tools.call(SSH_LIST_SERVERS, {}, caller)
+    expect(JSON.stringify(listed)).toContain('db-01')
+    const exec = await tools.call(SSH_EXEC, { servers: ['build-01'], command: 'uptime' }, caller)
+    expect((exec.content[0] as { text: string }).text).toContain('lease')
   })
 })

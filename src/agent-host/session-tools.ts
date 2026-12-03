@@ -13,16 +13,25 @@ import type {
 } from '@shared/agent-host'
 import { harnessOf, START_MODE_CHARS } from '@shared/agents'
 import { longer } from '@shared/artifacts'
-import { botProjectBasename, normalizeBotProjectPath, type BotHostTarget } from '@shared/bots'
+import { callerLevelOfRank } from '@shared/bot-grants'
+import {
+  botProjectBasename,
+  normalizeBotProjectPath,
+  type BotAvatar,
+  type BotGrantLevel,
+  type BotHostTarget,
+} from '@shared/bots'
 import type {
   HostBridgeTarget,
   RemoteAgentCatalogEntry,
   RemoteHistoryTurn,
 } from '@shared/host-dispatch'
+import type { Platform } from '@shared/platform'
 import type { StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
   type AgentId,
+  type FromBot,
   type FromSession,
   type SessionStatus,
   type StopReason,
@@ -99,6 +108,12 @@ export interface ToolSession {
   /** Off the sidebar, its own archive or a parent's. */
   archived: boolean
   projectPath: string
+  /** The project's own path when `projectPath` is one of its additional folders. */
+  projectOwner?: string
+  /** Started with No project: its folder is its own scratch folder, not a project. */
+  scratch?: boolean
+  /** The Bot it belongs to, for a Bot's main chat and work sessions. */
+  botId?: string | null
   /** Session origin used for loop guards and Bot main conversation routing. */
   origin?: ToolSessionOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
@@ -217,6 +232,33 @@ export interface SessionToolsDeps {
   dispatcher?: SessionDispatcher
   /** 返回 Bot 主对话或工作会话所属的 Bot ID，普通会话返回 null。 */
   botIdOfSession?(sessionId: string): string | null
+  /**
+   * Whether a Bot work session works in the Bot's own folder rather than a project; such a session
+   * is the first hop of its work and may start work in a granted project like the main chat.
+   */
+  botFolderWork?(sessionId: string): boolean
+  /**
+   * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
+   * grants and where the caller's work came from; null when no grant covers the project.
+   */
+  botUserSessionLevel?(
+    callerId: string,
+    target: { hostId: string | null; projectPath: string; platform?: Platform },
+  ): BotGrantLevel | null
+  /**
+   * Shows the missing-grant card for a project; null once the user granted it, otherwise what
+   * to tell the agent (denied, still waiting, or no card could be shown).
+   */
+  requestBotGrant?(
+    callerId: string,
+    target: { hostId: string | null; projectPath: string },
+    level: BotGrantLevel,
+    reason: string,
+  ): Promise<string | null>
+  /** The Bot's name and avatar, which head its message in the user's session. */
+  botSender?(botId: string): { name: string; avatar?: BotAvatar } | null
+  /** Sends a Bot's message into one of the user's sessions on this host, as a turn of its own. */
+  sendFromBot?(sessionId: string, text: string, from: FromSession): Promise<ToolDelivery>
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -228,10 +270,15 @@ export interface SessionToolsDeps {
     prompt: string
     agentId?: AgentId
     model?: string | null
+    effort?: string | null
     mode?: string
     serviceTier?: string
     worktree?: boolean
     sourceSessionId: string
+    /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
+    fromFolderWork?: true
+    /** An earlier request this work redoes. */
+    retryOf?: string
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }
@@ -355,6 +402,40 @@ export function canStop(
   if (target.origin === 'bot_main') return false
   if (isAncestorOf(callerId, target.id, lookup)) return false
   return true
+}
+
+/**
+ * What a Bot's session may do with a session: anything its own Bot's sessions allow (`own`), only
+ * read and message one of the user's own sessions (`user`, once a grant covers its project), or
+ * nothing (`none`): other Bots' sessions, workflow steps, routine runs, No project chats and
+ * archived sessions of the user.
+ */
+export type BotReach = 'own' | 'user' | 'none'
+
+export function botReach(
+  target: Pick<ToolSession, 'id' | 'origin' | 'archived' | 'botId' | 'scratch'> &
+    Partial<Pick<ToolSession, 'startedBy' | 'parentId'>>,
+  botId: string,
+  lookup?: (sessionId: string) => Pick<ToolSession, 'botId' | 'startedBy' | 'parentId'> | null,
+): BotReach {
+  if (target.botId === botId) return 'own'
+  if (target.botId) return 'none'
+  // A sub-session one of the Bot's sessions started is the Bot's too.
+  if (lookup) {
+    const seen = new Set<string>([target.id])
+    const queue = [target.startedBy, target.parentId]
+    while (queue.length > 0) {
+      const id = queue.shift()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const ancestor = lookup(id)
+      if (!ancestor) continue
+      if (ancestor.botId === botId) return 'own'
+      queue.push(ancestor.startedBy, ancestor.parentId)
+    }
+  }
+  if ((target.origin ?? 'user') !== 'user' || target.scratch || target.archived) return 'none'
+  return 'user'
 }
 
 export interface StartCandidate {
@@ -509,6 +590,11 @@ const ROLE: Schema = {
 }
 const MODE_INFO = object({ id: { type: 'string' }, name: { type: 'string' } }, ['id', 'name'])
 const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
+// Kept short: start_session is a core tool under a tool-declaration budget; retryOfArg checks it.
+const RETRY_OF: Schema = {
+  type: 'string',
+  description: 'Bot work: request id this redoes; older tries are superseded',
+}
 const REPORT: Schema = {
   type: 'boolean',
   default: true,
@@ -798,6 +884,7 @@ export const SESSION_TOOLS: Tool[] = [
         mode: MODE,
         role: ROLE,
         report: REPORT,
+        retry_of: RETRY_OF,
       },
       ['prompt'],
     ),
@@ -896,6 +983,13 @@ export const SESSION_TOOLS: Tool[] = [
 
 const TOOL_NAMES = new Set(SESSION_TOOLS.map((tool) => tool.name))
 
+const LEVEL_NAMES: Record<BotGrantLevel, string> = {
+  read: 'read-only',
+  write: 'read-write files',
+  commands: 'read-write + commands',
+  full: 'full access',
+}
+
 /** 派生子会话（叶子节点）允许使用的受控自管理会话工具集合。 */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
@@ -923,10 +1017,6 @@ export function sessionToolsForRole(params: {
   // Routine runs only expose `start_session` when explicitly opted in via `allowSubsessions`.
   if (origin === 'routine' && routineAllowSubsessions !== true) {
     return SESSION_TOOLS.filter((tool) => tool.name !== 'start_session')
-  }
-  // Bot work sessions may start local same-project sub-sessions without cross-host discovery.
-  if (origin === 'bot_work') {
-    return SESSION_TOOLS.filter((tool) => tool.name !== LIST_TARGETS_TOOL)
   }
   return SESSION_TOOLS
 }
@@ -1128,6 +1218,15 @@ function option(o: Args, key: 'model' | 'effort' | 'service_tier'): string | und
   return value
 }
 
+function retryOfArg(o: Args): string | undefined {
+  const value = o.retry_of
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
+    throw invalid('retry_of must be a request id, as read_bot_work gives it.')
+  }
+  return value
+}
+
 function roleRef(o: Args): string | undefined {
   const value = o.role
   if (value === undefined || value === null) return undefined
@@ -1298,6 +1397,9 @@ function summaryToToolSession(
     startedBy: startedByCaller ? callerId : null,
     archived: summary.archivedAt !== null && summary.archivedAt !== undefined,
     projectPath: summary.projectPath,
+    ...(summary.projectOwner ? { projectOwner: summary.projectOwner } : {}),
+    ...(summary.scratch ? { scratch: true } : {}),
+    botId: summary.bot?.botId ?? null,
     origin: summary.origin,
   }
 }
@@ -1404,11 +1506,118 @@ export class SessionTools {
     return session
   }
 
+  /** The Bot the caller belongs to, whose reach the tools limit; null for any other session. */
+  private callerBot(caller: Caller): string | null {
+    return this.deps.botIdOfSession?.(caller.sessionId) ?? null
+  }
+
+  /** A remote session as a Bot's checks see it, with its mode. */
+  private async inspectForBot(
+    remoteHost: HostBridgeTarget,
+    targetId: string,
+    caller: Caller,
+  ): Promise<{ session: ToolSession; mode: ToolMode | null }> {
+    try {
+      const inspected = await this.deps.dispatcher!.inspectRemoteSession(
+        remoteHost.hostId!,
+        targetId,
+      )
+      return {
+        session: summaryToToolSession(
+          inspected.summary,
+          this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId!, targetId),
+          caller.sessionId,
+        ),
+        mode: inspected.mode,
+      }
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /** Whether a Bot's list shows the session: its own, or the user's in a granted project. */
+  private listedForBot(
+    caller: Caller,
+    botId: string,
+    session: ToolSession,
+    remoteHost: HostBridgeTarget | null,
+  ): boolean {
+    const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id))
+    if (reach !== 'user') return reach === 'own'
+    return this.botLevelFor(caller, session, remoteHost) !== null
+  }
+
+  private botLevelFor(
+    caller: Caller,
+    session: ToolSession,
+    remoteHost: HostBridgeTarget | null,
+  ): BotGrantLevel | null {
+    return (
+      this.deps.botUserSessionLevel?.(caller.sessionId, {
+        hostId: remoteHost?.hostId ?? null,
+        projectPath: session.projectOwner ?? session.projectPath,
+        ...(remoteHost ? { platform: remoteHost.platform } : {}),
+      }) ?? null
+    )
+  }
+
+  /**
+   * Checks that a Bot's session may `read` or `send` to the target, or `manage` it (stop, archive,
+   * rename); a user's session in a project without a grant asks with the missing-grant card.
+   * Returns the Bot's level for one of the user's sessions, null for one of its own.
+   */
+  private async guardBot(
+    caller: Caller,
+    botId: string,
+    session: ToolSession,
+    remoteHost: HostBridgeTarget | null,
+    action: 'read' | 'send' | 'manage',
+    wanted: BotGrantLevel = 'read',
+  ): Promise<BotGrantLevel | null> {
+    const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id))
+    if (reach === 'own') return null
+    if (reach === 'none') {
+      throw notAllowed(
+        session.archived && !session.botId && (session.origin ?? 'user') === 'user'
+          ? "That session is archived; a Bot cannot reach the user's archived sessions."
+          : "A Bot reaches only its own sessions and the user's own sessions in projects it is granted; that session is neither.",
+      )
+    }
+    if (action === 'manage') {
+      throw notAllowed(
+        "A Bot can read the user's sessions and send them messages, but cannot stop, archive or rename them.",
+      )
+    }
+    const level = this.botLevelFor(caller, session, remoteHost)
+    if (level !== null) return level
+    const projectPath = session.projectOwner ?? session.projectPath
+    const where = remoteHost ? ` on "${remoteHost.name}"` : ''
+    const denied =
+      `This Bot holds no grant for the project ${projectPath}${where}, so the user's sessions ` +
+      'there are out of its reach.'
+    if (!this.deps.requestBotGrant) throw notAllowed(denied)
+    const refused = await this.deps.requestBotGrant(
+      caller.sessionId,
+      { hostId: remoteHost?.hostId ?? null, projectPath },
+      wanted,
+      action === 'read'
+        ? `Read the session "${titleOf(session)}"`
+        : `Send a message to the session "${titleOf(session)}"`,
+    )
+    if (refused !== null) throw notAllowed(refused)
+    const granted = this.botLevelFor(caller, session, remoteHost)
+    if (granted === null) throw notAllowed(denied)
+    return granted
+  }
+
   /** Lists local and paired remote computers with projects (and extra folders for Bot main sessions). */
   private async listTargets(caller: Caller): Promise<CallToolResult> {
     const callerInfo = this.deps.info(caller.sessionId)
+    // A Bot's sessions see only the computers, projects and folders it is granted.
     const botMainId =
-      callerInfo?.origin === 'bot_main' && this.deps.botIdOfSession && this.deps.botTargets
+      (callerInfo?.origin === 'bot_main' || callerInfo?.origin === 'bot_work') &&
+      this.deps.botIdOfSession &&
+      this.deps.botTargets
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
     if (botMainId && this.deps.botTargets) {
@@ -1936,6 +2145,8 @@ export class SessionTools {
         )
       showProject = !resolvedProject
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
+      const botId = this.callerBot(caller)
+      if (botId) source = source.filter((s) => this.listedForBot(caller, botId, s, remoteHost))
     } else if (projectFilter === '*' || projectFilter?.toLowerCase() === 'all') {
       source = this.deps.listAll ? this.deps.listAll() : this.deps.list(caller.project)
       showProject = true
@@ -1956,6 +2167,8 @@ export class SessionTools {
     } else {
       source = this.deps.list(caller.project)
     }
+    const localBot = remoteMeta ? null : this.callerBot(caller)
+    if (localBot) source = source.filter((s) => this.listedForBot(caller, localBot, s, null))
 
     const all = source
       .filter((session) => archived || !session.archived)
@@ -2027,8 +2240,14 @@ export class SessionTools {
       current = inspected.mode
       choices = inspected.choices
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
+      const botId = this.callerBot(caller)
+      if (botId) await this.guardBot(caller, botId, session, remoteHost, 'read')
     } else {
       session = this.localTarget(caller, id(o))
+      const botId = this.callerBot(caller)
+      if (botId && session.id !== caller.sessionId) {
+        await this.guardBot(caller, botId, session, null, 'read')
+      }
       whole = await this.deps.lastReply(session.id)
       current = await this.deps.mode(session.id)
       choices = await this.deps.choices(session.id)
@@ -2085,8 +2304,13 @@ export class SessionTools {
   private async rename(caller: Caller, o: Args): Promise<CallToolResult> {
     const value = title(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
       try {
         await this.deps.dispatcher!.renameRemoteSession(remoteHost.hostId, targetId, value)
         const inspected = await this.deps.dispatcher!.inspectRemoteSession(
@@ -2113,6 +2337,9 @@ export class SessionTools {
     if (session.origin === 'bot_main' && session.id !== caller.sessionId) {
       throw notAllowed('You cannot rename a Bot main conversation.')
     }
+    if (botId && session.id !== caller.sessionId) {
+      await this.guardBot(caller, botId, session, null, 'manage')
+    }
     this.deps.rename(session.id, value)
     const updated = this.deps.info(session.id) ?? session
     return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, caller.sessionId))
@@ -2121,8 +2348,13 @@ export class SessionTools {
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
     const agentName = this.deps.agentName(caller.sessionId)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
       try {
         await this.deps.dispatcher!.archiveRemoteSession(
           caller.sessionId,
@@ -2152,6 +2384,7 @@ export class SessionTools {
     if (session.origin === 'bot_main') {
       throw notAllowed('You cannot archive a Bot main conversation.')
     }
+    if (botId) await this.guardBot(caller, botId, session, null, 'manage')
     if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
       throw notAllowed('You cannot archive an ancestor session.')
     }
@@ -2179,6 +2412,7 @@ export class SessionTools {
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
     const useWorktree = worktreeArg(o)
+    const retryOf = retryOfArg(o)
 
     const callerInfo = this.deps.info(caller.sessionId)
     if (!callerInfo) throw notFound(caller.sessionId)
@@ -2195,21 +2429,43 @@ export class SessionTools {
       callerInfo.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
-    const remoteHost = await this.resolveRemoteHost(hostArg(o), botMainId === null)
+    const botFolderId =
+      callerInfo.origin === 'bot_work' &&
+      this.deps.botDispatch &&
+      this.deps.botIdOfSession &&
+      this.deps.botFolderWork?.(caller.sessionId) === true
+        ? this.deps.botIdOfSession(caller.sessionId)
+        : null
+    const remoteHost = await this.resolveRemoteHost(
+      hostArg(o),
+      botMainId === null && botFolderId === null,
+    )
+    // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    const botDispatchId =
+      botMainId ??
+      (botFolderId !== null && (remoteHost !== null || typeof projectParam === 'string')
+        ? botFolderId
+        : null)
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
-    if (botMainId && this.deps.botDispatch) {
-      return this.startForBotMain(caller, botMainId, {
+    if (botDispatchId && this.deps.botDispatch) {
+      return this.startForBotMain(caller, botDispatchId, {
+        ...(botMainId === null ? { fromFolderWork: true as const } : {}),
         remoteHost,
         projectParam,
         prompt,
         title: value,
         agentId: asked,
         model: pick.model ?? null,
+        effort: pick.effort ?? null,
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        ...(retryOf ? { retryOf } : {}),
       })
+    }
+    if (retryOf) {
+      throw new SessionToolError('invalid', 'retry_of applies only to work a Bot starts.')
     }
 
     // 防跨机环路套娃底线：派生子会话禁止再开下一跳；Bot 工作会话仅允许同机同项目开本地子会话。
@@ -2217,7 +2473,7 @@ export class SessionTools {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
           'not_allowed',
-          'A Bot work session may only start a local sub-session inside its own project.',
+          "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
     } else if (callerInfo.startedBy !== null) {
@@ -2374,9 +2630,12 @@ export class SessionTools {
       title?: string
       agentId?: AgentId
       model: string | null
+      effort: string | null
       mode?: string
       serviceTier?: string
       worktree: boolean
+      fromFolderWork?: true
+      retryOf?: string
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -2442,10 +2701,13 @@ export class SessionTools {
       prompt: params.prompt,
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.model ? { model: params.model } : {}),
+      ...(params.effort ? { effort: params.effort } : {}),
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       worktree: params.worktree,
       sourceSessionId: caller.sessionId,
+      ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
+      ...(params.retryOf ? { retryOf: params.retryOf } : {}),
     })
     if (outcome.status === 'failed') {
       throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')
@@ -2731,8 +2993,13 @@ export class SessionTools {
         : wholeNumber(o, 'limit', 1, HISTORY_LIMIT)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
 
+    const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        await this.guardBot(caller, botId, session, remoteHost, 'read')
+      }
       let remoteTurns: RemoteHistoryTurn[]
       try {
         remoteTurns = await this.deps.dispatcher!.readRemoteHistory(remoteHost.hostId, targetId)
@@ -2775,6 +3042,9 @@ export class SessionTools {
     if (session.origin === 'bot_main' && session.id !== caller.sessionId) {
       throw new SessionToolError('not_allowed', 'You cannot read another Bot main conversation.')
     }
+    if (botId && session.id !== caller.sessionId) {
+      await this.guardBot(caller, botId, session, null, 'read')
+    }
     const all = await this.deps.history(session.id)
     const page = historyPage(all, before, limit)
     const turns: { number: number; agent: string; text: string }[] = []
@@ -2809,9 +3079,25 @@ export class SessionTools {
     const reported = report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      let bot: FromBot | undefined
+      if (botId) {
+        const { session, mode } = await this.inspectForBot(remoteHost, targetId, caller)
+        const harness = harnessOf(session.agentId)
+        const rank = mode && isRanked(harness) ? modeRank(harness, mode.id) : null
+        const level = await this.guardBot(
+          caller,
+          botId,
+          session,
+          remoteHost,
+          'send',
+          callerLevelOfRank(rank),
+        )
+        if (level !== null) bot = this.fromBot(botId, level)
+      }
       let delivery: ToolDelivery
       try {
         delivery = await this.deps.dispatcher!.sendRemoteFromTool({
@@ -2819,13 +3105,15 @@ export class SessionTools {
           targetHost: remoteHost,
           targetSessionId: targetId,
           text: value,
-          now: urgent,
+          now: urgent && !bot,
           report: reported,
+          ...(bot ? { bot } : {}),
         })
       } catch (error) {
         mapHostError(error)
       }
       const label = `session ${targetId} on "${remoteHost.name}"`
+      if (bot) return this.botSent(label, targetId, bot, delivery, urgent)
       const message =
         delivery.delivered === 'sent'
           ? `Sent to ${label}.`
@@ -2849,6 +3137,41 @@ export class SessionTools {
     }
     if (session.origin === 'bot_main') {
       throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
+    }
+    if (botId) {
+      const level = await this.guardBot(
+        caller,
+        botId,
+        session,
+        null,
+        'send',
+        callerLevelOfRank(this.deps.starterRank(session.id)),
+      )
+      if (level !== null) {
+        if (!this.deps.sendFromBot) {
+          throw notAllowed("Writing into the user's sessions is not available on this host.")
+        }
+        const bot = this.fromBot(botId, level)
+        const from: FromSession = {
+          sessionId: caller.sessionId,
+          title: this.deps.name(caller.sessionId),
+          ...(reported ? {} : { report: false }),
+          bot,
+        }
+        let delivery: ToolDelivery
+        try {
+          delivery = await this.deps.sendFromBot(session.id, value, from)
+        } catch (error) {
+          mapHostError(error)
+        }
+        return this.botSent(
+          `"${titleOf(session)}" (id: ${session.id})`,
+          session.id,
+          bot,
+          delivery,
+          urgent,
+        )
+      }
     }
     const { delivered, reason } = await this.deps.send(
       session.id,
@@ -2875,11 +3198,49 @@ export class SessionTools {
     return result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) })
   }
 
+  /** Who the Bot is, for its message in the user's session, and the level it had. */
+  private fromBot(botId: string, level: BotGrantLevel): FromBot {
+    const sender = this.deps.botSender?.(botId)
+    return {
+      id: botId,
+      name: sender?.name ?? 'Bot',
+      ...(sender?.avatar ? { avatar: sender.avatar } : {}),
+      level,
+    }
+  }
+
+  /** What a Bot is told after writing into one of the user's sessions. */
+  private botSent(
+    label: string,
+    targetId: string,
+    bot: FromBot,
+    delivery: ToolDelivery,
+    urgent: boolean,
+  ): CallToolResult {
+    const at = `at most ${LEVEL_NAMES[bot.level]}, and no wider than the session's own mode`
+    const reason = urgent ? "a Bot's message never interrupts the user's turn" : delivery.reason
+    const message =
+      delivery.delivered === 'queued'
+        ? `Queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
+        : `Sent to the user's session ${label}; its turn runs ${at}.`
+    return result(message, {
+      id: targetId,
+      delivered: delivery.delivered,
+      level: bot.level,
+      ...(reason ? { reason } : {}),
+    })
+  }
+
   private async stop(caller: Caller, o: Args): Promise<CallToolResult> {
     const cascade = cascadeArg(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
       let outcome: ToolStopResult
       let updatedTitle = targetId
       let updatedStatus: ToolSessionStatus = 'ready'
@@ -2919,6 +3280,7 @@ export class SessionTools {
         'You cannot stop an ancestor session or a Bot main conversation.',
       )
     }
+    if (botId) await this.guardBot(caller, botId, session, null, 'manage')
     const outcome = await this.deps.stop(session.id, cascade)
     const updated = this.deps.info(session.id) ?? session
     return this.formatStopResult(

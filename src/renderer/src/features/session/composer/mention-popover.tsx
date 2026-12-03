@@ -26,7 +26,7 @@ function Runs({ text, offset, positions }: { text: string; offset: number; posit
   )
 }
 
-/** A mention's row: the type icon, then the path, its folders quiet and its matches tinted. */
+/** A mention's row: type icon, filename first (kept readable), then its parent folder dimmed. */
 export function MentionItem({
   id,
   row,
@@ -41,7 +41,10 @@ export function MentionItem({
   onChoose: (row: MentionRow) => void
 }) {
   const { t } = useTranslation('composer')
-  const nameStart = row.path.lastIndexOf('/') + 1
+  const slash = row.path.lastIndexOf('/')
+  const nameStart = slash + 1
+  const name = row.path.slice(nameStart)
+  const dir = slash >= 0 ? row.path.slice(0, slash) : ''
   const titlePath = row.rootLabel ? `${row.rootLabel}/${row.path}` : row.path
   return (
     <div
@@ -57,12 +60,21 @@ export function MentionItem({
       className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
     >
       <FileTypeIcon path={row.path} folder={row.folder} className="size-4 shrink-0" />
-      <span className="min-w-0 flex-1 truncate font-mono text-hint">
-        <span className="text-tertiary">
-          <Runs text={row.path.slice(0, nameStart)} offset={0} positions={row.positions} />
+      <span className="flex min-w-0 flex-1 items-baseline gap-2 font-mono text-hint">
+        <span
+          className={cn(
+            'truncate font-medium text-primary',
+            dir ? 'max-w-[62%] shrink-0' : 'min-w-0',
+          )}
+        >
+          <Runs text={name} offset={nameStart} positions={row.positions} />
+          {row.folder && '/'}
         </span>
-        <Runs text={row.path.slice(nameStart)} offset={nameStart} positions={row.positions} />
-        {row.folder && '/'}
+        {dir && (
+          <span className="min-w-0 flex-1 truncate text-tertiary">
+            <Runs text={dir} offset={0} positions={row.positions} />
+          </span>
+        )}
       </span>
       {row.rootLabel && (
         <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
@@ -225,7 +237,7 @@ export function MentionFooter({ list, more = 0 }: { list: MentionList; more?: nu
         {t('mentions.loading')}
       </span>
     )
-  } else if (files.error && files.paths.length === 0) {
+  } else if (files.error && files.paths.length === 0 && files.folders.length === 0) {
     line = <span className="text-danger">{files.error}</span>
   } else if (list.used) {
     line =

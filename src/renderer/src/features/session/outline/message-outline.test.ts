@@ -35,6 +35,13 @@ interface CapturedHoverCard {
   onPointerLeave?: () => void
 }
 
+interface CapturedCard {
+  open: boolean
+  rows: readonly OutlineRow[]
+  onOpenChange: (open: boolean, details: { reason?: string; cancel: () => void }) => void
+  onRowContextMenu: (event: Partial<ReactMouseEvent>, row: OutlineRow, index: number) => void
+}
+
 interface CapturedOutlineButton {
   label: string
   highlighted: boolean
@@ -52,6 +59,7 @@ const {
   stateBag,
   capturedDropdowns,
   capturedHoverCards,
+  capturedCards,
 } = vi.hoisted(() => ({
   hostMock: vi.fn(),
   toastMock: vi.fn(),
@@ -67,6 +75,7 @@ const {
   },
   capturedDropdowns: [] as CapturedDropdown[],
   capturedHoverCards: [] as CapturedHoverCard[],
+  capturedCards: [] as CapturedCard[],
 }))
 
 let activeDropdown: CapturedDropdown | null = null
@@ -118,12 +127,26 @@ vi.mock('@renderer/stores/threads', () => ({
   },
 }))
 
+vi.mock('@renderer/lib/format', () => ({
+  clockTime: () => '9:41 AM',
+  monthDay: () => 'Dec 1',
+  daysBefore: () => 0,
+}))
+
 vi.mock('./use-jump', () => ({
   useJumpToMessage: () => ({ jumpTo: jumpToMock, waiting: null }),
 }))
 
 vi.mock('./use-outline', () => ({
   useOutline: () => ({ rows: stateBag.rows, opened: vi.fn() }),
+}))
+
+vi.mock('./outline-card', () => ({
+  CARD_CHROME: 50,
+  OutlineCard: (props: CapturedCard) => {
+    capturedCards.push(props)
+    return null
+  },
 }))
 
 vi.mock('./use-rail-box', () => ({
@@ -460,13 +483,16 @@ function latestHoverCard(): CapturedHoverCard {
   return card
 }
 
-function latestMenus(): { keyboard: CapturedDropdown; context: CapturedDropdown } {
-  if (capturedDropdowns.length < 2)
-    throw new Error('Expected keyboard and context DropdownMenu renders')
-  return {
-    keyboard: capturedDropdowns.at(-2)!,
-    context: capturedDropdowns.at(-1)!,
-  }
+function latestContextMenu(): CapturedDropdown {
+  const menu = capturedDropdowns.at(-1)
+  if (!menu) throw new Error('Expected the context DropdownMenu render')
+  return menu
+}
+
+function latestCard(): CapturedCard {
+  const card = capturedCards.at(-1)
+  if (!card) throw new Error('Expected OutlineCard render')
+  return card
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -527,6 +553,7 @@ function mountOutline(sessionId = 's-1') {
       root.render(
         createElement(MessageOutline, {
           sessionId: nextSessionId,
+          working: false,
           viewport,
           content,
           jumps: { reveal: vi.fn().mockResolvedValue(undefined), hold: vi.fn() },
@@ -559,10 +586,18 @@ beforeEach(() => {
   writeTextMock.mockReset().mockResolvedValue(undefined)
   capturedDropdowns.length = 0
   capturedHoverCards.length = 0
+  capturedCards.length = 0
   stateBag.rows = [
-    { entryId: 'u1', pos: 0, label: 'Short summary title', titled: true },
-    { entryId: 'u2', pos: 4, label: 'Truncated first line...', titled: false },
-    { entryId: 'u3', pos: 8, label: '', titled: false },
+    { entryId: 'u1', pos: 0, label: 'Short summary title', titled: true, text: 'Full', at: null },
+    {
+      entryId: 'u2',
+      pos: 4,
+      label: 'Truncated first line...',
+      titled: false,
+      text: 'Truncated first line...',
+      at: null,
+    },
+    { entryId: 'u3', pos: 8, label: '', titled: false, text: '', at: null },
   ]
   stateBag.replicas = {
     's-1': {
@@ -673,7 +708,7 @@ describe('MessageOutline right-click copy prompt', () => {
     expect(jumpToMock).not.toHaveBeenCalled()
     expect(askFindMatchMock).not.toHaveBeenCalled()
 
-    const { context } = latestMenus()
+    const context = latestContextMenu()
     expect(context.open).toBe(true)
     expect(
       (context.anchor as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect(),
@@ -696,7 +731,7 @@ describe('MessageOutline right-click copy prompt', () => {
       'Full prompt line 1\nFull prompt line 2\nWith extra detail\nhttps://kettu.sh/docs',
     )
     expect(toastMock).toHaveBeenCalledWith('thread.outline.copiedPrompt')
-    expect(latestMenus().context.open).toBe(false)
+    expect(latestContextMenu().open).toBe(false)
   })
 
   it('keeps the outline popover open and row highlighted while the context menu is open', () => {
@@ -732,9 +767,9 @@ describe('MessageOutline right-click copy prompt', () => {
 
     // Dismissing via outside press when pointer left closes both menus cleanly.
     act(() => {
-      latestMenus().context.onOpenChange?.(false, { reason: 'outside-press' })
+      latestContextMenu().onOpenChange?.(false, { reason: 'outside-press' })
     })
-    expect(latestMenus().context.open).toBe(false)
+    expect(latestContextMenu().open).toBe(false)
     expect(latestHoverCard().open).toBe(false)
   })
 
@@ -753,11 +788,11 @@ describe('MessageOutline right-click copy prompt', () => {
     })
 
     act(() => {
-      latestMenus().context.onOpenChange?.(false, { reason: 'escape-key' })
+      latestContextMenu().onOpenChange?.(false, { reason: 'escape-key' })
       vi.advanceTimersByTime(1000)
     })
 
-    expect(latestMenus().context.open).toBe(false)
+    expect(latestContextMenu().open).toBe(false)
     expect(latestHoverCard().open).toBe(true)
   })
 
@@ -774,7 +809,7 @@ describe('MessageOutline right-click copy prompt', () => {
       })
     })
 
-    const { context } = latestMenus()
+    const context = latestContextMenu()
     expect(context.open).toBe(true)
     expect(context.items[0]!.disabled).toBe(true)
 
@@ -811,12 +846,12 @@ describe('MessageOutline right-click copy prompt', () => {
 
     expect(hostMock).toHaveBeenCalledTimes(1)
     expect(hostMock).toHaveBeenCalledWith('sessions.entry', { sessionId: 's-1', entryId: 'u2' })
-    expect(latestMenus().context.items[0]!.disabled).toBe(false)
+    expect(latestContextMenu().items[0]!.disabled).toBe(false)
 
     // Clicking Copy prompt while the prefetch is still in flight reuses the single RPC.
     act(() => {
-      latestMenus().context.items[0]!.onClick?.({ stopPropagation: vi.fn() })
-      latestMenus().context.onOpenChange?.(false, { reason: 'item-press' })
+      latestContextMenu().items[0]!.onClick?.({ stopPropagation: vi.fn() })
+      latestContextMenu().onOpenChange?.(false, { reason: 'item-press' })
     })
     expect(hostMock).toHaveBeenCalledTimes(1)
 
@@ -848,37 +883,46 @@ describe('MessageOutline right-click copy prompt', () => {
       await flushMicrotasks()
     })
 
-    expect(latestMenus().context.items[0]!.disabled).toBe(true)
+    expect(latestContextMenu().items[0]!.disabled).toBe(true)
   })
 
-  it('also supports right-clicking items inside the keyboard outline menu', async () => {
-    mountOutline()
+  it('also supports right-clicking rows inside the outline card', async () => {
+    const { container } = mountOutline()
 
+    const keys = findElements(container, (el) =>
+      el.className.split(/\s+/).includes('ks-outline__keys'),
+    )[0]
+    if (!keys) throw new Error('Expected the outline keyboard button')
     act(() => {
-      latestMenus().keyboard.onOpenChange?.(true)
-    })
-    expect(latestMenus().keyboard.open).toBe(true)
-
-    const keyboardItem = latestMenus().keyboard.items[0]!
-    const cancelKeyboardClose = vi.fn()
-    act(() => {
-      keyboardItem.onContextMenu?.({
-        clientX: 150,
-        clientY: 220,
-        preventDefault: vi.fn(),
+      ;(findReactProps(keys).onClick as (event: { stopPropagation: () => void }) => void)({
         stopPropagation: vi.fn(),
       })
-      latestMenus().keyboard.onOpenChange?.(false, { cancel: cancelKeyboardClose })
+    })
+    expect(latestCard().open).toBe(true)
+
+    const cancelCardClose = vi.fn()
+    act(() => {
+      latestCard().onRowContextMenu(
+        {
+          clientX: 150,
+          clientY: 220,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        latestCard().rows[0]!,
+        0,
+      )
+      latestCard().onOpenChange(false, { cancel: cancelCardClose })
     })
 
-    expect(cancelKeyboardClose).toHaveBeenCalledTimes(1)
-    expect(latestMenus().keyboard.open).toBe(true)
-    expect(latestMenus().context.open).toBe(true)
+    expect(cancelCardClose).toHaveBeenCalledTimes(1)
+    expect(latestCard().open).toBe(true)
+    expect(latestContextMenu().open).toBe(true)
     expect(jumpToMock).not.toHaveBeenCalled()
 
     act(() => {
-      latestMenus().context.items[0]!.onClick?.({ stopPropagation: vi.fn() })
-      latestMenus().context.onOpenChange?.(false, { reason: 'item-press' })
+      latestContextMenu().items[0]!.onClick?.({ stopPropagation: vi.fn() })
+      latestContextMenu().onOpenChange?.(false, { reason: 'item-press' })
     })
     await flushMicrotasks()
 
@@ -900,10 +944,10 @@ describe('MessageOutline right-click copy prompt', () => {
         stopPropagation: vi.fn(),
       })
     })
-    expect(latestMenus().context.open).toBe(true)
+    expect(latestContextMenu().open).toBe(true)
 
     render('s-2')
-    expect(latestMenus().context.open).toBe(false)
+    expect(latestContextMenu().open).toBe(false)
   })
 
   it('keeps en and zh-CN outline copy locale keys defined and synchronized', () => {

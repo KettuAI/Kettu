@@ -34,7 +34,7 @@ export interface DelegateTarget {
 }
 
 /** The artifact kind badge shown on an attached artifact chip and reference block. */
-export type AttachedArtifactKind = 'document' | 'slides' | 'web' | 'canvas'
+export type AttachedArtifactKind = 'document' | 'slides' | 'web' | 'canvas' | 'sheet'
 
 /** A project artifact attached to a composer draft as a lightweight reference. */
 export interface AttachedArtifact {
@@ -160,7 +160,13 @@ function isMention(value: unknown): value is PluginMentionRef {
   )
 }
 
-const ARTIFACT_KINDS: ReadonlySet<string> = new Set(['document', 'slides', 'web', 'canvas'])
+const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
+  'document',
+  'slides',
+  'web',
+  'canvas',
+  'sheet',
+])
 
 function isAttachedArtifact(value: unknown): value is AttachedArtifact {
   return (

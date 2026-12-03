@@ -1,0 +1,403 @@
+// `document.md` in and out of the editor without changing what nobody typed in. The Markdown is cut
+// into its top-level blocks; each becomes one node of the editor, or a raw block kept as written
+// when the editor could not write it back with the same meaning. Writing keeps the source of every
+// block whose node is unchanged, byte for byte, and writes only the nodes that changed, so opening
+// a document never makes a version and an edit changes only the blocks it touched.
+
+import { getSchema, type JSONContent } from '@tiptap/core'
+import { MarkdownManager } from '@tiptap/markdown'
+import type { Node as PMNode, Schema } from '@tiptap/pm/model'
+import { markdownBlocks } from '@shared/artifact-document'
+import { documentExtensions } from './schema'
+
+/** Blocks Markdown has no node for, kept as written. */
+const RAW_KINDS = new Set(['HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock'])
+
+/** A block as the document held it: its source, and how its node writes. */
+export interface Unit {
+  source: string
+  canonical: string
+}
+
+/** What the next write keeps: the blocks as last read or written and what lies between them. */
+export interface Base {
+  lead: string
+  units: Unit[]
+  /** The text between each block and the next. */
+  gaps: string[]
+  tail: string
+}
+
+export interface Read {
+  /** The editor's document. */
+  content: JSONContent
+  sources: string[]
+  gaps: string[]
+  lead: string
+  tail: string
+}
+
+export interface Written {
+  text: string
+  /** Where each top-level node of the document starts in `text`. */
+  offsets: number[]
+  base: Base
+}
+
+type Token = { type?: string; [key: string]: unknown }
+
+// Fields of marked's tokens that say how a block was written, not what it says.
+const MANNER = new Set(['raw', 'loose', 'codeBlockStyle', 'escaped', 'block', 'pre'])
+
+/** Inline tokens whose words run together: one text run, however they were escaped or split. */
+const TEXT_TOKENS = new Set(['text', 'escape'])
+
+/**
+ * What a token says, without how it was written: plain words with their spaces collapsed, list
+ * and table structure, link targets, code and its language. Two blocks with the same say the
+ * same.
+ */
+function meaning(token: Token): unknown {
+  const out: Record<string, unknown> = {
+    type: token.type === 'text' && token.tokens ? 'paragraph' : token.type,
+  }
+  for (const [key, value] of Object.entries(token)) {
+    // An autolink has no title where the same link written out has a null one.
+    if (key === 'type' || MANNER.has(key) || value === null || value === undefined) continue
+    if (key === 'text' && Array.isArray(token.tokens)) continue
+    if (key === 'tokens' && Array.isArray(value)) out.tokens = inline(value as Token[])
+    else if (key === 'items' || key === 'header' || key === 'rows') out[key] = deep(value)
+    else if (typeof value === 'string')
+      out[key] = key === 'text' && token.type !== 'code' ? words(value) : value
+    else if (typeof value !== 'object' || value === null) out[key] = value
+    else out[key] = deep(value)
+  }
+  return out
+}
+
+function deep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(deep)
+  if (value && typeof value === 'object') {
+    return 'type' in value
+      ? meaning(value as Token)
+      : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, deep(v)]))
+  }
+  return value
+}
+
+function words(text: string): string {
+  return text.replace(/\s+/g, ' ')
+}
+
+/** A run of tokens with neighbouring words joined, so escapes and splits do not count. */
+function inline(tokens: Token[]): unknown[] {
+  const out: unknown[] = []
+  let run: string | null = null
+  const flush = () => {
+    if (run !== null && run !== '') out.push({ type: 'words', text: words(run) })
+    run = null
+  }
+  for (const token of tokens) {
+    if (token.type === 'space') continue
+    if (TEXT_TOKENS.has(token.type ?? '') && !Array.isArray(token.tokens)) {
+      run = (run ?? '') + String(token.text ?? '')
+      continue
+    }
+    flush()
+    out.push(meaning(token))
+  }
+  flush()
+  return out
+}
+
+/** Soft line breaks show as spaces in Markdown, so the editor holds them as spaces. */
+function softBreaks(node: JSONContent, code = false): JSONContent {
+  const inCode = code || node.type === 'codeBlock'
+  if (node.type === 'text' && !inCode && !node.marks?.some((m) => m.type === 'code')) {
+    return node.text?.includes('\n') ? { ...node, text: node.text.replace(/\n/g, ' ') } : node
+  }
+  if (!node.content) return node
+  return { ...node, content: node.content.map((child) => softBreaks(child, inCode)) }
+}
+
+/** The link definitions a block needs to read its reference links, which are blocks of their own. */
+function definitionsOf(text: string): string {
+  return markdownBlocks(text)
+    .filter((block) => block.kind === 'LinkReference')
+    .map((block) => text.slice(block.from, block.to))
+    .filter((source) => !/^ {0,3}\[\^/.test(source))
+    .join('\n')
+}
+
+function raw(source: string, kind: string): JSONContent {
+  return { type: 'rawBlock', attrs: { source, kind } }
+}
+
+/** Reads and writes a document's Markdown with one schema; make one per page and keep it. */
+export class DocumentCodec {
+  readonly schema: Schema
+  private readonly manager: MarkdownManager
+  // A node never changes, so how it writes is worked out once.
+  private readonly written = new WeakMap<PMNode, string>()
+
+  constructor() {
+    const extensions = documentExtensions()
+    this.schema = getSchema(extensions)
+    this.manager = new MarkdownManager({ extensions })
+  }
+
+  /** How a node writes as Markdown on its own. */
+  canonical(node: JSONContent): string {
+    if (node.type === 'rawBlock') return String(node.attrs?.source ?? '')
+    if (node.type === 'paragraph' && !node.content?.length) return ''
+    return this.manager.serialize({ type: 'doc', content: [node] }).replace(/^\n+|\n+$/g, '')
+  }
+
+  private canonicalOf(node: PMNode): string {
+    let text = this.written.get(node)
+    if (text === undefined) {
+      text = this.canonical(node.toJSON() as JSONContent)
+      this.written.set(node, text)
+    }
+    return text
+  }
+
+  private lex(source: string): Token[] {
+    const marked = this.manager.instance
+    return (new marked.Lexer(marked.defaults).lex(source) as unknown as Token[]).filter(
+      (token) => token.type !== 'space' && token.type !== 'def',
+    )
+  }
+
+  /** Whether `written` says what `source` says, both read with the document's link definitions. */
+  private same(source: string, written: string, definitions: string): boolean {
+    const tail = definitions ? `\n\n${definitions}\n` : ''
+    return (
+      JSON.stringify(this.lex(source + tail).map(meaning)) ===
+      JSON.stringify(this.lex(written + tail).map(meaning))
+    )
+  }
+
+  /** One block as the node the editor shows, or a raw block when it cannot write it back. */
+  private block(source: string, kind: string, definitions: string): JSONContent {
+    if (RAW_KINDS.has(kind)) return raw(source, kind)
+    if (kind === 'LinkReference' && !/^ {0,3}\[\^/.test(source)) return raw(source, kind)
+    try {
+      const tail = definitions ? `\n\n${definitions}\n` : ''
+      const nodes = (this.manager.parse(source + tail).content ?? []).filter(
+        (node) => !(node.type === 'paragraph' && !node.content?.length),
+      )
+      if (nodes.length !== 1) return raw(source, kind)
+      const node = softBreaks(nodes[0]!)
+      this.schema.nodeFromJSON(node).check()
+      return this.same(source, this.canonical(node), definitions) ? node : raw(source, kind)
+    } catch {
+      return raw(source, kind)
+    }
+  }
+
+  /** A block's Markdown as the nodes it reads as, however many, to draw a block kept as written. */
+  nodesOf(source: string, definitions = ''): JSONContent[] {
+    const tail = definitions ? `\n\n${definitions}\n` : ''
+    return (this.manager.parse(source + tail).content ?? []).filter(
+      (node) => !(node.type === 'paragraph' && !node.content?.length),
+    )
+  }
+
+  read(text: string): Read {
+    const blocks = markdownBlocks(text)
+    const definitions = definitionsOf(text)
+    const content: JSONContent[] = []
+    const sources: string[] = []
+    const gaps: string[] = []
+    blocks.forEach((block, i) => {
+      const source = text.slice(block.from, block.to)
+      content.push(this.block(source, block.kind, definitions))
+      sources.push(source)
+      const next = blocks[i + 1]
+      if (next) gaps.push(text.slice(block.to, next.from))
+    })
+    const lead = blocks.length ? text.slice(0, blocks[0]!.from) : text
+    const tail = blocks.length ? text.slice(blocks[blocks.length - 1]!.to) : ''
+    return { content: { type: 'doc', content }, sources, gaps, lead, tail }
+  }
+
+  /** What the next write keeps, once `read` became `doc` in the editor. */
+  base(read: Read, doc: PMNode): Base {
+    const units: Unit[] = []
+    doc.forEach((node, _offset, index) => {
+      const source = read.sources[index]
+      if (source !== undefined) units.push({ source, canonical: this.canonicalOf(node) })
+    })
+    // An editor that added or dropped a node keeps nothing it cannot place.
+    if (units.length !== read.sources.length) return { lead: '', units: [], gaps: [], tail: '\n' }
+    return { lead: read.lead, units, gaps: read.gaps, tail: read.tail }
+  }
+
+  /** The document as Markdown, keeping every unchanged block as it was written. */
+  write(doc: PMNode, base: Base): Written {
+    const now: string[] = []
+    doc.forEach((node) => now.push(this.canonicalOf(node)))
+    const kept = align(
+      base.units.map((u) => u.canonical),
+      now,
+    )
+    let text = ''
+    const offsets: number[] = []
+    const units: Unit[] = []
+    const gaps: string[] = []
+    let previous: number | null = null
+    let any = false
+    now.forEach((canonical, j) => {
+      if (canonical === '') {
+        offsets.push(text.length)
+        return
+      }
+      const i = kept[j]!
+      const source = i >= 0 ? base.units[i]!.source : canonical
+      let gap = '\n\n'
+      if (!any) gap = base.lead
+      else if (i >= 0 && previous !== null && previous >= 0 && i === previous + 1) {
+        gap = base.gaps[previous] ?? '\n\n'
+      }
+      if (any) gaps.push(gap)
+      text += gap
+      offsets.push(text.length)
+      text += source
+      units.push({ source, canonical })
+      previous = i
+      any = true
+    })
+    // A document written from nothing ends its last line.
+    const tail = any ? (base.units.length > 0 ? base.tail : '\n') : ''
+    text += tail
+    return { text, offsets, base: { lead: any ? base.lead : '', units, gaps, tail } }
+  }
+}
+
+/**
+ * For each of `now`, the index of the same entry of `was` kept in order, or -1 for a new one: a
+ * longest common subsequence, after the shared start and end, which most edits leave long.
+ */
+export function align(was: readonly string[], now: readonly string[]): number[] {
+  const out = new Array<number>(now.length).fill(-1)
+  let start = 0
+  while (start < was.length && start < now.length && was[start] === now[start]) {
+    out[start] = start
+    start++
+  }
+  let endWas = was.length
+  let endNow = now.length
+  while (endWas > start && endNow > start && was[endWas - 1] === now[endNow - 1]) {
+    endWas--
+    endNow--
+    out[endNow] = endWas
+  }
+  const n = endWas - start
+  const m = endNow - start
+  if (n === 0 || m === 0) return out
+  const width = m + 1
+  const table = new Uint32Array((n + 1) * width)
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      table[i * width + j] =
+        was[start + i] === now[start + j]
+          ? table[(i + 1) * width + j + 1]! + 1
+          : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!)
+    }
+  }
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (was[start + i] === now[start + j]) {
+      out[start + j] = start + i
+      i++
+      j++
+    } else if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) i++
+    else j++
+  }
+  return out
+}
+
+/** A run of blocks one side replaced: `from` to `to` of the base, by `blocks`. */
+interface Hunk {
+  from: number
+  to: number
+  blocks: string[]
+}
+
+function hunks(base: readonly string[], side: readonly string[]): Hunk[] {
+  const kept = align(base, side)
+  const out: Hunk[] = []
+  let next = 0
+  let pending: string[] = []
+  kept.forEach((i, j) => {
+    if (i < 0) {
+      pending.push(side[j]!)
+      return
+    }
+    if (i > next || pending.length) out.push({ from: next, to: i, blocks: pending })
+    pending = []
+    next = i + 1
+  })
+  if (next < base.length || pending.length)
+    out.push({ from: next, to: base.length, blocks: pending })
+  return out
+}
+
+/**
+ * The user's blocks and another writer's, both changed from `base`, as one list: what only one
+ * side changed taken from it, and where both changed the same blocks, the user's, with the place
+ * of each such block in the result.
+ */
+export function mergeBlocks(
+  base: readonly string[],
+  mine: readonly string[],
+  theirs: readonly string[],
+): { blocks: string[]; clashes: number[] } {
+  const ours = hunks(base, mine)
+  const others = hunks(base, theirs)
+  const blocks: string[] = []
+  const clashes: number[] = []
+  let at = 0
+  let a = 0
+  let b = 0
+  const copyTo = (end: number) => {
+    while (at < end) blocks.push(base[at++]!)
+  }
+  while (a < ours.length || b < others.length) {
+    const x = ours[a]
+    const y = others[b]
+    const overlap =
+      x &&
+      y &&
+      (x.from < y.to || (x.from === y.from && x.to === y.to)) &&
+      (y.from < x.to || (x.from === y.from && x.to === y.to))
+    if (x && y && overlap) {
+      // Both changed these blocks: the user's words stay, marked.
+      const from = Math.min(x.from, y.from)
+      copyTo(from)
+      for (const block of x.blocks) {
+        clashes.push(blocks.length)
+        blocks.push(block)
+      }
+      at = Math.max(at, x.to, y.to)
+      a++
+      b++
+      continue
+    }
+    const take = !y || (x && x.from <= y.from) ? x! : y
+    copyTo(take.from)
+    blocks.push(...take.blocks)
+    at = Math.max(at, take.to)
+    if (take === x) a++
+    else b++
+  }
+  copyTo(base.length)
+  return { blocks, clashes }
+}
+
+/** A document's blocks, each as written, for a merge. */
+export function blocksOf(text: string): string[] {
+  return markdownBlocks(text).map((block) => text.slice(block.from, block.to))
+}

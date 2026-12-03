@@ -39,7 +39,7 @@ async function callSessionMcpTool(
   name: string,
   args: Record<string, unknown> = {},
 ): Promise<CallToolResult> {
-  const [server] = host.host.artifactService.servers(sessionId, projectPath, false)
+  const [server] = host.host.artifactService.servers(sessionId, projectPath, 'all')
   if (!server || server.type !== 'http') throw new Error('Expected HTTP MCP server')
   const response = await fetch(server.url, {
     method: 'POST',

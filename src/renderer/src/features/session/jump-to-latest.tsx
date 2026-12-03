@@ -1,5 +1,5 @@
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
-import { memo, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { StopReason, ThreadState } from '@shared/thread'
@@ -11,7 +11,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { stopReasonText } from './entries/helpers'
-import { CELLS, turnDotStyles } from './turn-dot-patterns'
+import { useDotLoops } from './dot-loops'
+import { BY_PHASE, CELLS, turnDotAnimations } from './turn-dot-patterns'
 import { turnPhase } from './turn-phase'
 
 type Mark = 'idle' | 'running' | 'waiting' | 'ended' | 'failed'
@@ -122,7 +123,14 @@ export const JumpToLatest = memo(function JumpToLatest({
     state = stopReasonText(ending.stopReason, ending.durationMs)
   else if (mark === 'failed') state = t('thread.jump.failed')
 
-  const styles = mark === 'running' && !waiting ? turnDotStyles(phase) : null
+  const pattern = mark === 'running' && !waiting ? BY_PHASE[phase] : null
+  const dots = useMemo(() => (pattern ? turnDotAnimations(pattern) : null), [pattern])
+  // Pointed at, the hidden dots stop and start their loop again after; out of view at the thread's
+  // end, they hold still instead of animating unseen.
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const cells = useRef<(SVGCircleElement | null)[]>([])
+  useDotLoops(cells, hovered || focused ? null : dots, !below)
 
   return (
     <Tooltip>
@@ -133,6 +141,10 @@ export const JumpToLatest = memo(function JumpToLatest({
             data-jump=""
             data-mark={mark}
             onClick={onJump}
+            onPointerEnter={() => setHovered(true)}
+            onPointerLeave={() => setHovered(false)}
+            onFocus={(event) => setFocused(event.currentTarget.matches(':focus-visible'))}
+            onBlur={() => setFocused(false)}
             aria-label={state ? t('thread.jump.labelWith', { state }) : t('thread.jump.label')}
             className="ks-jump size-[34px] rounded-full data-[direction=end]:bottom-3"
           />
@@ -143,12 +155,14 @@ export const JumpToLatest = memo(function JumpToLatest({
           {CELLS.map(([x, y], i) => (
             <circle
               key={`${x}${y}`}
+              ref={(cell) => {
+                cells.current[i] = cell
+              }}
               data-cell={i}
-              data-still={styles && !styles[i] ? '' : undefined}
+              data-still={dots && !dots[i] ? '' : undefined}
               cx={3 + x * 5}
               cy={3 + y * 5}
               r={1.6}
-              style={styles?.[i]}
             />
           ))}
         </svg>

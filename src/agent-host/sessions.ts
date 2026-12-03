@@ -68,7 +68,6 @@ import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
-import { carriedLevel } from '@shared/effort'
 import {
   canEditAt,
   hasAgentOutput,
@@ -113,15 +112,25 @@ import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/pl
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  botSessionTitle,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   type Bot,
   type BotChangeAction,
+  type BotGrantLevel,
   type BotHostProjectMode,
   type BotSessionRef,
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
 } from '@shared/bots'
+import {
+  BOT_WORKSPACE_LEVEL,
+  botTurnLevel,
+  isOwnerBotSource,
+  minGrantLevel,
+  scopeLevelOf,
+  scopeOfLevel,
+} from '@shared/bot-grants'
 import type { PermissionScope } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
 import {
@@ -264,6 +273,7 @@ import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { parseContextReport } from './acp/claude-reports'
 import {
   isValueOf,
+  resolveStartOption,
   startModeIn,
   startOrder,
   withFreshModels,
@@ -289,11 +299,7 @@ import {
   DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
-import {
-  MODE_ID as CODEX_MODE_ID,
-  peerSpeedOptionId,
-  resolveCrossSpeedOption,
-} from './codex/config'
+import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
 import {
   carryMode,
@@ -543,6 +549,9 @@ import { ThreadStoreError, type ThreadStore } from './threads/store'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
 
+/** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
+const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex'])
+
 /** What a step may do without asking until it reports: edit and run commands in its folder. */
 const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
 
@@ -744,6 +753,8 @@ export interface SessionRoles {
 export interface SessionMemoryDeps {
   readonly enabled: boolean
   index(project: string | null, tools: boolean): Promise<string>
+  /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
+  botIndex?(botId: string): Promise<string>
   save(
     scope: MemoryScope,
     id: string | null,
@@ -876,6 +887,8 @@ export interface SessionManagerDeps {
   routine?: RoutineSessionHooksRef
   /** Returns the workspace-scoped permission boundary restored for a Bot main session. */
   botMainScope?(botId: string, agentId: AgentId): PermissionScope | null
+  /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
+  botReadRoots?(botId: string, sessionId: string): string[]
   /** Returns the hidden `<kettu-bot-context>` system block for a Bot main session. */
   botMainContext?(botId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
@@ -1166,6 +1179,8 @@ interface Live {
   listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
+  /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
+  explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
   skipRememberKeys?: Set<string>
   /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
@@ -1198,6 +1213,8 @@ interface Live {
   routineScope: PermissionScope | null
   routineTurnStarted: boolean
   routineTurnEnded: boolean
+  /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
+  botTurn: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
   startedMode: StartedModeHold | null
   /** Task-level permission policy handed to a workflow step session, if any. */
@@ -1598,6 +1615,22 @@ function sanitizedTitle(title: string | null): string | null {
   return cleaned === '' ? null : cleaned
 }
 
+/**
+ * Asks a Bot work session to save what it learned in the turn that finishes its work, so it costs
+ * no extra turn. Outside work read other people's text, so its write waits for the user's card.
+ */
+function botMemoryOnFinish(external: boolean): string {
+  return (
+    'When this work is done, in the same last turn, save what you learned that will help this ' +
+    "Bot's later work (where things are, what worked, what to avoid) with `remember` at layer " +
+    'bot, or update the entry that already covers it; skip it when nothing new was learned, and ' +
+    'never save secrets or the details of this one job. ' +
+    (external
+      ? 'This work came from outside, so each write is shown to the user as a card and saved only once they accept.'
+      : 'The write is saved at once; the user sees it in the thread and can undo it.')
+  )
+}
+
 /** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */
 /** Strips legacy `<kettu-bot-context>` preambles and any stray reply-tail suggestion markers. */
 function sanitizeEntry(entry: ThreadEntry): ThreadEntry {
@@ -1781,9 +1814,16 @@ function chosenConfig(
   config: readonly ConfigOption[],
   values: Record<string, string | boolean>,
 ): ConfigOption[] {
+  const byId = new Map<string, string | boolean>()
+  for (const [id, raw] of Object.entries(values)) {
+    const resolved = resolveStartOption(config, id, raw)
+    if (resolved && isValueOf(resolved.option, resolved.value)) {
+      byId.set(resolved.option.id, resolved.value)
+    }
+  }
   return config.map((option) => {
-    const value = values[option.id]
-    return value !== undefined && isValueOf(option, value) ? { ...option, value } : option
+    const value = byId.get(option.id)
+    return value !== undefined ? { ...option, value } : option
   })
 }
 
@@ -1924,6 +1964,10 @@ export class SessionManager {
     { naming: BranchNaming; values: { type?: string; issue?: string } }
   >()
   private readonly lastSummaries = new Map<string, string>()
+  /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
+  private readonly reportsOwed = new Map<string, number>()
+  /** Whether each started session last counted as unfinished work for its starter or parent. */
+  private readonly busyShown = new Map<string, boolean>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
   private listRev = 0
   /** 每个公开会话最近一次列表变更对应的修订号。 */
@@ -2031,6 +2075,7 @@ export class SessionManager {
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
+      busySessions: (agentId) => this.busyCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
       signedIn: (agentId) => this.agentSignedIn(agentId),
       accountChanged: (agentId) => this.accountChanged(agentId),
@@ -2238,6 +2283,54 @@ export class SessionManager {
     return count
   }
 
+  /**
+   * Whether `live` currently has active work (a running turn, pending user prompt/approval,
+   * background command/timer, or running/waiting subagent).
+   */
+  private isSessionBusy(live: Live): boolean {
+    if (live.closing && !live.connection && !live.turn && !live.agentTurn) return false
+    if (
+      live.prepared &&
+      !live.turn &&
+      !live.agentTurn &&
+      !live.background &&
+      live.scheduled === 0 &&
+      waitingCount(live) === 0
+    ) {
+      return false
+    }
+    const { status, waitingBackground, background } = live.thread.session
+    if (WORKING_STATUSES.has(status)) return true
+    if (live.turn !== null || live.agentTurn) return true
+    if (live.opening || live.attaching || live.rewinding) return true
+    if (waitingCount(live) > 0) return true
+    if (live.background || live.scheduled > 0 || waitingBackground === true) return true
+    if ((background ?? []).some((task) => task.status === 'running')) return true
+    if (this.sideRuns.has(live.id)) return true
+    if (live.record.origin === 'subagent') {
+      return live.childRunning
+    }
+    if (this.workingSubagents(live).length > 0) return true
+    for (const record of this.descendants(live.id, 'subagent')) {
+      const child = this.live.get(record.id)
+      if (child && waitingCount(child) > 0) return true
+    }
+    return false
+  }
+
+  private busyCount(agentId: AgentId): number {
+    let count = 0
+    for (const live of this.live.values()) {
+      if (live.record.agentId !== agentId) continue
+      // Subagents attached to a live root are evaluated via `workingSubagents(root)` so the
+      // parent's authoritative `backgroundListed` list prevents stale subagent state from pinning
+      // busy forever; only evaluate orphaned subagents on their own.
+      if (live.record.origin === 'subagent' && this.rootOf(live) !== null) continue
+      if (this.isSessionBusy(live)) count++
+    }
+    return count
+  }
+
   // Summaries and patches.
 
   private persistedUnread(record: SessionRecord): boolean {
@@ -2312,6 +2405,7 @@ export class SessionManager {
       phase: live && status === 'running' ? turnPhase(live.thread).phase : null,
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
+      ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)
         ? { empty: true as const }
@@ -2666,16 +2760,76 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) live.stillShown = JSON.stringify(summary.stillRunning ?? null)
     const json = JSON.stringify(summary)
-    if (this.lastSummaries.get(sessionId) === json) return
-    if (live) this.flushPatches(live)
-    this.lastSummaries.set(sessionId, json)
-    this.updateBusy()
-    if (live?.prepared) {
-      this.deps.events.summary(summary, [live.prepared.portId])
-      return
+    if (this.lastSummaries.get(sessionId) !== json) {
+      if (live) this.flushPatches(live)
+      this.lastSummaries.set(sessionId, json)
+      this.updateBusy()
+      if (live?.prepared) {
+        this.deps.events.summary(summary, [live.prepared.portId])
+      } else {
+        const rev = this.recordSummaryRevision(summary)
+        this.deps.events.summary(summary, undefined, rev)
+      }
     }
-    const rev = this.recordSummaryRevision(summary)
-    this.deps.events.summary(summary, undefined, rev)
+    this.propagateBusy(sessionId)
+  }
+
+  /**
+   * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
+   * sessions it started and theirs, and reports on their way to it. Its work is done only once
+   * none is left.
+   */
+  private workPending(record: SessionRecord, status: SessionStatus): boolean {
+    if (!record.bot || record.origin === 'subagent') return false
+    if (status !== 'ready' && status !== 'closed') return false
+    return this.familyBusy(record.id, false)
+  }
+
+  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
+  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
+    const own = this.live.get(sessionId)
+    if (own && this.workOpen(own, ownTurn)) return true
+    if ((this.reportsOwed.get(sessionId) ?? 0) > 0) return true
+    for (const record of this.cascadeDescendants(sessionId)) {
+      // A subagent counts through its parent's report, which knows when one ended unseen.
+      if (record.origin === 'subagent') continue
+      if ((this.reportsOwed.get(record.id) ?? 0) > 0) return true
+      const live = this.live.get(record.id)
+      if (live && this.workOpen(live, true)) return true
+    }
+    return false
+  }
+
+  private workOpen(live: Live, ownTurn: boolean): boolean {
+    if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
+    if (live.pendingInterSession.length > 0) return true
+    return this.workingSubagents(live).length > 0
+  }
+
+  /** Whether the session or one it was started from belongs to a Bot. */
+  private underBot(sessionId: string): boolean {
+    const seen = new Set<string>()
+    let id: string | null | undefined = sessionId
+    while (id && !seen.has(id)) {
+      seen.add(id)
+      const record: SessionRecord | undefined = this.live.get(id)?.record ?? this.records.get(id)
+      if (!record) return false
+      if (record.bot) return true
+      id = record.startedBy ?? record.parentId
+    }
+    return false
+  }
+
+  /** Touches the starter or parent of a started session once it starts or stops counting as work. */
+  private propagateBusy(sessionId: string): void {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record || record.origin === 'subagent') return
+    const upId = record.startedBy ?? record.parentId
+    if (!upId || !this.underBot(upId)) return
+    const busy = this.familyBusy(sessionId, true)
+    if (this.busyShown.get(sessionId) === busy) return
+    this.busyShown.set(sessionId, busy)
+    this.touch(upId)
   }
 
   private updateBadge(): void {
@@ -4519,6 +4673,7 @@ export class SessionManager {
     projectMode?: BotHostProjectMode,
     projectPaths?: string[],
     device?: FromDevice,
+    level?: BotGrantLevel,
   ): void {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
@@ -4551,10 +4706,13 @@ export class SessionManager {
         throw invalidParams('Select at least one registered project to authorize.')
       }
     }
+    // The user may lower the level the card asked for, never raise it.
+    const asked = entry.level ?? 'read'
+    const allowed = level ? minGrantLevel(asked, level) : asked
     this.settleBotTargetAccess(
       sessionId,
       entryId,
-      { decision, projectMode: resolvedMode, projectPaths: resolvedPaths },
+      { decision, projectMode: resolvedMode, projectPaths: resolvedPaths, level: allowed },
       device,
     )
   }
@@ -4595,6 +4753,7 @@ export class SessionManager {
                 decision: answer.decision,
                 projectMode: answer.projectMode,
                 projectPaths: answer.projectPaths,
+                ...(answer.level ? { level: answer.level } : {}),
               }
             : { decision: answer.decision }
         this.emit(live, [
@@ -4989,25 +5148,21 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    if (params.workspaceScoped) {
-      live.routineScope = { level: 'edit', web: params.bot.scope.web }
-      live.routineMode = askingModeForScope(params.bot.agentId, 'edit')
-    } else {
-      live.routineScope = null
-    }
+    // The Bot's own folder runs at read-write + commands.
+    this.configureBotLevel(live, params.bot.agentId, BOT_WORKSPACE_LEVEL, null)
     this.touch(live.id)
     try {
-      const baseStart = this.scopedStartValues(params.bot.agentId, {
-        ...this.deps.options?.rememberedOf(params.bot.agentId),
-        ...(params.bot.model ? { model: params.bot.model } : {}),
-        ...(params.bot.effort ? { thought_level: params.bot.effort } : {}),
-      })
-      live.startValues = params.workspaceScoped
-        ? baseStart
-        : {
-            ...baseStart,
-            ...this.startModeOf(params.bot.agentId),
-          }
+      const built = this.buildBotStartOptions(
+        params.bot.agentId,
+        this.deps.options?.rememberedOf(params.bot.agentId) ?? {},
+        {
+          model: params.bot.model,
+          effort: params.bot.effort,
+        },
+      )
+      if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
+      if (built.explicitKeys.size > 0) live.skipRememberKeys = built.explicitKeys
+      live.startValues = this.scopedStartValues(params.bot.agentId, built.values)
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -5026,11 +5181,12 @@ export class SessionManager {
     model: string | null
     prompt: string
     title: string
-    scope: PermissionScope
-    /** Optional owner-only permission tier (enforced only when `bot.sourceKind === 'main'`). */
-    permissionMode?: WorkflowPermissionMode | null
+    /** Level to run at: the lower of the grant and the entry's ceiling. */
+    level: BotGrantLevel
     /** Optional explicit mode requested via `start_session(mode: ...)` after clamping. */
     mode?: string | null
+    /** Reasoning effort to start with; absent keeps the agent's own. */
+    effort?: string | null
     /** Optional extra config options (e.g. resolved speed tier). */
     options?: Record<string, string | boolean>
     worktree: boolean
@@ -5081,25 +5237,29 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const ownerTier = params.bot.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     const requestedMode = params.bot.sourceKind === 'main' ? (params.mode ?? null) : null
     const extraOptions = params.options ?? {}
-    this.configureScopedOrTieredPermission(live, {
-      agentId: params.agentId,
-      scope: params.scope,
-      permissionMode: ownerTier,
-      requestedMode,
-    })
+    // Someone else's text never reaches full access, whatever the caller passed.
+    const level =
+      params.bot.sourceKind === undefined || isOwnerBotSource(params.bot.sourceKind)
+        ? params.level
+        : minGrantLevel(params.level, 'commands')
+    this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.addPrompt(live, content, now) }
     this.touch(live.id)
     if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     try {
-      const mergedOptions: Record<string, string | boolean> = {
-        ...this.deps.options?.rememberedOf(params.agentId),
-        ...extraOptions,
-        ...(params.model ? { model: params.model } : {}),
-      }
+      const built = this.buildBotStartOptions(
+        params.agentId,
+        {
+          ...this.deps.options?.rememberedOf(params.agentId),
+          ...extraOptions,
+        },
+        { model: params.model, effort: params.effort ?? null },
+      )
+      if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
+      const mergedOptions = built.values
       if (live.routineScope !== null || live.routineMode !== null) {
         live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
       } else {
@@ -5426,12 +5586,17 @@ export class SessionManager {
   isExternalBotSession(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     const kind = record?.bot?.sourceKind
-    return kind === 'channel' || kind === 'routine'
+    return kind === 'channel' || kind === 'routine' || kind === 'webhook'
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
   botIdOfSession(sessionId: string): string | null {
     return this.records.get(sessionId)?.bot?.botId ?? null
+  }
+
+  /** The Bot a session belongs to, with its role and where its work came from. */
+  botRefOf(sessionId: string): BotSessionRef | null {
+    return this.records.get(sessionId)?.bot ?? null
   }
 
   /** Counts local work sessions currently owned by the given Bot. */
@@ -5455,6 +5620,15 @@ export class SessionManager {
   /** Counts all local historical sessions (work + non-empty main) owned by the given Bot. */
   countBotSessions(botId: string): number {
     return this.countBotWorkSessions(botId) + this.countBotMainSessions(botId)
+  }
+
+  /** Whether any Bot work session on this host is working now. */
+  hasWorkingBotWork(): boolean {
+    for (const live of this.live.values()) {
+      if (live.record.origin !== 'bot_work') continue
+      if (isWorkingSessionStatus(live.thread.session.status)) return true
+    }
+    return false
   }
 
   /** Returns whether a local session currently has an active turn running. */
@@ -5893,6 +6067,9 @@ export class SessionManager {
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
     if ('status' in next) this.refreshRelease(live)
+    else if ('background' in next || 'waitingBackground' in next) {
+      this.deps.agents.sessionActivityChanged?.(live.record.agentId)
+    }
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
   }
@@ -6564,10 +6741,10 @@ export class SessionManager {
 
   // The message outline.
 
-  /** The session's user messages, oldest first, each with its first line and stored title. */
+  /** The session's user messages, oldest first: first line, the text a filter reads, time and title. */
   async outline(sessionId: string): Promise<{ entries: OutlineEntry[] }> {
     const { rows } = await this.outlineRows(sessionId)
-    return { entries: rows.map((row) => ({ ...row, text: firstLine(row.text) })) }
+    return { entries: rows.map((row) => ({ ...row, text: firstLine(row.text), body: row.text })) }
   }
 
   /**
@@ -6673,6 +6850,7 @@ export class SessionManager {
         entryId: id,
         text: outlineText(entry.content),
         title: titles.get(pos) ?? null,
+        ...(entry.at !== undefined && { at: entry.at }),
       })
     }
     return { rows, model: modelOf(current.thread.session.config) }
@@ -6944,6 +7122,7 @@ export class SessionManager {
           : null,
       routineTurnStarted: false,
       routineTurnEnded: false,
+      botTurn: false,
       startedMode: null,
       taskPermission: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
@@ -7082,7 +7261,20 @@ export class SessionManager {
     if (!memory?.enabled) return null
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
-      return { text: await memory.index(project, tools) }
+      const text = await memory.index(project, tools)
+      // The main chat gets its Bot's memory in its own context block.
+      const bot = record.origin === 'bot_main' ? null : record.bot
+      if (!bot || !memory.botIndex) return { text }
+      const own = await memory.botIndex(bot.botId)
+      const name = bot.botName ?? bot.botId
+      const block = [
+        `<kettu-bot-memory bot="${name}">`,
+        `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
+        own,
+        ...(bot.role === 'work' ? [botMemoryOnFinish(this.isExternalBotSession(sessionId))] : []),
+        '</kettu-bot-memory>',
+      ].join('\n')
+      return { text: `${block}\n${text}` }
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -8605,10 +8797,28 @@ export class SessionManager {
       // sessions carry only their explicit options so stale remembered model_config values (such
       // as a removed Codex speed tier) never leak in and block auto-start.
       if (params.scope || params.bot) {
-        live.startValues = this.scopedStartValues(params.agentId, {
+        const base = {
           ...this.deps.options?.rememberedOf(params.agentId),
           ...options,
-        })
+        }
+        if (params.bot) {
+          const explicitModel =
+            typeof options.model === 'string' && options.model ? options.model : null
+          const explicitEffort =
+            typeof options.thought_level === 'string' && options.thought_level
+              ? options.thought_level
+              : null
+          const built = this.buildBotStartOptions(params.agentId, base, {
+            model: explicitModel,
+            effort: explicitEffort,
+          })
+          if (built.explicitCategories.size > 0) {
+            live.explicitStartCategories = built.explicitCategories
+          }
+          live.startValues = this.scopedStartValues(params.agentId, built.values)
+        } else {
+          live.startValues = this.scopedStartValues(params.agentId, base)
+        }
         const harness = harnessOf(params.agentId)
         if (!isRanked(harness) && rawRequestedMode !== null && ownerBotTier !== null) {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
@@ -8892,6 +9102,7 @@ export class SessionManager {
       parentId: null,
       origin: 'routine',
       routine: params.routine,
+      ...(params.bot ? { bot: params.bot } : {}),
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
       description: null,
       branch: null,
@@ -9502,9 +9713,12 @@ export class SessionManager {
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
     // A remembered value that a later change outside Kettu replaced is not set again.
-    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults.
+    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
+    // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
     if (live.record.origin !== 'task') {
+      const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
       for (const { option, wanted } of replaced) {
+        if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
         if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
       }
     }
@@ -9607,10 +9821,8 @@ export class SessionManager {
     // options (`thought_level` and `model_config`, such as Codex speed tiers) that the target
     // model/session does not expose at all are not treated as fatal missing options.
     const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
-      const direct = finalConfig.find((o) => o.id === id)
-      if (direct) return [{ ...direct, value }]
-      const mapped = resolveCrossSpeedOption(finalConfig, id, value)
-      if (mapped) return [{ ...mapped.option, value: mapped.value }]
+      const resolved = resolveStartOption(finalConfig, id, value)
+      if (resolved) return [{ ...resolved.option, value: resolved.value }]
       const fallback =
         own.find(
           (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
@@ -9774,18 +9986,11 @@ export class SessionManager {
       if (stop?.()) break
       const config = current()
       const asked = options[id]
-      const direct = config.find((o) => o.id === id)
-      const mapped =
-        !direct && asked !== undefined ? resolveCrossSpeedOption(config, id, asked) : null
-      const option = direct ?? mapped?.option
+      const resolved = asked !== undefined ? resolveStartOption(config, id, asked) : null
+      const option = resolved?.option
       const targetId = option?.id ?? id
-      const value = mapped
-        ? mapped.value
-        : option?.category === 'thought_level' &&
-            typeof asked === 'string' &&
-            !isValueOf(option, asked)
-          ? (carriedLevel(option, asked) ?? asked)
-          : asked
+      const value = resolved ? resolved.value : asked
+      const mapped = resolved?.mapped ?? false
       const offerMissing =
         restore &&
         option?.category === 'model' &&
@@ -9900,6 +10105,40 @@ export class SessionManager {
     }
     this.update(live, { config })
     this.save(live)
+  }
+
+  /**
+   * Starts a Bot work session at its level: full access in the agent's full access mode; below
+   * that, Claude Code and Codex in an asking mode with Kettu answering inside the level, and
+   * other agents in their own asking mode so every change asks the user.
+   */
+  private configureBotLevel(
+    live: Live,
+    agentId: AgentId,
+    level: BotGrantLevel,
+    requestedMode: string | null,
+  ): void {
+    if (level === 'full') {
+      this.configureScopedOrTieredPermission(live, {
+        agentId,
+        scope: scopeOfLevel('commands'),
+        permissionMode: 'full-access',
+        requestedMode,
+      })
+      return
+    }
+    if (BOT_GATED_HARNESSES.has(harnessOf(agentId))) {
+      this.configureScopedOrTieredPermission(live, {
+        agentId,
+        scope: scopeOfLevel(level),
+        permissionMode: null,
+        requestedMode,
+      })
+      return
+    }
+    // No scope gate: the agent's own asking mode puts every change to the user.
+    live.routineScope = null
+    live.routineMode = askingModeForScope(agentId, scopeLevelOf(level))
   }
 
   /**
@@ -10731,6 +10970,116 @@ export class SessionManager {
   }
 
   /**
+   * Builds start option values for a Bot session by overlaying explicit Bot `model`/`effort`
+   * picks onto `base` (remembered/extra options). Clears any remembered option of the same
+   * category so stale harness-specific keys (such as `effort`, `reasoning_effort`, or `thinking`)
+   * never fight the explicit Bot setting, and prefers the cached real option id when available.
+   */
+  private buildBotStartOptions(
+    agentId: AgentId,
+    base: Readonly<Record<string, string | boolean>>,
+    overrides: { model?: string | null; effort?: string | null },
+  ): {
+    values: Record<string, string | boolean>
+    explicitCategories: Set<ConfigOption['category']>
+    explicitKeys: Set<string>
+  } {
+    const values: Record<string, string | boolean> = { ...base }
+    const explicitCategories = new Set<ConfigOption['category']>()
+    const explicitKeys = new Set<string>()
+    const cached = this.deps.options?.get(agentId)
+    const knownOptions: ConfigOption[] = [
+      ...(cached?.config ?? []),
+      ...Object.values(cached?.levels ?? {}),
+    ]
+
+    if (overrides.model) {
+      explicitCategories.add('model')
+      const modelOpt = cached?.config.find((o) => o.category === 'model')
+      for (const opt of knownOptions) {
+        if (opt.category === 'model') delete values[opt.id]
+      }
+      delete values.model
+      const key = modelOpt?.id ?? 'model'
+      values[key] = overrides.model
+      explicitKeys.add(key)
+    }
+
+    if (overrides.effort) {
+      explicitCategories.add('thought_level')
+      const effortOpt =
+        cached?.config.find((o) => o.category === 'thought_level') ??
+        knownOptions.find((o) => o.category === 'thought_level')
+      for (const opt of knownOptions) {
+        if (opt.category === 'thought_level') delete values[opt.id]
+      }
+      delete values.thought_level
+      delete values.effort
+      delete values.reasoning_effort
+      delete values.thinking
+      const key = effortOpt?.id ?? 'thought_level'
+      values[key] = overrides.effort
+      explicitKeys.add(key)
+    }
+
+    return { values, explicitCategories, explicitKeys }
+  }
+
+  /**
+   * Synchronizes updated Bot `model` / `effort` settings onto an already-live idle Bot main
+   * session without cold-starting closed agents, interrupting active turns, or overwriting the
+   * user's global remembered options.
+   */
+  async syncBotModelOptions(
+    sessionId: string,
+    changes: { model?: string | null; effort?: string | null },
+  ): Promise<void> {
+    if (!changes.model && !changes.effort) return
+    if (!this.has(sessionId)) return
+    const live = this.live.get(sessionId)
+    if (!live || !live.connection || live.thread.session.status !== 'ready' || live.turn !== null) {
+      return
+    }
+    if (changes.model) {
+      const resolved = resolveStartOption(live.thread.session.config, 'model', changes.model)
+      if (
+        resolved &&
+        isValueOf(resolved.option, resolved.value) &&
+        resolved.option.value !== resolved.value
+      ) {
+        await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
+          remember: false,
+        })
+      }
+    }
+    if (changes.effort) {
+      const latest = this.live.get(sessionId)
+      if (
+        !latest ||
+        !latest.connection ||
+        latest.thread.session.status !== 'ready' ||
+        latest.turn !== null
+      ) {
+        return
+      }
+      const resolved = resolveStartOption(
+        latest.thread.session.config,
+        'thought_level',
+        changes.effort,
+      )
+      if (
+        resolved &&
+        isValueOf(resolved.option, resolved.value) &&
+        resolved.option.value !== resolved.value
+      ) {
+        await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
+          remember: false,
+        })
+      }
+    }
+  }
+
+  /**
    * Whether a session takes full access from `values` (or inherits/resolves Full access from a
    * same-scope parent session or task permission policy), so its agent can open it in full access
    * at once without an extra restart; routines, scoped Bot sessions, plugins, and cross-scope
@@ -11355,6 +11704,7 @@ export class SessionManager {
 
   /** Arms the release of the session `from` belongs to, from when it became idle and hidden. */
   private refreshRelease(from: Live): void {
+    this.deps.agents.sessionActivityChanged?.(from.record.agentId)
     const live = this.rootOf(from)
     if (!live) return
     this.showStillRunning(live)
@@ -12251,10 +12601,11 @@ export class SessionManager {
   // Prompt turns.
 
   private titleOf(live: Live): string {
-    return (
+    return botSessionTitle(
+      live.record.bot,
       live.record.customTitle ??
-      live.thread.session.title ??
-      this.deps.agents.name(live.record.agentId)
+        live.thread.session.title ??
+        this.deps.agents.name(live.record.agentId),
     )
   }
 
@@ -14796,6 +15147,8 @@ export class SessionManager {
     if (live.thread.session.waitingBackground) this.update(live, { waitingBackground: false })
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true)
+    if (first) this.endBotTurn(live)
+    this.deps.agents.sessionActivityChanged?.(live.record.agentId)
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
       live.archiveAfterTurn = null
@@ -16492,6 +16845,7 @@ export class SessionManager {
       })
     }
     this.showStillRunning(live)
+    this.deps.agents.sessionActivityChanged?.(live.record.agentId)
   }
 
   /** Ephemeral extension UI belongs to the live agent process and clears on teardown. */
@@ -17119,6 +17473,7 @@ export class SessionManager {
     if (request.plan !== undefined || request.elicitation || request.questions) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
+    const bot = live.record.bot
     return scopeAnswer(
       scope,
       workDir(live.record),
@@ -17128,6 +17483,7 @@ export class SessionManager {
         options: request.options,
       },
       this.deps.platform,
+      bot ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? []) : [],
     )
   }
 
@@ -18507,7 +18863,10 @@ export class SessionManager {
       startedBy: record.startedBy ?? remoteStarter,
       archived: this.isArchived(record),
       projectPath: record.projectPath,
+      ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
+      ...(this.deps.scratch.contains(record.projectPath) ? { scratch: true } : {}),
       origin: record.origin,
+      botId: record.bot?.botId ?? null,
       ...(record.origin === 'routine'
         ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
         : {}),
@@ -19570,7 +19929,24 @@ export class SessionManager {
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0) return false
     const batchIds = new Set(batch.map((item) => item.id))
+    const bot = batch[0]!.from?.bot
+    const plan = bot ? this.botTurnPlan(live, bot.level) : null
+    if (bot && plan === null) {
+      // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
+      live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+      this.persist(live)
+      this.deps.diagnostics.log(
+        'warn',
+        `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
+      )
+      return this.drainInterSessionSync(live)
+    }
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    if (plan && plan.mode !== null) {
+      this.persist(live)
+      void this.startBotTurn(live, batch[0]!, plan)
+      return true
+    }
     live.used = true
     live.userTurn = false
     const now = this.now()
@@ -19680,7 +20056,8 @@ export class SessionManager {
     if (this.drainInterSessionSync(live)) return
     if (!this.canSteerInterSession(live)) return
     const batch = this.takeInterSessionBatch(live)
-    if (batch.length === 0) return
+    // A Bot's message never joins the user's turn; it waits for a turn of its own.
+    if (batch.length === 0 || batch[0]!.from?.bot) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {
@@ -19788,6 +20165,169 @@ export class SessionManager {
       this.deps.diagnostics.log('warn', `Could not send a session's message now: ${reason}`)
       return { delivered: 'queued', reason }
     }
+  }
+
+  /**
+   * A Bot's message to one of the user's own sessions. It never steers into or stops the user's
+   * turn: it starts a turn of its own once the session is idle, at the lower of the Bot's level
+   * and the session's mode, which Kettu holds by switching the session to an asking mode for that
+   * turn and putting the user's mode back after it.
+   */
+  async sendFromBot(sessionId: string, text: string, from: FromSession): Promise<ToolDelivery> {
+    const bot = from.bot
+    if (!bot) throw invalidParams('A Bot message needs its Bot.')
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) throw notFound(`Session ${sessionId} was not found.`)
+    if (record.bot || record.origin !== 'user') {
+      throw new HostError('restricted', "A Bot can write only into the user's own sessions.")
+    }
+    if (this.isArchived(record)) {
+      throw new HostError('restricted', 'A Bot cannot write into an archived session.')
+    }
+    const live = await this.revive(sessionId)
+    const { status } = live.thread.session
+    const working = status === 'running' || status === 'awaiting_permission'
+    if (!canSend(status) && !working) throw busyError(status)
+    if (this.botTurnPlan(live, bot.level) === null) {
+      throw new HostError(
+        'restricted',
+        `Kettu cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
+      )
+    }
+    const item: QueuedPrompt = {
+      id: randomUUID(),
+      content: [{ type: 'text', text }],
+      at: this.now(),
+      from,
+    }
+    this.enqueueInterSession(live, item)
+    if (this.drainInterSessionSync(live)) {
+      const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
+      return stillPending ? { delivered: 'queued' } : { delivered: 'sent' }
+    }
+    return { delivered: 'queued' }
+  }
+
+  /**
+   * How a Bot's turn at `level` runs in the session now: as it is, or in `mode` with Kettu
+   * answering inside `scope`; null when the agent has no mode narrow enough.
+   */
+  private botTurnPlan(
+    live: Live,
+    level: BotGrantLevel,
+  ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
+    const config = live.thread.session.config
+    const restore = live.record.botTurnRestore
+    // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
+    const userConfig = restore
+      ? config.map((option) =>
+          option.id === restore.optionId ? { ...option, value: restore.value } : option,
+        )
+      : config
+    const turn = botTurnLevel(level, this.starterRankFromConfig(live.record.agentId, userConfig))
+    if (!turn.lowers || turn.level === 'full') return { mode: null }
+    const agentId = live.record.agentId
+    const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
+    const option = config.find(
+      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
+    )
+    if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
+      return null
+    }
+    return {
+      optionId: option.id,
+      mode: asking,
+      scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
+    }
+  }
+
+  /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
+  private async startBotTurn(
+    live: Live,
+    item: QueuedPrompt,
+    plan: { optionId: string; mode: string; scope: PermissionScope | null },
+  ): Promise<void> {
+    const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
+    const userValue =
+      live.record.botTurnRestore?.value ?? (typeof option?.value === 'string' ? option.value : null)
+    live.deliveringInterSession = true
+    let ok = userValue !== null
+    try {
+      // A put-back still on its way is serialized before this, so it is set again after it.
+      if (ok && (option?.value !== plan.mode || live.record.botTurnRestore)) {
+        await this.setConfigOptionInternal(live.id, plan.optionId, plan.mode, { remember: false })
+      }
+    } catch (error) {
+      ok = false
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`,
+      )
+    } finally {
+      live.deliveringInterSession = false
+    }
+    if (this.live.get(live.id) !== live || live.closing || live.removing) return
+    if (ok && userValue !== null && userValue !== plan.mode) {
+      live.record.botTurnRestore = { optionId: plan.optionId, value: userValue, applied: plan.mode }
+    }
+    if (!ok || !canSend(live.thread.session.status)) {
+      // Something else took the session first; the message waits for its next idle moment.
+      this.enqueueInterSession(live, item, true)
+      if (!ok) {
+        this.restoreBotMode(live)
+        // The user's own queue is not held up by a Bot's message that could not start.
+        if (canSend(live.thread.session.status)) this.drainQueue(live)
+      }
+      return
+    }
+    live.routineScope = plan.scope
+    live.botTurn = true
+    live.used = true
+    live.userTurn = false
+    const now = this.now()
+    const entryId = this.addPrompt(live, item.content, now, item.from)
+    this.persist(live)
+    this.startTurn(live, item.content, now, entryId, null, true)
+  }
+
+  /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
+  private endBotTurn(live: Live): void {
+    if (live.botTurn) {
+      live.botTurn = false
+      live.routineScope = null
+    }
+    // After the caller marks the session idle; a closing session keeps it for its next turn's end.
+    if (live.record.botTurnRestore && !live.closing && !live.removing) {
+      queueMicrotask(() => {
+        if (this.live.get(live.id) === live && !live.closing) this.restoreBotMode(live)
+      })
+    }
+  }
+
+  /** Puts back the user's mode a Bot's turn lowered, unless the user changed it since. */
+  private restoreBotMode(live: Live): void {
+    const restore = live.record.botTurnRestore
+    // Another Bot turn is being set up or runs: its own end puts the mode back.
+    if (!restore || live.botTurn || live.deliveringInterSession) return
+    const forget = () => {
+      if (live.record.botTurnRestore !== restore) return
+      delete live.record.botTurnRestore
+      this.persist(live)
+    }
+    const option = live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
+    if (option?.value !== restore.applied) {
+      forget()
+      return
+    }
+    void this.setConfigOptionInternal(live.id, restore.optionId, restore.value, { remember: false })
+      .then(forget)
+      .catch((error: unknown) => {
+        // Kept for the next turn's end; until then the session stays in the narrower mode.
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
+        )
+      })
   }
 
   /**
@@ -20202,6 +20742,7 @@ export class SessionManager {
     const round = turnRoundOf(live.thread, entryId)
     const pos = live.positions.get(entryId)
     const text = reportText(agent, live.id, stopReason, round)
+    this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
     const from: FromSession = {
       sessionId: live.id,
       title: this.toolName(live.id),
@@ -20215,12 +20756,19 @@ export class SessionManager {
       },
     }
     queueMicrotask(() => {
-      void this.deliverReport(starterId, text, from).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not report to session ${starterId}: ${(error as Error).message}`,
-        )
-      })
+      void this.deliverReport(starterId, text, from)
+        .catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not report to session ${starterId}: ${(error as Error).message}`,
+          )
+        })
+        .finally(() => {
+          const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
+          if (owed > 0) this.reportsOwed.set(starterId, owed)
+          else this.reportsOwed.delete(starterId)
+          this.touch(starterId)
+        })
     })
   }
 
@@ -20270,6 +20818,11 @@ export class SessionManager {
    * session over the independent inter-session report channel.
    */
   async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
+    await this.deliverReport(sessionId, text, from)
+  }
+
+  /** Delivers the outcome of work handed to a Bot back to the session that handed it. */
+  async deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.deliverReport(sessionId, text, from)
   }
 
@@ -22515,35 +23068,31 @@ function unmetValues(
 ): StartNotice[] {
   const out: StartNotice[] = []
   for (const [id, value] of Object.entries(wanted)) {
-    const direct = config.find((o) => o.id === id)
-    if (direct?.value === value) continue
-    if (!direct) {
-      const mapped = resolveCrossSpeedOption(config, id, value)
-      if (mapped) {
-        if (mapped.option.value === mapped.value) continue
-        out.push({
-          reason: isValueOf(mapped.option, mapped.value) ? 'refused' : 'not_offered',
-          optionId: mapped.option.id,
-          category: mapped.option.category,
-          option: mapped.option.name,
-          type: mapped.option.type,
-          wanted: nameOf(mapped.option, mapped.value, cached),
-          actual: nameOf(mapped.option, mapped.option.value, cached),
-        })
-        continue
-      }
+    const resolved = resolveStartOption(config, id, value, { carryThoughtLevel: false })
+    if (resolved) {
+      if (resolved.option.value === resolved.value) continue
+      out.push({
+        reason: isValueOf(resolved.option, resolved.value) ? 'refused' : 'not_offered',
+        optionId: resolved.option.id,
+        category: resolved.option.category,
+        option: resolved.option.name,
+        type: resolved.option.type,
+        wanted: nameOf(resolved.option, resolved.value, cached),
+        actual: nameOf(resolved.option, resolved.option.value, cached),
+      })
+      continue
     }
-    const known = direct ?? own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
+    const known = own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
     if (!known) continue
-    if (!direct && isInactiveWhenMissing(known, value)) continue
+    if (isInactiveWhenMissing(known, value)) continue
     out.push({
-      reason: direct && isValueOf(direct, value) ? 'refused' : 'not_offered',
+      reason: 'not_offered',
       optionId: id,
       category: known.category,
       option: known.name,
       type: known.type,
       wanted: nameOf(known, value, cached),
-      actual: direct ? nameOf(direct, direct.value, cached) : null,
+      actual: null,
     })
   }
   return out

@@ -79,7 +79,7 @@ export async function writeContent(
   })
 }
 
-/** Whether an edit from `before` to `after` changes a held section or slide. */
+/** Whether an edit from `before` to `after` changes a held section, slide or workbook. */
 function touches(
   type: ArtifactTypeName,
   before: string,
@@ -89,6 +89,8 @@ function touches(
     const slugs = new Set(compareDocuments(before, after).sections.map((s) => s.slug ?? ''))
     return (piece) => piece.kind === 'section' && slugs.has(piece.slug)
   }
+  // An agent's write holds a workbook whole.
+  if (type === 'sheet') return () => true
   const changed = compareDecks(before, after)
   if (!changed) return (piece) => piece.kind === 'slide'
   const numbers = new Set(changed.map((s) => s.number))

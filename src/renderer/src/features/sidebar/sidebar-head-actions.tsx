@@ -7,7 +7,7 @@ import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { showSearch, toggleSidebarActivity, useViewStore } from '@renderer/stores/view'
 import { activityButtonTone, activitySummaryText, searchButtonLabel } from './activity-sessions'
-import { useActivitySessions } from './use-activity-sessions'
+import { useActivityCounts } from './use-activity-sessions'
 
 /**
  * Compact search and Activity view buttons placed at the top of the sidebar, replacing the
@@ -17,7 +17,7 @@ export function SidebarHeadActions() {
   const { t } = useTranslation('sidebar')
   const searchOpen = useViewStore((s) => s.searchOpen)
   const activityOpen = useViewStore((s) => s.sidebarView === 'activity')
-  const { counts } = useActivitySessions()
+  const counts = useActivityCounts()
 
   const shortcut = formatShortcut('Mod+K')
   const searchName = t('nav.search')

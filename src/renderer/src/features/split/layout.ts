@@ -561,10 +561,7 @@ export function visibleLayout(
   before: readonly string[] = [],
 ): VisibleLayout {
   const order = paneOrder(layout)
-  const all = shownNode(layout.root, new Set(order))!
-  if (order.length === 1 || fits(layout.root, size)) {
-    return { root: { ...all, size: 100 }, panes: order }
-  }
+  if (order.length === 1 || fits(layout.root, size)) return shownLayout(layout, new Set(order))
   const focus = focusedPane(layout).id
   const others = order.filter((id) => id !== focus)
   const shownBefore = new Set(before)
@@ -595,9 +592,13 @@ export function visibleLayout(
     if (!fits(tree, size)) continue
     best = { keep, count, kept, distance: far }
   }
-  const keep = best?.keep ?? new Set([focus])
+  return shownLayout(layout, best?.keep ?? new Set([focus]))
+}
+
+/** The split with only the given panes shown, which must hold at least one of its panes. */
+export function shownLayout(layout: Layout, keep: ReadonlySet<string>): VisibleLayout {
   const root = shownNode(layout.root, keep)!
-  return { root: { ...root, size: 100 }, panes: order.filter((id) => keep.has(id)) }
+  return { root: { ...root, size: 100 }, panes: paneOrder(layout).filter((id) => keep.has(id)) }
 }
 
 /** The pane at the shown split's top left, which leaves room for the traffic lights. */

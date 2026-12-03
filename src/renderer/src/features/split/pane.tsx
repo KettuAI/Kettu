@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { cn } from '@renderer/lib/utils'
 import { focusPane } from '@renderer/stores/view'
 import { SHEET, SHEET_FOCUSED } from '@renderer/features/shell/sheet'
@@ -35,6 +35,11 @@ export function Pane({
   children: ReactNode
 }) {
   const element = useRef<HTMLDivElement>(null)
+  // The same value while nothing in it changes, so the pane's readers pass over its other renders.
+  const context = useMemo(
+    () => ({ paneId, view, focused, cornered, split }),
+    [paneId, view, focused, cornered, split],
+  )
 
   useEffect(() => {
     registerPaneBox(paneId, element.current)
@@ -58,7 +63,7 @@ export function Pane({
         className,
       )}
     >
-      <PaneContext value={{ paneId, view, focused, cornered, split }}>{children}</PaneContext>
+      <PaneContext value={context}>{children}</PaneContext>
     </div>
   )
 }

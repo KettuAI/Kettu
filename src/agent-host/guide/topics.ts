@@ -141,7 +141,7 @@ export const parts = (ref: TopicRef): Record<PartTopic, string> => ({
 
 const artifacts = (ref: TopicRef) => `# Kettu artifacts
 
-An artifact is a page Kettu shows the user beside the conversation, kept with the project in versions. Use one for anything the user should look at or use: a report, a comparison of options, a design draft, a prototype, a document or a slide deck. Make it without being asked whenever it fits; it costs the user nothing, and they would read it anyway. Keep short answers in the reply.
+An artifact is a page Kettu shows the user beside the conversation, kept with the project in versions. Use one for anything the user should look at or use: a report, a comparison of options, a design draft, a prototype, a document, a slide deck or a spreadsheet. Make it without being asked whenever it fits; it costs the user nothing, and they would read it anyway. Keep short answers in the reply.
 
 Artifacts are not for the project's own files: write those in the project as usual.
 
@@ -150,7 +150,7 @@ Artifacts are not for the project's own files: write those in the project as usu
 - One page: \`create_artifact\` with \`title\` and \`html\`, the whole of ${ARTIFACT_ENTRY}.
 - A page with its own styles, scripts, images or data: \`create_artifact\` with \`files\`. A page loads only the artifact's own files by path, never the project's, so add each image or other file it shows as an entry with \`source\`, its path in your working directory. Paths, limits and where scripts may load from are in ${ref('files')}.
 - Several pages side by side, such as design options or the screens of a flow: a canvas, in ${ref('canvas')}.
-- A document or a slide deck, which Kettu shows in a viewer of its own and exports: \`list_artifact_types\`, \`read_artifact_type\` for the type's format, then \`create_artifact_from_type\`; a plugin's template is listed with them and starts from its own files.
+- A document, a slide deck or a spreadsheet (a sheet: numbers and lists with formulas, which the user can sort, edit and take to Excel), which Kettu shows in a viewer of its own and exports to Word, PowerPoint or Excel: \`list_artifact_types\`, \`read_artifact_type\` for the type's format, then \`create_artifact_from_type\`; a plugin's template is listed with them and starts from its own files.
 - A page that keeps data, reads the project's files or asks the user's agent a question: declare \`capabilities\` and use \`kettu.use\` with \`db\`, \`files\` or \`sample\`, in ${ref('runtime')}.
 
 ## Changing one
@@ -567,8 +567,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     topic: 'artifacts',
     description: () =>
       'Show the user something to look at or use, such as a report, comparison of options, ' +
-      'design draft, prototype, document or slide deck, as a Kettu artifact instead of a long ' +
-      'reply; also change one or answer its comments.',
+      'design draft, prototype, document, slide deck or spreadsheet, as a Kettu artifact instead ' +
+      'of a long reply; also change one or answer its comments.',
     body: (_, ref) => artifacts(ref),
     parts: ['files', 'canvas', 'runtime'],
   },
@@ -679,6 +679,15 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
       '`read_session_history`, `send_message`, `stop_session`, `archive_session`) plus `read_bot_work` ' +
       'for the Bot ledger and offline pending queue.\n' +
+      '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
+      'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
+      'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
+      'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
+      'user with a card (Deny, Just this once, Add to grants).\n' +
+      "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
+      'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
+      "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +
+      'stop, archive or rename it, and archived sessions are out of reach.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +

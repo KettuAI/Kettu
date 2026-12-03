@@ -32,7 +32,12 @@ import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@s
 import type { RemoteStatus } from '@shared/remote/status'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
-import { stepZoom, type SettingsFile, type ZoomStep } from '@shared/settings'
+import {
+  appliesCustomProxyToBrowser,
+  stepZoom,
+  type SettingsFile,
+  type ZoomStep,
+} from '@shared/settings'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import {
@@ -59,6 +64,8 @@ import {
   checkRemoteBotFolder,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
+  readRemoteBotSessionState,
+  stopRemoteBotSession,
 } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
@@ -81,7 +88,7 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
@@ -113,7 +120,12 @@ import {
   RepeatedNotices,
 } from './notifications'
 import { IdleSleepBlocker } from './power-save'
-import { BrowserProxySync, sessionProxy } from './proxy'
+import {
+  BrowserProxySync,
+  CustomProxyAuthHandler,
+  detectUnsupportedSocksProxyAuth,
+  sessionProxy,
+} from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
 import { restrictPermissions } from './permissions'
@@ -280,6 +292,26 @@ async function start(): Promise<void> {
   applyAppIcon(settings.get().appearance.appIcon)
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
+  let browserSessionForProxyAuth: Electron.Session | null = null
+  const proxyAuth = new CustomProxyAuthHandler({
+    getProxy: () => settings.get().proxy,
+    allowWebContents: (wc, proxy) =>
+      appliesCustomProxyToBrowser(proxy) &&
+      browserSessionForProxyAuth !== null &&
+      wc.session === browserSessionForProxyAuth,
+    onWarn: (message) => log.warn(message),
+  })
+  app.on('login', (event, wc, details, authInfo, callback) => {
+    proxyAuth.handleLogin(event, wc, details, authInfo, callback)
+  })
+  const warnIfUnsupportedSocksProxy = (proxy: SettingsFile['proxy']): void => {
+    const socksAuth = detectUnsupportedSocksProxyAuth(proxy)
+    if (!socksAuth) return
+    log.warn(
+      `Custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
+    )
+  }
+  warnIfUnsupportedSocksProxy(settings.get().proxy)
   // The catalog's own session, so its requests follow the proxy setting and keep no cookies or
   // storage. Only its dialog reads it, so startup does not wait for the proxy.
   const themesSession = session.fromPartition('kettu-themes')
@@ -401,6 +433,7 @@ async function start(): Promise<void> {
   // From the pages' own partition, with the cache they loaded the icon into. The file is read in
   // the background; the window asks for the icons and waits for it then.
   const browserSession = session.fromPartition(BROWSER_PARTITION)
+  browserSessionForProxyAuth = browserSession
   const browserProxy = new BrowserProxySync(browserSession, {
     onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
   })
@@ -686,6 +719,11 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    botWebhookSecret: (entryId, value) =>
+      marketKeys.setBotWebhookSecret(entryId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
       void themes.refresh().catch((error: unknown) => {
@@ -722,6 +760,7 @@ async function start(): Promise<void> {
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
+    onBotWorkWorking: (working) => idleSleepBlocker.setBotWorkWorking(working),
     onReady: () => {
       tray.setConnected(true)
       reconcileSharing?.()
@@ -1063,9 +1102,12 @@ async function start(): Promise<void> {
             sessionId: s.id,
             status: s.status,
             permissionCount: s.permissionCount,
+            error: lastTurnError(s.lastTurn),
             title: s.title,
             branch: s.branch,
             archivedAt: s.archivedAt,
+            workPending: s.workPending === true,
+            lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
           })
         }
         if (wantsBridge) {
@@ -1150,6 +1192,22 @@ async function start(): Promise<void> {
           content: [{ type: 'text', text: call.text }],
         })
         return { ok: true, data: null }
+      }
+      if (call.kind === 'stop_session') {
+        return await stopRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'move_bot') {
+        await hostSessions.call(call.hostId, 'bots.moveIn', call.bundle)
+        return { ok: true, data: null }
+      }
+      if (call.kind === 'session_state') {
+        return await readRemoteBotSessionState({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'archive_session') {
         await hostSessions.call(call.hostId, 'sessions.archive', {
@@ -1714,12 +1772,20 @@ async function start(): Promise<void> {
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) syncLoginItem(next.general.openAtLogin)
     if (changed.has('proxy')) {
-      void sharingSession.setProxy(sessionProxy(next.proxy))
-      themesProxy = themesSession.setProxy(sessionProxy(next.proxy))
-      avatarsProxy = avatarsSession.setProxy(sessionProxy(next.proxy))
-      releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(next.proxy))
-      accountProxy = accountSession.setProxy(sessionProxy(next.proxy))
+      proxyAuth.reset()
+      warnIfUnsupportedSocksProxy(next.proxy)
+      const nextProxy = sessionProxy(next.proxy)
+      const applySessionProxy = (target: Electron.Session): Promise<void> =>
+        target.setProxy(nextProxy).then(() => target.clearAuthCache().catch(() => {}))
+      void applySessionProxy(sharingSession)
+      themesProxy = applySessionProxy(themesSession)
+      avatarsProxy = applySessionProxy(avatarsSession)
+      releaseNotesProxy = applySessionProxy(releaseNotesSession)
+      accountProxy = applySessionProxy(accountSession)
       void browserProxy.sync(next.proxy)
+      if (appliesCustomProxyToBrowser(next.proxy)) {
+        void browserSession.clearAuthCache().catch(() => {})
+      }
     }
     updater.settingsChanged(next, changed)
   })
@@ -1798,6 +1864,7 @@ async function start(): Promise<void> {
     const appHidden = process.platform === 'darwin' && app.isHidden()
     const visible = !appHidden && appWindows().some((w) => w.isVisible() && !w.isMinimized())
     remoteHost.setClientPace(visible ? 0 : HIDDEN_REMOTE_PACE_MS)
+    deviceHost.setWindowsVisible(visible)
   }
   if (process.platform === 'darwin') {
     app.on('did-resign-active', syncRemotePace)
@@ -1896,6 +1963,7 @@ async function start(): Promise<void> {
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {
     remoteHost.setClientPace(HIDDEN_REMOTE_PACE_MS)
+    deviceHost.setWindowsVisible(false)
   }
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())

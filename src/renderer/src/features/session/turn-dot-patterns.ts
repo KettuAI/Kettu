@@ -1,11 +1,58 @@
-import type { CSSProperties } from 'react'
 import type { TurnPhase } from './turn-phase'
 
 export type RunningPhase = Exclude<TurnPhase['phase'], 'approval' | 'question'>
 
-/** A dot's keyframes in globals.css, and where in the loop it starts, from 0 to 1. */
+// Each dot's loop as [offset, opacity] keyframes. A dot rests at 0.22.
+const KEYFRAMES = {
+  'turn-dot-trail': [
+    [0, 1],
+    [0.4, 0.22],
+    [1, 0.22],
+  ],
+  'turn-dot-twinkle': [
+    [0, 0.22],
+    [0.15, 1],
+    [0.3, 0.22],
+    [1, 0.22],
+  ],
+  'turn-dot-swap': [
+    [0, 0.22],
+    [0.5, 1],
+    [1, 0.22],
+  ],
+  // A soft bar sweeping across the columns and back: the edge columns light once a loop, the
+  // middle one on the way over and on the way back.
+  'turn-dot-sweep-edge': [
+    [0, 1],
+    [0.125, 0.74],
+    [0.25, 0.22],
+    [0.75, 0.22],
+    [0.875, 0.74],
+    [1, 1],
+  ],
+  'turn-dot-sweep-mid': [
+    [0, 0.22],
+    [0.125, 0.36],
+    [0.25, 1],
+    [0.375, 0.36],
+    [0.5, 0.22],
+    [0.625, 0.36],
+    [0.75, 1],
+    [0.875, 0.36],
+    [1, 0.22],
+  ],
+  // Lit for most of the loop, so dots lit one after another fill the grid before it clears.
+  'turn-dot-fill': [
+    [0, 1],
+    [0.55, 1],
+    [0.62, 0.22],
+    [1, 0.22],
+  ],
+} satisfies Record<string, [offset: number, opacity: number][]>
+
+/** A dot's keyframes, and where in the loop it starts, from 0 to 1. */
 interface Dot {
-  name: string | null
+  name: keyof typeof KEYFRAMES | null
   at: number
 }
 
@@ -64,7 +111,9 @@ const PATTERNS = {
   },
 } satisfies Record<string, Pattern>
 
-export const BY_PHASE: Record<RunningPhase, keyof typeof PATTERNS> = {
+export type DotPattern = keyof typeof PATTERNS
+
+export const BY_PHASE: Record<RunningPhase, DotPattern> = {
   thinking: 'think',
   execute: 'chase',
   read: 'read',
@@ -80,19 +129,30 @@ export const BY_PHASE: Record<RunningPhase, keyof typeof PATTERNS> = {
 /** The grid's cells by row, as [x, y]. */
 export const CELLS = [0, 1, 2].flatMap((y) => [0, 1, 2].map((x) => [x, y] as const))
 
+export interface DotAnimation {
+  keyframes: Keyframe[]
+  timing: KeyframeAnimationOptions
+}
+
 /**
- * Each cell's style for the phase, in CELLS order: its animation, or none for a still dot. `slower`
- * stretches the loop by that factor.
+ * Each cell's animation in the pattern, in CELLS order, or null for a still dot. `slower` stretches
+ * the loop by that factor. The easing applies to each step between keyframes, as a CSS animation's
+ * timing function does.
  */
-export function turnDotStyles(phase: RunningPhase, slower = 1): (CSSProperties | undefined)[] {
-  const pattern: Pattern = PATTERNS[BY_PHASE[phase]]
+export function turnDotAnimations(name: DotPattern, slower = 1): (DotAnimation | null)[] {
+  const pattern: Pattern = PATTERNS[name]
   const ms = pattern.ms * slower
   return CELLS.map(([x, y]) => {
     const dot = pattern.dot(x, y)
-    // A negative delay starts the dot partway into the loop, so every dot is in step at once.
-    const delay = Math.round((dot.at - 1) * ms)
-    return dot.name
-      ? { animation: `${dot.name} ${ms}ms ${pattern.easing} ${delay}ms infinite` }
-      : undefined
+    if (!dot.name) return null
+    return {
+      keyframes: KEYFRAMES[dot.name].map(([offset, opacity]) => ({
+        offset,
+        opacity,
+        easing: pattern.easing,
+      })),
+      // A negative delay starts the dot partway into the loop, so every dot is in step at once.
+      timing: { duration: ms, delay: Math.round((dot.at - 1) * ms), iterations: Infinity },
+    }
   })
 }

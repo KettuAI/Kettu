@@ -1,0 +1,605 @@
+/* New Bot and a Bot's Manage dialog, on Settings' cards and rows. */
+
+/* ---------- New Bot ---------- */
+
+.kbn-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.kbn-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.kbn {
+  width: 100%;
+  max-width: 704px;
+  margin: 0 auto;
+  padding: 28px 32px 56px;
+}
+.kbn__eyebrow {
+  margin-bottom: 20px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.kbn-ident {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.kbn-ident__avatar {
+  position: relative;
+  display: block;
+  flex: none;
+  border-radius: 14px;
+}
+.kbn-ident__avatar:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kbn-ident__edit {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--muted);
+  box-shadow: var(--card-shadow);
+}
+.kbn-ident__avatar:hover .kbn-ident__edit {
+  color: var(--strong);
+}
+.kbn-ident__names {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.kbn-ident__name {
+  width: 100%;
+  height: 30px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  background: none;
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 600;
+  color: var(--strong);
+}
+.kbn-ident__name::placeholder {
+  color: var(--placeholder);
+}
+.kbn-ident__name:hover {
+  background: var(--bg-selected);
+}
+.kbn-ident__name:focus {
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    0 0 0 3px var(--accent-soft);
+}
+.kbn-ident__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.kbn-ident__handle {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin-left: -4px;
+  padding: 0 4px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+.kbn-ident__handle:hover {
+  background: var(--bg-selected);
+}
+.kbn-ident__handle:focus-within {
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    0 0 0 3px var(--accent-soft);
+}
+.kbn-ident__handle[data-bad] {
+  color: var(--danger);
+}
+.kbn-ident__handle input {
+  field-sizing: content;
+  min-width: 2ch;
+  border: 0;
+  outline: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+.kbn-ident__dot {
+  color: var(--faint);
+}
+.kbn-ident__home,
+.kbn-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.kbn-ident__home {
+  margin-left: -4px;
+}
+.kbn-ident__home:hover,
+.kbn-quiet:hover,
+.kbn-ident__home[aria-expanded='true'],
+.kbn-quiet[aria-expanded='true'] {
+  background: var(--bg-selected);
+  color: var(--strong);
+}
+.kbn .kbn-group > .ui-sg-head {
+  margin-top: 28px;
+}
+.kbn .kbn-group > .ui-sg-head.ui-ss-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.kbn .kbn-group > .ui-sg-card {
+  margin-top: 12px;
+}
+.kbn__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 28px;
+}
+.kbn__note {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--shell-faint);
+}
+
+/* The role's text, on a card with its purpose along the foot */
+.kbn-role {
+  overflow: hidden;
+}
+.kbn-role__text {
+  display: block;
+  width: 100%;
+  min-height: 132px;
+  max-height: 420px;
+  padding: 14px 16px;
+  border: 0;
+  outline: none;
+  resize: none;
+  field-sizing: content;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-primary);
+}
+.kbn-role__text::placeholder {
+  color: var(--placeholder);
+}
+.kbn-role:focus-within {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 3px var(--accent-soft);
+}
+.kbn-role__foot > span:first-child {
+  flex: none;
+}
+.kbn-role__foot > span:last-child {
+  text-align: right;
+}
+.kbn-role__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--shell-faint);
+  box-shadow: inset 0 0.5px 0 var(--line-strong);
+}
+
+.kbn-avatar-pop.ui-as-popover {
+  width: 420px;
+  padding: 0;
+}
+.kbn-avatar-pop__body {
+  padding: 4px 4px 12px;
+}
+
+/* ---------- Grants ---------- */
+
+.kbg-row.ui-sg-row {
+  justify-content: flex-start;
+  gap: 12px;
+}
+.kbg-row .ui-sg-label {
+  flex: 1;
+  min-width: 0;
+}
+.kbg-row .ui-sg-label small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kbg-row__lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  color: var(--text-secondary);
+}
+.kbg-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) ease-out;
+}
+.kbg-level:hover,
+.kbg-level[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbg-level[data-danger] {
+  color: var(--danger);
+}
+.kbg-level > svg {
+  opacity: 0.6;
+}
+.kbg-add__anchor {
+  display: block;
+}
+.kbg-add__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 44px;
+  padding: 0 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.kbg-add__row:hover,
+.kbg-add__row[aria-expanded='true'] {
+  color: var(--text-primary);
+}
+.kbg-add__row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+/* The add popover, opening upward from the add row, its left edge on the card's */
+.kbg-pop.ui-as-popover {
+  width: 400px;
+  padding: 0;
+}
+.kbg-pop__panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(460px, 70vh);
+}
+.kbg-pop__tabs {
+  padding: 8px 8px 4px;
+}
+.kbg-pop__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  margin: 4px 8px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--shell-faint);
+}
+.kbg-pop__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.kbg-pop__search input::placeholder {
+  color: var(--shell-faint);
+}
+.kbg-pop__list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 4px 6px 6px;
+  overflow: auto;
+}
+.kbg-group {
+  display: flex;
+  flex-direction: column;
+}
+.kbg-group__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.kbg-group__sub {
+  font-weight: 400;
+  color: var(--shell-faint);
+}
+.kbg-group[data-offline] .kbg-pick:not(:disabled) {
+  color: var(--text-secondary);
+}
+.kbg-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--shell-faint);
+}
+.kbg-dot[data-on] {
+  background: var(--tone-green);
+}
+.kbg-pick {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text-primary);
+}
+.kbg-pick:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.kbg-pick:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kbg-pick:disabled {
+  color: var(--text-tertiary);
+}
+.kbg-pick__lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--text-secondary);
+}
+.kbg-pick__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kbg-pick__sub {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--shell-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kbg-pick__tag {
+  flex: none;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--shell-faint);
+}
+.kbg-check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--on-fill);
+}
+.kbg-check[data-on] {
+  background: var(--switch-on);
+  box-shadow: none;
+}
+.kbg-pick:disabled .kbg-check[data-on] {
+  opacity: 0.45;
+}
+.kbg-pop__empty {
+  padding: 4px 8px 6px 32px;
+  font-size: 12px;
+  color: var(--shell-faint);
+}
+.kbg-pop__none {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 10px 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.kbg-pop__link {
+  font-size: 12.5px;
+  color: var(--accent);
+}
+.kbg-pop__link:hover {
+  text-decoration: underline;
+}
+.kbg-folder {
+  margin-top: 2px;
+}
+.kbg-folder__row {
+  color: var(--text-secondary);
+}
+.kbg-folder__form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 2px 8px;
+}
+.kbg-folder__form input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  outline: none;
+  background: var(--bg-hover);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.kbg-pop__error {
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.kbg-pop__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  box-shadow: inset 0 0.5px 0 var(--line-strong);
+}
+.kbg-pop__level {
+  font-size: 12px;
+  color: var(--shell-faint);
+  white-space: nowrap;
+}
+.kbg-pop__gap {
+  flex: 1;
+}
+
+/* ---------- Manage ---------- */
+
+.kettu-settings__head.kbm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: auto;
+  min-height: 0;
+  padding-top: 2px;
+  padding-bottom: 10px;
+}
+.kbm-head__text {
+  display: grid;
+  min-width: 0;
+}
+.kbm-head .kbm-head__title {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kbm-head__sub {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--shell-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kbm-missing {
+  padding: 48px;
+  color: var(--muted);
+}
+.kbm-avatars {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.kbm-avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  color: var(--muted);
+}
+.kbm-avatar:hover {
+  background: var(--bg-hover);
+}
+.kbm-avatar[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--switch-on);
+}
+.kbm-avatar:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kbm-input {
+  width: 220px;
+}
+.kbm-input--mono {
+  font-family: var(--font-mono);
+}
+.kbm-static {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.kbm-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.kbm .k-select.kbm-select {
+  min-width: 0;
+  width: auto;
+}
+.kbm-channel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.kbm-channel__icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 5px;
+}
+/* A webhook's instruction is a sentence or two, shorter than the dialogs' usual text box */
+.kettu-sd textarea.kettu-sd__input.ui-sg-input.kbm-hook-instruction {
+  min-height: 72px;
+}

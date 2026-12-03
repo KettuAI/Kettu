@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest'
+import { scopeOfLevel } from '@shared/bot-grants'
+import type { ToolKind } from '@shared/thread'
+import { scopeAnswer } from './scope'
+
+const ALLOW = [
+  { id: 'allow', kind: 'allow_once' as const },
+  { id: 'deny', kind: 'reject_once' as const },
+]
+
+function answer(
+  level: 'read' | 'write' | 'commands',
+  toolKind: ToolKind,
+  locations: string[],
+  readRoots: string[] = [],
+): string | null {
+  return scopeAnswer(
+    scopeOfLevel(level),
+    '/work/app',
+    { toolKind, locations, options: ALLOW },
+    'darwin',
+    readRoots,
+  )
+}
+
+describe('the gate a Bot session runs behind, per level', () => {
+  it('allows only what the level covers inside the granted folder', () => {
+    expect(answer('read', 'read', ['/work/app/a.ts'])).toBe('allow')
+    expect(answer('read', 'edit', ['/work/app/a.ts'])).toBeNull()
+    expect(answer('read', 'execute', ['/work/app'])).toBeNull()
+
+    expect(answer('write', 'edit', ['/work/app/a.ts'])).toBe('allow')
+    expect(answer('write', 'delete', ['/work/app/a.ts'])).toBe('allow')
+    expect(answer('write', 'execute', ['/work/app'])).toBeNull()
+
+    expect(answer('commands', 'execute', ['/work/app'])).toBe('allow')
+    expect(answer('commands', 'edit', ['/work/app/.git/config'])).toBeNull()
+    // The network is not a grant.
+    expect(answer('read', 'fetch', [])).toBe('allow')
+  })
+
+  it('never lets a level reach outside the granted folder', () => {
+    expect(answer('commands', 'edit', ['/work/other/a.ts'])).toBeNull()
+    expect(answer('commands', 'read', ['/work/other/a.ts'])).toBeNull()
+    expect(answer('commands', 'edit', ['../other/a.ts'])).toBeNull()
+  })
+
+  it('lets reads, and only reads, reach the other folders the Bot is granted', () => {
+    const roots = ['/work/docs']
+    expect(answer('commands', 'read', ['/work/docs/spec.md'], roots)).toBe('allow')
+    expect(answer('commands', 'search', ['/work/docs'], roots)).toBe('allow')
+    expect(answer('commands', 'edit', ['/work/docs/spec.md'], roots)).toBeNull()
+    expect(answer('commands', 'execute', ['/work/docs'], roots)).toBeNull()
+    expect(answer('commands', 'read', ['/work/docs-private/x'], roots)).toBeNull()
+  })
+})

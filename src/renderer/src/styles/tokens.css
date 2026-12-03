@@ -214,6 +214,8 @@
   /* Lightly raised: each layer is a 1 px ring (in the roles below) and a soft drop, which these
      hold. */
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 16%), 0 1px 2px rgb(0 0 0 / 5%);
+  /* The composer tray grown upward over the thread: a drop cast up, none below. */
+  --elevation-tray-pop: 0 -14px 32px -16px rgb(0 0 0 / 22%);
   /* Secondary buttons, fields and key caps. */
   --elevation-control: 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%);
   --elevation-control-hover: 0 1px 1px -1px rgb(0 0 0 / 12%), 0 1px 2px rgb(0 0 0 / 6%);
@@ -490,12 +492,15 @@
   --kind-document-tint: #e8f0fc;
   --kind-slides: #c65a14;
   --kind-slides-tint: #fcefe5;
+  --kind-sheet: #1f7a4d;
+  --kind-sheet-tint: #e5f3eb;
   /* The glow behind an artifact card's page: each kind's light color, bright enough to glow on the
      card's panel in either theme, at the strength the theme gives it. */
   --kind-web-glow: #6cc0d2;
   --kind-canvas-glow: #a88beb;
   --kind-document-glow: #7fa9f2;
   --kind-slides-glow: #f2a066;
+  --kind-sheet-glow: #74cf9c;
   --artifact-glow: 0.62;
   --artifact-glow-hover: 0.82;
   --artifact-card-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 12px 32px rgb(0 0 0 / 6%);
@@ -923,6 +928,7 @@
     --media-overlay: rgb(16 22 30 / 72%);
 
     --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
+    --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
     --elevation-control: 0 0 #0000;
     --elevation-control-hover: 0 0 #0000;
     --elevation-card: 0 1px 2px rgb(0 0 0 / 40%);
@@ -1028,6 +1034,8 @@
     --kind-document-tint: #1f2a3d;
     --kind-slides: #f2a066;
     --kind-slides-tint: #3a271b;
+    --kind-sheet: #74cf9c;
+    --kind-sheet-tint: #1b2f25;
     --artifact-glow: 0.46;
     --artifact-glow-hover: 0.64;
     --artifact-card-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px rgb(0 0 0 / 30%);
@@ -1395,6 +1403,7 @@
   --media-overlay: rgb(16 22 30 / 72%);
 
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
+  --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
   --elevation-control: 0 0 #0000;
   --elevation-control-hover: 0 0 #0000;
   --elevation-card: 0 1px 2px rgb(0 0 0 / 40%);
@@ -1500,6 +1509,8 @@
   --kind-document-tint: #1f2a3d;
   --kind-slides: #f2a066;
   --kind-slides-tint: #3a271b;
+  --kind-sheet: #74cf9c;
+  --kind-sheet-tint: #1b2f25;
   --artifact-glow: 0.46;
   --artifact-glow-hover: 0.64;
   --artifact-card-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px rgb(0 0 0 / 30%);

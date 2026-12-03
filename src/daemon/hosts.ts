@@ -192,6 +192,8 @@ export interface HostsOptions {
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
   pluginSecret?(pluginId: unknown, key: unknown, value: unknown): Promise<string | null>
+  /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
+  botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
@@ -1801,6 +1803,17 @@ export class Hosts {
           ).then((error) => this.agent.post({ type: 'plugin-secret-result', callId, error }))
         }
         break
+      case 'host:bot-webhook-secret':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
+          const run = this.options.botWebhookSecret
+          void (
+            run
+              ? run(message.entryId, message.value)
+              : Promise.resolve('The daemon keeps no secrets for webhook entries.')
+          ).then((error) => this.agent.post({ type: 'bot-webhook-secret-result', callId, error }))
+        }
+        break
       case 'host:trash-call':
         if (Number.isSafeInteger(message.callId)) {
           // Under Node.js the host reaches no system trash, so a delete there asks to remove for good.
@@ -1869,6 +1882,7 @@ export class Hosts {
       case 'host:badge':
       case 'host:busy-changed':
       case 'host:routines-working':
+      case 'host:bot-work-working':
       case 'host:media-grant':
       case 'host:media-revoke':
       case 'host:service-port':

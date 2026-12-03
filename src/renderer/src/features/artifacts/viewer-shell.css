@@ -24,190 +24,206 @@
 .avs-top {
   flex: none;
 }
+/* In the side panel only a web page has a bar: its files and mode, under the row of tabs. */
 .avs-head {
   display: flex;
   flex: none;
   align-items: center;
-  height: 48px;
-  padding: 0 8px 0 12px;
+  height: 44px;
+  padding: 0 8px 0 10px;
   box-shadow: inset 0 -0.5px 0 var(--line);
-}
-.avs-head--cornered {
-  padding-left: var(--corner-inset);
-}
-/* In the side panel the bar is the context bar of the artifact's tab, under the row of tabs. */
-.avs-head--ctx {
-  height: 32px;
-  padding: 0 6px 0 8px;
-}
-.avs-head--ctx .avs-bar {
-  gap: 4px;
-}
-.avs-head--ctx .avs-bar__lead {
-  min-width: 0;
-}
-.avs-head--ctx .avs-bar__btn {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 4px;
-  border-radius: 6px;
-}
-.avs-head--ctx .avs-bar__page {
-  height: 24px;
-  margin-left: -2px;
-  font-size: 12px;
 }
 .avs-bar {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
   min-width: 0;
   height: 100%;
 }
-/* Under 480 px every pixel goes to the title, the switch and More. */
 .avs[data-tight] .avs-bar {
   gap: 4px;
-}
-.avs[data-tight] .avs-bar__lead {
-  min-width: 44px;
-}
-/* In the main area, wide enough, the mode switch sits in the middle of the bar. */
-.avs-bar[data-centred] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 }
 .avs-bar__lead {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
-  /* Room for the start of the title, which gives way last. */
+  gap: 4px;
+  /* Room for the start of the title, which gives way last; no clipping, for the menus. */
   min-width: 64px;
-  overflow: hidden;
-}
-.avs-bar[data-centred] .avs-bar__lead {
-  justify-self: start;
-  max-width: 100%;
-}
-.avs-bar__centre {
-  display: flex;
-  flex: none;
-  justify-content: center;
 }
 .avs-bar__tools {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: 4px;
 }
-.avs-bar[data-centred] .avs-bar__tools {
-  justify-self: end;
+.avs-bar__switch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 30px;
+  margin-left: -6px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-lg);
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) ease;
+}
+button.avs-bar__switch:hover,
+.avs-bar__switch[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+.avs-bar__switch > svg:last-child {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.avs-switcher {
+  display: flex;
+  min-width: 0;
+}
+.avs-switcher .ui-as-menu {
+  width: 320px;
+}
+.avs-switcher__mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--muted);
 }
 .avs-bar__mark {
   display: grid;
   flex: none;
   place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--chip);
   color: var(--muted);
 }
-.avs-bar__mark[data-kind='document'] {
+.avs-bar__mark[data-kind='document'],
+.avs-switcher__mark[data-kind='document'] {
+  background: var(--kind-document-tint);
   color: var(--kind-document);
 }
-.avs-bar__mark[data-kind='slides'] {
+.avs-bar__mark[data-kind='slides'],
+.avs-switcher__mark[data-kind='slides'] {
+  background: var(--kind-slides-tint);
   color: var(--kind-slides);
 }
-.avs-bar__mark[data-kind='web'] {
+.avs-bar__mark[data-kind='sheet'],
+.avs-switcher__mark[data-kind='sheet'] {
+  background: var(--kind-sheet-tint);
+  color: var(--kind-sheet);
+}
+.avs-bar__mark[data-kind='web'],
+.avs-switcher__mark[data-kind='web'] {
+  background: var(--kind-web-tint);
   color: var(--kind-web);
 }
-.avs-bar__mark[data-kind='canvas'] {
+.avs-bar__mark[data-kind='canvas'],
+.avs-switcher__mark[data-kind='canvas'] {
+  background: var(--kind-canvas-tint);
   color: var(--kind-canvas);
 }
-/* The title gives way last: the page's name shrinks first. */
 .avs-bar__title {
   flex: 0 1 auto;
   min-width: 32px;
   margin: 0;
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
+  font: 600 14px/1.2 var(--font-sans);
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.avs-bar__slash {
+.avs-bar__ver {
   flex: none;
-  font-style: normal;
-  color: var(--faint);
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-lg);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
 }
+.avs-bar__ver:hover,
+.avs-bar__ver[aria-pressed='true'] {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.avs-bar__rule {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--border-default);
+}
+/* A web page's HTML file, and a canvas's page at the content's top left. */
+.avs-files,
 .avs-bar__pages {
   display: flex;
   flex: 0 4 auto;
   min-width: 56px;
 }
+.avs-files .ui-as-menu {
+  width: 300px;
+}
+.avs-files__count {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.avs-bar__file,
 .avs-bar__page {
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
   min-width: 0;
-  max-width: min(200px, 100%);
-  height: 26px;
-  padding: 0 5px 0 6px;
-  border-radius: 6px;
+  max-width: min(220px, 100%);
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background: var(--bg-raised);
   font-size: 13px;
-  color: var(--muted);
+  color: var(--text-secondary);
+  white-space: nowrap;
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
+.avs-bar__file span {
+  font-family: var(--font-mono);
+}
+.avs-bar__file span,
 .avs-bar__page span {
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
   text-overflow: ellipsis;
 }
-.avs-bar__page svg {
+.avs-bar__file > svg:last-child,
+.avs-bar__page > svg:last-child {
   flex: none;
-  color: var(--faint);
+  opacity: 0.7;
 }
+.avs-bar__file:hover,
+.avs-bar__file[aria-expanded='true'],
 .avs-bar__page:hover,
 .avs-bar__page[aria-expanded='true'] {
-  background: var(--hover);
-  color: var(--ink);
-}
-.avs-bar__ver {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--chip);
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.avs-bar__ver b {
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-.avs-bar__ver:hover,
-.avs-bar__ver[aria-pressed='true'] {
-  background: var(--select);
-  color: var(--ink);
-}
-.avs-modes-wrap {
-  display: inline-flex;
-  flex: none;
-}
-.avs-modes {
-  flex: none;
+  color: var(--text-primary);
 }
 .avs-bar__btn {
   position: relative;
@@ -216,39 +232,145 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 6px;
-  border-radius: 7px;
-  font-size: 13px;
-  color: var(--muted);
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: var(--radius-lg);
+  font: 500 13px/1 var(--font-sans);
+  color: var(--text-secondary);
   white-space: nowrap;
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
 .avs-bar__btn[data-labelled] {
-  padding: 0 9px 0 7px;
-  color: var(--text);
+  padding: 0 11px;
 }
 .avs-bar__btn:hover {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .avs-bar__btn:is([aria-pressed='true'], [aria-expanded='true']) {
-  background: var(--select);
-  color: var(--ink);
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.avs-bar__export {
+  height: 30px;
+}
+.avs-bar__export[aria-label] {
+  width: 30px;
+  padding: 0;
 }
 .avs-bar__share {
   display: inline-flex;
   flex: none;
+}
+/* Share reads as the bar's other quiet tools. */
+.avs-bar__share .k-share > .ui-buttonc {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  box-shadow: none;
+  font: 500 13px/1 var(--font-sans);
+  color: var(--text-secondary);
+}
+.avs-bar__share .k-share > .ui-buttonc[data-compact] {
+  width: 30px;
+  padding: 0;
+}
+.avs-bar__share .k-share > .ui-buttonc:hover,
+.avs-bar__share .k-share > .ui-buttonc[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 /* Folded into More, Share keeps only its popover, which opens from where the button was. */
 .avs-bar__share[data-folded] .k-share > :not(.ui-as-popover) {
   display: none;
 }
 .avs-bar .k-av-faces {
-  margin-right: 2px;
+  margin-right: 6px;
+}
+
+/* ---------- The mode pill ---------- */
+
+.avs-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  font: 500 13px/1 var(--font-sans);
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: box-shadow var(--duration-fast) ease;
+}
+.avs-mode > svg:last-child {
+  margin-left: -1px;
+  opacity: 0.7;
+}
+.avs-mode[data-mode='edit'] {
+  border-color: color-mix(in srgb, var(--control-on) 26%, transparent);
+  background: color-mix(in srgb, var(--control-on) 7%, var(--bg-raised));
+  color: var(--control-on);
+}
+.avs-mode[data-open] {
+  box-shadow: 0 0 0 3px var(--control-on-tint);
+}
+.avs-mode:focus-visible,
+.avs-bar__file:focus-visible,
+.avs-bar__page:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.avs-modes {
+  display: inline-flex;
+  flex: none;
+}
+.avs-modes .ui-as-menu {
+  width: 300px;
+}
+/* Each mode's line says what a click does there, so it wraps rather than cuts. */
+.avs-modes .ui-as-menu__label small {
+  white-space: normal;
+}
+
+/* ---------- What floats at the content's top corners ---------- */
+
+.avs-float {
+  position: absolute;
+  top: 12px;
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.avs-float--start {
+  left: calc(14px + var(--avs-chrome-l) + var(--avs-content-l));
+}
+.avs-float--end {
+  right: calc(14px + var(--avs-chrome-r) + var(--avs-content-r));
+}
+.avs-float--end:not(:has(> :not(:empty))) {
+  display: none;
+}
+.avs-float__slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.avs-float__slot:empty {
+  display: none;
+}
+.avs-float .avs-bar__btn {
+  background: color-mix(in srgb, var(--bg-app) 82%, transparent);
+}
+.avs-float .avs-bar__btn:hover {
+  background: var(--bg-hover);
 }
 
 /* ---------- The content and its ground ---------- */
@@ -318,8 +440,19 @@
 .avs-pill {
   top: 12px;
 }
+/* Beside the mode pill at the top right, the pill keeps the same room on both sides; narrow, it
+   goes under it. */
+.avs[data-tier='narrow'] .avs-content:has(.avs-float--end .avs-mode) > .avs-pill {
+  top: 52px;
+}
+.avs:not([data-tier='narrow']) .avs-content:has(.avs-float--end .avs-mode) > .avs-pill {
+  max-width: calc(
+    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
+      360px
+  );
+}
 .avs-dock {
-  bottom: calc(14px + var(--avs-content-b));
+  bottom: calc(16px + var(--avs-content-b));
 }
 .avs-pill__in,
 .avs-dock {
@@ -332,6 +465,11 @@
   box-shadow:
     0 0 0 0.5px var(--line-strong),
     var(--elevation-float);
+}
+/* The tool capsule: 40 high, its buttons 32, or 30 in the side panel. */
+.avs-dock {
+  border-radius: 999px;
+  white-space: nowrap;
 }
 /* In dark the floating pieces are told apart by their hairline alone: a shadow would smudge the
    light pages under them. */
@@ -369,18 +507,23 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  color: var(--muted);
+  min-width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--text-secondary);
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
 .avs-dock__btn[data-text] {
-  padding: 0 6px;
-  font-size: 12.5px;
-  color: var(--text);
+  padding: 0 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.avs[data-where='panel'] .avs-dock__btn {
+  min-width: 30px;
+  height: 30px;
 }
 .avs-dock__btn:hover:not(:disabled) {
   background: var(--hover);

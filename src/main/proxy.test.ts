@@ -1,10 +1,16 @@
-import type { ProxyConfig } from 'electron'
+import type { ProxyConfig, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
+import { appliesCustomProxyToBrowser, type ProxySettings } from '@shared/settings'
 import {
   BROWSER_LOOPBACK_BYPASS_RULES,
   BrowserProxySync,
+  CustomProxyAuthHandler,
   browserProxyBypassRules,
   browserSessionProxy,
+  detectUnsupportedSocksProxyAuth,
+  matchesCustomProxyAuth,
+  normalizeProxyHost,
+  parseCustomProxyAuth,
   sessionProxy,
 } from './proxy'
 
@@ -285,5 +291,417 @@ describe('BrowserProxySync', () => {
 
     await sync.sync(proxy)
     expect(setProxy).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('custom proxy auth parsing and matching (#3622)', () => {
+  it('parses HTTP/HTTPS credentials with URL-decoded special characters and default ports', () => {
+    const httpDefault = parseCustomProxyAuth({
+      mode: 'custom',
+      url: 'http://alice%40corp:p%40ss%3Aw%2Frd%25%201@Proxy.Example.COM/ignored',
+      noProxy: '',
+    })
+    expect(httpDefault).toMatchObject({
+      protocol: 'http:',
+      host: 'proxy.example.com',
+      port: 80,
+      username: 'alice@corp',
+      password: 'p@ss:w/rd% 1',
+      endpoint: 'http://proxy.example.com:80',
+    })
+
+    const httpsDefault = parseCustomProxyAuth({
+      mode: 'custom',
+      url: 'https://token-only@secure-proxy.internal',
+      noProxy: '',
+    })
+    expect(httpsDefault).toMatchObject({
+      protocol: 'https:',
+      host: 'secure-proxy.internal',
+      port: 443,
+      username: 'token-only',
+      password: '',
+      endpoint: 'https://secure-proxy.internal:443',
+    })
+
+    const passwordOnly = parseCustomProxyAuth({
+      mode: 'custom',
+      url: 'http://:s3cr3t@127.0.0.1:8080',
+      noProxy: '',
+    })
+    expect(passwordOnly).toMatchObject({
+      host: '127.0.0.1',
+      port: 8080,
+      username: '',
+      password: 's3cr3t',
+    })
+  })
+
+  it('normalizes IPv6 literals and matches case-insensitively regardless of brackets', () => {
+    const ipv6 = parseCustomProxyAuth({
+      mode: 'custom',
+      url: 'http://user:pass@[2001:0DB8:0000::1]:8080',
+      noProxy: '',
+    })
+    expect(ipv6).not.toBeNull()
+    expect(ipv6!.host).toBe('2001:db8::1')
+    expect(ipv6!.endpoint).toBe('http://[2001:db8::1]:8080')
+    expect(normalizeProxyHost('[::1]')).toBe('::1')
+    expect(normalizeProxyHost('::1')).toBe('::1')
+
+    expect(
+      matchesCustomProxyAuth(ipv6!, {
+        isProxy: true,
+        host: '2001:db8::1',
+        port: 8080,
+      }),
+    ).toBe(true)
+    expect(
+      matchesCustomProxyAuth(ipv6!, {
+        isProxy: true,
+        host: '[2001:0DB8::1]',
+        port: 8080,
+      }),
+    ).toBe(true)
+    expect(
+      matchesCustomProxyAuth(ipv6!, {
+        isProxy: true,
+        host: '2001:db8::2',
+        port: 8080,
+      }),
+    ).toBe(false)
+    expect(
+      matchesCustomProxyAuth(ipv6!, {
+        isProxy: true,
+        host: '2001:db8::1',
+        port: 8081,
+      }),
+    ).toBe(false)
+    expect(
+      matchesCustomProxyAuth(ipv6!, {
+        isProxy: false,
+        host: '2001:db8::1',
+        port: 8080,
+      }),
+    ).toBe(false)
+  })
+
+  it('returns null from parseCustomProxyAuth for environment mode, unauthenticated proxies, and SOCKS proxies', () => {
+    expect(parseCustomProxyAuth({ mode: 'environment' })).toBeNull()
+    expect(
+      parseCustomProxyAuth({
+        mode: 'custom',
+        url: 'http://proxy.example.com:8080',
+        noProxy: '',
+      }),
+    ).toBeNull()
+    expect(
+      parseCustomProxyAuth({
+        mode: 'custom',
+        url: 'socks5://alice:secret@127.0.0.1:1080',
+        noProxy: '',
+      }),
+    ).toBeNull()
+  })
+
+  it('detects unsupported SOCKS credentials with a redacted endpoint', () => {
+    const detected = detectUnsupportedSocksProxyAuth({
+      mode: 'custom',
+      url: 'socks5://alice:super-secret-pw@127.0.0.1:1080',
+      noProxy: '',
+    })
+    expect(detected).toEqual({
+      protocol: 'socks5:',
+      endpoint: 'socks5://127.0.0.1:1080',
+    })
+    expect(JSON.stringify(detected)).not.toContain('alice')
+    expect(JSON.stringify(detected)).not.toContain('super-secret-pw')
+
+    expect(
+      detectUnsupportedSocksProxyAuth({
+        mode: 'custom',
+        url: 'socks5://127.0.0.1:1080',
+        noProxy: '',
+      }),
+    ).toBeNull()
+    expect(
+      detectUnsupportedSocksProxyAuth({
+        mode: 'custom',
+        url: 'http://alice:secret@127.0.0.1:8080',
+        noProxy: '',
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('CustomProxyAuthHandler (#3622)', () => {
+  const makeEvent = () => ({ preventDefault: vi.fn() })
+  const makeWebContents = (sessionToken: object): WebContents =>
+    ({ session: sessionToken }) as unknown as WebContents
+
+  it('supplies decoded credentials for matching main-process proxy challenges (webContents = null)', () => {
+    const proxy: ProxySettings = {
+      mode: 'custom',
+      url: 'http://alice%40corp:s3cr%40t%3A1@proxy.example.com:8080',
+      noProxy: '',
+    }
+    const handler = new CustomProxyAuthHandler({ getProxy: () => proxy })
+    const event = makeEvent()
+    const callback = vi.fn()
+
+    const handled = handler.handleLogin(
+      event,
+      null,
+      { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+      { isProxy: true, host: 'PROXY.EXAMPLE.COM', port: 8080 },
+      callback,
+    )
+
+    expect(handled).toBe(true)
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    expect(callback).toHaveBeenCalledWith('alice@corp', 's3cr@t:1')
+  })
+
+  it('never intercepts non-proxy Basic Auth or mismatched host/port challenges', () => {
+    const proxy: ProxySettings = {
+      mode: 'custom',
+      url: 'http://alice:secret@proxy.example.com:8080',
+      noProxy: '',
+    }
+    const handler = new CustomProxyAuthHandler({ getProxy: () => proxy })
+
+    const cases = [
+      // Origin server HTTP 401 Basic Auth with identical host and port.
+      { isProxy: false, host: 'proxy.example.com', port: 8080 },
+      // Different proxy host.
+      { isProxy: true, host: 'other-proxy.example.com', port: 8080 },
+      // Different proxy port.
+      { isProxy: true, host: 'proxy.example.com', port: 3128 },
+    ]
+
+    for (const authInfo of cases) {
+      const event = makeEvent()
+      const callback = vi.fn()
+      const handled = handler.handleLogin(
+        event,
+        null,
+        { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+        authInfo,
+        callback,
+      )
+      expect(handled).toBe(false)
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      expect(callback).not.toHaveBeenCalled()
+    }
+  })
+
+  it('scopes webContents authentication strictly to the allowed browser session when applyToBrowser is enabled', () => {
+    const browserSessionToken = { id: 'browser' }
+    const otherSessionToken = { id: 'main-window' }
+    let proxy: ProxySettings = {
+      mode: 'custom',
+      url: 'http://alice:secret@proxy.example.com:8080',
+      noProxy: '',
+      applyToBrowser: false,
+    }
+    const handler = new CustomProxyAuthHandler({
+      getProxy: () => proxy,
+      allowWebContents: (wc, current) =>
+        appliesCustomProxyToBrowser(current) &&
+        (wc as unknown as { session: object }).session === browserSessionToken,
+    })
+
+    // Built-in browser opt-in is off -> do not intercept browser webContents.
+    const blockedEvent = makeEvent()
+    const blockedCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        blockedEvent,
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.example.com', port: 8080 },
+        blockedCb,
+      ),
+    ).toBe(false)
+    expect(blockedCb).not.toHaveBeenCalled()
+
+    // Opt-in enabled -> allow browser session, still ignore unrelated webContents.
+    proxy = { ...proxy, applyToBrowser: true }
+    const otherEvent = makeEvent()
+    const otherCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        otherEvent,
+        makeWebContents(otherSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.example.com', port: 8080 },
+        otherCb,
+      ),
+    ).toBe(false)
+    expect(otherCb).not.toHaveBeenCalled()
+
+    const allowedEvent = makeEvent()
+    const allowedCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        allowedEvent,
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.example.com', port: 8080 },
+        allowedCb,
+      ),
+    ).toBe(true)
+    expect(allowedCb).toHaveBeenCalledWith('alice', 'secret')
+  })
+
+  it('prevents 407 retry loops on wrong credentials, trips the circuit breaker, resets on proxy update, and never logs plaintext credentials', () => {
+    let now = 1000
+    let proxy: ProxySettings = {
+      mode: 'custom',
+      url: 'http://corp-user:TopSecretPass!99@proxy.example.com:8080',
+      noProxy: '',
+    }
+    const warnings: string[] = []
+    const handler = new CustomProxyAuthHandler({
+      getProxy: () => proxy,
+      onWarn: (msg) => warnings.push(msg),
+      now: () => now,
+      maxAttemptsPerRequest: 2,
+      maxRejectedChallenges: 2,
+      windowMs: 15_000,
+    })
+
+    // First attempt submits credentials.
+    const cb1 = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.example.com', port: 8080 },
+        cb1,
+      ),
+    ).toBe(true)
+    expect(cb1).toHaveBeenCalledWith('corp-user', 'TopSecretPass!99')
+
+    // Proxy rejects with 407 again (`firstAuthAttempt: false`) -> cancel immediately.
+    const ev2 = makeEvent()
+    const cb2 = vi.fn()
+    expect(
+      handler.handleLogin(
+        ev2,
+        null,
+        { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: false },
+        { isProxy: true, host: 'proxy.example.com', port: 8080 },
+        cb2,
+      ),
+    ).toBe(true)
+    expect(ev2.preventDefault).toHaveBeenCalledTimes(1)
+    expect(cb2).toHaveBeenCalledWith()
+
+    // Second rejected challenge trips the circuit breaker for the same credential.
+    const cb3 = vi.fn()
+    handler.handleLogin(
+      makeEvent(),
+      null,
+      { url: 'https://www.kettu.sh/api/account', firstAuthAttempt: false },
+      { isProxy: true, host: 'proxy.example.com', port: 8080 },
+      cb3,
+    )
+    expect(cb3).toHaveBeenCalledWith()
+
+    // Subsequent new request with unchanged bad credential is immediately suppressed.
+    const cb4 = vi.fn()
+    handler.handleLogin(
+      makeEvent(),
+      null,
+      { url: 'https://www.kettu.sh/api/profile', firstAuthAttempt: true },
+      { isProxy: true, host: 'proxy.example.com', port: 8080 },
+      cb4,
+    )
+    expect(cb4).toHaveBeenCalledWith()
+
+    // Updating proxy settings and resetting clears the breaker immediately.
+    proxy = {
+      mode: 'custom',
+      url: 'http://corp-user:CorrectPass!2026@proxy.example.com:8080',
+      noProxy: '',
+    }
+    handler.reset()
+
+    const cb5 = vi.fn()
+    handler.handleLogin(
+      makeEvent(),
+      null,
+      { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+      { isProxy: true, host: 'proxy.example.com', port: 8080 },
+      cb5,
+    )
+    expect(cb5).toHaveBeenCalledWith('corp-user', 'CorrectPass!2026')
+
+    // Verify all warning logs are redacted and contain zero plaintext credentials.
+    expect(warnings.length).toBeGreaterThanOrEqual(2)
+    for (const msg of warnings) {
+      expect(msg).toContain('http://proxy.example.com:8080')
+      expect(msg).not.toContain('corp-user')
+      expect(msg).not.toContain('TopSecretPass!99')
+      expect(msg).not.toContain('CorrectPass!2026')
+    }
+
+    // Also verify fallback attempt cap when `firstAuthAttempt` stays true for the same URL.
+    now += 100
+    const cb6 = vi.fn()
+    handler.handleLogin(
+      makeEvent(),
+      null,
+      { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+      { isProxy: true, host: 'proxy.example.com', port: 8080 },
+      cb6,
+    )
+    expect(cb6).toHaveBeenCalledWith('corp-user', 'CorrectPass!2026')
+
+    const cb7 = vi.fn()
+    handler.handleLogin(
+      makeEvent(),
+      null,
+      { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+      { isProxy: true, host: 'proxy.example.com', port: 8080 },
+      cb7,
+    )
+    expect(cb7).toHaveBeenCalledWith()
+
+    // Once the rolling window expires, requests can authenticate again.
+    now += 20_000
+    const cb8 = vi.fn()
+    handler.handleLogin(
+      makeEvent(),
+      null,
+      { url: 'https://www.kettu.sh/api/oauth/token', firstAuthAttempt: true },
+      { isProxy: true, host: 'proxy.example.com', port: 8080 },
+      cb8,
+    )
+    expect(cb8).toHaveBeenCalledWith('corp-user', 'CorrectPass!2026')
+  })
+
+  it('allows concurrent distinct requests with valid credentials without false circuit-breaking', () => {
+    const proxy: ProxySettings = {
+      mode: 'custom',
+      url: 'http://alice:valid@proxy.example.com:8080',
+      noProxy: '',
+    }
+    const handler = new CustomProxyAuthHandler({ getProxy: () => proxy })
+
+    for (let i = 0; i < 6; i++) {
+      const cb = vi.fn()
+      const handled = handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: `https://www.kettu.sh/api/resource/${i}`, firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.example.com', port: 8080 },
+        cb,
+      )
+      expect(handled).toBe(true)
+      expect(cb).toHaveBeenCalledWith('alice', 'valid')
+    }
   })
 })

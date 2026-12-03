@@ -998,6 +998,9 @@ export class ArtifactStore {
           return changes.sections.map(({ slug }) => ({ kind: 'section', slug: slug ?? '' }))
         case 'slides':
           return changes.slides.map(({ number }) => ({ kind: 'slide', number }))
+        case 'ranges':
+          // A workbook's cells move with the edits around them, so it is held whole.
+          return [{ kind: 'whole' }]
         case 'files': {
           // A canvas's or a typed artifact's other files are no piece of the user's to edit; a web
           // page is one piece.
@@ -1089,6 +1092,11 @@ export class ArtifactStore {
     return [
       ...new Set([...(this.views.get(id)?.values() ?? [])].filter((p): p is string => p !== null)),
     ]
+  }
+
+  /** Throws `not_found` unless the user reaches the artifact, as a viewer of it must. */
+  async reaches(id: string): Promise<void> {
+    await this.call('get', { id, version: null, project: null, accountId: this.currentAccountId })
   }
 
   /** Counts a viewer of the artifact, which brings the port its new versions. */

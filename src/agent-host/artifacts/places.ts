@@ -1,9 +1,10 @@
 // The places in a version that an agent may link to in a reply: a canvas's frames, a document's
-// sections and a deck's slides, each with its name and link.
+// sections, a deck's slides and a workbook's sheets, each with its name and link.
 
 import type { ArtifactChanges } from '@shared/artifact-changes'
 import { documentSections, slideTitle } from '@shared/artifact-changes'
 import { artifactLink, slidePlace } from '@shared/artifact-links'
+import { parseWorkbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
@@ -15,11 +16,11 @@ export const PLACES = 100
 const PLACES_IN_TEXT = 20
 
 export interface Place {
-  kind: 'frame' | 'section' | 'slide'
+  kind: 'frame' | 'section' | 'slide' | 'sheet'
   /** A frame with its canvas page's name, such as "Home · Streak card". */
   name: string
   link: string
-  /** What a comparison names it by: a frame's id, a section's slug, a slide's number. */
+  /** What a comparison names it by: a frame's id, a section's slug, a slide's number, a sheet's name. */
   key: string
 }
 
@@ -67,6 +68,17 @@ export async function placesOf(store: ArtifactStore, found: FoundVersion): Promi
         }
       })
     }
+    if (found.type?.name === 'sheet') {
+      const json = await text(store, found, CONTENT_ENTRIES.sheet)
+      const parsed = json === null ? null : parseWorkbook(json)
+      if (!parsed || !('book' in parsed)) return []
+      return parsed.book.sheets.map((sheet) => ({
+        kind: 'sheet' as const,
+        name: sheet.name,
+        link: artifactLink(id, { kind: 'range', sheet: sheet.name, range: 'A1' }),
+        key: sheet.name,
+      }))
+    }
     const json = await text(store, found, CANVAS_FILE)
     if (json === null) return []
     const doc = parseCanvasDoc(json)
@@ -96,7 +108,9 @@ export function changedPlaces(places: readonly Place[], changes: ArtifactChanges
         ? changes.sections.flatMap((section) => (section.slug === null ? [] : [section.slug]))
         : changes.kind === 'slides'
           ? changes.slides.map((slide) => String(slide.number))
-          : [],
+          : changes.kind === 'ranges'
+            ? changes.ranges.map((range) => range.sheet)
+            : [],
   )
   return places.filter((place) => keys.has(place.key))
 }

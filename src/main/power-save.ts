@@ -1,5 +1,6 @@
 // Coordinates a single Electron `prevent-app-suspension` power save blocker across all reasons
-// that need the computer to stay awake during idle/lock (running routines and remote access).
+// that need the computer to stay awake during idle/lock (running routines, Bot work and remote
+// access).
 // Holding one shared assertion prevents independent features from releasing each other's lock.
 
 import { powerSaveBlocker } from 'electron'
@@ -14,6 +15,7 @@ export interface PowerSaveBackend {
 export interface IdleSleepBlockerOptions {
   backend?: PowerSaveBackend
   routinesWorking?: boolean
+  botWorkWorking?: boolean
   remoteEnabled?: boolean
   remotePreventSleep?: RemotePreventSleep
   onBattery?: boolean
@@ -33,6 +35,7 @@ export class IdleSleepBlocker {
   private readonly backend: PowerSaveBackend
   private blocker: number | null = null
   private routinesWorking: boolean
+  private botWorkWorking: boolean
   private remoteEnabled: boolean
   private remotePreventSleep: RemotePreventSleep
   private onBattery: boolean
@@ -41,6 +44,7 @@ export class IdleSleepBlocker {
   constructor(options: IdleSleepBlockerOptions = {}) {
     this.backend = options.backend ?? powerSaveBlocker
     this.routinesWorking = options.routinesWorking ?? false
+    this.botWorkWorking = options.botWorkWorking ?? false
     this.remoteEnabled = options.remoteEnabled ?? false
     this.remotePreventSleep = options.remotePreventSleep ?? 'off'
     this.onBattery = options.onBattery ?? false
@@ -55,6 +59,12 @@ export class IdleSleepBlocker {
   setRoutinesWorking(working: boolean): void {
     if (this.routinesWorking === working) return
     this.routinesWorking = working
+    this.reconcile()
+  }
+
+  setBotWorkWorking(working: boolean): void {
+    if (this.botWorkWorking === working) return
+    this.botWorkWorking = working
     this.reconcile()
   }
 
@@ -85,7 +95,8 @@ export class IdleSleepBlocker {
   }
 
   private reconcile(): void {
-    const shouldBlock = !this.disposed && (this.routinesWorking || this.remoteNeedsAwake())
+    const shouldBlock =
+      !this.disposed && (this.routinesWorking || this.botWorkWorking || this.remoteNeedsAwake())
     if (shouldBlock) {
       if (this.blocker === null) {
         this.blocker = this.backend.start('prevent-app-suspension')

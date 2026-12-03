@@ -9,13 +9,33 @@ import {
 } from 'react'
 import {
   ArrowDown01Icon,
+  CheckListIcon,
   Comment01Icon,
+  FlowchartIcon,
+  FunctionIcon,
   GitCompareIcon,
+  Heading01Icon,
+  Heading02Icon,
+  Heading03Icon,
+  InformationCircleIcon,
+  LeftToRightListBulletIcon,
+  LeftToRightListNumberIcon,
+  Link01Icon,
   MinusSignIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
+  QuoteDownIcon,
+  Redo02Icon,
   SidebarLeftIcon,
+  SourceCodeIcon,
+  TableIcon,
+  TextBoldIcon,
+  TextFontIcon,
+  TextIcon,
+  TextItalicIcon,
+  TextStrikethroughIcon,
   Undo02Icon,
+  CodeIcon,
 } from '@hugeicons/core-free-icons'
 import { useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -24,6 +44,7 @@ import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import {
   DOC_TRACKED,
+  type DocAsk,
   type DocBox,
   type DocHeading,
   type DocReport,
@@ -33,7 +54,8 @@ import {
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { useDark } from '@renderer/hooks/use-dark'
-import { DOC_SIZES, setDocSize, stepDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
+import { formatShortcut } from '@renderer/lib/platform'
+import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
 import { ArtifactIframe } from './artifact-iframe'
 import {
   dropUnsaved,
@@ -55,41 +77,24 @@ import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import './document-sheet.css'
 
-/** The ground around the sheet, the band a pill takes above it and the room the dock takes. */
-const EDGE = 8
-const BAND = 56
-const DOCK = 58
-const POPOVER_ROOM = 300
-/** The widest the sheet grows, and the text inside it. */
-const SHEET_MAX = 840
-const TEXT = 680
-/** Where a heading lands when the sheet is scrolled to it, under the sheet's top. */
-const LAND = 32
-/** A pin's size and the room between two pins on one block. */
-const PIN = 26
-const PIN_SMALL = 20
-const PIN_GAP = 30
-
-interface Geometry {
-  left: number
-  top: number
-  width: number
-  /** The room on either side of the text. */
-  pad: number
-}
-
-function geometry(room: number, narrow: boolean, band: boolean): Geometry {
-  const top = band ? BAND : EDGE
-  if (narrow) return { left: EDGE, top, width: Math.max(200, room - 2 * EDGE), pad: 24 }
-  const width = Math.max(320, Math.min(SHEET_MAX, room - 32))
-  const pad = Math.max(40, Math.min(80, (width - TEXT) / 2))
-  return { left: Math.max(EDGE, (room - width) / 2), top, width, pad }
-}
+/** The reading column, and the room on either side of it in the main area and in the side panel. */
+const COLUMN = 720
+const PAD = 64
+const PAD_COMPACT = 28
+/** Where a heading lands when the sheet is scrolled to it, under the floating controls. */
+const LAND = 64
+/** What the caret keeps clear of: the controls at the top and the capsule at the foot. */
+const CARET_TOP = 64
+const CARET_BOTTOM = 96
+/** The room between two pins on one block. */
+const PIN_GAP = 28
+/** The most a comment opened under a block is wide. */
+const POP_WIDTH = 560
 
 /** What the sheet does with comments, which the viewer's comment tools take over from here. */
 export interface DocComments {
   threads: CommentThread[] | null
-  /** Pins show while comments are on screen: in Comment, or with the comments card open. */
+  /** Whether pins show. */
   shown: boolean
   /** Whether the host anchors threads on a document's blocks; an older one takes the page alone. */
   blocks: boolean
@@ -109,21 +114,25 @@ export type WindowBox = { left: number; top: number; right: number; bottom: numb
 
 /** How a typed change is saving, as the document reports it. */
 type Save = Extract<DocReport, { t: 'save' }>
+type Format = Extract<DocReport, { t: 'format' }>
 
 interface Draft {
   at: number
   tag: string
   text: string
   box: DocBox
+  /** The words selected, which the frame marks while the comment is written. */
+  quote: string | null
 }
 
 type Selection = Extract<DocReport, { t: 'select' }> & { at: number }
 
 /**
- * A document artifact as one sheet at reading width on the shell's ground, never covered by it:
- * the document's own viewer in a frame as tall as the document, scrolled here, so the pins in its
- * margin, a thread under a block and the bar over selected words lie on the sheet with it. The
- * viewer reports its layout; nothing it reports is more than data.
+ * A document artifact on paper that fills the viewer: the document's own editor in a frame as tall
+ * as the document, scrolled here, so the pins in its margin, a comment under a block and the bar
+ * over selected words lie on the page with it. Edit types straight into the document, View only
+ * reads it; the controls float over its corners and the capsule at its foot. The viewer reports
+ * its layout, the caret and the words selected; nothing it reports is more than data.
  */
 export function DocumentSheet({
   id,
@@ -132,7 +141,6 @@ export function DocumentSheet({
   title,
   reloads,
   since,
-  band,
   latest,
   mode,
   onMode,
@@ -146,6 +154,9 @@ export function DocumentSheet({
   onHeadings,
   focusThread,
   writing = null,
+  byline,
+  onComments,
+  onTyped,
 }: {
   id: string
   url: string
@@ -153,8 +164,6 @@ export function DocumentSheet({
   title: string
   reloads: number
   since: number
-  /** Whether a pill of the viewer's own sits above the sheet. */
-  band: boolean
   latest: boolean
   mode: ViewerMode
   onMode: (mode: ViewerMode) => void
@@ -174,6 +183,12 @@ export function DocumentSheet({
   focusThread: { thread: string; seq: number } | null
   /** An agent writing it: the section's slug, or null for all of it, and the tag's words. */
   writing?: { section: string | null; tag: string } | null
+  /** The line under the title. */
+  byline: string[]
+  /** Opens or closes the comments card. */
+  onComments: () => void
+  /** The first change typed in it saves. */
+  onTyped: () => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, leftCard } = useShell()
@@ -184,8 +199,9 @@ export function DocumentSheet({
   const content = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState(0)
   const size = useDocSize(id)
-  const narrow = tier === 'narrow'
+  const compact = tier === 'narrow'
   const version = shown.version
+  const editing = latest && mode === 'edit'
 
   useLayoutEffect(() => {
     const el = root.current
@@ -197,7 +213,18 @@ export function DocumentSheet({
     return () => observer.disconnect()
   }, [])
   const marking = !!walk && latest && version === walk.to
-  const g = geometry(room || 1280, narrow, band)
+  const pad = compact ? PAD_COMPACT : PAD
+  const width = room || 1280
+  const textWidth = Math.max(200, Math.min(COLUMN, width - 2 * pad))
+  const textLeft = (width - textWidth) / 2
+
+  // A document opens ready to type in.
+  const opened = useRef(false)
+  useEffect(() => {
+    if (opened.current || !latest) return
+    opened.current = true
+    if (mode !== 'edit') onMode('edit')
+  }, [latest, mode, onMode])
 
   // What the viewer reported last.
   const [layout, setLayout] = useState<Extract<DocReport, { t: 'layout' }> | null>(null)
@@ -205,10 +232,11 @@ export function DocumentSheet({
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
   const [selection, setSelection] = useState<Selection | null>(null)
+  const [format, setFormat] = useState<Format | null>(null)
   const [save, setSave] = useState<Save | null>(null)
   useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
   const [loaded, setLoaded] = useState(false)
-  // A block typed in that did not save before the viewer was left, which the frame shows again.
+  // A change typed that did not save before the viewer was left, which the frame shows again.
   const kept = useArtifactUnsavedStore((s) => {
     const change = s.byId[id]?.document
     return change?.kind === 'document' ? change.kept : null
@@ -217,7 +245,6 @@ export function DocumentSheet({
   // The document's frame, loaded once for the artifact; versions come in through the viewer.
   const origin = url.slice(0, -1)
   const [src] = useState(() => `${framePageUrl(url, shown)}?theme=${dark ? 'dark' : 'light'}`)
-  const frame = useRef<HTMLIFrameElement | null>(null)
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
   const [prevReloads, setPrevReloads] = useState(reloads)
   if (reloads !== prevReloads) {
@@ -226,6 +253,10 @@ export function DocumentSheet({
     setLayout(null)
     setLoaded(false)
   }
+  const ask = useCallback(
+    (what: DocAsk) => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what }),
+    [link],
+  )
 
   // What changed, and Changes, which shows its earlier words in the text.
   const passages = useMemo(
@@ -265,6 +296,19 @@ export function DocumentSheet({
   const open = pins.find((p) => p.thread.id === openThread) ?? null
   const focus = draft?.at ?? open?.thread.anchor.offset ?? null
 
+  // The comment opened under a block takes room there, which the frame leaves open below it.
+  const [popHeight, setPopHeight] = useState(0)
+  const popObserver = useRef<ResizeObserver | null>(null)
+  const popRef = useCallback((el: HTMLDivElement | null) => {
+    popObserver.current?.disconnect()
+    if (!el) return
+    popObserver.current = new ResizeObserver(([entry]) => {
+      if (entry) setPopHeight(Math.ceil(entry.borderBoxSize[0]?.blockSize ?? 0))
+    })
+    popObserver.current.observe(el)
+  }, [])
+  const roomHeight = focus !== null && popHeight > 0 ? popHeight + 20 : 0
+
   const track = useMemo(() => {
     const offsets = new Set<number>()
     for (const pin of pins) offsets.add(pin.thread.anchor.offset!)
@@ -278,11 +322,12 @@ export function DocumentSheet({
     () => (walk && marking ? Object.fromEntries(walk.marks) : undefined),
     [walk, marking],
   )
-  const docStep = step
+  const quote = draft?.quote ?? null
+  const bylineKey = byline.join('\n')
   useEffect(() => {
     const state: DocState = {
       embed: embedded,
-      pad: g.pad,
+      pad,
       size,
       theme: dark ? 'dark' : 'light',
       mode: latest ? mode : 'view',
@@ -290,17 +335,21 @@ export function DocumentSheet({
       track,
       marks: passages.length ? { from: marksFrom, passages, sections: sectionVersions } : null,
       changes: changesOn,
-      step: docStep,
+      step,
       focus,
       still: !!reduce,
       writing,
       kept,
+      compact,
+      room: focus !== null && roomHeight ? { at: focus, height: roomHeight } : null,
+      quote,
+      byline: bylineKey ? bylineKey.split('\n') : [],
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-doc', channel: link.channel, state })
   }, [
     link,
     embedded,
-    g.pad,
+    pad,
     size,
     dark,
     latest,
@@ -311,13 +360,31 @@ export function DocumentSheet({
     marksFrom,
     sectionVersions,
     changesOn,
-    docStep,
+    step,
     focus,
     reduce,
     writing,
     kept,
+    compact,
+    roomHeight,
+    quote,
+    bylineKey,
   ])
 
+  // The caret kept in sight while typing moves it past the window's edges.
+  const caretSeen = useRef('')
+  const followCaret = useCallback((box: DocBox) => {
+    const sc = scroller.current
+    const key = `${box.x}:${box.y}`
+    if (!sc || key === caretSeen.current) return
+    caretSeen.current = key
+    if (box.y < sc.scrollTop + CARET_TOP) sc.scrollTop = Math.max(0, box.y - CARET_TOP)
+    else if (box.y + box.height > sc.scrollTop + sc.clientHeight - CARET_BOTTOM) {
+      sc.scrollTop = box.y + box.height - sc.clientHeight + CARET_BOTTOM
+    }
+  }, [])
+
+  const typedOnce = useRef(false)
   const onReport = useRef<(doc: DocReport) => void>(() => {})
   useEffect(() => {
     onReport.current = (doc) => {
@@ -348,15 +415,23 @@ export function DocumentSheet({
             setOpenThread(existing.id)
           } else {
             setOpenThread(null)
-            setDraft({ at: doc.at, tag: doc.tag, text: doc.text, box: doc.box })
+            setDraft({ at: doc.at, tag: doc.tag, text: doc.text, box: doc.box, quote: null })
           }
           return
         }
         case 'select':
           setSelection(doc.at === null ? null : (doc as Selection))
           return
+        case 'format':
+          setFormat(doc)
+          if (doc.caret) followCaret(doc.caret.box)
+          return
         case 'save':
           setSave(doc)
+          if (!typedOnce.current && doc.state === 'saving') {
+            typedOnce.current = true
+            onTyped()
+          }
           // What did not save is kept beyond this viewer, until it saves or is discarded.
           if (doc.kept) keepUnsaved(id, { kind: 'document', kept: doc.kept })
           else if (doc.kept === null || doc.state === 'saved') dropUnsaved(id, 'document')
@@ -413,7 +488,12 @@ export function DocumentSheet({
       observer.disconnect()
       cancelAnimationFrame(scrollFrame.current)
     }
-  }, [onScroll])
+  }, [onScroll, room])
+
+  useEffect(() => {
+    if (!embedded || view.height === 0) return
+    link.post({ v: RUNTIME_VERSION, kind: 'select-doc-view', top: view.top, height: view.height })
+  }, [link, embedded, view.top, view.height, loaded])
 
   const placeOf = useCallback(
     (at: number) => layout?.places.find((p) => p.at === at) ?? null,
@@ -529,15 +609,29 @@ export function DocumentSheet({
           missing: false,
         }
 
-  // Leaving Comment puts the comment being written away; a change saved leaves Edit quietly, one
-  // that did not save stays said.
+  // A change saved stays said only while typing goes on; one that did not save stays said.
   const [modeWas, setModeWas] = useState(mode)
   if (modeWas !== mode) {
     setModeWas(mode)
-    if (mode !== 'comment') setDraft(null)
-    if (mode !== 'view') setSelection(null)
+    if (mode !== 'edit') setFormat(null)
     if (mode !== 'edit' && save && ['saved', 'editing', 'saving'].includes(save.state))
       setSave(null)
+  }
+
+  const commentOn = (
+    target: { at: number; tag: string; text: string; box: DocBox },
+    words: string | null,
+  ) => {
+    setSelection(null)
+    setOpenThread(null)
+    setDraft({
+      at: target.at,
+      tag: target.tag,
+      // The words selected are what the comment is on, as for Ask.
+      text: (words && snippet(words)) || target.text,
+      box: target.box,
+      quote: words,
+    })
   }
 
   // A thread opened, or a comment begun, is scrolled into view once laid out under its block.
@@ -552,151 +646,135 @@ export function DocumentSheet({
     return () => cancelAnimationFrame(frame)
   }, [shownAt, reduce])
 
-  // A comment being written or a thread open under the last blocks still has room below them.
-  const sheetHeight = embedded && layout ? layout.height + (draft || open ? POPOVER_ROOM : 0) : null
-  // A pin sits in the right margin, from the content's edge so a scrollbar never covers it, and
-  // smaller where the margin is narrow.
-  const pinSize = g.pad < PIN + 8 ? PIN_SMALL : PIN
-  const pinRight = Math.max(2, g.pad / 2 - pinSize / 2)
+  const sheetHeight = embedded && layout ? layout.height : null
+  const pinLeft = compact ? textLeft + textWidth + 3 : textLeft + textWidth + 22
+  const popWidth = Math.min(textWidth, POP_WIDTH)
+  const popStyle = (place: { y: number; height: number }) => ({
+    top: place.y + place.height + 10,
+    left: textLeft + textWidth - popWidth,
+    width: popWidth,
+  })
+
+  const canComment = latest && comments.blocks
+  const caret = format?.caret ?? null
 
   return (
-    <>
-      <div ref={root} className="ads-room">
-        {room > 0 && (
+    <div ref={root} className="ads-room" data-compact={compact || undefined}>
+      {room > 0 && (
+        <div
+          ref={scroller}
+          className="ads-sheet"
+          data-embedded={embedded || undefined}
+          onScroll={onScroll}
+          onPointerDown={() => {
+            if (compact && leftCard?.shown) leftCard.setShown(false)
+          }}
+        >
           <div
-            ref={scroller}
-            className="ads-sheet"
-            data-embedded={embedded || undefined}
-            style={{ left: g.left, top: g.top, width: g.width, bottom: DOCK }}
-            onScroll={onScroll}
-            onPointerDown={() => {
-              if (narrow && leftCard?.shown) leftCard.setShown(false)
-            }}
+            ref={content}
+            className="ads-content"
+            style={sheetHeight !== null ? { height: sheetHeight } : undefined}
           >
-            <div
-              ref={content}
-              className="ads-content"
-              style={sheetHeight !== null ? { height: sheetHeight } : undefined}
-            >
-              <ArtifactIframe
-                iframeRef={(el) => {
-                  frame.current = el
-                  link.attach(el)
-                }}
-                src={src}
-                reloadSeq={reloads}
-                title={title}
-                onPortReady={() => link.loaded()}
-                onLoad={() => setLoaded(true)}
-                className="ads-frame"
-                dataLoaded={loaded}
-              />
-              {pins.map(({ thread, n }) => {
-                const place = placeOf(thread.anchor.offset!)
-                if (!place) return null
-                const before = pins.filter(
-                  (p) => p.thread.anchor.offset === thread.anchor.offset && p.n < n,
-                ).length
-                const active = openThread === thread.id
-                return (
-                  <button
-                    key={thread.id}
-                    type="button"
-                    className="ads-pin"
-                    data-active={active || undefined}
-                    data-small={pinSize === PIN_SMALL || undefined}
-                    style={{ right: pinRight, top: place.y + 2 + before * PIN_GAP }}
-                    aria-label={t('doc.pin', { number: n })}
-                    aria-expanded={active}
-                    onClick={() => {
-                      setDraft(null)
-                      setOpenThread(active ? null : thread.id)
-                    }}
-                  >
-                    {n}
-                  </button>
-                )
-              })}
-              {open &&
-                (() => {
-                  const place = placeOf(open.thread.anchor.offset!)
-                  if (!place) return null
-                  return (
-                    <div
-                      className="ads-pop"
-                      style={{ top: place.y + place.height + 8, right: pinRight }}
-                    >
-                      {comments.thread(
-                        open.thread,
-                        open.n,
-                        () => setOpenThread(null),
-                        () => {
-                          const at = open.thread.anchor.offset
-                          if (at === null) return
-                          setOpenThread(null)
-                          if (mode !== 'comment') onMode('comment')
-                          setDraft({
-                            at,
-                            tag: open.thread.anchor.tag ?? 'p',
-                            text: open.thread.anchor.text,
-                            box: { x: 0, y: place.y, width: g.width, height: place.height },
-                          })
-                        },
-                      )}
-                    </div>
-                  )
-                })()}
-              {draft &&
-                (() => {
-                  const anchor = anchorAt(draft.at, draft.tag, draft.text)
-                  // Under its block, right edge on the pins' column.
-                  const place = placeOf(draft.at)
-                  const bottom = place ? place.y + place.height : draft.box.y + draft.box.height
-                  return (
-                    <div
-                      key={`${draft.at}`}
-                      className="ads-pop"
-                      style={{ top: bottom + 8, right: pinRight }}
-                    >
-                      {comments.draft(anchor, () => setDraft(null))}
-                    </div>
-                  )
-                })()}
-              {selection && mode === 'view' && (
-                <SelectionBar
-                  selection={selection}
-                  width={g.width}
-                  agent={agent}
-                  canComment={latest}
-                  onComment={() => {
-                    setSelection(null)
-                    onMode('comment')
-                    // The words selected are what the comment is on, as for Ask.
-                    setDraft({
-                      at: selection.at,
-                      tag: selection.tag,
-                      text: snippet(selection.quote) || selection.text,
-                      box: selection.box,
-                    })
+            <ArtifactIframe
+              iframeRef={(el) => link.attach(el)}
+              src={src}
+              reloadSeq={reloads}
+              title={title}
+              onPortReady={() => link.loaded()}
+              onLoad={() => setLoaded(true)}
+              className="ads-frame"
+              dataLoaded={loaded}
+            />
+            {pins.map(({ thread, n }) => {
+              const place = placeOf(thread.anchor.offset!)
+              if (!place) return null
+              const before = pins.filter(
+                (p) => p.thread.anchor.offset === thread.anchor.offset && p.n < n,
+              ).length
+              const active = openThread === thread.id
+              return (
+                <button
+                  key={thread.id}
+                  type="button"
+                  className="ads-pin"
+                  data-active={active || undefined}
+                  style={{ left: pinLeft, top: place.y + 4 + before * PIN_GAP }}
+                  aria-label={t('doc.pin', { number: n })}
+                  aria-expanded={active}
+                  onClick={() => {
+                    setDraft(null)
+                    setOpenThread(active ? null : thread.id)
                   }}
-                  onAsk={
-                    onAsk
-                      ? () => {
-                          onAsk(
-                            anchorAt(selection.at, selection.tag, snippet(selection.quote)),
-                            windowBox(selection.box),
-                          )
-                          setSelection(null)
-                        }
-                      : null
-                  }
-                />
-              )}
-            </div>
-            {!loaded && <Waiting since={since} id={id} />}
+                >
+                  {n}
+                </button>
+              )
+            })}
+            {open &&
+              (() => {
+                const place = placeOf(open.thread.anchor.offset!)
+                if (!place) return null
+                return (
+                  <div ref={popRef} className="ads-pop" style={popStyle(place)}>
+                    {comments.thread(
+                      open.thread,
+                      open.n,
+                      () => setOpenThread(null),
+                      () => {
+                        const at = open.thread.anchor.offset
+                        if (at === null) return
+                        setOpenThread(null)
+                        setDraft({
+                          at,
+                          tag: open.thread.anchor.tag ?? 'p',
+                          text: open.thread.anchor.text,
+                          box: { x: textLeft, y: place.y, width: textWidth, height: place.height },
+                          quote: null,
+                        })
+                      },
+                    )}
+                  </div>
+                )
+              })()}
+            {draft &&
+              (() => {
+                const anchor = anchorAt(draft.at, draft.tag, draft.text)
+                const place = placeOf(draft.at) ?? {
+                  y: draft.box.y,
+                  height: draft.box.height,
+                }
+                return (
+                  <div key={`${draft.at}`} ref={popRef} className="ads-pop" style={popStyle(place)}>
+                    {comments.draft(anchor, () => setDraft(null))}
+                  </div>
+                )
+              })()}
+            {selection && (
+              <SelectionBar
+                selection={selection}
+                width={width}
+                compact={compact}
+                agent={agent}
+                format={editing ? (format?.marks ?? []) : null}
+                onFormat={ask}
+                onComment={canComment ? () => commentOn(selection, selection.quote) : null}
+                onAsk={
+                  onAsk
+                    ? () => {
+                        onAsk(
+                          anchorAt(selection.at, selection.tag, snippet(selection.quote)),
+                          windowBox(selection.box),
+                        )
+                        setSelection(null)
+                      }
+                    : null
+                }
+              />
+            )}
           </div>
-        )}
-      </div>
+          {!loaded && <Waiting since={since} id={id} />}
+        </div>
+      )}
       {layout && (
         <OutlineCard
           artifactId={id}
@@ -713,32 +791,58 @@ export function DocumentSheet({
           writing={latest ? writing?.section : null}
         />
       )}
-      <DocDock
+      <div className="ads-float ads-float--start">
+        {leftCard && (
+          <button
+            type="button"
+            className="ads-icon"
+            title={t('outline.title')}
+            aria-label={t('outline.title')}
+            aria-pressed={leftCard.shown}
+            onClick={() => leftCard.setShown(!leftCard.shown)}
+          >
+            <Icon icon={SidebarLeftIcon} size={16} />
+          </button>
+        )}
+      </div>
+      {latest &&
+        save &&
+        !(save.state === 'saved' && (save.version === null || save.version < shown.version)) &&
+        (mode === 'edit' || save.state !== 'saved') && (
+          <ViewerSlot slot="corner">
+            <SaveChip save={sheetSave(save, t)} onRetry={() => ask('retry')} />
+          </ViewerSlot>
+        )}
+      <Capsule
         id={id}
+        editing={editing}
+        compact={compact}
         size={size}
-        outline={
-          leftCard
-            ? {
-                shown: leftCard.shown,
-                toggle: () => leftCard.setShown(!leftCard.shown),
-              }
+        format={format}
+        changes={
+          passages.length && !editing
+            ? { on: changesOn, toggle: () => setChangesOn((on) => !on) }
             : null
         }
-        changes={
-          passages.length
-            ? {
-                on: changesOn,
-                toggle: () => setChangesOn((on) => !on),
-              }
+        outline={
+          leftCard && !editing
+            ? { shown: leftCard.shown, toggle: () => leftCard.setShown(!leftCard.shown) }
             : null
         }
         agent={agent}
+        onCommand={ask}
+        onComment={
+          canComment
+            ? () => {
+                if (selection) commentOn(selection, selection.quote)
+                else if (editing && caret) commentOn(caret, null)
+                else onComments()
+              }
+            : null
+        }
         onAsk={onAsk ? () => onAsk(null, null) : null}
-        save={mode === 'edit' || (save && save.state !== 'saved') ? save : null}
-        onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: 'retry' })}
-        onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: 'undo' })}
       />
-    </>
+    </div>
   )
 }
 
@@ -753,198 +857,373 @@ function sectionComments(headings: readonly DocHeading[], offsets: readonly numb
   return out
 }
 
-/** The small bar over words selected in View: comment on them, or ask the agent about them. */
-function SelectionBar({
-  selection,
-  width,
+type BlockKey =
+  | 'paragraph'
+  | 'heading1'
+  | 'heading2'
+  | 'heading3'
+  | 'quote'
+  | 'codeBlock'
+  | 'bulletList'
+  | 'orderedList'
+  | 'taskList'
+  | 'table'
+  | 'rule'
+  | 'callout'
+  | 'math'
+  | 'diagram'
+
+const TEXT_STYLES = [
+  ['paragraph', TextIcon],
+  ['heading1', Heading01Icon],
+  ['heading2', Heading02Icon],
+  ['heading3', Heading03Icon],
+  ['quote', QuoteDownIcon],
+  ['codeBlock', SourceCodeIcon],
+] as const
+
+const LISTS = [
+  ['bulletList', LeftToRightListBulletIcon],
+  ['orderedList', LeftToRightListNumberIcon],
+  ['taskList', CheckListIcon],
+] as const
+
+/**
+ * The capsule at the page's foot. Typing: the block's style, bold, italic, a link, lists, a table,
+ * more blocks, then Comment and Ask. Reading: the Outline, the type size, Changes, Comment and Ask.
+ */
+function Capsule({
+  id,
+  editing,
+  compact,
+  size,
+  format,
+  changes,
+  outline,
   agent,
-  canComment,
+  onCommand,
   onComment,
   onAsk,
 }: {
-  selection: Selection
-  width: number
+  id: string
+  editing: boolean
+  compact: boolean
+  size: (typeof DOC_SIZES)[number]
+  format: Format | null
+  changes: { on: boolean; toggle: () => void } | null
+  outline: { shown: boolean; toggle: () => void } | null
   agent: SheetAgent | null
-  canComment: boolean
-  onComment: () => void
+  onCommand: (ask: DocAsk) => void
+  onComment: (() => void) | null
   onAsk: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
-  const center = selection.box.x + selection.box.width / 2
+  const block = format?.block ?? 'paragraph'
+  const marks = format?.marks ?? []
+  const label = (key: BlockKey) => t(`doc.blocks.${key}`)
+  const styleName =
+    TEXT_STYLES.find(([key]) => key === block)?.[0] ??
+    (block === 'heading' ? 'heading3' : 'paragraph')
+  const styles: MenuItem[] = TEXT_STYLES.map(([key, icon]) => ({
+    label: label(key),
+    icon,
+    checked: key === block,
+    onSelect: () => onCommand(key),
+  }))
+  const lists: MenuItem[] = LISTS.map(([key, icon]) => ({
+    label: label(key),
+    icon,
+    checked: key === block,
+    onSelect: () => onCommand(key),
+  }))
+  const inserts: MenuItem[] = [
+    { label: label('rule'), icon: MinusSignIcon, onSelect: () => onCommand('rule') },
+    { label: label('callout'), icon: InformationCircleIcon, onSelect: () => onCommand('callout') },
+    { label: label('math'), icon: FunctionIcon, onSelect: () => onCommand('math') },
+    { label: label('diagram'), icon: FlowchartIcon, onSelect: () => onCommand('diagram') },
+  ]
+  const more: MenuItem[] = [
+    ...(compact
+      ? [{ label: label('table'), icon: TableIcon, onSelect: () => onCommand('table') }]
+      : []),
+    ...inserts,
+    {
+      label: t('doc.marks.strike'),
+      icon: TextStrikethroughIcon,
+      checked: marks.includes('strike'),
+      divider: true,
+      onSelect: () => onCommand('strike'),
+    },
+    {
+      label: t('doc.marks.code'),
+      icon: CodeIcon,
+      checked: marks.includes('code'),
+      onSelect: () => onCommand('code'),
+    },
+    {
+      label: t('doc.undo'),
+      icon: Undo02Icon,
+      disabled: !format?.undo,
+      divider: true,
+      shortcut: formatShortcut('Mod+Z'),
+      onSelect: () => onCommand('undo'),
+    },
+    {
+      label: t('doc.redo'),
+      icon: Redo02Icon,
+      disabled: !format?.redo,
+      shortcut: formatShortcut('Mod+Shift+Z'),
+      onSelect: () => onCommand('redo'),
+    },
+  ]
+  const sizes: MenuItem[] = DOC_SIZES.map((n) => ({
+    label: t('doc.size', { percent: n }),
+    checked: n === size,
+    onSelect: () => setDocSize(id, n),
+  }))
+  const askLabel = agent ? t('sheet.ask', { agent: agent.name }) : t('doc.ask')
+  const menuButton =
+    (title: string, content: ReactNode, wide = false) =>
+    ({ open, toggle }: { open: boolean; toggle: () => void }) => (
+      <button
+        type="button"
+        title={title}
+        aria-label={title}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={toggle}
+        className="avs-dock__btn"
+        data-text={wide ? '' : undefined}
+      >
+        {content}
+      </button>
+    )
+
   return (
     <div
       role="toolbar"
-      aria-label={t('doc.selection')}
-      className="ads-selbar"
-      style={{
-        left: Math.max(90, Math.min(width - 90, center)),
-        top: Math.max(4, selection.box.y - 40),
+      aria-label={editing ? t('doc.tools') : t('doc.reading')}
+      className="ads-capsule"
+      onMouseDown={(event) => {
+        // The editor keeps its selection while a tool is pressed.
+        if ((event.target as Element).closest('button')) event.preventDefault()
       }}
-      onMouseDown={(event) => event.preventDefault()}
     >
-      {canComment && (
-        <button type="button" className="avs-dock__btn" data-text="" onClick={onComment}>
-          <Icon icon={Comment01Icon} size={15} />
-          {t('doc.comment')}
-        </button>
+      {editing ? (
+        <>
+          <Dropdown
+            side="top"
+            align="start"
+            items={styles}
+            trigger={menuButton(
+              t('doc.blockStyle'),
+              <span className="ads-capsule__style">
+                {label(styleName)}
+                <Icon icon={ArrowDown01Icon} size={12} />
+              </span>,
+              true,
+            )}
+          />
+          <DockRule />
+          <DockButton
+            label={t('doc.marks.bold')}
+            icon={TextBoldIcon}
+            pressed={marks.includes('bold')}
+            onClick={() => onCommand('bold')}
+          />
+          <DockButton
+            label={t('doc.marks.italic')}
+            icon={TextItalicIcon}
+            pressed={marks.includes('italic')}
+            onClick={() => onCommand('italic')}
+          />
+          {!compact && (
+            <DockButton
+              label={t('doc.marks.link')}
+              icon={Link01Icon}
+              pressed={marks.includes('link')}
+              onClick={() => onCommand('link')}
+            />
+          )}
+          <DockRule />
+          <Dropdown
+            side="top"
+            align="start"
+            items={lists}
+            trigger={menuButton(
+              t('doc.lists'),
+              <>
+                <Icon icon={LeftToRightListBulletIcon} size={15} />
+                {!compact && <Icon icon={ArrowDown01Icon} size={11} />}
+              </>,
+              !compact,
+            )}
+          />
+          {!compact && (
+            <DockButton
+              label={label('table')}
+              icon={TableIcon}
+              pressed={format?.table}
+              onClick={() => onCommand('table')}
+            />
+          )}
+          <Dropdown
+            side="top"
+            align="end"
+            items={more}
+            trigger={menuButton(
+              t('doc.more'),
+              compact ? (
+                <>
+                  <Icon icon={PlusSignIcon} size={15} />
+                  <Icon icon={ArrowDown01Icon} size={11} />
+                </>
+              ) : (
+                <Icon icon={MoreHorizontalIcon} size={15} />
+              ),
+              compact,
+            )}
+          />
+        </>
+      ) : (
+        <>
+          {outline && (
+            <DockButton
+              label={t('outline.title')}
+              icon={SidebarLeftIcon}
+              pressed={outline.shown}
+              onClick={outline.toggle}
+            />
+          )}
+          <Dropdown
+            side="top"
+            align="start"
+            items={sizes}
+            title={t('doc.sizeLabel')}
+            trigger={menuButton(
+              t('doc.sizeButton', { percent: size }),
+              <Icon icon={TextFontIcon} size={15} />,
+            )}
+          />
+          {changes && (
+            <DockButton
+              label={t('doc.changes')}
+              icon={GitCompareIcon}
+              pressed={changes.on}
+              onClick={changes.toggle}
+            >
+              {compact ? undefined : t('doc.changes')}
+            </DockButton>
+          )}
+        </>
       )}
-      {onAsk && agent && (
-        <button type="button" className="avs-dock__btn" data-text="" onClick={onAsk}>
-          <span className="aps-ask__mark" aria-hidden>
-            {agent.mark}
-          </span>
-          {t('sheet.ask', { agent: agent.name })}
+      {(onComment || onAsk) && <DockRule />}
+      {onComment && (
+        <DockButton label={t('doc.comment')} icon={Comment01Icon} onClick={onComment} />
+      )}
+      {onAsk && (
+        <button
+          type="button"
+          title={askLabel}
+          aria-label={askLabel}
+          onClick={onAsk}
+          className="avs-dock__btn ads-capsule__ask"
+          data-text=""
+        >
+          {agent && (
+            <span className="aps-ask__mark" aria-hidden>
+              {agent.mark}
+            </span>
+          )}
+          {compact ? t('doc.ask') : askLabel}
         </button>
       )}
     </div>
   )
 }
 
-/** The document's dock: the Outline, the type size, Changes, Ask, and how an edit is saving. */
-function DocDock({
-  id,
-  size,
-  outline,
-  changes,
+/**
+ * The small bar over selected words: while typing, bold, italic, struck, code and a link; then
+ * comment on them, or ask the agent about them.
+ */
+function SelectionBar({
+  selection,
+  width,
+  compact,
   agent,
+  format,
+  onFormat,
+  onComment,
   onAsk,
-  save,
-  onRetry,
-  onUndo,
 }: {
-  id: string
-  size: (typeof DOC_SIZES)[number]
-  outline: { shown: boolean; toggle: () => void } | null
-  changes: { on: boolean; toggle: () => void } | null
+  selection: Selection
+  width: number
+  compact: boolean
   agent: SheetAgent | null
+  /** The marks on the selected words while typing; null while reading. */
+  format: readonly string[] | null
+  onFormat: (ask: DocAsk) => void
+  onComment: (() => void) | null
   onAsk: (() => void) | null
-  save: Save | null
-  onRetry: () => void
-  onUndo: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
-  const narrow = tier === 'narrow'
-  const words = tier === 'wide'
-  const sizes: MenuItem[] = DOC_SIZES.map((n) => ({
-    label: t('doc.size', { percent: n }),
-    checked: n === size,
-    onSelect: () => setDocSize(id, n),
-  }))
-  const ask =
-    onAsk && agent ? { label: t('sheet.ask', { agent: agent.name }), mark: agent.mark } : null
+  const bar = useRef<HTMLDivElement>(null)
+  const [half, setHalf] = useState(0)
+  useLayoutEffect(() => setHalf((bar.current?.offsetWidth ?? 0) / 2 + 8), [format, compact, agent])
+  const center = selection.box.x + selection.box.width / 2
+  const marks = [
+    ['bold', TextBoldIcon],
+    ['italic', TextItalicIcon],
+    ['strike', TextStrikethroughIcon],
+    ['code', CodeIcon],
+    ['link', Link01Icon],
+  ] as const
   return (
-    <ViewerSlot slot="dock">
-      {outline && (
+    <div
+      ref={bar}
+      role="toolbar"
+      aria-label={t('doc.selection')}
+      className="ads-selbar"
+      style={{
+        left: Math.max(half, Math.min(width - half, center)),
+        top: Math.max(4, selection.box.y - 44),
+      }}
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      {format && (
         <>
-          <DockButton
-            label={t('outline.title')}
-            icon={SidebarLeftIcon}
-            pressed={outline.shown}
-            onClick={outline.toggle}
-          />
-          <DockRule />
-        </>
-      )}
-      {!narrow && (
-        <DockButton
-          label={t('doc.smaller')}
-          icon={MinusSignIcon}
-          disabled={size === DOC_SIZES[0]}
-          onClick={() => setDocSize(id, stepDocSize(size, -1))}
-        />
-      )}
-      <Dropdown
-        side="top"
-        align="start"
-        items={sizes}
-        title={t('doc.sizeLabel')}
-        trigger={({ open, toggle }) => (
-          <button
-            type="button"
-            aria-label={t('doc.sizeButton', { percent: size })}
-            aria-expanded={open}
-            aria-haspopup="menu"
-            onClick={toggle}
-            className="avs-dock__btn"
-            data-text=""
-          >
-            <span className="avs-dock__pct">{t('doc.size', { percent: size })}</span>
-            {narrow && <Icon icon={ArrowDown01Icon} size={12} />}
-          </button>
-        )}
-      />
-      {!narrow && (
-        <DockButton
-          label={t('doc.larger')}
-          icon={PlusSignIcon}
-          disabled={size === DOC_SIZES[DOC_SIZES.length - 1]}
-          onClick={() => setDocSize(id, stepDocSize(size, 1))}
-        />
-      )}
-      {changes && (
-        <>
-          <DockRule />
-          <DockButton
-            label={t('doc.changes')}
-            icon={GitCompareIcon}
-            pressed={changes.on}
-            onClick={changes.toggle}
-          >
-            {words ? t('doc.changes') : undefined}
-          </DockButton>
-        </>
-      )}
-      {ask && (
-        <>
-          <DockRule />
-          {narrow ? (
-            <Dropdown
-              side="top"
-              align="end"
-              items={[{ label: ask.label, logo: ask.mark, onSelect: onAsk! }]}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  aria-label={t('viewer.more')}
-                  title={t('viewer.more')}
-                  aria-expanded={open}
-                  onClick={toggle}
-                  className="avs-dock__btn"
-                >
-                  <Icon icon={MoreHorizontalIcon} size={15} />
-                </button>
-              )}
+          {marks.map(([mark, icon]) => (
+            <DockButton
+              key={mark}
+              label={t(`doc.marks.${mark}`)}
+              icon={icon}
+              pressed={format.includes(mark)}
+              onClick={() => onFormat(mark)}
             />
-          ) : (
-            <button
-              type="button"
-              title={ask.label}
-              aria-label={words ? undefined : ask.label}
-              onClick={onAsk!}
-              className="avs-dock__btn aps-ask"
-              data-text={words ? '' : undefined}
-            >
-              <span className="aps-ask__mark" aria-hidden>
-                {ask.mark}
-              </span>
-              {words && ask.label}
-            </button>
-          )}
+          ))}
+          {(onComment || onAsk) && <DockRule />}
         </>
       )}
-      {save && (
-        <>
-          <DockRule />
-          <SaveChip save={sheetSave(save, t)} onRetry={onRetry} />
-          <DockButton
-            label={t('doc.undo')}
-            icon={Undo02Icon}
-            disabled={!save.undo || save.state === 'saving'}
-            onClick={onUndo}
-          />
-        </>
+      {onComment && (
+        <button type="button" className="avs-dock__btn" data-text="" onClick={onComment}>
+          <Icon icon={Comment01Icon} size={15} />
+          {t('doc.comment')}
+        </button>
       )}
-    </ViewerSlot>
+      {onAsk && agent && (
+        <button
+          type="button"
+          className="avs-dock__btn"
+          data-text=""
+          aria-label={t('sheet.ask', { agent: agent.name })}
+          onClick={onAsk}
+        >
+          <span className="aps-ask__mark" aria-hidden>
+            {agent.mark}
+          </span>
+          {compact ? t('doc.ask') : t('sheet.ask', { agent: agent.name })}
+        </button>
+      )}
+    </div>
   )
 }

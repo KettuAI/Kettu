@@ -1,5 +1,6 @@
 // Artifacts, as the agent host serves them to the interface.
 
+import { artifactPathProblem, isHtmlPath } from './artifact-files'
 import type { ArtifactTypeInfo, ArtifactTypeName } from './artifact-types'
 
 /** `art_` and a ULID: 26 characters of Crockford's base32, the first ten the creation time. */
@@ -180,12 +181,20 @@ export const THUMBNAIL_PAGES = 500
 
 /**
  * One piece of a version with a thumbnail of its own, beside the version's: a canvas frame by its
- * id in the canvas document, a slide from 1, or a document drawn in the light or the dark theme.
+ * id in the canvas document, a slide from 1, a workbook's sheet from 0, or a document drawn in the light or the dark theme.
  */
-export type ThumbnailPart = { frame: string } | { slide: number } | { theme: 'light' | 'dark' }
+export type ThumbnailPart =
+  | { frame: string }
+  | { slide: number }
+  | { theme: 'light' | 'dark' }
+  // A web page's HTML file, at the size its thumbnail draws the entry.
+  | { file: string }
+  // A workbook's sheet, from 0.
+  | { sheet: number }
 
 const FRAME_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_SLIDE = 10_000
+const MAX_SHEETS = 64
 
 /** A part as a client asked for it, checked; null for anything else. */
 export function parseThumbnailPart(value: unknown): ThumbnailPart | null {
@@ -202,6 +211,16 @@ export function parseThumbnailPart(value: unknown): ThumbnailPart | null {
     return { slide: o.slide as number }
   }
   if (o.theme === 'light' || o.theme === 'dark') return { theme: o.theme }
+  if (
+    Number.isSafeInteger(o.sheet) &&
+    (o.sheet as number) >= 0 &&
+    (o.sheet as number) < MAX_SHEETS
+  ) {
+    return { sheet: o.sheet as number }
+  }
+  if (typeof o.file === 'string' && artifactPathProblem(o.file) === null && isHtmlPath(o.file)) {
+    return { file: o.file }
+  }
   return null
 }
 

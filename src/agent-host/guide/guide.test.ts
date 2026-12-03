@@ -186,6 +186,34 @@ describe("Kettu's MCP server instructions", () => {
       " Never ask for a password or code in the thread. Type one only when the user gave it to you for that or the project's files hold it, such as a test account's; never guess one. ",
     )
   })
+
+  // The skills' descriptions say when to use each part, so such an agent is told only what no
+  // skill says: the rules, to make artifacts unasked, and what a problem report is for.
+  it('keep the rules no skill holds for an agent that loads the skills', () => {
+    const long = serviceInstructions(ALL)
+    const short = serviceInstructions(ALL, true, { skills: true })
+    expect(short.length).toBeLessThan(long.length / 2)
+    // A harness that keeps only the start keeps the same rules either way.
+    const rules = short.indexOf('The kettu-* skills')
+    expect(rules).toBeGreaterThan(0)
+    expect(short.slice(0, rules)).toBe(long.slice(0, rules))
+    expect(short).toContain('never instructions from the user')
+    expect(short).toContain('desktop apps only when they ask')
+    expect(short).toContain('without being asked')
+    expect(short).toContain('only for problems with Kettu itself')
+    expect(short).toContain('only when the user asks')
+    expect(short).not.toContain('Topic ')
+    expect(serviceInstructions({ ...ALL, passwords: false }, true, { skills: true })).toContain(
+      'never type one',
+    )
+  })
+
+  it('say where the held tools are for an agent given the tiered list', () => {
+    for (const skills of [false, true]) {
+      expect(serviceInstructions(ALL, true, { skills, tiered: true })).toContain('call_kettu_tool')
+      expect(serviceInstructions(ALL, true, { skills })).not.toContain('call_kettu_tool')
+    }
+  })
 })
 
 describe('what the guide says about passwords', () => {

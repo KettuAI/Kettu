@@ -16,6 +16,7 @@ import {
 } from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import {
+  openBot,
   paneProjectPath,
   panelOf,
   shownLayoutSessions,
@@ -32,7 +33,7 @@ const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
 const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
-const BotEditorPage = lazy(() => import('@renderer/features/bots/bot-editor'))
+const NewBotPage = lazy(() => import('@renderer/features/bots/new-bot-page'))
 const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-page'))
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
@@ -76,6 +77,17 @@ export function MainArea() {
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
+  // A Bot's current main chat lives on its page: opened from anywhere, it goes there.
+  const botOfShown = useSessionsStore((s) => {
+    if (main.kind !== 'session') return null
+    const summary = s.byId[main.sessionId]
+    return summary?.origin === 'bot_main' && !summary.archivedAt
+      ? (summary.bot?.botId ?? null)
+      : null
+  })
+  useEffect(() => {
+    if (botOfShown) openBot(botOfShown, { replace: true })
+  }, [botOfShown])
   const taskFolder = useTasksStore((s) => {
     if (main.kind !== 'task') return null
     const task = s.summaries[main.taskId]
@@ -177,13 +189,21 @@ export function MainArea() {
     )
   }
   if (main.kind === 'bot-edit') {
+    // A Bot is managed in its dialog; an older history step naming one shows its page.
+    if (main.botId !== null) {
+      return (
+        <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+          <BotWorkbench key={main.botId} botId={main.botId} />
+        </Suspense>
+      )
+    }
     return (
       <PageSheet>
         <Suspense fallback={null}>
-          <BotEditorPage
-            key={main.botId ?? `new:${main.example ?? ''}`}
-            botId={main.botId}
+          <NewBotPage
+            key={`new:${main.example ?? ''}:${main.hostId ?? ''}`}
             example={main.example ?? null}
+            hostId={main.hostId ?? null}
           />
         </Suspense>
       </PageSheet>

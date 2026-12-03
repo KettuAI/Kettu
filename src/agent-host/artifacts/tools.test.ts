@@ -375,6 +375,41 @@ describe('the pieces an agent holds while its turn writes', () => {
       writeContent(store, types, { id, baseVersion: 2, text: deck('A2', 'B', 'C2') }),
     ).resolves.toEqual({ version: 3 })
   })
+  it('makes a sheet from workbook.json or a CSV, and refuses a workbook that does not fit', async () => {
+    const made = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Budget',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q4', cells: { A1: 1, A2: '=A1*2' } }] }),
+        },
+      ],
+    })
+    expect(made.error).toBeNull()
+    expect(made.value).toMatchObject({ type: 'sheet', places: [{ kind: 'sheet', name: 'Q4' }] })
+
+    const fromCsv = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Roster',
+      files: [{ path: 'roster.csv', content: 'Name,Age\nAda,36\n' }],
+    })
+    expect(fromCsv.error).toBeNull()
+    const read = await store.get(fromCsv.value.id as string)
+    expect(read.files.map((f) => f.path)).toEqual(['workbook.json'])
+
+    const bad = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Bad',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q4', cells: { b2: 1 } }] }),
+        },
+      ],
+    })
+    expect(bad.error?.message).toContain('b2')
+  })
 })
 
 describe('pinning a thread again', () => {
@@ -962,5 +997,133 @@ describe('blank optional arguments on artifact tools', () => {
 
     const badPath = await call('read_artifact', { id, path: 123 })
     expect(badPath.error?.code).toBe('invalid')
+  })
+
+  it('ignores blank optional source/content and remove: false in files specs across create and update', async () => {
+    const created = await call('create_artifact', {
+      title: 'Strict schema create',
+      files: [
+        { path: 'index.html', content: '<p>Hello</p>', source: '' },
+        { path: 'notes.txt', content: 'Note', source: '   ' },
+        { path: 'from-source.js', source: 'app.js', content: '' },
+        { path: 'from-source-space.js', source: 'app.js', content: '   ' },
+        { path: 'empty.txt', content: '' },
+      ],
+    })
+    expect(created.error).toBeNull()
+    const id = created.value.id as string
+
+    expect((await call('read_artifact', { id, path: 'index.html' })).value.text).toBe(
+      '<p>Hello</p>',
+    )
+    expect((await call('read_artifact', { id, path: 'notes.txt' })).value.text).toBe('Note')
+    expect((await call('read_artifact', { id, path: 'from-source.js' })).value.text).toBe(
+      'console.log(1)',
+    )
+    expect((await call('read_artifact', { id, path: 'from-source-space.js' })).value.text).toBe(
+      'console.log(1)',
+    )
+    expect((await call('read_artifact', { id, path: 'empty.txt' })).value.text).toBe('')
+
+    const updated = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [
+        { path: 'index.html', content: '<p>Updated</p>', source: '', remove: false },
+        { path: 'reloaded.js', source: 'app.js', content: '', remove: false },
+        { path: 'notes.txt', content: '', source: '', remove: false },
+        { path: 'from-source-space.js', remove: true, content: '', source: '' },
+      ],
+    })
+    expect(updated.error).toBeNull()
+
+    expect((await call('read_artifact', { id, path: 'index.html' })).value.text).toBe(
+      '<p>Updated</p>',
+    )
+    expect((await call('read_artifact', { id, path: 'reloaded.js' })).value.text).toBe(
+      'console.log(1)',
+    )
+    expect((await call('read_artifact', { id, path: 'notes.txt' })).value.text).toBe('')
+    expect((await call('read_artifact', { id, path: 'from-source-space.js' })).error?.code).toBe(
+      'not_found',
+    )
+
+    const cleared = await call('update_artifact', {
+      id,
+      base_version: 2,
+      files: [{ path: 'reloaded.js', content: '' }],
+    })
+    expect(cleared.error).toBeNull()
+    expect((await call('read_artifact', { id, path: 'reloaded.js' })).value.text).toBe('')
+
+    const typed = await call('create_artifact_from_type', {
+      type: 'document',
+      title: 'Strict schema doc',
+      files: [{ path: 'document.md', content: '# Title\n', source: '' }],
+    })
+    expect(typed.error).toBeNull()
+  })
+
+  it('still rejects conflicting or missing file spec fields', async () => {
+    const id = await create({ html: '<p>Hello</p>' })
+
+    const bothCreate = await call('create_artifact', {
+      title: 'Conflict',
+      files: [{ path: 'index.html', content: '<p>Hi</p>', source: 'app.js' }],
+    })
+    expect(bothCreate.error?.code).toBe('invalid')
+    expect(bothCreate.error?.message).toContain('give exactly one of content or source')
+
+    const contentAndRemove = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'index.html', content: '<p>Hi</p>', remove: true }],
+    })
+    expect(contentAndRemove.error?.code).toBe('invalid')
+    expect(contentAndRemove.error?.message).toContain(
+      'give exactly one of content, source or remove',
+    )
+
+    const sourceAndRemove = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'a.js', source: 'app.js', remove: true }],
+    })
+    expect(sourceAndRemove.error?.code).toBe('invalid')
+    expect(sourceAndRemove.error?.message).toContain(
+      'give exactly one of content, source or remove',
+    )
+
+    const blankSourceOnly = await call('create_artifact', {
+      title: 'Blank source only',
+      files: [{ path: 'index.html', source: '' }],
+    })
+    expect(blankSourceOnly.error?.code).toBe('invalid')
+    expect(blankSourceOnly.error?.message).toContain('give exactly one of content or source')
+
+    const falseRemoveOnly = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'index.html', remove: false }],
+    })
+    expect(falseRemoveOnly.error?.code).toBe('invalid')
+    expect(falseRemoveOnly.error?.message).toContain(
+      'give exactly one of content, source or remove',
+    )
+
+    const invalidRemoveType = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'index.html', remove: 'yes' }],
+    })
+    expect(invalidRemoveType.error?.code).toBe('invalid')
+    expect(invalidRemoveType.error?.message).toContain('remove must be true')
+
+    const invalidSourceType = await call('create_artifact', {
+      title: 'Bad source type',
+      files: [{ path: 'index.html', source: 123 }],
+    })
+    expect(invalidSourceType.error?.code).toBe('invalid')
+    expect(invalidSourceType.error?.message).toContain('source must be a path')
   })
 })

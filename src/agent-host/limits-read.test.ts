@@ -9,19 +9,24 @@ import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { spawnArguments } from './agent-process'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { detectAgent, type DetectContext, type Detection, type LaunchSpec } from './catalog'
-import type { AgentConnection, AgentInit } from './connection'
+import type { AgentConnection, AgentInit, ConnectionHooks, SessionTarget } from './connection'
 import { Diagnostics } from './diagnostics'
 import type { ProcessDriver } from './driver'
 import { needsShell } from './find-command'
+import type { Projects } from './projects'
 import { TextRing } from './ring'
+import type { ScratchFolders } from './scratch'
+import { SessionManager, type SessionEvents } from './sessions'
 import { EnvironmentService } from './shell-env'
-import type { AgentsFile } from './storage'
+import { returnedFile, sessionsFile, type AgentsFile } from './storage'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
 import { tempFolder } from './testing/temp'
 
 const hosts: TestHost[] = []
+const managers: AgentManager[] = []
 
 afterEach(async () => {
+  for (const manager of managers.splice(0)) await manager.stopAll()
   for (const host of hosts.splice(0)) await host.stop()
 })
 
@@ -769,5 +774,396 @@ describe('Google Antigravity plan limits', () => {
         : runProgram.mock.calls[1]![0].env.HOME,
     ).toBe(workFolder)
     expect(runProgram.mock.calls[1]![0].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+  })
+
+  function makeStubConnection(initVersion = '1.5.20') {
+    const readyInit: AgentInit = {
+      protocolVersion: 1,
+      name: 'antigravity',
+      version: initVersion,
+      capabilities: {
+        loadSession: true,
+        listSessions: true,
+        resumeSession: true,
+        closeSession: true,
+        deleteSession: false,
+        forkSession: false,
+        forkAtMessage: false,
+        ownTitles: null,
+        logout: true,
+        steering: false,
+        mcpHttp: true,
+        mcpSse: true,
+        mcpStdio: true,
+        prompt: { image: true, audio: false, embeddedContext: true },
+      },
+      authMethods: [],
+      raw: {},
+    }
+    const targets = new Map<string, SessionTarget>()
+    let nextSid = 0
+    let resolvePrompt: (() => void) | null = null
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      isClosed: false,
+      initialize: async () => readyInit,
+      newSession: async () => ({ sessionId: `acp-${++nextSid}`, config: [] }),
+      setConfigOption: async () => [],
+      closeSession: async () => {},
+      prompt: async () => {
+        await new Promise<void>((resolve) => {
+          resolvePrompt = resolve
+        })
+        return { stopReason: 'end_turn' as const }
+      },
+      cancel: async () => {
+        resolvePrompt?.()
+      },
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      close: () => {},
+    } as unknown as AgentConnection
+    return {
+      connection,
+      targets,
+      finishPrompt: () => {
+        const done = resolvePrompt
+        resolvePrompt = null
+        done?.()
+      },
+    }
+  }
+
+  async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+
+  it('defers background agy -p /usage polling while busy, preserves readings, and flushes once idle', async () => {
+    const stub = makeStubConnection()
+    const { agents, runProgram } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      timings: { limitsMs: 10, limitsBackgroundMs: 35 },
+      drivers: { acp: { kind: 'process', connect: () => stub.connection } },
+      launcher: { launch: () => runningAgent() },
+    })
+    managers.push(agents)
+
+    let busy = 1
+    agents.hooks = {
+      ...agents.hooks,
+      liveSessions: (id) => (id === 'antigravity' ? 1 : 0),
+      activeSessions: (id) => (id === 'antigravity' ? 1 : 0),
+      busySessions: (id) => (id === 'antigravity' ? busy : 0),
+    }
+
+    const existingLimit = {
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 30,
+      resetsAt: Date.now() + 3_600_000,
+      state: 'ok' as const,
+      observedAt: Date.now() - 120_000,
+    }
+    agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: { kind: 'account', label: 'Google AI Pro', email: null },
+          limits: [existingLimit],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    await agents.ensureReady('antigravity')
+    agents.startLimitReads()
+
+    // Wait across multiple background intervals while the session stays busy.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(runProgram).not.toHaveBeenCalled()
+    expect(agents.status('antigravity').limits).toEqual([existingLimit])
+    expect(agents.status('antigravity').limitsError).toBeUndefined()
+
+    // Once all sessions become idle, the deferred refresh flushes automatically.
+    busy = 0
+    agents.sessionActivityChanged('antigravity')
+    await waitFor(() => runProgram.mock.calls.length >= 1)
+    expect(runProgram.mock.calls[0]![0].args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(agents.status('antigravity').limits.map((l) => l.window)).toEqual([
+      'five_hour_gemini_models',
+      'seven_day_claude_and_gpt_models',
+    ])
+  })
+
+  it('keeps polling idle isolated accounts without cross-blocking when another account is busy', async () => {
+    const defaultStub = makeStubConnection()
+    const workStub = makeStubConnection()
+    const { agents, runProgram, workFolder } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      writeWorkToken: true,
+      timings: { limitsMs: 10, limitsBackgroundMs: 35 },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: (_transport, { home }) =>
+            home === workFolder ? workStub.connection : defaultStub.connection,
+        },
+      },
+      launcher: { launch: () => runningAgent() },
+    })
+    managers.push(agents)
+
+    let defaultBusy = 1
+    agents.hooks = {
+      ...agents.hooks,
+      liveSessions: () => 1,
+      activeSessions: () => 1,
+      busySessions: (id) => (id === 'antigravity' ? defaultBusy : 0),
+    }
+
+    await agents.ensureReady('antigravity')
+    await agents.ensureReady('antigravity~work')
+    agents.startLimitReads()
+
+    // The idle isolated account polls normally while the busy default account is deferred.
+    await waitFor(() => runProgram.mock.calls.length >= 1)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const calledHomes = runProgram.mock.calls.map(([opts]) =>
+      process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME,
+    )
+    expect(calledHomes.every((home) => home === workFolder)).toBe(true)
+
+    // Releasing the busy default account flushes only its deferred read.
+    defaultBusy = 0
+    agents.sessionActivityChanged('antigravity')
+    await waitFor(() =>
+      runProgram.mock.calls.some(
+        ([opts]) =>
+          (process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME) !== workFolder,
+      ),
+    )
+  })
+
+  it('still honors explicit force: true refreshes while busy and clears deferred state', async () => {
+    const { agents, runProgram } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      timings: { limitsMs: 60_000 },
+    })
+    managers.push(agents)
+
+    let busy = 1
+    agents.hooks = {
+      ...agents.hooks,
+      busySessions: () => busy,
+    }
+
+    // Non-forced read defers while busy.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).not.toHaveBeenCalled()
+
+    // Explicit force: true still respects the user's manual refresh.
+    await agents.refreshLimits('antigravity', { force: true })
+    expect(runProgram).toHaveBeenCalledTimes(1)
+
+    // Becoming idle inside the cooldown window does not trigger a redundant read.
+    busy = 0
+    agents.sessionActivityChanged('antigravity')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(runProgram).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips background agy -p /usage during running turns, approvals, background tasks, and subagents via SessionManager', async () => {
+    const stub = makeStubConnection()
+    const captured: { hooks: ConnectionHooks | null } = { hooks: null }
+    const { agents, runProgram, root } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      timings: { limitsMs: 10, limitsBackgroundMs: 35 },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: (_transport, { hooks }) => {
+            captured.hooks = hooks
+            return stub.connection
+          },
+        },
+      },
+      launcher: { launch: () => runningAgent() },
+    })
+    managers.push(agents)
+
+    const repo = path.join(root, 'repo')
+    await mkdir(repo, { recursive: true })
+    const log = () => {}
+    const sessions = new SessionManager({
+      platform: process.platform === 'win32' ? 'win32' : process.platform,
+      agents,
+      projects: {
+        list: () => [{ path: repo, name: 'repo' }],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(root, log),
+      returned: returnedFile(root, log),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(root, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () => ({ startModes: {}, promptSuggestions: false, sessionTitles: false }) as never,
+      timings: {
+        flushMs: 5,
+        releaseHiddenMs: 60_000,
+        releaseShownMs: 60_000,
+        releaseUnusedMs: 60_000,
+      },
+    })
+    await sessions.load()
+
+    try {
+      const created = await sessions.create({ agentId: 'antigravity', projectPath: repo })
+      await waitFor(() => sessions.summary(created.id).status === 'ready')
+      const acpId = [...stub.targets.keys()][0]!
+      const target = stub.targets.get(acpId)!
+
+      // 1. Start a running turn: background polling must skip `agy -p /usage`.
+      await sessions.prompt(created.id, [{ type: 'text', text: 'long turn' }])
+      await waitFor(() => sessions.summary(created.id).status === 'running')
+      expect(captured.hooks?.isBusy?.()).toBe(true)
+
+      agents.startLimitReads()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // 2. Enter awaiting_permission while the turn is active: still busy and skipped.
+      const permAbort = new AbortController()
+      const permPromise = target.requestPermission(
+        {
+          toolCallId: 'tool-1',
+          toolEntryId: 'tool-1',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  id: 'tool-1',
+                  kind: 'tool',
+                  title: 'Run command',
+                  toolKind: 'execute',
+                  status: 'in_progress',
+                  locations: [],
+                  content: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+        },
+        permAbort.signal,
+      )
+      await waitFor(() => sessions.summary(created.id).status === 'awaiting_permission')
+      expect(agents.hooks.busySessions?.('antigravity')).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // 3. Register an active background task before answering permission and ending the turn.
+      target.apply({
+        patches: [],
+        effects: [
+          { kind: 'backgroundRunning', running: true, listed: true },
+          {
+            kind: 'tasks',
+            tasks: [
+              {
+                id: 'bg-1',
+                kind: 'shell',
+                title: 'dev server',
+                status: 'running',
+                startedAt: 1,
+                endedAt: null,
+                summary: null,
+              },
+            ],
+          },
+        ],
+      })
+      permAbort.abort()
+      await permPromise.catch(() => {})
+      stub.finishPrompt()
+      await waitFor(() => sessions.summary(created.id).status === 'ready')
+
+      // Still busy because the background command is running: must NOT flush yet.
+      expect(agents.hooks.busySessions?.('antigravity')).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 90))
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // 4. Register a running subagent while clearing the background shell task and backgroundRunning.
+      target.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: 'sub-1',
+            description: 'Background helper',
+            state: { kind: 'running' },
+          },
+          { kind: 'backgroundRunning', running: false, listed: false },
+          {
+            kind: 'tasks',
+            tasks: [
+              {
+                id: 'bg-1',
+                kind: 'shell',
+                title: 'dev server',
+                status: 'completed',
+                startedAt: 1,
+                endedAt: 2,
+                summary: null,
+              },
+            ],
+          },
+        ],
+      })
+      expect(agents.hooks.busySessions?.('antigravity')).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 90))
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // 5. Complete the subagent: session is now fully idle -> flushes!
+      target.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: 'sub-1',
+            description: 'Background helper',
+            state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+          },
+        ],
+      })
+      expect(agents.hooks.busySessions?.('antigravity')).toBe(0)
+      expect(captured.hooks?.isBusy?.()).toBe(false)
+
+      await waitFor(() => runProgram.mock.calls.length >= 1)
+      expect(runProgram.mock.calls[0]![0].args).toEqual(['-p', '/usage', '--output-format', 'json'])
+
+      // 6. While the connected session remains idle, subsequent background polls run normally.
+      const beforeNextPoll = runProgram.mock.calls.length
+      await waitFor(() => runProgram.mock.calls.length > beforeNextPoll)
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+    }
   })
 })

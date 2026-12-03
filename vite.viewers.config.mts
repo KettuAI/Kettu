@@ -30,6 +30,7 @@ export default defineConfig({
       input: {
         document: source('src/renderer/src/viewers/document/main.tsx'),
         slides: source('src/renderer/src/viewers/slides/main.tsx'),
+        sheet: source('src/renderer/src/viewers/sheet/main.tsx'),
       },
       output: {
         entryFileNames: '[name].js',

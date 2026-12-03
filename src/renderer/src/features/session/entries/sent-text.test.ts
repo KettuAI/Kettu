@@ -629,4 +629,62 @@ describe('UserContentView integration', () => {
       expect(html).toContain('min-w-0 truncate')
     }
   })
+
+  it('resolves empty and nested empty project folders as folder chips in projectOf and UserContentView (#3559)', async () => {
+    const { UserContentView } = await import('./user-content')
+    const { ProjectPathContext } = await import('@renderer/features/files/file-refs')
+    const { useFilesStore } = await import('@renderer/stores/files')
+    const { projectOf } = await import('../composer/prompt-chips')
+    const projectPath = '/repo/empty-folders'
+    const paths = ['src/index.ts']
+    const known = new Set(paths)
+    const initialFolders = ['empty']
+    const updatedFolders = ['empty', 'a/b']
+
+    // Verify `projectOf` caches per `(paths, folders)` and refreshes when `folders` changes.
+    const setsFirst = projectOf(paths, known, initialFolders)
+    expect(projectOf(paths, known, initialFolders)).toBe(setsFirst)
+    expect(setsFirst.folders.has('empty/')).toBe(true)
+    expect(setsFirst.folders.has('a/')).toBe(false)
+
+    const setsUpdated = projectOf(paths, known, updatedFolders)
+    expect(setsUpdated).not.toBe(setsFirst)
+    expect(projectOf(paths, known, updatedFolders)).toBe(setsUpdated)
+    expect([...setsUpdated.folders]).toEqual(['a/', 'a/b/', 'empty/', 'src/'])
+
+    useFilesStore.setState((s) => ({
+      byProject: {
+        ...s.byProject,
+        [projectPath]: {
+          paths,
+          folders: updatedFolders,
+          ignored: [],
+          ignoredFolders: [],
+          known,
+          truncated: false,
+          error: null,
+        },
+      },
+    }))
+    try {
+      const html = renderToStaticMarkup(
+        createElement(
+          ProjectPathContext.Provider,
+          { value: projectPath },
+          createElement(UserContentView, {
+            content: [{ type: 'text', text: 'Inspect @empty and @a/ and @a/b' }],
+          }),
+        ),
+      )
+      expect(html.match(/data-chip="folder"/g)).toHaveLength(3)
+      expect(html).toContain('empty/')
+      expect(html).toContain('a/')
+      expect(html).toContain('a/b/')
+      expect(html).toContain('<span class="sr-only">@empty</span>')
+      expect(html).toContain('<span class="sr-only">@a/</span>')
+      expect(html).toContain('<span class="sr-only">@a/b</span>')
+    } finally {
+      useFilesStore.setState({ byProject: {} })
+    }
+  })
 })

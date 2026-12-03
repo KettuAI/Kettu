@@ -195,6 +195,47 @@
 .aps-pill__dot {
   background: var(--focus);
 }
+.aps-pill__row {
+  display: contents;
+}
+/* A change newer versions followed: its line under the pill's row. */
+.aps-pill[data-later] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 14px;
+}
+.aps-pill[data-later] .aps-pill__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 4px 4px 4px 12px;
+}
+.aps-pill__later {
+  margin-top: -3px;
+  padding: 0 14px 9px 24px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: normal;
+}
+.aps-pill__then {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+  border-radius: 4px;
+}
+.aps-pill__then:hover {
+  text-decoration-color: currentColor;
+}
+.aps-pill__then:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .aps-sheet,

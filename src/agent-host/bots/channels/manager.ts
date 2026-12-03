@@ -82,6 +82,8 @@ export interface BotChannelManagerDeps {
   onStatusCommand: (botId: string) => string
   /** Stops running work on this thread/Bot for `/stop`. */
   onStopCommand: (botId: string, threadId: string | null) => Promise<string>
+  /** Archives the Bot's main chat and starts a fresh topic for `/new`. */
+  onNewTopicCommand: (botId: string) => Promise<void>
   onChannelsChanged: (channels: BotChannelView[]) => void
   log: LogFn
   now?: () => number
@@ -735,6 +737,23 @@ export class BotChannelManager {
       await this.sendReply(replyBase(targetBot.id), {
         title: `${targetBot.name} · Stopped`,
         body: stopText,
+        status: 'done',
+      })
+      return { accepted: true, action: 'command', botId: targetBot.id }
+    }
+    if ((cmd ?? parseChannelCommand(cleanedText))?.kind === 'new') {
+      // Only a paired owner's direct chat reaches the main chat, so only it may start a new topic.
+      if (!isDirect || !usesPairing) {
+        await this.sendReply(replyBase(targetBot.id), {
+          body: '/new starts a new topic in a direct chat with the Bot.',
+          status: 'failed',
+        })
+        return { accepted: false, action: 'command', botId: targetBot.id }
+      }
+      await this.deps.onNewTopicCommand(targetBot.id)
+      await this.sendReply(replyBase(targetBot.id), {
+        title: `${targetBot.name} · New topic`,
+        body: 'Started a new topic. Earlier topics stay in Kettu.',
         status: 'done',
       })
       return { accepted: true, action: 'command', botId: targetBot.id }

@@ -93,6 +93,7 @@ import {
   artifactKind,
   filterArtifacts,
   groupArtifacts,
+  isUnseen,
   NO_PROJECT,
   projectsOf,
   type ArtifactArrange,
@@ -143,17 +144,6 @@ function VersionTime({ artifact }: { artifact: ArtifactSummary }) {
     <span>
       {t('card.when', { version: artifact.version, time: longAgo(artifact.updatedAt, now) })}
     </span>
-  )
-}
-
-/** Changed since the owner last opened it, on a host that keeps that; never while being written. */
-function isUnseen(artifact: ArtifactSummary): boolean {
-  const seen = artifact.seen
-  return (
-    seen !== undefined &&
-    artifact.deletedAt === null &&
-    artifact.editing.length === 0 &&
-    (seen === null || seen < artifact.version)
   )
 }
 

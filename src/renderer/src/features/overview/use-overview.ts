@@ -11,11 +11,26 @@ export function useOverviewRows(): OverviewRow[] {
   return useMemo(() => overviewRows(tasks, liveTree(byId)), [tasks, byId])
 }
 
-/** What is for the user: ready to take, or waiting for an answer. */
+let counted: { tasks: object; byId: object; count: number } | null = null
+
+function overviewCount(
+  tasks: Parameters<typeof overviewRows>[0],
+  byId: Parameters<typeof liveTree>[0],
+): number {
+  if (counted?.tasks !== tasks || counted.byId !== byId) {
+    const counts = countByState(overviewRows(tasks, liveTree(byId)))
+    counted = { tasks, byId, count: counts.ready + counts.you }
+  }
+  return counted.count
+}
+
+/**
+ * What is for the user: ready to take, or waiting for an answer. The sidebar's frame shows it, so
+ * it is worked out in the selector and the frame renders only when the number changes.
+ */
 export function useOverviewCount(): number {
-  const rows = useOverviewRows()
-  const counts = countByState(rows)
-  return counts.ready + counts.you
+  const tasks = useTasksStore((s) => s.summaries)
+  return useSessionsStore((s) => overviewCount(tasks, s.byId))
 }
 
 export type OverviewView = 'inbox' | 'flow' | 'timeline'

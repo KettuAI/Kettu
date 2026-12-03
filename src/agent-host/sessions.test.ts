@@ -5443,11 +5443,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         agentId: 'claude-code',
         model: null,
         effort: null,
-        authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
-        unassignedTargetPolicy: 'ask',
-        targetMode: 'local',
-        targets: [],
-        scope: { level: 'edit', web: true },
+        grants: [{ kind: 'computer', hostId: null, level: 'write' }],
         limits: {
           maxConcurrent: 3,
           maxDaily: 50,
@@ -5539,6 +5535,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     )
     await expect(asked!.answer).resolves.toEqual({
       decision: 'allow_permanent',
+      level: 'read',
       projectMode: 'selected_projects',
       projectPaths: ['/srv/api'],
     })
@@ -5695,11 +5692,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
       avatar: { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const },
       model: null,
       effort: null,
-      authorizedHosts: [{ hostId: null, projectMode: 'all_projects' as const, projects: [] }],
-      unassignedTargetPolicy: 'ask' as const,
-      targetMode: 'local' as const,
-      targets: [],
-      scope: { level: 'edit' as const, web: true },
+      grants: [{ kind: 'computer' as const, hostId: null, level: 'write' as const }],
       limits: {
         maxConcurrent: 3,
         maxDaily: 50,
@@ -5998,8 +5991,14 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
 
     const storedOutline = await sessions.outline('bot-legacy-session')
     expect(storedOutline.entries).toEqual([
-      { pos: 0, entryId: 'e:1', text: 'Check mobile history', title: null },
-      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null },
+      {
+        pos: 0,
+        entryId: 'e:1',
+        text: 'Check mobile history',
+        title: null,
+        body: 'Check mobile history',
+      },
+      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null, body: 'notes.md' },
     ])
 
     // Live-revived session also serves sanitized entries and outline.
@@ -6010,8 +6009,14 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     ])
     const liveOutline = await sessions.outline('bot-legacy-session')
     expect(liveOutline.entries).toEqual([
-      { pos: 0, entryId: 'e:1', text: 'Check mobile history', title: null },
-      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null },
+      {
+        pos: 0,
+        entryId: 'e:1',
+        text: 'Check mobile history',
+        title: null,
+        body: 'Check mobile history',
+      },
+      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null, body: 'notes.md' },
     ])
 
     // Even when a custom/mock ThreadStore returns raw unsanitized legacy entries, SessionManager strips them.
@@ -6064,7 +6069,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     ])
     const rawOutline = await rawSessions.outline('bot-legacy-session')
     expect(rawOutline.entries).toEqual([
-      { pos: 0, entryId: 'e:1', text: 'From raw store', title: null },
+      { pos: 0, entryId: 'e:1', text: 'From raw store', title: null, body: 'From raw store' },
     ])
 
     db.close()
@@ -9493,7 +9498,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     db.close()
   })
 
-  it('grants ownerPermissionMode to main-origin bot_work (and its local child) while locking external channel bot_work to scope', async () => {
+  it('runs main-origin bot_work at a full grant (and its local child) while capping external channel bot_work below full', async () => {
     const repo = path.join(dir, 'repo-bot-perm')
     await mkdir(repo, { recursive: true })
     const { sessions, optionsStore, db } = await createMultiHarnessFixture()
@@ -9504,8 +9509,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       model: null,
       prompt: 'owner bot dispatch',
       title: 'Owner Work',
-      scope: { level: 'edit', web: false },
-      permissionMode: 'full-access',
+      level: 'full',
       mode: 'bypassPermissions',
       worktree: false,
       bot: {
@@ -9532,15 +9536,14 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       expect((await sessions.toolMode(ownerChild))?.id).toBe('agent-full-access'),
     )
 
-    // External channel bot_work must ignore permissionMode & mode and stay locked to scope.
+    // External channel bot_work never reaches full access and ignores the requested mode.
     const externalWork = await sessions.createBotWorkSession({
       projectPath: repo,
       agentId: 'claude-code',
       model: null,
       prompt: 'external channel dispatch',
       title: 'Channel Work',
-      scope: { level: 'read', web: false },
-      permissionMode: 'full-access',
+      level: 'full',
       mode: 'bypassPermissions',
       worktree: false,
       bot: {
@@ -9575,7 +9578,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
 })
 
 describe('stop_session cascade teardown (#3505)', () => {
-  async function setupStopHarness(name: string) {
+  async function setupStopHarness(name: string, settings?: Record<string, unknown>) {
     const repo = path.join(dir, name)
     await mkdir(repo, { recursive: true })
 
@@ -9678,6 +9681,7 @@ describe('stop_session cascade teardown (#3505)', () => {
           sessionsChanged: () => {},
           restoreConfig: (_agentId: string, config: unknown) => config,
         },
+        ...(settings ? { settings } : {}),
       },
     )
     await sessions.load()
@@ -10051,6 +10055,114 @@ describe('stop_session cascade teardown (#3505)', () => {
     })
     const secondText = second.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
     expect(secondText).toContain('was already idle')
+  })
+
+  describe("a Bot work session's work is done only once what it started stopped (#3692)", () => {
+    const botRef = {
+      botId: 'bot-1',
+      role: 'work' as const,
+      requestId: 'req-1',
+      homeHostId: null,
+      botName: 'Ops',
+      botHandle: 'ops',
+      sourceKind: 'main' as const,
+    }
+
+    it('stays pending while its started session runs, until that session reported back', async () => {
+      const fx = await setupStopHarness('repo-bot-done-rule', {
+        startedSessions: { working: 3, daily: 10, reports: 10 },
+      })
+      const work = await fx.sessions.createBotWorkSession({
+        projectPath: fx.repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Ship the feature',
+        title: 'Bot work',
+        level: 'full',
+        worktree: false,
+        bot: botRef,
+      })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      const workAcp = [...fx.activePrompts.keys()][0]!
+
+      const childId = await fx.sessions.startFromTool(work.sessionId, {
+        prompt: 'Write the tests',
+        options: {},
+        report: true,
+      })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(2))
+      const childAcp = [...fx.activePrompts.keys()].find((id) => id !== workAcp)!
+
+      // The work session's own turn ends while the session it started still runs.
+      fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(workAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(fx.sessions.summary(work.sessionId).workPending).toBe(true)
+
+      // The started session ends: its report wakes the work session, which is not done meanwhile.
+      fx.activePrompts.get(childAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(childAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(childId).status).toBe('ready'))
+      await vi.waitFor(() => expect(fx.activePrompts.has(workAcp)).toBe(true))
+      const woken = fx.sessions.summary(work.sessionId)
+      expect(woken.status === 'running' || woken.workPending === true).toBe(true)
+
+      fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(workAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined()
+    })
+
+    it('stays pending while its subagents run', async () => {
+      const fx = await setupStopHarness('repo-bot-done-subagents')
+      const work = await fx.sessions.createBotWorkSession({
+        projectPath: fx.repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Review the change',
+        title: 'Bot review',
+        level: 'full',
+        worktree: false,
+        bot: botRef,
+      })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      const workAcp = [...fx.activePrompts.keys()][0]!
+      const target = fx.targets.get(workAcp)!
+      const subagent = (state: unknown) =>
+        target.apply({
+          patches: [],
+          effects: [
+            {
+              kind: 'subagent',
+              sessionId: 'review-sub',
+              title: 'Reviewer',
+              description: 'Reads the diff',
+              canCancel: true,
+              state,
+            } as never,
+          ],
+        })
+      subagent({ kind: 'running' })
+
+      fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(workAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(fx.sessions.summary(work.sessionId).workPending).toBe(true)
+
+      subagent({ kind: 'idle', stopReason: 'end_turn', error: null, tokens: null })
+      await vi.waitFor(() =>
+        expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined(),
+      )
+    })
+
+    it('never marks a session outside a Bot', async () => {
+      const fx = await setupStopHarness('repo-bot-done-plain')
+      const plain = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
+      await fx.sessions.open(plain.id)
+      await fx.sessions.startFromTool(plain.id, { prompt: 'Side task', options: {}, report: false })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      expect(fx.sessions.summary(plain.id).workPending).toBeUndefined()
+    })
   })
 })
 
@@ -10757,7 +10869,7 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
       model: null,
       prompt: 'Summarize notes',
       title: 'Notes summary',
-      scope: { level: 'read', web: false },
+      level: 'read',
       worktree: false,
       registerProject: false,
       bot: {

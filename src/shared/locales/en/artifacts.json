@@ -5,19 +5,22 @@
       "document": "Document",
       "slides": "Slides",
       "web": "Page",
-      "canvas": "Canvas"
+      "canvas": "Canvas",
+      "sheet": "Sheet"
     },
     "kindsPlural": {
       "document": "Documents",
       "slides": "Slide decks",
       "web": "Pages",
-      "canvas": "Canvases"
+      "canvas": "Canvases",
+      "sheet": "Sheets"
     },
     "askLine": {
       "document": "Make a document artifact: ",
       "slides": "Make a slide deck artifact: ",
       "web": "Make a web page artifact: ",
-      "canvas": "Make a canvas artifact with several pages: "
+      "canvas": "Make a canvas artifact with several pages: ",
+      "sheet": "Make a spreadsheet artifact: "
     },
     "filterMenu": "Filter: {{value}}",
     "agent": "Agent",
@@ -38,11 +41,11 @@
     "errorDescription": "{{error}} Your artifacts are safe on this computer.",
     "errorDescription_web": "{{error}} Your artifacts are safe on {{host}}.",
     "imported": "Imported",
-    "import": "Import an HTML file or folder",
-    "importEllipsis": "Import an HTML file or folder…",
+    "import": "Import a file or folder",
+    "importEllipsis": "Import a file or folder…",
     "importWhat": "Import",
     "importKind": {
-      "file": "An HTML file",
+      "file": "An HTML, Excel, CSV or PowerPoint file",
       "folder": "A folder with index.html"
     },
     "importInto": "Import into",
@@ -110,6 +113,10 @@
       "canvas": {
         "name": "Canvas",
         "line": "Screens and flows side by side"
+      },
+      "sheet": {
+        "name": "Spreadsheet",
+        "line": "A table of numbers, with formulas"
       }
     },
     "importLine": "Or bring in a page you already have",
@@ -157,7 +164,9 @@
       "docx": "Export as Word…",
       "md": "Export as Markdown…",
       "pptx": "Export as PowerPoint…",
-      "pdf": "Export as PDF…"
+      "pdf": "Export as PDF…",
+      "xlsx": "Export as Excel…",
+      "csv": "Export as CSV…"
     },
     "rename": "Rename…",
     "versionHistory": "Version history",
@@ -172,7 +181,8 @@
     "exported": "Exported “{{title}}”",
     "exportFailed": "Could not export “{{title}}”: {{error}}",
     "deleted": "Moved “{{title}}” to Recently deleted",
-    "undo": "Undo"
+    "undo": "Undo",
+    "reference": "Reference in message"
   },
   "dialog": {
     "renameTitle": "Rename artifact",
@@ -274,7 +284,8 @@
       "canvas": "Couldn't open this canvas",
       "web": "Couldn't open this page",
       "document": "Couldn't open this document",
-      "slides": "Couldn't open this deck"
+      "slides": "Couldn't open this deck",
+      "sheet": "Couldn't open this sheet"
     },
     "openVersion": "Open v{{version}}",
     "repair": "Ask {{agent}} to repair it",
@@ -286,7 +297,57 @@
     "noFramesHintAny": "Ask an agent to add the first screens.",
     "keptUntilSaved": "Your change is kept here until it saves.",
     "leaveUnsaved": "A change to this artifact wasn't saved. Leave anyway?",
-    "showAll": "Show all"
+    "showAll": "Show all",
+    "pill": {
+      "view": "Viewing",
+      "comment": "Commenting",
+      "edit": "Editing",
+      "open_one": "{{count}} open",
+      "open_other": "{{count}} open",
+      "notes": {
+        "canvas": {
+          "view": "Look around the pages and open a frame to read it.",
+          "comment": "Click anywhere on a frame to pin a comment.",
+          "edit": "Select, move and change elements. Every pause saves a version."
+        },
+        "web": {
+          "view": "Use the page as a visitor would: links, buttons and forms work.",
+          "comment": "Click anywhere on the page to pin a comment.",
+          "edit": "Select an element to change its text or style. Every pause saves a version."
+        },
+        "slides": {
+          "view": "Click through links and builds as the audience would.",
+          "comment": "Click anywhere on a slide to pin a comment.",
+          "edit": "Select, move and resize elements, type into text. Every pause saves a version."
+        },
+        "sheet": {
+          "view": "Select cells to read them and their formulas; nothing changes.",
+          "comment": "Click a cell or select a range to pin a comment.",
+          "edit": "Type into cells and formulas, format and sort. Every pause saves a version."
+        },
+        "document": {
+          "edit": "Type straight into the document. Every pause saves a version you can undo.",
+          "view": "Read without changing anything. Select text to comment or ask the agent.",
+          "comment": "Select text in either mode to comment on it."
+        }
+      }
+    },
+    "switcher": {
+      "label": "Switch artifact",
+      "inProject": "In this project",
+      "ask": {
+        "document": "Ask an agent for a new document…",
+        "slides": "Ask an agent for a new deck…",
+        "web": "Ask an agent for a new web page…",
+        "canvas": "Ask an agent for a new canvas…",
+        "sheet": "Ask an agent for a new spreadsheet…"
+      }
+    },
+    "files": {
+      "label": "Pages",
+      "count_one": "{{count}} file",
+      "count_other": "{{count}} files"
+    }
   },
   "sheet": {
     "before": "v{{version}} · before",
@@ -319,7 +380,47 @@
     },
     "previousChange": "Previous change",
     "nextChange": "Next change",
-    "changeAt": "{{number}} / {{count}}"
+    "changeAt": "{{number}} / {{count}}",
+    "changedAgain": "Changed again in v{{version}}",
+    "seeThen": "See v{{version}} as it was",
+    "tabs": "Sheets",
+    "addSheet": "Add sheet",
+    "sum": "Sum",
+    "average": "Average",
+    "count": "Count",
+    "address": "Cell",
+    "formula": "Formula",
+    "comment": "Comment",
+    "filter": "Filter",
+    "format": {
+      "label": "Number format",
+      "plain": "Plain",
+      "number": "Number",
+      "currency": "Currency",
+      "percent": "Percent"
+    },
+    "fill": {
+      "label": "Fill",
+      "yellow": "Yellow",
+      "green": "Green",
+      "blue": "Blue",
+      "red": "Red",
+      "gray": "Gray",
+      "none": "No fill"
+    },
+    "border": {
+      "label": "Borders",
+      "border-all": "All borders",
+      "border-outer": "Outside borders",
+      "border-bottom": "Bottom border",
+      "border-none": "No borders"
+    },
+    "bold": "Bold",
+    "italic": "Italic",
+    "merge": "Merge cells",
+    "sort": "Sort",
+    "sortAsc": "Sort A to Z",
+    "sortDesc": "Sort Z to A"
   },
   "canvas": {
     "role": "Canvas",
@@ -435,7 +536,6 @@
       "failed": "Something went wrong. Try again."
     },
     "button": "Share",
-    "buttonShared": "Shared",
     "autoFollows": "Follows the latest version automatically.",
     "autoSkipped": "Not published automatically.",
     "autoNotice": {
@@ -772,7 +872,9 @@
     "passages_one": "{{count}} passage changed",
     "passages_other": "{{count}} passages changed",
     "slides_one": "{{count}} slide changed",
-    "slides_other": "{{count}} slides changed"
+    "slides_other": "{{count}} slides changed",
+    "cells_one": "{{count}} cell changed",
+    "cells_other": "{{count}} cells changed"
   },
   "pages": {
     "title": "Pages",
@@ -843,6 +945,49 @@
       "refused": "This can’t be changed here",
       "retry": "Retry",
       "kept": "What you typed stays here until it saves."
+    },
+    "redo": "Redo",
+    "ask": "Ask",
+    "tools": "Writing tools",
+    "reading": "Reading tools",
+    "blockStyle": "Text style",
+    "lists": "Lists",
+    "more": "More",
+    "blocks": {
+      "paragraph": "Text",
+      "heading1": "Heading 1",
+      "heading2": "Heading 2",
+      "heading3": "Heading 3",
+      "quote": "Quote",
+      "codeBlock": "Code block",
+      "bulletList": "Bulleted list",
+      "orderedList": "Numbered list",
+      "taskList": "To-do list",
+      "table": "Table",
+      "rule": "Divider",
+      "callout": "Callout",
+      "math": "Formula",
+      "diagram": "Diagram"
+    },
+    "marks": {
+      "bold": "Bold",
+      "italic": "Italic",
+      "strike": "Strikethrough",
+      "code": "Inline code",
+      "link": "Link"
+    },
+    "byline": {
+      "you": "You"
+    },
+    "export": {
+      "button": "Export",
+      "title": "Export as",
+      "word": "Word document",
+      "pdf": "PDF",
+      "markdown": "Markdown",
+      "withPictures": ".md + images",
+      "copy": "Copy as Markdown",
+      "copied": "Copied as Markdown"
     }
   },
   "deck": {
@@ -904,5 +1049,63 @@
     "deleted": "This artifact was deleted. It can still be restored.",
     "erased": "This artifact no longer exists.",
     "placeGone": "This place is no longer in the latest version; the link opens the artifact."
+  },
+  "export": {
+    "powerpoint": "PowerPoint",
+    "excel": "Excel workbook",
+    "csv": "CSV",
+    "files": "Files",
+    "fileCount_one": "{{count}} file",
+    "fileCount_other": "{{count}} files"
+  },
+  "sideList": {
+    "scopeLabel": "Which artifacts to list",
+    "scope": {
+      "session": "This session",
+      "project": "This project",
+      "computer": "This computer",
+      "all": "All computers"
+    },
+    "search": "Search artifacts",
+    "meta": "v{{version}} · {{time}}",
+    "writing": "Writing",
+    "openInMain": "Open in main area",
+    "more": "More",
+    "date": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "earlierThisWeek": "Earlier this week",
+      "earlierThisMonth": "Earlier this month"
+    },
+    "offline": "Offline · seen {{time}} ago",
+    "offlineNever": "Offline",
+    "waitsForHost": "{{host}} is offline. Its artifacts open once it is back.",
+    "loading": "Loading artifacts…",
+    "noMatch": "No artifacts match “{{query}}”",
+    "empty": {
+      "session": {
+        "title": "No artifacts in this session yet",
+        "body": "What an agent makes here shows up in this list."
+      },
+      "project": {
+        "title": "No artifacts in this project yet",
+        "body": "What agents make in this project shows up in this list."
+      },
+      "computer": {
+        "title": "No artifacts on this computer yet",
+        "body": "What agents make on this computer shows up in this list."
+      },
+      "all": {
+        "title": "No artifacts yet",
+        "body": "What agents make on your computers shows up in this list."
+      }
+    },
+    "showProject": "Show this project’s {{count}}",
+    "pick": {
+      "title": "Pick artifacts to attach",
+      "cancel": "Cancel",
+      "attach": "Attach {{count}}",
+      "attachNone": "Attach"
+    }
   }
 }

@@ -2,6 +2,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import {
   BrowserIcon,
   BubbleChatQuestionIcon,
+  BulbIcon,
   ComputerIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
@@ -10,6 +11,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   ShapesIcon,
+  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -33,6 +35,7 @@ import { openSideChat } from '@renderer/stores/side-chat'
 import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  botOfPanel,
   isBoardFloatingNow,
   panelSession,
   openArtifactTab,
@@ -53,9 +56,12 @@ export type SurfaceRowId =
   | 'files'
   | 'git'
   | 'board'
+  | 'artifacts'
   | 'sideChat'
   | 'requests'
   | 'computer'
+  | 'botWork'
+  | 'botMemory'
 
 /** The icon of each kind, on its tab, in the list and on the bar. */
 export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
@@ -66,9 +72,12 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
+  artifacts: DashboardSquare02Icon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
+  botWork: Task01Icon,
+  botMemory: BulbIcon,
 }
 
 /**
@@ -76,12 +85,15 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
  * it has one of. The side chat has a shortcut of its own instead of a letter.
  */
 const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
+  { id: 'botWork', key: 'W', group: 1 },
+  { id: 'botMemory', key: 'M', group: 1 },
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
   { id: 'board', key: 'B', group: 1 },
+  { id: 'artifacts', key: 'A', group: 1 },
   { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
@@ -141,6 +153,8 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
+  // A Bot's page lists its work and memory too: before its main chat, and in it.
+  const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
     terminal: terminal ? null : 'terminal',
@@ -155,6 +169,7 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     files: null,
     git: null,
     board: sessionId ? null : 'firstMessage',
+    artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
     requests: !sessionId
       ? 'firstMessage'
@@ -162,9 +177,12 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         ? null
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
+    botWork: null,
+    botMemory: null,
   }
   return ROWS.filter(
     (row) =>
+      (bot || (row.id !== 'botWork' && row.id !== 'botMemory')) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
       !(boardFloating && row.id === 'board'),
   ).map((row) => ({

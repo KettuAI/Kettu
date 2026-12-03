@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
-  FlowIcon,
   GitBranchIcon,
   GitCommitIcon,
-  Message01Icon,
   PlayIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
@@ -163,7 +161,6 @@ import { applyRole, suggestedAgent, toggleRole, useRoleChoice } from './new-sess
 import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
-  chooseNewSessionMode,
   chooseWorkflowPermissionMode,
   resolveWorkflowSelection,
   taskStarted,
@@ -172,6 +169,7 @@ import {
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { WorkflowModelPicker } from './new-session/workflow-model-picker'
+import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
@@ -282,51 +280,9 @@ export function NewSessionView({
         )}
       </TopBar>
       <ColumnScroller className="flex flex-col pb-(--top-bar)">
-        <section className="ui-as-start" data-phase="start">
+        <section className="ui-as-start kettu-start" data-phase="start">
           <StartStyles />
-          {inWorkflowMode ? (
-            <h1 className="ui-as-start__title">{t('newSession.workflow.heroTitle')}</h1>
-          ) : (
-            <WelcomeHeading />
-          )}
-          {taskPathForMode && (
-            <div
-              role="tablist"
-              aria-label={t('newSession.workflow.modeSwitch')}
-              className="mb-3 inline-flex items-center gap-0.5 rounded-[10px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!inWorkflowMode}
-                onClick={() => chooseNewSessionMode(taskPathForMode, 'chat')}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[7.5px] px-3.5 text-meta transition-all',
-                  !inWorkflowMode
-                    ? 'bg-surface font-medium text-primary shadow-xs'
-                    : 'text-secondary hover:text-primary',
-                )}
-              >
-                <Glyph icon={Message01Icon} size={13} />
-                <span>{t('newSession.workflow.chat')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={inWorkflowMode}
-                onClick={() => chooseNewSessionMode(taskPathForMode, 'workflow')}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[7.5px] px-3.5 text-meta transition-all',
-                  inWorkflowMode
-                    ? 'bg-surface font-medium text-primary shadow-xs'
-                    : 'text-secondary hover:text-primary',
-                )}
-              >
-                <Glyph icon={FlowIcon} size={13} />
-                <span>{t('newSession.workflow.label')}</span>
-              </button>
-            </div>
-          )}
+          <WelcomeHeading />
           <DraftComposer
             paneId={paneId}
             agentId={agentId}
@@ -1072,7 +1028,7 @@ function DraftComposer({
                     disabled={!canSend}
                     onClick={() => void send()}
                     className={cn(
-                      'inline-flex h-7.5 items-center gap-1.5 rounded-full px-3 text-meta font-medium transition-colors',
+                      'kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full text-meta font-medium transition-colors',
                       canSend
                         ? 'bg-(--control-on-tint) text-(--control-on) hover:bg-[color-mix(in_srgb,var(--control-on)_14%,transparent)]'
                         : 'bg-subtle text-tertiary opacity-60',
@@ -1180,6 +1136,17 @@ function DraftComposer({
                   !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
                 )}
               </span>
+              {!parent && (
+                <ModeSwitch
+                  taskPath={taskPath}
+                  mode={sessionMode}
+                  blocked={
+                    folderMissing
+                      ? t('newSession.missingLine')
+                      : t('newSession.workflow.needsProject')
+                  }
+                />
+              )}
             </div>
           }
         />

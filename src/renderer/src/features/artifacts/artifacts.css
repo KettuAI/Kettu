@@ -145,6 +145,10 @@
 .k-arts__make-mark[data-kind='slides'] {
   --k-mark: var(--kind-slides);
 }
+[data-kind='sheet'] > .k-arts__make-mark,
+.k-arts__make-mark[data-kind='sheet'] {
+  --k-mark: var(--kind-sheet);
+}
 .k-arts__make-text {
   display: grid;
   min-width: 0;

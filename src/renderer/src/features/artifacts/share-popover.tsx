@@ -545,11 +545,15 @@ function ShareButtonBody({
                   />
                 }
               >
-                {compact ? null : published ? t('share.buttonShared') : t('share.button')}
+                {compact
+                  ? null
+                  : // Only who can open it is worth a word; a private page reads as Share.
+                    published && published.access !== 'private'
+                    ? t(`share.access.${published.access}`)
+                    : t('share.button')}
               </TooltipTrigger>
               <TooltipContent>{t('share.open')}</TooltipContent>
             </Tooltip>
-            {published && <span aria-hidden className="k-share__dot" />}
           </>
         )}
         <Popover open={open} onClose={close} align="end" className="ui-as-menu k-share__pop">

@@ -35,6 +35,7 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import type { FileSearch } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
@@ -150,31 +151,52 @@ export default function FilesPanel(props: FilesPanelProps) {
   return <FilesWorkspace key={`${props.panel}\0${props.projectPath}`} {...props} />
 }
 
+const turnPathKeys = new WeakMap<ThreadState, Map<string, string>>()
+
+/**
+ * The paths of `turnPaths`, each ended by a NUL, kept for each version of the thread: the store
+ * changes on every patch of any session, and the pane renders only when the paths do.
+ */
+function turnPathsKey(replica: ThreadState | null | undefined, projectPath: string): string {
+  if (!replica || replica.order.length === 0) return ''
+  let byProject = turnPathKeys.get(replica)
+  if (!byProject) turnPathKeys.set(replica, (byProject = new Map()))
+  let key = byProject.get(projectPath)
+  if (key === undefined) {
+    key = [...turnPaths(replica, projectPath)].map((path) => `${path}\0`).join('')
+    byProject.set(projectPath, key)
+  }
+  return key
+}
+
+function turnPaths(replica: ThreadState, projectPath: string): Set<string> {
+  const entries = replica.order.map((id) => replica.byId[id])
+  // Walk back to the last user prompt so "This turn" focuses on the latest agent work.
+  let start = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]?.kind === 'user') {
+      start = i
+      break
+    }
+  }
+  const touched = turnChanges(entries.slice(start))
+  const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`
+  const paths = new Set<string>()
+  for (const item of touched) {
+    if (item.deleted) continue
+    const normalized = item.path.replace(/\\/g, '/')
+    if (normalized.startsWith(prefix)) paths.add(normalized.slice(prefix.length))
+    else if (!normalized.startsWith('/')) paths.add(normalized)
+  }
+  return paths
+}
+
 /** Paths touched by the agent in the latest turn of `sessionId`, relative to `projectPath`. */
 function useAgentTurnPaths(sessionId: string | null, projectPath: string): ReadonlySet<string> {
-  const replica = useThreadsStore((s) => (sessionId ? s.replicas[sessionId]?.state : undefined))
-  return useMemo(() => {
-    if (!replica || replica.order.length === 0) return new Set<string>()
-    const entries = replica.order.map((id) => replica.byId[id])
-    // Walk back to the last user prompt so "This turn" focuses on the latest agent work.
-    let start = 0
-    for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i]?.kind === 'user') {
-        start = i
-        break
-      }
-    }
-    const touched = turnChanges(entries.slice(start))
-    const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`
-    const paths = new Set<string>()
-    for (const item of touched) {
-      if (item.deleted) continue
-      const normalized = item.path.replace(/\\/g, '/')
-      if (normalized.startsWith(prefix)) paths.add(normalized.slice(prefix.length))
-      else if (!normalized.startsWith('/')) paths.add(normalized)
-    }
-    return paths
-  }, [replica, projectPath])
+  const key = useThreadsStore((s) =>
+    turnPathsKey(sessionId ? s.replicas[sessionId]?.state : undefined, projectPath),
+  )
+  return useMemo(() => new Set(key ? key.slice(0, -1).split('\0') : []), [key])
 }
 
 function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
