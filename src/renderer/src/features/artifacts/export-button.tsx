@@ -33,6 +33,7 @@ import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
+import { saveBack, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
 
 const FORMATS = {
@@ -151,23 +152,13 @@ export function ArtifactExport({
         : project
           ? basename(project)
           : undefined
-      const write = (sync: boolean): void => {
-        if (officeFile.ask) {
-          askArtifactDialog({ kind: 'saveBack', id, version, file: officeFile, sync })
-          return
-        }
-        void host('artifacts.saveBack', { id, version, sync }).then(
-          ({ path }) => toast(t(sync ? 'saveBack.syncing' : 'saveBack.saved', { path })),
-          (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
-        )
-      }
       items.push(
         {
           label: t('saveBack.menu', { file }),
           icon: FolderExportIcon,
           shortcut: folder,
           divider: true,
-          onSelect: () => write(officeFile.sync),
+          onSelect: () => saveBack(id, version, officeFile, officeFile.sync),
         },
         {
           label: t('saveBack.sync'),
@@ -175,11 +166,8 @@ export function ArtifactExport({
           checked: officeFile.sync,
           onSelect: () =>
             officeFile.sync
-              ? void host('artifacts.stopSync', { id }).then(
-                  () => toast(t('saveBack.stopped', { path: officeFile.path })),
-                  (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
-                )
-              : write(true),
+              ? stopSaveBackSync(id, officeFile)
+              : saveBack(id, version, officeFile, true),
         },
       )
     }

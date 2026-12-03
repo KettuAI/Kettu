@@ -102,7 +102,7 @@ export function OfficeOpenBar({
           <div className="kp-office__head">
             {mark(22)}
             <div>
-              <b>{t('office.title', { file, kind: kindName })}</b>
+              <b>{t('office.title', { file, kind: t(`office.kindTitle.${kind}`) })}</b>
               <span>{t('office.lead')}</span>
             </div>
           </div>
@@ -127,7 +127,7 @@ export function OfficeOpenBar({
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'ask', label: t('office.ask', { file }) },
+              { value: 'ask', label: t('office.ask') },
               { value: 'sync', label: t('office.sync') },
             ]}
           />

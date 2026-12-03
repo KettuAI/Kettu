@@ -373,13 +373,18 @@
       "csv": "Formulas and styles you add are saved as plain values"
     },
     "whenSaving": "When you save it",
-    "ask": "Ask before writing to {{file}}",
+    "ask": "Ask before writing",
     "sync": "Keep the file in sync",
     "already": "Already open as “{{title}}”.",
     "openExisting": "Open it",
     "openAgain": "Open as new",
     "opening": "Opening…",
     "failed": "Could not open {{file}}: {{reason}}",
-    "outdated": "The Kettu on that computer is too old to open {{file}}; update it first."
+    "outdated": "The Kettu on that computer is too old to open {{file}}; update it first.",
+    "kindTitle": {
+      "document": "a document",
+      "slides": "slides",
+      "sheet": "a sheet"
+    }
   }
 }

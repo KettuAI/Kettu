@@ -353,13 +353,18 @@
       "csv": "之后加的公式和样式，存回时只保留值"
     },
     "whenSaving": "存回时",
-    "ask": "写入 {{file}} 前先问",
+    "ask": "写入前先问",
     "sync": "保持文件同步",
     "already": "已经作为“{{title}}”打开过。",
     "openExisting": "打开它",
     "openAgain": "重新打开一份",
     "opening": "正在打开…",
     "failed": "打不开 {{file}}：{{reason}}",
-    "outdated": "那台电脑上的 Kettu 版本太旧，打不开 {{file}}，请先更新。"
+    "outdated": "那台电脑上的 Kettu 版本太旧，打不开 {{file}}，请先更新。",
+    "kindTitle": {
+      "document": "文档",
+      "slides": "幻灯片",
+      "sheet": "表格"
+    }
   }
 }

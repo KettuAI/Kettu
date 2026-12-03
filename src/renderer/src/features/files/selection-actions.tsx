@@ -47,7 +47,7 @@ export default function SelectionActions({
       if (writing.current) return
       const selection = window.getSelection()
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-      const inside = !!range && !range.collapsed && root.contains(range.commonAncestorContainer)
+      const inside = !!range && !range.collapsed && within(root, range.commonAncestorContainer)
       const text = inside ? (selection?.toString() ?? '').trim() : ''
       if (!range || text === '') {
         onSelectRef.current(null)
@@ -121,4 +121,14 @@ export default function SelectionActions({
       )}
     </div>
   )
+}
+
+/** Whether `node` is in `root`, also from inside a shadow root under it, as Word's pages are. */
+function within(root: Node, node: Node | null): boolean {
+  while (node) {
+    if (root.contains(node)) return true
+    const top = node.getRootNode()
+    node = top instanceof ShadowRoot ? top.host : null
+  }
+  return false
 }
