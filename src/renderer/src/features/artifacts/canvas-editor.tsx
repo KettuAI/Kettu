@@ -900,32 +900,34 @@ export const CanvasEditor = memo(function CanvasEditor({
   // page when it is on another; and the viewer is told where the frame lies, for its chip.
   const writingFrame = follow?.writing.place?.kind === 'frame' ? follow.writing.place.id : null
   const onSight = follow?.onSight
-  tellSight.current = () => {
-    if (!onSight) return
-    const page = writingFrame ? doc?.pages.find((p) => p.id === writingFrame) : undefined
-    if (!doc || !page) return onSight(null, null)
-    if (page.canvas !== shownKey) {
-      return onSight('away', doc.canvases.find((c) => c.id === page.canvas)?.name ?? null)
+  useLayoutEffect(() => {
+    tellSight.current = () => {
+      if (!onSight) return
+      const page = writingFrame ? doc?.pages.find((p) => p.id === writingFrame) : undefined
+      if (!doc || !page) return onSight(null, null)
+      if (page.canvas !== shownKey) {
+        return onSight('away', doc.canvases.find((c) => c.id === page.canvas)?.name ?? null)
+      }
+      const placed = pages.find((p) => p.id === page.id)
+      if (focused || !placed || !measured) {
+        return onSight(!focused || focused === page.id ? 'in' : 'away', page.name)
+      }
+      const { x, y, z } = camera.current
+      const { width, height } = view.current
+      const box = { left: x + placed.x * z, top: y + placed.y * z }
+      const right = box.left + placed.width * z
+      const bottom = box.top + placed.height * z
+      const sight =
+        bottom < top
+          ? 'above'
+          : box.top > height
+            ? 'below'
+            : right < leftRoom || box.left > width - rightRoom
+              ? 'away'
+              : 'in'
+      onSight(sight, page.name)
     }
-    const placed = pages.find((p) => p.id === page.id)
-    if (focused || !placed || !measured) {
-      return onSight(!focused || focused === page.id ? 'in' : 'away', page.name)
-    }
-    const { x, y, z } = camera.current
-    const { width, height } = view.current
-    const box = { left: x + placed.x * z, top: y + placed.y * z }
-    const right = box.left + placed.width * z
-    const bottom = box.top + placed.height * z
-    const sight =
-      bottom < top
-        ? 'above'
-        : box.top > height
-          ? 'below'
-          : right < leftRoom || box.left > width - rightRoom
-            ? 'away'
-            : 'in'
-    onSight(sight, page.name)
-  }
+  })
   useEffect(() => tellSight.current(), [writingFrame, shownKey, pages, focused, measured, onSight])
   const followReveal = follow?.reveal ?? ''
   useEffect(() => {
@@ -944,7 +946,9 @@ export const CanvasEditor = memo(function CanvasEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followReveal])
   const followMoved = useRef(follow?.onMoved)
-  followMoved.current = follow?.following ? follow.onMoved : undefined
+  useLayoutEffect(() => {
+    followMoved.current = follow?.following ? follow.onMoved : undefined
+  })
 
   // Reload loads every live page again, in place.
   const [mountedAt] = useState(reloads)
@@ -2208,13 +2212,7 @@ function PagerDock({
  * The name flag of the agent writing a frame, on the frame's top right edge after its label's
  * marks: the turn's dots while its call writes the frame, its mark and name.
  */
-function FrameFlag({
-  writer,
-  live,
-}: {
-  writer: { name: string; mark: ReactNode }
-  live: boolean
-}) {
+function FrameFlag({ writer, live }: { writer: { name: string; mark: ReactNode }; live: boolean }) {
   return (
     <span className="k-agf-flag k-ce-label__flag" data-idle={live ? undefined : ''}>
       {live && <TurnDots phase="working" className="text-(--on-fill)" />}

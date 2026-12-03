@@ -3,7 +3,6 @@
 // them; scaled to fit by whoever shows it.
 
 import {
-  createContext,
   useContext,
   useLayoutEffect,
   useRef,
@@ -23,6 +22,7 @@ import {
   type TextStyle,
 } from '@shared/artifact-slides'
 import type { TextPath } from './deck'
+import { SlideWriting } from './slide-writing'
 
 export interface SlideEditing {
   /** A text was changed in place, as it now reads. */
@@ -30,14 +30,6 @@ export interface SlideEditing {
   /** The user left a text, as it now reads. */
   leave(path: TextPath, text: string): void
 }
-
-/**
- * The text an agent's call is writing on the slide: its path, the words written so far, and how
- * many of them at their start were there before.
- */
-export const SlideWriting = createContext<{ path: TextPath; words: string; kept: number } | null>(
-  null,
-)
 
 function samePath(a: TextPath, b: TextPath): boolean {
   return a.length === b.length && a.every((key, i) => key === b[i])

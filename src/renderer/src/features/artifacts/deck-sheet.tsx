@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -459,13 +460,25 @@ export function DeckSheet({
   // Each place the viewer asks to follow turns to the agent's slide.
   const followReveal = follow?.reveal ?? ''
   const revealed = followScroll.revealed
-  useEffect(() => {
-    if (!followReveal || agentSlide === null) return
+  // Only a new ask turns the slide; the agent's slide alone does not.
+  const [askedReveal, setAskedReveal] = useState(followReveal)
+  if (askedReveal !== followReveal) {
+    setAskedReveal(followReveal)
+    if (followReveal && agentSlide !== null) {
+      setGrid(false)
+      if (agentSlide !== current) {
+        setDraft(null)
+        setOpenThread(null)
+      }
+    }
+  }
+  const followAgent = useEffectEvent(() => {
+    if (agentSlide === null) return
     revealed()
-    setGrid(false)
-    go(agentSlide)
-    // Only a new ask turns the slide; the agent's slide alone does not.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (agentSlide !== current) setDeckSlide(id, agentSlide)
+  })
+  useEffect(() => {
+    if (followReveal) followAgent()
   }, [followReveal])
   const openSlide = useCallback(
     (n: number) => {

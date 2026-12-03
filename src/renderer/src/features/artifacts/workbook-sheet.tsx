@@ -95,6 +95,9 @@ function popLeft(x: number): string {
  * the dock. The frame reports the selection, where pinned cells lie, cells picked and how an edit
  * saves, and nothing it reports is more than data.
  */
+/** A value that reads as a number, which a cell aligns right. */
+const NUMBER_START = /^-?[\d.]/
+
 export function WorkbookSheet({
   id,
   url,
@@ -186,8 +189,10 @@ export function WorkbookSheet({
     return range ? cellName({ row: range.r2, col: range.c2 }) : null
   }, [agentRange])
   // What the call has written into the cell it is at so far, shown over it until the write lands.
-  const typed = follow?.writing.live ? cellSoFar(follow.writing.text) : null
-  const typedValue = typed && typed.cell === agentCell ? typed.value : null
+  const typedValue = useMemo(() => {
+    const typed = follow?.writing.live ? cellSoFar(follow.writing.text) : null
+    return typed && typed.cell === agentCell ? typed.value : null
+  }, [follow, agentCell])
 
   // Pins: the open threads on the sheet shown, numbered as their cards are.
   const numbered = useMemo(() => {
@@ -524,7 +529,7 @@ export function WorkbookSheet({
                   {cell && typedValue !== null && (
                     <span
                       className="k-agf-typed"
-                      data-number={/^-?[\d.]/.test(typedValue) || undefined}
+                      data-number={NUMBER_START.test(typedValue) || undefined}
                       style={{
                         left: cell.x,
                         top: cell.y,
