@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   detectHighRiskSshCommand,
   isLikelySecretFile,
+  isValidSshUsername,
   parseSshCsvBatch,
   resolveSshTargets,
   validateJumpChain,
@@ -62,17 +63,96 @@ describe('ssh-vault shared helpers', () => {
     expect(isLikelySecretFile('/home/deploy/.ssh/id_ed25519')).toBe(true)
   })
 
-  it('parses CSV batch rows and reports malformed entries', () => {
+  it('accepts ASCII and Unicode SSH usernames while rejecting unsafe inputs', () => {
+    for (const valid of [
+      'root',
+      'deploy',
+      'ec2-user',
+      '_www',
+      'john.doe',
+      'user_01',
+      '张三',
+      '测试用户',
+      '管理员_01',
+      '王.小明',
+      '开发-01',
+      '田中太郎',
+      '홍길동',
+      'иван',
+      'José',
+      'Jose\u0301',
+      'राम',
+      'สมชาย',
+      '张'.repeat(64),
+    ]) {
+      expect(isValidSshUsername(valid), `expected valid: ${JSON.stringify(valid)}`).toBe(true)
+    }
+
+    for (const invalid of [
+      '',
+      '-',
+      '-root',
+      '-oProxyCommand=id',
+      '-张三',
+      ' ',
+      'user name',
+      '张 三',
+      'user\tname',
+      'user\nname',
+      'user\rname',
+      '张\u3000三',
+      'user\u00A0name',
+      '\u0000',
+      'user\u0000',
+      'user\u0007',
+      'user\u001b',
+      'user\u007f',
+      'user\u0085',
+      'user\u200b',
+      'user\u202e',
+      'user\ufeff',
+      'user\ufe0f',
+      'root;id',
+      'root|id',
+      'root&id',
+      '$(whoami)',
+      '`id`',
+      'a$b',
+      "a'b",
+      'a"b',
+      'DOMAIN\\user',
+      'a/b',
+      'user@host',
+      'user:22',
+      'user,other',
+      'a=b',
+      '\u0301',
+      '😀',
+      'a'.repeat(65),
+      '张'.repeat(65),
+    ]) {
+      expect(isValidSshUsername(invalid), `expected invalid: ${JSON.stringify(invalid)}`).toBe(
+        false,
+      )
+    }
+  })
+
+  it('parses CSV batch rows including Unicode usernames and reports malformed entries', () => {
     const csv = [
       '# comment line',
       'prod-web-01, deploy@10.0.1.11:22, prod-web, production',
       'staging-01, ubuntu@172.16.0.10:2222, staging;qa, standard',
       'ops@10.0.2.5',
+      'win-dev-01, 张三@10.0.1.20:22, win, standard',
+      '测试用户@10.0.2.6',
       'bad-row, not-an-endpoint',
+      'bad-flag, -oProxyCommand=id@10.0.1.21',
+      'bad-space, 张 三@10.0.1.22',
+      'bad-shell, root;id@10.0.1.23',
     ].join('\n')
 
     const parsed = parseSshCsvBatch(csv, new Set(['prod-web-01']))
-    expect(parsed.candidates).toHaveLength(3)
+    expect(parsed.candidates).toHaveLength(5)
     expect(parsed.candidates[0]).toMatchObject({
       alias: 'prod-web-01',
       host: '10.0.1.11',
@@ -93,8 +173,21 @@ describe('ssh-vault shared helpers', () => {
       username: 'ops',
       port: 22,
     })
-    expect(parsed.errors).toHaveLength(1)
-    expect(parsed.errors[0]?.line).toBe(5)
+    expect(parsed.candidates[3]).toMatchObject({
+      alias: 'win-dev-01',
+      host: '10.0.1.20',
+      port: 22,
+      username: '张三',
+      groups: ['win'],
+      tier: 'standard',
+    })
+    expect(parsed.candidates[4]).toMatchObject({
+      alias: '10.0.2.6',
+      host: '10.0.2.6',
+      port: 22,
+      username: '测试用户',
+    })
+    expect(parsed.errors.map((e) => e.line)).toEqual([7, 8, 9, 10])
   })
 
   it('resolves aliases and group selectors into unique server snapshots', () => {

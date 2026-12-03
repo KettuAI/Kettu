@@ -416,6 +416,47 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
 
     tools.disconnectAll()
   })
+
+  it('authenticates and probes servers with UTF-8 Chinese usernames via ssh2', async () => {
+    const clientKey = generateRsaPem()
+    const hostKey = generateRsaPem()
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: '张三',
+      execHandler: () => ({ code: 0, stdout: 'ok\n' }),
+    })
+    closers.push(() => node.close())
+
+    const credentials = [
+      {
+        id: 'cred-cn',
+        name: 'win-key',
+        authType: 'managed_key' as const,
+        updatedAt: 1,
+      },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-cn': { privateKey: clientKey.privateKey } },
+      plainText: false,
+    }
+    const winServer: ManagedSshServer = {
+      id: 'win-1',
+      alias: 'win-dev',
+      host: '127.0.0.1',
+      port: node.port,
+      username: '张三',
+      groups: ['win'],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-cn',
+      updatedAt: 1,
+    }
+
+    const probe = await probeManagedSshServer(winServer, [winServer], credentials, secrets)
+    expect(probe.status).toBe('new_fingerprint')
+    expect(probe.username).toBe('张三')
+    expect(probe.fingerprint).toBe(node.fingerprint)
+  })
 })
 
 describe('Managed SSH tools in a Bot session', () => {
