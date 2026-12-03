@@ -883,6 +883,7 @@ export interface BotWorkSessionState {
   error: string | null
   lastTurnEndedAt: number | null
   workPending: boolean
+  archivedAt?: number | null
 }
 
 /** A file of a Bot's folder or memory carried to its new home computer. */

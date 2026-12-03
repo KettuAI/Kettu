@@ -21018,8 +21018,8 @@ export class SessionManager {
   }
 
   /** Delivers the outcome of work handed to a Bot back to the session that handed it. */
-  async deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
-    await this.deliverReport(sessionId, text, from)
+  async deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<boolean> {
+    return this.deliverReport(sessionId, text, from)
   }
 
   /**
@@ -21028,14 +21028,21 @@ export class SessionManager {
    * arriving together are coalesced into a single turn or steering injection. An archived session
    * gets none, and exceeding the per-user-turn limit posts one notice and drops later reports.
    */
-  private async deliverReport(sessionId: string, text: string, from: FromSession): Promise<void> {
-    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return
+  private async deliverReport(
+    sessionId: string,
+    text: string,
+    from: FromSession,
+  ): Promise<boolean> {
+    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return false
     const sent = this.reportsSent.get(sessionId) ?? 0
-    if (sent === PAUSED) return
+    if (sent === PAUSED) return false
     // A limit lowered below what already went pauses at the next report.
     const paused = sent >= this.deps.settings().startedSessions.reports
     this.reportsSent.set(sessionId, paused ? PAUSED : sent + 1)
     const live = await this.revive(sessionId)
+    if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) {
+      return false
+    }
     if (paused) {
       this.emit(live, [
         {
@@ -21052,12 +21059,13 @@ export class SessionManager {
         },
       ])
       this.touch(live.id)
-      return
+      return false
     }
     const content: UserContent[] = [{ type: 'text', text }]
     const item: QueuedPrompt = { id: randomUUID(), content, at: this.now(), from }
     this.enqueueInterSession(live, item)
     this.scheduleInterSessionDelivery(live)
+    return true
   }
 
   /** Whether the session belongs to an archived project. */
