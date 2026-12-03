@@ -130,7 +130,10 @@ export async function partPlan(
   if ('section' in part) {
     if (type.name !== 'document') return null
     const markdown = await text(CONTENT_ENTRIES.document)
-    const section = markdown === null ? undefined : documentSections(markdown).find((s) => s.slug === part.section)
+    const section =
+      markdown === null
+        ? undefined
+        : documentSections(markdown).find((s) => s.slug === part.section)
     if (markdown === null || !section) return null
     // What it draws is the section and what follows it, with the pictures they may show.
     return {

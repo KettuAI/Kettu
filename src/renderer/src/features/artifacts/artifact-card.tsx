@@ -591,9 +591,7 @@ function Sep() {
 /** A live writing place's name: the host's, else a slide's number. */
 function writingName(writing: ArtifactWritingPlace, t: TFunction<'artifacts'>): string | null {
   if (writing.name) return writing.name
-  return writing.place.kind === 'slide'
-    ? t('deck.slide', { number: writing.place.number })
-    : null
+  return writing.place.kind === 'slide' ? t('deck.slide', { number: writing.place.number }) : null
 }
 
 function placeName(changes: Parameters<typeof changeNames>[0]): string | null {

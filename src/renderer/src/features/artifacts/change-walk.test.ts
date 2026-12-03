@@ -149,9 +149,7 @@ describe('cardPart', () => {
     expect(cardPart({ kind: 'files', paths: ['app.css', 'docs/faq.html'] }, 'light')).toEqual({
       file: 'docs/faq.html',
     })
-    expect(cardPart(sections('a'), 'dark')).toEqual(
-      { section: 'a', theme: 'dark' },
-    )
+    expect(cardPart(sections('a'), 'dark')).toEqual({ section: 'a', theme: 'dark' })
   })
 
   it('draws the whole version for a lead passage, or a page whose other files changed alone', () => {

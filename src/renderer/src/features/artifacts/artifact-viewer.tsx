@@ -384,8 +384,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     id: string
     place: ArtifactPosition['place'] | null
   } | null>(null)
-  const docHereKey =
-    docHere?.id === id && docHere.place ? JSON.stringify(docHere.place) : null
+  const docHereKey = docHere?.id === id && docHere.place ? JSON.stringify(docHere.place) : null
   const onDocHere = useCallback(
     (place: ArtifactPosition['place'] | null) => setDocHere({ id, place }),
     [id],

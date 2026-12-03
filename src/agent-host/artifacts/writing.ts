@@ -359,7 +359,11 @@ export function writePlace(
  * slide's title, a frame's name, a sheet's name with its range or a page file's name; null when it
  * has none, as a slide without a title.
  */
-export function placeName(base: WriteBase, place: ArtifactPlace | null, path: string): string | null {
+export function placeName(
+  base: WriteBase,
+  place: ArtifactPlace | null,
+  path: string,
+): string | null {
   switch (place?.kind) {
     case undefined:
       return null

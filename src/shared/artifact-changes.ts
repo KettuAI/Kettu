@@ -354,7 +354,9 @@ export function changedPassages(before: string, after: string): ChangedPassage[]
   }
   const paragraphs = documentParagraphs(after)
   const paragraphOf = (offset: number, removed: boolean): { paragraph?: ParagraphRef } => {
-    const found = removed ? paragraphAt(paragraphs, offset) : paragraphs.find((p) => p.from === offset)
+    const found = removed
+      ? paragraphAt(paragraphs, offset)
+      : paragraphs.find((p) => p.from === offset)
     return found && found.section !== null && found.section === sectionAt(offset)
       ? { paragraph: { number: found.number, slug: found.slug } }
       : {}
