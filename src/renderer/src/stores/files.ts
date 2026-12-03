@@ -52,8 +52,10 @@ export interface ProjectFiles {
 export type FolderRead =
   { status: 'loading' } | ({ status: 'read' } & FolderList) | { status: 'failed'; error: string }
 
-/** Files and folders cut or copied in a project's tree, for pasting in the same project. */
+/** Files and folders cut or copied in a project's tree, for pasting in the same project and host. */
 export interface FileClipboard {
+  /** The host owning `projectPath`: a remote host id, or null for this computer. */
+  hostId: string | null
   projectPath: string
   paths: string[]
   cut: boolean
@@ -155,6 +157,14 @@ export const useFilesStore = create<FilesStore>()(() => ({
 export function setHideIgnored(hide: boolean): void {
   useFilesStore.setState({ hideIgnored: hide })
   writeJson(HIDE_IGNORED_KEY, hide)
+}
+
+/** Clears the file clipboard when it belongs to `hostId`, as when that host is forgotten. */
+export function clearHostFileClipboard(hostId: string | null): void {
+  const clipboard = useFilesStore.getState().clipboard
+  if (clipboard && clipboard.hostId === hostId) {
+    useFilesStore.setState({ clipboard: null })
+  }
 }
 
 const isWebClient = (): boolean =>
