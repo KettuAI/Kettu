@@ -37,7 +37,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
-import { hostPlatform, isWeb } from '@renderer/lib/platform'
+import { useHostPlatform } from '@renderer/lib/host-platform'
+import { isWeb } from '@renderer/lib/platform'
 import { limitLevel, LIMIT_TEXT } from '@renderer/lib/plan-limit'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -271,7 +272,7 @@ function ConnectForm({ focus }: { focus: boolean }) {
   const { t } = useTranslation(['settings', 'artifacts'])
   const onHost = useHostContext()
   // The token is kept on the host, encrypted where its system has a keyring.
-  const keyring = ['darwin', 'win32'].includes(hostPlatform())
+  const keyring = ['darwin', 'win32'].includes(useHostPlatform())
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const [token, setToken] = useState('')
   const [checking, setChecking] = useState(false)
