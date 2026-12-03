@@ -8,11 +8,7 @@ import './web.css'
 import type { KettuApi } from '@shared/ipc'
 import { matchLocale } from '@shared/locale'
 import { generateKeyPair } from '@shared/remote/noise'
-import {
-  BROWSER_PAIRING_PATH,
-  parseBrowserPairingLink,
-  type PairingPayload,
-} from '@shared/remote/pairing'
+import type { PairingPayload } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
 import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
@@ -20,6 +16,7 @@ import { browserDevice, deviceName } from './device-name'
 import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
+import { readPairingLink } from './pairing-controller'
 import { WebSettings } from './settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from './storage'
 
@@ -58,11 +55,7 @@ window.kettu = {
 
 const dial = dialWebSocket(channelUrl(location))
 
-async function showPairing(
-  device: WebDevice | null,
-  payload: PairingPayload | null,
-  notice: PairingNotice,
-): Promise<void> {
+async function showPairing(device: WebDevice | null, notice: PairingNotice): Promise<void> {
   const [{ createRoot }, { PairingPage }, { pair }, { initSettings }] = await Promise.all([
     import('react-dom/client'),
     import('./pairing-page'),
@@ -75,13 +68,26 @@ async function showPairing(
   const onPair = async (
     code: PairingPayload,
     progress: (state: PairProgress) => void,
+    signal?: AbortSignal,
   ): Promise<boolean> => {
+    if (signal?.aborted) return false
     const key = device?.key ?? (await generateKeyPair())
+    if (signal?.aborted) return false
     const paired = await pair(
-      { dial, payload: code, key, client, device: { name, model: browser.browser } },
+      {
+        dial: dialWebSocket(channelUrl(location), signal),
+        payload: code,
+        key,
+        client,
+        device: { name, model: browser.browser },
+        ...(signal ? { signal } : {}),
+      },
       progress,
     )
-    if (!paired) return false
+    if (!paired || signal?.aborted) {
+      paired?.opened.channel.close()
+      return false
+    }
     const next: WebDevice = {
       key,
       host: {
@@ -98,7 +104,14 @@ async function showPairing(
     await showApp(next, paired)
     return true
   }
-  page.render(<PairingPage initial={payload} notice={notice} deviceName={name} onPair={onPair} />)
+  page.render(
+    <PairingPage
+      initial={readPairingLink(location)}
+      notice={notice}
+      deviceName={name}
+      onPair={onPair}
+    />,
+  )
 }
 
 async function showApp(device: WebDevice, paired: Paired | null): Promise<void> {
@@ -148,8 +161,7 @@ async function start(): Promise<void> {
     const { startRelayPage } = await import('./relay/start')
     return startRelayPage({ settings, browser, client, root })
   }
-  const payload =
-    location.pathname === BROWSER_PAIRING_PATH ? parseBrowserPairingLink(location.href) : null
+  const payload = readPairingLink(location)
   const device = await loadDevice().catch((error: unknown) => {
     console.error('Could not read what this browser keeps', error)
     return null
@@ -158,7 +170,7 @@ async function start(): Promise<void> {
   const notice = notices?.getItem(NOTICE_KEY) === 'removed' ? 'removed' : null
   notices?.removeItem(NOTICE_KEY)
   if (device?.host && !payload) return showApp(device, null)
-  return showPairing(device, payload, notice)
+  return showPairing(device, notice)
 }
 
 void start()

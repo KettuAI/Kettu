@@ -126,8 +126,24 @@ export interface LinkRoute {
   dial: Dial
 }
 
-export function dialWebSocket(url: string): Dial {
-  return () => webSocketTransport(new WebSocket(url))
+export function dialWebSocket(url: string, signal?: AbortSignal): Dial {
+  return async () => {
+    if (signal?.aborted) throw aborted()
+    const socket = new WebSocket(url)
+    const onAbort = (): void => {
+      try {
+        socket.close(1000)
+      } catch {
+        // Already closing.
+      }
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await webSocketTransport(socket)
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
 }
 
 interface Pending {
@@ -186,11 +202,37 @@ export type Later = ChannelMessage
  */
 export async function openChannel(
   dial: Dial,
-  options: { hostKey: Uint8Array; key: KeyPair; psk?: Uint8Array; hello: Hello },
+  options: {
+    hostKey: Uint8Array
+    key: KeyPair
+    psk?: Uint8Array
+    hello: Hello
+    signal?: AbortSignal
+  },
 ): Promise<Opened> {
+  const { signal, ...channelOptions } = options
+  if (signal?.aborted) throw aborted()
   const transport = await dial()
-  const { opened } = await startDeviceChannel({ transport, ...options })
-  return { channel: await opened, transport }
+  if (signal?.aborted) {
+    transport.close()
+    throw aborted()
+  }
+  const onAbort = (): void => transport.close()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const { opened } = await startDeviceChannel({ transport, ...channelOptions })
+    const channel = await opened
+    if (signal?.aborted) {
+      channel.close()
+      throw aborted()
+    }
+    return { channel, transport }
+  } catch (error) {
+    transport.close()
+    throw signal?.aborted ? aborted() : error
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /**
