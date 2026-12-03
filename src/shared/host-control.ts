@@ -1094,6 +1094,9 @@ export type RemoteHostToMain =
   | { type: 'remote-host:revoke-daemon'; refreshToken: string }
   // 通知 main 刷新账号额度统计（例如 daemon 挂载账号成功后立即更新设备用量）。
   | { type: 'remote-host:account-check' }
+  // An official relay refused the active credential (4401); parent refreshes if still current.
+  // Never logged.
+  | { type: 'remote-host:relay-unauthorized'; token: string }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

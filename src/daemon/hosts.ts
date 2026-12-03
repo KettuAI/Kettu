@@ -240,6 +240,8 @@ export interface HostsOptions {
   discoveryChanged?(event: DiscoveryRequestEvent): void
   /** A device that was not paired was added, by any path. */
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
+  /** An official relay refused the active credential (4401); parent refreshes if still current. */
+  relayUnauthorized?(token: string): void
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
@@ -728,6 +730,11 @@ export class Hosts {
   /** Tries every relay now, after a conflict or an error. */
   retryRelay(): void {
     this.remote.post({ type: 'remote-host:relay-retry' })
+  }
+
+  /** The computer woke from sleep or the wall clock jumped: wakes relay and host connections. */
+  resume(): void {
+    this.remote.post({ type: 'remote-host:resume' })
   }
 
   /** Measures latency to every official relay region and refreshes host region status. */
@@ -1652,6 +1659,15 @@ export class Hosts {
         break
       case 'remote-host:admin-call':
         void this.answerAdmin(message)
+        break
+      case 'remote-host:relay-unauthorized':
+        if (
+          typeof message.token === 'string' &&
+          message.token.length > 0 &&
+          message.token.length <= MAX_STRING
+        ) {
+          this.options.relayUnauthorized?.(message.token)
+        }
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

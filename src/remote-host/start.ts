@@ -196,6 +196,11 @@ export function startRemoteHost(
   /** What the relays get: the relay token, or the access token where they take no other. */
   const relayCredential = (): string | null =>
     relayToken === null ? null : (relayOnlyToken ?? relayToken)
+  /** Tells the parent when an official relay refuses the current credential (4401). */
+  const reportRelayUnauthorized = (token: string): void => {
+    if (token.length === 0 || token !== relayCredential()) return
+    send({ type: 'remote-host:relay-unauthorized', token })
+  }
   /** This host's signed-in client id (`token_family.id`), from its current relay token. */
   const hostClientId = (): string | null =>
     account === null || relayToken === null ? null : relayTokenFamily(relayOnlyToken)
@@ -481,6 +486,7 @@ export function startRemoteHost(
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => regions?.hostConnected(region, ok),
+        unauthorized: (_region, token) => reportRelayUnauthorized(token),
         measured: (region, rtt) => regions?.hostMeasured(region, rtt),
         legsChanged: () => {
           changed()
@@ -701,6 +707,7 @@ export function startRemoteHost(
               token: relayCredential,
               openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
+              unauthorized: reportRelayUnauthorized,
               ...(regions ? { regions } : {}),
             },
           }
@@ -1030,8 +1037,9 @@ export function startRemoteHost(
           applyDiscovery(current)
           if (ownRelay) void current.server.relayMoved(nextRelay(current))
         })
-        // Hosts not reached for want of a sign-in are tried now.
+        // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
         if (!had && now) withRunning(() => client?.resume())
+        else if (had && now && now !== had) withRunning(() => client?.retryOffline())
         // Without a token the relay may not be used, so links through it end too.
         if (had && !now) withRunning(() => client?.leaveRelay())
         break
@@ -1095,7 +1103,11 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:resume':
-        withServing(({ direct }) => direct.checkAddresses())
+        withServing(({ direct, relay, ownSwitch }) => {
+          direct.checkAddresses()
+          relay.current?.resume()
+          ownSwitch.current?.resume()
+        })
         withRunning(() => client?.resume())
         break
       case 'remote-host:rename-device':

@@ -445,4 +445,31 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(persisted?.profile.name).toBe('Updated Name')
     expect(persisted?.token).toBe('refresh-3')
   })
+
+  it('forces a token refresh in currentToken(refused) only when refused matches the cached access token', async () => {
+    let refreshCount = 0
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshCount++
+        return json({
+          access_token: `access-${refreshCount + 1}`,
+          refresh_token: `refresh-${refreshCount + 1}`,
+          expires_in: 3600,
+        })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect(refreshCount).toBe(1)
+
+    // Unrelated refused value still returns the valid cached token without refreshing.
+    expect((await account.currentToken('access-1'))?.token).toBe('access-2')
+    expect(refreshCount).toBe(1)
+
+    // Matching refused value forces an immediate refresh even before local expiry.
+    expect((await account.currentToken('access-2'))?.token).toBe('access-3')
+    expect(refreshCount).toBe(2)
+  })
 })
