@@ -11150,11 +11150,63 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 8px;
+  gap: 2px 6px;
   min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) {
+  flex-wrap: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-host-title > .k-name {
   max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
+  display: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) > .k-host-title__tail {
+  flex: none;
+}
+/* Compact list-row rename trigger: keeps the 20px title rhythm and stays hidden until row hover/focus. */
+:is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc {
+  --h: 22px;
+  --icon: 12px;
+  --radius: 5px;
+  flex: none;
+  margin: -1px 0 -1px -2px;
+  opacity: 0;
+}
+:is(.kettu-settings, .kettu-sd)
+  .ui-sg-row:is(:hover, :focus-within)
+  .k-host-rename.ui-buttonc:not(:disabled),
+:is(.kettu-settings, .kettu-sd)
+  .k-host-rename.ui-buttonc:not(:disabled):is(:hover, :focus-visible, [data-popup-open]) {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  :is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc:not(:disabled) {
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc {
+    --h: 24px;
+    --icon: 13px;
+    --radius: 6px;
+    margin: -2px 0 -2px -2px;
+    overflow: visible;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
 }
 /* This computer opens nothing, so its columns keep the room of the other rows' arrow. */
 :is(.kettu-settings, .kettu-sd) .k-load-self {
