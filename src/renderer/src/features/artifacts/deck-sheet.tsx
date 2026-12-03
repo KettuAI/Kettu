@@ -16,7 +16,6 @@ import {
   MoreHorizontalIcon,
   Note01Icon,
   PlayIcon,
-  SidebarLeftIcon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -65,7 +64,7 @@ import { FrameLink } from './frame-link'
 import { isEditable } from './keys'
 import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
-import { SlidesCard, SlideThumb } from './slides-card'
+import { SlidesRail, SlideThumb } from './slides-card'
 import { pageUrl, type ShownVersion } from './use-artifact'
 import { slideAnchor, slideName, type DeckOutline } from './use-deck'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
@@ -80,9 +79,10 @@ const SIDE_NARROW = 12
 const TOP = 24
 const BAND = 56
 const DOCK = 66
-/** The slides before and after show this much beside the slide, this far from it. */
-const PEEK = 88
-const GHOST_GAP = 32
+/** The slides' rail along the stage's left edge; narrow, their strip under the slide. */
+const RAIL_W = 172
+const STRIP_H = 54
+const STRIP_GAP = 14
 /** The notes strip under the slide, and the gap above it. */
 const NOTES_H = 102
 /** How long a slide landed on flashes: two pulses. */
@@ -134,22 +134,18 @@ function slidePlace(
   fit: FitMode,
   narrow: boolean,
   top: number,
-  notes: boolean,
-  peek: boolean,
+  /** The room the notes and the strip take under the slide. */
+  below: number,
 ): Place {
   const side = narrow ? SIDE_NARROW : SIDE
   const x0 = inset.left + side
   const w = Math.max(80, room.width - inset.left - inset.right - 2 * side)
-  const h = Math.max(60, room.height - top - DOCK - (notes ? NOTES_H + NOTES_GAP : 0))
+  const h = Math.max(60, room.height - top - DOCK - below)
   let z: number
   if (fit === 'screen') z = Math.min(w / deck.width, h / deck.height)
   else if (fit === 'width') z = w / deck.width
   else if (fit === 'actual') z = 1
-  else {
-    // With both cards closed the slides beside it show a slice of themselves.
-    const across = peek ? Math.min(w, room.width - 2 * (GHOST_GAP + PEEK)) : w
-    z = Math.min(1, across / deck.width, h / deck.height)
-  }
+  else z = Math.min(1, w / deck.width, h / deck.height)
   const shownH = deck.height * z
   return {
     x: x0 + (w - deck.width * z) / 2,
@@ -159,8 +155,8 @@ function slidePlace(
 }
 
 /**
- * A slides artifact in the viewer: one slide at reading size on the shell's ground, the slides
- * before and after it dimmed at its sides, its speaker notes under it, or every slide in a grid.
+ * A slides artifact in the viewer: one slide at reading size on a light gray stage, the slides in a
+ * rail at its left or, narrow, a strip under it, its speaker notes under it, or every slide in a grid.
  * The slide itself is the deck's own viewer in a frame the window sizes and drives; it reports
  * where the elements pinned lie, an element picked and how a typed change saves, and nothing it
  * reports is more than data.
@@ -221,8 +217,13 @@ export function DeckSheet({
   follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, insets, leftCard } = useShell()
+  const { tier, insets: shellInsets } = useShell()
   const narrow = tier === 'narrow'
+  const railW = narrow ? 0 : RAIL_W
+  const insets = useMemo(
+    () => ({ left: shellInsets.left + railW, right: shellInsets.right }),
+    [shellInsets.left, shellInsets.right, railW],
+  )
   const root = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState({ width: 0, height: 0 })
   const fit = useViewerState(id, (s) => s.fit)
@@ -501,7 +502,7 @@ export function DeckSheet({
 
   // Keys: the arrows turn, G shows the grid, and in it the arrows pick and Enter opens. Esc lets go
   // of one layer at a time before the viewer's own.
-  const carded = insets.left > 0 || insets.right > 0
+  const carded = shellInsets.left > 0 || shellInsets.right > 0
   const cols = narrow ? 2 : tier === 'middle' || carded ? 3 : 4
   const keys = useRef<(key: string, shift: boolean) => boolean>(() => false)
   useEffect(() => {
@@ -615,20 +616,31 @@ export function DeckSheet({
     notesDraft && notesDraft.slide === current ? notesDraft.text : (slide?.notes ?? '')
 
   const ready = room.width > 0 && !!deck && !!slide
-  const peek =
-    !narrow && fit === 'auto' && insets.left === 0 && insets.right === 0 && !leftCard?.shown
   const top = band ? BAND : TOP
+  const notesRoom = notesOn ? NOTES_GAP + NOTES_H : 0
+  const stripRoom = narrow ? STRIP_GAP + STRIP_H : 0
   const place = ready
-    ? slidePlace(deck, room, insets, fit, narrow, top, notesOn, peek)
+    ? slidePlace(deck, room, insets, fit, narrow, top, notesRoom + stripRoom)
     : { x: 0, y: 0, z: 1 }
   const shownW = (deck?.width ?? 0) * place.z
   const shownH = (deck?.height ?? 0) * place.z
   // A slide larger than the room, at its width or its own size, scrolls.
   const contentW = Math.max(room.width, place.x + shownW + SIDE)
-  const contentH = Math.max(
-    room.height,
-    place.y + shownH + (notesOn ? NOTES_GAP + NOTES_H : 0) + DOCK,
-  )
+  const contentH = Math.max(room.height, place.y + shownH + notesRoom + stripRoom + DOCK)
+  const railWriting =
+    latest && writing
+      ? {
+          slides:
+            writing.slides === null
+              ? agentSlide === null
+                ? []
+                : [agentSlide]
+              : agentSlide === null
+                ? writing.slides
+                : [...writing.slides, agentSlide],
+          mark: writing.mark,
+        }
+      : null
 
   const agentBox =
     agentSlide === current && layout?.slide === current
@@ -653,15 +665,21 @@ export function DeckSheet({
         // A click on the ground takes focus, so the keys reach a deck beside a session too.
         tabIndex={-1}
         data-grid={grid || undefined}
-        onPointerDown={() => {
-          if (narrow && leftCard?.shown) leftCard.setShown(false)
-        }}
       >
+        {deck && !narrow && (
+          <SlidesRail
+            artifactId={id}
+            deck={deck}
+            current={current}
+            changed={changed}
+            layout="rail"
+            onPick={openSlide}
+            writing={railWriting}
+            style={{ width: RAIL_W }}
+          />
+        )}
         <div className="adk-scroll" data-hidden={grid || undefined}>
           <div className="adk-content" style={{ width: contentW, height: contentH }}>
-            {ready && peek && (
-              <Neighbours artifactId={id} deck={deck} current={current} place={place} onGo={go} />
-            )}
             {writesShown && writing && !agentBox && (
               <WriterTag
                 className="adk-writer"
@@ -803,6 +821,23 @@ export function DeckSheet({
                 }}
               />
             )}
+            {ready && narrow && (
+              <SlidesRail
+                artifactId={id}
+                deck={deck}
+                current={current}
+                changed={changed}
+                layout="strip"
+                onPick={openSlide}
+                writing={railWriting}
+                style={{
+                  left: SIDE_NARROW,
+                  top: place.y + shownH + notesRoom + STRIP_GAP,
+                  width: Math.max(80, room.width - 2 * SIDE_NARROW),
+                  height: STRIP_H,
+                }}
+              />
+            )}
             {draft && draft.slide === current && (
               <div
                 key={`${draft.slide}:${draft.tag}:${draft.text}`}
@@ -839,25 +874,6 @@ export function DeckSheet({
         {!(loaded && deck) && <Waiting since={since} id={id} look="card" />}
       </div>
       {deck && (
-        <SlidesCard
-          artifactId={id}
-          deck={deck}
-          current={current}
-          changed={changed}
-          changedIn={changedIn}
-          marks={marks}
-          comments={bySlide}
-          onPick={openSlide}
-          writing={
-            latest
-              ? writing?.slides === null || agentSlide === null
-                ? writing?.slides
-                : [...(writing?.slides ?? []), agentSlide]
-              : null
-          }
-        />
-      )}
-      {deck && (
         <DeckDock
           count={count}
           current={current}
@@ -865,11 +881,6 @@ export function DeckSheet({
           grid={grid}
           fit={fit}
           notes={notesOn}
-          slides={
-            leftCard
-              ? { shown: leftCard.shown, toggle: () => leftCard.setShown(!leftCard.shown) }
-              : null
-          }
           agent={agent}
           save={
             // A save a later version has passed says nothing about the deck shown.
@@ -890,55 +901,6 @@ export function DeckSheet({
           compare={grid ? null : compare}
         />
       )}
-    </>
-  )
-}
-
-/** The slides before and after the one shown: a slice of each beside it, fading away from it. */
-function Neighbours({
-  artifactId,
-  deck,
-  current,
-  place,
-  onGo,
-}: {
-  artifactId: string
-  deck: DeckOutline
-  current: number
-  place: Place
-  onGo: (slide: number) => void
-}) {
-  const { t } = useTranslation('artifacts')
-  const w = deck.width * place.z
-  const h = deck.height * place.z
-  return (
-    <>
-      {([-1, 1] as const).map((d) => {
-        const slide = deck.slides[current - 1 + d]
-        if (!slide) return null
-        return (
-          <button
-            key={`${current}:${d}`}
-            type="button"
-            tabIndex={-1}
-            className="adk-ghost"
-            data-side={d < 0 ? 'before' : 'after'}
-            title={t(d < 0 ? 'deck.previousNamed' : 'deck.nextNamed', { name: slideName(slide) })}
-            style={
-              {
-                left: d < 0 ? place.x - GHOST_GAP - w : place.x + w + GHOST_GAP,
-                top: place.y,
-                width: w,
-                height: h,
-                '--adk-peek': `${PEEK}px`,
-              } as CSSProperties
-            }
-            onClick={() => onGo(slide.number)}
-          >
-            <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
-          </button>
-        )
-      })}
     </>
   )
 }
@@ -1142,7 +1104,7 @@ function DeckGrid({
   )
 }
 
-/** The deck's dock: the Slides card, the pager, the fit, Notes, the grid, Ask, and the save. */
+/** The deck's dock: the pager, the fit, Notes, the grid, Ask, and the save. */
 function DeckDock({
   count,
   current,
@@ -1150,7 +1112,6 @@ function DeckDock({
   grid,
   fit,
   notes,
-  slides,
   agent,
   save,
   linked,
@@ -1170,7 +1131,6 @@ function DeckDock({
   grid: boolean
   fit: FitMode
   notes: boolean
-  slides: { shown: boolean; toggle: () => void } | null
   agent: SheetAgent | null
   save: Save | null
   linked: boolean
@@ -1190,25 +1150,11 @@ function DeckDock({
   const ask =
     onAsk && agent ? { label: t('sheet.ask', { agent: agent.name }), mark: agent.mark } : null
 
-  const slidesButton = slides && (
-    <DockButton
-      label={t('deck.slides')}
-      icon={SidebarLeftIcon}
-      pressed={slides.shown}
-      onClick={slides.toggle}
-    />
-  )
   const gridButton = (
     <DockButton label={t('deck.gridKey')} icon={GridViewIcon} pressed={grid} onClick={onGrid} />
   )
   if (grid) {
-    return (
-      <ViewerSlot slot="dock">
-        {slidesButton}
-        {slidesButton && <DockRule />}
-        {gridButton}
-      </ViewerSlot>
-    )
+    return <ViewerSlot slot="dock">{gridButton}</ViewerSlot>
   }
 
   const pager = (
@@ -1246,9 +1192,6 @@ function DeckDock({
 
   if (narrow) {
     const more: MenuItem[] = [
-      ...(slides
-        ? [{ label: t('deck.slides'), checked: slides.shown, onSelect: slides.toggle }]
-        : []),
       { label: t('deck.notes'), checked: notes, onSelect: onNotes },
       ...(['auto', 'screen', 'width', 'actual'] as const).map((mode, i) => ({
         label: t(`reading.fit.${mode}`),
@@ -1289,8 +1232,6 @@ function DeckDock({
 
   return (
     <ViewerSlot slot="dock">
-      {slidesButton}
-      {slidesButton && <DockRule />}
       {pager}
       <DockRule />
       <FitMenu value={fit} onChange={onFit} />

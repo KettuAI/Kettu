@@ -1,16 +1,10 @@
-import { useEffect, useRef, type CSSProperties } from 'react'
-import { Comment01Icon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { useHostHas } from '@renderer/lib/host-features'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
 import { usePartThumbnail } from './thumbnails'
 import { slideName, type DeckOutline, type DeckSlide } from './use-deck'
 import { useInView } from './use-in-view'
-import { ViewerSlot } from './viewer-shell'
-import { NoneHere } from './viewer-states'
 
 /**
  * A slide's picture as the host draws it; where it draws none, or until it has, the slide's title
@@ -54,126 +48,95 @@ export function SlideThumb({
 }
 
 /**
- * The left card of a deck: its slides, numbered, with their pictures and titles, the one on screen
- * picked out, narrowed to the changed ones or those with comments. A row goes to its slide.
+ * A deck's slides, numbered, with their pictures, the one on screen picked out and the changed ones
+ * dotted: a rail along the stage's left edge, or a strip under the slide where the viewer is
+ * narrow. A slide goes to its slide.
  */
-export function SlidesCard({
+export function SlidesRail({
   artifactId,
   deck,
   current,
   changed,
-  changedIn,
-  marks,
-  comments,
+  layout,
   onPick,
   writing,
+  style,
 }: {
   artifactId: string
   deck: DeckOutline
   current: number
-  /** The slides the version that came in changed, tagged with that version. */
+  /** The slides the version that came in changed. */
   changed: ReadonlySet<number>
-  changedIn: number
-  /** The version that last changed each changed slide, by its number, when not `changedIn`. */
-  marks?: ReadonlyMap<string, number>
-  /** Open threads by slide. */
-  comments: ReadonlyMap<number, number>
+  layout: 'rail' | 'strip'
   onPick: (slide: number) => void
-  /** The slides an agent is writing, by number. */
-  writing?: readonly number[] | null
+  /** The slides an agent is writing, by number, and its mark. */
+  writing?: { slides: readonly number[]; mark: ReactNode } | null
+  style?: CSSProperties
 }) {
   const { t } = useTranslation('artifacts')
-  const filter = useViewerState(artifactId, (s) => s.pagesFilter)
   const list = useRef<HTMLDivElement>(null)
-  const commented = [...comments.values()].reduce((sum, n) => sum + n, 0)
-  const shown = deck.slides.filter(
-    (s) =>
-      filter === 'all' ||
-      (filter === 'changed' && changed.has(s.number)) ||
-      (filter === 'comments' && (comments.get(s.number) ?? 0) > 0),
-  )
 
+  // Scrolls the list alone, never the stage it lies on.
   useEffect(() => {
-    list.current?.querySelector<HTMLElement>(`[data-slide="${current}"]`)?.scrollIntoView({
-      block: 'nearest',
+    const box = list.current
+    const item = box?.querySelector<HTMLElement>(`[data-slide="${current}"]`)
+    if (!box || !item) return
+    const across = layout === 'strip'
+    const start = across ? item.offsetLeft : item.offsetTop
+    const size = across ? item.offsetWidth : item.offsetHeight
+    const view = across ? box.clientWidth : box.clientHeight
+    const at = across ? box.scrollLeft : box.scrollTop
+    const pad = 12
+    const to =
+      start - pad < at
+        ? start - pad
+        : start + size + pad > at + view
+          ? start + size + pad - view
+          : at
+    if (to === at) return
+    box.scrollTo({
+      [across ? 'left' : 'top']: to,
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     })
-  }, [current, filter])
+  }, [current, layout])
 
   return (
-    <ViewerSlot slot="left">
-      <div className="k-pages">
-        <div className="k-pages__filter">
-          <SegmentedControl<PagesFilter>
-            variant="tray"
-            size="sm"
-            aria-label={t('pages.filter')}
-            value={filter}
-            onChange={(next) => setViewerState(artifactId, { pagesFilter: next })}
-            options={[
-              { value: 'all', label: t('pages.all') },
-              { value: 'changed', label: t('pages.changed'), count: changed.size || undefined },
-              { value: 'comments', label: t('pages.comments'), count: commented || undefined },
-            ]}
-          />
-        </div>
-        <div ref={list} className="adk-srows" role="listbox" aria-label={t('deck.slides')}>
-          {shown.length === 0 ? (
-            <NoneHere
-              text={filter === 'changed' ? t('deck.noChanged') : t('deck.noComments')}
-              onShowAll={() => setViewerState(artifactId, { pagesFilter: 'all' })}
-            />
-          ) : (
-            shown.map((slide) => {
-              const count = comments.get(slide.number) ?? 0
-              const tagged = changed.has(slide.number)
-              const on = slide.number === current
-              const held = !!writing?.includes(slide.number)
-              return (
-                <button
-                  key={slide.number}
-                  type="button"
-                  role="option"
-                  aria-selected={on}
-                  className="adk-srow"
-                  data-slide={slide.number}
-                  onClick={() => onPick(slide.number)}
-                >
-                  <span className="adk-srow__n">{slide.number}</span>
-                  <span className="adk-srow__th">
-                    <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
-                  </span>
-                  <span className="adk-srow__text">
-                    <span className="adk-srow__name">{slideName(slide)}</span>
-                    {(tagged || count > 0 || held) && (
-                      <span className="k-pages__marks">
-                        {held && (
-                          <span className="k-pages__mark" data-writing="">
-                            {t('viewer.writing.row')}
-                          </span>
-                        )}
-                        {tagged && (
-                          <span className="k-pages__mark" data-changed="">
-                            {t('pages.version', {
-                              version: marks?.get(`${slide.number}`) ?? changedIn,
-                            })}
-                          </span>
-                        )}
-                        {count > 0 && (
-                          <span className="k-pages__mark">
-                            <HugeiconsIcon icon={Comment01Icon} size={11} strokeWidth={2} />
-                            {count}
-                          </span>
-                        )}
-                      </span>
-                    )}
-                  </span>
-                </button>
-              )
-            })
-          )}
-        </div>
-      </div>
-    </ViewerSlot>
+    <div
+      ref={list}
+      className="adk-rail"
+      data-layout={layout}
+      role="listbox"
+      aria-label={t('deck.slides')}
+      aria-orientation={layout === 'strip' ? 'horizontal' : 'vertical'}
+      style={{ '--adk-ratio': `${deck.width} / ${deck.height}`, ...style } as CSSProperties}
+    >
+      {deck.slides.map((slide) => {
+        const on = slide.number === current
+        const held = !!writing?.slides.includes(slide.number)
+        return (
+          <button
+            key={slide.number}
+            type="button"
+            role="option"
+            aria-selected={on}
+            title={slideName(slide)}
+            className="adk-rail__item"
+            data-slide={slide.number}
+            data-changed={changed.has(slide.number) || undefined}
+            onClick={() => onPick(slide.number)}
+          >
+            {layout === 'rail' && <span className="adk-rail__n">{slide.number}</span>}
+            <span className="adk-rail__th">
+              <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+            </span>
+            {held && writing && (
+              <span className="adk-rail__writer" aria-label={t('viewer.writing.row')}>
+                {writing.mark}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
   )
 }
