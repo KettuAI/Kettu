@@ -127,6 +127,21 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
   }
 }
 
+/** Renames `from` to `to`, retrying briefly when Windows scanners or indexers hold a handle. */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
+  // On Windows a scanner or indexer can hold the target open for a moment.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (attempt >= 4 || !RETRYABLE.has(code)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
+    }
+  }
+}
+
 /** Writes to `<file>.tmp`, flushes it to disk and renames it over the file. */
 export async function writeFileAtomic(file: string, contents: string): Promise<void> {
   const tmp = `${file}.tmp`
@@ -139,26 +154,12 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
     } finally {
       await handle.close()
     }
+    await renameWithRetry(tmp, file)
+    notifyStorageWrite(file, true)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
     notifyStorageWrite(file, false, error)
     throw error
-  }
-  // On Windows a scanner or indexer can hold the target open for a moment.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(tmp, file)
-      notifyStorageWrite(file, true)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !RETRYABLE.has(code)) {
-        await rm(tmp, { force: true }).catch(() => {})
-        notifyStorageWrite(file, false, error)
-        throw error
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-    }
   }
 }
 

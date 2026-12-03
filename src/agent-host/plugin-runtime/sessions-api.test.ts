@@ -116,6 +116,33 @@ describe('sessions.list', () => {
       await expect(run('sessions.list', bad)).rejects.toThrow()
     }
   })
+
+  it('matches project paths by platform path rules', async () => {
+    const win = api({
+      platform: 'win32',
+      list: vi.fn(() => [
+        summary('w1', { projectPath: 'C:\\Work\\Repo' }),
+        summary('w2', { projectPath: 'D:\\Other' }),
+      ]),
+    })
+    const winIds = async (project: string) =>
+      (
+        (await win.run('sessions.list', { project })) as { sessions: { id: string }[] }
+      ).sessions.map((item) => item.id)
+    expect(await winIds('c:/work/repo/')).toEqual(['w1'])
+    expect(await winIds('\\\\?\\C:\\Work\\Repo')).toEqual(['w1'])
+
+    const linux = api({
+      platform: 'linux',
+      list: vi.fn(() => [summary('l1', { projectPath: '/other' })]),
+    })
+    const linuxIds = async (project: string) =>
+      (
+        (await linux.run('sessions.list', { project })) as { sessions: { id: string }[] }
+      ).sessions.map((item) => item.id)
+    expect(await linuxIds('/other/')).toEqual(['l1'])
+    expect(await linuxIds('/Other')).toEqual([])
+  })
 })
 
 describe('sessions.read', () => {

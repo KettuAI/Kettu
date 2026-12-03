@@ -14,7 +14,7 @@ import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
 import { convertFolder } from './convert'
-import { addedAccess, PluginsService, type PluginSettings } from './service'
+import { addedAccess, pluginId, PluginsService, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -262,6 +262,20 @@ describe('inspecting a plugin', () => {
     await h.plugins.uninstall(plugin.id)
     expect(h.settings.skills).toEqual([mine])
     expect(h.settings.servers).toEqual([])
+  })
+
+  it('normalizes local plugin ids by platform path rules', () => {
+    const winA = pluginId({ kind: 'local', path: 'C:\\Dev\\MyPlugin' }, 'win32')
+    const winB = pluginId({ kind: 'local', path: 'c:/dev/myplugin/' }, 'win32')
+    const winC = pluginId({ kind: 'local', path: '\\\\?\\C:\\Dev\\MyPlugin\\' }, 'win32')
+    expect(winA).toBe(winB)
+    expect(winA).toBe(winC)
+
+    const linuxA = pluginId({ kind: 'local', path: '/opt/plugins/demo' }, 'linux')
+    const linuxB = pluginId({ kind: 'local', path: '/opt/plugins/demo/' }, 'linux')
+    const linuxUpper = pluginId({ kind: 'local', path: '/opt/plugins/Demo' }, 'linux')
+    expect(linuxA).toBe(linuxB)
+    expect(linuxA).not.toBe(linuxUpper)
   })
 })
 

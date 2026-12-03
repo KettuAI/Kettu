@@ -7,7 +7,7 @@
 // plugin host runs a script, from what `scripts` lists.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId } from '@shared/agents'
 import type { CommunityListing } from '@shared/market-community'
@@ -43,10 +43,12 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
+import { pathKey } from '../paths'
 import { modeOf, type DownloadedFile } from '../marketplace/community'
 import {
   branchHead,
@@ -57,7 +59,7 @@ import {
   tarballUrl,
   type TarLimits,
 } from '../marketplace/tarball'
-import type { JsonFile, LogFn } from '../storage'
+import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import { refusal } from './manifest'
 import { serverSpec } from './mcp'
@@ -82,6 +84,7 @@ const MAX_PLANS = 4
 const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
 const PARTIAL = '.partial-'
+const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 
 /** The lists of the host's settings a plugin's skills and servers are kept in. */
 export interface PluginSettings {
@@ -137,6 +140,7 @@ export interface PluginsDeps {
   settingChanged?(pluginId: string, key: string): void | Promise<void>
   fetch?: typeof fetch
   now?: () => number
+  platform?: Platform
 }
 
 /** A channel of a plugin that is on, with the notice kinds the user sends to it. */
@@ -211,8 +215,11 @@ export function addedAccess(
   }
 }
 
-function sourceKey(source: PluginSource): string {
-  if (source.kind === 'local') return `local:${path.resolve(source.path)}`
+function sourceKey(source: PluginSource, platform: Platform): string {
+  if (source.kind === 'local') {
+    const resolved = (platform === 'win32' ? path.win32 : path.posix).resolve(source.path)
+    return `local:${pathKey(resolved, platform)}`
+  }
   if (source.kind === 'kettu') return `kettu:${source.id}`
   const github = githubSource(source.url)
   return github
@@ -220,8 +227,11 @@ function sourceKey(source: PluginSource): string {
     : `github:${source.url}`
 }
 
-function pluginId(source: PluginSource): string {
-  return `p${createHash('sha256').update(sourceKey(source)).digest('hex').slice(0, 12)}`
+export function pluginId(
+  source: PluginSource,
+  platform: Platform = process.platform as Platform,
+): string {
+  return `p${createHash('sha256').update(sourceKey(source, platform)).digest('hex').slice(0, 12)}`
 }
 
 export class PluginsService {
@@ -232,9 +242,11 @@ export class PluginsService {
   private queue: Promise<unknown> = Promise.resolve()
   private timers: ReturnType<typeof setTimeout>[] = []
   private readonly now: () => number
+  private readonly platform: Platform
 
   constructor(private readonly deps: PluginsDeps) {
     this.now = deps.now ?? Date.now
+    this.platform = deps.platform ?? (process.platform as Platform)
   }
 
   /** Where every plugin's folder lives. */
@@ -358,7 +370,10 @@ export class PluginsService {
         ? [
             {
               id: record.id,
-              scriptPath: path.join(this.packageDir(record), record.contents.script.entry),
+              scriptPath: path.join(
+                this.packageDir(record),
+                ...record.contents.script.entry.split('/'),
+              ),
               activation: [
                 ...record.contents.events,
                 ...record.contents.views.map((view) => viewTrigger(view.id)),
@@ -611,7 +626,7 @@ export class PluginsService {
   async inspect(source: PluginSource): Promise<PluginPlan> {
     const fetched = await this.fetch(source)
     const file = await this.load()
-    const id = pluginId(source)
+    const id = pluginId(source, this.platform)
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
       if (this.now() - plan.at >= PLAN_MS) this.plans.delete(key)
@@ -643,7 +658,7 @@ export class PluginsService {
         this.plans.delete(token)
         throw notFound(t('plugins.noPlan'))
       }
-      const id = pluginId(plan.source)
+      const id = pluginId(plan.source, this.platform)
       const file = await this.load()
       const before = file.plugins[id]
       const record = await this.put(id, plan.source, plan, before, false)
@@ -664,7 +679,7 @@ export class PluginsService {
         servers: { remove: record.kept.servers },
       })
       await this.deps.workflows.remove(id)
-      await rm(this.folderOf(id), { recursive: true, force: true })
+      await rm(this.folderOf(id), RM_DIR)
       const file = await this.load()
       delete file.plugins[id]
       this.save()
@@ -774,7 +789,7 @@ export class PluginsService {
       record.held = null
       this.touch(record)
       this.save()
-      await rm(this.packageDir({ id, dir: left.dir }), { recursive: true, force: true })
+      await rm(this.packageDir({ id, dir: left.dir }), RM_DIR)
       return this.installed(record)
     })
   }
@@ -879,7 +894,7 @@ export class PluginsService {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
-      await rm(this.packageDir({ id, dir }), { recursive: true, force: true })
+      await rm(this.packageDir({ id, dir }), RM_DIR)
       throw error
     }
     const old = was
@@ -897,7 +912,7 @@ export class PluginsService {
     this.save()
     for (const gone of [stale, record.previous ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
-        await rm(this.packageDir({ id, dir: gone }), { recursive: true, force: true })
+        await rm(this.packageDir({ id, dir: gone }), RM_DIR)
       }
     }
     return record
@@ -919,7 +934,7 @@ export class PluginsService {
         servers: { remove: record.kept.servers },
       })
       await this.deps.workflows.remove(record.id)
-      await rm(this.folderOf(record.id), { recursive: true, force: true })
+      await rm(this.folderOf(record.id), RM_DIR)
     } catch (error) {
       this.deps.log('warn', `Could not undo a change to the plugin ${record.id}: ${logText(error)}`)
     }
@@ -1079,9 +1094,9 @@ export class PluginsService {
         // A bundled program keeps its run bit; nothing else of the source's modes comes along.
         await writeFile(target, file.data, { mode: file.mode & 0o111 ? 0o755 : 0o644 })
       }
-      await rename(partial, dir)
+      await renameWithRetry(partial, dir)
     } catch (error) {
-      await rm(partial, { recursive: true, force: true })
+      await rm(partial, RM_DIR)
       throw error
     }
   }

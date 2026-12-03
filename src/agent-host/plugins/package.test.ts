@@ -94,6 +94,10 @@ describe('a plugin package', () => {
     ['a bundled program that is not in it', { type: 'stdio', command: './bin/missing' }],
     ['a reserved variable', { type: 'stdio', command: 'npx', env: { PLUGIN_ROOT: '/' } }],
     ['a folder outside the package', { type: 'stdio', command: 'npx', cwd: './../..' }],
+    [
+      'a folder escaping through backslashes',
+      { type: 'stdio', command: 'npx', cwd: './a\\..\\..\\etc' },
+    ],
     ['a folder that is not relative', { type: 'stdio', command: 'npx', cwd: '/etc' }],
     ['plain http to another computer', { type: 'sse', url: 'http://example.com/sse' }],
     ['a URL with a password', { type: 'sse', url: 'https://a:b@example.com/sse' }],
@@ -218,12 +222,45 @@ describe('a plugin package', () => {
 
   it('refuses a package without a manifest, or with a path that could leave it', () => {
     expect(() => read([file('skills/a/SKILL.md', skill('a'))])).toThrowError(/plugin\.json/)
-    for (const bad of ['../plugin.json', 'skills/../../x', '/etc/passwd', 'a\\b', 'C:/x', 'a//b']) {
-      expect(safePackagePath(bad)).toBe(false)
+    for (const bad of [
+      '../plugin.json',
+      'skills/../../x',
+      '/etc/passwd',
+      'a\\b',
+      'C:/x',
+      'a//b',
+      'sh.kettu/a:stream.js',
+      'sh.kettu/bad?.js',
+      'sh.kettu/bad*.js',
+      'sh.kettu/bad<>.js',
+      'sh.kettu/bad|pipe.js',
+      'sh.kettu/bad"quote.js',
+      'sh.kettu/line\nbreak.js',
+      'skills/trailing./SKILL.md',
+      'skills/trailing /SKILL.md',
+      'CON',
+      'sh.kettu/NUL.js',
+      'skills/com1/SKILL.md',
+      'sh.kettu/lpt9.md',
+    ]) {
+      expect(safePackagePath(bad), bad).toBe(false)
       expect(() => read([manifest(), file(bad, 'x')])).toThrowError(
         expect.objectContaining({ code: 'invalid_params' }),
       )
     }
+  })
+
+  it('refuses files whose paths collide on case-insensitive volumes', () => {
+    expect(() =>
+      read([
+        manifest(),
+        file('sh.kettu/main.js', 'exports.ok = () => 1'),
+        file('sh.kettu/Main.js', 'exports.ok = () => 2'),
+      ]),
+    ).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
+    expect(() => read([manifest(), file('PLUGIN.JSON', '{}')])).toThrowError(
+      expect.objectContaining({ code: 'invalid_params' }),
+    )
   })
 })
 

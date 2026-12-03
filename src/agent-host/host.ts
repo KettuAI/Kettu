@@ -939,6 +939,7 @@ export class AgentHost {
         send: (pluginId, sessionId, text) =>
           this.sessions.sendFromPlugin(pluginId, sessionId, text),
         now: () => Date.now(),
+        platform: () => this.options.platform,
       },
       own: {
         setting: (pluginId, key) => this.plugins.settingValue(pluginId, key),
@@ -1193,6 +1194,7 @@ export class AgentHost {
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
       folder: path.join(options.userDataPath, 'plugin-conversions'),
+      platform: options.platform,
     })
     const marketIcons = new MarketIcons({
       dir: path.join(options.userDataPath, 'marketplace-icons'),
@@ -1763,6 +1765,7 @@ export class AgentHost {
       file: kettuPluginsFile(options.userDataPath, log),
       log,
       appVersion: options.appVersion,
+      platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
         return { skills: marketplace.skills, servers: marketplace.mcp }
@@ -2897,11 +2900,11 @@ export class AgentHost {
       channelPlugins: {
         installedChannels: () => this.plugins.botChannels(),
         deliver: async (pluginId, trigger, event, payload) => {
-          await this.pluginHost.activate(pluginId, trigger)
+          await this.readyPluginHost.activate(pluginId, trigger)
           await this.pluginHost.deliverEvent(pluginId, event, payload)
         },
         hook: async (pluginId, trigger, event, payload) => {
-          await this.pluginHost.activate(pluginId, trigger)
+          await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
         },
       },
@@ -3362,6 +3365,8 @@ export class AgentHost {
     options.send({ type: 'host:service-port', port: host.artifactService.listeningPort })
     await host.writeConnect()
     options.send({ type: 'host:ready' })
+    // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
+    void host.bots.syncChannels()
     host.tasks.startRemote()
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.mcpTerminal.sync()

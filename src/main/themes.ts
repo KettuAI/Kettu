@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { open, readdir, rm } from 'node:fs/promises'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, join, posix } from 'node:path'
 import { PLUGIN_THEMES_VERSION, type PluginThemeEntry } from '@shared/plugin-themes'
 import { PLUGIN_ID } from '@shared/plugins'
 import type { HostThemes } from '@shared/remote/host-admin'
@@ -160,8 +160,17 @@ const snapshot = (...folders: ThemeFolder[]) =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** A full path on `platform`: drive or UNC on Windows (not `\x`), rooted on POSIX. */
+export function isFullPath(value: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return posix.isAbsolute(value)
+  return /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]/.test(value)
+}
+
 /** The entries of the plugin themes index that are well formed, each id once. */
-function pluginThemeEntries(value: unknown): PluginThemeEntry[] {
+function pluginThemeEntries(
+  value: unknown,
+  platform: NodeJS.Platform = process.platform,
+): PluginThemeEntry[] {
   if (!isRecord(value) || value['version'] !== PLUGIN_THEMES_VERSION) return []
   const list = value['themes']
   if (!Array.isArray(list)) return []
@@ -179,7 +188,7 @@ function pluginThemeEntries(value: unknown): PluginThemeEntry[] {
       // The id a plugin's theme has, which no theme installed from a file can have.
       !id.startsWith(`${pluginId}--`) ||
       !THEME_ID.test(id) ||
-      !isAbsolute(file) ||
+      !isFullPath(file, platform) ||
       seen.has(id)
     ) {
       return []
@@ -193,12 +202,15 @@ function pluginThemeEntries(value: unknown): PluginThemeEntry[] {
  * Reads the themes the plugins that are on bring, from the index the agent host keeps. Each file
  * is checked in full, as a file installed by the user is, and a missing index holds no themes.
  */
-export async function readPluginThemes(indexFile: string): Promise<ThemeFolder> {
+export async function readPluginThemes(
+  indexFile: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<ThemeFolder> {
   const folder: ThemeFolder = { installed: [], failed: new Map() }
   const read = await readJsonFile(indexFile)
   if (read.kind === 'unreadable') log.warn(`plugin-themes.json is unreadable: ${read.reason}`)
   if (read.kind !== 'ok') return folder
-  const entries = pluginThemeEntries(read.value)
+  const entries = pluginThemeEntries(read.value, platform)
   const results = await Promise.all(entries.map((entry) => readThemeFile(entry.file)))
   entries.forEach((entry, i) => {
     const result = results[i]!

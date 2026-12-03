@@ -5,10 +5,12 @@
 
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { START_MODE_CHARS, harnessOf, isAgentId } from '@shared/agents'
+import type { Platform } from '@shared/platform'
 import { pluginStarter } from '@shared/plugins'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId } from '@shared/thread'
 import { cutStart, historyPage, trimTurnAssistant, type RenderedTurn } from '../carried-context'
+import { samePath } from '../paths'
 import {
   LIST_DEFAULT,
   LIST_LIMIT,
@@ -55,6 +57,7 @@ export interface PluginSessionsDeps {
   ): Promise<string>
   send(pluginId: string, sessionId: string, text: string): Promise<ToolDelivery>
   now(): number
+  platform?: Platform | (() => Platform)
 }
 
 /** What a plugin sees of a session: nothing that was said in it. */
@@ -169,6 +172,9 @@ function startMode(o: Args, agentId: AgentId): string | undefined {
 }
 
 export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApiCall> {
+  const resolvePlatform = (): Platform =>
+    (typeof deps.platform === 'function' ? deps.platform() : deps.platform) ??
+    (process.platform as Platform)
   return {
     'sessions.list': {
       permission: 'sessions.summary',
@@ -183,12 +189,13 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
           throw new Error('includeArchived must be true or false')
         }
         const limit = whole(o, 'limit', 1, LIST_LIMIT, LIST_DEFAULT)
+        const platform = resolvePlatform()
         const sessions = deps
           .list()
           .filter(
             (session) =>
               session.origin === 'user' &&
-              (project === undefined || session.projectPath === project) &&
+              (project === undefined || samePath(session.projectPath, project, platform)) &&
               (archived || session.archivedAt === null),
           )
           .slice(0, limit)
