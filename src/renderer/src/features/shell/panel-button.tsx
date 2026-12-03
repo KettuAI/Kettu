@@ -50,6 +50,7 @@ export function PanelButton({
   label,
   shortcut,
   pressed,
+  busy,
   disabled,
   unavailable,
   skipAutoSave,
@@ -62,6 +63,7 @@ export function PanelButton({
   label: string
   shortcut?: string
   pressed?: boolean
+  busy?: boolean
   disabled?: boolean
   /** Dimmed and without effect, yet still focusable, so the keyboard's focus stays on it. */
   unavailable?: boolean
@@ -82,6 +84,7 @@ export function PanelButton({
             type="button"
             aria-label={label}
             aria-pressed={pressed}
+            aria-busy={busy || undefined}
             disabled={disabled}
             aria-disabled={unavailable || undefined}
             data-skip-autosave={skipAutoSave || undefined}

@@ -1964,10 +1964,65 @@ li[data-row-exit='dust'] > * {
 .kp-tool--stop:hover {
   background: var(--destructive-tint-hover);
 }
-/* The media viewer's tools answer a press too. */
-[data-media-viewer] .kp-tool:active {
-  background: var(--bg-hover);
+.kp-tool--done,
+.kp-tool--done:hover {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--success) 38%, transparent);
+  color: var(--success);
+}
+.kp-tool--busy,
+.kp-tool--busy:hover {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
   color: var(--text-primary);
+}
+/* The media viewer's tools give clear hover, press-scale and confirmation feedback over the scrim. */
+[data-media-viewer] .kp-tool {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+[data-media-viewer] .kp-tool:hover {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+[data-media-viewer] .kp-tool:active {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  color: var(--text-primary);
+  transform: scale(0.92);
+}
+[data-media-viewer] .kp-tool.kp-tool--done,
+[data-media-viewer] .kp-tool.kp-tool--done:hover {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--success) 38%, transparent);
+  color: var(--success);
+}
+[data-media-viewer] .kp-tool.kp-tool--done:active {
+  background: color-mix(in srgb, var(--success) 24%, transparent);
+  color: var(--success);
+  transform: scale(0.92);
+}
+[data-media-viewer] .kp-tool.kp-tool--busy,
+[data-media-viewer] .kp-tool.kp-tool--busy:hover {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-media-viewer] .kp-tool,
+  [data-media-viewer] .kp-tool:active,
+  [data-media-viewer] .kp-tool.kp-tool--done:active {
+    transform: none;
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] [data-media-viewer] .kp-tool,
+:root[data-reduce-motion='always'] [data-media-viewer] .kp-tool:active,
+:root[data-reduce-motion='always'] [data-media-viewer] .kp-tool.kp-tool--done:active {
+  transform: none;
+  transition: none;
 }
 .kp-tool:disabled,
 .kp-tool[aria-disabled='true'] {
