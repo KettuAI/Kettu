@@ -1389,6 +1389,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onAsked={askShown}
             focusThread={docFocus}
             endRef={setSheetEnd}
+            follow={agentFollow}
           />
         ) : isDocument ? (
           <DocumentSheet

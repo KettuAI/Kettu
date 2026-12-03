@@ -140,3 +140,43 @@
 .k-agf-box[data-idle] {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--artifact-writing) 45%, transparent);
 }
+
+/* A sheet: the cells the call writes tinted, the cell it is at boxed, its mark on another tab. */
+.k-agf-cells {
+  position: absolute;
+  z-index: 2;
+  background: var(--artifact-writing-tint);
+  pointer-events: none;
+}
+.k-agf-cell {
+  position: absolute;
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px var(--artifact-writing);
+  pointer-events: none;
+}
+.k-agf-cell[data-idle] {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--artifact-writing) 45%, transparent);
+}
+.k-agf-flag--end {
+  border-radius: 6px 6px 1px 6px;
+}
+.k-agf-tabmark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 5px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 1.5px var(--artifact-writing);
+  color: var(--artifact-writing);
+  vertical-align: -4px;
+}
+.k-agf-status b {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.k-agf-status .k-vs-pulse {
+  width: 6px;
+  height: 6px;
+}
