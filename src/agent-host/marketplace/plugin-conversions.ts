@@ -4,9 +4,11 @@
 
 import path from 'node:path'
 import type { MarketCall, MarketResults } from '@shared/market-publish'
+import type { Platform } from '@shared/platform'
 import type { PluginConversion, PluginConverted } from '@shared/plugin-convert'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { pathKey } from '../paths'
 import { convertFolder, convertHarnessPlugin, harnessOf, writeConverted } from '../plugins/convert'
 import type { PackageFile } from '../plugins/package'
 import { checkFileList, matches, modeOf } from './community'
@@ -22,17 +24,26 @@ export interface PluginConverterDeps {
   appVersion: string
   /** Where a listing's conversion is written, in a folder of its own for each. */
   folder: string
+  platform?: Platform
 }
 
 export class PluginConverter {
   /** What each written folder's conversion left out, by the folder's path. */
   private readonly made = new Map<string, PluginConversion>()
+  private readonly platform: Platform
 
-  constructor(private readonly deps: PluginConverterDeps) {}
+  constructor(private readonly deps: PluginConverterDeps) {
+    this.platform = deps.platform ?? (process.platform as Platform)
+  }
+
+  private keyOf(folder: string): string {
+    const resolved = (this.platform === 'win32' ? path.win32 : path.posix).resolve(folder)
+    return pathKey(resolved, this.platform)
+  }
 
   /** What the conversion that wrote `folder` carried and left out; null for any other folder. */
   conversionOf(folder: string): PluginConversion | null {
-    return this.made.get(path.resolve(folder)) ?? null
+    return this.made.get(this.keyOf(folder)) ?? null
   }
 
   /** Writes a Kettu plugin next to a harness plugin's folder, which stays as it is. */
@@ -89,7 +100,7 @@ export class PluginConverter {
   }
 
   private remember(converted: PluginConverted): PluginConverted {
-    this.made.set(path.resolve(converted.path), converted.conversion)
+    this.made.set(this.keyOf(converted.path), converted.conversion)
     return converted
   }
 }

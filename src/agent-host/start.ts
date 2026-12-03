@@ -100,8 +100,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   }
 
   /**
-   * Delivers `*-result` replies directly to the constructed host instance without waiting for
-   * `AgentHost.start()` to settle, preventing circular deadlocks if any startup call awaits IPC.
+   * Delivers `*-result` replies and `connectPluginHost` directly to the constructed host instance
+   * without waiting for `AgentHost.start()` to settle, preventing circular deadlocks if any
+   * startup call awaits IPC or wakes a plugin.
    */
   function withCreatedHost(run: (host: AgentHost) => unknown): boolean {
     if (createdHost) {
@@ -451,7 +452,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       if (!withHost((h) => h.connect(port, device))) port.close()
     },
     connectPluginHost: (port) => {
-      if (!withHost((h) => h.connectPluginHost(port))) port.close()
+      if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()
     },
   }
 }

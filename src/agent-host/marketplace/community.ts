@@ -5,7 +5,7 @@
 // Kettu no longer installs the harnesses' plugins.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   BundleRef,
@@ -38,7 +38,7 @@ import {
 } from '@shared/workflow'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import type { LogFn } from '../storage'
+import { renameWithRetry, type LogFn } from '../storage'
 import { parseWorkflow, problemText } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
 import { WORKFLOW_FILE, utf8 } from './publish-check'
@@ -68,10 +68,12 @@ export interface DownloadedFile {
   data: Buffer
 }
 
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
 /**
  * Whether a path the service names stays inside the folder it is written to on every system: one
  * relative path with `/` between its parts, none of them empty, `.`, `..` or `.git`, and no
- * character Windows would read as a drive, a stream or a device.
+ * character or device name Windows would read as a drive, a stream or a device.
  */
 export function safeFilePath(file: string): boolean {
   if (file.length === 0 || file.length > MAX_PATH) return false
@@ -80,7 +82,12 @@ export function safeFilePath(file: string): boolean {
     .split('/')
     .every(
       (part) =>
-        part !== '' && part !== '.' && part !== '..' && part !== '.git' && !/[. ]$/.test(part),
+        part !== '' &&
+        part !== '.' &&
+        part !== '..' &&
+        part !== '.git' &&
+        !/[. ]$/.test(part) &&
+        !WINDOWS_RESERVED.test(part),
     )
 }
 
@@ -145,10 +152,10 @@ export async function writeFolder(dir: string, files: readonly DownloadedFile[])
       await writeFile(target, file.data, { mode: modeOf(file.data) })
     }
     await mkdir(root, { recursive: true })
-    await rm(dir, { recursive: true, force: true })
-    await rename(root, dir)
+    await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
+    await renameWithRetry(root, dir)
   } catch (error) {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
     throw error
   }
 }

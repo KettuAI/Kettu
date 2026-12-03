@@ -64,12 +64,22 @@ export interface PluginPackage {
   files: PackageFile[]
 }
 
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
 /** Whether a path stays inside the package on every system. */
 export function safePackagePath(file: string): boolean {
-  if (file.length === 0 || file.length > 512 || /[\\\0]/.test(file) || /^[A-Za-z]:/.test(file)) {
-    return false
-  }
-  return file.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+  if (file.length === 0 || file.length > 512) return false
+  if (/[\\:*?"<>|]/.test(file) || /\p{Cc}/u.test(file)) return false
+  return file
+    .split('/')
+    .every(
+      (part) =>
+        part !== '' &&
+        part !== '.' &&
+        part !== '..' &&
+        !/[. ]$/.test(part) &&
+        !WINDOWS_RESERVED.test(part),
+    )
 }
 
 function text(file: PackageFile, max: number): string {
@@ -223,10 +233,17 @@ function readIcon(files: readonly PackageFile[]): string | null {
  * or a file's path could leave the package.
  */
 export function readPackage(files: readonly PackageFile[], appVersion: string): PluginPackage {
+  const seen = new Set<string>()
   for (const file of files) {
     if (!safePackagePath(file.path)) {
       throw refusal(t('plugins.unsafePath', { path: file.path.slice(0, 200) }))
     }
+    // Paths that differ only in case or normalization collide on macOS and Windows volumes.
+    const key = file.path.normalize('NFC').toLowerCase()
+    if (seen.has(key)) {
+      throw refusal(t('plugins.unsafePath', { path: file.path.slice(0, 200) }))
+    }
+    seen.add(key)
   }
   const manifestFile = files.find((file) => file.path === MANIFEST_FILE)
   if (!manifestFile) throw refusal(t('plugins.noManifest'))

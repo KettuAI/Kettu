@@ -94,7 +94,7 @@ function server(
       if (typeof cwd !== 'string' || cwd.length > MAX_TEXT || !CWD.test(cwd)) {
         return t('plugins.reason.entry')
       }
-      if (cwd.split('/').includes('..')) return t('plugins.reason.entry')
+      if (/[\\\0]/.test(cwd) || cwd.split('/').includes('..')) return t('plugins.reason.entry')
     }
     return {
       name,

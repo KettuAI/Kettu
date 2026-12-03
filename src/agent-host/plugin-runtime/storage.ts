@@ -1,10 +1,10 @@
 // A plugin's own storage: a small key-value file in the plugin's folder on the host, which goes
 // when the plugin does. Each write replaces the file whole, so a crash leaves the file as it was.
 
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PLUGIN_STORAGE_LIMITS } from '@shared/plugins'
-import { notifyStorageWrite, type LogFn } from '../storage'
+import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
 type Entries = Record<string, unknown>
 
@@ -100,7 +100,7 @@ export class PluginStorage {
       // The folder is the plugin's own: a write after it was removed fails instead of making it.
       try {
         await writeFile(tmp, JSON.stringify(next))
-        await rename(tmp, file)
+        await renameWithRetry(tmp, file)
         notifyStorageWrite(file, true)
       } catch (error) {
         await rm(tmp, { force: true }).catch(() => {})
