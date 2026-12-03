@@ -14093,7 +14093,7 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: { kettu?: true; language?: string },
+    options?: { kettu?: true; from?: FromSession; language?: string },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -14101,8 +14101,9 @@ export class SessionManager {
     }
     this.refuseIfCannotSend(sessionId)
     const kettu = options?.kettu === true ? (true as const) : undefined
+    const from = options?.from
     const language = options?.language
-    if (!kettu) {
+    if (!kettu && !from) {
       this.reportsSent.delete(sessionId)
     }
     const revived = await this.revive(sessionId)
@@ -14112,17 +14113,7 @@ export class SessionManager {
     const { status, queue, queuePaused } = live.thread.session
     if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
       // At once: another prompt waiting on the same revive must see this turn running.
-      this.sendPrompt(
-        live,
-        content,
-        undefined,
-        portId,
-        device,
-        undefined,
-        kettu,
-        undefined,
-        language,
-      )
+      this.sendPrompt(live, content, from, portId, device, undefined, kettu, undefined, language)
       return { itemId: null }
     }
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
@@ -14132,6 +14123,7 @@ export class SessionManager {
       id: randomUUID(),
       content,
       at: this.now(),
+      ...(from ? { from } : {}),
       ...(device ? { device } : {}),
       ...(comments ? { comments } : {}),
       ...(kettu ? { kettu } : {}),
@@ -14141,7 +14133,7 @@ export class SessionManager {
     if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
       return await this.tryAutoSteer(live, item, portId, language)
     }
-    if (!kettu) this.deps.onUserPrompt?.(sessionId)
+    if (!kettu && !from) this.deps.onUserPrompt?.(sessionId)
     if (portId !== undefined) live.queuedBy.set(item.id, portId)
     if (language !== undefined) live.queuedLanguages.set(item.id, language)
     this.stopSuggesting(live.id)

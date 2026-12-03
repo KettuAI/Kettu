@@ -121,7 +121,7 @@ function fakeAgent(
 
 function makeFakeSessionBridge() {
   let seq = 1
-  const sent: { sessionId: string; text: string; kettu?: true }[] = []
+  const sent: { sessionId: string; text: string; kettu?: true; from?: FromSession }[] = []
   const dispatches: Array<{ sessionId: string; requestId: string; status: string }> = []
   const archived: string[] = []
   const deleted: string[] = []
@@ -175,7 +175,12 @@ function makeFakeSessionBridge() {
       const text = content
         .map((c: { type: string; text?: string }) => (c.type === 'text' ? (c.text ?? '') : ''))
         .join('\n')
-      sent.push({ sessionId, text, kettu: options?.kettu })
+      sent.push({
+        sessionId,
+        text,
+        kettu: options?.kettu,
+        ...(options?.from ? { from: options.from } : {}),
+      })
       const main = mainSessions.get(sessionId)
       if (main) main.nonEmpty = true
     }),
@@ -6018,6 +6023,191 @@ describe('Bot work host-restart reconciliation for waitingBackground, waiting_us
     await third.load()
     await vi.waitFor(async () => {
       expect((await third.workOf(bot.id)).find((r) => r.id === fresh.id)?.status).toBe('delivered')
+    })
+  })
+})
+
+describe('Bot main-chat work report metadata (#3904)', () => {
+  let tmpDir: string
+  const managers: BotManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3904-'))
+  })
+
+  afterEach(async () => {
+    for (const made of managers.splice(0)) await made.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('attaches structured from.ended report metadata to main-chat Bot work reports (single, remote failed, and coalesced batches)', async () => {
+    const sessions = makeFakeSessionBridge()
+    let clock = 1_764_200_000_000
+    const remoteTargets: BotHostTarget[] = [
+      {
+        hostId: 'devbox',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/app', name: 'app' }],
+        agents: [
+          { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
+          { id: 'codex', name: 'Codex', ready: true, mcp: true },
+        ],
+        load: null,
+      },
+    ]
+    const manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-${call.title}`, branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      now: () => clock,
+      reportDebounceMs: 20,
+      log: () => {},
+    })
+    managers.push(manager)
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+        { kind: 'project', hostId: 'devbox', path: '/srv/app', level: 'commands' },
+      ],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Run checks' })
+
+    // 1. Single local completed work session carries its sessionId, title, agent name, and completedAt.
+    const localReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Audit auth flow',
+      prompt: 'Audit auth',
+      agentId: 'codex',
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: localReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+    const firstReport = sessions.sent.find((s) => s.kettu && s.text.includes('[Bot work report'))!
+    expect(firstReport.from).toEqual({
+      sessionId: localReq.sessionId,
+      title: 'Audit auth flow',
+      ended: {
+        agent: 'Codex',
+        stopReason: 'end_turn',
+        completedAt: clock,
+      },
+    })
+
+    // 2. Single remote failed work session includes host attribution and null stopReason.
+    const remoteReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'devbox',
+      projectPath: '/srv/app',
+      title: 'Deploy staging',
+      prompt: 'Deploy',
+    })
+    clock += 2_000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: remoteReq.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'SSH timeout',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(2)
+    })
+    const secondReport = sessions.sent.filter(
+      (s) => s.kettu && s.text.includes('[Bot work report'),
+    )[1]!
+    expect(secondReport.from).toEqual({
+      sessionId: remoteReq.sessionId,
+      title: 'Deploy staging',
+      hostId: 'devbox',
+      hostName: 'Linux Build Box',
+      ended: {
+        agent: 'Claude Code',
+        stopReason: null,
+        completedAt: clock,
+      },
+    })
+
+    // 3. Coalesced multi-item batch aggregates titles and falls back to the Bot name across agents.
+    const batchA = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Lint API',
+      prompt: 'Lint',
+      agentId: 'claude-code',
+    })
+    const batchB = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Test web',
+      prompt: 'Test',
+      agentId: 'codex',
+    })
+    clock += 3_000
+    await manager.onLocalSessionUpdate({
+      sessionId: batchA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: batchB.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(3)
+    })
+    const batchReport = sessions.sent.filter(
+      (s) => s.kettu && s.text.includes('[Bot work report'),
+    )[2]!
+    expect(batchReport.from).toEqual({
+      sessionId: '',
+      title: 'Lint API, Test web',
+      ended: {
+        agent: 'Ops Bot',
+        stopReason: 'end_turn',
+        completedAt: clock,
+      },
     })
   })
 })

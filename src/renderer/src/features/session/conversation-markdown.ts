@@ -2,7 +2,14 @@
 // as one line the way the thread names it, and attachments by their names. Tool output, thoughts
 // and Kettu's own records stay out.
 
-import type { ContentRef, SessionView, ThreadEntry, ToolEntry, UserContent } from '@shared/thread'
+import {
+  sessionReportFrom,
+  type ContentRef,
+  type SessionView,
+  type ThreadEntry,
+  type ToolEntry,
+  type UserContent,
+} from '@shared/thread'
 import type { ToolLabel } from './entries/helpers'
 
 /** The words the file is written in, in the interface language. */
@@ -135,7 +142,7 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
     switch (entry.kind) {
       case 'user': {
         // A card's answer and a report of another session's turn are the thread's own records.
-        if (entry.approval || entry.from?.ended) break
+        if (entry.approval || sessionReportFrom(entry)) break
         const heading = entry.kettu
           ? words.kettu
           : entry.from
