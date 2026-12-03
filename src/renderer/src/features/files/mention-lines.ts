@@ -287,7 +287,7 @@ export function quoteInComposer(target: ComposerDestination, quote: string): Men
   const { from, to } = view.state.selection.main
   const before = view.state.sliceDoc(0, from)
   const gap = !before.trim() || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
-  const insert = `${gap}${quote}\n\n`
+  const insert = view.state.toText(`${gap}${quote}\n\n`)
   view.dispatch({
     changes: { from, to, insert },
     selection: { anchor: from + insert.length },

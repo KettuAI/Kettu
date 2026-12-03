@@ -4,6 +4,14 @@ import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
 import { focusOnContextMenu } from './editor-context-menu'
+import {
+  clampSelectionOffset,
+  composerInitialStateConfig,
+  composerInsertSuggestionSpec,
+  composerReplaceSpec,
+  mapCaretOffset,
+  normalizeLineBreaks,
+} from './editor-selection'
 
 describe('focusOnContextMenu', () => {
   it('focuses an unfocused editable composer before the native context menu opens', () => {
@@ -99,5 +107,64 @@ describe('ComposerEditor and PromptBox input-history guards (#2921)', () => {
     expect(promptBoxSource).toMatch(
       /if\s*\(\s*!open\s*&&\s*!modified\s*&&\s*\(event\.key === 'ArrowUp' \|\| event\.key === 'ArrowDown'\)\s*&&\s*box\.moveHistory\(event\.key === 'ArrowDown'\)\s*\)/,
     )
+  })
+})
+
+describe('ComposerEditor selection and CRLF bounds guards (#3887)', () => {
+  it('creates initial EditorState without out-of-bounds selection on CRLF and CR drafts', () => {
+    const raw = 'line one\r\nline two\rline three\r\n'
+    const state = EditorState.create(composerInitialStateConfig(raw))
+    expect(state.doc.toString()).toBe('line one\nline two\nline three\n')
+    expect(state.selection.main.anchor).toBe(state.doc.length)
+    expect(state.selection.main.head).toBe(state.doc.length)
+  })
+
+  it('replaces text with CRLF and clamps negative, oversized, NaN, and mid-CRLF carets', () => {
+    let state = EditorState.create({ doc: 'existing text' })
+
+    const crlf = 'hello\r\nworld\r\n!'
+    state = state.update(composerReplaceSpec(state, crlf)).state
+    expect(state.doc.toString()).toBe('hello\nworld\n!')
+    expect(state.selection.main.anchor).toBe(state.doc.length)
+
+    // Caret positioned right after the first CRLF maps to right after the first LF.
+    state = state.update(composerReplaceSpec(state, crlf, 7)).state
+    expect(state.selection.main.anchor).toBe(6)
+
+    // Caret positioned between CR and LF stays valid and maps past the line break.
+    state = state.update(composerReplaceSpec(state, crlf, 6)).state
+    expect(state.selection.main.anchor).toBe(6)
+
+    // Out-of-bounds, negative, and NaN carets clamp cleanly instead of throwing RangeError.
+    state = state.update(composerReplaceSpec(state, 'short', 999)).state
+    expect(state.selection.main.anchor).toBe(5)
+
+    state = state.update(composerReplaceSpec(state, 'short', -10)).state
+    expect(state.selection.main.anchor).toBe(0)
+
+    state = state.update(composerReplaceSpec(state, 'short', Number.NaN)).state
+    expect(state.selection.main.anchor).toBe(5)
+
+    state = state.update(composerReplaceSpec(state, '', 4)).state
+    expect(state.selection.main.anchor).toBe(0)
+  })
+
+  it('accepts multi-line CRLF suggestions without exceeding inserted document length', () => {
+    const empty = EditorState.create({ doc: '' })
+    const next = empty.update(
+      composerInsertSuggestionSpec(empty, 'Step 1\r\nStep 2\r\nStep 3'),
+    ).state
+    expect(next.doc.toString()).toBe('Step 1\nStep 2\nStep 3')
+    expect(next.selection.main.anchor).toBe(next.doc.length)
+  })
+
+  it('normalizes line breaks and clamps offsets across edge numeric values', () => {
+    expect(normalizeLineBreaks('a\r\nb\rc\nd')).toBe('a\nb\nc\nd')
+    expect(clampSelectionOffset(-Infinity, 4)).toBe(0)
+    expect(clampSelectionOffset(Infinity, 4)).toBe(4)
+    expect(clampSelectionOffset(Number.NaN, 4)).toBe(4)
+    expect(clampSelectionOffset(2.9, 4)).toBe(2)
+    expect(mapCaretOffset('a\r\nb', undefined, 3)).toBe(3)
+    expect(mapCaretOffset('a\r\nb', 4, 3)).toBe(3)
   })
 })

@@ -60,6 +60,7 @@ import {
 } from './attachments'
 import { clearDraft, flushDraft, readDraft, writeDraft } from './drafts'
 import type { ComposerEditorHandle } from './editor'
+import { mapCaretOffset, normalizeLineBreaks } from './editor-selection'
 import {
   draftMentions,
   hydrateDraftMentions,
@@ -88,11 +89,13 @@ export type PromptBoxState = ReturnType<typeof usePromptBox>
  */
 export class BoxText {
   private readonly listeners = new Set<() => void>()
-  constructor(
-    public text: string,
-    /** The caret, or null while a range is selected, for telling which `@` word it is in. */
-    public caret: number | null = null,
-  ) {}
+  public text: string
+  /** The caret, or null while a range is selected, for telling which `@` word it is in. */
+  public caret: number | null
+  constructor(text: string, caret: number | null = null) {
+    this.text = normalizeLineBreaks(text)
+    this.caret = caret === null ? null : mapCaretOffset(text, caret, this.text.length)
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -102,9 +105,11 @@ export class BoxText {
   }
 
   set(text: string, caret: number | null): void {
-    if (text === this.text && caret === this.caret) return
-    this.text = text
-    this.caret = caret
+    const normalized = normalizeLineBreaks(text)
+    const nextCaret = caret === null ? null : mapCaretOffset(text, caret, normalized.length)
+    if (normalized === this.text && nextCaret === this.caret) return
+    this.text = normalized
+    this.caret = nextCaret
     for (const listener of this.listeners) listener()
   }
 }

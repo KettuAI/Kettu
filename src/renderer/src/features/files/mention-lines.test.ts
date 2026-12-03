@@ -1512,4 +1512,33 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
     expect(archivedHtml).not.toContain('files:tree.mention')
     expect(archivedHtml).toContain('files:tree.copyRelativePath')
   })
+
+  it('quotes multi-line CRLF passages into the composer without throwing selection out of bounds (#3887)', () => {
+    const pane = makePane('pane-quote', {
+      kind: 'session',
+      sessionId: 'sess-quote',
+      projectPath: '/work/app',
+    })
+    viewStateRef.current = {
+      main: { kind: 'session', sessionId: 'sess-quote' },
+      layout: makeSplitLayout([pane], pane.id),
+      projectPath: '/work/app',
+    }
+    const editor = createFakeEditor('pane-quote', 'Existing note')
+    const { cleanup } = installFakeDom({ 'pane-quote': editor })
+    try {
+      const miss = mentionModule.quoteInComposer(
+        { draft: 'sess-quote', paneId: 'pane-quote' },
+        '`src/app.ts#L1-2`\r\n```ts\r\nconst a = 1\r\nconst b = 2\r\n```',
+      )
+      expect(miss).toBeNull()
+      expect(editor.text()).toBe(
+        'Existing note\n\n`src/app.ts#L1-2`\n```ts\nconst a = 1\nconst b = 2\n```\n\n',
+      )
+      expect(editor.view.state.selection.main.anchor).toBe(editor.view.state.doc.length)
+      expect(editor.focused).toBe(true)
+    } finally {
+      cleanup()
+    }
+  })
 })

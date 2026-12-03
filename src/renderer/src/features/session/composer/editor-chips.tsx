@@ -62,9 +62,14 @@ const plainLinks = StateField.define<RangeSet<Plain>>({
   create: () => RangeSet.empty,
   update(set, tr) {
     let next = set.map(tr.changes)
+    const max = tr.newDoc.length
     for (const effect of tr.effects) {
-      if (effect.is(keepAsText) && effect.value.to > effect.value.from) {
-        next = next.update({ add: [PLAIN.range(effect.value.from, effect.value.to)] })
+      if (effect.is(keepAsText)) {
+        const from = Math.max(0, Math.min(effect.value.from, max))
+        const to = Math.max(from, Math.min(effect.value.to, max))
+        if (to > from) {
+          next = next.update({ add: [PLAIN.range(from, to)] })
+        }
       }
     }
     return next

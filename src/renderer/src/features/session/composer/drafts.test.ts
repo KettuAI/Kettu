@@ -194,3 +194,21 @@ describe('a Bot empty composer draft (#3221)', () => {
     expect(draftIds()).not.toContain(botDraft)
   })
 })
+
+describe('draft line-break normalization (#3887)', () => {
+  it('normalizes CRLF and CR line breaks when reading stored drafts or writing new text', () => {
+    store.set(
+      'draft:s1',
+      JSON.stringify({ text: 'first\r\nsecond\rthird\nfourth', attachments: [] }),
+    )
+    expect(readDraft('s1')).toBe('first\nsecond\nthird\nfourth')
+
+    expect(parseDraft('legacy\r\nplain\rtext').text).toBe('legacy\nplain\ntext')
+
+    writeDraft('s2', 'alpha\r\nbeta\r\n')
+    expect(readDraft('s2')).toBe('alpha\nbeta\n')
+    flushDraft('s2')
+    const saved = JSON.parse(store.get('draft:s2')!) as { text: string }
+    expect(saved.text).toBe('alpha\nbeta\n')
+  })
+})
