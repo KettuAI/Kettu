@@ -10677,6 +10677,7 @@ button.kettu-ctx__part-row:focus-visible {
 :is(.kettu-settings, .kettu-sd) .k-mem {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-width: 720px;
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__bar {
@@ -10684,6 +10685,7 @@ button.kettu-ctx__part-row:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
   min-height: 32px;
   margin-top: 6px;
 }
@@ -10708,6 +10710,7 @@ button.kettu-ctx__part-row:focus-visible {
   gap: 4px;
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__title {
+  min-width: 0;
   margin: 14px 0 0;
   font-family: var(--font-display);
   font-size: 22px;
@@ -10719,6 +10722,7 @@ button.kettu-ctx__part-row:focus-visible {
   overflow-wrap: anywhere;
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__summary {
+  min-width: 0;
   margin: 6px 0 0;
   font-size: 14px;
   line-height: 22px;
@@ -10731,6 +10735,7 @@ button.kettu-ctx__part-row:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin: 14px 0 0;
   font-size: 12.5px;
   line-height: 18px;
@@ -10766,6 +10771,7 @@ button.kettu-ctx__part-row:focus-visible {
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__body {
   position: relative;
+  min-width: 0;
   margin-top: 20px;
   padding: 20px 24px 22px;
   border-radius: 12px;
@@ -10783,11 +10789,14 @@ button.kettu-ctx__part-row:focus-visible {
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__pending {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
   margin-top: 14px;
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__pending .k-mem__body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 12px;
 }
@@ -10797,6 +10806,8 @@ button.kettu-ctx__part-row:focus-visible {
 /* Editing: the title and summary become fields where they stood, the text its Markdown source */
 :is(.kettu-settings, .kettu-sd) .k-mem__edit {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__field {
   width: calc(100% + 20px);
@@ -10868,6 +10879,7 @@ button.kettu-ctx__part-row:focus-visible {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  min-width: 0;
   margin-top: 4px;
   padding: 14px 0 6px;
   background: linear-gradient(to bottom, transparent, var(--panel) 40%);
