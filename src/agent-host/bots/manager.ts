@@ -1753,7 +1753,7 @@ export class BotManager {
     return this.channels.configureChannel(channelKey, config)
   }
 
-  /** Updates a single Bot's binding (enabled, replyMode, scope) for an installed channel plugin. */
+  /** Updates a single Bot's binding (enabled, replyMode, scope, maxLevel) for an installed channel plugin. */
   async bindChannel(
     botId: string,
     channelKey: string,
@@ -1762,11 +1762,22 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (
+      patch.maxLevel !== undefined &&
+      patch.maxLevel !== 'read' &&
+      patch.maxLevel !== 'write' &&
+      patch.maxLevel !== 'commands'
+    ) {
+      throw invalidParams('maxLevel must be read, write or commands')
+    }
     const currentChannels = normalizeBotChannels(bot.channels)
     const prev = currentChannels[channelKey] ?? { enabled: false }
     currentChannels[channelKey] = {
       ...prev,
-      ...patch,
+      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+      ...(patch.replyMode !== undefined ? { replyMode: patch.replyMode } : {}),
+      ...(patch.scope !== undefined ? { scope: patch.scope } : {}),
+      ...(patch.maxLevel !== undefined ? { maxLevel: patch.maxLevel } : {}),
     }
     const next: Bot = {
       ...bot,

@@ -3116,6 +3116,74 @@ describe('BotManager & BotTools', () => {
     expect(lastWorkCall?.options).toEqual({ service_tier: 'fast' })
   })
 
+  it('saves and persists a channel binding maxLevel and uses it as the dispatch ceiling (#3752)', async () => {
+    const channelKey = 'plugin:tg:chat-99'
+    const bot = await manager.create({
+      name: 'Channel Ops Bot',
+      handle: 'channelops',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+
+    const withWrite = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'write' })
+    expect(withWrite.channels?.[channelKey]).toEqual({ enabled: false, maxLevel: 'write' })
+
+    const enabled = await manager.bindChannel(bot.id, channelKey, { enabled: true })
+    expect(enabled.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'write' })
+
+    const preserved = await manager.bindChannel(bot.id, channelKey, {
+      enabled: true,
+      maxLevel: undefined,
+    })
+    expect(preserved.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'write' })
+
+    const withCommands = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'commands' })
+    expect(withCommands.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'commands' })
+
+    await expect(
+      manager.bindChannel(bot.id, channelKey, { maxLevel: 'full' as never }),
+    ).rejects.toThrow(/maxLevel/)
+    expect((await manager.get(bot.id)).channels?.[channelKey]).toEqual({
+      enabled: true,
+      maxLevel: 'commands',
+    })
+
+    const reloaded = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('codex', 'Codex')],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    expect((await reloaded.get(bot.id)).channels?.[channelKey]).toEqual({
+      enabled: true,
+      maxLevel: 'commands',
+    })
+    await reloaded.dispose()
+
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Channel commands task',
+      prompt: 'Run tests',
+      agentId: 'codex',
+      source: {
+        kind: 'channel',
+        sessionId: 'chan-thread-2',
+        channelKey,
+        channelTitle: 'Telegram',
+      },
+    })
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]?.level).toBe(
+      'commands',
+    )
+  })
+
   it('persists extra authorized folders, guards dangerous paths, enforces read-only dispatch clamping, and skips project registration (#3472)', async () => {
     const fakeHome = path.join(tmpDir, 'fake-home')
     const docsDir = path.join(fakeHome, 'Documents', 'notes')
