@@ -64,7 +64,8 @@ export function useKeyboardShortcuts(): void {
         return
       }
       const view = useViewStore.getState()
-      const inTerminal = closestMatch(document.activeElement, '[data-terminal]')
+      const terminalHost = closestElement(document.activeElement, '[data-terminal]')
+      const inTerminal = terminalHost !== null
 
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Backquote') {
         // A session's More menu opens its own session's terminal on this key.
@@ -90,8 +91,12 @@ export function useKeyboardShortcuts(): void {
       const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
       if (inTerminal && !isMac) {
+        const lower = event.key.toLowerCase()
         const selection = window.getSelection()?.toString() ?? ''
-        if (!(event.key.toLowerCase() === 'l' && !event.shiftKey && selection)) return
+        const allowed =
+          (lower === 'l' && !event.shiftKey && Boolean(selection)) ||
+          (lower === 'f' && event.shiftKey)
+        if (!allowed) return
       }
 
       // The Files pane's editor keeps this key, which comments the selected lines there.
@@ -172,7 +177,8 @@ export function useKeyboardShortcuts(): void {
         !view.settings.open &&
         !layerOpen()
       ) {
-        return run(event, () => emitAppEvent({ kind: 'find-in-terminal' }))
+        const terminalId = terminalHost.getAttribute('data-terminal') || undefined
+        return run(event, () => emitAppEvent({ kind: 'find-in-terminal', terminalId }))
       }
       // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
       // the key when they were used last, and Settings has its own search.
@@ -356,9 +362,13 @@ function zoomBy(step: ZoomStep): void {
   )
 }
 
+function closestElement(target: EventTarget | null, selector: string): Element | null {
+  const el = target as { closest?: (s: string) => Element | null } | null
+  return typeof el?.closest === 'function' ? el.closest(selector) : null
+}
+
 function closestMatch(target: EventTarget | null, selector: string): boolean {
-  const el = target as { closest?: (s: string) => unknown } | null
-  return typeof el?.closest === 'function' && Boolean(el.closest(selector))
+  return closestElement(target, selector) !== null
 }
 
 function inCodeEditor(target: EventTarget | null): boolean {
