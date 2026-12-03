@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { SignInEnd } from '@shared/sign-in-end'
@@ -8,6 +9,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { useClock } from '@renderer/lib/use-now'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { dismissalOf, useSignInEndNotice } from '@renderer/stores/sign-in-end-notice'
+import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
 
 /** An agent whose sign-in ends soon or probably ended, and what its card says. */
 export interface SignInEndCard {
@@ -18,8 +20,8 @@ export interface SignInEndCard {
 
 /** What the footer's notices show, each empty while it has nothing to say. */
 export interface Notices {
-  /** The agents that need sign-in, by name. */
-  signIn: string[]
+  /** The agents that need sign-in and have not been dismissed. */
+  signIn: AgentStatus[]
   /** The sign-in that ends first, of those that end soon or probably ended and are not dismissed. */
   signInEnd: SignInEndCard | null
   /** The one update card, for Kettu and the harnesses alike. */
@@ -35,10 +37,10 @@ export interface NoticeSummary {
 }
 
 /** "Codex needs you to sign in", or how many agents do. */
-export function signInLabel(names: string[]): string {
-  return names.length === 1
-    ? i18n.t('sidebar:footer.signInOne', { name: names[0] })
-    : i18n.t('sidebar:footer.signInMany', { count: names.length })
+export function signInLabel(agents: readonly Pick<AgentStatus, 'name'>[]): string {
+  return agents.length === 1
+    ? i18n.t('sidebar:footer.signInOne', { name: agents[0]!.name })
+    : i18n.t('sidebar:footer.signInMany', { count: agents.length })
 }
 
 /** The notices' words and their sentence; null while no notice shows. */
@@ -77,18 +79,27 @@ function firstSignInEnd(
 
 /** The sign-in and update notices, from the agents and the updater, and their summary. */
 export function useNotices(): Notices & { summary: NoticeSummary | null } {
-  const signIn = useAgentsStore(
+  const requiredSignIn = useAgentsStore(
     useShallow((s) =>
-      s.order
-        .filter(
-          (id) =>
-            s.byId[id]?.registered !== false &&
-            !s.byId[id]?.disabled &&
-            s.byId[id]?.signIn === 'required',
-        )
-        .map((id) => s.byId[id]!.name),
+      s.order.flatMap((id) => {
+        const status = s.byId[id]
+        return status &&
+          status.registered !== false &&
+          !status.disabled &&
+          status.signIn === 'required'
+          ? [status]
+          : []
+      }),
     ),
   )
+  const dismissedSignIn = useSignInNotice((s) => s.dismissed)
+  const signedInAgain = useAgentsStore(
+    useShallow((s) => dismissedSignIn.filter((id) => s.byId[id]?.signIn === 'signed-in')),
+  )
+  useEffect(() => {
+    if (signedInAgain.length > 0) clearSignInDismissed(signedInAgain)
+  }, [signedInAgain])
+  const signIn = requiredSignIn.filter((status) => !dismissedSignIn.includes(status.id))
   // An agent that needs sign-in already has its card.
   const ending = useAgentsStore(
     useShallow((s) =>
