@@ -6,8 +6,8 @@ import {
   Camera01Icon,
   CommandLineIcon,
   ComputerIcon,
-  DashboardSquare02Icon,
   FolderAddIcon,
+  StackStarIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SlashCommand } from '@shared/thread'
@@ -99,7 +99,7 @@ export function useAddMenu({
         {
           id: 'artifact',
           label: t('attachments.attachArtifact'),
-          icon: <Glyph icon={DashboardSquare02Icon} />,
+          icon: <Glyph icon={StackStarIcon} />,
         },
         // The session's own browser tab, which New session and the web client have none of.
         ...(!isWeb && sessionId
