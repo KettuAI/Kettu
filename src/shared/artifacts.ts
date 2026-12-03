@@ -1,6 +1,7 @@
 // Artifacts, as the agent host serves them to the interface.
 
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
+import type { ArtifactPlace } from './artifact-links'
 import type { ArtifactTypeInfo, ArtifactTypeName } from './artifact-types'
 
 /** `art_` and a ULID: 26 characters of Crockford's base32, the first ten the creation time. */
@@ -125,6 +126,24 @@ export interface ArtifactSession {
    * comments are not held. Absent from hosts that hold nothing.
    */
   held?: ArtifactPiece[]
+  /** Where its call is writing now, or wrote last in this turn; absent from older hosts. */
+  writing?: ArtifactWriting
+}
+
+/**
+ * Where an agent's write lands: the place in the artifact, null when no place could be told, and
+ * the file. An agent whose arguments stream also has the text it wrote so far and the text that
+ * text replaces; one whose arguments arrive whole has neither. `live` is false once the write
+ * landed, failed or was refused, and the place stays until the turn ends.
+ */
+export interface ArtifactWriting {
+  /** The tool call, so two writes of one turn tell apart. */
+  call: string
+  place: ArtifactPlace | null
+  path: string | null
+  text: string | null
+  replacing: string | null
+  live: boolean
 }
 
 /**
