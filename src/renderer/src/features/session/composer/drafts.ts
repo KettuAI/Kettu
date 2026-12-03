@@ -7,6 +7,7 @@ import {
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import { isAgentId, isAttachment, type AgentId, type Attachment } from '@shared/thread'
 import { removeKey } from '@renderer/lib/storage'
+import { normalizeLineBreaks } from './editor-selection'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
 // passage comments, delegated agent recipient, and the items mentioned from plugins per session,
@@ -222,7 +223,7 @@ export function parseDraft(raw: string): Draft {
           : []
         const delegateTarget = isDelegateTarget(value.delegateTarget) ? value.delegateTarget : null
         return {
-          text: value.text,
+          text: normalizeLineBreaks(value.text),
           attachments: value.attachments.filter(isSaved),
           comments,
           mentions,
@@ -236,7 +237,7 @@ export function parseDraft(raw: string): Draft {
     }
   }
   return {
-    text: raw,
+    text: normalizeLineBreaks(raw),
     attachments: [],
     comments: [],
     mentions: [],
@@ -314,7 +315,7 @@ function write(sessionId: string, draft: Draft): void {
 }
 
 export function writeDraft(sessionId: string, text: string): void {
-  write(sessionId, { ...read(sessionId), text })
+  write(sessionId, { ...read(sessionId), text: normalizeLineBreaks(text) })
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
