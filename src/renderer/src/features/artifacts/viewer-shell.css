@@ -683,11 +683,11 @@ button.avs-bar__switch:hover,
   opacity: 0.55;
   transition: opacity var(--duration-fast) ease;
 }
-/* Opening a page or a document: its picture where its sheet will lie. */
+/* Opening a page or a document: its picture over the whole area it will fill. */
 .avs-stage > .k-vs-cover[data-look='sheet'] {
-  inset: 8px 8px 58px;
+  inset: 0;
   overflow: hidden;
-  border-radius: var(--radius-card);
+  border-radius: inherit;
 }
 /* The dock while the content loads: what it will offer, dimmed and out of reach. */
 .avs-dock__off {

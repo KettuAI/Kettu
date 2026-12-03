@@ -1468,7 +1468,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             reloads={artifact.reloads}
             since={since}
             editor={latest ? (editor ?? undefined) : undefined}
-            band={pill !== null || comparing}
             before={earlier}
             stopped={artifact.stopped}
             onRestart={artifact.restart}

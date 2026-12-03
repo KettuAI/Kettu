@@ -36,28 +36,22 @@ import { WriterTag } from './viewer-states'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import './page-sheet.css'
 
-/** The ground around the sheet, the band a pill takes above it and the room the dock takes. */
-const EDGE = 8
-const BAND = 56
-const DOCK = 58
+/** Where the version and writer tags sit, over the page's top left corner. */
+const TAG_INSET = 12
 
 interface Geometry {
   left: number
-  top: number
   width: number
   /** The width the page is laid out at, before it is scaled. */
   layout: number
   scale: number
 }
 
-function geometry(room: number, width: PageWidth, band: boolean): Geometry {
-  const top = band ? BAND : EDGE
-  const free = Math.max(120, room - 2 * EDGE)
-  if (width === 'fill') return { left: EDGE, top, width: free, layout: free, scale: 1 }
-  if (width <= free) {
-    return { left: EDGE + (free - width) / 2, top, width, layout: width, scale: 1 }
-  }
-  return { left: EDGE, top, width: free, layout: width, scale: free / width }
+function geometry(room: number, width: PageWidth): Geometry {
+  const free = Math.max(120, room)
+  if (width === 'fill') return { left: 0, width: free, layout: free, scale: 1 }
+  if (width <= free) return { left: (free - width) / 2, width, layout: width, scale: 1 }
+  return { left: 0, width: free, layout: width, scale: free / width }
 }
 
 /** What a sheet hands to an agent: the errors to fix, or the page to ask about. */
@@ -70,9 +64,9 @@ export interface SheetAgent {
 }
 
 /**
- * A web page artifact as one rounded sheet on the shell's ground, 8 px clear of it and of the dock
- * under it: laid out at the width chosen for the artifact, centred when narrower than the room and
- * scaled down when wider. It takes clicks only in View; the editor holds it still otherwise.
+ * A web page artifact filling the content area, the pills and the dock floating over it: laid out
+ * at the width chosen for the artifact, centred when narrower than the room and scaled down when
+ * wider. It takes clicks only in View; the editor holds it still otherwise.
  */
 export function PageSheet({
   id,
@@ -82,7 +76,6 @@ export function PageSheet({
   reloads,
   since,
   editor,
-  band,
   before,
   stopped,
   onRestart,
@@ -102,8 +95,6 @@ export function PageSheet({
   reloads: number
   since: number
   editor?: ArtifactEditor
-  /** Whether a pill sits above the sheet, which moves down a band for it. */
-  band: boolean
   /** The version shown when it is earlier than the newest, for its tag. */
   before: number | null
   stopped: boolean
@@ -196,7 +187,7 @@ export function PageSheet({
     movedByUser()
   }, [onScreen, movedByUser])
 
-  const g = geometry(room || 1280, width, band)
+  const g = geometry(room || 1280, width)
   const fill = width === 'fill'
 
   return (
@@ -207,7 +198,8 @@ export function PageSheet({
             className="aps-sheet"
             data-stopped={stopped || undefined}
             data-writing={writer ? '' : undefined}
-            style={{ left: g.left, top: g.top, width: g.width, bottom: DOCK }}
+            data-fill={fill || undefined}
+            style={{ left: g.left, width: g.width }}
           >
             {stopped ? (
               <div role="alert" className="aps-stopped">
@@ -257,12 +249,12 @@ export function PageSheet({
             mark={writer.mark}
             name={writer.name}
             className="aps-writer"
-            style={{ left: g.left, top: g.top - 12 }}
+            style={{ left: g.left + TAG_INSET, top: TAG_INSET }}
           />
         )}
-        {/* Narrow, the pill above takes the band's width and says which version this is. */}
+        {/* Narrow, the pill above says which version this is. */}
         {room > 0 && before !== null && tier !== 'narrow' && (
-          <span className="aps-before" style={{ left: g.left, top: g.top - 26 }}>
+          <span className="aps-before" style={{ left: g.left + TAG_INSET, top: TAG_INSET }}>
             {t('sheet.before', { version: before })}
           </span>
         )}
