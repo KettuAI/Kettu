@@ -255,6 +255,88 @@ export type BotGrant =
   | { kind: 'computer'; hostId: string | null; hostName?: string; level: BotGrantLevel }
   | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
 
+/**
+ * A webhook entry: an address whose every call opens a work session in the Bot's own folder, the
+ * instruction as its prompt and the request's body as data. The secret that signs calls stays in
+ * the home computer's key store, never here.
+ */
+export interface BotWebhook {
+  /** The entry id in the address, made at random by the home computer. */
+  id: string
+  name: string
+  /** What to do when it fires, as the session's prompt. */
+  instruction: string
+  /** Highest level a call's session may run at; never full access. */
+  maxLevel: Exclude<BotGrantLevel, 'full'>
+  /** Where the result is posted once the work ends; null for none. */
+  callbackUrl: string | null
+  createdAt: number
+  /** When the secret was last made, at creation or a rotation. */
+  secretAt: number
+}
+
+/** What the owner sets on a webhook entry; the rest is Kettu's. */
+export interface BotWebhookInput {
+  name: string
+  instruction: string
+  maxLevel?: BotWebhook['maxLevel']
+  callbackUrl?: string | null
+}
+
+export const BOT_WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/
+export const BOT_MAX_WEBHOOKS = 20
+export const BOT_WEBHOOK_NAME_CHARS = 60
+export const BOT_WEBHOOK_INSTRUCTION_CHARS = 1_000
+export const BOT_WEBHOOK_URL_CHARS = 2_048
+
+/** An http(s) callback address without credentials in it, or null when it is not one. */
+export function cleanBotWebhookUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!text || text.length > BOT_WEBHOOK_URL_CHARS) return null
+  const url = URL.parse(text)
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null
+  if (url.username || url.password) return null
+  return url.toString()
+}
+
+function isWebhookLevel(value: unknown): value is BotWebhook['maxLevel'] {
+  return value === 'read' || value === 'write' || value === 'commands'
+}
+
+/** Webhook entries read from untrusted input: malformed ones dropped, one per id. */
+export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: BotWebhook[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const o = item as Record<string, unknown>
+    if (typeof o.id !== 'string' || !BOT_WEBHOOK_ID_RE.test(o.id) || seen.has(o.id)) continue
+    const name = typeof o.name === 'string' ? o.name.trim().slice(0, BOT_WEBHOOK_NAME_CHARS) : ''
+    const instruction =
+      typeof o.instruction === 'string'
+        ? o.instruction.trim().slice(0, BOT_WEBHOOK_INSTRUCTION_CHARS)
+        : ''
+    if (!name || !instruction) continue
+    const createdAt =
+      typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
+    seen.add(o.id)
+    out.push({
+      id: o.id,
+      name,
+      instruction,
+      maxLevel: isWebhookLevel(o.maxLevel) ? o.maxLevel : 'read',
+      callbackUrl: cleanBotWebhookUrl(o.callbackUrl),
+      createdAt,
+      secretAt:
+        typeof o.secretAt === 'number' && Number.isFinite(o.secretAt) ? o.secretAt : createdAt,
+    })
+    if (out.length >= BOT_MAX_WEBHOOKS) break
+  }
+  return out
+}
+
 /** Single managed project target; hostId === null refers to the local Home Host. */
 export interface BotTargetRef {
   hostId: string | null
@@ -330,6 +412,8 @@ export interface Bot {
   limits: BotLimits
   /** External channels attached to this Bot (Telegram, Feishu, GitHub). */
   channels?: BotChannelsConfig
+  /** Webhook entries; their secrets stay in the key store. */
+  webhooks?: BotWebhook[]
   paused: boolean
   /** Bound main conversation session ID; created lazily on first message. */
   mainSessionId: string | null
@@ -366,6 +450,11 @@ export interface BotView extends Bot {
   /** Number of entries in this Bot's dedicated memory layer. */
   memoryCount: number
   lastActivityAt: number | null
+  /**
+   * What a webhook entry's address starts with, its id following; null while the home computer
+   * is not signed in to a Kettu account, which webhook entries need.
+   */
+  webhookBaseUrl?: string | null
 }
 
 /** Payload for creating a new Bot. */
@@ -440,7 +529,8 @@ export const BOT_TERMINAL_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
 ])
 
 /** All possible request origins for Bot dispatches and isolated external threads. */
-export type BotRequestSourceKind = 'main' | 'mention' | 'handoff' | 'channel' | 'routine'
+export type BotRequestSourceKind =
+  'main' | 'mention' | 'handoff' | 'channel' | 'routine' | 'webhook'
 
 /** Trigger provenance attached to a BotRequest for routing, UI badges and reply delivery. */
 export interface BotRequestSource {
@@ -464,6 +554,10 @@ export interface BotRequestSource {
   messageId?: string | null
   /** Human-readable sender or thread label (display only; never used for auth). */
   senderLabel?: string | null
+  /** The webhook entry a call came to when kind === 'webhook'. */
+  webhookId?: string
+  /** The caller's `X-Kettu-Key`: later calls with the same key join this work while it is open. */
+  webhookKey?: string | null
   /** Linked Routine and run IDs when triggered from a scheduled Routine. */
   routineId?: string
   runId?: string
@@ -2294,13 +2388,14 @@ export function isBotRequestSourceKind(value: unknown): value is BotRequestSourc
     value === 'mention' ||
     value === 'handoff' ||
     value === 'channel' ||
-    value === 'routine'
+    value === 'routine' ||
+    value === 'webhook'
   )
 }
 
 /** Whether a request originated from an external or unattended source rather than in-app user chat. */
 export function isExternalBotSource(kind: BotRequestSourceKind | undefined): boolean {
-  return kind === 'channel' || kind === 'routine'
+  return kind === 'channel' || kind === 'routine' || kind === 'webhook'
 }
 
 function cleanStringList(value: unknown, max = 100): string[] {

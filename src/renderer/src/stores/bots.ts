@@ -17,6 +17,7 @@ import type {
   BotPairingCode,
   BotRequest,
   BotView,
+  BotWebhookInput,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from '@shared/bots'
@@ -175,6 +176,19 @@ interface BotsStore {
   ): Promise<BotView>
   testChannel(channelKey: string): Promise<{ ok: boolean; label?: string; error?: string }>
   startPairing(channelKey: string): Promise<BotPairingCode>
+  /** Adds a webhook entry; its secret comes back only here. */
+  createWebhook(
+    botId: string,
+    webhook: BotWebhookInput,
+  ): Promise<{ webhookId: string; url: string; secret: string }>
+  updateWebhook(
+    botId: string,
+    webhookId: string,
+    changes: Partial<BotWebhookInput>,
+  ): Promise<BotView>
+  /** Makes a new secret for a webhook entry, which comes back only here. */
+  rotateWebhook(botId: string, webhookId: string): Promise<{ url: string; secret: string }>
+  removeWebhook(botId: string, webhookId: string): Promise<BotView>
   uploadAvatar(
     botId: string,
     mimeType: BotAvatarMimeType,
@@ -446,6 +460,30 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async startPairing(channelKey) {
     return host('bots.channelPairStart', { channelKey })
+  },
+
+  async createWebhook(botId, webhook) {
+    const res = await host('bots.webhookCreate', { botId, webhook })
+    get().receiveBot(res.bot)
+    return { webhookId: res.webhookId, url: res.url, secret: res.secret }
+  },
+
+  async updateWebhook(botId, webhookId, changes) {
+    const bot = await host('bots.webhookUpdate', { botId, webhookId, changes })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async rotateWebhook(botId, webhookId) {
+    const res = await host('bots.webhookRotate', { botId, webhookId })
+    get().receiveBot(res.bot)
+    return { url: res.url, secret: res.secret }
+  },
+
+  async removeWebhook(botId, webhookId) {
+    const bot = await host('bots.webhookRemove', { botId, webhookId })
+    get().receiveBot(bot)
+    return bot
   },
 
   async uploadAvatar(botId, mimeType, dataBase64, crop) {

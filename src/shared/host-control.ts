@@ -159,6 +159,8 @@ export type MainToHost =
       agentEnv?: Record<string, Record<string, string>>
       // The secrets the plugins declare, by plugin id then key; read by the plugin's own script only.
       pluginSecrets?: Record<string, Record<string, string>>
+      // The secrets of Bots' webhook entries, by entry id; they only check calls' signatures.
+      botWebhookSecrets?: Record<string, string>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
     }
@@ -242,6 +244,8 @@ export type MainToHost =
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
   | { type: 'plugin-secret-result'; callId: number; error: string | null }
+  // The answer to a host:bot-webhook-secret: null once the key store holds the change, else why not.
+  | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -582,6 +586,9 @@ export type HostToMain =
       key: string | null
       value: string | null
     }
+  // Keeps a Bot webhook entry's secret in the key store, or with a null value clears it.
+  // Answered by bot-webhook-secret-result, after host:market-keys.
+  | { type: 'host:bot-webhook-secret'; callId: number; entryId: string; value: string | null }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }

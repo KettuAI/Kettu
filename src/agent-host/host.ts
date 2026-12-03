@@ -22,6 +22,7 @@ import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import WebSocket from 'ws'
 import type {
   AgentOptions,
   AgentStatus,
@@ -239,6 +240,7 @@ import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
 import { BotManager, legacyView } from './bots/manager'
+import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
   SETTINGS_WAIT_MS,
@@ -318,7 +320,7 @@ import { Projects } from './projects'
 import { claudeOutside, type OutsideReader } from './outside-sessions'
 import { claudeCacheTtl, type CacheTtlReader } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
-import type { SystemProxyResolver } from './proxy-resolve'
+import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
@@ -471,6 +473,13 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+
+/** The address of Kettu's connector service, which development may point elsewhere. */
+function connectorUrl(): string {
+  return (
+    process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || 'https://connectors.kettu.sh'
+  )
+}
 
 /** How a session's agent reached a library server it was handed. */
 interface McpHanded {
@@ -795,6 +804,15 @@ export class AgentHost {
   /** Plugin secret changes awaiting main's answer: null once the store holds it, else why not. */
   private readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
   private nextPluginSecretCall = 1
+  /** The secrets of the Bots' webhook entries, by entry id, as main's key store holds them. */
+  private botWebhookSecrets: Record<string, string> = {}
+  private readonly botWebhookSecretCalls = new Map<number, (error: string | null) => void>()
+  private nextBotWebhookSecretCall = 1
+  /** The Kettu account signed in on this host, null for none; webhook entries need one. */
+  private accountId: string | null = null
+  /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
+  private readonly webhookConnector: WebhookConnector
+  private webhookHost: Promise<string> | null = null
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private readonly marketCatalog: MarketCatalogService
   /** The sign-ins of the Marketplace's OAuth servers. */
@@ -946,9 +964,7 @@ export class AgentHost {
           const accessToken = typeof token === 'string' && token.length > 0 ? token : null
           return {
             signedIn: accessToken !== null,
-            connectorUrl:
-              process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') ||
-              'https://connectors.kettu.sh',
+            connectorUrl: connectorUrl(),
             hostId: os.hostname(),
             accessToken,
           }
@@ -2836,8 +2852,58 @@ export class AgentHost {
           body,
           front: this.front(mainSessionId),
         }),
+      webhooks: {
+        secret: (entryId) =>
+          Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null,
+        setSecret: (entryId, secret) => this.askBotWebhookSecret(entryId, secret),
+        baseUrl: () => (this.accountId !== null ? `${connectorUrl()}/hooks/` : null),
+        changed: () => this.webhookConnector.sync(),
+        fetch: net,
+      },
       log,
     })
+    this.webhookConnector = new WebhookConnector({
+      url: connectorUrl,
+      hostId: () => {
+        this.webhookHost ??= webhookHostId(path.join(options.userDataPath, 'bot-webhooks.json'))
+        const pending = this.webhookHost
+        pending.catch(() => {
+          if (this.webhookHost === pending) this.webhookHost = null
+        })
+        return pending
+      },
+      token: async () => {
+        const res = await this.botRemoteCall({ kind: 'account_context' })
+        const token =
+          res.ok && res.data && typeof res.data === 'object'
+            ? (res.data as { accessToken?: unknown }).accessToken
+            : null
+        return typeof token === 'string' && token.length > 0 ? token : null
+      },
+      entryIds: () => this.bots.webhookIds(),
+      onCall: (call) => this.bots.handleWebhookCall(call),
+      open: async (url, headers) => {
+        const target = new URL(url)
+        const proxy = await resolveProxyForUrl(
+          new URL(url.replace(/^ws/i, 'http')),
+          this.env.agentEnv(),
+          platform,
+          resolveSystemProxy,
+        )
+        const agent = proxy.url ? createProxyAgent(proxy.url, target.protocol === 'wss:') : null
+        const socket = new WebSocket(url, {
+          headers,
+          handshakeTimeout: 15_000,
+          maxPayload: 512 * 1024,
+          ...(agent ? { agent } : {}),
+        })
+        socket.once('close', () => agent?.destroy())
+        return socket
+      },
+      log: (level, message) => writeLog(level, 'bots', message),
+    })
+    this.accountId = options.accountId ?? null
+    this.webhookConnector.setAccount(this.accountId)
     this.memory.onChange((scope) => {
       if (scope?.layer !== 'bot') return
       void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
@@ -3671,6 +3737,12 @@ export class AgentHost {
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
     this.artifacts.setAccount(accountId)
+    if (accountId === this.accountId) return
+    this.accountId = accountId
+    this.webhookConnector.setAccount(accountId)
+    void this.bots.refreshViews().catch((error: unknown) => {
+      writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
+    })
   }
 
   /** `host:artifact-claim-owner`: binds Kettu account ownership onto an unowned local artifact. */
@@ -4377,8 +4449,20 @@ export class AgentHost {
     agentEnv?: unknown,
     pluginSecrets?: unknown,
     sealKey?: unknown,
+    webhookSecrets?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
+    // Left out when there are none.
+    this.botWebhookSecrets =
+      typeof webhookSecrets === 'object' &&
+      webhookSecrets !== null &&
+      !Array.isArray(webhookSecrets)
+        ? Object.fromEntries(
+            Object.entries(webhookSecrets).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string',
+            ),
+          )
+        : {}
     const keys = parseMarketKeys(values)
     const signIns = oauth === undefined ? undefined : parseSignIns(oauth)
     if (!keys || signIns === null) {
@@ -4916,6 +5000,24 @@ export class AgentHost {
       this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value })
     })
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
+  }
+
+  /** Keeps a webhook entry's secret in main's or the daemon's key store, or clears it. */
+  private async askBotWebhookSecret(entryId: string, value: string | null): Promise<void> {
+    const callId = this.nextBotWebhookSecretCall++
+    const error = await new Promise<string | null>((resolve) => {
+      this.botWebhookSecretCalls.set(callId, resolve)
+      this.options.send({ type: 'host:bot-webhook-secret', callId, entryId, value })
+    })
+    if (error !== null) throw new HostError('unavailable', error)
+  }
+
+  /** `bot-webhook-secret-result`: main's or the daemon's answer to a secret's change. */
+  botWebhookSecretResult(callId: number, error: string | null): void {
+    const resolve = this.botWebhookSecretCalls.get(callId)
+    if (!resolve) return
+    this.botWebhookSecretCalls.delete(callId)
+    resolve(error)
   }
 
   /** `plugin-secret-result`: main's or the daemon's answer to a secret's change. */
@@ -5813,6 +5915,9 @@ export class AgentHost {
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()
+    for (const resolve of this.botWebhookSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.botWebhookSecretCalls.clear()
   }
 
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
@@ -5965,6 +6070,7 @@ export class AgentHost {
     this.stopping ??= (async () => {
       this.autofix.beginShutdown()
       await this.routines.shutdown()
+      this.webhookConnector.dispose()
       await this.bots.dispose()
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
@@ -6721,6 +6827,12 @@ export class AgentHost {
         this.bots.bindChannel(botId, channelKey, binding),
       'bots.channelTest': ({ channelKey }) => this.bots.testChannel(channelKey),
       'bots.channelPairStart': ({ channelKey }) => this.bots.startChannelPairing(channelKey),
+      'bots.webhookCreate': ({ botId, webhook }) => this.bots.createWebhook(botId, webhook),
+      'bots.webhookUpdate': ({ botId, webhookId, changes }) =>
+        this.bots.updateWebhook(botId, webhookId, changes),
+      'bots.webhookRotate': ({ botId, webhookId }) =>
+        this.bots.rotateWebhookSecret(botId, webhookId),
+      'bots.webhookRemove': ({ botId, webhookId }) => this.bots.removeWebhook(botId, webhookId),
       'bots.workspaceList': ({ botId, path }) => this.bots.listWorkspace(botId, path),
       'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
       'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),

@@ -146,6 +146,8 @@ export interface AgentHostDeps {
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
   pluginSecret?: (pluginId: unknown, key: unknown, value: unknown) => Promise<string | null>
+  /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
+  botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
@@ -1066,6 +1068,17 @@ export class AgentHost {
             ? run(message.pluginId, message.key, message.value)
             : Promise.resolve('This build keeps no secrets for plugins.')
         ).then((error) => this.host.post({ type: 'plugin-secret-result', callId, error }))
+        break
+      }
+      case 'host:bot-webhook-secret': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.botWebhookSecret
+        void (
+          run
+            ? run(message.entryId, message.value)
+            : Promise.resolve('This build keeps no secrets for webhook entries.')
+        ).then((error) => this.host.post({ type: 'bot-webhook-secret-result', callId, error }))
         break
       }
       case 'host:settings-call': {

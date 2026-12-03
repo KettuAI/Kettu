@@ -36,6 +36,7 @@ import {
   normalizeAuthorizedHosts,
   normalizeBotChannels,
   normalizeBotLimits,
+  normalizeBotWebhooks,
   type Bot,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
@@ -451,6 +452,7 @@ function parseBotJson(raw: unknown): Bot | null {
   )
   const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
+  const webhooks = normalizeBotWebhooks(o.webhooks)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -467,6 +469,7 @@ function parseBotJson(raw: unknown): Bot | null {
     grants,
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
+    ...(webhooks.length > 0 ? { webhooks } : {}),
     paused: o.paused === true,
     mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
     ...(o.unread === true ? { unread: true } : {}),

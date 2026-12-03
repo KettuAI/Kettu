@@ -82,6 +82,7 @@ import {
 } from './bot-page-model'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
+import { WebhookRows } from './webhook-entries'
 import './bot-pages.css'
 
 const PAGES: { id: BotManagePage; icon: typeof UserIcon }[] = [
@@ -576,6 +577,9 @@ function EntriesPage({ bot, home, title }: { bot: BotView; home: string | null; 
               </button>
             </div>
           </RowGroup>
+        </Group>
+        <Group label={t('manage.webhooks')} note={t('manage.webhooksNote')}>
+          <WebhookRows bot={bot} />
         </Group>
         <Group label={t('manage.channels')} note={t('manage.channelsNote')}>
           <RowGroup>

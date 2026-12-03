@@ -49,6 +49,7 @@ import type {
   BotSessionRef,
   BotTargetAccessDecision,
   BotView,
+  BotWebhookInput,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from './bots'
@@ -2015,6 +2016,24 @@ export interface HostContract {
     params: { channelKey: string }
     result: BotPairingCode
   }
+  /** Adds a webhook entry; the result holds its secret, which nothing shows again. */
+  'bots.webhookCreate': {
+    params: { botId: string; webhook: BotWebhookInput }
+    result: { bot: BotView; webhookId: string; url: string; secret: string }
+  }
+  'bots.webhookUpdate': {
+    params: { botId: string; webhookId: string; changes: Partial<BotWebhookInput> }
+    result: BotView
+  }
+  /** Makes a new secret for a webhook entry; the old one stops working at once. */
+  'bots.webhookRotate': {
+    params: { botId: string; webhookId: string }
+    result: { bot: BotView; url: string; secret: string }
+  }
+  'bots.webhookRemove': {
+    params: { botId: string; webhookId: string }
+    result: BotView
+  }
   /** 列出 Bot 专属工作域（workspace/）下的目录与文件。 */
   'bots.workspaceList': {
     params: { botId: string; path?: string }
@@ -3435,6 +3454,10 @@ export const HOST_METHODS = [
   'bots.channelBind',
   'bots.channelTest',
   'bots.channelPairStart',
+  'bots.webhookCreate',
+  'bots.webhookUpdate',
+  'bots.webhookRotate',
+  'bots.webhookRemove',
   'bots.workspaceList',
   'bots.workspaceRead',
   'bots.workspaceClean',
