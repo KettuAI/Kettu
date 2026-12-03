@@ -22,7 +22,7 @@ function limit(
 }
 
 describe('groupPlanLimits', () => {
-  it('将 Antigravity 多模型组按组聚合、组内按 5-hour → Weekly 排序，并将当前模型组置顶', () => {
+  it('groups Antigravity model pools, orders Weekly before 5-hour inside each group, and pins the current group', () => {
     const geminiWeekly = limit('seven_day_gemini_models', 'Weekly · Gemini Models', 1, {
       models: ['Gemini 4 Neon', 'Gemini 3.8 Flash'],
     })
@@ -41,9 +41,9 @@ describe('groupPlanLimits', () => {
       0,
       { models: ['Claude Sonnet 4.6', 'Claude Opus 4.6', 'GPT-OSS 120B'] },
     )
-    const all = [geminiWeekly, gemini5h, thirdPartyWeekly, thirdParty5h]
+    const all = [gemini5h, geminiWeekly, thirdParty5h, thirdPartyWeekly]
 
-    // 当前使用 Claude/GPT 模型时，Claude and GPT models 组自动置顶并标记为 current
+    // When using a Claude/GPT model, the Claude and GPT models group is pinned first and marked current.
     const claudeGroups = groupPlanLimits(all, [thirdPartyWeekly, thirdParty5h])
     expect(claudeGroups).toHaveLength(2)
     expect(claudeGroups[0]).toMatchObject({
@@ -53,8 +53,8 @@ describe('groupPlanLimits', () => {
       models: ['Claude Sonnet 4.6', 'Claude Opus 4.6', 'GPT-OSS 120B'],
     })
     expect(claudeGroups[0]!.items.map((item) => [item.limit.window, item.labelMode])).toEqual([
-      ['five_hour_claude_and_gpt_models', 'window'],
       ['seven_day_claude_and_gpt_models', 'window'],
+      ['five_hour_claude_and_gpt_models', 'window'],
     ])
     expect(claudeGroups[1]).toMatchObject({
       kind: 'group',
@@ -63,29 +63,29 @@ describe('groupPlanLimits', () => {
       models: ['Gemini 4 Neon', 'Gemini 3.8 Flash'],
     })
     expect(claudeGroups[1]!.items.map((item) => item.limit.window)).toEqual([
-      'five_hour_gemini_models',
       'seven_day_gemini_models',
+      'five_hour_gemini_models',
     ])
 
-    // 所有组都命中（未知模型回退）时不误标 current
+    // When every group matches (unknown model fallback), none is marked current.
     const allHeld = groupPlanLimits(all, all)
     expect(allHeld.every((g) => !g.current)).toBe(true)
   })
 
-  it('将 Codex 经典双窗口归为无标题的 solo 组，短窗在前长窗在后', () => {
+  it('places classic Codex dual windows in an untitled solo group with longer period first', () => {
     const groups = groupPlanLimits([
-      limit('seven_day', 'Weekly', 12),
       limit('five_hour', '5-hour', 24),
+      limit('seven_day', 'Weekly', 12),
     ])
     expect(groups).toHaveLength(1)
     expect(groups[0]).toMatchObject({ kind: 'solo', title: null, current: false })
     expect(groups[0]!.items.map((item) => [item.limit.window, item.labelMode])).toEqual([
-      ['five_hour', 'window'],
       ['seven_day', 'window'],
+      ['five_hour', 'window'],
     ])
   })
 
-  it('将 Claude Code 主池与单模型周限拆分为通用组与单模型组', () => {
+  it('splits Claude Code base pool and per-model weekly windows into separate groups', () => {
     const five = limit('five_hour', '5-hour', 42)
     const week = limit('seven_day', 'Weekly', 28)
     const opus = limit('seven_day_opus', 'Weekly · Opus', 64)
@@ -94,7 +94,7 @@ describe('groupPlanLimits', () => {
     const groups = groupPlanLimits([five, week, opus, sonnet], [five, week, opus])
     expect(groups).toHaveLength(2)
     expect(groups[0]).toMatchObject({ kind: 'all', title: null, current: true })
-    expect(groups[0]!.items.map((item) => item.limit.window)).toEqual(['five_hour', 'seven_day'])
+    expect(groups[0]!.items.map((item) => item.limit.window)).toEqual(['seven_day', 'five_hour'])
     expect(groups[1]).toMatchObject({
       kind: 'scoped',
       title: null,
@@ -107,7 +107,7 @@ describe('groupPlanLimits', () => {
     ])
   })
 
-  it('将 Codex 主池与附加模型池按池分开展示', () => {
+  it('separates Codex base pool from additional model pools with longer period first in each', () => {
     const groups = groupPlanLimits([
       limit('five_hour', '5-hour', 10),
       limit('seven_day', 'Weekly', 20),
@@ -116,29 +116,61 @@ describe('groupPlanLimits', () => {
     ])
     expect(groups).toHaveLength(2)
     expect(groups[0]).toMatchObject({ kind: 'all', title: null })
+    expect(groups[0]!.items.map((item) => [item.limit.window, item.labelMode])).toEqual([
+      ['seven_day', 'window'],
+      ['five_hour', 'window'],
+    ])
     expect(groups[1]).toMatchObject({ kind: 'group', title: 'GPT-5.3-Codex-Spark' })
     expect(groups[1]!.items.map((item) => [item.limit.window, item.labelMode])).toEqual([
-      ['gpt_5_3_codex_spark_five_hour', 'window'],
       ['gpt_5_3_codex_spark_seven_day', 'window'],
+      ['gpt_5_3_codex_spark_five_hour', 'window'],
     ])
   })
 
-  it('按服务商聚合 OpenCode 的多 Provider 配额并去掉重复的服务商前缀', () => {
+  it('groups OpenCode multi-provider quotas by provider with longer period first', () => {
     const groups = groupPlanLimits([
-      limit('anthropic:seven_day', 'Anthropic · Weekly', 30),
       limit('anthropic:five_hour', 'Anthropic · 5-hour', 50),
+      limit('anthropic:seven_day', 'Anthropic · Weekly', 30),
       limit('openai:five_hour', 'OpenAI · 5-hour', 10),
     ])
     expect(groups).toHaveLength(2)
     expect(groups[0]).toMatchObject({ kind: 'group', title: 'Anthropic' })
     expect(groups[0]!.items.map((item) => [item.limit.window, item.labelMode])).toEqual([
-      ['anthropic:five_hour', 'window'],
       ['anthropic:seven_day', 'window'],
+      ['anthropic:five_hour', 'window'],
     ])
     expect(groups[1]).toMatchObject({ kind: 'group', title: 'OpenAI' })
   })
 
-  it('空列表返回空数组，未知窗口名保留完整标签', () => {
+  it('keeps unknown and untimed windows at the end after timed windows ordered longest to shortest', () => {
+    const groups = groupPlanLimits([
+      limit('overage', 'Extra usage', 15),
+      limit('custom_bucket', 'Vendor Quota', 40),
+      limit('30_minute', '30-minute', 5),
+      limit('five_hour', '5-hour', 20),
+      limit('12_hour', '12-hour', 25),
+      limit('daily', 'Daily', 30),
+      limit('3_day', '3-day', 35),
+      limit('seven_day', 'Weekly', 45),
+      limit('monthly', 'Monthly', 50),
+      limit('annual', 'Annual', 60),
+    ])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.items.map((item) => item.limit.window)).toEqual([
+      'annual',
+      'monthly',
+      'seven_day',
+      '3_day',
+      'daily',
+      '12_hour',
+      'five_hour',
+      '30_minute',
+      'overage',
+      'custom_bucket',
+    ])
+  })
+
+  it('returns an empty array for empty input and keeps full labels for unknown window names', () => {
     expect(groupPlanLimits([])).toEqual([])
     const groups = groupPlanLimits([limit('custom_bucket', 'Vendor Quota', 40)])
     expect(groups).toHaveLength(1)
