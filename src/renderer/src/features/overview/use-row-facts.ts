@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
+import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { stepTitle, stepWord, workflowTitle } from '@renderer/features/tasks/model'
@@ -17,6 +18,7 @@ import {
   frontStep,
   planSteps,
   replyLine,
+  sessionBackground,
   taskSteps,
   type OverviewRow,
   type OverviewStep,
@@ -110,6 +112,7 @@ export function useRowFacts(row: OverviewRow): RowFacts {
         title: artifact.title,
       })),
     ]
+    const background = row.state === 'waiting' ? sessionBackground(row.node) : null
     const now =
       row.state === 'you'
         ? t('now.requests', { count: row.node.permissionCount })
@@ -117,7 +120,11 @@ export function useRowFacts(row: OverviewRow): RowFacts {
           ? t('now.failed')
           : row.state === 'running'
             ? (front?.name ?? t('now.working'))
-            : (replyLine(read?.reply) ?? t('now.finished'))
+            : row.state === 'waiting'
+              ? background && hasNamedBackground(background)
+                ? t('now.waiting', { work: backgroundText(ts, background) })
+                : t('now.waitingBackground')
+              : (replyLine(read?.reply) ?? t('now.finished'))
     return {
       title: sessionTitle(summary),
       project: summary.scratch ? ts('project.noProject') : basename(hostPath(summary.projectPath)),

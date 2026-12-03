@@ -4,6 +4,7 @@
 .k-ov {
   --ov-done: var(--thread-done);
   --ov-run: var(--thread-fox);
+  --ov-wait: var(--info);
   --ov-you: var(--warning);
   --ov-err: var(--danger);
   position: relative;
@@ -57,6 +58,9 @@
 .k-ov [data-state='running'] > i {
   background: var(--ov-run);
 }
+.k-ov [data-state='waiting'] > i {
+  background: var(--ov-wait);
+}
 .k-ov [data-state='stopped'] > i {
   background: var(--ov-err);
 }
@@ -99,6 +103,9 @@
 }
 .k-ov-counts button[data-state='running'] b {
   color: var(--ov-run);
+}
+.k-ov-counts button[data-state='waiting'] b {
+  color: var(--ov-wait);
 }
 .k-ov-counts button[data-state='stopped'] b {
   color: var(--ov-err);
@@ -441,6 +448,19 @@
 .k-ov-now[data-state='you'] {
   color: var(--ov-you);
 }
+.k-ov-now[data-state='waiting'] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+.k-ov-now[data-state='waiting'] > span:last-child {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
 .k-ov-now[data-state='stopped'] {
   color: var(--ov-err);
 }
@@ -546,8 +566,15 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   font-size: 12.5px;
   color: var(--muted);
+}
+.k-ov-kidnow > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .k-ov-kidnow[data-state='you'] {
   color: var(--ov-you);
@@ -735,6 +762,9 @@
 .k-ov-verdict[data-state='you'] {
   color: var(--ov-you);
 }
+.k-ov-verdict[data-state='waiting'] {
+  color: var(--ov-wait);
+}
 .k-ov-verdict[data-state='stopped'] {
   color: var(--ov-err);
 }
@@ -761,6 +791,12 @@
 }
 .k-ov-detail__now[data-state='you'] {
   color: var(--ov-you);
+}
+.k-ov-detail__now[data-state='waiting'] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
 }
 .k-ov-detail__now[data-state='stopped'] {
   color: var(--ov-err);

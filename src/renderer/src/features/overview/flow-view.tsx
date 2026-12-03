@@ -3,11 +3,18 @@ import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { agentName } from '@renderer/stores/agents'
 import { sessionTitle, type SessionNode } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { rowSubParts, rowTooltip, type OverviewRow } from './model'
+import {
+  childSessionState,
+  rowSubParts,
+  rowTooltip,
+  sessionBackground,
+  type OverviewRow,
+} from './model'
 import { Outputs, RowMark, RowSub, RowTime, StepTags } from './parts'
 import { useRowFacts } from './use-row-facts'
 
@@ -70,7 +77,14 @@ export function FlowRow({ row, project }: { row: OverviewRow; project: boolean }
         </span>
         <StepTags steps={facts.steps} />
         <span className="k-ov-now" data-state={row.state}>
-          {facts.now}
+          {row.state === 'waiting' ? (
+            <>
+              <BackgroundDots />
+              <span>{facts.now}</span>
+            </>
+          ) : (
+            facts.now
+          )}
         </span>
         <Outputs outputs={facts.outputs} />
         <span className="k-ov-end">
@@ -101,15 +115,18 @@ function KidRow({
   last: boolean
 }) {
   const { t } = useTranslation('overview')
+  const { t: ts } = useTranslation('sidebar')
   const { summary } = node
-  const state =
-    node.permissionCount > 0
-      ? 'you'
-      : summary.attention === 'error' || summary.status === 'failed'
-        ? 'stopped'
-        : node.running
-          ? 'running'
-          : null
+  const state = childSessionState(node)
+  const background = state === 'waiting' ? sessionBackground(node) : null
+  const statusText =
+    state === 'waiting'
+      ? background && hasNamedBackground(background)
+        ? t('now.waiting', { work: backgroundText(ts, background) })
+        : t('now.waitingBackground')
+      : state
+        ? t(`states.${state}`)
+        : t('idle')
   return (
     <div className="k-ov-tr k-ov-kid" data-last={last || undefined}>
       <button
@@ -128,8 +145,11 @@ function KidRow({
         <small>{agentName(summary.agentId, hostId)}</small>
       </span>
       <span className="k-ov-kidnow" data-state={state ?? undefined}>
-        {state === 'running' && <TurnDots phase="working" />}
-        {state ? t(`states.${state}`) : t('idle')}
+        {state === 'running' && (
+          <TurnDots phase={summary.status === 'starting' ? 'thinking' : 'working'} />
+        )}
+        {state === 'waiting' && <BackgroundDots />}
+        <span>{statusText}</span>
       </span>
     </div>
   )
