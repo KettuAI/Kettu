@@ -4,6 +4,7 @@
 
 import '@renderer/viewers/document/reader.css'
 import 'katex/dist/katex.min.css'
+import './markdown-reader.css'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   Alert02Icon,
@@ -287,6 +288,8 @@ export default function MarkdownReader({
     at: PassageAt
     width: number
   } | null>(null)
+  // While a comment is written its words keep their place, though the focus took the selection.
+  const writing = useRef(false)
   const textRef = useRef({ text, spans, onSelect })
   useEffect(() => {
     textRef.current = { text, spans, onSelect }
@@ -295,6 +298,7 @@ export default function MarkdownReader({
   useEffect(() => {
     let frame = 0
     const readSelection = () => {
+      if (writing.current) return
       const { text, spans, onSelect } = textRef.current
       const root = page.current
       const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
@@ -371,7 +375,11 @@ export default function MarkdownReader({
               setSelected(null)
               onAsk(passage)
             }}
-            onClose={() => setSelected(null)}
+            onWriting={() => (writing.current = true)}
+            onClose={() => {
+              writing.current = false
+              setSelected(null)
+            }}
           />
         )}
       </div>

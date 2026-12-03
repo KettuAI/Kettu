@@ -44,6 +44,7 @@ export function PassageActions({
   queued,
   onComment,
   onAsk,
+  onWriting,
   onClose,
 }: {
   path: string
@@ -56,6 +57,8 @@ export function PassageActions({
   queued: boolean
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
+  /** The comment card opened, which holds the passage until `onClose`. */
+  onWriting: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['artifacts', 'files'])
@@ -119,7 +122,10 @@ export function PassageActions({
           type="button"
           className="avs-dock__btn"
           data-text=""
-          onClick={() => setWriting(true)}
+          onClick={() => {
+            onWriting()
+            setWriting(true)
+          }}
         >
           <Icon icon={Comment01Icon} size={15} />
           {t('doc.comment')}
