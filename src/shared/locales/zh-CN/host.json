@@ -1406,6 +1406,7 @@
     "importedPictures_other": "{{count}} 个元素转成了图片",
     "importedTables_other": "{{count}} 个图表转成了表格",
     "importedDropped_other": "{{count}} 个元素没有导入",
+    "officeUnreadable": "读不了 {{path}}，文件可能已损坏或加了保护",
     "noQuestion": "这个问题已经不在了"
   },
   "workflow": {

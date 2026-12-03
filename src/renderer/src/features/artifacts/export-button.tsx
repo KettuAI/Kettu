@@ -18,6 +18,7 @@ import {
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import {
   CONTENT_ENTRIES,
   EXPORT_FORMATS,
@@ -32,6 +33,7 @@ import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
+import { saveBack, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
 
 const FORMATS = {
@@ -51,6 +53,7 @@ export function ArtifactExport({
   type,
   project,
   projectFile,
+  officeFile = null,
   onDownloadPng,
 }: {
   id: string
@@ -64,6 +67,8 @@ export function ArtifactExport({
   project: string | null
   /** The file of the project the document is kept in sync with, relative to the project. */
   projectFile: string | null
+  /** The Office file of the project it was opened from, which it saves back to. */
+  officeFile?: ArtifactOfficeFile | null
   /** Saves a single page as an image, where a host can render it. */
   onDownloadPng?: () => void
 }) {
@@ -139,6 +144,32 @@ export function ArtifactExport({
           },
         )
       }
+    }
+    if (officeFile) {
+      const file = basename(officeFile.path)
+      const folder = officeFile.path.includes('/')
+        ? officeFile.path.slice(0, officeFile.path.lastIndexOf('/') + 1)
+        : project
+          ? basename(project)
+          : undefined
+      items.push(
+        {
+          label: t('saveBack.menu', { file }),
+          icon: FolderExportIcon,
+          shortcut: folder,
+          divider: true,
+          onSelect: () => saveBack(id, version, officeFile, officeFile.sync),
+        },
+        {
+          label: t('saveBack.sync'),
+          icon: RefreshIcon,
+          checked: officeFile.sync,
+          onSelect: () =>
+            officeFile.sync
+              ? stopSaveBackSync(id, officeFile)
+              : saveBack(id, version, officeFile, true),
+        },
+      )
     }
     if (type === 'document') {
       items.push({

@@ -1,9 +1,17 @@
 // Documents saved into their project as Markdown files: `<name>.md` with its pictures under
 // `images/` beside it. A file kept in sync is written again with every new version of its
 // artifact; which artifact keeps which file is kept on the host in
-// `state/artifact-project-files.json`.
+// `state/artifact-project-files.json`. Artifacts opened from an Office file of their project keep
+// a link to it there too, and are saved back to it in its own format.
 
 import path from 'node:path'
+import {
+  OFFICE_FORMATS,
+  OFFICE_TYPES,
+  officeFileProblem,
+  type ArtifactOfficeFile,
+  type OfficeFormat,
+} from '@shared/artifact-office-file'
 import {
   documentFileName,
   normalizeProjectFile,
@@ -20,10 +28,26 @@ export interface SyncedFile {
   at: number
 }
 
+/** How a CSV file was written, so saving it back changes only its cells. */
+export interface CsvShape {
+  bom: boolean
+  crlf: boolean
+}
+
+/** The Office file of its project an artifact was opened from. */
+export interface OfficeLink extends ArtifactOfficeFile {
+  /** When it was opened. */
+  at: number
+  /** For a CSV file. */
+  csv?: CsvShape
+}
+
 export interface ProjectFilesData {
   version: 1
   /** By artifact id. */
   synced: Record<string, SyncedFile>
+  /** By artifact id; absent from files written before Office files were opened. */
+  office?: Record<string, OfficeLink>
 }
 
 /** Where a document is saved when the user or the setting gives no folder of its own. */
@@ -41,6 +65,9 @@ function nthName(file: string, n: number): string {
   return n === 1 ? file : `${file.slice(0, -3)} ${n}.md`
 }
 
+const isTime = (at: unknown): at is number =>
+  typeof at === 'number' && Number.isSafeInteger(at) && at >= 0
+
 export function parseProjectFilesData(data: Record<string, unknown>): ProjectFilesData | string {
   if (!isRecord(data.synced)) return '"synced" must be an object'
   const synced: Record<string, SyncedFile> = {}
@@ -48,10 +75,45 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
     if (!ARTIFACT_ID.test(id) || !isRecord(value)) continue
     const { path: file, at } = value
     if (typeof file !== 'string' || projectFileProblem(file) !== null) continue
-    if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) continue
+    if (!isTime(at)) continue
     synced[id] = { path: normalizeProjectFile(file), at }
   }
-  return { version: 1, synced }
+  const office: Record<string, OfficeLink> = {}
+  for (const [id, value] of Object.entries(isRecord(data.office) ? data.office : {})) {
+    if (!ARTIFACT_ID.test(id) || !isRecord(value)) continue
+    const { path: file, format, at, sync, ask, csv } = value
+    if (typeof file !== 'string' || officeFileProblem(file) !== null) continue
+    if (!(OFFICE_FORMATS as readonly unknown[]).includes(format) || !isTime(at)) continue
+    if (typeof sync !== 'boolean' || typeof ask !== 'boolean') continue
+    office[id] = {
+      path: normalizeProjectFile(file),
+      format: format as OfficeFormat,
+      at,
+      sync,
+      ask,
+      ...(isRecord(csv) && { csv: { bom: csv.bom === true, crlf: csv.crlf === true } }),
+    }
+  }
+  return { version: 1, synced, office }
+}
+
+/**
+ * A CSV export, which starts with a BOM and ends its lines with CRLF, written as the file it came
+ * from was.
+ */
+export function csvAs(bytes: Uint8Array, shape: CsvShape): Uint8Array {
+  let text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+  if (!shape.crlf) text = text.replace(/\r\n/g, '\n')
+  const body = new TextEncoder().encode(text)
+  if (shape.bom) return body
+  return body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf ? body.subarray(3) : body
+}
+
+/** How a CSV file is written, from its bytes. */
+export function csvShapeOf(bytes: Uint8Array): CsvShape {
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+  const lf = bytes.indexOf(0x0a)
+  return { bom, crlf: lf > 0 && bytes[lf - 1] === 0x0d }
 }
 
 export interface ProjectFilesDeps {
@@ -61,6 +123,8 @@ export interface ProjectFilesDeps {
   read(id: string, version?: number): Promise<FoundVersion>
   /** The version's Markdown and its pictures under their artifact paths, as an export makes them. */
   markdown(found: FoundVersion): Promise<{ path: string; bytes: Uint8Array }[]>
+  /** The version as one file in `format`, as an export makes it; a CSV of its first sheet. */
+  office(found: FoundVersion, format: OfficeFormat): Promise<Uint8Array>
   /**
    * Writes a file of the project at `project`, a path relative to it, making the folders above it,
    * and refuses one that leads out of the project; `replace` overwrites, else a file there is
@@ -76,7 +140,7 @@ export interface ProjectFilesDeps {
 
 export class ArtifactProjectFiles {
   private readonly file: JsonFile<ProjectFilesData>
-  private data: ProjectFilesData = { version: 1, synced: {} }
+  private data: ProjectFilesData = { version: 1, synced: {}, office: {} }
   readonly ready: Promise<void>
   /** The writes of each artifact in turn, so an older version never lands after a newer one. */
   private readonly writing = new Map<string, Promise<void>>()
@@ -109,6 +173,60 @@ export class ArtifactProjectFiles {
   async all(): Promise<ReadonlyMap<string, string>> {
     await this.ready
     return new Map(Object.entries(this.data.synced).map(([id, kept]) => [id, kept.path]))
+  }
+
+  /** Every artifact's Office file, by artifact id. */
+  async allOffice(): Promise<ReadonlyMap<string, ArtifactOfficeFile>> {
+    await this.ready
+    return new Map(
+      Object.entries(this.data.office ?? {}).map(([id, link]) => [id, officeFileOf(link)]),
+    )
+  }
+
+  /** The Office file the artifact was opened from; null when none. */
+  async office(id: string): Promise<ArtifactOfficeFile | null> {
+    await this.ready
+    const link = this.data.office?.[id]
+    return link ? officeFileOf(link) : null
+  }
+
+  /**
+   * Links an artifact just made from the Office file at `file` of its project to it. Saving back
+   * asks first; with `sync`, every later version is written to it.
+   */
+  async link(id: string, file: string, sync: boolean, csv?: CsvShape): Promise<void> {
+    const problem = officeFileProblem(file)
+    if (problem) throw new HostError('invalid_params', `path ${problem}`)
+    const path = normalizeProjectFile(file)
+    const format = path.slice(path.lastIndexOf('.') + 1).toLowerCase() as OfficeFormat
+    await this.setOffice(id, {
+      path,
+      format,
+      at: (this.deps.now ?? Date.now)(),
+      sync,
+      ask: true,
+      ...(format === 'csv' && csv && { csv }),
+    })
+  }
+
+  /**
+   * Writes `version` to the Office file the artifact was opened from, in that file's format, and
+   * takes on `sync` and `ask` where given. Returns the path written.
+   */
+  async saveBack(input: {
+    id: string
+    version: number
+    sync?: boolean
+    ask?: boolean
+  }): Promise<string> {
+    await this.ready
+    const link = this.data.office?.[input.id]
+    if (!link) throw new HostError('invalid_params', 'The artifact was not opened from a file')
+    const found = await this.deps.read(input.id, input.version)
+    await this.queue(input.id, () => this.writeOffice(found, link))
+    const next = { ...link, sync: input.sync ?? link.sync, ask: input.ask ?? link.ask }
+    if (next.sync !== link.sync || next.ask !== link.ask) await this.setOffice(input.id, next)
+    return link.path
   }
 
   /**
@@ -154,9 +272,11 @@ export class ArtifactProjectFiles {
     throw new HostError('conflict', `No free name for ${first} in the project`)
   }
 
-  /** Stops writing the artifact's file; the file stays in the project. */
+  /** Stops writing the artifact's file; the file stays in the project, and an Office one linked. */
   async stop(id: string): Promise<void> {
     await this.keep(id, null)
+    const link = this.data.office?.[id]
+    if (link?.sync) await this.setOffice(id, { ...link, sync: false })
   }
 
   /**
@@ -165,8 +285,21 @@ export class ArtifactProjectFiles {
    */
   versioned(id: string, version: number): Promise<void> {
     return this.ready.then(() => {
+      const link = this.data.office?.[id]
+      const office = !link?.sync
+        ? undefined
+        : this.queue(id, async () => {
+            const now = this.data.office?.[id]
+            if (!now?.sync || now.path !== link.path) return
+            await this.writeOffice(await this.deps.read(id, version), now)
+          }).catch((error: unknown) => {
+            this.deps.log(
+              'warn',
+              `Could not write ${id} v${version} to ${link.path}: ${(error as Error).message}`,
+            )
+          })
       const kept = this.data.synced[id]
-      if (!kept) return
+      if (!kept) return office
       return this.queue(id, async () => {
         // Stopped, or saved elsewhere, while the write waited.
         if (this.data.synced[id]?.path !== kept.path) return
@@ -216,6 +349,25 @@ export class ArtifactProjectFiles {
     }
   }
 
+  private async writeOffice(found: FoundVersion, link: OfficeLink): Promise<void> {
+    if (found.type?.name !== OFFICE_TYPES[link.format]) {
+      throw new HostError(
+        'invalid_params',
+        `Only a ${OFFICE_TYPES[link.format]} is saved as .${link.format}`,
+      )
+    }
+    let bytes = await this.deps.office(found, link.format)
+    if (link.format === 'csv') bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
+    await this.deps.write(found.artifact.project, link.path, bytes, true)
+  }
+
+  private async setOffice(id: string, link: OfficeLink): Promise<void> {
+    await this.ready
+    this.data = { ...this.data, office: { ...this.data.office, [id]: link } }
+    this.file.save(this.data)
+    this.deps.changed()
+  }
+
   private queue(id: string, run: () => Promise<void>): Promise<void> {
     const next = (this.writing.get(id) ?? Promise.resolve()).catch(() => undefined).then(run)
     const settled = next.catch(() => undefined)
@@ -233,8 +385,12 @@ export class ArtifactProjectFiles {
     const synced = { ...this.data.synced }
     if (file === null) delete synced[id]
     else synced[id] = { path: file, at: (this.deps.now ?? Date.now)() }
-    this.data = { version: 1, synced }
+    this.data = { ...this.data, synced }
     this.file.save(this.data)
     this.deps.changed()
   }
+}
+
+function officeFileOf(link: OfficeLink): ArtifactOfficeFile {
+  return { path: link.path, format: link.format, sync: link.sync, ask: link.ask }
 }

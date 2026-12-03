@@ -1,5 +1,6 @@
 // Artifacts, as the agent host serves them to the interface.
 
+import type { ArtifactOfficeFile } from './artifact-office-file'
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
 import type { ArtifactPlace } from './artifact-links'
 import type { ArtifactTypeInfo, ArtifactTypeName } from './artifact-types'
@@ -111,6 +112,11 @@ export interface ArtifactSummary {
    * none, absent from hosts that keep no such record.
    */
   projectFile?: string | null
+  /**
+   * The Office file of its project the artifact was opened from; null when none, absent from
+   * hosts that keep no such record.
+   */
+  officeFile?: ArtifactOfficeFile | null
 }
 
 /** A session using an artifact now: its running turn read it, or changed it. */

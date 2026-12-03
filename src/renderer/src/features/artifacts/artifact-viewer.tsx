@@ -1775,6 +1775,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           type={summary.type}
           project={summary.scratch ? null : summary.project}
           projectFile={summary.projectFile ?? null}
+          officeFile={summary.officeFile ?? null}
           onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
       ) : null,
@@ -1789,6 +1790,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             sessionId: summary.sessionId,
             deletedAt: summary.deletedAt,
             type: summary.type,
+            officeFile: summary.officeFile ?? null,
           },
           options: {
             onReload: artifact.reload,

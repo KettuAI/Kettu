@@ -1,0 +1,33 @@
+// Saving an artifact back to the Office file it was opened from: asked first unless the user said
+// not to for that file, and kept in sync from then on when asked.
+
+import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage, host } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
+import { askArtifactDialog } from '@renderer/stores/artifacts'
+
+/** Writes `version` over the file, or asks first; `sync` keeps writing later versions there. */
+export function saveBack(
+  id: string,
+  version: number,
+  file: ArtifactOfficeFile,
+  sync: boolean,
+): void {
+  if (file.ask) {
+    askArtifactDialog({ kind: 'saveBack', id, version, file, sync })
+    return
+  }
+  void host('artifacts.saveBack', { id, version, sync }).then(
+    ({ path }) => toast(i18n.t(`artifacts:saveBack.${sync ? 'syncing' : 'saved'}`, { path })),
+    (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+  )
+}
+
+/** Stops writing new versions to the file, which stays linked. */
+export function stopSaveBackSync(id: string, file: ArtifactOfficeFile): void {
+  void host('artifacts.stopSync', { id }).then(
+    () => toast(i18n.t('artifacts:saveBack.stopped', { path: file.path })),
+    (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+  )
+}

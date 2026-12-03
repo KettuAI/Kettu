@@ -1418,6 +1418,7 @@
     "importedTables_other": "{{count}} charts as tables",
     "importedDropped_one": "{{count}} element left out",
     "importedDropped_other": "{{count}} elements left out",
+    "officeUnreadable": "{{path}} could not be read; it may be damaged or protected",
     "noQuestion": "No such question is open for this port"
   },
   "workflow": {

@@ -5,7 +5,7 @@ import { projectFileProblem } from '@shared/artifact-project-file'
 import { FilesService } from '../files'
 import type { Exec } from '../git/exec'
 import { tempFolder } from '../testing/temp'
-import { ArtifactProjectFiles } from './project-files'
+import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData } from './project-files'
 import type { FoundVersion } from './store'
 
 const ID = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
@@ -52,6 +52,12 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
         ? [{ path: 'images/chart.png', bytes: Buffer.from(`png ${version.version.version}`) }]
         : []),
     ],
+    office: async (version, format) =>
+      Buffer.from(
+        format === 'csv'
+          ? `\uFEFFv${version.version.version},b\r\n1,2\r\n`
+          : `${format} v${version.version.version}`,
+      ),
     write: (root, relative, bytes, replace) => files.save(root, relative, bytes, replace),
     scratch: () => options.scratch ?? false,
     changed: () => changed.push(1),
@@ -169,6 +175,7 @@ describe('ArtifactProjectFiles', () => {
         throw new Error('unused')
       },
       markdown: async () => [],
+      office: async () => new Uint8Array(),
       write: async () => {},
       scratch: () => false,
       changed: () => {},
@@ -187,5 +194,105 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(path.join(project, 'docs/Launch plan 2.md'), 'utf8')).toBe(
       '# Plan\n\nSecond.\n',
     )
+  })
+})
+
+describe('Office files', () => {
+  it('saves a version back over the file it was opened from, in its format', async () => {
+    const { project, store, newVersion } = await setup({ type: 'sheet' })
+    await writeFile(path.join(project, 'budget.xlsx'), 'original')
+    await store.link(ID, 'budget.xlsx', false)
+    expect(await store.office(ID)).toEqual({
+      path: 'budget.xlsx',
+      format: 'xlsx',
+      sync: false,
+      ask: true,
+    })
+    await newVersion('ignored')
+    // Not kept in sync: a new version leaves the file alone.
+    expect(await readFile(path.join(project, 'budget.xlsx'), 'utf8')).toBe('original')
+    expect(await store.saveBack({ id: ID, version: 2, ask: false })).toBe('budget.xlsx')
+    expect(await readFile(path.join(project, 'budget.xlsx'), 'utf8')).toBe('xlsx v2')
+    expect((await store.office(ID))?.ask).toBe(false)
+  })
+
+  it('writes every new version once kept in sync, until syncing stops', async () => {
+    const { project, store, newVersion } = await setup({ type: 'slides' })
+    await store.link(ID, 'decks/q4.pptx', true)
+    await newVersion('ignored')
+    expect(await readFile(path.join(project, 'decks/q4.pptx'), 'utf8')).toBe('pptx v2')
+    await store.stop(ID)
+    expect(await store.office(ID)).toMatchObject({ path: 'decks/q4.pptx', sync: false })
+    await newVersion('ignored')
+    expect(await readFile(path.join(project, 'decks/q4.pptx'), 'utf8')).toBe('pptx v2')
+  })
+
+  it('refuses a version of another type than the file holds', async () => {
+    const { store } = await setup({ type: 'sheet' })
+    await store.link(ID, 'notes.docx', false)
+    await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+
+  it('refuses an artifact with no file, and a link that leaves the project', async () => {
+    const { store } = await setup({ type: 'sheet' })
+    await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(store.link(ID, '../budget.xlsx', false)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(store.link(ID, 'budget.txt', false)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+
+  it('writes a CSV file back with the BOM and line ends it had', async () => {
+    const plain = await setup({ type: 'sheet' })
+    const lf = Buffer.from('a,b\n1,2\n')
+    await plain.store.link(ID, 'data.csv', false, csvShapeOf(lf))
+    await plain.store.saveBack({ id: ID, version: 1 })
+    expect(await readFile(path.join(plain.project, 'data.csv'), 'utf8')).toBe('v1,b\n1,2\n')
+    const excel = await setup({ type: 'sheet' })
+    const crlf = Buffer.from('\uFEFFa,b\r\n1,2\r\n')
+    await excel.store.link(ID, 'data.csv', false, csvShapeOf(crlf))
+    await excel.store.saveBack({ id: ID, version: 1 })
+    expect(await readFile(path.join(excel.project, 'data.csv'), 'utf8')).toBe(
+      '\uFEFFv1,b\r\n1,2\r\n',
+    )
+  })
+
+  it('keeps links across a restart and drops ones that do not parse', async () => {
+    const { base, store } = await setup({ type: 'sheet' })
+    await store.link(ID, 'budget.xlsx', true)
+    await store.flush()
+    const saved = JSON.parse(
+      await readFile(path.join(base, 'state', 'artifact-project-files.json'), 'utf8'),
+    )
+    const parsed = parseProjectFilesData({
+      ...saved,
+      office: {
+        ...saved.office,
+        art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4: {
+          path: '../x.xlsx',
+          format: 'xlsx',
+          at: 1,
+          sync: true,
+          ask: true,
+        },
+        art_01J9Z3K4V5W6X7Y8Z9A0B1C2D5: {
+          path: 'x.xlsx',
+          format: 'exe',
+          at: 1,
+          sync: true,
+          ask: true,
+        },
+      },
+    })
+    expect(parsed).toMatchObject({
+      office: { [ID]: { path: 'budget.xlsx', format: 'xlsx', sync: true, ask: true } },
+    })
+    expect(Object.keys((parsed as { office: object }).office)).toEqual([ID])
   })
 })

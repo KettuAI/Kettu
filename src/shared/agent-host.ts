@@ -2862,8 +2862,21 @@ export interface HostContract {
     params: { id: string; version: number; path: string; sync: boolean; replace: boolean }
     result: { path: string }
   }
-  // Stops writing new versions to the file `projectFile` names; the file stays.
+  // Stops writing new versions to the file `projectFile` names, or `officeFile`; the file stays.
   'artifacts.stopSync': { params: { id: string }; result: void }
+  // A Word, PowerPoint, Excel or CSV file of the project at `projectPath` opened as a document,
+  // slides or sheet artifact in that project, linked to the file as its `officeFile`; with `sync`
+  // every version is written back to it. The answer is the new artifact.
+  'artifacts.openOfficeFile': {
+    params: { projectPath: string; path: string; sync: boolean }
+    result: { id: string }
+  }
+  // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
+  // `ask` change how later saves go where given. The answer is the path written.
+  'artifacts.saveBack': {
+    params: { id: string; version: number; sync?: boolean; ask?: boolean }
+    result: { path: string }
+  }
   // Permanently only from Recently deleted.
   'artifacts.delete': { params: { id: string; permanently?: boolean }; result: void }
   'artifacts.undelete': { params: { id: string }; result: void }
@@ -3605,6 +3618,8 @@ export const HOST_METHODS = [
   'artifacts.rename',
   'artifacts.saveToProject',
   'artifacts.stopSync',
+  'artifacts.openOfficeFile',
+  'artifacts.saveBack',
   'artifacts.delete',
   'artifacts.undelete',
   'artifacts.restoreVersion',

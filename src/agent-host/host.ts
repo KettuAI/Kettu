@@ -19,7 +19,8 @@ import {
 } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
-import { ArtifactProjectFiles } from './artifacts/project-files'
+import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
+import { officeFormatOf } from '@shared/artifact-office-file'
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
@@ -53,7 +54,7 @@ import { writeReport } from '@shared/log/report-bundle'
 import { parseReportRequest } from '@shared/report'
 import { harnessOf, takesStartMode, type HarnessId } from '@shared/agents'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
-import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
+import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import {
@@ -147,7 +148,7 @@ import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
 import { AgentTrees } from './agent-trees'
-import { readImport } from './artifacts/import'
+import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
 import { readLegacyKettuOwners } from './artifacts/legacy-owners'
 import { PluginTemplates } from './artifacts/plugin-templates'
 import { ArtifactConsents } from './artifacts/runtime/consent'
@@ -1656,6 +1657,8 @@ export class AgentHost {
       log,
       read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
+      office: async (found, format) =>
+        (await exportVersion(this.artifacts, found, format))[0]!.bytes,
       write: (project, relative, bytes, replace) =>
         this.filesCall(project, (root) => this.files.save(root, relative, bytes, replace)),
       scratch: (project) => this.scratch.contains(project),
@@ -5531,6 +5534,51 @@ export class AgentHost {
     this.options.send({ type: 'host:artifact-import', requestId, result })
   }
 
+  /**
+   * Makes a typed artifact of an Office file of a project, in that project, linked to the file so
+   * it can be saved back. The file is read here, on the host that has it, with its path checked.
+   */
+  private async openOfficeFile(
+    projectPath: string,
+    file: string,
+    sync: boolean,
+  ): Promise<{ id: string }> {
+    const { root, bytes } = await this.filesCall(projectPath, async (root) => ({
+      root,
+      bytes: await this.files.fileBytes(root, file, DISK_FILE_BYTES),
+    }))
+    const read =
+      (await readDocumentFile(file, bytes)) ??
+      (await readSlidesFile(file, bytes)) ??
+      (await readSheetFile(file, bytes))
+    if (!read) throw invalidParams(`${file} is no Word, PowerPoint, Excel or CSV file`)
+    if ('failed' in read) {
+      throw invalidParams(
+        read.failed === 'too_large' || read.failed === 'too_many'
+          ? t('artifacts.fileTooLarge')
+          : t('artifacts.officeUnreadable', { path: file }),
+      )
+    }
+    const { id } = await this.artifacts.create({
+      project: root,
+      sessionId: NO_SESSION,
+      title: read.title,
+      files: read.files,
+      pages: read.pages,
+      note: read.note ?? t('artifacts.importedFrom', { file: path.posix.basename(file) }),
+      ...(read.type && {
+        type: { name: read.type, format: this.artifactTypes.current(read.type) },
+      }),
+    })
+    await this.artifactProjectFiles.link(
+      id,
+      file,
+      sync,
+      officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
+    )
+    return { id }
+  }
+
   /** Promotes an inline GenUI card into a standalone versioned project Artifact (idempotent). */
   private async promoteGenUi(
     sessionId: string,
@@ -7306,14 +7354,16 @@ export class AgentHost {
       'usage.reimport': ({ agentId }) => this.usage.reimport(agentId),
       'usage.clearRecord': () => this.usage.clearRecord(),
       'artifacts.list': async ({ deleted }) => {
-        const [list, synced] = await Promise.all([
+        const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
           this.artifactProjectFiles.all(),
+          this.artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
           ...artifact,
           scratch: this.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
+          officeFile: office.get(artifact.id) ?? null,
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
@@ -7369,6 +7419,19 @@ export class AgentHost {
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
         await this.artifactProjectFiles.stop(id)
+      },
+      'artifacts.openOfficeFile': ({ projectPath, path: file, sync }) =>
+        this.openOfficeFile(projectPath, file, sync),
+      'artifacts.saveBack': async ({ id, version, sync, ask }) => {
+        await artifacts.reaches(id)
+        return {
+          path: await this.artifactProjectFiles.saveBack({
+            id,
+            version,
+            ...(sync !== undefined && { sync }),
+            ...(ask !== undefined && { ask }),
+          }),
+        }
       },
       'artifacts.delete': async ({ id, permanently }) => {
         if (permanently) await artifacts.erase(id)

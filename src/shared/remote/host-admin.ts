@@ -541,7 +541,8 @@ export interface HostInfo extends AppInfo {
  * document viewer reports of its layout. `repin`: `artifacts.repin`. `deleteComment`:
  * `artifacts.deleteComment`. `deleteCommentMessage`: `artifacts.deleteCommentMessage` and
  * per-message `n` / `sentAt` fields on `ArtifactComment`. `projectFiles`:
- * `artifacts.saveToProject`, `artifacts.stopSync` and `projectFile` in summaries.
+ * `artifacts.saveToProject`, `artifacts.stopSync` and `projectFile` in summaries. `officeFiles`:
+ * `artifacts.openOfficeFile`, `artifacts.saveBack` and `officeFile` in summaries.
  */
 export const ARTIFACT_RECORDS = [
   'seen',
@@ -554,6 +555,7 @@ export const ARTIFACT_RECORDS = [
   'deleteComment',
   'deleteCommentMessage',
   'projectFiles',
+  'officeFiles',
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 

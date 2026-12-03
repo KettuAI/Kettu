@@ -4,8 +4,14 @@ import { safeName } from './file-name'
 
 const PATH_CHARS = 1024
 
-/** Whether `value` names a Markdown file by a relative path that stays where it starts. */
-export function projectFileProblem(value: string): string | null {
+/**
+ * Whether `value` names a Markdown file, or with `extensions` a file of one of those, by a relative
+ * path that stays where it starts.
+ */
+export function projectFileProblem(
+  value: string,
+  extensions: readonly string[] = ['md'],
+): string | null {
   if (value.length === 0 || value.length > PATH_CHARS)
     return 'must be a path of 1 to 1024 characters'
   if (value.includes('\0')) return 'must not hold a NUL character'
@@ -17,8 +23,9 @@ export function projectFileProblem(value: string): string | null {
   if (segments.includes('..')) return 'must not leave the project'
   if (segments.includes('.git')) return 'must not be inside .git'
   const name = segments[segments.length - 1]!
-  if (!/\.md$/i.test(name) || name.length <= 3) {
-    return 'must name a .md file'
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0 || !extensions.includes(name.slice(dot + 1).toLowerCase())) {
+    return `must name a ${extensions.map((e) => `.${e}`).join(' or ')} file`
   }
   return null
 }
