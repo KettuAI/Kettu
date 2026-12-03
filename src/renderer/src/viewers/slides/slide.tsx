@@ -1,8 +1,25 @@
 // One slide, laid out by its layout at the deck's size in CSS pixels, as the PowerPoint export
-// places it; scaled to fit by whoever shows it.
+// places it, or with its parts where the user moved them, and the elements placed on it over
+// them; scaled to fit by whoever shows it.
 
-import { useLayoutEffect, useRef, type KeyboardEvent } from 'react'
-import { bulletParts, type Bullet, type Column, type Slide } from '@shared/artifact-slides'
+import {
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import {
+  bulletParts,
+  ELEMENT_TABLE_SIZE,
+  ELEMENT_TEXT_SIZE,
+  type Bullet,
+  type Column,
+  type Slide,
+  type SlideBox,
+  type SlideElement,
+  type TextStyle,
+} from '@shared/artifact-slides'
 import type { TextPath } from './deck'
 
 export interface SlideEditing {
@@ -35,12 +52,14 @@ function EditableText({
   editing,
   className,
   as: Tag,
+  part,
 }: {
   value: string
   path: TextPath
   editing: SlideEditing
   className: string
   as: TextTag
+  part?: string
 }) {
   const ref = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -54,6 +73,7 @@ function EditableText({
       ref={ref as never}
       className={`${className} slide-editable`}
       data-text=""
+      data-part={part}
       contentEditable="plaintext-only"
       suppressContentEditableWarning
       spellCheck
@@ -71,35 +91,49 @@ function Text({
   editing,
   className,
   as: Tag = 'div',
+  part,
 }: {
   value: string | undefined
   path: TextPath
   editing: SlideEditing | null
   className: string
   as?: TextTag
+  /** The layout's part it is, which a click selects to move. */
+  part?: string
 }) {
   if (value === undefined) return null
   if (!editing) {
     return (
-      <Tag className={className} data-text="">
+      <Tag className={className} data-text="" data-part={part}>
         {value}
       </Tag>
     )
   }
-  return <EditableText value={value} path={path} editing={editing} className={className} as={Tag} />
+  return (
+    <EditableText
+      value={value}
+      path={path}
+      editing={editing}
+      className={className}
+      as={Tag}
+      part={part}
+    />
+  )
 }
 
 function Bullets({
   bullets,
   path,
   editing,
+  part,
 }: {
   bullets: readonly Bullet[]
   path: TextPath
   editing: SlideEditing | null
+  part?: string
 }) {
   return (
-    <ul className="slide-bullets">
+    <ul className="slide-bullets" data-part={part}>
       {bullets.map((bullet, i) => {
         const { text, bullets: under } = bulletParts(bullet)
         const at = typeof bullet === 'string' ? [...path, i] : [...path, i, 'text']
@@ -131,13 +165,15 @@ function ColumnView({
   column,
   path,
   editing,
+  part,
 }: {
   column: Column
   path: TextPath
   editing: SlideEditing | null
+  part?: string
 }) {
   return (
-    <div className="slide-column">
+    <div className="slide-column" data-part={part}>
       <Text
         value={column.heading}
         path={[...path, 'heading']}
@@ -149,6 +185,358 @@ function ColumnView({
         <Bullets bullets={column.bullets} path={[...path, 'bullets']} editing={editing} />
       )}
     </div>
+  )
+}
+
+/** A box's place as an absolutely placed element's style. */
+function boxStyle(box: SlideBox): CSSProperties {
+  return { left: box.x, top: box.y, width: box.w, height: box.h }
+}
+
+function textLook(style: TextStyle, size: number): CSSProperties {
+  return {
+    fontSize: style.size ?? size,
+    fontWeight: style.bold ? 700 : undefined,
+    fontStyle: style.italic ? 'italic' : undefined,
+    color: style.color,
+    textAlign: style.align,
+    justifyContent:
+      style.valign === 'middle' ? 'center' : style.valign === 'bottom' ? 'flex-end' : undefined,
+  }
+}
+
+/** An element's text: its lines as points when it is a list, each changed in place. */
+function ElementText({
+  text,
+  style,
+  path,
+  editing,
+}: {
+  text: string
+  style: TextStyle
+  path: TextPath
+  editing: SlideEditing | null
+}) {
+  if (!style.bullets) {
+    return <Text value={text} path={path} editing={editing} className="slide-el-words" />
+  }
+  const lines = text.split('\n')
+  // A point typed into stands for its line of the one text the element holds.
+  const line = (k: number): SlideEditing | null =>
+    editing && {
+      input: (_, typed) => editing.input(path, lines.with(k, typed).join('\n')),
+      leave: (_, typed) => editing.leave(path, lines.with(k, typed).join('\n')),
+    }
+  return (
+    <ul className="slide-bullets slide-el-points">
+      {lines.map((point, k) => (
+        <Text
+          key={k}
+          value={point}
+          path={[...path, k]}
+          editing={line(k)}
+          className="slide-point"
+          as="li"
+        />
+      ))}
+    </ul>
+  )
+}
+
+function ElementView({
+  element,
+  index,
+  path,
+  editing,
+}: {
+  element: SlideElement
+  index: number
+  path: TextPath
+  editing: SlideEditing | null
+}) {
+  const at = [...path, index]
+  const place = boxStyle(element)
+  switch (element.type) {
+    case 'text':
+      return (
+        <div
+          className="slide-el slide-el-text"
+          data-element={index}
+          style={{ ...place, ...textLook(element, ELEMENT_TEXT_SIZE) }}
+        >
+          <ElementText
+            text={element.text}
+            style={element}
+            path={[...at, 'text']}
+            editing={editing}
+          />
+        </div>
+      )
+    case 'image':
+      return (
+        <img
+          className="slide-el slide-el-image"
+          data-element={index}
+          style={place}
+          src={element.image}
+          alt={element.alt ?? ''}
+          draggable={false}
+        />
+      )
+    case 'shape': {
+      const { w, h } = element
+      const stroke = element.line ?? (element.shape === 'line' ? 'var(--slide-text)' : 'none')
+      const look = {
+        fill: element.fill ?? 'none',
+        stroke,
+        strokeWidth: 1.5,
+        vectorEffect: 'non-scaling-stroke' as const,
+      }
+      return (
+        <div
+          className="slide-el slide-el-shape"
+          data-element={index}
+          style={{
+            ...place,
+            ...textLook({ align: 'center', valign: 'middle', ...element }, ELEMENT_TEXT_SIZE),
+          }}
+        >
+          <svg
+            className="slide-el-art"
+            viewBox={`0 0 ${w} ${h}`}
+            preserveAspectRatio="none"
+            aria-hidden
+          >
+            {element.shape === 'ellipse' ? (
+              <ellipse cx={w / 2} cy={h / 2} rx={w / 2} ry={h / 2} {...look} />
+            ) : element.shape === 'line' ? (
+              <line x1={0} y1={0} x2={w} y2={h} {...look} />
+            ) : (
+              <rect
+                width={w}
+                height={h}
+                rx={element.shape === 'round-rect' ? Math.min(w, h) / 6 : 0}
+                {...look}
+              />
+            )}
+          </svg>
+          {element.text !== undefined && (
+            <ElementText
+              text={element.text}
+              style={element}
+              path={[...at, 'text']}
+              editing={editing}
+            />
+          )}
+        </div>
+      )
+    }
+    case 'table':
+      return (
+        <div className="slide-el" data-element={index} style={place}>
+          <table className="slide-table" style={{ fontSize: element.size ?? ELEMENT_TABLE_SIZE }}>
+            <tbody>
+              {element.rows.map((row, r) => (
+                <tr key={r}>
+                  {row.map((cell, c) => (
+                    <Text
+                      key={c}
+                      value={cell}
+                      path={[...at, 'rows', r, c]}
+                      editing={editing}
+                      className=""
+                      as="td"
+                    />
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+  }
+}
+
+/** The layout's parts by name, each as it shows inside the box it was moved to. */
+function placedParts(
+  slide: Slide,
+  at: TextPath,
+  editing: SlideEditing | null,
+): Record<string, ReactNode> {
+  const text = (key: string) => [...at, key]
+  const title =
+    'title' in slide ? (
+      <Text value={slide.title} path={text('title')} editing={editing} className="slide-title" />
+    ) : null
+  switch (slide.layout) {
+    case 'title':
+    case 'section':
+      return {
+        title: (
+          <div
+            className={
+              slide.layout === 'section' ? 'slide-headline slide-section' : 'slide-headline'
+            }
+          >
+            <span className="slide-accent" aria-hidden />
+            <Text
+              value={slide.title}
+              path={text('title')}
+              editing={editing}
+              className="slide-display"
+            />
+          </div>
+        ),
+        subtitle: (
+          <Text
+            value={slide.subtitle}
+            path={text('subtitle')}
+            editing={editing}
+            className="slide-subtitle"
+          />
+        ),
+      }
+    case 'bullets':
+      return {
+        title,
+        bullets: <Bullets bullets={slide.bullets} path={text('bullets')} editing={editing} />,
+        image: slide.image ? (
+          <img className="slide-picture" src={slide.image} alt={slide.alt ?? ''} />
+        ) : null,
+      }
+    case 'two-column':
+      return {
+        title,
+        left: <ColumnView column={slide.left} path={text('left')} editing={editing} />,
+        right: <ColumnView column={slide.right} path={text('right')} editing={editing} />,
+      }
+    case 'image':
+      return {
+        title,
+        image: <img className="slide-picture" src={slide.image} alt={slide.alt} />,
+        caption: (
+          <Text
+            value={slide.caption}
+            path={text('caption')}
+            editing={editing}
+            className="slide-caption"
+          />
+        ),
+      }
+    case 'quote':
+      return {
+        quote: (
+          <Text
+            value={slide.quote}
+            path={text('quote')}
+            editing={editing}
+            className="slide-said"
+            as="blockquote"
+          />
+        ),
+        attribution:
+          slide.attribution !== undefined ? (
+            <div className="slide-by">
+              <span aria-hidden>— </span>
+              <Text
+                value={slide.attribution}
+                path={text('attribution')}
+                editing={editing}
+                className=""
+                as="span"
+              />
+            </div>
+          ) : null,
+      }
+    case 'stats':
+      return { title, stats: <Stats slide={slide} at={at} editing={editing} /> }
+    case 'table':
+      return { title, table: <TableView slide={slide} at={at} editing={editing} /> }
+    case 'blank':
+      return {}
+  }
+}
+
+function Stats({
+  slide,
+  at,
+  editing,
+  part,
+}: {
+  slide: Extract<Slide, { layout: 'stats' }>
+  at: TextPath
+  editing: SlideEditing | null
+  part?: string
+}) {
+  return (
+    <div className="slide-stats" data-part={part}>
+      {slide.stats.map((stat, i) => (
+        <div key={i} className="slide-stat">
+          <Text
+            value={stat.value}
+            path={[...at, 'stats', i, 'value']}
+            editing={editing}
+            className="slide-figure-value"
+          />
+          <Text
+            value={stat.label}
+            path={[...at, 'stats', i, 'label']}
+            editing={editing}
+            className="slide-figure-label"
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function TableView({
+  slide,
+  at,
+  editing,
+  part,
+}: {
+  slide: Extract<Slide, { layout: 'table' }>
+  at: TextPath
+  editing: SlideEditing | null
+  part?: string
+}) {
+  return (
+    <table
+      className={slide.rows.length > 10 ? 'slide-table slide-dense' : 'slide-table'}
+      data-part={part}
+    >
+      <thead>
+        <tr>
+          {slide.columns.map((column, c) => (
+            <Text
+              key={c}
+              value={column}
+              path={[...at, 'columns', c]}
+              editing={editing}
+              className=""
+              as="th"
+            />
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {slide.rows.map((row, r) => (
+          <tr key={r}>
+            {row.map((cell, c) => (
+              <Text
+                key={c}
+                value={cell}
+                path={[...at, 'rows', r, c]}
+                editing={editing}
+                className=""
+                as="td"
+              />
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
 
@@ -167,26 +555,54 @@ export function SlideView({
   const text = (key: string) => [...at, key]
   const title = 'title' in slide ? slide.title : undefined
   const heading = (
-    <Text value={title} path={text('title')} editing={editing} className="slide-title" />
+    <Text
+      value={title}
+      path={text('title')}
+      editing={editing}
+      className="slide-title"
+      part="title"
+    />
   )
+  const elements = slide.elements?.map((element, i) => (
+    <ElementView key={i} element={element} index={i} path={[...at, 'elements']} editing={editing} />
+  ))
+  if (slide.boxes) {
+    const parts = placedParts(slide, at, editing)
+    return (
+      <section className="slide" aria-label={label} data-layout={slide.layout} data-placed="">
+        {Object.entries(parts).map(([name, node]) => {
+          const box = slide.boxes?.[name]
+          if (!node || !box) return null
+          return (
+            <div key={name} className="slide-box" data-box={name} style={boxStyle(box)}>
+              {node}
+            </div>
+          )
+        })}
+        {elements}
+      </section>
+    )
+  }
   let body
   switch (slide.layout) {
     case 'title':
     case 'section':
       body = (
         <div className={slide.layout === 'title' ? 'slide-cover' : 'slide-cover slide-section'}>
-          <span className="slide-accent" aria-hidden />
+          <span className="slide-accent" data-part="title" aria-hidden />
           <Text
             value={slide.title}
             path={text('title')}
             editing={editing}
             className="slide-display"
+            part="title"
           />
           <Text
             value={slide.subtitle}
             path={text('subtitle')}
             editing={editing}
             className="slide-subtitle"
+            part="subtitle"
           />
         </div>
       )
@@ -196,9 +612,19 @@ export function SlideView({
         <>
           {heading}
           <div className="slide-body">
-            <Bullets bullets={slide.bullets} path={text('bullets')} editing={editing} />
+            <Bullets
+              bullets={slide.bullets}
+              path={text('bullets')}
+              editing={editing}
+              part="bullets"
+            />
             {slide.image && (
-              <img className="slide-picture slide-half" src={slide.image} alt={slide.alt ?? ''} />
+              <img
+                className="slide-picture slide-half"
+                src={slide.image}
+                alt={slide.alt ?? ''}
+                data-part="image"
+              />
             )}
           </div>
         </>
@@ -209,8 +635,8 @@ export function SlideView({
         <>
           {heading}
           <div className="slide-body">
-            <ColumnView column={slide.left} path={text('left')} editing={editing} />
-            <ColumnView column={slide.right} path={text('right')} editing={editing} />
+            <ColumnView column={slide.left} path={text('left')} editing={editing} part="left" />
+            <ColumnView column={slide.right} path={text('right')} editing={editing} part="right" />
           </div>
         </>
       )
@@ -220,13 +646,14 @@ export function SlideView({
         <>
           {heading}
           <figure className="slide-figure">
-            <img className="slide-picture" src={slide.image} alt={slide.alt} />
+            <img className="slide-picture" src={slide.image} alt={slide.alt} data-part="image" />
             <Text
               value={slide.caption}
               path={text('caption')}
               editing={editing}
               className="slide-caption"
               as="figcaption"
+              part="caption"
             />
           </figure>
         </>
@@ -241,9 +668,10 @@ export function SlideView({
             editing={editing}
             className="slide-said"
             as="blockquote"
+            part="quote"
           />
           {slide.attribution !== undefined && (
-            <figcaption className="slide-by">
+            <figcaption className="slide-by" data-part="attribution">
               <span aria-hidden>— </span>
               <Text
                 value={slide.attribution}
@@ -261,24 +689,7 @@ export function SlideView({
       body = (
         <>
           {heading}
-          <div className="slide-stats">
-            {slide.stats.map((stat, i) => (
-              <div key={i} className="slide-stat">
-                <Text
-                  value={stat.value}
-                  path={[...at, 'stats', i, 'value']}
-                  editing={editing}
-                  className="slide-figure-value"
-                />
-                <Text
-                  value={stat.label}
-                  path={[...at, 'stats', i, 'label']}
-                  editing={editing}
-                  className="slide-figure-label"
-                />
-              </div>
-            ))}
-          </div>
+          <Stats slide={slide} at={at} editing={editing} part="stats" />
         </>
       )
       break
@@ -286,45 +697,18 @@ export function SlideView({
       body = (
         <>
           {heading}
-          <table className={slide.rows.length > 10 ? 'slide-table slide-dense' : 'slide-table'}>
-            <thead>
-              <tr>
-                {slide.columns.map((column, c) => (
-                  <Text
-                    key={c}
-                    value={column}
-                    path={[...at, 'columns', c]}
-                    editing={editing}
-                    className=""
-                    as="th"
-                  />
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {slide.rows.map((row, r) => (
-                <tr key={r}>
-                  {row.map((cell, c) => (
-                    <Text
-                      key={c}
-                      value={cell}
-                      path={[...at, 'rows', r, c]}
-                      editing={editing}
-                      className=""
-                      as="td"
-                    />
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <TableView slide={slide} at={at} editing={editing} part="table" />
         </>
       )
+      break
+    case 'blank':
+      body = null
       break
   }
   return (
     <section className="slide" aria-label={label} data-layout={slide.layout}>
       {body}
+      {elements}
     </section>
   )
 }

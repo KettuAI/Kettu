@@ -6,6 +6,8 @@
   inset: 0;
   overflow: hidden;
   outline: none;
+  /* A deck lies on a light gray stage of its own, over the shell's ground. */
+  background: color-mix(in srgb, var(--text-primary) 4.5%, var(--bg-app));
 }
 .adk-scroll {
   position: absolute;

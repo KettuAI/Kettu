@@ -6,7 +6,7 @@
 import { markdownBlocks } from './artifact-document'
 import { headingSlug } from './artifact-links'
 import { compareWorkbooks, parseWorkbook, type ChangedRange } from './artifact-sheet'
-import { parseDeck, type Slide } from './artifact-slides'
+import { parseDeck, slideTitleText, type Slide } from './artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from './artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from './canvas-doc'
 
@@ -329,7 +329,7 @@ export function compareDocuments(
 // Decks.
 
 export function slideTitle(slide: Slide): string | null {
-  return 'title' in slide && slide.title ? slide.title : null
+  return slideTitleText(slide)
 }
 
 /** The later deck's slides that differ from the earlier one's at the same place; null if one fails. */

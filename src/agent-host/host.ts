@@ -5375,7 +5375,7 @@ export class AgentHost {
           title: read.title,
           files: read.files,
           pages: read.pages,
-          note: null,
+          note: read.note ?? null,
           ...(read.type && {
             type: { name: read.type, format: this.artifactTypes.current(read.type) },
           }),

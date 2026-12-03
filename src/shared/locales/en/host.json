@@ -1411,6 +1411,13 @@
     "changedSince": "{{id}} is at version {{head}}, and {{changed}} changed since version {{base}}",
     "canvasInvalid": "{{file}} of {{id}} is not valid: {{reason}}",
     "pptxNoBytes": "PowerPoint export gave no bytes",
+    "importedFrom": "Imported from {{file}}",
+    "importedPictures_one": "{{count}} element as a picture",
+    "importedPictures_other": "{{count}} elements as pictures",
+    "importedTables_one": "{{count}} chart as a table",
+    "importedTables_other": "{{count}} charts as tables",
+    "importedDropped_one": "{{count}} element left out",
+    "importedDropped_other": "{{count}} elements left out",
     "noQuestion": "No such question is open for this port"
   },
   "workflow": {

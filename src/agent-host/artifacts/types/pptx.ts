@@ -1,14 +1,21 @@
 // A slides artifact as a PowerPoint file: each layout placed on the slide in the deck's colors,
-// with the presenter's notes. Loaded with the first export.
+// its parts where the user moved them, the elements placed by hand, and the presenter's notes.
+// Loaded with the first export.
 
 import PptxGenJS from 'pptxgenjs'
 import {
   bulletParts,
   DECK_PALETTES,
+  ELEMENT_TABLE_SIZE,
+  ELEMENT_TEXT_SIZE,
+  slideSize,
   type Bullet,
   type Column,
   type Deck,
   type Slide,
+  type SlideBox,
+  type SlideElement,
+  type TextStyle,
 } from '@shared/artifact-slides'
 import { t } from '../../i18n'
 import { imageInfo } from './images'
@@ -21,6 +28,16 @@ const BODY = 18
 const TITLE_TOP = 0.4
 const TITLE_HEIGHT = 0.9
 const BODY_TOP = 1.45
+/** The accent bar over a cover's title and the gap under it, as the viewer draws them, in px. */
+const ACCENT_PX = 8
+const ACCENT_GAP_PX = 20
+
+const SHAPE_TYPES = {
+  rect: 'rect',
+  'round-rect': 'roundRect',
+  ellipse: 'ellipse',
+  line: 'line',
+} as const
 
 type PptxSlide = ReturnType<PptxGenJS['addSlide']>
 type Palette = (typeof DECK_PALETTES)['light']
@@ -49,6 +66,10 @@ function bulletRuns(bullets: readonly Bullet[], palette: Palette): PptxGenJS.Tex
 
 class Builder {
   readonly height: number
+  /** Inches in one of the slide's pixels. */
+  private readonly inch: number
+  /** The parts of the slide being added that the user placed, in inches. */
+  private placed: Partial<Record<string, Box>> = {}
 
   constructor(
     private readonly pptx: PptxGenJS,
@@ -57,15 +78,37 @@ class Builder {
     aspect: Deck['aspect'],
   ) {
     this.height = aspect === '4:3' ? 7.5 : 5.625
+    this.inch = WIDTH / slideSize(aspect).width
+  }
+
+  private box(box: SlideBox): Box {
+    return {
+      x: box.x * this.inch,
+      y: box.y * this.inch,
+      w: box.w * this.inch,
+      h: box.h * this.inch,
+    }
+  }
+
+  /** A text size in the slide's pixels as points. */
+  private pt(px: number): number {
+    return Math.round(px * this.inch * 72 * 10) / 10
+  }
+
+  /** Where a part lies: where the user put it, or else where the layout does. */
+  private at(part: string, layout: Box): Box {
+    return this.placed[part] ?? layout
   }
 
   private title(slide: PptxSlide, text: string | undefined): void {
     if (!text) return
     slide.addText(text, {
-      x: MARGIN,
-      y: TITLE_TOP,
-      w: WIDTH - 2 * MARGIN,
-      h: TITLE_HEIGHT,
+      ...this.at('title', {
+        x: MARGIN,
+        y: TITLE_TOP,
+        w: WIDTH - 2 * MARGIN,
+        h: TITLE_HEIGHT,
+      }),
       fontFace: FONT,
       fontSize: 28,
       bold: true,
@@ -134,10 +177,85 @@ class Builder {
     })
   }
 
+  private styled(style: TextStyle): PptxGenJS.TextPropsOptions {
+    return {
+      fontFace: FONT,
+      fontSize: this.pt(style.size ?? ELEMENT_TEXT_SIZE),
+      bold: style.bold ?? false,
+      italic: style.italic ?? false,
+      color: hex(style.color ?? this.palette.text),
+      align: style.align ?? 'left',
+      valign: style.valign ?? 'top',
+    }
+  }
+
+  private lines(text: string, style: TextStyle): PptxGenJS.TextProps[] {
+    return text.split('\n').map((line) => ({
+      text: line,
+      options: { breakLine: true, ...(style.bullets && { bullet: true }) },
+    }))
+  }
+
+  private element(slide: PptxSlide, element: SlideElement): void {
+    const box = this.box(element)
+    switch (element.type) {
+      case 'text':
+        slide.addText(this.lines(element.text, element), { ...box, ...this.styled(element) })
+        return
+      case 'image':
+        this.picture(slide, element.image, element.alt ?? '', box)
+        return
+      case 'shape': {
+        const shape = this.pptx.ShapeType[SHAPE_TYPES[element.shape]]
+        const look = {
+          fill: element.fill ? { color: hex(element.fill) } : { type: 'none' as const },
+          line: element.line
+            ? { color: hex(element.line), width: 1 }
+            : element.shape === 'line'
+              ? { color: hex(this.palette.text), width: 1 }
+              : { type: 'none' as const },
+        }
+        if (element.text) {
+          slide.addText(this.lines(element.text, element), {
+            ...box,
+            ...this.styled({ align: 'center', valign: 'middle', ...element }),
+            shape,
+            ...look,
+          })
+        } else {
+          slide.addShape(shape, { ...box, ...look } as PptxGenJS.ShapeProps)
+        }
+        return
+      }
+      case 'table': {
+        const columns = element.rows[0]?.length ?? 1
+        slide.addTable(
+          element.rows.map((row) => row.map((text) => ({ text }))),
+          {
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            colW: Array.from({ length: columns }, () => box.w / columns),
+            fontFace: FONT,
+            fontSize: this.pt(element.size ?? ELEMENT_TABLE_SIZE),
+            color: hex(this.palette.text),
+            border: { type: 'solid', pt: 0.75, color: hex(this.palette.line) },
+            autoPage: false,
+          },
+        )
+      }
+    }
+  }
+
   add(source: Slide): void {
     const { palette, height } = this
     const slide = this.pptx.addSlide()
     slide.background = { color: hex(palette.background) }
+    this.placed = Object.fromEntries(
+      Object.entries(source.boxes ?? {}).flatMap(([part, box]) =>
+        box ? [[part, this.box(box)]] : [],
+      ),
+    )
     const inner = WIDTH - 2 * MARGIN
     const body: Box = { x: MARGIN, y: BODY_TOP, w: inner, h: height - BODY_TOP - 0.5 }
     switch (source.layout) {
@@ -145,12 +263,13 @@ class Builder {
       case 'section': {
         const cover = source.layout === 'title'
         const top = height * (cover ? 0.34 : 0.4)
-        this.accent(slide, MARGIN, top - 0.2)
+        const moved = this.placed.title
+        const offset = (ACCENT_PX + ACCENT_GAP_PX) * this.inch
+        this.accent(slide, moved?.x ?? MARGIN, moved?.y ?? top - 0.2)
         slide.addText(source.title, {
-          x: MARGIN,
-          y: top,
-          w: inner,
-          h: 1.2,
+          ...(moved
+            ? { x: moved.x, y: moved.y + offset, w: moved.w, h: Math.max(0.2, moved.h - offset) }
+            : { x: MARGIN, y: top, w: inner, h: 1.2 }),
           fontFace: FONT,
           fontSize: cover ? 40 : 34,
           bold: true,
@@ -160,10 +279,7 @@ class Builder {
         })
         if (source.subtitle) {
           slide.addText(source.subtitle, {
-            x: MARGIN,
-            y: top + 1.25,
-            w: inner,
-            h: 0.9,
+            ...this.at('subtitle', { x: MARGIN, y: top + 1.25, w: inner, h: 0.9 }),
             fontFace: FONT,
             fontSize: 20,
             color: hex(palette.muted),
@@ -176,8 +292,7 @@ class Builder {
         this.title(slide, source.title)
         const half = source.image ? inner / 2 - 0.15 : inner
         slide.addText(bulletRuns(source.bullets, palette), {
-          ...body,
-          w: half,
+          ...this.at('bullets', { ...body, w: half }),
           fontFace: FONT,
           fontSize: BODY,
           valign: 'top',
@@ -185,11 +300,12 @@ class Builder {
           fit: 'shrink',
         })
         if (source.image) {
-          this.picture(slide, source.image, source.alt ?? '', {
-            ...body,
-            x: MARGIN + half + 0.3,
-            w: half,
-          })
+          this.picture(
+            slide,
+            source.image,
+            source.alt ?? '',
+            this.at('image', { ...body, x: MARGIN + half + 0.3, w: half }),
+          )
         }
         break
       }
@@ -197,26 +313,27 @@ class Builder {
         this.title(slide, source.title)
         const top = source.title ? body : { ...body, y: TITLE_TOP, h: height - TITLE_TOP - 0.5 }
         const half = inner / 2 - 0.2
-        this.column(slide, source.left, { ...top, w: half })
-        this.column(slide, source.right, { ...top, x: MARGIN + half + 0.4, w: half })
+        this.column(slide, source.left, this.at('left', { ...top, w: half }))
+        this.column(
+          slide,
+          source.right,
+          this.at('right', { ...top, x: MARGIN + half + 0.4, w: half }),
+        )
         break
       }
       case 'image': {
         this.title(slide, source.title)
         const top = source.title ? BODY_TOP : TITLE_TOP
         const bottom = source.caption ? 0.9 : 0.4
-        this.picture(slide, source.image, source.alt, {
-          x: MARGIN,
-          y: top,
-          w: inner,
-          h: height - top - bottom,
-        })
+        this.picture(
+          slide,
+          source.image,
+          source.alt,
+          this.at('image', { x: MARGIN, y: top, w: inner, h: height - top - bottom }),
+        )
         if (source.caption) {
           slide.addText(source.caption, {
-            x: MARGIN,
-            y: height - 0.8,
-            w: inner,
-            h: 0.4,
+            ...this.at('caption', { x: MARGIN, y: height - 0.8, w: inner, h: 0.4 }),
             fontFace: FONT,
             fontSize: 12,
             color: hex(palette.muted),
@@ -227,10 +344,12 @@ class Builder {
       }
       case 'quote':
         slide.addText(`“${source.quote}”`, {
-          x: MARGIN + 0.4,
-          y: height * 0.25,
-          w: inner - 0.8,
-          h: height * 0.4,
+          ...this.at('quote', {
+            x: MARGIN + 0.4,
+            y: height * 0.25,
+            w: inner - 0.8,
+            h: height * 0.4,
+          }),
           fontFace: FONT,
           fontSize: 30,
           italic: true,
@@ -241,10 +360,7 @@ class Builder {
         })
         if (source.attribution) {
           slide.addText(`— ${source.attribution}`, {
-            x: MARGIN,
-            y: height * 0.68,
-            w: inner,
-            h: 0.5,
+            ...this.at('attribution', { x: MARGIN, y: height * 0.68, w: inner, h: 0.5 }),
             fontFace: FONT,
             fontSize: 16,
             color: hex(palette.muted),
@@ -254,15 +370,16 @@ class Builder {
         break
       case 'stats': {
         this.title(slide, source.title)
-        const width = inner / source.stats.length
-        const top = height * 0.4
+        const area = this.at('stats', { x: MARGIN, y: height * 0.4, w: inner, h: 1.6 })
+        const width = area.w / source.stats.length
+        const valueH = area.h * 0.625
         source.stats.forEach((stat, i) => {
-          const x = MARGIN + i * width
+          const x = area.x + i * width
           slide.addText(stat.value, {
             x,
-            y: top,
+            y: area.y,
             w: width,
-            h: 1,
+            h: valueH,
             fontFace: FONT,
             fontSize: 44,
             bold: true,
@@ -273,9 +390,9 @@ class Builder {
           if (stat.label) {
             slide.addText(stat.label, {
               x,
-              y: top + 1,
+              y: area.y + valueH,
               w: width,
-              h: 0.6,
+              h: area.h - valueH,
               fontFace: FONT,
               fontSize: 16,
               color: hex(palette.muted),
@@ -294,11 +411,17 @@ class Builder {
           options: { bold: true, fill: { color: hex(palette.surface) } },
         }))
         const rows = source.rows.map((row) => row.map((text) => ({ text })))
-        slide.addTable([header, ...rows], {
+        const area = this.at('table', {
           x: MARGIN,
           y: source.title ? BODY_TOP : TITLE_TOP,
           w: inner,
-          colW: Array.from({ length: source.columns.length }, () => inner / source.columns.length),
+          h: height - BODY_TOP - 0.5,
+        })
+        slide.addTable([header, ...rows], {
+          x: area.x,
+          y: area.y,
+          w: area.w,
+          colW: Array.from({ length: source.columns.length }, () => area.w / source.columns.length),
           fontFace: FONT,
           fontSize: source.rows.length > 10 ? 11 : 14,
           color: hex(palette.text),
@@ -307,7 +430,10 @@ class Builder {
         })
         break
       }
+      case 'blank':
+        break
     }
+    for (const element of source.elements ?? []) this.element(slide, element)
     if (source.notes) slide.addNotes(source.notes)
   }
 }

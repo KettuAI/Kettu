@@ -41,11 +41,11 @@
     "errorDescription": "{{error}} 你的产物仍安全地保存在这台电脑上。",
     "errorDescription_web": "{{error}} 你的产物仍安全地保存在 {{host}} 上。",
     "imported": "导入的",
-    "import": "导入 HTML 文件或文件夹",
-    "importEllipsis": "导入 HTML 文件或文件夹…",
+    "import": "导入文件或文件夹",
+    "importEllipsis": "导入文件或文件夹…",
     "importWhat": "导入",
     "importKind": {
-      "file": "HTML 文件",
+      "file": "HTML、Excel、CSV 或 PowerPoint 文件",
       "folder": "带 index.html 的文件夹"
     },
     "importInto": "导入到",
