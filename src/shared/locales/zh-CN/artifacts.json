@@ -283,7 +283,49 @@
     "noFramesHintAny": "让智能体画出第一批画面。",
     "keptUntilSaved": "改动先留在这里，直到存上。",
     "leaveUnsaved": "这个产物有一处改动没存上，仍要离开吗？",
-    "showAll": "显示全部"
+    "showAll": "显示全部",
+    "pill": {
+      "view": "查看中",
+      "comment": "评论中",
+      "edit": "编辑中",
+      "open_other": "{{count}} 条未解决",
+      "notes": {
+        "canvas": {
+          "view": "浏览各页，打开一个画框来细看。",
+          "comment": "点画框上任意位置钉一条评论。",
+          "edit": "选中、移动和修改元素，每次停顿都会存成一个版本。"
+        },
+        "web": {
+          "view": "像访客一样使用页面：链接、按钮和表单都能用。",
+          "comment": "点页面上任意位置钉一条评论。",
+          "edit": "选中元素来改文字或样式，每次停顿都会存成一个版本。"
+        },
+        "slides": {
+          "view": "像观众一样点链接、看动画。",
+          "comment": "点幻灯片上任意位置钉一条评论。",
+          "edit": "选中、移动和缩放元素，直接改文字，每次停顿都会存成一个版本。"
+        },
+        "document": {
+          "edit": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
+          "view": "只读，不会改动内容。选中文字可以评论或问智能体。",
+          "comment": "两种模式下都能选中文字来评论。"
+        }
+      }
+    },
+    "switcher": {
+      "label": "切换产物",
+      "inProject": "这个项目里",
+      "ask": {
+        "document": "让智能体新建一份文档…",
+        "slides": "让智能体新建一份幻灯片…",
+        "web": "让智能体新建一个网页…",
+        "canvas": "让智能体新建一块画布…"
+      }
+    },
+    "files": {
+      "label": "页面",
+      "count_other": "{{count}} 个文件"
+    }
   },
   "sheet": {
     "before": "v{{version}} · 改前",
@@ -867,12 +909,6 @@
     "blockStyle": "文字样式",
     "lists": "列表",
     "more": "更多",
-    "mode": {
-      "edit": "编辑中",
-      "view": "阅读中",
-      "editNote": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
-      "viewNote": "只读，不会改动内容。选中文字可以评论或问智能体。"
-    },
     "blocks": {
       "paragraph": "正文",
       "heading1": "标题 1",
@@ -968,5 +1004,10 @@
     "deleted": "这个产物已删除，还能恢复。",
     "erased": "这个产物已不存在。",
     "placeGone": "最新版本里已没有这一处，点开会打开整个产物。"
+  },
+  "export": {
+    "powerpoint": "PowerPoint",
+    "files": "文件",
+    "fileCount_other": "{{count}} 个文件"
   }
 }

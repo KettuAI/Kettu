@@ -48,7 +48,7 @@
   opacity: 1;
 }
 
-/* The Outline at the top left; how it saved and Edit or View at the top right. */
+/* The Outline at the top left. */
 .ads-float {
   position: absolute;
   top: 12px;
@@ -60,14 +60,8 @@
 .ads-float--start {
   left: 14px;
 }
-.ads-float--end {
-  right: 14px;
-}
 .ads-room[data-compact] .ads-float--start {
   left: 8px;
-}
-.ads-room[data-compact] .ads-float--end {
-  right: 8px;
 }
 .ads-icon {
   display: inline-grid;
@@ -83,39 +77,9 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-.ads-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--border-default);
-  border-radius: 999px;
-  background: var(--bg-raised);
-  font: 500 13px/1 var(--font-sans);
-  white-space: nowrap;
-  color: var(--text-secondary);
-  transition: box-shadow var(--duration-fast) ease;
-}
-.ads-mode > :last-child {
-  margin-left: -1px;
-  opacity: 0.7;
-}
-.ads-mode[data-mode='edit'] {
-  border-color: color-mix(in srgb, var(--control-on) 26%, transparent);
-  background: color-mix(in srgb, var(--control-on) 7%, var(--bg-raised));
-  color: var(--control-on);
-}
-.ads-mode[data-open] {
-  box-shadow: 0 0 0 3px var(--control-on-tint);
-}
-.ads-mode:focus-visible,
 .ads-icon:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
-}
-.ads-modes .ui-as-menu {
-  width: 300px;
 }
 
 /* The capsule at the foot: the writing tools, or the reading ones. */
@@ -225,7 +189,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ads-frame,
-  .ads-mode,
   .ads-pin,
   .ads-pop,
   .ads-selbar {
@@ -235,7 +198,6 @@
 }
 :root[data-reduce-motion='always'] {
   & .ads-frame,
-  & .ads-mode,
   & .ads-pin,
   & .ads-pop,
   & .ads-selbar {
@@ -273,4 +235,7 @@
 }
 .ads-export__tile[data-format='pdf'] {
   background: var(--tile-pdf);
+}
+.ads-export__tile[data-format='pptx'] {
+  background: var(--tile-powerpoint);
 }

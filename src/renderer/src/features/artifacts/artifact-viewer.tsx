@@ -15,7 +15,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
-import { ARTIFACT_ENTRY } from '@shared/artifact-files'
+import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
@@ -83,11 +83,11 @@ import { canInlineDeckThread, canInlineDocThread } from './comment-threads'
 import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
-import { DocumentExport } from './document-export'
 import { DocumentSheet } from './document-sheet'
 import { useWorkbook } from './use-workbook'
 import { WorkbookSheet } from './workbook-sheet'
 import { ArtifactEditor, useEditorState, type EditorMode } from './editor'
+import { ArtifactExport } from './export-button'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
 import { mayLeave } from './unsaved'
@@ -119,7 +119,16 @@ import {
 } from './use-present-agents'
 import { useVersions } from './use-versions'
 import { canvasContent, useViewerTools, type ToolContent } from './viewer-tools'
-import { ViewerBar, type BarPage } from './viewer-bar'
+import {
+  PageCrumb,
+  ViewerBar,
+  ViewerCorner,
+  type BarFiles,
+  type BarPage,
+  type BarProps,
+} from './viewer-bar'
+import { modesOf } from './viewer-modes'
+import { useSwitcher } from './use-switcher'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
 import { ArtifactShell, DockButton, DockRule, ViewerSlot, type RightContent } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
@@ -709,7 +718,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       if (!mine) return
       const key = modeKey(event)
       if (key) {
-        if (!latest || (key !== 'view' && !summary)) return
+        if (!latest || (key !== 'view' && !summary) || !modesOf(kind).includes(key)) return
         event.preventDefault()
         setMode(key)
         return
@@ -739,6 +748,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     editor,
     latest,
     summary,
+    kind,
     setMode,
     id,
     rightKey,
@@ -1531,100 +1541,117 @@ export default function ArtifactViewer(place: ViewerPlace) {
     ],
   )
 
-  const bar = (
-    <ViewerBar
-      where={place.where}
-      kind={kind}
-      title={title}
-      page={page}
-      version={
-        shown
-          ? {
-              number: shown.version,
-              at: versions?.find((v) => v.version === shown.version)?.createdAt ?? null,
-            }
-          : null
-      }
-      historyOpen={rightKey === 'history'}
-      onVersion={toggleHistory}
-      mode={mode}
-      onMode={setMode}
-      comments={threads?.filter((thread) => thread.resolvedAt === null).length ?? 0}
-      modesOff={
-        !showing
-          ? t('viewer.modes.off')
-          : states.inTrash || states.gone
-            ? t('viewer.modes.deleted')
-            : earlier !== null
-              ? t('viewer.modes.earlier', { version: head })
-              : null
-      }
-      editOff={
-        offline
-          ? hostName
-            ? t('viewer.offline.editPaused', { host: hostName })
-            : t('viewer.offline.editPausedLocal')
-          : null
-      }
-      presence={
-        showing ? (
-          <PresenceFaces
-            agents={panel ? agents.slice(0, 3) : agents}
-            presence={artifact.presence}
-            pageName={(pageId) =>
-              pageId ? (doc?.pages.find((p) => p.id === pageId)?.name ?? null) : null
-            }
-            following={followingNow}
-            onFollow={setFollowing}
-            visitors={visitors}
-          />
-        ) : null
-      }
-      presenceItems={showing ? presenceItems : []}
-      onChat={
-        place.where === 'main' && chatSession
-          ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
-          : null
-      }
-      onPresent={showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null}
-      onOpenMain={panel ? () => openArtifact(id) : null}
-      share={
-        showing && shown && shares && !states.gone && !states.inTrash
-          ? { id, title, shown: shown.version, head: head ?? shown.version }
-          : null
-      }
-      modes={!isDocument}
-      action={
-        isDocument && showing && shown && summary && !summary.deletedAt ? (
-          <DocumentExport id={id} title={title} version={shown.version} files={shown.files} />
-        ) : null
-      }
-      menu={
-        summary
-          ? {
-              target: {
-                id,
-                title,
-                version: shown?.version ?? summary.version,
-                versions: summary.version,
-                files: shown?.files ?? summary.files,
-                sessionId: summary.sessionId,
-                deletedAt: summary.deletedAt,
-                type: summary.type,
-              },
-              options: {
-                onReload: artifact.reload,
-                historyOpen: rightKey === 'history',
-                onVersionHistory: toggleHistory,
-                onDeleted: place.where === 'main' ? closeArtifact : undefined,
-                onDownloadPng:
-                  renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
-              },
-            }
-          : null
-      }
-    />
-  )
+  // A web page's HTML files, the entry first, when it has more than one.
+  const htmlFiles =
+    showing && kind === 'web' && shown
+      ? [...shown.paths]
+          .filter(isHtmlPath)
+          .sort((a, b) =>
+            a === ARTIFACT_ENTRY ? -1 : b === ARTIFACT_ENTRY ? 1 : a.localeCompare(b),
+          )
+      : []
+  const currentFile =
+    state.file !== null && shown?.paths.has(state.file) ? state.file : ARTIFACT_ENTRY
+  const files: BarFiles | null =
+    htmlFiles.length > 1
+      ? {
+          current: currentFile,
+          count: htmlFiles.length,
+          items: htmlFiles.map((file) => ({
+            label: file,
+            checked: file === currentFile,
+            onSelect: () => setViewerState(id, { file: file === ARTIFACT_ENTRY ? null : file }),
+          })),
+        }
+      : null
+
+  const switcher = useSwitcher(summary, place.where === 'main')
+  const barProps: BarProps = {
+    where: place.where,
+    kind,
+    title,
+    switcher,
+    files,
+    version: shown
+      ? {
+          number: shown.version,
+          at: versions?.find((v) => v.version === shown.version)?.createdAt ?? null,
+        }
+      : null,
+    historyOpen: rightKey === 'history',
+    onVersion: toggleHistory,
+    mode,
+    onMode: setMode,
+    comments: threads?.filter((thread) => thread.resolvedAt === null).length ?? 0,
+    modesOff: !showing
+      ? t('viewer.modes.off')
+      : states.inTrash || states.gone
+        ? t('viewer.modes.deleted')
+        : earlier !== null
+          ? t('viewer.modes.earlier', { version: head })
+          : null,
+    editOff: offline
+      ? hostName
+        ? t('viewer.offline.editPaused', { host: hostName })
+        : t('viewer.offline.editPausedLocal')
+      : null,
+    presence: showing ? (
+      <PresenceFaces
+        agents={panel ? agents.slice(0, 3) : agents}
+        presence={artifact.presence}
+        pageName={(pageId) =>
+          pageId ? (doc?.pages.find((p) => p.id === pageId)?.name ?? null) : null
+        }
+        following={followingNow}
+        onFollow={setFollowing}
+        visitors={visitors}
+      />
+    ) : null,
+    presenceItems: showing ? presenceItems : [],
+    onChat:
+      place.where === 'main' && chatSession
+        ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
+        : null,
+    onPresent: showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null,
+    onOpenMain: panel ? () => openArtifact(id) : null,
+    share:
+      showing && shown && shares && !states.gone && !states.inTrash
+        ? { id, title, shown: shown.version, head: head ?? shown.version }
+        : null,
+    exporting:
+      showing && shown && summary && !summary.deletedAt ? (
+        <ArtifactExport
+          id={id}
+          title={title}
+          version={shown.version}
+          files={shown.files}
+          type={summary.type}
+          onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
+        />
+      ) : null,
+    menu: summary
+      ? {
+          target: {
+            id,
+            title,
+            version: shown?.version ?? summary.version,
+            versions: summary.version,
+            files: shown?.files ?? summary.files,
+            sessionId: summary.sessionId,
+            deletedAt: summary.deletedAt,
+            type: summary.type,
+          },
+          options: {
+            onReload: artifact.reload,
+            historyOpen: rightKey === 'history',
+            onVersionHistory: toggleHistory,
+            onDeleted: place.where === 'main' ? closeArtifact : undefined,
+            onDownloadPng: renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
+          },
+        }
+      : null,
+  }
+  const bar = <ViewerBar {...barProps} />
 
   const shell = (
     <ArtifactShell
@@ -1635,6 +1662,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
       left={leftCard}
       right={right}
       expanded={maximized}
+      corner={<ViewerCorner {...barProps} />}
+      start={page ? <PageCrumb page={page} /> : null}
     >
       <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
         {showing && <AgentCursorStyles />}

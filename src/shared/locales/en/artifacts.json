@@ -296,7 +296,51 @@
     "noFramesHintAny": "Ask an agent to add the first screens.",
     "keptUntilSaved": "Your change is kept here until it saves.",
     "leaveUnsaved": "A change to this artifact wasn't saved. Leave anyway?",
-    "showAll": "Show all"
+    "showAll": "Show all",
+    "pill": {
+      "view": "Viewing",
+      "comment": "Commenting",
+      "edit": "Editing",
+      "open_one": "{{count}} open",
+      "open_other": "{{count}} open",
+      "notes": {
+        "canvas": {
+          "view": "Look around the pages and open a frame to read it.",
+          "comment": "Click anywhere on a frame to pin a comment.",
+          "edit": "Select, move and change elements. Every pause saves a version."
+        },
+        "web": {
+          "view": "Use the page as a visitor would: links, buttons and forms work.",
+          "comment": "Click anywhere on the page to pin a comment.",
+          "edit": "Select an element to change its text or style. Every pause saves a version."
+        },
+        "slides": {
+          "view": "Click through links and builds as the audience would.",
+          "comment": "Click anywhere on a slide to pin a comment.",
+          "edit": "Select, move and resize elements, type into text. Every pause saves a version."
+        },
+        "document": {
+          "edit": "Type straight into the document. Every pause saves a version you can undo.",
+          "view": "Read without changing anything. Select text to comment or ask the agent.",
+          "comment": "Select text in either mode to comment on it."
+        }
+      }
+    },
+    "switcher": {
+      "label": "Switch artifact",
+      "inProject": "In this project",
+      "ask": {
+        "document": "Ask an agent for a new document…",
+        "slides": "Ask an agent for a new deck…",
+        "web": "Ask an agent for a new web page…",
+        "canvas": "Ask an agent for a new canvas…"
+      }
+    },
+    "files": {
+      "label": "Pages",
+      "count_one": "{{count}} file",
+      "count_other": "{{count}} files"
+    }
   },
   "sheet": {
     "before": "v{{version}} · before",
@@ -902,12 +946,6 @@
     "blockStyle": "Text style",
     "lists": "Lists",
     "more": "More",
-    "mode": {
-      "edit": "Editing",
-      "view": "Viewing",
-      "editNote": "Type straight into the document. Every pause saves a version you can undo.",
-      "viewNote": "Read without changing anything. Select text to comment or ask the agent."
-    },
     "blocks": {
       "paragraph": "Text",
       "heading1": "Heading 1",
@@ -1004,5 +1042,11 @@
     "deleted": "This artifact was deleted. It can still be restored.",
     "erased": "This artifact no longer exists.",
     "placeGone": "This place is no longer in the latest version; the link opens the artifact."
+  },
+  "export": {
+    "powerpoint": "PowerPoint",
+    "files": "Files",
+    "fileCount_one": "{{count}} file",
+    "fileCount_other": "{{count}} files"
   }
 }
