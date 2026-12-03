@@ -10,11 +10,14 @@ import {
   CHART_HEIGHT,
   CHART_WIDTH,
   chartLegend,
+  cellName,
   parseCell,
+  parseRange,
   parseWorkbook,
   resolveCells,
   sameWorkbook,
   workbookText,
+  type CellAt,
   type Workbook,
 } from '@shared/artifact-sheet'
 import type { BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
@@ -27,7 +30,7 @@ import { markReady } from '../common/boot'
 import { useContent } from '../common/use-content'
 import { useSource, type Loaded } from '../common/use-source'
 import { SheetChartView } from './chart'
-import { Grid, type ShownChart } from './grid'
+import { Grid, type GridEvents, type ShownChart } from './grid'
 import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './univer-data'
 import { report, useDrive, type BookAsk } from './use-drive'
 
@@ -102,7 +105,7 @@ function Loading() {
 /** The grid in `container`, made once the page has the room for it. */
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
-  events: React.RefObject<{ moved: () => void; edited: () => void; released: () => void }>,
+  events: React.RefObject<GridEvents>,
 ): Grid | null {
   const dark = useDark()
   const [grid, setGrid] = useState<Grid | null>(null)
@@ -116,6 +119,7 @@ function useGrid(
       moved: () => events.current.moved(),
       edited: () => events.current.edited(),
       released: () => events.current.released(),
+      hovered: (at) => events.current.hovered(at),
     }).then((created) => {
       if (!live) return created.dispose()
       made = created
@@ -254,7 +258,12 @@ function DrivenBook({
   const source = useSource(config, state.version)
   const parsed = useMemo(() => bookOf(source.loaded?.text), [source.loaded?.text])
   const container = useRef<HTMLDivElement>(null)
-  const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
+  const events = useRef<GridEvents>({
+    moved: () => {},
+    edited: () => {},
+    released: () => {},
+    hovered: () => {},
+  })
   const grid = useGrid(container, events)
   const stateRef = useRef(state)
   useLayoutEffect(() => {
@@ -340,9 +349,52 @@ function DrivenBook({
     saveAgain.current = () => void save()
   }, [save])
 
+  // A changed cell the pointer rests on, told to the window with its text before and now.
+  const hovered = useRef<string | null>(null)
+  const hover = useCallback(
+    (at: CellAt | null) => {
+      const el = container.current
+      const now = stateRef.current
+      const name = at ? cellName(at) : null
+      const changed =
+        name !== null &&
+        now.before != null &&
+        now.marks.some((range) => {
+          const r = parseRange(range)
+          return !!r && at!.row >= r.r1 && at!.row <= r.r2 && at!.col >= r.c1 && at!.col <= r.c2
+        })
+      if (!grid || !el || !at || !changed || !name) {
+        if (hovered.current !== null) report({ t: 'hover', cell: null })
+        hovered.current = null
+        return
+      }
+      if (hovered.current === name) return
+      hovered.current = name
+      const box = grid.boxOf(name, el)
+      const sheetName = grid.sheetNames()[grid.sheetIndex()] ?? ''
+      void source.textOf(now.before!).then((text) => {
+        if (hovered.current !== name || !box) return
+        const before = bookOf(text)
+        report({
+          t: 'hover',
+          cell: name,
+          box,
+          label: grid.labelOf(at),
+          before: before && before !== 'invalid' ? Grid.shownIn(before, sheetName, at) : '',
+          after: grid.displayText(name),
+        })
+      })
+    },
+    [grid, source],
+  )
+
   useEffect(() => {
     events.current = {
-      moved: layout,
+      hovered: hover,
+      moved: () => {
+        hover(null)
+        layout()
+      },
       edited: () => {
         if (stateRef.current.mode !== 'edit') return
         const r = run.current
@@ -367,7 +419,7 @@ function DrivenBook({
         })
       },
     }
-  }, [grid, layout, save, saved])
+  }, [grid, layout, save, saved, hover])
 
   // A version to show: the first, one the window asks for, or one an agent wrote while this page
   // was open. A version this page wrote itself is already shown.
@@ -470,7 +522,12 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const content = useContent(config)
   const parsed = useMemo(() => bookOf(content.text), [content.text])
   const container = useRef<HTMLDivElement>(null)
-  const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
+  const events = useRef<GridEvents>({
+    moved: () => {},
+    edited: () => {},
+    released: () => {},
+    hovered: () => {},
+  })
   const grid = useGrid(container, events)
   const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
   const [settled, setSettled] = useState(false)
@@ -528,7 +585,12 @@ function PrintBook({ config }: { config: ViewerConfig }) {
   const content = useContent(config)
   const parsed = useMemo(() => bookOf(content.text), [content.text])
   const container = useRef<HTMLDivElement>(null)
-  const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
+  const events = useRef<GridEvents>({
+    moved: () => {},
+    edited: () => {},
+    released: () => {},
+    hovered: () => {},
+  })
   const grid = useGrid(container, events)
   const [sheets, setSheets] = useState<ReturnType<Grid['shownSheets']> | null>(null)
   useEffect(() => {

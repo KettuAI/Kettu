@@ -6,6 +6,7 @@ import {
   createUniver,
   LocaleType,
   mergeLocales,
+  numfmt,
   type FUniver,
   type IDisposable,
   type Univer,
@@ -17,6 +18,7 @@ import {
   parseCell,
   parseRange,
   rangeName,
+  resolveCells,
   CHART_HEIGHT,
   CHART_WIDTH,
   DEFAULT_COLUMN_WIDTH,
@@ -52,6 +54,8 @@ export interface GridEvents {
   edited: () => void
   /** A pointer let go over the cells, as a comment's pick takes it. */
   released: () => void
+  /** The pointer came to rest on a cell, or left the cells. */
+  hovered: (at: CellAt | null) => void
 }
 
 /** A chart where it shows: its place in the page, in CSS pixels, and what it draws. */
@@ -122,6 +126,9 @@ export class Grid {
     })
     const grid = new Grid(univer, univerAPI, events)
     grid.listen()
+    const left = () => events.hovered(null)
+    container.addEventListener('pointerleave', left)
+    grid.listeners.push({ dispose: () => container.removeEventListener('pointerleave', left) })
     return grid
   }
 
@@ -141,6 +148,13 @@ export class Grid {
       this.notify()
     })
     on('CellPointerUp', () => this.events.released())
+    const hover = (api.Event as unknown as Record<string, string>).CellHover
+    if (hover) {
+      this.listeners.push(
+        api.addEvent(hover as never, ((params: { row: number; column: number }) =>
+          this.events.hovered({ row: params.row, col: params.column })) as never),
+      )
+    }
     this.listeners.push(
       api.addEvent(api.Event.CommandExecuted, (command) => {
         if (this.loading > 0 || !this.book) return
@@ -292,6 +306,32 @@ export class Grid {
    * Where a cell lies in the page: the grid gives a cell's place before any scroll, so the scroll
    * of the pane it is in, past the frozen rows and columns, is taken off.
    */
+  /**
+   * The sheet's scroll; null before its view is drawn and after it is gone, when the grid's scroll
+   * service, which belongs to the view, is not there to ask and nothing has scrolled.
+   */
+  private scrollOf(sheet: FWorksheet): {
+    offsetX: number
+    offsetY: number
+    sheetViewStartRow: number
+    sheetViewStartColumn: number
+  } | null {
+    try {
+      return (
+        sheet as unknown as {
+          getScrollState(): {
+            offsetX: number
+            offsetY: number
+            sheetViewStartRow: number
+            sheetViewStartColumn: number
+          } | null
+        }
+      ).getScrollState()
+    } catch {
+      return null
+    }
+  }
+
   private cellRect(
     sheet: FWorksheet,
     row: number,
@@ -300,16 +340,7 @@ export class Grid {
     const at = (r: number, c: number) =>
       (sheet.getRange(r, c) as unknown as { getCellRect(): DOMRect }).getCellRect()
     const rect = at(row, col)
-    const state = (
-      sheet as unknown as {
-        getScrollState(): {
-          offsetX: number
-          offsetY: number
-          sheetViewStartRow: number
-          sheetViewStartColumn: number
-        } | null
-      }
-    ).getScrollState()
+    const state = this.scrollOf(sheet)
     if (!state) return rect
     const origin = at(0, 0)
     const dx =
@@ -461,6 +492,33 @@ export class Grid {
     const sheet = this.sheet()
     if (!at || !sheet) return ''
     return String(sheet.getRange(at.row, at.col).getDisplayValue() ?? '')
+  }
+
+  /** What names a cell: its row's first cell and its column's top cell as shown, when not itself. */
+  labelOf(at: CellAt): string {
+    const sheet = this.sheet()
+    if (!sheet) return ''
+    const shown = (row: number, col: number) =>
+      String(sheet.getRange(row, col).getDisplayValue() ?? '').trim()
+    return [at.col > 0 ? shown(at.row, 0) : '', at.row > 0 ? shown(0, at.col) : '']
+      .filter(Boolean)
+      .join(', ')
+  }
+
+  /** A cell's text in `book` on the sheet named `name`, formatted as it shows; '' when empty. */
+  static shownIn(book: Workbook, name: string, at: CellAt): string {
+    const sheet = book.sheets.find((s) => s.name.toLowerCase() === name.toLowerCase())
+    const cell = sheet && resolveCells(book, sheet).find((c) => c.row === at.row && c.col === at.col)
+    if (!cell) return ''
+    const value = cell.value
+    if (value === null) return cell.formula ?? ''
+    if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+    if (typeof value === 'string') return value
+    try {
+      return numfmt.format(cell.style.format ?? 'General', value)
+    } catch {
+      return String(value)
+    }
   }
 
   /** Where a range lies in the page, or null when it is out of view. */

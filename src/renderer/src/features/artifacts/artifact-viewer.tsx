@@ -201,6 +201,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const isBook = !!shown && summary?.type === 'sheet'
   // Where a sheet's formula bar keeps the mode, at its end.
   const [sheetEnd, setSheetEnd] = useState<HTMLElement | null>(null)
+  const [sheetPill, setSheetPill] = useState<HTMLElement | null>(null)
   const book = useWorkbook(id, isBook && shown ? shown.version : null)
   const [bookSheet, setBookSheet] = useState(0)
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
@@ -1126,6 +1127,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
     return parts
   }, [isDocument, shown, summary, shownEntry, authorSession, t, i18n.language])
   const writerAgent = writer?.agentId ?? null
+  // Who wrote a version, as a changed cell's card names it.
+  const bookWriterOf = useCallback(
+    (version: number) => {
+      const author = versions?.find((v) => v.version === version)?.author
+      const session = author ? useSessionsStore.getState().byId[author] : null
+      if (!session) return null
+      const hostId = hostOfPath(session.projectPath)
+      return {
+        name: agentName(session.agentId, hostId),
+        mark: <AgentMark agent={session.agentId} size={12} hostId={hostId} />,
+      }
+    },
+    [versions],
+  )
   const docWriting = useMemo((): DocWriting | null => {
     if (writerName === null) return null
     const held = writerPieces?.find((p) => p.kind === 'section')
@@ -1423,6 +1438,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onAsked={askShown}
             focusThread={docFocus}
             endRef={setSheetEnd}
+            pillRef={setSheetPill}
+            writerOf={bookWriterOf}
             follow={agentFollow}
             onSheet={setBookSheet}
           />
@@ -1518,8 +1535,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
-        {/* A document's and a sheet's own capsules ask, with or without a session beside them. */}
-        {typed && latest && summary && !isDocument && !isBook && (
+        {/* A document's and a sheet's own capsules ask, with or without a session beside them; a
+            deck's asks the agent beside it, so this is its Ask only without one. */}
+        {typed && latest && summary && !isDocument && !isBook && !(isDeck && sheetAgent) && (
           <AskDock onAsk={() => tools.askWhole()} />
         )}
       </>
@@ -1822,7 +1840,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {followLayer}
         {showing && tools.overlay}
       </div>
-      {pill && <ViewerSlot slot="pill">{pill}</ViewerSlot>}
+      {/* A sheet's pill stands in its formula bar, between the address and the mode. */}
+      {pill &&
+        (isBook && sheetPill ? (
+          createPortal(pill, sheetPill)
+        ) : (
+          <ViewerSlot slot="pill">{pill}</ViewerSlot>
+        ))}
       {converted && latest && doc && (
         <ConvertedNote
           pages={doc.canvases.length}

@@ -59,6 +59,32 @@ describe("a sheet viewer's report", () => {
     expect(pick?.t === 'pick' && pick.text.length).toBe(120)
   })
 
+  it('passes a hovered changed cell with its texts on one line, and its leaving', () => {
+    const hover = {
+      t: 'hover',
+      cell: 'D6',
+      box,
+      label: 'Relay, Dec',
+      before: '$3,600',
+      after: '$3,100',
+    }
+    expect(parseBookReport(hover)).toEqual(hover)
+    expect(parseBookReport({ t: 'hover', cell: null })).toEqual({ t: 'hover', cell: null })
+    const long = parseBookReport({ ...hover, before: `a\nb${'x'.repeat(400)}` })
+    expect(long?.t === 'hover' && long.cell !== null && long.before.length).toBe(120)
+    expect(long?.t === 'hover' && long.cell !== null && long.before.startsWith('a b')).toBe(true)
+  })
+
+  it('refuses a hover that is not one cell with its box and texts', () => {
+    const hover = { t: 'hover', cell: 'D6', box, label: '', before: '', after: '' }
+    expect(parseBookReport({ ...hover, cell: 'D6:E7' })).toBeNull()
+    expect(parseBookReport({ ...hover, cell: 'd6' })).toBeNull()
+    expect(parseBookReport({ ...hover, box: null })).toBeNull()
+    expect(parseBookReport({ ...hover, before: 4 })).toBeNull()
+    expect(parseBookReport({ ...hover, after: undefined })).toBeNull()
+    expect(parseBookReport({ ...hover, label: { html: '<b>' } })).toBeNull()
+  })
+
   it('refuses a report of any other shape', () => {
     expect(parseBookReport({ ...layout, version: 0 })).toBeNull()
     expect(parseBookReport({ ...layout, sheet: -1 })).toBeNull()
