@@ -13,16 +13,27 @@ class FakeOverlayWebContents extends EventEmitter {
   readonly mainFrame = { url: 'http://localhost:5173/overlay.html' }
   private readonly ipcListeners = new Map<string, (event: unknown, value: unknown) => void>()
   private destroyed = false
+  private focused = false
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  isFocused(): boolean {
+    return this.focused
+  }
+
+  setFocused(focused: boolean): void {
+    this.focused = focused
   }
 
   setZoomFactor(): void {}
   setWindowOpenHandler(): void {}
   async loadURL(): Promise<void> {}
   async loadFile(): Promise<void> {}
-  focus(): void {}
+  focus = vi.fn(() => {
+    this.focused = true
+  })
 
   send(channel: string, payload: unknown): void {
     this.sent.push({ channel, payload })
@@ -40,8 +51,12 @@ class FakeOverlayWebContents extends EventEmitter {
 
 class FakeOverlayView {
   readonly webContents = new FakeOverlayWebContents()
+  readonly options: Record<string, unknown> | undefined
   bounds: Electron.Rectangle = { x: 0, y: 0, width: 0, height: 0 }
   radius = 0
+  constructor(options?: Record<string, unknown>) {
+    this.options = options
+  }
   setBackgroundColor(): void {}
   setBounds(bounds: Electron.Rectangle): void {
     this.bounds = { ...bounds }
@@ -56,8 +71,8 @@ const createdOverlayViews: FakeOverlayView[] = []
 vi.mock('electron', () => ({
   View: class {},
   WebContentsView: class extends FakeOverlayView {
-    constructor() {
-      super()
+    constructor(options?: Record<string, unknown>) {
+      super(options)
       createdOverlayViews.push(this)
     }
   },
@@ -80,9 +95,17 @@ const { PageOverlay, isOutsideBounds } = await import('./overlay')
 class FakeHostWebContents extends EventEmitter {
   private destroyed = false
   private zoomFactor = 1
+  focused = false
+  focus = vi.fn(() => {
+    this.focused = true
+  })
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  isFocused(): boolean {
+    return this.focused
   }
 
   getZoomFactor(): number {
@@ -97,9 +120,14 @@ class FakeHostWebContents extends EventEmitter {
 class FakeHostWindow extends EventEmitter {
   readonly webContents = new FakeHostWebContents()
   private destroyed = false
+  focused = true
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  isFocused(): boolean {
+    return this.focused
   }
 }
 
@@ -142,7 +170,7 @@ function setup() {
   }
   const events = (view: FakeOverlayView): ControlOverlayEvent[] =>
     view.webContents.sent.map((entry) => entry.payload as ControlOverlayEvent)
-  return { overlay, hostWindow, at, agentLook, markReady, events }
+  return { overlay, hostWindow, parent, pageContents, at, agentLook, markReady, events }
 }
 
 beforeEach(() => {
@@ -240,5 +268,53 @@ describe('PageOverlay external dismiss handling (#2927)', () => {
     expect(hostWindow.webContents.listenerCount('before-mouse-event')).toBe(0)
     expect(hostWindow.webContents.listenerCount('before-input-event')).toBe(0)
     expect(hostWindow.listenerCount('blur')).toBe(0)
+  })
+})
+
+describe('PageOverlay focus preservation (#3610)', () => {
+  it('disables focusOnNavigation and keeps host renderer focus across show() and detached focus', () => {
+    const { overlay, hostWindow, parent, at, agentLook } = setup()
+    hostWindow.webContents.focused = true
+    parent.addChildView.mockImplementationOnce(() => {
+      // Simulate addChildView shifting focus away from the host renderer on Windows.
+      hostWindow.webContents.focused = false
+    })
+
+    overlay.show(at, agentLook)
+    const view = createdOverlayViews[0]!
+    expect(view.options?.webPreferences).toMatchObject({ focusOnNavigation: false })
+    expect(view.webContents.focus).not.toHaveBeenCalled()
+    expect(hostWindow.webContents.focus).toHaveBeenCalledTimes(1)
+
+    // Hiding a focused overlay returns focus to the active host window, and detached focus cannot
+    // steal focus from the main renderer.
+    hostWindow.webContents.focus.mockClear()
+    hostWindow.webContents.focused = false
+    view.webContents.setFocused(true)
+    overlay.hide()
+    expect(hostWindow.webContents.focus).toHaveBeenCalledTimes(1)
+
+    hostWindow.webContents.focus.mockClear()
+    hostWindow.webContents.focused = false
+    view.webContents.emit('focus')
+    expect(hostWindow.webContents.focus).toHaveBeenCalledTimes(1)
+
+    // Inactive host window is never focused by a detached overlay.
+    hostWindow.webContents.focus.mockClear()
+    hostWindow.focused = false
+    hostWindow.webContents.focused = false
+    view.webContents.emit('focus')
+    expect(hostWindow.webContents.focus).not.toHaveBeenCalled()
+  })
+
+  it('still transfers focus to the overlay when the covered browser page itself was focused', () => {
+    const { overlay, hostWindow, pageContents, at, agentLook } = setup()
+    hostWindow.webContents.focused = false
+    pageContents.isFocused = () => true
+
+    overlay.show(at, agentLook)
+    const view = createdOverlayViews[0]!
+    expect(view.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(hostWindow.webContents.focus).not.toHaveBeenCalled()
   })
 })

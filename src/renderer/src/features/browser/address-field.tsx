@@ -34,14 +34,15 @@ export function AddressField({
   // While the field does not have focus, it follows the page.
   if (!editing && text !== shown) setText(shown)
 
-  const finish = () => {
-    const url = normalizeAddress(text)
-    if (!url) {
+  const finish = (): boolean => {
+    const nextUrl = normalizeAddress(text)
+    if (!nextUrl) {
       setInvalid(true)
-      return
+      return false
     }
     setInvalid(false)
-    onNavigate(url)
+    onNavigate(nextUrl)
+    return true
   }
 
   const secure = url && !editing ? isSecure(url) : false
@@ -91,7 +92,7 @@ export function AddressField({
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === 'Enter') {
             event.preventDefault()
-            finish()
+            if (finish()) event.currentTarget.blur()
           } else if (event.key === 'Escape') {
             event.preventDefault()
             setText(shown)

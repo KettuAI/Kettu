@@ -86,6 +86,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // The frame the page fills.
   const page = useRef<HTMLDivElement>(null)
   const address = useRef<HTMLInputElement>(null)
+  // Tracks explicit user new-tab actions so the blank address bar focuses even from the composer.
+  const focusEmptyAddress = useRef(false)
   const [frameSize, setFrameSize] = useState<{ width: number; height: number } | null>(null)
   // The session the pane shows, so a capture that lands after the pane left it is dropped.
   const live = useRef<string | null>(null)
@@ -104,6 +106,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
   const newTab = useCallback(() => {
     if (!sessionId) return
+    focusEmptyAddress.current = true
     void window.kettu.browser
       .newTab(sessionId)
       .catch((error: unknown) => console.error('Could not open a tab', error))
@@ -299,6 +302,22 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       useBrowserStore.getState().setStill(sessionId, null)
     }
   }, [sessionId])
+
+  const selectedTab = state?.tabs.find((tab) => tab.id === state.selected) ?? null
+
+  // Focus the empty-state address bar when the user opens a blank browser tab, without stealing
+  // focus from the composer when an agent opens the browser panel in the background.
+  useEffect(() => {
+    if (!sessionId || showsPage) return
+    const requested = focusEmptyAddress.current
+    focusEmptyAddress.current = false
+    if (!requested) {
+      if (state?.control.kind === 'agent' || selectedTab?.by === 'agent') return
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active.closest('[data-composer]')) return
+    }
+    address.current?.focus()
+  }, [sessionId, showsPage, state?.selected, state?.control.kind, selectedTab?.by])
 
   const url = state?.url ?? null
   const annotating = state?.annotating === true
@@ -501,7 +520,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     ref={address}
                     url={null}
                     onNavigate={navigate}
-                    autoFocus
                   />
                 </div>
               )}
