@@ -1842,7 +1842,15 @@
     "loadFailed": "The permissions could not be read: {{error}}",
     "retry": "Try again",
     "emptyTitle": "No page permissions",
-    "emptyHint": "When a page asks to read project files or ask your agent and you allow it, it shows here."
+    "emptyHint": "When a page asks to read project files or ask your agent and you allow it, it shows here.",
+    "documents": {
+      "group": "Documents",
+      "projectFiles": {
+        "name": "Write documents as project files",
+        "description": "A document an agent makes in a project session is also saved into the project’s docs folder as Markdown, and every later version is written there too.",
+        "keywords": "document markdown md project file save sync workspace folder docs"
+      }
+    }
   },
   "sharing": {
     "groups": {

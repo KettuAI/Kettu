@@ -938,6 +938,21 @@ export class FilesService {
   }
 
   /**
+   * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
+   * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
+   */
+  async save(
+    root: string,
+    relativePath: string,
+    bytes: Uint8Array,
+    replace: boolean,
+  ): Promise<void> {
+    const relative = this.editable(relativePath)
+    const parent = await this.makeFolders(root, folderOf(relative))
+    return this.putFile(parent, nameOf(relative), relative, replace, (at) => writeNew(at, bytes))
+  }
+
+  /**
    * Makes the file `name` in `parent`, a real folder of the project, with `make`. A replacement is
    * made beside it under a name of its own and renamed over what is there, so a link there is
    * replaced itself.

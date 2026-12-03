@@ -951,7 +951,8 @@
       "link": "链接"
     },
     "byline": {
-      "you": "你"
+      "you": "你",
+      "synced": "同步到 {{path}}"
     },
     "export": {
       "button": "导出",
@@ -1079,5 +1080,24 @@
       "attach": "附上 {{count}} 个",
       "attachNone": "附上"
     }
+  },
+  "saveToProject": {
+    "menu": "存到项目…",
+    "title": "存到项目",
+    "description": "以 Markdown 存进 {{project}}，图片放在旁边的 images 文件夹里。",
+    "path": "项目里的文件",
+    "pictures": "相对项目的路径，以 .md 结尾。",
+    "invalid": "请用项目里的路径，并以 .md 结尾。",
+    "taken": "{{path}} 已经存在。再点一次替换它。",
+    "sync": "保持同步",
+    "syncDescription": "这份文档之后的每个版本都写回这个文件。",
+    "save": "保存",
+    "replace": "替换",
+    "saved": "已存到 {{path}}",
+    "syncing": "已存到 {{path}}，保持同步",
+    "syncedTo": "同步到 {{path}}",
+    "syncedDescription": "新版本都写到这里",
+    "stop": "停止同步",
+    "stopped": "{{path}} 不再同步"
   }
 }

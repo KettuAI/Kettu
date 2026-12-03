@@ -19,6 +19,7 @@ import {
 } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
+import { ArtifactProjectFiles } from './artifacts/project-files'
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
@@ -761,6 +762,7 @@ export class AgentHost {
   private readonly deviceAccess: DeviceAccessStore
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
+  private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
   /** The running turns that use each session's page, whose end ends the page's agent state. */
@@ -1619,6 +1621,7 @@ export class AgentHost {
       },
       version: (portIds, id, version) =>
         this.hub.send(portIds, { type: 'artifacts.version', id, version }),
+      versioned: (id, version) => void this.artifactProjectFiles.versioned(id, version),
       // Each port hears of the other clients showing the artifact, named as it knows them.
       activity: (portIds, activity) => {
         const showing = [...portIds]
@@ -1646,6 +1649,19 @@ export class AgentHost {
       unwatched: (id) => this.consents.unwatched(id),
     })
     this.artifactData = new ArtifactData({ store: this.artifacts })
+    this.artifactProjectFiles = new ArtifactProjectFiles({
+      userDataPath: options.userDataPath,
+      log,
+      read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
+      markdown: (found) => exportVersion(this.artifacts, found, 'md'),
+      write: (project, relative, bytes, replace) =>
+        this.filesCall(project, (root) => this.files.save(root, relative, bytes, replace)),
+      scratch: (project) => this.scratch.contains(project),
+      changed: () => {
+        this.hub.broadcast({ type: 'artifacts.changed' })
+        this.options.send({ type: 'host:artifacts-changed' })
+      },
+    })
     registerContentCapability({ store: this.artifacts, types: this.artifactTypes })
     const computer = options.computer ?? null
     this.computer = computer
@@ -1811,6 +1827,15 @@ export class AgentHost {
       templates: new PluginTemplates({ resources: () => this.plugins.resources('templates'), log }),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
       runningTurn: (sessionId) => this.sessions.runningTurn(sessionId),
+      documentCreated: async (id) => {
+        if (!this.settings.documentProjectFiles) return null
+        try {
+          return await this.artifactProjectFiles.saveNew(id)
+        } catch (error) {
+          log('warn', `Could not save ${id} into its project: ${(error as Error).message}`)
+          return null
+        }
+      },
       sessionOf: (process, id) => this.sessions.sessionOf(process, id),
       subagentCall: (process, id) => this.sessions.isSubagentCall(process, id),
       plan: { set: (sessionId, items) => this.sessions.planSet(sessionId, items) },
@@ -6122,6 +6147,7 @@ export class AgentHost {
         this.workflowLibrary.flush(),
         this.workflowSuggestions.flush(),
         this.artifactPositions.flush(),
+        this.artifactProjectFiles.flush(),
         this.threads?.close(),
         this.usage.close(),
       ])
@@ -7264,11 +7290,17 @@ export class AgentHost {
       'usage.sync': () => this.usage.sync(),
       'usage.reimport': ({ agentId }) => this.usage.reimport(agentId),
       'usage.clearRecord': () => this.usage.clearRecord(),
-      'artifacts.list': async ({ deleted }) =>
-        (await artifacts.list({ deleted: deleted ?? false })).map((artifact) => ({
+      'artifacts.list': async ({ deleted }) => {
+        const [list, synced] = await Promise.all([
+          artifacts.list({ deleted: deleted ?? false }),
+          this.artifactProjectFiles.all(),
+        ])
+        return list.map((artifact) => ({
           ...artifact,
           scratch: this.scratch.contains(artifact.project),
-        })),
+          projectFile: synced.get(artifact.id) ?? null,
+        }))
+      },
       'artifacts.hidden': () => artifacts.hiddenIds(),
       'artifacts.read': async ({ id, version }) => {
         const [read, strict] = await Promise.all([
@@ -7316,6 +7348,13 @@ export class AgentHost {
         changes: await artifacts.changes(id, from, to),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
+      'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
+        path: await this.artifactProjectFiles.save({ id, version, file, sync, replace }),
+      }),
+      'artifacts.stopSync': async ({ id }) => {
+        await artifacts.reaches(id)
+        await this.artifactProjectFiles.stop(id)
+      },
       'artifacts.delete': async ({ id, permanently }) => {
         if (permanently) await artifacts.erase(id)
         else await artifacts.delete(id)

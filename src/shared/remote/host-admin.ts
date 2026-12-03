@@ -64,6 +64,7 @@ export const HOST_SETTING_KEYS = {
     'promptSuggestions',
     'continueAfterLimit',
     'agentPasswords',
+    'documentProjectFiles',
     'lightModel',
     'thinkingTranslationModel',
   ],
@@ -110,6 +111,8 @@ export interface HostSettingsPart {
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
   > & {
+    /** Absent from older hosts, which save no document into its project by themselves. */
+    documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
     defaultAgent?: SettingsFile['general']['defaultAgent']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
@@ -537,7 +540,8 @@ export interface HostInfo extends AppInfo {
  * threads anchor on a document's blocks in its Markdown, and the page script passes on what the
  * document viewer reports of its layout. `repin`: `artifacts.repin`. `deleteComment`:
  * `artifacts.deleteComment`. `deleteCommentMessage`: `artifacts.deleteCommentMessage` and
- * per-message `n` / `sentAt` fields on `ArtifactComment`.
+ * per-message `n` / `sentAt` fields on `ArtifactComment`. `projectFiles`:
+ * `artifacts.saveToProject`, `artifacts.stopSync` and `projectFile` in summaries.
  */
 export const ARTIFACT_RECORDS = [
   'seen',
@@ -549,6 +553,7 @@ export const ARTIFACT_RECORDS = [
   'repin',
   'deleteComment',
   'deleteCommentMessage',
+  'projectFiles',
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 

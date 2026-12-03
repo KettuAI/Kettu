@@ -1826,7 +1826,15 @@
     "loadFailed": "没能读取权限：{{error}}",
     "retry": "重试",
     "emptyTitle": "没有页面权限",
-    "emptyHint": "页面请求读取项目文件或向你的智能体提问、你允许后，会列在这里。"
+    "emptyHint": "页面请求读取项目文件或向你的智能体提问、你允许后，会列在这里。",
+    "documents": {
+      "group": "文档",
+      "projectFiles": {
+        "name": "把文档写成项目里的文件",
+        "description": "智能体在项目会话里写的文档，同时以 Markdown 存进项目的 docs 文件夹，之后每个新版本都写回这个文件。",
+        "keywords": "文档 markdown md 项目 文件 保存 同步 工作区 文件夹 docs"
+      }
+    }
   },
   "sharing": {
     "groups": {

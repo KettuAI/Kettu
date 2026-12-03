@@ -122,6 +122,11 @@ export interface ArtifactToolsDeps {
   types?: ArtifactTypes
   /** The templates of the plugins that are on; without it no template is listed. */
   templates?: Pick<PluginTemplates, 'list' | 'starters'>
+  /**
+   * A session made a document: the path in its project it was also saved at and is kept in sync
+   * with, or null when the host saves no new document into its project.
+   */
+  documentCreated?(id: string): Promise<string | null>
 }
 
 // Schemas.
@@ -2158,12 +2163,26 @@ export class ArtifactTools {
         this.deps.store,
         await this.deps.store.get(id, { project: caller.project }),
       )
+      const projectFile =
+        name === 'document' ? ((await this.deps.documentCreated?.(id)) ?? null) : null
       return result(
         `Created ${id} version ${version} from the ${name} type` +
           `${template ? ` and the template ${template.id} of the plugin ${template.plugin}` : ''}` +
           `${filesText(draft.files)}. Kettu shows it with its viewer; change it with ` +
-          `update_artifact.${placesText(id, places, 'Its places')}`,
-        { id, version, type: name, format: type.format, ...placeFields(id, places) },
+          `update_artifact.${placesText(id, places, 'Its places')}` +
+          (projectFile
+            ? ` Kettu also saved it in the project as ${projectFile}, with its pictures under ` +
+              `images/ beside it, and writes every new version of the artifact there; change ` +
+              `the artifact, not that file.`
+            : ''),
+        {
+          id,
+          version,
+          type: name,
+          format: type.format,
+          ...placeFields(id, places),
+          ...(projectFile ? { project_file: projectFile } : {}),
+        },
       )
     })
   }

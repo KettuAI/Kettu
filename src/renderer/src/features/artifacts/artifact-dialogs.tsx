@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { documentFileName, projectFileProblem } from '@shared/artifact-project-file'
 import { ARTIFACT_TITLE_CHARS, longer } from '@shared/artifacts'
 import { CLOUDFLARE_FREE_WORKERS } from '@shared/sharing'
 import {
@@ -18,14 +19,23 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { Field, FieldError, FieldLabel } from '@renderer/components/ui/field'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
+import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { basename } from '@renderer/lib/format'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import {
   askArtifactDialog,
@@ -48,6 +58,13 @@ export function ArtifactDialogs() {
       <Dialog open={dialog?.kind === 'rename'} onOpenChange={(open) => !open && close()}>
         <DialogContent className="sm:max-w-md">
           {dialog?.kind === 'rename' && <RenameForm key={dialog.id} dialog={dialog} />}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={dialog?.kind === 'saveToProject'} onOpenChange={(open) => !open && close()}>
+        <DialogContent className="sm:max-w-md">
+          {dialog?.kind === 'saveToProject' && (
+            <SaveToProjectForm key={dialog.id} dialog={dialog} />
+          )}
         </DialogContent>
       </Dialog>
       <DeleteDialog dialog={dialog?.kind === 'delete' ? dialog : null} onClose={close} />
@@ -112,6 +129,104 @@ function RenameForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'renam
         </DialogClose>
         <Button type="submit" disabled={!valid || busy}>
           {t('dialog.rename')}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+/**
+ * Where in the session's project a document is saved, relative to the project, and whether its
+ * later versions are written there too. The host checks the path stays inside the project.
+ */
+function SaveToProjectForm({
+  dialog,
+}: {
+  dialog: Extract<ArtifactDialog, { kind: 'saveToProject' }>
+}) {
+  const { t } = useTranslation(['artifacts', 'common'])
+  const [file, setFile] = useState(() => dialog.synced ?? documentFileName(dialog.title))
+  const [sync, setSync] = useState(true)
+  const [taken, setTaken] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const trimmed = file.trim()
+  const invalid = trimmed !== '' && projectFileProblem(trimmed) !== null
+  const valid = trimmed !== '' && !invalid
+  // The file it already writes is its own to overwrite.
+  const replace = taken === trimmed || trimmed === dialog.synced
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (!valid || busy) return
+    setBusy(true)
+    setFailed(null)
+    try {
+      const { path } = await host('artifacts.saveToProject', {
+        id: dialog.id,
+        version: dialog.version,
+        path: trimmed,
+        sync,
+        replace,
+      })
+      askArtifactDialog(null)
+      toast(t(sync ? 'saveToProject.syncing' : 'saveToProject.saved', { path }))
+    } catch (error) {
+      if (errorCode(error) === 'conflict' && !replace) setTaken(trimmed)
+      else setFailed(errorMessage(error))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="contents" onSubmit={(event) => void submit(event)}>
+      <DialogHeader>
+        <DialogTitle>{t('saveToProject.title')}</DialogTitle>
+        <DialogDescription>
+          {t('saveToProject.description', { project: basename(dialog.project) })}
+        </DialogDescription>
+      </DialogHeader>
+      <Field data-invalid={invalid || failed !== null || undefined}>
+        <FieldLabel htmlFor="artifact-project-file">{t('saveToProject.path')}</FieldLabel>
+        <Input
+          id="artifact-project-file"
+          value={file}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={invalid || failed !== null || undefined}
+          onFocus={(event) => {
+            const input = event.currentTarget
+            const name = input.value.lastIndexOf('/') + 1
+            input.setSelectionRange(name, Math.max(name, input.value.length - 3))
+          }}
+          onChange={(event) => {
+            setFile(event.target.value)
+            setFailed(null)
+          }}
+        />
+        {invalid ? (
+          <FieldError>{t('saveToProject.invalid')}</FieldError>
+        ) : taken === trimmed ? (
+          <FieldDescription>{t('saveToProject.taken', { path: trimmed })}</FieldDescription>
+        ) : (
+          <FieldDescription>{t('saveToProject.pictures')}</FieldDescription>
+        )}
+        {failed !== null && <FieldError>{failed}</FieldError>}
+      </Field>
+      <Field orientation="horizontal">
+        <FieldContent>
+          <FieldLabel htmlFor="artifact-project-sync">{t('saveToProject.sync')}</FieldLabel>
+          <FieldDescription>{t('saveToProject.syncDescription')}</FieldDescription>
+        </FieldContent>
+        <Switch id="artifact-project-sync" checked={sync} onCheckedChange={setSync} />
+      </Field>
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>
+          {t('common:actions.cancel')}
+        </DialogClose>
+        <Button type="submit" disabled={!valid || busy}>
+          {taken === trimmed ? t('saveToProject.replace') : t('saveToProject.save')}
         </Button>
       </DialogFooter>
     </form>

@@ -988,7 +988,8 @@
       "link": "Link"
     },
     "byline": {
-      "you": "You"
+      "you": "You",
+      "synced": "Synced to {{path}}"
     },
     "export": {
       "button": "Export",
@@ -1118,5 +1119,24 @@
       "attach": "Attach {{count}}",
       "attachNone": "Attach"
     }
+  },
+  "saveToProject": {
+    "menu": "Save to project…",
+    "title": "Save to project",
+    "description": "Saved as Markdown in {{project}}, with its pictures in an images folder beside it.",
+    "path": "File in the project",
+    "pictures": "A path relative to the project, ending in .md.",
+    "invalid": "Use a path inside the project that ends in .md.",
+    "taken": "{{path}} is already there. Save again to replace it.",
+    "sync": "Keep in sync",
+    "syncDescription": "Every later version of this document is written to the file.",
+    "save": "Save",
+    "replace": "Replace",
+    "saved": "Saved to {{path}}",
+    "syncing": "Saved to {{path}}, kept in sync",
+    "syncedTo": "Synced to {{path}}",
+    "syncedDescription": "New versions are written there",
+    "stop": "Stop syncing",
+    "stopped": "{{path}} is no longer synced"
   }
 }

@@ -1,5 +1,5 @@
 // The viewer bar's Export button: a type's own formats saved where the user chooses (and a
-// document's Markdown copied), or a page's files and its image.
+// document saved into its project or its Markdown copied), or a page's files and its image.
 
 import type { IconSvgElement } from '@hugeicons/react'
 import {
@@ -8,10 +8,13 @@ import {
   Doc01Icon,
   Download04Icon,
   File02Icon,
+  FolderExportIcon,
   FolderOpenIcon,
   Image01Icon,
   Pdf01Icon,
   PresentationBarChart01Icon,
+  RefreshIcon,
+  Unlink04Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -24,8 +27,10 @@ import {
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
+import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
-import { useHostHas } from '@renderer/lib/host-features'
+import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
+import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
 import { useShell } from './viewer-shell-context'
 
@@ -44,6 +49,8 @@ export function ArtifactExport({
   version,
   files,
   type,
+  project,
+  projectFile,
   onDownloadPng,
 }: {
   id: string
@@ -53,6 +60,10 @@ export function ArtifactExport({
   files: number
   /** The type it was made from; null for a page. */
   type: ArtifactTypeName | null
+  /** The project's folder a document may be saved into; null for one under No project. */
+  project: string | null
+  /** The file of the project the document is kept in sync with, relative to the project. */
+  projectFile: string | null
   /** Saves a single page as an image, where a host can render it. */
   onDownloadPng?: () => void
 }) {
@@ -61,6 +72,7 @@ export function ArtifactExport({
   const labelled = useShell().tier === 'wide'
   // A PDF is printed by a desktop app, also for the web client it serves.
   const prints = useHostHas('thumbnails')
+  const savesToProject = useHostHasRecord('projectFiles') === true
   const noFolder = files > 1 && !canSaveFolders()
   const tile = (format: string, icon: IconSvgElement) => (
     <span className="ads-export__tile" data-format={format}>
@@ -89,11 +101,50 @@ export function ArtifactExport({
           ),
       })
     }
+    if (type === 'document' && project !== null && savesToProject) {
+      const saveTo = (): void =>
+        askArtifactDialog({
+          kind: 'saveToProject',
+          id,
+          title,
+          version,
+          project,
+          synced: projectFile,
+        })
+      if (projectFile === null) {
+        items.push({
+          label: t('saveToProject.menu'),
+          icon: FolderExportIcon,
+          shortcut: basename(project),
+          divider: true,
+          onSelect: saveTo,
+        })
+      } else {
+        items.push(
+          {
+            label: t('saveToProject.syncedTo', { path: projectFile }),
+            icon: RefreshIcon,
+            description: t('saveToProject.syncedDescription'),
+            divider: true,
+            onSelect: saveTo,
+          },
+          {
+            label: t('saveToProject.stop'),
+            icon: Unlink04Icon,
+            onSelect: () =>
+              void host('artifacts.stopSync', { id }).then(
+                () => toast(t('saveToProject.stopped', { path: projectFile })),
+                (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+              ),
+          },
+        )
+      }
+    }
     if (type === 'document') {
       items.push({
         label: t('doc.export.copy'),
         icon: Copy01Icon,
-        divider: true,
+        divider: !(project !== null && savesToProject),
         onSelect: () =>
           void host('artifacts.file', { id, version, path: CONTENT_ENTRIES.document })
             .then(({ bytes }) => navigator.clipboard.writeText(new TextDecoder().decode(bytes)))

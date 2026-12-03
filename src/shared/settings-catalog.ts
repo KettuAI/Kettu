@@ -1850,6 +1850,17 @@ const ENTRIES = {
   },
 
   // ---- Artifacts
+  'artifacts.document-project-files': {
+    section: 'artifacts',
+    row: 'document-project-files',
+    group: 'artifacts.documents.group',
+    name: 'artifacts.documents.projectFiles.name',
+    description: 'artifacts.documents.projectFiles.description',
+    keywords: 'artifacts.documents.projectFiles.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'documentProjectFiles', (file) => file.general.documentProjectFiles),
+  },
   'artifacts.page-permissions': {
     section: 'artifacts',
     row: 'page-permissions',
