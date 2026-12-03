@@ -103,7 +103,14 @@ export function ArtifactExport({
     }
     if (type === 'document' && project !== null && savesToProject) {
       const saveTo = (): void =>
-        askArtifactDialog({ kind: 'saveToProject', id, title, version, project })
+        askArtifactDialog({
+          kind: 'saveToProject',
+          id,
+          title,
+          version,
+          project,
+          synced: projectFile,
+        })
       if (projectFile === null) {
         items.push({
           label: t('saveToProject.menu'),

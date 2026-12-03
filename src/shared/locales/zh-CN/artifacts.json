@@ -1096,7 +1096,7 @@
     "saved": "已存到 {{path}}",
     "syncing": "已存到 {{path}}，保持同步",
     "syncedTo": "同步到 {{path}}",
-    "syncedDescription": "每个新版本都写到这里。存到别处…",
+    "syncedDescription": "新版本都写到这里",
     "stop": "停止同步",
     "stopped": "{{path}} 不再同步"
   }

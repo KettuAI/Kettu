@@ -1135,7 +1135,7 @@
     "saved": "Saved to {{path}}",
     "syncing": "Saved to {{path}}, kept in sync",
     "syncedTo": "Synced to {{path}}",
-    "syncedDescription": "Every new version is written there. Save elsewhere…",
+    "syncedDescription": "New versions are written there",
     "stop": "Stop syncing",
     "stopped": "{{path}} is no longer synced"
   }

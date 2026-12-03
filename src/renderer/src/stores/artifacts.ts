@@ -68,8 +68,16 @@ export type ArtifactDialog =
   | { kind: 'rename'; id: string; title: string }
   | { kind: 'delete'; id: string; title: string; onDeleted?: () => void }
   | { kind: 'erase'; id: string; title: string; versions: number; published: boolean }
-  // A document's version written into its project, whose folder `project` is.
-  | { kind: 'saveToProject'; id: string; title: string; version: number; project: string }
+  // A document's version written into its project, whose folder `project` is; `synced` is the
+  // file it is kept in sync with already.
+  | {
+      kind: 'saveToProject'
+      id: string
+      title: string
+      version: number
+      project: string
+      synced: string | null
+    }
 
 export type ImportFailure = Extract<ArtifactImportResult, { failed: string }>['failed'] | 'failed'
 

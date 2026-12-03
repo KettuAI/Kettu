@@ -145,7 +145,7 @@ function SaveToProjectForm({
   dialog: Extract<ArtifactDialog, { kind: 'saveToProject' }>
 }) {
   const { t } = useTranslation(['artifacts', 'common'])
-  const [file, setFile] = useState(() => documentFileName(dialog.title))
+  const [file, setFile] = useState(() => dialog.synced ?? documentFileName(dialog.title))
   const [sync, setSync] = useState(true)
   const [taken, setTaken] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
@@ -153,7 +153,8 @@ function SaveToProjectForm({
   const trimmed = file.trim()
   const invalid = trimmed !== '' && projectFileProblem(trimmed) !== null
   const valid = trimmed !== '' && !invalid
-  const replace = taken !== null && taken === trimmed
+  // The file it already writes is its own to overwrite.
+  const replace = taken === trimmed || trimmed === dialog.synced
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -206,7 +207,7 @@ function SaveToProjectForm({
         />
         {invalid ? (
           <FieldError>{t('saveToProject.invalid')}</FieldError>
-        ) : replace ? (
+        ) : taken === trimmed ? (
           <FieldDescription>{t('saveToProject.taken', { path: trimmed })}</FieldDescription>
         ) : (
           <FieldDescription>{t('saveToProject.pictures')}</FieldDescription>
@@ -225,7 +226,7 @@ function SaveToProjectForm({
           {t('common:actions.cancel')}
         </DialogClose>
         <Button type="submit" disabled={!valid || busy}>
-          {replace ? t('saveToProject.replace') : t('saveToProject.save')}
+          {taken === trimmed ? t('saveToProject.replace') : t('saveToProject.save')}
         </Button>
       </DialogFooter>
     </form>
