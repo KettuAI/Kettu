@@ -23,23 +23,24 @@ function ticksFor(values: number[]): { min: number; max: number; step: number } 
 }
 
 function Legend({ names, y, width }: { names: string[]; y: number; width: number }) {
-  // Names share the row evenly, each cut to its share.
+  // Names follow one another, each cut to an even share of the row so all of them fit.
   const share = (width - PAD * 2) / Math.max(1, names.length)
-  const chars = Math.max(3, Math.floor((share - 16) / 6))
+  const chars = Math.max(3, Math.floor((share - 26) / 6))
+  const shown = names.map((name) => (name.length > chars ? `${name.slice(0, chars - 1)}…` : name))
+  const starts = shown.map(
+    (_, i) => PAD + shown.slice(0, i).reduce((x, name) => x + 26 + name.length * 6, 0),
+  )
   return (
     <g className="sheet-chart__legend">
-      {names.map((name, i) => {
-        const x = PAD + share * i
-        return (
-          <g key={i} transform={`translate(${x}, ${y})`}>
-            <rect y={-4} width={8} height={8} rx={2} fill={color(i)} />
-            <text x={12} y={0} dominantBaseline="middle">
-              {name.length > chars ? `${name.slice(0, chars - 1)}…` : name}
-              <title>{name}</title>
-            </text>
-          </g>
-        )
-      })}
+      {names.map((name, i) => (
+        <g key={i} transform={`translate(${starts[i]}, ${y})`}>
+          <rect y={-4} width={8} height={8} rx={2} fill={color(i)} />
+          <text x={12} y={0} dominantBaseline="middle">
+            {shown[i]}
+            <title>{name}</title>
+          </text>
+        </g>
+      ))}
     </g>
   )
 }

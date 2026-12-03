@@ -34,7 +34,10 @@ const DOCUMENT = [
   '',
 ].join('\n')
 
-/** A workbook of two sheets, with formulas, styles and a merge. A second run raises one number. */
+/**
+ * A workbook of two sheets, with formulas, styles, a merge, a filter and a chart. A second run raises
+ * one number.
+ */
 function workbookWith(raised: boolean): string {
   const header = { bold: true, fill: '#dbeafe', border: { bottom: { style: 'thin' } } }
   return JSON.stringify(
@@ -68,6 +71,8 @@ function workbookWith(raised: boolean): string {
             C5: { f: '=SUM(C2:C4)', s: 'total' },
             D5: { f: '=SUM(D2:D4)', s: 'total' },
           },
+          filter: { range: 'A1:D4' },
+          charts: [{ type: 'column', data: 'A1:C4', at: 'F2', title: 'Revenue by quarter' }],
         },
         {
           name: 'Notes',

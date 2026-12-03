@@ -1157,7 +1157,8 @@ export function filterKeeps(column: FilterColumn, value: CellValue): boolean {
 
 /**
  * The rows, from 0, a sheet's filter hides, by the values its cells hold (a formula's last value);
- * the header row is never hidden.
+ * the header row is never hidden. A list of values names cells by the text they show, which for a
+ * number with a format only a spreadsheet renders, so such a cell is never counted out by it.
  */
 export function filteredRows(book: Workbook, sheet: WorkbookSheet): number[] {
   const filter = sheet.filter
@@ -1166,13 +1167,16 @@ export function filteredRows(book: Workbook, sheet: WorkbookSheet): number[] {
     ([letters, column]) => [columnIndex(letters), column] as const,
   )
   if (!range || columns.length === 0) return []
-  const values = new Map<string, CellValue>()
-  for (const cell of resolveCells(book, sheet)) values.set(`${cell.row},${cell.col}`, cell.value)
+  const cells = new Map<string, ResolvedCell>()
+  for (const cell of resolveCells(book, sheet)) cells.set(`${cell.row},${cell.col}`, cell)
+  const keeps = (column: FilterColumn, cell: ResolvedCell | undefined): boolean => {
+    const value = cell?.value ?? null
+    if ('values' in column && typeof value === 'number' && cell?.style.format) return true
+    return filterKeeps(column, value)
+  }
   const out: number[] = []
   for (let row = range.r1 + 1; row <= range.r2; row++) {
-    if (
-      !columns.every(([col, column]) => filterKeeps(column, values.get(`${row},${col}`) ?? null))
-    ) {
+    if (!columns.every(([col, column]) => keeps(column, cells.get(`${row},${col}`)))) {
       out.push(row)
     }
   }
@@ -1221,10 +1225,14 @@ export interface ChartData {
   series: { name: string; values: (number | null)[] }[]
 }
 
-/** What a chart draws, from the values its cells hold now; text that is no number is a gap. */
+/**
+ * What a chart draws, from the values its cells hold now; text that is no number is a gap. Rows in
+ * `hidden`, as a filter hides them, are left out, as a spreadsheet leaves out what it does not show.
+ */
 export function chartData(
   chart: SheetChart,
   valueAt: (at: CellAt) => CellValue | undefined,
+  hidden: ReadonlySet<number> = new Set(),
 ): ChartData | null {
   const parts = chartParts(chart)
   if (!parts) return null
@@ -1237,12 +1245,22 @@ export function chartData(
     }
     return null
   }
+  const shown = (at: CellAt) => !hidden.has(at.row)
   return {
-    categories: parts.categories ? cellsOf(parts.categories).map((at) => text(valueAt(at))) : [],
-    series: parts.series.map((series, i) => ({
-      name: text(valueAt(series.name)) || `Series ${i + 1}`,
-      values: cellsOf(series.values).map((at) => number(valueAt(at))),
-    })),
+    categories: parts.categories
+      ? cellsOf(parts.categories)
+          .filter(shown)
+          .map((at) => text(valueAt(at)))
+      : [],
+    series: parts.series
+      .map((series, i) => ({ series, i }))
+      .filter(({ series }) => shown(series.name))
+      .map(({ series, i }) => ({
+        name: text(valueAt(series.name)) || `Series ${i + 1}`,
+        values: cellsOf(series.values)
+          .filter(shown)
+          .map((at) => number(valueAt(at))),
+      })),
   }
 }
 

@@ -286,6 +286,13 @@ describe('filters and charts', () => {
       },
     }
     expect(filteredRows({ sheets: [and] }, and)).toEqual([1, 3])
+    // A formatted number shows text only a spreadsheet renders, so it is never counted out.
+    const shown = {
+      ...sheet,
+      cells: { ...sheet.cells, B2: { v: 18400, s: { format: '$#,##0' } } },
+      filter: { range: 'A1:C4', columns: { B: { values: ['$18,400'] } } },
+    }
+    expect(filteredRows({ sheets: [shown] }, shown)).toEqual([2, 3])
   })
 
   it('reads a chart by columns or by rows', () => {
@@ -305,6 +312,13 @@ describe('filters and charts', () => {
       series: [
         { name: 'Desktop', values: [18400, 19100] },
         { name: 'iOS', values: [9600, 9700] },
+      ],
+    })
+    expect(chartData(sheet.charts![0]!, at, new Set([2]))).toEqual({
+      categories: ['Desktop', 'Web'],
+      series: [
+        { name: 'Oct', values: [18400, null] },
+        { name: 'Nov', values: [19100, null] },
       ],
     })
     expect(chartParts({ type: 'pie', data: 'B2', at: 'A1' })).toBeNull()

@@ -19,6 +19,8 @@ import {
   rangeName,
   CHART_HEIGHT,
   CHART_WIDTH,
+  DEFAULT_COLUMN_WIDTH,
+  DEFAULT_ROW_HEIGHT,
   SHEET_BORDER_COLOR,
   SHEET_LIMITS,
   type CellAt,
@@ -168,7 +170,8 @@ export class Grid {
     try {
       this.title = book.title
       this.clearHighlights()
-      this.book?.dispose()
+      // Disposing the facade leaves the unit, whose id the next workbook takes.
+      if (this.book) this.api.disposeUnit(this.book.getId())
       this.book = this.api.createWorkbook(univerData(book, this.face)) as FWorkbook
       this.charts = new Map(
         book.sheets.flatMap((s, i) => (s.charts?.length ? [[sheetId(i), s.charts] as const] : [])),
@@ -241,13 +244,18 @@ export class Grid {
     const sheet = this.sheet()
     if (!sheet) return []
     const charts = this.charts.get(sheet.getSheetId()) ?? []
+    if (charts.length === 0) return []
+    const filter = (
+      sheet as unknown as { getFilter(): { getFilteredOutRows(): number[] } | null }
+    ).getFilter()
+    const hidden = new Set(filter?.getFilteredOutRows() ?? [])
     return charts.flatMap((chart, index) => {
       const at = parseCell(chart.at)
       if (!at) return []
       const rect = (
         sheet.getRange(at.row, at.col) as unknown as { getCellRect(): DOMRect }
       ).getCellRect()
-      const data = chartData(chart, (cell) => this.valueAt(sheet, cell))
+      const data = chartData(chart, (cell) => this.valueAt(sheet, cell), hidden)
       return [
         {
           index,
@@ -292,11 +300,28 @@ export class Grid {
       data = { r1: 0, c1: 0, r2: lastRow, c2: lastColumn }
     }
     if (data.r1 === data.r2 || data.c1 === data.c2) return false
-    const chart: SheetChart = {
-      type,
-      data: rangeName(data),
-      at: cellName({ row: data.r1, col: Math.min(data.c2 + 2, SHEET_LIMITS.columns - 1) }),
+    // Beside the data, and below any chart already there, by the cells each roughly covers.
+    const col = Math.min(data.c2 + 2, SHEET_LIMITS.columns - 1)
+    const cover = (c: SheetChart) => {
+      const at = parseCell(c.at) ?? { row: 0, col: 0 }
+      return {
+        r1: at.row,
+        c1: at.col,
+        r2: at.row + Math.ceil((c.height ?? CHART_HEIGHT) / DEFAULT_ROW_HEIGHT),
+        c2: at.col + Math.ceil((c.width ?? CHART_WIDTH) / DEFAULT_COLUMN_WIDTH),
+      }
     }
+    let row = data.r1
+    for (let tries = 0; tries <= charts.length; tries++) {
+      const mine = cover({ type, data: '', at: cellName({ row, col }) })
+      const hit = charts
+        .map(cover)
+        .find((c) => c.r1 <= mine.r2 && mine.r1 <= c.r2 && c.c1 <= mine.c2 && mine.c1 <= c.c2)
+      if (!hit) break
+      row = hit.r2 + 1
+    }
+    if (row >= SHEET_LIMITS.rows) return false
+    const chart: SheetChart = { type, data: rangeName(data), at: cellName({ row, col }) }
     this.charts.set(id, [...charts, chart])
     this.notify()
     this.events.edited()

@@ -85,6 +85,8 @@ body {
   bottom: 0;
   overflow: hidden;
   pointer-events: none;
+  /* Over the grid's own top canvas. */
+  z-index: 10;
 }
 .sheet-chart {
   position: absolute;
