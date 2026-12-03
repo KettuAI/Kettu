@@ -14,6 +14,7 @@ import type { SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
 import {
   AgentRequestError,
+  type AgentConnection,
   type OwnTitles,
   type SessionOptions,
   type SessionTarget,
@@ -11600,5 +11601,182 @@ describe('persisted output speed and lastRequest (#3850)', () => {
     } finally {
       db.close()
     }
+  })
+})
+
+describe('sessions.stopTask capability routing', () => {
+  it('routes process_tree, ask_agent, and none without requiring taskOutput', async () => {
+    const repo = path.join(dir, 'repo-stop-task-routing')
+    await mkdir(repo, { recursive: true })
+    const stopCalls: { acpId: string; taskId: string }[] = []
+    const promptCalls: { acpId: string; blocks: unknown }[] = []
+    const targets = new Map<string, SessionTarget>()
+
+    const conn: AgentConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      initialize: async () => ({
+        name: 'Antigravity',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: false,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      }),
+      authenticate: async () => {},
+      logout: async () => {},
+      newSession: async () => ({ sessionId: 'acp-agy-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: 'acp-agy-fork', config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (id, target) => {
+        targets.set(id, target)
+      },
+      unregister: (id) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      rootOf: (id) => id,
+      prompt: async (acpId, blocks) => {
+        promptCalls.push({ acpId, blocks })
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => 'promptRequired',
+      cancel: async () => {},
+      // 仅提供 stopTask 与 cancelTaskPrompt，不提供 taskOutput（与 Antigravity ACP v1 一致）
+      stopTask: async (acpId, taskId) => {
+        stopCalls.push({ acpId, taskId })
+      },
+      cancelTaskPrompt: (_acpId, taskId) =>
+        taskId === 'sched-1' ? 'Cancel TaskId conv-1/task-99 via manage_task kill.' : null,
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Antigravity',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    const created = await sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await sessions.open(created.id)
+    const target = targets.get('acp-agy-1')!
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'proc-1',
+              kind: 'shell',
+              title: 'Dev server',
+              command: 'pnpm dev',
+              status: 'running',
+              startedAt: 1_000,
+              endedAt: null,
+              summary: null,
+              entryId: 't:proc-1',
+              stopCapability: 'process_tree',
+              outputReadable: false,
+            },
+            {
+              id: 'sched-1',
+              kind: 'monitor',
+              title: 'Check CI',
+              command: 'Timer: 5m',
+              status: 'running',
+              startedAt: 1_100,
+              endedAt: null,
+              summary: null,
+              entryId: 't:sched-1',
+              stopCapability: 'ask_agent',
+              outputReadable: false,
+              schedule: { mode: 'timer', durationSeconds: 300, fireAt: 301_100 },
+            },
+            {
+              id: 'unsupported-1',
+              kind: 'shell',
+              title: 'Readonly task',
+              command: 'cargo test',
+              status: 'running',
+              startedAt: 1_200,
+              endedAt: null,
+              summary: null,
+              stopCapability: 'none',
+              outputReadable: false,
+            },
+          ],
+        },
+      ],
+    })
+
+    // 1. process_tree 任务可直接调用 connection.stopTask，即使连接未实现 taskOutput。
+    await sessions.stopTask(created.id, 'proc-1')
+    expect(stopCalls).toEqual([{ acpId: 'acp-agy-1', taskId: 'proc-1' }])
+    await expect(sessions.taskOutput(created.id, 'proc-1')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+
+    // 2. ask_agent 任务不调用 connection.stopTask，而是以 Kettu 系统消息发送取消指令。
+    await sessions.stopTask(created.id, 'sched-1')
+    expect(stopCalls).toHaveLength(1)
+    await vi.waitFor(() => expect(promptCalls).toHaveLength(1))
+    expect(promptCalls[0]).toMatchObject({
+      acpId: 'acp-agy-1',
+      blocks: [{ type: 'text', text: 'Cancel TaskId conv-1/task-99 via manage_task kill.' }],
+    })
+
+    // 3. none 任务立即被主机拒绝，避免静默无反应。
+    await expect(sessions.stopTask(created.id, 'unsupported-1')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    sessions.shutdown()
   })
 })

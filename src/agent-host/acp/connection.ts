@@ -62,6 +62,12 @@ import { agentEntryBefore } from '../artifacts/entries'
 import type { LaunchSpec, MovedAccounts } from '../catalog'
 import type { AgentTransport, MessageTransport } from '../driver'
 import type { Env } from '../find-command'
+import {
+  processControl,
+  stopCommandInTree,
+  type ProcessControl,
+  type ProcessId,
+} from '../process-tree'
 import { withHome } from '../shell-env'
 import { t } from '../i18n'
 import {
@@ -272,6 +278,12 @@ export interface AcpOptions {
   spec?: LaunchSpec
   /** 启动该代理时的环境变量。 */
   env?: Env
+  /** 宿主操作系统平台。 */
+  platform?: Platform
+  /** 启动该代理主进程时的 PID 与启动时间，用于定位后台子进程。 */
+  process?: ProcessId
+  /** 可选进程控制注入，便于单元测试模拟进程树终止。 */
+  processControl?: ProcessControl
   /**
    * An added agy agent's own folder, given to its process with `--gemini-dir`: agy's files are
    * read under it, and its print mode runs with it as the home folder.
@@ -686,6 +698,10 @@ export class AcpConnection implements AgentConnection {
   ) => Promise<ContextBreakdown | null>
   /** 仅在 Antigravity 连接上挂载：估算当前会话可加载的 Skills 与 MCP 工具定义大小。 */
   readonly readContextEstimates?: (sessionId: string, cwd: string) => Promise<ContextEstimates>
+  /** 仅在 Antigravity 连接上挂载：通过宿主进程树安全终止单个后台命令子进程。 */
+  readonly stopTask?: (sessionId: string, taskId: string) => Promise<void>
+  /** 仅在 Antigravity 连接上挂载：为无独立 OS 进程的定时任务生成取消指令文本。 */
+  readonly cancelTaskPrompt?: (sessionId: string, taskId: string) => string | null
 
   private constructor(
     private readonly transport: AcpTransport,
@@ -955,6 +971,51 @@ export class AcpConnection implements AgentConnection {
       this.readContextEstimates = (sessionId, cwd) => {
         const opened = this.agyOpened.get(sessionId)
         return estimator.read(cwd, opened?.options.mcpServers ?? [])
+      }
+      this.cancelTaskPrompt = (sessionId, taskId) =>
+        this.agyCommands.get(sessionId)?.cancelPrompt(taskId) ?? null
+      this.stopTask = async (sessionId, taskId) => {
+        const commands = this.agyCommands.get(sessionId)
+        const task = commands?.inspect(taskId)
+        if (!commands || !task) {
+          throw new AgentRequestError('agent_error', t('session.noBackgroundTask'))
+        }
+        if (task.status !== 'running') {
+          throw new AgentRequestError('agent_error', t('session.backgroundTaskEnded'))
+        }
+        if (task.entryKind !== 'command') {
+          throw new AgentRequestError(
+            'agent_error',
+            t('session.backgroundTaskNotStoppable', {
+              agent: this.hooks.name ?? t('agent.theAgent'),
+            }),
+          )
+        }
+        const root = this.hooks.process
+        if (!root) {
+          throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessMissing'))
+        }
+        const control = this.hooks.processControl ?? processControl(this.hooks.platform ?? platform)
+        const outcome = await stopCommandInTree(control, root, task.command, task.startedAt)
+        if (outcome.status === 'missing') {
+          throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessMissing'))
+        }
+        if (outcome.status === 'ambiguous') {
+          throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessAmbiguous'))
+        }
+        if (outcome.failures.length > 0 && outcome.failures.length >= outcome.pids.length) {
+          throw new AgentRequestError('agent_error', outcome.failures[0]!.error)
+        }
+        this.hooks.log(
+          'info',
+          `Stopped agy background command ${taskId} (pids: ${outcome.pids.join(', ')})`,
+        )
+        commands.markStopped(taskId, t('session.backgroundTaskStoppedByUser'))
+        const target = this.targets.get(sessionId)
+        if (target) this.showCommands(target, commands)
+        if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+          void this.switchPending(sessionId)
+        }
       }
     }
   }

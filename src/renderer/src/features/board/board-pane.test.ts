@@ -491,7 +491,7 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('Verify fix')
   })
 
-  it('keeps ended child sessions folded inside the Agents +N drawer closed by default unless opened', () => {
+  it('collapses ended-only Agents into a single-layer section without a second +N button', () => {
     mockSessionsById.done = summary('done', {
       parentId: 'parent',
       origin: 'user',
@@ -503,14 +503,47 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
 
     const html = renderBoard()
 
-    expect(html).toContain('data-section="agents"')
+    expect(html).toContain('data-section="agents" data-open="false"')
     expect(html).not.toContain('sections.earlier')
-    expect(html).toContain('+1')
+    expect(html).not.toContain('kb-sec-history-btn')
+    expect(html).not.toContain('kb-sec-more')
+    expect(html).toContain('section.rollupEnded(count=1)')
     expect(html).toContain('Completed audit')
-    expect(html).toContain('class="kb-sec-history-btn" aria-expanded="false"')
-    expect(html).toContain(
-      '<div data-testid="fold" data-open="false"><div class="kb-history-drawer">',
-    )
+
+    // 手动展开后单层直接呈现历史列表，不嵌套次级折叠栏。
+    mockHistoryOpen = { parent: { agents: true } }
+    const expanded = renderBoard()
+    expect(expanded).toContain('data-section="agents" data-open="true"')
+    expect(expanded).not.toContain('kb-sec-more')
+    expect(expanded).toContain('Completed audit')
+  })
+
+  it('places the ended drawer toggle at the bottom when both live and ended Agents exist', () => {
+    mockSessionsById.live = summary('live', {
+      parentId: 'parent',
+      origin: 'user',
+      title: 'Running check',
+      status: 'running',
+      createdAt: 2_000,
+      turnStartedAt: 2_100,
+    })
+    mockSessionsById.done = summary('done', {
+      parentId: 'parent',
+      origin: 'user',
+      title: 'Completed audit',
+      status: 'ready',
+      createdAt: 1_000,
+      updatedAt: 1_500,
+    })
+
+    const html = renderBoard()
+
+    expect(html).toContain('data-section="agents" data-open="true"')
+    expect(html).not.toContain('kb-sec-history-btn')
+    expect(html).toContain('class="kb-sec-more"')
+    expect(html).toContain('section.moreEnded')
+    expect(html).toContain('actions.stop')
+    expect(html).toContain('<div data-testid="fold" data-open="false"><div class="kb-more-drawer">')
   })
 
   it('detects when an item transitions from shown to folded drawer for the 5s auto-peek', async () => {
@@ -582,9 +615,12 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('Merged PR')
     // Tier 4 (Checking) must appear before Tier 3 (Failed) even when Failed has a newer timestamp.
     expect(html.indexOf('CI Checking PR')).toBeLessThan(html.indexOf('CI Failed PR'))
-    // Settled PR folds into the +1 drawer.
-    expect(html).toContain('+1')
-    expect(html).toContain('kb-history-drawer')
+    // 已归档 PR 收纳在底部原地次级展开栏内，Header 不再出现 +1。
+    expect(html).toContain('class="kb-sec-more"')
+    expect(html).toContain('section.moreArchived')
+    expect(html).toContain('· 1')
+    expect(html).toContain('kb-more-drawer')
+    expect(html).not.toContain('kb-sec-history-btn')
   })
 
   it('renders artifacts in their own section', () => {
@@ -614,6 +650,8 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
         endedAt: null,
         summary: null,
         entryId: 't:timer-1',
+        stopCapability: 'ask_agent',
+        outputReadable: false,
         schedule: { mode: 'timer', durationSeconds: 300, fireAt: 310_000 },
       },
       {
@@ -626,7 +664,34 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
         endedAt: null,
         summary: null,
         entryId: 't:cron-1',
+        stopCapability: 'ask_agent',
+        outputReadable: false,
         schedule: { mode: 'cron', cron: '*/30 * * * *', daemon: true },
+      },
+      {
+        id: 'proc-1',
+        kind: 'shell',
+        title: 'Dev server',
+        command: 'pnpm dev',
+        status: 'running',
+        startedAt: 25_000,
+        endedAt: null,
+        summary: null,
+        entryId: 't:proc-1',
+        stopCapability: 'process_tree',
+        outputReadable: false,
+      },
+      {
+        id: 'dsh-1',
+        kind: 'shell',
+        title: 'DeepSeek build',
+        command: 'cargo test',
+        status: 'running',
+        startedAt: 30_000,
+        endedAt: null,
+        summary: null,
+        stopCapability: 'none',
+        outputReadable: false,
       },
     ]
     mockReplicas.parent = { state }
@@ -640,6 +705,9 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('Patrol issues')
     expect(html).toContain('Cron: */30 * * * *')
     expect(html).toContain('data-testid="clock" data-since="20000"')
+    expect(html).toContain('actions.requestCancel')
+    expect(html).toContain('actions.stop')
+    expect(html).toContain('actions.cannotStop')
   })
 })
 
@@ -1019,7 +1087,7 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
   } {
     const section = findFirst(container, (node) => node.getAttribute('data-section') === 'status')
     if (!section) return { sectionOpen: null, buttonExpanded: null, foldOpen: null }
-    const button = findFirst(section, (node) => node.getAttribute('class') === 'kb-sec-history-btn')
+    const button = findFirst(section, (node) => node.getAttribute('class') === 'kb-sec-more')
     const fold = findFirst(section, (node) => node.getAttribute('data-testid') === 'fold')
     return {
       sectionOpen: section.getAttribute('data-open'),
@@ -1053,10 +1121,11 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
     act(() => {
       root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 2 }))
     })
+    // 全部 PR 归档后退化为单层历史折叠，不再存在多余的底部次级栏。
     expect(readStatusDrawerState()).toEqual({
       sectionOpen: 'false',
-      buttonExpanded: 'false',
-      foldOpen: 'false',
+      buttonExpanded: null,
+      foldOpen: null,
     })
 
     // Expanding the section later must not trigger a deferred auto-peek for changes during collapse.
@@ -1065,18 +1134,18 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
       root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 3 }))
     })
     expect(readStatusDrawerState()).toEqual({
-      sectionOpen: 'true',
-      buttonExpanded: 'false',
-      foldOpen: 'false',
+      sectionOpen: 'false',
+      buttonExpanded: null,
+      foldOpen: null,
     })
 
     act(() => {
       vi.advanceTimersByTime(6_000)
     })
-    expect(readStatusDrawerState().foldOpen).toBe('false')
+    expect(readStatusDrawerState().sectionOpen).toBe('false')
   })
 
-  it('never auto-peeks when the user has manually collapsed the Status +N drawer', () => {
+  it('never auto-peeks when the user has manually collapsed the Status history drawer', () => {
     const pr1 = makePr(3511, { updatedAt: 2_000 })
     const pr2 = makePr(3512, { state: 'merged', mergedAt: 1_500, updatedAt: 1_500 })
     mockPullRequests = { [pr1.url]: pr1, [pr2.url]: pr2 }
@@ -1092,7 +1161,7 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
       foldOpen: 'false',
     })
 
-    // A PR settling into folded while the user explicitly closed `+N` must not pop it back open.
+    // 所有 PR 归档且用户显式关闭历史区时，退化为单层折叠并保持收起。
     mockSessionsById = { parent: summary('parent', { title: 'Parent session', updatedAt: 300 }) }
     mockPullRequests = {
       [pr1.url]: makePr(3511, { state: 'merged', mergedAt: 3_000, updatedAt: 3_000 }),
@@ -1102,9 +1171,9 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
       root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 2 }))
     })
     expect(readStatusDrawerState()).toEqual({
-      sectionOpen: 'true',
-      buttonExpanded: 'false',
-      foldOpen: 'false',
+      sectionOpen: 'false',
+      buttonExpanded: null,
+      foldOpen: null,
     })
   })
 
@@ -1214,7 +1283,7 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
       foldOpen: 'false',
     })
 
-    // Trigger another real auto-peek, then collapse the parent section mid-peek: peek must cancel.
+    // 最后一个活跃 PR 归档转为单层历史，单层分区自动窥视展开；随后外部收起分区必须取消窥视。
     mockPullRequests = {
       [pr1.url]: makePr(3531, { state: 'merged', mergedAt: 3_000, updatedAt: 3_000 }),
       [pr2.url]: makePr(3532, { state: 'merged', mergedAt: 4_000, updatedAt: 4_000 }),
@@ -1223,7 +1292,11 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
     act(() => {
       root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 3 }))
     })
-    expect(readStatusDrawerState().foldOpen).toBe('true')
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: null,
+      foldOpen: null,
+    })
 
     mockSectionOpen = { ...mockSectionOpen, status: false }
     act(() => {
@@ -1231,8 +1304,8 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
     })
     expect(readStatusDrawerState()).toEqual({
       sectionOpen: 'false',
-      buttonExpanded: 'false',
-      foldOpen: 'false',
+      buttonExpanded: null,
+      foldOpen: null,
     })
 
     mockSectionOpen = { ...mockSectionOpen, status: true }
@@ -1240,9 +1313,9 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
       root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 5 }))
     })
     expect(readStatusDrawerState()).toEqual({
-      sectionOpen: 'true',
-      buttonExpanded: 'false',
-      foldOpen: 'false',
+      sectionOpen: 'false',
+      buttonExpanded: null,
+      foldOpen: null,
     })
   })
 })

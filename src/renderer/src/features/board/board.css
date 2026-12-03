@@ -1,6 +1,11 @@
-/* The board: pinned project context card + four flat reorderable sections aligned to a 14px left
-   spine, unified 3-row StatusRow grammar, and per-section `+N` history/overflow drawers.
-   Every color and timing comes from theme tokens in tokens.css and globals.css. */
+/* 看板样式：固定项目上下文卡片 + 可拖拽分区，支持单层折叠、底部原地次级展开栏与显性停止按钮。
+   所有颜色、圆角和动效均基于 tokens.css / globals.css 主题令牌，禁止出现原始颜色字面量。 */
+
+.kb-pane,
+.kb-floating-rail {
+  --kb-ease-fold-open: cubic-bezier(0.16, 1, 0.3, 1);
+  --kb-ease-fold-close: cubic-bezier(0.32, 0.72, 0, 1);
+}
 
 .kb-pane {
   display: flex;
@@ -174,7 +179,7 @@
 .kb-proj__chev {
   color: var(--text-tertiary);
   transition:
-    transform 180ms var(--ease-out-quint),
+    transform 260ms var(--kb-ease-fold-open),
     color var(--duration-fast) ease;
 }
 
@@ -451,23 +456,26 @@
   line-height: 16px;
   letter-spacing: 0.01em;
   color: var(--text-tertiary);
+  transition: color 200ms ease;
 }
 
 .kb-sec[data-open='true'] .kb-sec-title {
   color: var(--text-secondary);
 }
 
+/* 标题栏唯一折展箭头：展开态保留柔和可见度，避免悬浮才出现的认知断层。 */
 .kb-sec-caret {
   flex-shrink: 0;
   color: var(--text-tertiary);
+  transform-origin: center;
   transition:
-    transform 160ms var(--ease-out-quint),
-    opacity var(--duration-fast) ease;
+    transform 260ms var(--kb-ease-fold-open),
+    opacity 180ms ease;
 }
 
 .kb-sec[data-open='true'] .kb-sec-caret {
   transform: rotate(90deg);
-  opacity: 0;
+  opacity: 0.58;
 }
 
 .kb-sec-top:hover .kb-sec-caret,
@@ -475,6 +483,7 @@
   opacity: 1;
 }
 
+/* 收起态摘要：使用透明度与轻位移平滑进退，淘汰 display: none 造成的生硬闪烁。 */
 .kb-rollup {
   display: inline-flex;
   align-items: center;
@@ -489,6 +498,11 @@
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 210ms var(--kb-ease-fold-open) 65ms,
+    transform 240ms var(--kb-ease-fold-open) 65ms;
 }
 
 .kb-rollup-text {
@@ -503,7 +517,12 @@
 }
 
 .kb-sec[data-open='true'] .kb-rollup {
-  display: none;
+  opacity: 0;
+  transform: translateX(6px);
+  pointer-events: none;
+  transition:
+    opacity 110ms ease-out,
+    transform 140ms ease-out;
 }
 
 .kb-rollup-dot {
@@ -522,81 +541,27 @@
   background: var(--code-success);
 }
 
-/* Header right `+N` history / overflow drawer trigger */
-.kb-sec-history-btn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  outline: none;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-
-.kb-sec-history-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.kb-sec-history-btn:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
-  outline-offset: -1.5px;
-}
-
-.kb-sec-history-btn[aria-expanded='true'] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
-}
-
-.kb-sec[data-open='false'] .kb-sec-history-btn {
-  display: none;
-}
-
-.kb-hist-dot {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
+.kb-rollup-dot--danger {
   background: var(--danger);
 }
 
-.kb-hist-count {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.kb-sec-history-btn[aria-expanded='true'] .kb-hist-count {
-  display: none;
-}
-
-.kb-hist-chev {
-  transition: transform 180ms var(--ease-out-quint);
-}
-
-.kb-sec-history-btn[aria-expanded='true'] .kb-hist-chev {
-  transform: rotate(180deg);
-}
-
+/* 分区主体折叠：非对称呼吸曲线（展开 320ms 舒展 + 内容微延迟淡入上浮；收起先 120ms 淡出，再 240ms 合拢）。 */
 .kb-sec-fold {
   display: grid;
   grid-template-rows: 1fr;
+  visibility: visible;
   transition:
-    grid-template-rows 240ms var(--ease-out-quint),
-    opacity 180ms ease;
+    grid-template-rows 320ms var(--kb-ease-fold-open),
+    visibility 0s linear 0s;
 }
 
 .kb-sec[data-open='false'] .kb-sec-fold {
   grid-template-rows: 0fr;
-  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+  transition:
+    grid-template-rows 240ms var(--kb-ease-fold-close) 35ms,
+    visibility 0s linear 275ms;
 }
 
 .kb-sec-fold > div {
@@ -609,6 +574,19 @@
   flex-direction: column;
   gap: 1px;
   padding: 3px 6px 0;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 260ms var(--kb-ease-fold-open) 45ms,
+    transform 300ms var(--kb-ease-fold-open) 30ms;
+}
+
+.kb-sec[data-open='false'] .kb-sec-body {
+  opacity: 0;
+  transform: translateY(-5px);
+  transition:
+    opacity 120ms ease-out 0ms,
+    transform 150ms ease-out 0ms;
 }
 
 /* ============================================================================
@@ -997,7 +975,8 @@
   outline-offset: -1.5px;
 }
 
-.kb-status-row > :not(.kb-hit) {
+/* 放行 .kb-st-trailing 的指针事件，确保常驻停止按钮不被选择器优先级误拦截。 */
+.kb-status-row > :not(.kb-hit):not(.kb-st-trailing) {
   pointer-events: none;
 }
 
@@ -1132,7 +1111,7 @@
   min-width: 0;
   overflow: hidden;
   font-size: 11.5px;
-  line-height: 16px;
+  line-height: 20px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -1282,6 +1261,71 @@
   border-color: var(--danger-border);
   background: var(--danger-tint);
   color: var(--danger);
+}
+
+/* 运行中子智能体与后台任务的常驻显性停止按钮（浅红危险态 / 中性请求取消态 / 显性禁用态）。 */
+.kb-stop-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6.5px;
+  border: var(--hairline) solid var(--danger-border);
+  border-radius: 5px;
+  background: var(--danger-tint);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--danger);
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+
+.kb-stop-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.kb-stop-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+
+.kb-stop-btn:disabled {
+  opacity: 0.72;
+}
+
+.kb-stop-btn--ask {
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.kb-stop-btn--ask:hover:not(:disabled) {
+  border-color: var(--danger-border);
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kb-stop-btn--unsupported {
+  border-color: var(--border-subtle);
+  background: transparent;
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+/* 停止中状态复用原生 3x3 九点阵 TurnDots，按按钮当前文本色与紧凑尺寸渲染。 */
+.kb-stop-btn .kb-stop-dots,
+.kb-detail__acts .kb-stop-dots {
+  width: 9px;
+  height: 9px;
+  color: currentColor;
 }
 
 .kb-trail-btn--autofix {
@@ -1446,22 +1490,88 @@
 }
 
 /* ============================================================================
-   Per-Section History Drawer & Compact Artifacts
+   底部原地次级展开栏（历史/已归档/溢出项）与紧凑产物行
    ============================================================================ */
-.kb-history-drawer {
+.kb-more-block {
   position: relative;
-  margin-top: 3px;
-  padding-top: 3px;
+  margin-top: 4px;
+  padding-top: 4px;
 }
 
-.kb-history-drawer::before {
+.kb-more-block::before {
   position: absolute;
   top: 0;
   right: 8px;
-  left: 40px;
+  left: 8px;
   height: var(--hairline);
   background: var(--border-subtle);
   content: '';
+}
+
+.kb-sec-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-sec-more:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-sec-more:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-sec-more__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-sec-more__count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-sec-more__dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.kb-sec-more__chev {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  transition: transform 260ms var(--kb-ease-fold-open);
+}
+
+.kb-sec-more[aria-expanded='true'] .kb-sec-more__chev {
+  transform: rotate(180deg);
+}
+
+.kb-more-drawer {
+  padding-top: 2px;
 }
 
 .kb-ended {
@@ -1589,22 +1699,24 @@
 }
 
 /* ============================================================================
-   Smooth Disclosure Fold
+   Smooth Disclosure Fold（底部次级展开栏、任务详情与项目卡片详情同频非对称曲线）
    ============================================================================ */
 .kb-fold {
   display: grid;
   grid-template-rows: 1fr;
+  visibility: visible;
   transition:
-    grid-template-rows 300ms var(--ease-standard),
-    visibility 0s;
+    grid-template-rows 300ms var(--kb-ease-fold-open),
+    visibility 0s linear 0s;
 }
 
 .kb-fold[data-open='false'] {
   grid-template-rows: 0fr;
   visibility: hidden;
+  pointer-events: none;
   transition:
-    grid-template-rows 300ms var(--ease-standard),
-    visibility 0s 300ms;
+    grid-template-rows 220ms var(--kb-ease-fold-close) 30ms,
+    visibility 0s linear 250ms;
 }
 
 .kb-fold > div {
@@ -1613,24 +1725,29 @@
 }
 
 .kb-fold > div > div {
+  opacity: 1;
+  transform: translateY(0);
   transition:
-    opacity 320ms ease,
-    filter 320ms var(--ease-out-quint),
-    transform 320ms var(--ease-out-quint);
+    opacity 250ms var(--kb-ease-fold-open) 40ms,
+    transform 280ms var(--kb-ease-fold-open) 25ms;
 }
 
 .kb-fold[data-open='false'] > div > div {
   opacity: 0;
-  filter: blur(4px);
-  transform: translateY(4px);
+  transform: translateY(-4px);
+  transition:
+    opacity 110ms ease-out 0ms,
+    transform 140ms ease-out 0ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .kb-fold,
   .kb-fold > div > div,
   .kb-sec-fold,
+  .kb-sec-body,
   .kb-sec-caret,
-  .kb-hist-chev,
+  .kb-rollup,
+  .kb-sec-more__chev,
   .kb-proj__chev,
   .kb-icon-spin,
   .kb-proj__name-track,
@@ -1666,8 +1783,10 @@
   & .kb-fold,
   & .kb-fold > div > div,
   & .kb-sec-fold,
+  & .kb-sec-body,
   & .kb-sec-caret,
-  & .kb-hist-chev,
+  & .kb-rollup,
+  & .kb-sec-more__chev,
   & .kb-proj__chev,
   & .kb-icon-spin,
   & .kb-proj__name-track,
@@ -2198,7 +2317,8 @@
   pointer-events: auto;
   transition:
     box-shadow var(--duration-fast) ease,
-    background-color var(--duration-fast) ease;
+    background-color var(--duration-fast) ease,
+    padding 280ms var(--kb-ease-fold-open);
 }
 
 .ks-session-stage[data-board-overlay='true'] .kb-floating-rail .kb-project-card,
@@ -2221,6 +2341,10 @@
 
 .kb-floating-rail .kb-sec[data-open='false'] {
   padding: 6px 0;
+  transition:
+    box-shadow var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    padding 240ms var(--kb-ease-fold-close) 30ms;
 }
 
 .kb-floating-rail .kb-rail-slot:not(:first-child) .kb-sec::before {

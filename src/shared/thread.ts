@@ -302,6 +302,9 @@ export interface BackgroundTaskSchedule {
   maxIterations?: number
 }
 
+/** 后台任务在看板上的停止能力分级。 */
+export type BackgroundTaskStopCapability = 'native' | 'process_tree' | 'ask_agent' | 'none'
+
 /** A command or monitor an agent runs beside its turn, as the session board lists it. */
 export interface BackgroundTaskView {
   id: string
@@ -317,11 +320,31 @@ export interface BackgroundTaskView {
   summary: string | null
   /**
    * Set for a command that runs on in its own tool call: that call's entry, which stays running
-   * while it does. Kettu can neither stop it nor read its output before the call ends.
+   * while it does.
    */
   entryId?: string
+  /** 后台任务可使用的停止路径；缺失时按历史约定推断（无 entryId 走 native，有则 none）。 */
+  stopCapability?: BackgroundTaskStopCapability
+  /** 是否支持通过 sessions.taskOutput 读取任务实时输出；缺失时按历史约定推断（无 entryId 为 true）。 */
+  outputReadable?: boolean
   /** Optional timer, cron, or timeout-watch metadata. */
   schedule?: BackgroundTaskSchedule
+}
+
+/** 解析后台任务的停止能力，兼容未显式上报新字段的旧快照或远端主机。 */
+export function backgroundTaskStopCapability(
+  task: Pick<BackgroundTaskView, 'stopCapability' | 'entryId'>,
+): BackgroundTaskStopCapability {
+  if (task.stopCapability !== undefined) return task.stopCapability
+  return task.entryId === undefined ? 'native' : 'none'
+}
+
+/** 判断后台任务是否支持拉取实时输出，兼容未显式上报新字段的旧快照或远端主机。 */
+export function backgroundTaskOutputReadable(
+  task: Pick<BackgroundTaskView, 'outputReadable' | 'entryId'>,
+): boolean {
+  if (task.outputReadable !== undefined) return task.outputReadable
+  return task.entryId === undefined
 }
 
 /** A session's hold on the computer, which the label on its composer shows. */

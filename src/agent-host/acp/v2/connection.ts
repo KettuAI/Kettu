@@ -637,6 +637,7 @@ export class AcpV2Connection implements AgentConnection {
       }
       if (item.type === 'terminal' && typeof item.terminalId === 'string') {
         const term = this.terminals.get(sessionId, item.terminalId)
+        const cancelable = run.cancelableTerminals.has(item.terminalId)
         tasks.push({
           id: `term:${item.terminalId}`,
           kind: 'shell',
@@ -646,10 +647,13 @@ export class AcpV2Connection implements AgentConnection {
           startedAt: term?.startedAt ?? now,
           endedAt: term?.endedAt ?? null,
           summary: null,
+          stopCapability: cancelable ? 'native' : 'none',
+          outputReadable: true,
         })
       } else if (item.type === 'tool_call' && typeof item.toolCallId === 'string') {
         const entryId = `t:${item.toolCallId}`
         const title = run.toolTitles.get(item.toolCallId) ?? item.toolCallId
+        const cancelable = run.cancelableTools.has(item.toolCallId)
         tasks.push({
           id: `tool:${item.toolCallId}`,
           kind: 'other',
@@ -658,7 +662,9 @@ export class AcpV2Connection implements AgentConnection {
           startedAt: now,
           endedAt: null,
           summary: null,
-          ...(run.cancelableTools.has(item.toolCallId) ? {} : { entryId }),
+          ...(cancelable ? {} : { entryId }),
+          stopCapability: cancelable ? 'native' : 'none',
+          outputReadable: false,
         })
       }
     }
@@ -1147,10 +1153,19 @@ export class AcpV2Connection implements AgentConnection {
 
   async stopTask(sessionId: string, taskId: string): Promise<void> {
     const run = this.runs.get(sessionId)
-    if (!run) return
+    if (!run) {
+      throw new AgentRequestError('agent_error', t('session.noBackgroundTask'))
+    }
     if (taskId.startsWith('term:')) {
       const terminalId = taskId.slice('term:'.length)
-      if (!run.cancelableTerminals.has(terminalId)) return
+      if (!run.cancelableTerminals.has(terminalId)) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('session.backgroundTaskNotStoppable', {
+            agent: this.hooks.name ?? t('agent.theAgent'),
+          }),
+        )
+      }
       await this.call(() =>
         this.connection.agent.request(methods.agent.terminal.cancel, { sessionId, terminalId }),
       )
@@ -1158,11 +1173,20 @@ export class AcpV2Connection implements AgentConnection {
     }
     if (taskId.startsWith('tool:')) {
       const toolCallId = taskId.slice('tool:'.length)
-      if (!run.cancelableTools.has(toolCallId)) return
+      if (!run.cancelableTools.has(toolCallId)) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('session.backgroundTaskNotStoppable', {
+            agent: this.hooks.name ?? t('agent.theAgent'),
+          }),
+        )
+      }
       await this.call(() =>
         this.connection.agent.request(methods.agent.toolCall.cancel, { sessionId, toolCallId }),
       )
+      return
     }
+    throw new AgentRequestError('agent_error', t('session.noBackgroundTask'))
   }
 
   async taskOutput(

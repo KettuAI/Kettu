@@ -70,6 +70,8 @@ describe('AgyCommands tracker', () => {
         endedAt: null,
         summary: null,
         entryId: 't:cmd-mon',
+        stopCapability: 'process_tree',
+        outputReadable: false,
         schedule: {
           mode: 'timeout',
           durationSeconds: 60,
@@ -166,6 +168,8 @@ describe('AgyCommands tracker', () => {
         endedAt: null,
         summary: null,
         entryId: 't:sched-1',
+        stopCapability: 'ask_agent',
+        outputReadable: false,
         schedule: {
           mode: 'timer',
           durationSeconds: 10,
@@ -261,6 +265,8 @@ describe('AgyCommands tracker', () => {
         endedAt: null,
         summary: null,
         entryId: 't:cron-daemon',
+        stopCapability: 'ask_agent',
+        outputReadable: false,
         schedule: {
           mode: 'cron',
           cron: '*/30 * * * *',
@@ -313,5 +319,52 @@ describe('AgyCommands tracker', () => {
     expect(tracker.scheduledCount).toBe(0)
     expect(tracker.running).toBe(false)
     expect(tracker.tasks()).toMatchObject([{ id: 'cron-daemon', status: 'stopped' }])
+  })
+
+  it('exposes inspect, markStopped, and targeted cancelPrompt helpers', () => {
+    const tracker = new AgyCommands()
+    const t0 = 80_000
+
+    tracker.follow(
+      toolUpdate('cmd-1', 'run_command', 'in_progress', {
+        CommandLine: 'pnpm dev',
+        toolSummary: 'Start dev server',
+        IsDaemon: true,
+      }),
+      true,
+      t0,
+    )
+    tracker.follow(
+      toolUpdate(
+        'cron-1',
+        'schedule',
+        'in_progress',
+        {
+          CronExpression: '*/5 * * * *',
+          IsDaemon: true,
+          Prompt: 'Check server health',
+        },
+        'Tool is running as a background task with task id: conv-9/task-77',
+      ),
+      true,
+      t0,
+    )
+    tracker.turnEnded(false, t0 + 1_000)
+
+    expect(tracker.inspect('cmd-1')).toMatchObject({
+      entryKind: 'command',
+      command: 'pnpm dev',
+      status: 'running',
+    })
+    expect(tracker.cancelPrompt('cmd-1')).toBeNull()
+    expect(tracker.cancelPrompt('cron-1')).toContain('conv-9/task-77')
+    expect(tracker.cancelPrompt('cron-1')).toContain('Action="kill"')
+
+    expect(tracker.markStopped('cmd-1', 'Stopped from board', t0 + 2_000)).toBe(true)
+    expect(tracker.tasks().find((t) => t.id === 'cmd-1')).toMatchObject({
+      status: 'stopped',
+      summary: 'Stopped from board',
+      endedAt: t0 + 2_000,
+    })
   })
 })

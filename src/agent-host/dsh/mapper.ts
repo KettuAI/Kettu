@@ -606,6 +606,8 @@ export class SessionMapper {
         startedAt: job.startedAt,
         endedAt: job.endedAt,
         summary: job.summary,
+        stopCapability: 'none',
+        outputReadable: false,
       }))
   }
 }

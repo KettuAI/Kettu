@@ -301,10 +301,22 @@ export function BoardContent({
   )
 
   const isDrawerOpen = (section: DrawerSectionId): boolean =>
-    historyMap?.[section] === true || (sectionOpen[section] && peekOpen[section] === true)
+    historyMap?.[section] === true ||
+    (historyMap?.[section] === undefined && sectionOpen[section] && peekOpen[section] === true)
 
   const toggleDrawer = (section: DrawerSectionId): void => {
     const currentlyOpen = isDrawerOpen(section)
+    clearPeek(section)
+    setBoardHistoryOpen(sessionId, section, !currentlyOpen)
+  }
+
+  /** 仅含历史/归档项时退化为单层折叠：默认安静收起，不污染全局 sectionOpen，并兼容 5s 自动窥视。 */
+  const isSingleLayerOpen = (section: DrawerSectionId): boolean =>
+    historyMap?.[section] === true ||
+    (historyMap?.[section] === undefined && sectionOpen[section] && peekOpen[section] === true)
+
+  const toggleSingleLayer = (section: DrawerSectionId): void => {
+    const currentlyOpen = isSingleLayerOpen(section)
     clearPeek(section)
     setBoardHistoryOpen(sessionId, section, !currentlyOpen)
   }
@@ -410,6 +422,7 @@ export function BoardContent({
       ).length
       const runningCount = liveAgents.length - waitingCount
       const failedEnded = endedAgents.filter(subagentFailed).length
+      const singleLayer = liveAgents.length === 0 && endedAgents.length > 0
       const drawerOpen = isDrawerOpen(id)
       const rollupParts: ReactNode[] = []
       if (waitingCount > 0) {
@@ -425,84 +438,95 @@ export function BoardContent({
       if (rollupParts.length === 0 && endedAgents.length > 0) {
         rollupParts.push(t('section.rollupEnded', { count: endedAgents.length }))
       }
+      const endedList =
+        endedAgents.length > 0 ? (
+          <div className="kb-ended">
+            {failedFirst(endedAgents, subagentFailed).map((child) => (
+              <EndedAgent key={child.id} child={child} digest={digests[child.id]?.digest ?? null} />
+            ))}
+          </div>
+        ) : undefined
       return (
         <BoardSection
           key={id}
           id={id}
           index={index}
           title={t('sections.agents')}
-          open={open}
-          onToggleOpen={() => toggleBoardSection(id)}
+          open={singleLayer ? isSingleLayerOpen(id) : open}
+          onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={joinRollup(rollupParts)}
-          rollupDot={waitingCount > 0 ? 'live' : runningCount > 0 ? 'green' : null}
-          remainingCount={endedAgents.length}
-          remainingHasFailure={failedEnded > 0}
-          drawerOpen={drawerOpen}
-          onToggleDrawer={() => toggleDrawer(id)}
+          rollupDot={
+            waitingCount > 0
+              ? 'live'
+              : runningCount > 0
+                ? 'green'
+                : failedEnded > 0
+                  ? 'danger'
+                  : null
+          }
+          remainingCount={singleLayer ? 0 : endedAgents.length}
+          remainingHasFailure={singleLayer ? false : failedEnded > 0}
+          moreLabel={t('section.moreEnded')}
+          drawerOpen={singleLayer ? false : drawerOpen}
+          onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
           sectionRef={setSectionRef}
           sortableDisabled={visibleSections.length <= 1}
-          drawerContent={
-            endedAgents.length > 0 ? (
-              <div className="kb-ended">
-                {failedFirst(endedAgents, subagentFailed).map((child) => (
-                  <EndedAgent
-                    key={child.id}
-                    child={child}
-                    digest={digests[child.id]?.digest ?? null}
-                  />
-                ))}
-              </div>
-            ) : undefined
-          }
+          drawerContent={singleLayer ? undefined : endedList}
         >
-          {liveAgents.map((child) => (
-            <AgentLive
-              key={child.id}
-              child={child}
-              digest={digests[child.id]?.digest ?? null}
-              compact={compact}
-            />
-          ))}
+          {singleLayer
+            ? endedList
+            : liveAgents.map((child) => (
+                <AgentLive
+                  key={child.id}
+                  child={child}
+                  digest={digests[child.id]?.digest ?? null}
+                  compact={compact}
+                />
+              ))}
         </BoardSection>
       )
     }
 
     if (id === 'terminals') {
       const failedEnded = endedTasks.filter((task) => task.status === 'failed').length
+      const singleLayer = liveTasks.length === 0 && endedTasks.length > 0
       const drawerOpen = isDrawerOpen(id)
       const rollup =
         liveTasks.length > 0
           ? t('section.rollupRunning', { count: liveTasks.length })
           : t('section.rollupEnded', { count: endedTasks.length })
+      const endedList =
+        endedTasks.length > 0 ? (
+          <div className="kb-ended">
+            {failedFirst(endedTasks, (task) => task.status === 'failed').map((task) => (
+              <EndedTask key={task.id} sessionId={sessionId} task={task} />
+            ))}
+          </div>
+        ) : undefined
       return (
         <BoardSection
           key={id}
           id={id}
           index={index}
           title={t('sections.terminals')}
-          open={open}
-          onToggleOpen={() => toggleBoardSection(id)}
+          open={singleLayer ? isSingleLayerOpen(id) : open}
+          onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={rollup}
-          rollupDot={liveTasks.length > 0 ? 'green' : null}
-          remainingCount={endedTasks.length}
-          remainingHasFailure={failedEnded > 0}
-          drawerOpen={drawerOpen}
-          onToggleDrawer={() => toggleDrawer(id)}
+          rollupDot={liveTasks.length > 0 ? 'green' : failedEnded > 0 ? 'danger' : null}
+          remainingCount={singleLayer ? 0 : endedTasks.length}
+          remainingHasFailure={singleLayer ? false : failedEnded > 0}
+          moreLabel={t('section.moreEnded')}
+          drawerOpen={singleLayer ? false : drawerOpen}
+          onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
           sectionRef={setSectionRef}
           sortableDisabled={visibleSections.length <= 1}
-          drawerContent={
-            endedTasks.length > 0 ? (
-              <div className="kb-ended">
-                {failedFirst(endedTasks, (task) => task.status === 'failed').map((task) => (
-                  <EndedTask key={task.id} sessionId={sessionId} task={task} />
-                ))}
-              </div>
-            ) : undefined
-          }
+          drawerContent={singleLayer ? undefined : endedList}
         >
-          {liveTasks.map((task) => (
-            <TaskLive key={task.id} sessionId={sessionId} task={task} compact={compact} />
-          ))}
+          {singleLayer
+            ? endedList
+            : liveTasks.map((task) => (
+                <TaskLive key={task.id} sessionId={sessionId} task={task} compact={compact} />
+              ))}
         </BoardSection>
       )
     }
@@ -510,6 +534,7 @@ export function BoardContent({
     if (id === 'status') {
       const { visible, folded, liveCount, attentionCount, backlogCount, settledCount } =
         statusPartition
+      const singleLayer = visible.length === 0 && folded.length > 0
       const drawerOpen = isDrawerOpen(id)
       const rollupParts: ReactNode[] = []
       if (liveCount > 0) rollupParts.push(t('section.rollupLive', { count: liveCount }))
@@ -524,82 +549,99 @@ export function BoardContent({
       if (rollupParts.length === 0 && settledCount > 0) {
         rollupParts.push(t('section.rollupSettled', { count: settledCount }))
       }
+      const foldedList =
+        folded.length > 0 ? (
+          <>
+            {folded.map((entry) => (
+              <BoardStatusRow key={entry.key} sessionId={sessionId} hostId={hostId} entry={entry} />
+            ))}
+          </>
+        ) : undefined
       return (
         <BoardSection
           key={id}
           id={id}
           index={index}
           title={t('sections.status')}
-          open={open}
-          onToggleOpen={() => toggleBoardSection(id)}
+          open={singleLayer ? isSingleLayerOpen(id) : open}
+          onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={joinRollup(rollupParts)}
-          rollupDot={attentionCount > 0 ? 'live' : liveCount > 0 ? 'green' : null}
-          remainingCount={folded.length}
-          remainingHasFailure={statusPartition.foldedHasAttention}
-          drawerOpen={drawerOpen}
-          onToggleDrawer={() => toggleDrawer(id)}
+          rollupDot={
+            attentionCount > 0
+              ? 'live'
+              : liveCount > 0
+                ? 'green'
+                : statusPartition.foldedHasAttention
+                  ? 'danger'
+                  : null
+          }
+          remainingCount={singleLayer ? 0 : folded.length}
+          remainingHasFailure={singleLayer ? false : statusPartition.foldedHasAttention}
+          moreLabel={t('section.moreArchived')}
+          drawerOpen={singleLayer ? false : drawerOpen}
+          onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
           sectionRef={setSectionRef}
           sortableDisabled={visibleSections.length <= 1}
-          drawerContent={
-            folded.length > 0 ? (
-              <>
-                {folded.map((entry) => (
-                  <BoardStatusRow
-                    key={entry.key}
-                    sessionId={sessionId}
-                    hostId={hostId}
-                    entry={entry}
-                  />
-                ))}
-              </>
-            ) : undefined
-          }
+          drawerContent={singleLayer ? undefined : foldedList}
         >
-          {visible.map((entry) => (
-            <BoardStatusRow key={entry.key} sessionId={sessionId} hostId={hostId} entry={entry} />
-          ))}
+          {singleLayer
+            ? foldedList
+            : visible.map((entry) => (
+                <BoardStatusRow
+                  key={entry.key}
+                  sessionId={sessionId}
+                  hostId={hostId}
+                  entry={entry}
+                />
+              ))}
         </BoardSection>
       )
     }
 
+    const singleArtifacts = visibleArtifacts.length === 0 && foldedArtifacts.length > 0
     const drawerOpen = isDrawerOpen('artifacts')
+    const foldedArtifactList =
+      foldedArtifacts.length > 0 ? (
+        <>
+          {foldedArtifacts.map((artifact) => (
+            <ArtifactRow
+              key={artifact.artifactId}
+              sessionId={sessionId}
+              entryId={artifact.entryId}
+              artifactId={artifact.artifactId}
+            />
+          ))}
+        </>
+      ) : undefined
     return (
       <BoardSection
         key={id}
         id={id}
         index={index}
         title={t('sections.artifacts')}
-        open={open}
-        onToggleOpen={() => toggleBoardSection(id)}
+        open={singleArtifacts ? isSingleLayerOpen('artifacts') : open}
+        onToggleOpen={() =>
+          singleArtifacts ? toggleSingleLayer('artifacts') : toggleBoardSection(id)
+        }
         rollup={t('section.rollupArtifacts', { count: artifacts.length })}
-        remainingCount={foldedArtifacts.length}
-        drawerOpen={drawerOpen}
-        onToggleDrawer={() => toggleDrawer('artifacts')}
+        remainingCount={singleArtifacts ? 0 : foldedArtifacts.length}
+        moreLabel={t('section.moreArtifacts')}
+        drawerOpen={singleArtifacts ? false : drawerOpen}
+        onToggleDrawer={singleArtifacts ? undefined : () => toggleDrawer('artifacts')}
         sectionRef={setSectionRef}
         sortableDisabled={visibleSections.length <= 1}
-        drawerContent={
-          foldedArtifacts.length > 0 ? (
-            <>
-              {foldedArtifacts.map((artifact) => (
-                <ArtifactRow
-                  key={artifact.artifactId}
-                  sessionId={sessionId}
-                  entryId={artifact.entryId}
-                  artifactId={artifact.artifactId}
-                />
-              ))}
-            </>
-          ) : undefined
-        }
+        drawerContent={singleArtifacts ? undefined : foldedArtifactList}
       >
-        {visibleArtifacts.map((artifact) => (
-          <ArtifactRow
-            key={artifact.artifactId}
-            sessionId={sessionId}
-            entryId={artifact.entryId}
-            artifactId={artifact.artifactId}
-          />
-        ))}
+        {singleArtifacts
+          ? foldedArtifactList
+          : visibleArtifacts.map((artifact) => (
+              <ArtifactRow
+                key={artifact.artifactId}
+                sessionId={sessionId}
+                entryId={artifact.entryId}
+                artifactId={artifact.artifactId}
+              />
+            ))}
       </BoardSection>
     )
   }

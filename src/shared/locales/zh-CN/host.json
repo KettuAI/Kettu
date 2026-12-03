@@ -17,6 +17,11 @@
     "noBackgroundTasks": "{{agent}} 不提供后台任务",
     "noBackgroundTask": "这个后台任务不在会话中",
     "backgroundTaskEnded": "这个后台任务已结束",
+    "backgroundTaskNotStoppable": "{{agent}} 暂不支持直接停止这个后台任务",
+    "noBackgroundTaskOutput": "{{agent}} 暂不支持读取这个后台任务的输出",
+    "backgroundTaskProcessMissing": "未在智能体进程树中找到该后台进程，可能已退出或运行在独立进程中",
+    "backgroundTaskProcessAmbiguous": "找到多个匹配该命令的后台进程，为避免误杀未自动终止",
+    "backgroundTaskStoppedByUser": "已由用户在看板中停止",
     "side": {
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",

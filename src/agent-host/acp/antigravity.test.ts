@@ -32,7 +32,7 @@ import {
 } from '../connection'
 import { isOutOfCredit } from '../out-of-credit'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { AcpConnection, inProcessTransport } from './connection'
+import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
 import type { AgyStore } from './agy-subagents'
@@ -52,6 +52,7 @@ function connect(
   tiers: (typeof TIER | null)[] = [],
   declared = true,
   stopReason: 'end_turn' | 'cancelled' = 'end_turn',
+  extra: Partial<AcpOptions> = {},
 ) {
   const prompted: string[] = []
   const opened: { method: string; meta: unknown }[] = []
@@ -112,6 +113,7 @@ function connect(
     ...hooks,
     agentId: 'antigravity',
     name: 'Google Antigravity',
+    ...extra,
   })
   return { connection, prompted, closed, accounts, signIns, configs, opened }
 }
@@ -1840,6 +1842,8 @@ describe("agy's commands that outlive their turn", () => {
         endedAt: null,
         summary: null,
         entryId: 't:call-1',
+        stopCapability: 'process_tree',
+        outputReadable: false,
       },
     ])
     expect(thread.last('backgroundRunning')).toMatchObject({ running: true, listed: false })
@@ -4452,6 +4456,107 @@ describe("agy's steered /compact and error notices", () => {
     // When real agent output follows an error notice, the turn completes normally.
     const recovered = await connection.prompt(sessionId, text('retry'))
     expect(recovered.stopReason).toBe('end_turn')
+    connection.close()
+  })
+
+  it('stops a carried agy background command via host process tree and refreshes board tasks', async () => {
+    const now = Date.now()
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alive = new Set([900, 901])
+    const rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 901,
+        ppid: 900,
+        pgid: 900,
+        startedAt: now,
+        command: '/bin/zsh -c pnpm dev --port 5173',
+      },
+    ]
+
+    const { connection } = connect(
+      '1.5.18',
+      async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-dev-1',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'pnpm dev --port 5173',
+              toolSummary: 'Dev server',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        platform: 'darwin',
+        process: { pid: 900, startedAt: now - 30_000 },
+        processControl: {
+          platform: 'darwin',
+          list: async () => rows,
+          listWithCommand: async () => rows,
+          kill: (target, signal) => {
+            signals.push({ target, signal })
+            if (signal === 0) {
+              if (!alive.has(target)) {
+                throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+              }
+              return
+            }
+            alive.delete(target)
+          },
+          taskkill: async () => {},
+          delay: async () => {},
+        },
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const effects: MapperEffect[] = []
+    connection.register(sessionId, {
+      ...base.target,
+      apply: (output) => {
+        effects.push(...output.effects)
+        base.target.apply(output)
+      },
+    })
+
+    await connection.prompt(sessionId, text('start dev server'))
+    const beforeTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    expect(beforeTasks?.tasks).toMatchObject([
+      {
+        id: 'bg-dev-1',
+        status: 'running',
+        stopCapability: 'process_tree',
+        outputReadable: false,
+      },
+    ])
+
+    await connection.stopTask!(sessionId, 'bg-dev-1')
+    expect(signals).toContainEqual({ target: 901, signal: 'SIGTERM' })
+    expect(signals.some((entry) => entry.target === -900 || entry.target === 900)).toBe(false)
+
+    const afterTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    expect(afterTasks?.tasks).toMatchObject([
+      {
+        id: 'bg-dev-1',
+        status: 'stopped',
+      },
+    ])
     connection.close()
   })
 })

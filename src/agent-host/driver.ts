@@ -10,6 +10,7 @@ import type { ConfigOption } from '@shared/thread'
 import type { AgentDefinition, LaunchSpec } from './catalog'
 import type { AgentConnection, ConnectionHooks } from './connection'
 import type { Env } from './find-command'
+import type { ProcessId } from './process-tree'
 
 /** A launched agent's process stdio, which the driver frames as its protocol does. */
 export interface StdioTransport {
@@ -48,6 +49,10 @@ export interface DriverContext {
    * without the flag read it as their home folder, and Kettu reads the harness's files there.
    */
   home?: string
+  /** 宿主操作系统平台，便于驱动执行与平台相关的进程控制。 */
+  platform?: Platform
+  /** 启动该智能体主进程时的 PID 与启动时间戳，用于定向终止其后台子进程。 */
+  process?: ProcessId
 }
 
 export interface StoredConfig {

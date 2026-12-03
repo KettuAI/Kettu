@@ -4558,6 +4558,8 @@ describe('background tasks', () => {
         startedAt: started,
         endedAt: started + 10_000,
         summary: 'Background command "Sleep" completed (exit code 0)',
+        stopCapability: 'native',
+        outputReadable: true,
       },
     ])
     query.finish()

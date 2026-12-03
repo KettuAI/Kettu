@@ -6,7 +6,7 @@ import { FolderConnections } from '../folder-connections'
 import { DualAcpConnection } from './negotiate'
 
 function connect(transport: AgentTransport, context: DriverContext): DualAcpConnection {
-  const { def, hooks, spec, env, home } = context
+  const { def, hooks, spec, env, home, platform, process } = context
   return DualAcpConnection.connect(transport, {
     ...hooks,
     agentId: def.id,
@@ -15,6 +15,8 @@ function connect(transport: AgentTransport, context: DriverContext): DualAcpConn
     ...(spec ? { spec } : {}),
     ...(env ? { env } : {}),
     ...(home ? { home } : {}),
+    ...(platform ? { platform } : {}),
+    ...(process ? { process } : {}),
   })
 }
 
@@ -32,6 +34,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
     return new FolderConnections({
       make: (held) => {
         const env = held ? { ...context.env, ...off } : context.env
+        const startedAt = Date.now()
         const child = context.spawn({
           command: context.spec.command,
           args: context.spec.args,
@@ -42,6 +45,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
           {
             ...context,
             env,
+            ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
           },
         )
       },

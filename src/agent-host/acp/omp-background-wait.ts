@@ -197,6 +197,8 @@ function toTaskView(job: TrackedAsyncJob): BackgroundTaskView {
     endedAt: job.endedAt,
     summary: job.summary,
     entryId: `t:${job.toolCallId}`,
+    stopCapability: 'none',
+    outputReadable: false,
   }
 }
 

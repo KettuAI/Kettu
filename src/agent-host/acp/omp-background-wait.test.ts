@@ -212,6 +212,8 @@ describe('OmpBackgroundWait', () => {
             endedAt: null,
             summary: null,
             entryId: 't:tc-bash',
+            stopCapability: 'none',
+            outputReadable: false,
           },
         ],
       },
