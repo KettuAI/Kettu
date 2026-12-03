@@ -12,11 +12,20 @@ import {
 } from '@univerjs/presets'
 import type { FRange, FWorkbook, FWorksheet } from '@univerjs/preset-sheets-core'
 import {
+  cellName,
+  chartData,
   parseCell,
   parseRange,
   rangeName,
+  CHART_HEIGHT,
+  CHART_WIDTH,
   SHEET_BORDER_COLOR,
+  SHEET_LIMITS,
+  type CellAt,
   type CellRange,
+  type ChartData,
+  type ChartType,
+  type SheetChart,
   type Workbook,
 } from '@shared/artifact-sheet'
 import type {
@@ -43,6 +52,14 @@ export interface GridEvents {
   released: () => void
 }
 
+/** A chart where it shows: its place in the page, in CSS pixels, and what it draws. */
+export interface ShownChart {
+  index: number
+  chart: SheetChart
+  box: { x: number; y: number; width: number; height: number }
+  data: ChartData | null
+}
+
 type Api = FUniver
 
 /** The font the grid gives cells that name none: the interface face. */
@@ -57,6 +74,10 @@ export class Grid {
   private title: string | undefined
   private loading = 0
   private highlights: IDisposable[] = []
+  /** Each sheet's charts by its id, which the grid keeps no record of. */
+  private charts = new Map<string, SheetChart[]>()
+  /** Who redraws what lies over the grid when it scrolls, switches sheet or recalculates. */
+  private readonly watchers = new Set<() => void>()
   private readonly listeners: IDisposable[] = []
 
   private constructor(
@@ -108,19 +129,37 @@ export class Grid {
       const name = (api.Event as unknown as Record<string, string>)[event]
       if (name) this.listeners.push(api.addEvent(name as never, fn as never))
     }
-    on('Scroll', () => this.events.moved())
+    on('Scroll', () => {
+      this.events.moved()
+      this.notify()
+    })
     on('SelectionChanged', () => this.events.moved())
-    on('ActiveSheetChanged', () => this.events.moved())
+    on('ActiveSheetChanged', () => {
+      this.events.moved()
+      this.notify()
+    })
     on('CellPointerUp', () => this.events.released())
     this.listeners.push(
       api.addEvent(api.Event.CommandExecuted, (command) => {
         if (this.loading > 0 || !this.book) return
+        // The formula engine's results may change what charts draw.
+        if (command.type === CommandType.MUTATION) this.notify()
         // Commands are what a person does; selections are operations and the formula engine's
         // results mutations.
         if (command.type !== CommandType.COMMAND) return
         this.events.edited()
       }),
     )
+  }
+
+  /** Calls `fn` when what lies over the grid should be drawn again; returns the stop. */
+  watch(fn: () => void): () => void {
+    this.watchers.add(fn)
+    return () => this.watchers.delete(fn)
+  }
+
+  private notify(): void {
+    for (const fn of this.watchers) fn()
   }
 
   /** Shows `book`, at the sheet and selection given, in place of what was shown. */
@@ -131,8 +170,12 @@ export class Grid {
       this.clearHighlights()
       this.book?.dispose()
       this.book = this.api.createWorkbook(univerData(book, this.face)) as FWorkbook
+      this.charts = new Map(
+        book.sheets.flatMap((s, i) => (s.charts?.length ? [[sheetId(i), s.charts] as const] : [])),
+      )
       this.showSheet(sheet)
       if (keep?.selection) this.select(keep.selection, false)
+      this.notify()
     } finally {
       // The engine settles what the load set off before edits count again.
       setTimeout(() => this.loading--, 0)
@@ -155,7 +198,7 @@ export class Grid {
 
   /** The workbook as the grid holds it now. */
   snapshot(): Workbook | null {
-    return this.book ? workbookOf(this.book.save(), this.title, this.face) : null
+    return this.book ? workbookOf(this.book.save(), this.title, this.face, this.charts) : null
   }
 
   sheetNames(): string[] {
@@ -176,6 +219,7 @@ export class Grid {
     const target = sheets[Math.min(Math.max(0, index), sheets.length - 1)]
     if (target && target.getSheetId() !== this.sheet()?.getSheetId()) {
       this.book?.setActiveSheet(target)
+      this.notify()
     }
   }
 
@@ -190,6 +234,86 @@ export class Grid {
     book.insertSheet(`Sheet${n}`)
     this.showSheet(shown)
     return this.sheetNames().length - 1
+  }
+
+  /** The charts of the sheet shown and where each lies in the page, whether in view or not. */
+  shownCharts(): ShownChart[] {
+    const sheet = this.sheet()
+    if (!sheet) return []
+    const charts = this.charts.get(sheet.getSheetId()) ?? []
+    return charts.flatMap((chart, index) => {
+      const at = parseCell(chart.at)
+      if (!at) return []
+      const rect = (
+        sheet.getRange(at.row, at.col) as unknown as { getCellRect(): DOMRect }
+      ).getCellRect()
+      const data = chartData(chart, (cell) => this.valueAt(sheet, cell))
+      return [
+        {
+          index,
+          chart,
+          box: {
+            x: rect.left,
+            y: rect.top,
+            width: chart.width ?? CHART_WIDTH,
+            height: chart.height ?? CHART_HEIGHT,
+          },
+          data,
+        },
+      ]
+    })
+  }
+
+  private valueAt(sheet: FWorksheet, at: CellAt): string | number | boolean | null {
+    const value = sheet.getRange(at.row, at.col).getValue()
+    if (value === null || value === undefined) return null
+    return typeof value === 'number' || typeof value === 'boolean' ? value : String(value)
+  }
+
+  /** Adds a chart of the selection to the sheet shown, beside it; false when none fits. */
+  addChart(type: ChartType): boolean {
+    const sheet = this.sheet()
+    const range = this.book?.getActiveRange()?.getRange()
+    if (!sheet || !range) return false
+    const id = sheet.getSheetId()
+    const charts = this.charts.get(id) ?? []
+    if (charts.length >= SHEET_LIMITS.charts) return false
+    let data: CellRange = {
+      r1: range.startRow,
+      c1: range.startColumn,
+      r2: range.endRow,
+      c2: range.endColumn,
+    }
+    // One cell picked charts the block of filled cells around it.
+    if (data.r1 === data.r2 && data.c1 === data.c2) {
+      const lastRow = sheet.getLastRow()
+      const lastColumn = sheet.getLastColumn()
+      if (lastRow < 1 || lastColumn < 1) return false
+      data = { r1: 0, c1: 0, r2: lastRow, c2: lastColumn }
+    }
+    if (data.r1 === data.r2 || data.c1 === data.c2) return false
+    const chart: SheetChart = {
+      type,
+      data: rangeName(data),
+      at: cellName({ row: data.r1, col: Math.min(data.c2 + 2, SHEET_LIMITS.columns - 1) }),
+    }
+    this.charts.set(id, [...charts, chart])
+    this.notify()
+    this.events.edited()
+    return true
+  }
+
+  /** Takes a chart off the sheet shown. */
+  removeChart(index: number): void {
+    const id = this.sheet()?.getSheetId()
+    const charts = id ? this.charts.get(id) : undefined
+    if (!id || !charts?.[index]) return
+    this.charts.set(
+      id,
+      charts.filter((_, i) => i !== index),
+    )
+    this.notify()
+    this.events.edited()
   }
 
   /** Selects a range and brings it into view. */
@@ -381,6 +505,13 @@ export class Grid {
         return
       case 'filter':
         this.toggleFilter()
+        return
+      case 'chart-column':
+      case 'chart-bar':
+      case 'chart-line':
+      case 'chart-area':
+      case 'chart-pie':
+        this.addChart(format.slice(6) as ChartType)
         return
       case 'sort-asc':
       case 'sort-desc': {

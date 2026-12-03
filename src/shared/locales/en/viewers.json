@@ -84,5 +84,8 @@
     "exit": "Esc to exit",
     "editHint": "Click text on the slide to change it.",
     "selected": "Selected on the slide: arrow keys move it, Enter edits its text, Esc lets go"
+  },
+  "sheet": {
+    "removeChart": "Remove chart"
   }
 }

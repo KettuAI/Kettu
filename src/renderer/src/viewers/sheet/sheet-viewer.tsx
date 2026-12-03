@@ -3,8 +3,11 @@
 // of its own, read only. A print lays every sheet out as a table.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
+  chartLegend,
   parseWorkbook,
   resolveCells,
   sameWorkbook,
@@ -20,7 +23,9 @@ import { cn } from '@renderer/lib/utils'
 import { markReady } from '../common/boot'
 import { useContent } from '../common/use-content'
 import { useSource, type Loaded } from '../common/use-source'
-import { Grid } from './grid'
+import { SheetChartView } from './chart'
+import { Grid, type ShownChart } from './grid'
+import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './univer-data'
 import { report, useDrive, type BookAsk } from './use-drive'
 
 /** How long edits rest before they are saved as a version. */
@@ -120,6 +125,89 @@ function useGrid(
   }, [container, events])
   useEffect(() => grid?.setDark(dark), [grid, dark])
   return grid
+}
+
+/** The charts of the sheet shown, laid over the grid where they sit and moved as it scrolls. */
+function ChartLayer({
+  grid,
+  container,
+  editable,
+}: {
+  grid: Grid | null
+  container: React.RefObject<HTMLDivElement | null>
+  editable: boolean
+}) {
+  const { t } = useTranslation('viewers')
+  const [charts, setCharts] = useState<{ list: ShownChart[]; left: number; top: number }>({
+    list: [],
+    left: 0,
+    top: 0,
+  })
+  useEffect(() => {
+    if (!grid) return
+    let frame = 0
+    const read = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const box = container.current?.getBoundingClientRect()
+        setCharts({ list: grid.shownCharts(), left: box?.left ?? 0, top: box?.top ?? 0 })
+      })
+    }
+    read()
+    const stop = grid.watch(read)
+    window.addEventListener('resize', read)
+    return () => {
+      stop()
+      cancelAnimationFrame(frame)
+      window.removeEventListener('resize', read)
+    }
+  }, [grid, container])
+  if (charts.list.length === 0) return null
+  // The grid scrolls on its own canvas, so a wheel over a chart is handed to it.
+  const onWheel = (event: React.WheelEvent) => {
+    const canvas = document
+      .elementsFromPoint(event.clientX, event.clientY)
+      .find((el) => el instanceof HTMLCanvasElement)
+    canvas?.dispatchEvent(new WheelEvent('wheel', event.nativeEvent))
+  }
+  return (
+    <div className="sheet-charts" style={{ top: COLUMN_HEADER_HEIGHT, left: ROW_HEADER_WIDTH }}>
+      {charts.list.map(({ index, chart, box, data }) => (
+        <figure
+          key={`${index}:${chart.at}:${chart.type}`}
+          className="sheet-chart"
+          style={{
+            transform: `translate(${box.x - charts.left - ROW_HEADER_WIDTH}px, ${box.y - charts.top - COLUMN_HEADER_HEIGHT}px)`,
+            width: box.width,
+            height: box.height,
+          }}
+          onWheel={onWheel}
+        >
+          {data && (
+            <SheetChartView
+              type={chart.type}
+              title={chart.title}
+              legend={chartLegend(chart, data.series.length)}
+              data={data}
+              width={box.width}
+              height={box.height}
+            />
+          )}
+          {editable && (
+            <button
+              type="button"
+              className="sheet-chart__remove"
+              aria-label={t('sheet.removeChart')}
+              title={t('sheet.removeChart')}
+              onClick={() => grid?.removeChart(index)}
+            >
+              <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={1.9} />
+            </button>
+          )}
+        </figure>
+      ))}
+    </div>
+  )
 }
 
 /** The tint of a changed cell: the theme's own blue, faint, resolved since the grid draws on a canvas. */
@@ -342,6 +430,11 @@ function DrivenBook({
   return (
     <div className="relative h-full">
       <div ref={container} className="sheet-grid absolute inset-0" />
+      <ChartLayer
+        grid={grid}
+        container={container}
+        editable={state.mode === 'edit' && source.loaded?.version === source.head}
+      />
       {source.failed && <Problem reason={null} />}
       {parsed === 'invalid' && <Problem reason={null} />}
       {!grid && !source.failed && <Loading />}
@@ -378,6 +471,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
           ref={container}
           className={cn('sheet-grid absolute inset-0', view === 'thumbnail' && 'sheet-grid--still')}
         />
+        <ChartLayer grid={grid} container={container} editable={false} />
         {(!grid || !book) && <Loading />}
       </div>
       {view === 'normal' && book && book.sheets.length > 1 && (

@@ -74,6 +74,11 @@ export const BOOK_FORMATS = [
   'sort-asc',
   'sort-desc',
   'filter',
+  'chart-column',
+  'chart-bar',
+  'chart-line',
+  'chart-area',
+  'chart-pie',
 ] as const
 export type BookFormat = (typeof BOOK_FORMATS)[number]
 

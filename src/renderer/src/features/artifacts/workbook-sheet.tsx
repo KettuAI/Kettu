@@ -3,6 +3,7 @@ import {
   Add01Icon,
   ArrowExpandIcon,
   BorderAll02Icon,
+  ChartColumnIcon,
   Clock01Icon,
   Comment01Icon,
   FilterIcon,
@@ -768,6 +769,9 @@ function BookDock({
   const borderItems: MenuItem[] = (
     ['border-all', 'border-outer', 'border-bottom', 'border-none'] as const
   ).map((f) => ({ label: t(`sheet.border.${f}`), onSelect: () => onFormat(f) }))
+  const chartItems: MenuItem[] = (
+    ['chart-column', 'chart-bar', 'chart-line', 'chart-area', 'chart-pie'] as const
+  ).map((f) => ({ label: t(`sheet.chart.${f}`), onSelect: () => onFormat(f) }))
   const menu = (
     label: string,
     icon: Parameters<typeof Icon>[0]['icon'],
@@ -844,6 +848,7 @@ function BookDock({
       { label: t('sheet.merge'), onSelect: () => onFormat('merge') },
       { label: t('sheet.sortAsc'), divider: true, onSelect: () => onFormat('sort-asc') },
       { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
+      ...chartItems.map((item, i) => (i === 0 ? { ...item, divider: true } : item)),
     ]
     return (
       <ViewerSlot slot="dock">
@@ -884,6 +889,7 @@ function BookDock({
         { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
       ])}
       <DockButton label={t('sheet.filter')} icon={FilterIcon} onClick={() => onFormat('filter')} />
+      {menu(t('sheet.chart.label'), ChartColumnIcon, chartItems)}
       <DockRule />
       {comment}
       {askButton}
