@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { MediaGrant } from '@shared/media'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { cn } from '@renderer/lib/utils'
+import type { ImageDimension } from '../markdown/local-images'
 import { FRAME, FrameCaption, FrameRing, MEDIA_MAX_WIDTH } from './frame'
 import { imageSurface } from './surface'
 
@@ -21,6 +22,7 @@ export function LocalImage({
   alt,
   grant,
   viewerKey,
+  maxWidth,
   maxHeight = MAX_HEIGHT,
   onOpen,
   onFailed,
@@ -29,6 +31,7 @@ export function LocalImage({
   alt: string
   grant: MediaGrant
   viewerKey: string
+  maxWidth?: ImageDimension | null
   maxHeight?: number
   onOpen: (from: HTMLElement) => void
   onFailed: () => void
@@ -38,18 +41,24 @@ export function LocalImage({
   const loaded = natural !== null
   const surface = imageSurface({ path: name, mimeType: grant.mimeType })
   const known = grant.width && grant.height ? { width: grant.width, height: grant.height } : null
+  const boundedHeight = Math.min(maxHeight, MAX_HEIGHT)
   // An SVG's own size is in CSS pixels, not the picture's, so it gives none.
   const pixels = known ?? (surface === 'checker' ? natural : null)
   const caption = [alt || name, pixels && t('media.pixels', pixels)].filter(Boolean).join(' · ')
+  const widthLimits = known
+    ? [
+        '100%',
+        `${MEDIA_MAX_WIDTH}px`,
+        `${known.width}px`,
+        `${(boundedHeight * known.width) / known.height}px`,
+        ...(maxWidth ? [maxWidth.css] : []),
+      ]
+    : maxWidth
+      ? ['100%', `${MEDIA_MAX_WIDTH}px`, maxWidth.css]
+      : null
   return (
     <span
-      style={
-        known
-          ? {
-              width: `min(100%, ${MEDIA_MAX_WIDTH}px, ${known.width}px, ${(maxHeight * known.width) / known.height}px)`,
-            }
-          : undefined
-      }
+      style={widthLimits ? { width: `min(${widthLimits.join(', ')})` } : undefined}
       className="mr-1.5 inline-flex max-w-[min(100%,600px)] flex-col align-top"
     >
       <button
@@ -80,7 +89,7 @@ export function LocalImage({
             setNatural({ width, height })
           }}
           onError={onFailed}
-          style={known ? undefined : { maxHeight }}
+          style={known ? undefined : { maxHeight: boundedHeight }}
           className={cn(
             'block',
             surface === 'canvas' ? 'bg-canvas' : 'bg-card checkerboard',

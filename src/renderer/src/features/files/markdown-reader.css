@@ -2,3 +2,35 @@
 .kd-prose img:not([src]) {
   display: none;
 }
+
+/* Safe local HTML <img> blocks respect alignment and wrap cleanly without overflowing. */
+.kd-prose div[data-raw][data-drawn][data-html-images] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  margin: 8px 0 1em;
+}
+.kd-prose div[data-raw][data-drawn][data-html-images][data-align='left'] {
+  justify-content: flex-start;
+}
+.kd-prose div[data-raw][data-drawn][data-html-images][data-align='right'] {
+  justify-content: flex-end;
+}
+.kd-prose div[data-raw][data-drawn][data-html-images]:not(:has(img[src])) {
+  display: none;
+}
+.kd-prose div[data-raw][data-drawn][data-html-images] > a {
+  max-width: 100%;
+  margin: 0;
+}
+.kd-prose div[data-raw][data-drawn][data-html-images] img {
+  display: block;
+  margin: 0;
+}
+.kd-prose img[data-inline-html-image] {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
+}

@@ -14,6 +14,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import type { ImageDimension } from '../markdown/local-images'
 import { VIDEO_BOX } from './boxes'
 import { FileCard, FileCardButton, MediaFileCard } from './file-card'
 import { MEDIA_MAX_WIDTH } from './frame'
@@ -37,12 +38,15 @@ export function LocalMedia({
   origin,
   known,
   alt = '',
+  imageWidth,
   imageHeight,
 }: {
   path: string
   origin: MediaOrigin
   known?: Shown
   alt?: string
+  /** Requested width hint from HTML `<img>` attributes, still bounded by the reply column. */
+  imageWidth?: ImageDimension | null
   /** The tallest an image shows, when not as in a reply. */
   imageHeight?: number
 }) {
@@ -105,6 +109,7 @@ export function LocalMedia({
         alt={alt}
         grant={grant}
         viewerKey={media.viewerKey}
+        maxWidth={imageWidth}
         maxHeight={imageHeight}
         onOpen={(from) => media.open(from, alt)}
         onFailed={() => media.failed(grant, null)}

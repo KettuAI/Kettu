@@ -19,7 +19,7 @@ import type { JSONContent } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
 import { useTranslation } from 'react-i18next'
 import { markdownBlocks } from '@shared/artifact-document'
-import { mediaKindOfName } from '@shared/media'
+import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { handleSessionLinkClick } from '@renderer/features/session/open-link'
@@ -38,17 +38,21 @@ import {
 } from '@renderer/viewers/document/schema'
 import { previewImagePath, type PreviewFile } from './file-refs'
 import { spanLines, type FilePassage } from './file-quote'
+import {
+  buildHtmlImageBlock,
+  collectReaderImages,
+  isStandaloneHtmlImages,
+  replaceInlineHtmlImages,
+  syncGrantedHtmlImages,
+} from './markdown-reader-html-images'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
 const codec = new DocumentCodec()
 
+const NO_GRANTS: ReadonlyMap<string, MediaGrant> = new Map()
+
 /** Blocks kept as written that are never drawn as what they say. */
-const RAW_HIDDEN = new Set([
-  'HTMLBlock',
-  'CommentBlock',
-  'ProcessingInstructionBlock',
-  'LinkReference',
-])
+const RAW_HIDDEN = new Set(['CommentBlock', 'ProcessingInstructionBlock', 'LinkReference'])
 
 const SVG = 'http://www.w3.org/2000/svg'
 
@@ -115,22 +119,14 @@ function drawDiagram(code: string, into: HTMLElement): void {
 
 const theme = () => document.documentElement.dataset.theme ?? 'light'
 
-/** Every image's address in `content`, in order. */
-function imagesOf(content: JSONContent, out: string[] = []): string[] {
-  if (content.type === 'image' && typeof content.attrs?.src === 'string')
-    out.push(content.attrs.src)
-  for (const child of content.content ?? []) imagesOf(child, out)
-  return out
-}
-
 /**
  * `content` with each image's address swapped for the one the project's file was granted, and
  * none for any other, so an image never loads from beside the page or from the network.
  */
-function withImages(content: JSONContent, granted: ReadonlyMap<string, string>): JSONContent {
+function withImages(content: JSONContent, granted: ReadonlyMap<string, MediaGrant>): JSONContent {
   if (content.type === 'image') {
     const src = typeof content.attrs?.src === 'string' ? content.attrs.src : ''
-    return { ...content, attrs: { ...content.attrs, src: granted.get(src) ?? null } }
+    return { ...content, attrs: { ...content.attrs, src: granted.get(src)?.url ?? null } }
   }
   if (!content.content) return content
   return { ...content, content: content.content.map((child) => withImages(child, granted)) }
@@ -138,7 +134,7 @@ function withImages(content: JSONContent, granted: ReadonlyMap<string, string>):
 
 /** The images of the file `preview` names, read from its project as the pane reads its files. */
 function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
-  const [granted, setGranted] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [granted, setGranted] = useState<ReadonlyMap<string, MediaGrant>>(() => new Map())
   const key = sources.join('\0')
   useEffect(() => {
     if (!preview || !key) return
@@ -149,8 +145,8 @@ function useGrantedImages(sources: readonly string[], preview: PreviewFile | nul
       host('files.read', { projectPath: preview.projectPath, path }).then(
         (content) => {
           if (!current || content.kind !== 'media' || content.grant.kind !== 'image') return
-          const url = content.grant.url
-          setGranted((was) => new Map(was).set(written, url))
+          const grant = content.grant
+          setGranted((was) => new Map(was).set(written, grant))
         },
         () => {},
       )
@@ -221,7 +217,7 @@ export default function MarkdownReader({
   const read = useMemo(() => codec.read(text), [text])
   const spans = useMemo(() => blockSpans(text), [text])
   const granted = useGrantedImages(
-    useMemo(() => imagesOf(read.content), [read]),
+    useMemo(() => collectReaderImages(read.content), [read]),
     preview,
   )
   const content = useMemo(() => withImages(read.content, granted), [read, granted])
@@ -236,13 +232,16 @@ export default function MarkdownReader({
           ]),
         ),
         drawRaw: (source, kind) => {
-          // Raw HTML is not shown; any other block the reader cannot hold is drawn as read.
+          // Raw HTML stays hidden except for safe local <img> elements loaded from the project.
+          if (kind === 'HTMLBlock') return buildHtmlImageBlock(source, NO_GRANTS)
           if (RAW_HIDDEN.has(kind)) return null
+          if (isStandaloneHtmlImages(source)) return buildHtmlImageBlock(source, NO_GRANTS)
           try {
             const schema = codec.schema
             const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
             const dom = document.createElement('div')
             dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+            replaceInlineHtmlImages(dom, NO_GRANTS)
             return dom
           } catch {
             return null
@@ -266,9 +265,13 @@ export default function MarkdownReader({
     [extensions],
   )
   useEffect(() => {
-    if (editor.isDestroyed) return
-    editor.commands.setContent(content, { emitUpdate: false })
-  }, [editor, content])
+    if (!editor.isDestroyed) {
+      editor.commands.setContent(content, { emitUpdate: false })
+    }
+    if (page.current) {
+      syncGrantedHtmlImages(page.current, granted)
+    }
+  }, [editor, content, granted])
 
   // Diagrams are drawn in the theme's colors, so a new theme draws them again.
   useEffect(() => {
