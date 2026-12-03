@@ -127,6 +127,49 @@ it('pauses reports at the limit the settings set, and says so once', async () =>
   expect(window.thread(callerId).session.queue).toEqual([])
 })
 
+it('reports whether deliverBotReport queued or dropped a report at the limit or after archiving', async () => {
+  const host = await startTestHost({ startedSessions: { working: 3, daily: 10, reports: 1 } })
+  hosts.push(host)
+  const window = host.connect()
+  const { id: sessionId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+
+  const from = {
+    sessionId: 'child-1',
+    title: 'Project work',
+    ended: { agent: 'Ops Bot', stopReason: 'end_turn' as const, completedAt: Date.now() },
+  }
+  await expect(host.host.sessions.deliverBotReport(sessionId, 'First report', from)).resolves.toBe(
+    true,
+  )
+  await window.untilEntry(sessionId, isReport)
+  await window.untilStatus(sessionId, 'ready')
+
+  // Second report crosses the reports=1 limit (posts notice and drops); third stays dropped.
+  await expect(host.host.sessions.deliverBotReport(sessionId, 'Second report', from)).resolves.toBe(
+    false,
+  )
+  await expect(host.host.sessions.deliverBotReport(sessionId, 'Third report', from)).resolves.toBe(
+    false,
+  )
+
+  // Archiving a fresh session also causes deliverBotReport to drop and return false.
+  const { id: archivedId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(archivedId)
+  await window.untilStatus(archivedId, 'ready')
+  await host.host.sessions.archive(archivedId, true)
+  await expect(
+    host.host.sessions.deliverBotReport(archivedId, 'After archive', from),
+  ).resolves.toBe(false)
+})
+
 describe('turnRoundOf', () => {
   const user = (
     id: string,

@@ -5252,3 +5252,448 @@ describe('BotManager disposal and teardown (#3725)', () => {
     }
   })
 })
+
+describe('Bot folder work restart and dropped report guards (#3753)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let clock: number
+  let workStates: Map<string, BotWorkSessionState>
+  let channelReplies: Array<{ event: string; payload: unknown }>
+  const managers: BotManager[] = []
+
+  function makeManager(): BotManager {
+    const bridge: BotSessionBridge = {
+      ...sessions.bridge,
+      workState: (sessionId) => workStates.get(sessionId) ?? null,
+    }
+    const made = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: bridge,
+      channelPlugins: {
+        installedChannels: () => [
+          {
+            channelKey: 'plugin:chat:main',
+            pluginId: 'chat',
+            pluginName: 'Chat',
+            pluginTitle: 'Chat',
+            pluginIcon: null,
+            channel: {
+              id: 'main',
+              title: { en: 'Chat' },
+              shortLabel: 'CH',
+            },
+            permissions: [],
+            missingRequiredSettings: [],
+          },
+        ],
+        deliver: async (_pluginId, _trigger, event, payload) => {
+          if (event === 'botChannel.reply') channelReplies.push({ event, payload })
+        },
+        hook: async () => [],
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 5,
+    })
+    managers.push(made)
+    return made
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3753-'))
+    sessions = makeFakeSessionBridge()
+    clock = 1_000_000
+    workStates = new Map()
+    channelReplies = []
+  })
+
+  afterEach(async () => {
+    for (const made of managers.splice(0)) await made.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('reports folder work to channel and main once when the host restarts between folder turn end and project work end', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await first.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      channels: {
+        'plugin:chat:main': { enabled: true, replyMode: 'summary' },
+      },
+    })
+    await first.sendMain({ botId: bot.id, text: 'Standing by' })
+
+    const folder = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Triage alert',
+      prompt: 'Investigate the outage',
+      workspace: true,
+      source: {
+        kind: 'channel',
+        channelKey: 'plugin:chat:main',
+        chatId: 'room-1',
+        threadId: 'thread-1',
+        messageId: 'msg-1',
+      },
+    })
+    const child = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix app bug',
+      prompt: 'Fix the crash',
+      parentSessionId: folder.sessionId!,
+    })
+    expect(child.parentRequestId).toBe(folder.id)
+
+    // The folder session ends its first turn before the project work it started finishes.
+    clock += 1_000
+    const folderFirstEnd = clock
+    sessions.repliesBySession.set(folder.sessionId!, 'Started investigating in app.')
+    await first.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: folderFirstEnd,
+    })
+    expect((await first.workOf(bot.id)).find((r) => r.id === folder.id)?.status).toBe('running')
+    await first.dispose()
+
+    // Host restarts while the folder session is idle and the child project work is still running.
+    clock += 5_000
+    workStates.set(folder.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: folderFirstEnd,
+      workPending: false,
+    })
+    workStates.set(child.sessionId!, {
+      status: 'running',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+    })
+
+    const second = makeManager()
+    await second.load()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const afterRestart = await second.workOf(bot.id)
+    expect(afterRestart.find((r) => r.id === child.id)?.parentRequestId).toBe(folder.id)
+    expect(afterRestart.find((r) => r.id === folder.id)?.status).toBe('running')
+    // Restarting while waiting on open child work must not spuriously resume or report the folder work.
+    expect(sessions.sent.some((s) => s.sessionId === folder.sessionId)).toBe(false)
+    expect(channelReplies).toHaveLength(0)
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    // An extra idle update for the folder session while child work still runs keeps it running.
+    await second.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: folderFirstEnd,
+    })
+    expect((await second.workOf(bot.id)).find((r) => r.id === folder.id)?.status).toBe('running')
+
+    // Child project work finishes and reports back to the folder session (never directly to main).
+    clock += 1_000
+    sessions.repliesBySession.set(child.sessionId!, 'Fixed the null dereference.')
+    await second.onLocalSessionUpdate({
+      sessionId: child.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+    })
+    expect((await second.workOf(bot.id)).find((r) => r.id === child.id)?.status).toBe('delivered')
+    expect(sessions.reports).toHaveLength(1)
+    expect(sessions.reports[0]).toMatchObject({ sessionId: folder.sessionId })
+
+    // Folder session wakes, summarizes, and finishes (even under concurrent session updates).
+    clock += 1_000
+    sessions.repliesBySession.set(folder.sessionId!, 'Outage fixed in app.')
+    await Promise.all([
+      second.onLocalSessionUpdate({
+        sessionId: folder.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+      }),
+      second.onLocalSessionUpdate({
+        sessionId: folder.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+      }),
+    ])
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    const doneFolder = (await second.workOf(bot.id)).find((r) => r.id === folder.id)!
+    expect(doneFolder.status).toBe('delivered')
+    expect(doneFolder.summary).toBe('Outage fixed in app.')
+    expect(channelReplies).toHaveLength(1)
+    const mainReports = sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report'))
+    expect(mainReports).toHaveLength(1)
+    expect(mainReports[0]!.text).toContain(folder.id)
+    expect(mainReports[0]!.text).not.toContain(child.id)
+  })
+
+  it('finishes folder work when the report back to the folder session is dropped at its report limit', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Monitor builds' })
+
+    const folder = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Triage builds',
+      prompt: 'Check both jobs',
+      workspace: true,
+    })
+    const firstChild = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Job 1',
+      prompt: 'Run job 1',
+      parentSessionId: folder.sessionId!,
+    })
+    const secondChild = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Job 2',
+      prompt: 'Run job 2',
+      parentSessionId: folder.sessionId!,
+    })
+
+    // Folder session ends its turn while both child jobs are running.
+    sessions.repliesBySession.set(folder.sessionId!, 'Dispatched both build checks.')
+    workStates.set(folder.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      workPending: false,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === folder.id)?.status).toBe('running')
+
+    // Report delivery returns false (e.g. session hit its report limit).
+    vi.mocked(sessions.bridge.deliverReport!).mockResolvedValue(false)
+
+    // First child ends: second child is still open, so folder work stays running.
+    await manager.onLocalSessionUpdate({
+      sessionId: firstChild.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === folder.id)?.status).toBe('running')
+
+    // Last child ends and its report is dropped: folder work must settle instead of staying running.
+    await manager.onLocalSessionUpdate({
+      sessionId: secondChild.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const settled = (await manager.workOf(bot.id)).find((r) => r.id === folder.id)!
+    expect(settled.status).toBe('delivered')
+    expect(settled.summary).toBe('Dispatched both build checks.')
+    expect(settled.endedAt).not.toBeNull()
+    await vi.waitFor(() => {
+      expect(sessions.sent.filter((s) => s.kettu && s.text.includes(folder.id))).toHaveLength(1)
+    })
+
+    // If the folder session itself is still actively running when a dropped report arrives,
+    // wait for that turn to finish before settling the folder work.
+    const busyFolder = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Still working',
+      prompt: 'Start child while still thinking',
+      workspace: true,
+    })
+    const quickChild = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Quick child',
+      prompt: 'Fast check',
+      parentSessionId: busyFolder.sessionId!,
+    })
+    workStates.set(busyFolder.sessionId!, {
+      status: 'running',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: quickChild.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === busyFolder.id)?.status).toBe(
+      'running',
+    )
+
+    workStates.set(busyFolder.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock + 100,
+      workPending: false,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: busyFolder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === busyFolder.id)?.status).toBe(
+      'delivered',
+    )
+  })
+
+  it('finishes folder work without staying running when the folder session was archived', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Start work' })
+
+    // Case 1: folder session archived via session update before its child work finishes.
+    const folderA = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Archived folder A',
+      prompt: 'Check app',
+      workspace: true,
+    })
+    const childA = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Child A',
+      prompt: 'Work A',
+      parentSessionId: folderA.sessionId!,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: folderA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: folderA.sessionId!,
+      status: 'closed',
+      permissionCount: 0,
+      archivedAt: clock,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: childA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const doneA = (await manager.workOf(bot.id)).find((r) => r.id === folderA.id)!
+    expect(doneA.status).toBe('cancelled')
+    expect(doneA.archivedAt).toBe(clock)
+    expect(doneA.endedAt).not.toBeNull()
+
+    // Case 2: deliverReport drops because SessionManager already archived the session
+    // before onLocalSessionUpdate synced archivedAt.
+    const folderB = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Archived folder B',
+      prompt: 'Check app again',
+      workspace: true,
+    })
+    const childB = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Child B',
+      prompt: 'Work B',
+      parentSessionId: folderB.sessionId!,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: folderB.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    clock += 1_000
+    vi.mocked(sessions.bridge.deliverReport!).mockResolvedValueOnce(false)
+    workStates.set(folderB.sessionId!, {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock - 500,
+      workPending: false,
+      archivedAt: clock,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: childB.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const doneB = (await manager.workOf(bot.id)).find((r) => r.id === folderB.id)!
+    expect(doneB.status).toBe('cancelled')
+    expect(doneB.archivedAt).toBe(clock)
+    expect(doneB.endedAt).not.toBeNull()
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    // Both concurrency slots were freed, so new work runs immediately instead of queueing.
+    const next = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fresh work',
+      prompt: 'Run now',
+    })
+    expect(next.status).toBe('running')
+  })
+})

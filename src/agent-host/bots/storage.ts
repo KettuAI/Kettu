@@ -534,6 +534,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
     ...(o.workspace === true ? { workspace: true as const } : {}),
+    ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
+      ? { parentRequestId: o.parentRequestId }
+      : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),

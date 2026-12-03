@@ -2867,6 +2867,7 @@ export class AgentHost {
             error: lastTurnError(summary.lastTurn),
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             workPending: summary.workPending === true,
+            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
