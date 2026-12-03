@@ -393,7 +393,7 @@ function TerminalBottomHeader({
   const asked = closing[0] ?? null
 
   return (
-    <div className="kp-head kp-head--dock">
+    <div className="kp-head kp-head--tabs kp-head--dock">
       <div className="kp-head__main">
         <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
           <div

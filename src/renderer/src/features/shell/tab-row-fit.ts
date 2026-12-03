@@ -18,6 +18,8 @@ export interface TabRowMetrics {
   headGap: number
   /** Computed `columnGap` of `row`. */
   rowGap: number
+  /** Combined horizontal padding (`paddingLeft + paddingRight`) of `row`. */
+  rowPadding?: number
 }
 
 export interface TabRowFitResult {
@@ -75,6 +77,7 @@ export function computeTabRowFit(
     metrics.othersWidth -
     metrics.headGap * metrics.othersCount -
     metrics.rowGap * Math.max(0, metrics.widths.length - 1) -
+    (metrics.rowPadding ?? 0) -
     selectedWidth
   const rest = metrics.widths.filter((_, index) => index !== metrics.selected).sort((a, b) => a - b)
   let left = room
@@ -111,6 +114,7 @@ export function measureTabRowMetrics(
   row: TabRowElementLike,
   head: TabHeadElementLike,
   readColumnGap: (el: unknown) => number = defaultReadColumnGap,
+  readHorizontalPadding: (el: unknown) => number = defaultReadHorizontalPadding,
 ): TabRowMetrics | null {
   row.dataset.measuring = ''
   const tabs = [...row.querySelectorAll(':scope > .kp-stab')]
@@ -122,6 +126,7 @@ export function measureTabRowMetrics(
   const othersWidth = others.reduce((sum, child) => sum + (child.offsetWidth ?? 0), 0)
   const headGap = readColumnGap(head)
   const rowGap = readColumnGap(row)
+  const rowPadding = readHorizontalPadding(row)
   return {
     widths,
     selected,
@@ -129,12 +134,19 @@ export function measureTabRowMetrics(
     othersCount: others.length,
     headGap,
     rowGap,
+    rowPadding,
   }
 }
 
 function defaultReadColumnGap(el: unknown): number {
   if (typeof getComputedStyle !== 'function') return 0
   return Number.parseFloat(getComputedStyle(el as Element).columnGap) || 0
+}
+
+function defaultReadHorizontalPadding(el: unknown): number {
+  if (typeof getComputedStyle !== 'function') return 0
+  const style = getComputedStyle(el as Element)
+  return (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
 }
 
 /**
@@ -148,10 +160,12 @@ export function createTabRowFitController(
   options?: {
     minTabPx?: number
     readColumnGap?: (el: unknown) => number
+    readHorizontalPadding?: (el: unknown) => number
   },
 ): TabRowFitController {
   const minTabPx = options?.minTabPx ?? MIN_TAB_PX
   const readColumnGap = options?.readColumnGap ?? defaultReadColumnGap
+  const readHorizontalPadding = options?.readHorizontalPadding ?? defaultReadHorizontalPadding
   let cachedSignature: string | null = null
   let cachedMetrics: TabRowMetrics | null = null
   let lastCapPx: number | null | undefined = undefined
@@ -178,7 +192,7 @@ export function createTabRowFitController(
       cachedMetrics = null
       return
     }
-    cachedMetrics = measureTabRowMetrics(row, head, readColumnGap)
+    cachedMetrics = measureTabRowMetrics(row, head, readColumnGap, readHorizontalPadding)
     apply(headWidth)
   }
 
@@ -195,7 +209,7 @@ export function createTabRowFitController(
       if (headWidth <= 0) return
       const othersCount = getOtherChildren(head, row).length
       if (cachedMetrics === null || othersCount !== cachedMetrics.othersCount) {
-        cachedMetrics = measureTabRowMetrics(row, head, readColumnGap)
+        cachedMetrics = measureTabRowMetrics(row, head, readColumnGap, readHorizontalPadding)
       }
       apply(headWidth)
     },

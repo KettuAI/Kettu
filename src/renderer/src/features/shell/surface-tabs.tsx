@@ -905,7 +905,7 @@ export function SurfaceTabs({
 
   const asked = closing[0] ?? null
   return (
-    <div className={cn('kp-head app-region-drag', cornered && 'kp-head--cornered')}>
+    <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
       {cornered && <CornerControlsSpace className="mr-1" />}
       <div className="kp-head__main">
         <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
