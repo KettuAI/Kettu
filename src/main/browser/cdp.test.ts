@@ -1,8 +1,19 @@
-// Accessibility outline generation in the browser CDP layer: preserves plain-text body content
-// while deduplicating text already spoken by named elements and keeping output compact and bounded.
+// Accessibility outline generation and CDP network/navigation tracking in the browser layer:
+// preserves plain-text body content while deduplicating text already spoken by named elements,
+// and tracks per-navigation network requests accurately across pre-commit events and redirects.
 
+import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
 import { describe, expect, it } from 'vitest'
-import { MAX_SNAPSHOT_LINES, MAX_TEXT_LENGTH, buildOutline, outlineText, type AXNode } from './cdp'
+import { SurfaceControls } from '@shared/control'
+import {
+  BrowserCdp,
+  MAX_SNAPSHOT_LINES,
+  MAX_TEXT_LENGTH,
+  buildOutline,
+  outlineText,
+  type AXNode,
+} from './cdp'
 
 function node(id: string, role: string, extra: Partial<AXNode> = {}): AXNode {
   return { nodeId: id, role: { value: role }, ...extra }
@@ -338,5 +349,595 @@ describe('buildOutline', () => {
     expect(outlineText({ url: 'http://localhost/', title: 'Long' }, capped)).toMatch(
       /\n… 10 more lines$/,
     )
+  })
+})
+
+interface RecordedRequest {
+  method: string
+  url: string
+  status: number | null
+  type: string
+  size: number | null
+}
+
+function createNetworkHarness(
+  initialFrame: { id: string; loaderId?: string } = { id: 'F1', loaderId: 'L0' },
+) {
+  const dbg = new EventEmitter() as EventEmitter & {
+    sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+  }
+  dbg.sendCommand = async (method: string) => {
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: initialFrame } }
+    }
+    return {}
+  }
+
+  let currentUrl = 'about:blank'
+  const contents = {
+    debugger: dbg,
+    isDestroyed: () => false,
+    isCrashed: () => false,
+    getURL: () => currentUrl,
+    getTitle: () => 'Test',
+  } as unknown as WebContents
+
+  const cdp = new BrowserCdp({
+    tab: () => 'tab-1',
+    tabContents: () => contents,
+    load: async (_sessionId, url) => {
+      currentUrl = url
+      return { url, title: 'Test' }
+    },
+    back: async () => ({ url: currentUrl, title: 'Test' }),
+    reload: async () => ({ url: currentUrl, title: 'Test' }),
+    tabs: async () => ({ text: '', value: {} }),
+    resize: async (_tabId, size) => size,
+    controls: new SurfaceControls({ changed: () => {} }),
+    log: () => {},
+  })
+  cdp.watch('tab-1', contents)
+
+  const emit = (method: string, params: Record<string, unknown>): void => {
+    dbg.emit('message', {}, method, params)
+  }
+
+  const networkRequests = async (
+    sinceNavigation?: boolean,
+  ): Promise<{ text: string; requests: RecordedRequest[] }> => {
+    const res = await cdp.call(
+      's1',
+      'browser_network_requests',
+      sinceNavigation === undefined ? {} : { since_navigation: sinceNavigation },
+      { deadline: Date.now() + 5_000 },
+    )
+    return {
+      text: res.text,
+      requests: (res.value.requests ?? []) as RecordedRequest[],
+    }
+  }
+
+  return { emit, networkRequests }
+}
+
+describe('browser_network_requests since_navigation', () => {
+  it('includes the initial main document and pre-commit requests after Page.frameNavigated', async () => {
+    const { emit, networkRequests } = createNetworkHarness()
+
+    emit('Page.frameStartedLoading', { frameId: 'F1' })
+    emit('Network.requestWillBeSent', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/?fresh=1' },
+    })
+    // Pre-commit preload / Early Hints request tagged with the new loaderId.
+    emit('Network.requestWillBeSent', {
+      requestId: 'early-css',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Stylesheet',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/early.css' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      response: { status: 200 },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/?fresh=1' },
+    })
+    emit('Network.loadingFinished', { requestId: 'L1', encodedDataLength: 512 })
+    emit('Network.responseReceived', {
+      requestId: 'early-css',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Stylesheet',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'early-css', encodedDataLength: 128 })
+
+    // Even before any post-commit subresources fire, the main document and pre-commit requests are visible.
+    const beforeSubresources = await networkRequests(true)
+    expect(beforeSubresources.requests.map((r) => r.url)).toEqual([
+      'http://127.0.0.1:8765/?fresh=1',
+      'http://127.0.0.1:8765/early.css',
+    ])
+
+    emit('Network.requestWillBeSent', {
+      requestId: 'api-1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/missing' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'api-1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Fetch',
+      response: { status: 404 },
+    })
+    emit('Network.loadingFinished', { requestId: 'api-1', encodedDataLength: 24 })
+    emit('Page.frameStoppedLoading', { frameId: 'F1' })
+
+    const since = await networkRequests(true)
+    expect(since.text).toBe('3 network requests, oldest first.')
+    expect(since.requests).toEqual([
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/?fresh=1',
+        status: 200,
+        type: 'Document',
+        size: 512,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/early.css',
+        status: 200,
+        type: 'Stylesheet',
+        size: 128,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/api/missing',
+        status: 404,
+        type: 'Fetch',
+        size: 24,
+      },
+    ])
+  })
+
+  it('excludes prior-navigation requests and unload beacons after a subsequent navigation or reload', async () => {
+    const { emit, networkRequests } = createNetworkHarness()
+
+    // Navigation 1
+    emit('Network.requestWillBeSent', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/page-1' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/page-1' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'L1',
+      type: 'Document',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'L1', encodedDataLength: 400 })
+    emit('Network.requestWillBeSent', {
+      requestId: 'r-p1-js',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Script',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/page-1.js' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'r-p1-js',
+      type: 'Script',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'r-p1-js', encodedDataLength: 300 })
+
+    // Navigation 2 begins before commit, with interleaved beacons from Navigation 1
+    emit('Network.requestWillBeSent', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/page-2' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'beacon-pre',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Ping',
+      request: { method: 'POST', url: 'http://127.0.0.1:8765/beacon-pre' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L2', url: 'http://127.0.0.1:8765/page-2' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'beacon-post',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Ping',
+      request: { method: 'POST', url: 'http://127.0.0.1:8765/beacon-post' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'L2',
+      type: 'Document',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'L2', encodedDataLength: 500 })
+    emit('Network.requestWillBeSent', {
+      requestId: 'r-p2-js',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Script',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/page-2.js' },
+    })
+    emit('Network.loadingFailed', { requestId: 'r-p2-js' })
+
+    const nav2Since = await networkRequests(true)
+    expect(nav2Since.requests).toEqual([
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/page-2',
+        status: 200,
+        type: 'Document',
+        size: 500,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/page-2.js',
+        status: null,
+        type: 'Script',
+        size: null,
+      },
+    ])
+
+    // Omitting since_navigation returns the full history across both navigations.
+    const all = await networkRequests()
+    expect(all.requests.map((r) => r.url)).toEqual([
+      'http://127.0.0.1:8765/page-1',
+      'http://127.0.0.1:8765/page-1.js',
+      'http://127.0.0.1:8765/page-2',
+      'http://127.0.0.1:8765/beacon-pre',
+      'http://127.0.0.1:8765/beacon-post',
+      'http://127.0.0.1:8765/page-2.js',
+    ])
+
+    // Reloading the same URL produces a new loaderId and excludes the previous load.
+    emit('Network.requestWillBeSent', {
+      requestId: 'L3',
+      loaderId: 'L3',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/page-2' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L3', url: 'http://127.0.0.1:8765/page-2' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'L3',
+      type: 'Document',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'L3', encodedDataLength: 505 })
+
+    const reloaded = await networkRequests(true)
+    expect(reloaded.requests).toEqual([
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/page-2',
+        status: 200,
+        type: 'Document',
+        size: 505,
+      },
+    ])
+  })
+
+  it('tracks multi-hop document redirects and subresource redirects under the committed navigation', async () => {
+    const { emit, networkRequests } = createNetworkHarness()
+
+    // Prior navigation that must stay excluded.
+    emit('Network.requestWillBeSent', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/prior' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/prior' },
+    })
+
+    // Redirect chain: /start (302) -> /middle (301) -> /final (200) sharing requestId & loaderId.
+    emit('Network.requestWillBeSent', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/start' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Document',
+      redirectResponse: { status: 302, encodedDataLength: 120 },
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/middle' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Document',
+      redirectResponse: { status: 301, encodedDataLength: 90 },
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/final' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L2', url: 'http://127.0.0.1:8765/final' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      type: 'Document',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'L2', encodedDataLength: 1024 })
+
+    // Subresource redirect on the committed page.
+    emit('Network.requestWillBeSent', {
+      requestId: 'r-api',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/v1' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'r-api',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Fetch',
+      redirectResponse: { status: 302, encodedDataLength: 64 },
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/v2' },
+    })
+    emit('Network.responseReceived', {
+      requestId: 'r-api',
+      loaderId: 'L2',
+      type: 'Fetch',
+      response: { status: 200 },
+    })
+    emit('Network.loadingFinished', { requestId: 'r-api', encodedDataLength: 256 })
+
+    const since = await networkRequests(true)
+    expect(since.requests).toEqual([
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/start',
+        status: 302,
+        type: 'Document',
+        size: 120,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/middle',
+        status: 301,
+        type: 'Document',
+        size: 90,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/final',
+        status: 200,
+        type: 'Document',
+        size: 1024,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/api/v1',
+        status: 302,
+        type: 'Fetch',
+        size: 64,
+      },
+      {
+        method: 'GET',
+        url: 'http://127.0.0.1:8765/api/v2',
+        status: 200,
+        type: 'Fetch',
+        size: 256,
+      },
+    ])
+  })
+
+  it('keeps requests across same-document and subframe navigations until the main frame navigates', async () => {
+    const { emit, networkRequests } = createNetworkHarness()
+
+    emit('Network.requestWillBeSent', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/app' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/app' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'api-init',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/init' },
+    })
+
+    // Same-document navigation (hash / pushState) does not advance page.nav.
+    emit('Page.navigatedWithinDocument', {
+      frameId: 'F1',
+      url: 'http://127.0.0.1:8765/app#section-2',
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'api-tab',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/section-2' },
+    })
+
+    // Subframe navigation does not advance page.nav and its requests stay visible.
+    emit('Network.requestWillBeSent', {
+      requestId: 'L-sub',
+      loaderId: 'L-sub',
+      frameId: 'F-sub',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/embed' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F-sub', parentId: 'F1', loaderId: 'L-sub', url: 'http://127.0.0.1:8765/embed' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'sub-js',
+      loaderId: 'L-sub',
+      frameId: 'F-sub',
+      type: 'Script',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/embed.js' },
+    })
+
+    const duringApp = await networkRequests(true)
+    expect(duringApp.requests.map((r) => r.url)).toEqual([
+      'http://127.0.0.1:8765/app',
+      'http://127.0.0.1:8765/api/init',
+      'http://127.0.0.1:8765/api/section-2',
+      'http://127.0.0.1:8765/embed',
+      'http://127.0.0.1:8765/embed.js',
+    ])
+
+    // Subsequent main-frame navigation clears both prior main-frame and subframe requests.
+    emit('Network.requestWillBeSent', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/next' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L2', url: 'http://127.0.0.1:8765/next' },
+    })
+
+    const afterNext = await networkRequests(true)
+    expect(afterNext.requests.map((r) => r.url)).toEqual(['http://127.0.0.1:8765/next'])
+  })
+
+  it('handles missing loaderId fallback, non-network navigations, and bfcache restores cleanly', async () => {
+    const { emit, networkRequests } = createNetworkHarness({ id: 'F1' })
+
+    // Fallback without loaderId (also with URL fragment stripped from HTTP request).
+    emit('Network.requestWillBeSent', {
+      requestId: 'doc-1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/hash-page' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', url: 'http://127.0.0.1:8765/hash-page#top' },
+    })
+
+    expect((await networkRequests(true)).requests.map((r) => r.url)).toEqual([
+      'http://127.0.0.1:8765/hash-page',
+    ])
+
+    // Navigating to about:blank without any network request must not re-claim the prior document.
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', url: 'about:blank' },
+    })
+    const blank = await networkRequests(true)
+    expect(blank.text).toBe('No network requests.')
+    expect(blank.requests).toEqual([])
+
+    // Load page A (L1) -> navigate to page B (L2) -> bfcache restore back to page A (L1).
+    emit('Network.requestWillBeSent', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/a' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/a' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'L2',
+      loaderId: 'L2',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/b' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L2', url: 'http://127.0.0.1:8765/b' },
+    })
+    emit('Page.frameNavigated', {
+      type: 'BackForwardCacheRestore',
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/a' },
+    })
+    expect((await networkRequests(true)).requests).toEqual([])
+
+    // A new fetch initiated on the restored page belongs to the restored navigation.
+    emit('Network.requestWillBeSent', {
+      requestId: 'restored-fetch',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/refresh' },
+    })
+    expect((await networkRequests(true)).requests.map((r) => r.url)).toEqual([
+      'http://127.0.0.1:8765/api/refresh',
+    ])
+  })
+
+  it('keeps current-page requests when a pending document navigation aborts without committing', async () => {
+    const { emit, networkRequests } = createNetworkHarness()
+
+    emit('Network.requestWillBeSent', {
+      requestId: 'L1',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/current' },
+    })
+    emit('Page.frameNavigated', {
+      frame: { id: 'F1', loaderId: 'L1', url: 'http://127.0.0.1:8765/current' },
+    })
+    emit('Network.requestWillBeSent', {
+      requestId: 'r-api',
+      loaderId: 'L1',
+      frameId: 'F1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/api/data' },
+    })
+
+    // A download or failed navigation emits a Document request without Page.frameNavigated.
+    emit('Network.requestWillBeSent', {
+      requestId: 'L-aborted',
+      loaderId: 'L-aborted',
+      frameId: 'F1',
+      type: 'Document',
+      request: { method: 'GET', url: 'http://127.0.0.1:8765/report.pdf' },
+    })
+    emit('Network.loadingFailed', { requestId: 'L-aborted' })
+
+    const since = await networkRequests(true)
+    expect(since.requests.map((r) => r.url)).toEqual([
+      'http://127.0.0.1:8765/current',
+      'http://127.0.0.1:8765/api/data',
+      'http://127.0.0.1:8765/report.pdf',
+    ])
   })
 })
