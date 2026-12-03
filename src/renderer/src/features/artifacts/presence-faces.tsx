@@ -1,10 +1,7 @@
 import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
-import type { AgentId } from '@shared/thread'
 import { AgentCursorStyles, AgentFace } from '@renderer/components/affect/agent-cursors'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import type { CanvasAgent } from './canvas-editor'
 import type { Presence } from './use-artifact'
 
@@ -105,52 +102,6 @@ export function PresenceFaces({
           </TooltipContent>
         </Tooltip>
       ) : null}
-    </span>
-  )
-}
-
-/** The most agents a card shows. */
-const CARD_FACES = 3
-
-/**
- * Who is at an artifact, as its card shows it: the agents writing it, whose ring turns, then the
- * people on its published page as one face; the bar's faces a size smaller, and not buttons, since
- * the whole card is one.
- */
-export function CardFaces({
-  sessions,
-  visitors,
-}: {
-  sessions: readonly string[]
-  visitors: number | null
-}) {
-  // Flat values, so a running session's other changes do not render the card again.
-  const flat = useSessionsStore(
-    useShallow((s) =>
-      sessions.flatMap((id) => {
-        const summary = s.byId[id]
-        return summary ? [summary.agentId, hostOfSession(summary)] : []
-      }),
-    ),
-  )
-  const agents = Array.from({ length: flat.length / 2 }, (_, i) => ({
-    agentId: flat[i * 2] as AgentId,
-    hostId: flat[i * 2 + 1] as string | null,
-  }))
-  if (agents.length === 0 && !visitors) return null
-  const more = agents.length - CARD_FACES
-  return (
-    <span className="ui-agc k-art-faces" aria-hidden>
-      <AgentCursorStyles />
-      {agents.slice(0, CARD_FACES).map((agent, i) => (
-        <span key={`${agent.agentId}-${i}`} className="ui-agc__face" data-here="">
-          <span className="ui-agc__face-mark">
-            <AgentMark agent={agent.agentId} size={11} hostId={agent.hostId} />
-          </span>
-        </span>
-      ))}
-      {more > 0 && <span className="ui-agc__face ui-agc__face-more">{`+${more}`}</span>}
-      {visitors ? <span className="ui-agc__face ui-agc__face-more">{visitors}</span> : null}
     </span>
   )
 }

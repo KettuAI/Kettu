@@ -339,10 +339,12 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
         still={artifact.version}
         agent={agentOf(artifact.sessionId)}
         agentHost={hostOfPath(sessions.get(artifact.sessionId)?.projectPath ?? '')}
-        what={t('card.kindVersion', {
-          kind: t(`page.kinds.${artifactKind(artifact)}`),
-          version: artifact.version,
-        })}
+        what={[
+          t('card.kindVersion', {
+            kind: t(`page.kinds.${artifactKind(artifact)}`),
+            version: artifact.version,
+          }),
+        ]}
         at={timeOf(artifact)}
         host={hostOf(artifact.id)}
         current

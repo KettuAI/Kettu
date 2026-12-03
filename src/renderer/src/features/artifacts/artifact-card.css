@@ -119,41 +119,33 @@
 .k-art__glow i {
   position: absolute;
   border-radius: 50%;
-  filter: blur(20px);
+  filter: blur(22px);
   opacity: var(--artifact-glow);
   animation: k-art-drift-a 6s ease-in-out infinite alternate paused;
   transition: opacity 320ms ease;
 }
 .k-art__glow i:nth-child(1) {
-  top: 40%;
-  left: -18%;
-  width: 66%;
-  height: 50%;
+  top: 46%;
+  left: -16%;
+  width: 62%;
+  height: 48%;
   background: var(--k-glow-1);
 }
 .k-art__glow i:nth-child(2) {
-  top: 30%;
-  right: -16%;
-  width: 62%;
+  top: 34%;
+  right: -14%;
+  width: 58%;
   height: 52%;
   background: var(--k-glow-2);
   animation-name: k-art-drift-b;
   animation-duration: 7s;
 }
-.k-art__glow i:nth-child(3) {
-  bottom: -14%;
-  left: 18%;
-  width: 70%;
-  height: 50%;
-  background: var(--k-glow-1);
-  animation-name: k-art-drift-c;
-  animation-duration: 5.5s;
-}
 .k-art:hover .k-art__glow i {
   opacity: var(--artifact-glow-hover);
   animation-play-state: running;
 }
-.k-art[data-gone] .k-art__glow {
+.k-art[data-gone] .k-art__glow,
+[data-theme='dark'] .k-art__glow {
   display: none;
 }
 @keyframes k-art-drift-a {
@@ -170,14 +162,6 @@
   }
   100% {
     transform: translate(-22%, -16%) scale(1.25);
-  }
-}
-@keyframes k-art-drift-c {
-  50% {
-    transform: translate(-45%, -26%) scale(1.2);
-  }
-  100% {
-    transform: translate(30%, -10%) scale(0.88);
   }
 }
 .k-art__page {
@@ -274,9 +258,54 @@
   flex: none;
   overflow: visible;
 }
-.k-art__time[data-writing] {
+/* The kind's mark leads the line; the separators sit back from the words. */
+.k-art__kmark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 1px;
+  border-radius: 5px;
+}
+.k-art__kmark[data-kind='document'] {
+  background: var(--kind-document-tint);
+  color: var(--kind-document);
+}
+.k-art__kmark[data-kind='slides'] {
+  background: var(--kind-slides-tint);
+  color: var(--kind-slides);
+}
+.k-art__kmark[data-kind='sheet'] {
+  background: var(--kind-sheet-tint);
+  color: var(--kind-sheet);
+}
+.k-art__kmark[data-kind='web'] {
+  background: var(--kind-web-tint);
+  color: var(--kind-web);
+}
+.k-art__kmark[data-kind='canvas'] {
+  background: var(--kind-canvas-tint);
+  color: var(--kind-canvas);
+}
+.k-art__sep {
+  margin-right: 6px;
+  font-style: normal;
+  opacity: 0.55;
+}
+/* An agent writing it: the turn's dots, then where it writes. */
+.k-art__dots {
+  flex: none;
+}
+.k-art__meta > .k-art__writing {
+  flex: none;
   font-weight: 500;
-  color: var(--ink, var(--shell-ink));
+  color: var(--artifact-writing-ink);
+}
+.k-art__place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .k-art__note {
   overflow: hidden;
@@ -286,38 +315,6 @@
   color: var(--shell-muted);
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-/* Who is there, on the panel's corner over the glow; the card under them is the button. */
-.k-art__who {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  z-index: 1;
-  display: flex;
-  pointer-events: none;
-}
-.k-art__who .k-art-faces.ui-agc {
-  --ui-agc-tray: var(--bg-surface);
-  container-type: normal;
-  display: inline-flex;
-  align-items: center;
-}
-.k-art-faces .ui-agc__face {
-  width: 20px;
-  height: 20px;
-  margin-left: -4px;
-}
-.k-art-faces .ui-agc__face:first-child {
-  margin-left: 0;
-}
-.k-art-faces .ui-agc__face-mark,
-.k-art-faces .ui-agc__face-mark svg {
-  width: 11px;
-  height: 11px;
-}
-.k-art-faces .ui-agc__face-more {
-  min-width: 20px;
-  font-size: 10px;
 }
 /* Open beside the thread: pressed into the page, a gray fill and a firmer edge, the glow up. */
 .k-art[data-open] .k-art__open,
@@ -336,14 +333,11 @@
 .k-art[data-open] .k-art__glow i {
   opacity: var(--artifact-glow-hover);
 }
-.k-art[data-open] .k-art__who .k-art-faces.ui-agc {
-  --ui-agc-tray: color-mix(in srgb, var(--ink, var(--shell-ink)) 4.5%, var(--bg-surface));
-}
 /* Deleted: the words step back, Restore on the panel's corner. */
 .k-art[data-gone] .k-art__name {
   color: var(--shell-muted);
 }
-.k-art[data-gone] .k-art__mark {
+.k-art[data-gone] :is(.k-art__mark, .k-art__kmark) {
   opacity: 0.5;
   filter: grayscale(1);
 }
@@ -376,6 +370,12 @@
   font-size: 14px;
   line-height: 21px;
   font-weight: 600;
+}
+.k-art:is([data-form='created'], [data-form='updated'], [data-form='deleted']) .k-art__meta {
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 18px;
 }
 
 /* Created: the title on top, then the page large enough to read, cut off by the panel's foot. */
@@ -475,15 +475,6 @@
     transform: none;
   }
 }
-/* Who is there sits on the panel's corner, the panel centred in the card. */
-.k-art[data-form='updated'] .k-art__who {
-  top: calc(50% + 43px);
-  right: auto;
-  bottom: auto;
-  left: 0;
-  justify-content: flex-end;
-  width: 232px;
-}
 
 /* In a narrow column the card stacks: the pages on top, then the words, then what changed in a row
    of its own across the card, so neither squeezes the other. */
@@ -511,12 +502,6 @@
     grid-column: 1;
     grid-row: 3;
     margin: 6px 20px 13px;
-  }
-  .k-art[data-form='updated'] .k-art__who {
-    top: 112px;
-    right: 14px;
-    left: auto;
-    width: auto;
   }
 }
 
@@ -624,14 +609,6 @@
 .k-art__chip[data-words] {
   padding: 0 9px;
   font-family: inherit;
-}
-.k-art__chip[data-corner] {
-  position: absolute;
-  top: 18px;
-  left: 18px;
-  z-index: 1;
-  background: var(--bg-raised);
-  box-shadow: var(--artifact-card-shadow-hover);
 }
 .k-art__chip > span {
   overflow: hidden;
@@ -963,8 +940,6 @@
 .k-art[data-form='tile'] .k-art__more {
   top: 9px;
 }
-.k-art__chip,
-.k-art__comments,
 .k-tile-flip__label {
   position: absolute;
   z-index: 2;
@@ -981,16 +956,13 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.k-art__chip {
-  top: 5px;
-  left: 7px;
-}
+/* Comments waiting for a reply, at the line's end. */
 .k-art__comments {
-  left: 14px;
-  bottom: 14px;
-  gap: 4px;
-  padding-left: 6px;
-  pointer-events: none;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
 }
 .k-art__comments svg {
   color: var(--shell-accent);
