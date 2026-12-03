@@ -21,6 +21,7 @@ const NON_TEXT_WEIGHT = 1_024
 const cache = new Map<string, CacheEntry>()
 const inFlight = new Map<string, Promise<FileContent>>()
 let totalWeight = 0
+let generation = 0
 
 export function previewSourceKey(source: FilePreviewSource): string {
   if (source.kind === 'agent') return `agent\0${source.sessionId}\0${source.path}`
@@ -103,10 +104,11 @@ export function readFilePreview(
   const running = inFlight.get(key)
   if (running) return running
 
+  const startedGen = generation
   const fetch = options?.fetcher ?? defaultFetcher
   const request = fetch(source)
     .then((value) => {
-      writeEntry(key, value, now())
+      if (startedGen === generation) writeEntry(key, value, now())
       return value
     })
     .finally(() => {
@@ -116,8 +118,37 @@ export function readFilePreview(
   return request
 }
 
+/**
+ * Evicts cached hover preview reads so modified files are read fresh from disk.
+ * When `scope` is omitted, clears all cached previews.
+ */
+export function invalidateFilePreviewCache(scope?: {
+  projectPath?: string
+  sessionId?: string
+}): void {
+  generation++
+  if (!scope || (!scope.projectPath && !scope.sessionId)) {
+    cache.clear()
+    inFlight.clear()
+    totalWeight = 0
+    return
+  }
+  const projectPrefix = scope.projectPath ? `project\0${scope.projectPath}\0` : null
+  const agentPrefix = scope.sessionId ? `agent\0${scope.sessionId}\0` : null
+  const matches = (key: string): boolean =>
+    (projectPrefix !== null && key.startsWith(projectPrefix)) ||
+    (agentPrefix !== null && key.startsWith(agentPrefix))
+  for (const key of [...cache.keys()]) {
+    if (matches(key)) removeEntry(key)
+  }
+  for (const key of [...inFlight.keys()]) {
+    if (matches(key)) inFlight.delete(key)
+  }
+}
+
 /** Clears cached preview reads and in-flight trackers; intended for tests. */
 export function clearFilePreviewCache(): void {
+  generation++
   cache.clear()
   inFlight.clear()
   totalWeight = 0

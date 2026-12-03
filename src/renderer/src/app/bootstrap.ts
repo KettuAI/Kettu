@@ -39,6 +39,11 @@ import {
   clearArtifactChangesCache,
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
+import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
+import {
+  forgetSessionMedia,
+  invalidateMediaForSession,
+} from '@renderer/features/session/media/grants'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   hostRestarted,
@@ -210,12 +215,15 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         for (const folder of roots) {
           if (folder) filesChanged(folder)
         }
+        invalidateMediaForSession(event.summary.id)
       }
       return
     }
     case 'session.removed':
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
+      forgetSessionMedia(event.sessionId)
+      invalidateFilePreviewCache({ sessionId: event.sessionId })
       if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
       return

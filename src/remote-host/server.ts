@@ -1971,7 +1971,7 @@ class DeviceSession {
         await opened?.handle.close()
         return reply({ type: 'response', id, result: { kind: 'not_found' } })
       }
-      const { handle, size } = opened
+      const { handle, size, mtimeMs, ctimeMs } = opened
       if (range.offset > size) {
         await handle.close()
         return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
@@ -1980,9 +1980,16 @@ class DeviceSession {
       const { stream, finished } = this.downloads.open(fileSource(handle, range.offset, length))
       streaming = true
       void finished.then(() => this.mediaReads--)
+      const changedSinceAuthorize =
+        size !== media.size || (media.mtimeMs !== undefined && mtimeMs !== media.mtimeMs)
       const result: MediaReadResult = {
         kind: 'granted',
-        media: { ...media, size },
+        media: {
+          ...media,
+          size,
+          mtimeMs,
+          ...(changedSinceAuthorize ? { version: `${size}:${mtimeMs}:${ctimeMs}` } : {}),
+        },
         offset: range.offset,
         length,
         bytes: { $stream: stream, size: length },
@@ -2331,12 +2338,16 @@ function mediaRange(params: unknown): { offset: number; length: number | null } 
  * The file the agent host authorized, open, when it is still a regular file at the same real
  * path; null otherwise, as when it was swapped for a link since.
  */
-async function openMedia(real: string): Promise<{ handle: FileHandle; size: number } | null> {
+async function openMedia(
+  real: string,
+): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
   try {
     if ((await realpath(real)) !== real) return null
     const handle = await open(real, 'r')
     const info = await handle.stat().catch(() => null)
-    if (info?.isFile()) return { handle, size: info.size }
+    if (info?.isFile()) {
+      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
+    }
     await handle.close()
     return null
   } catch {

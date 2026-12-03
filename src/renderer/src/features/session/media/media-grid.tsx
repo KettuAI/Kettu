@@ -30,7 +30,13 @@ export function MediaGrid({
   // The pictures that stay text, which leave the grid to the others.
   const [text, setText] = useState<ReadonlySet<string>>(new Set())
   const stays = useCallback((path: string) => setText((old) => new Set(old).add(path)), [])
-  const { tiles, more } = gridTiles(paths.filter((path) => !text.has(path)))
+  const { tiles, more } = gridTiles(
+    paths.filter((path) => {
+      const k = known?.get(path)
+      if (k && k.kind !== 'text') return true
+      return !text.has(path)
+    }),
+  )
   const named = useContext(NamedMediaContext)
   const rest = paths.slice(tiles.length).join('\0')
   // No tile stands for the pictures the last one counts, so the grid marks them itself.

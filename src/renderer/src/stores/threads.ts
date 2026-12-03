@@ -19,6 +19,8 @@ import {
 } from '@shared/thread'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
+import { invalidateMediaForSession } from '@renderer/features/session/media/grants'
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
@@ -288,6 +290,13 @@ function flush(): void {
       }
       next ??= { ...replicas }
       next[batch.sessionId] = { ...replica, state, seq: batch.seq }
+      if (mayHaveMutatedMedia(prevState, state, batch.patches)) {
+        invalidateMediaForSession(batch.sessionId)
+        invalidateFilePreviewCache({
+          sessionId: batch.sessionId,
+          projectPath: state.session.projectPath,
+        })
+      }
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) console.error(error)
       refetch.add(batch.sessionId)
@@ -308,6 +317,38 @@ function flush(): void {
     }
   }
   for (const sessionId of refetch) void fetchSnapshot(sessionId, 'sessions.snapshot')
+}
+
+function mayHaveMutatedMedia(
+  prevState: ThreadState,
+  state: ThreadState,
+  patches: readonly Patch[],
+): boolean {
+  for (const patch of patches) {
+    if (patch.op === 'thread.reset') return true
+    if (patch.op === 'entry.add') {
+      if (patch.entry.kind === 'agent') return true
+      if (
+        patch.entry.kind === 'tool' &&
+        (patch.entry.status === 'completed' || patch.entry.status === 'failed')
+      ) {
+        return true
+      }
+      continue
+    }
+    if (patch.op === 'entry.update') {
+      const before = prevState.byId[patch.id]
+      const after = state.byId[patch.id]
+      if (
+        after?.kind === 'tool' &&
+        (after.status === 'completed' || after.status === 'failed') &&
+        (before?.kind !== 'tool' || before.status !== after.status)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 function dropQueuedFor(sessionId: string): void {
@@ -578,6 +619,7 @@ export function forgetSession(sessionId: string): void {
 
 /** Retries opening a session whose snapshot failed. */
 export function reloadSession(sessionId: string): Promise<void> {
+  invalidateMediaForSession(sessionId)
   return fetchSnapshot(sessionId, 'sessions.open')
 }
 

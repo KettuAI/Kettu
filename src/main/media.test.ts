@@ -2,7 +2,8 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DOCX_TYPE, PPTX_TYPE, XLS_TYPE, XLSX_TYPE } from '@shared/media'
+import { DOCX_TYPE, PPTX_TYPE, XLS_TYPE, XLSX_TYPE, sameMediaGrant } from '@shared/media'
+import { HostMedia } from './host-media'
 import { MediaGrants, respondMedia } from './media'
 
 const TOKEN = 'abcdefghijklmnopqrstuvwxyz'
@@ -111,4 +112,72 @@ describe('respondMedia for Word and Excel files', () => {
       expect(Buffer.from(await response.arrayBuffer()).equals(BYTES)).toBe(true)
     },
   )
+})
+
+describe('HostMedia.grant cache invalidation', () => {
+  it('reuses tokens for unchanged remote files and mints a fresh URL on in-place edits with identical size', () => {
+    let seq = 1
+    const hostMedia = new HostMedia(
+      async () => ({ kind: 'not_found' }),
+      (size) => Buffer.alloc(size, seq++),
+    )
+    const target = {
+      hostId: 'remote-1',
+      projectPath: '/work',
+      path: 'qa-1.jpg',
+      sessionId: 'sess-1',
+    }
+
+    const v1 = hostMedia.grant(target, {
+      name: 'qa-1.jpg',
+      kind: 'image',
+      mimeType: 'image/jpeg',
+      size: 4096,
+      mtimeMs: 1_700_000_001_000,
+      version: '4096:1700000001000:1700000001000:aaaa',
+      width: 800,
+      height: 600,
+    })
+    const v1Again = hostMedia.grant(target, {
+      name: 'qa-1.jpg',
+      kind: 'image',
+      mimeType: 'image/jpeg',
+      size: 4096,
+      mtimeMs: 1_700_000_001_000,
+      version: '4096:1700000001000:1700000001000:aaaa',
+      width: 800,
+      height: 600,
+    })
+    expect(v1Again.url).toBe(v1.url)
+    expect(sameMediaGrant(v1, v1Again)).toBe(true)
+
+    // Same path and identical byte size, but overwritten in place with new mtime and content hash.
+    const v2 = hostMedia.grant(target, {
+      name: 'qa-1.jpg',
+      kind: 'image',
+      mimeType: 'image/jpeg',
+      size: 4096,
+      mtimeMs: 1_700_000_009_000,
+      version: '4096:1700000009000:1700000009000:bbbb',
+      width: 800,
+      height: 600,
+    })
+    expect(v2.url).not.toBe(v1.url)
+    expect(v2.url).toContain('?v=1700000009000')
+    expect(sameMediaGrant(v1, v2)).toBe(false)
+
+    // Same path, size, and mtime, but distinct content hash.
+    const v3 = hostMedia.grant(target, {
+      name: 'qa-1.jpg',
+      kind: 'image',
+      mimeType: 'image/jpeg',
+      size: 4096,
+      mtimeMs: 1_700_000_009_000,
+      version: '4096:1700000009000:1700000009000:cccc',
+      width: 800,
+      height: 600,
+    })
+    expect(v3.url).not.toBe(v2.url)
+    expect(sameMediaGrant(v2, v3)).toBe(false)
+  })
 })
