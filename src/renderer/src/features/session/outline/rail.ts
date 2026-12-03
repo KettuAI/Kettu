@@ -21,6 +21,11 @@ const DASH_HEIGHT = 2
 // The dashes' pitch at rest, and while the pointer is on the rail, where each is a row to hover.
 export const REST_PITCH = 5
 export const OPEN_PITCH = 10
+// The hover list's rows have a fixed height, so the pointed row can stay level with its dash.
+export const LIST_ROW = 32
+export const LIST_PAD = 5
+// Vertical margin kept between the hover list and the thread viewport or window edge.
+export const LIST_EDGE_INSET = 8
 
 /** How many dashes the rail draws: one per message while the open rail fits in half the viewport. */
 export function dashCount(messages: number, viewportHeight: number): number {
@@ -53,6 +58,101 @@ export function messageAt(y: number, messages: number, dashes: number, anchor: n
 /** The dash a message falls under when `dashes` dashes stand for `messages` messages evenly. */
 export function dashOf(index: number, messages: number, dashes: number): number {
   return messages <= dashes ? index : Math.floor((index * dashes) / messages)
+}
+
+/**
+ * The center of a message's band below the rail's middle while open around `anchor`.
+ * Matches `dashOffset` when each message has its own dash, and subdivides the rail evenly
+ * when messages outnumber dashes.
+ */
+export function messageOffset(
+  index: number,
+  messages: number,
+  dashes: number,
+  anchor: number,
+): number {
+  if (messages <= 0 || dashes <= 0) return 0
+  const safe = clamp(index, messages - 1)
+  if (messages <= dashes) return dashOffset(safe, dashes, anchor)
+  const top = dashOffset(0, dashes, anchor) - OPEN_PITCH / 2
+  return top + ((safe + 0.5) / messages) * (dashes * OPEN_PITCH)
+}
+
+export interface ListAlignmentInput {
+  /** Pointed message index. */
+  index: number
+  /** Total user message rows in the outline. */
+  rowCount: number
+  /** Maximum visible height of the hover list. */
+  maxList: number
+  /** Target viewport Y coordinate to align the pointed row's vertical center with. */
+  targetY: number
+  /** Top edge of the available vertical bounds in viewport coordinates. */
+  boundTop: number
+  /** Bottom edge of the available vertical bounds in viewport coordinates. */
+  boundBottom: number
+  /** Current popup top in viewport coordinates while already open, or null on initial open. */
+  currentTop: number | null
+}
+
+export interface ListAlignment {
+  /** Popup top edge in viewport coordinates. */
+  top: number
+  /** List scrollTop in pixels. */
+  scroll: number
+}
+
+const clampRange = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value))
+
+/**
+ * Computes the hover list's vertical top and scrollTop so the pointed row stays level with
+ * `targetY` and fully visible inside the list. On initial open it centers the row when possible
+ * and absorbs viewport clamping with scrolling; while following along the rail (`currentTop !==
+ * null`), it absorbs movement with scrolling first to keep the popup frame steady, moving the
+ * frame once scroll hits either end or when the list cannot scroll.
+ */
+export function alignOutlineList({
+  index,
+  rowCount,
+  maxList,
+  targetY,
+  boundTop,
+  boundBottom,
+  currentTop,
+}: ListAlignmentInput): ListAlignment {
+  if (rowCount <= 0) return { top: boundTop, scroll: 0 }
+  const safeIndex = clamp(index, rowCount - 1)
+  const total = 2 * LIST_PAD + rowCount * LIST_ROW
+  const visible = Math.min(total, Math.max(0, maxList))
+  const maxScroll = Math.max(0, total - visible)
+  const rowTop = LIST_PAD + safeIndex * LIST_ROW
+  const center = rowTop + LIST_ROW / 2
+  const minTop = boundTop
+  const maxTop = Math.max(minTop, boundBottom - visible)
+
+  // Keep the pointed row fully inside the list's padded viewport whenever the list fits a row.
+  const minVisibleScroll = rowTop + LIST_ROW + LIST_PAD - visible
+  const maxVisibleScroll = rowTop - LIST_PAD
+  let minRowScroll: number
+  let maxRowScroll: number
+  if (minVisibleScroll <= maxVisibleScroll) {
+    minRowScroll = clampRange(minVisibleScroll, 0, maxScroll)
+    maxRowScroll = clampRange(maxVisibleScroll, 0, maxScroll)
+  } else {
+    const fit = clampRange(center - visible / 2, 0, maxScroll)
+    minRowScroll = fit
+    maxRowScroll = fit
+  }
+
+  const wantedScroll =
+    currentTop === null
+      ? center - visible / 2
+      : clampRange(currentTop, minTop, maxTop) + center - targetY
+  const scrolled = clampRange(wantedScroll, minRowScroll, maxRowScroll)
+  const top = clampRange(targetY - (center - scrolled), minTop, maxTop)
+  const scroll = clampRange(top + center - targetY, minRowScroll, maxRowScroll)
+  return { top, scroll }
 }
 
 /**
