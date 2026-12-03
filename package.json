@@ -133,6 +133,7 @@
     "pdfjs-dist": "6.5.438",
     "perfect-freehand": "^1.2.3",
     "pptxgenjs": "4.0.1",
+    "pptxtojson": "3.0.2",
     "prettier": "^3.9.10",
     "quickjs-emscripten-core": "0.32.0",
     "react": "^19.3.1",

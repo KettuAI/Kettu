@@ -2,7 +2,14 @@
 // and exported to PowerPoint and PDF.
 
 import { isImagePath } from '@shared/artifact-document'
-import { LAYOUT_FIELDS, LIMITS, parseDeck, SLIDE_LAYOUTS } from '@shared/artifact-slides'
+import {
+  LAYOUT_FIELDS,
+  LAYOUT_PARTS,
+  LIMITS,
+  parseDeck,
+  slideSize,
+  SLIDE_LAYOUTS,
+} from '@shared/artifact-slides'
 import type { ContentDraft, TypePackage } from './registry'
 
 function checkSlides(draft: ContentDraft): string[] {
@@ -13,16 +20,20 @@ function checkSlides(draft: ContentDraft): string[] {
 
 const GUIDANCE =
   'A slide deck is JSON in slides.json, with its pictures under images/. Kettu shows it a slide ' +
-  'at a time, presents it full screen, lets the user edit its text and exports it to PowerPoint ' +
+  'at a time, presents it full screen, lets the user edit its text and move its parts, and ' +
+  'exports it to PowerPoint ' +
   '(.pptx) and PDF. To make one: write slides.json as {"title": "...", "slides": [...]}, each ' +
   'slide an object with a layout and that layout’s fields (read the layouts reference first); ' +
   'give each picture in files as images/<name>.png (PNG, JPEG or GIF), with source when it is a ' +
   'file in your working directory; then call create_artifact_from_type with type slides. To ' +
   'change it, read_artifact and update_artifact as for any artifact: edits on slides.json for a ' +
   'few words, or the whole file in files. Hard rules: a deck holds only slides.json and pictures ' +
-  'under images/; text is plain, with no Markdown or HTML; Kettu lays the slides out, so give no ' +
-  'positions, sizes or colors; every write is checked, and a refusal names the field to fix. The ' +
-  'references deck, layouts and images give the detail.'
+  'under images/; text is plain, with no Markdown or HTML; Kettu lays the slides out, so use the ' +
+  'layouts and give no positions, sizes or colors of your own; keep the boxes and elements a ' +
+  'slide already has, which the user placed or a PowerPoint file brought in; every write is ' +
+  'checked, and a refusal names the field to fix. To bring in a PowerPoint file, give it alone in ' +
+  'files as a .pptx with source, and Kettu converts it into slides.json and pictures. The ' +
+  'references deck, layouts, elements and images give the detail.'
 
 const DECK =
   'slides.json holds {"title": "Quarterly review", "theme": "light", "aspect": "16:9", "slides": ' +
@@ -54,6 +65,9 @@ const LAYOUT_EXAMPLES: Record<(typeof SLIDE_LAYOUTS)[number], string> = {
   stats:
     '{"layout": "stats", "title": "In numbers", "stats": [{"value": "42%", "label": "faster"}, ' +
     `{"value": "3x", "label": "more users"}]}; 1 to ${LIMITS.stats} figures`,
+  blank:
+    '{"layout": "blank", "elements": [...]}; nothing but its elements, as a slide brought in ' +
+    'from PowerPoint is',
   table:
     '{"layout": "table", "title": "Plans", "columns": ["Plan", "Price"], "rows": [["Free", "$0"], ' +
     `["Pro", "$9"]]}; 1 to ${LIMITS.columns} columns and at most ${LIMITS.rows} rows, each row as ` +
@@ -63,8 +77,25 @@ const LAYOUT_EXAMPLES: Record<(typeof SLIDE_LAYOUTS)[number], string> = {
 const LAYOUTS = SLIDE_LAYOUTS.map((layout) => {
   const { required, optional } = LAYOUT_FIELDS[layout]
   const fields = [...required, ...optional.map((field) => `${field} (optional)`)].join(', ')
-  return `${layout}: ${fields}. Example: ${LAYOUT_EXAMPLES[layout]}.`
+  return `${layout}: ${fields || 'elements only'}. Example: ${LAYOUT_EXAMPLES[layout]}.`
 }).join(' ')
+
+const ELEMENTS =
+  'Any slide may hold "elements", drawn over its layout in order, and "boxes", where its layout\'s ' +
+  "parts lie once the user moved one. Both are in the slide's own pixels from its top left: a " +
+  `16:9 slide is ${slideSize('16:9').width} by ${slideSize('16:9').height}, a 4:3 one ` +
+  `${slideSize('4:3').width} by ${slideSize('4:3').height}. A box is {"x", "y", "w", "h"}. boxes ` +
+  'names the parts of the layout: ' +
+  Object.entries(LAYOUT_PARTS)
+    .filter(([, parts]) => parts.length > 0)
+    .map(([layout, parts]) => `${layout}: ${parts.join(', ')}`)
+    .join('; ') +
+  '. Each element is a box with a "type": text {"text", "role": "title" for the slide\'s ' +
+  'title}, image {"image", "alt"}, shape {"shape": rect, round-rect, ellipse or line, "fill", ' +
+  '"line", "text"} or table {"rows": [[cells]], "size"}. Text and shapes take "size" in pixels, ' +
+  '"bold", "italic", "color" as #rrggbb, "align" (left, center, right), "valign" (top, middle, ' +
+  `bottom) and "bullets" (each line a point). At most ${LIMITS.elements} elements on a slide. ` +
+  'Change these only when asked to place something; otherwise leave them as they are.'
 
 const IMAGES =
   'Pictures are PNG, JPEG or GIF files under images/, such as images/chart.png; their extension ' +
@@ -83,6 +114,7 @@ export const slidesType: TypePackage = {
   references: {
     deck: { title: 'The deck', text: DECK },
     layouts: { title: 'Layouts', text: `Each slide's layout and its fields. ${LAYOUTS}` },
+    elements: { title: 'Elements and boxes', text: ELEMENTS },
     images: { title: 'Pictures', text: IMAGES },
   },
   capabilities: ['content'],

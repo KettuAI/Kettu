@@ -30,7 +30,11 @@ import { isInside, isStored } from './protocol'
 const MAX_PROJECT_CHARS = 4_096
 const HTML_FILTER = { name: 'HTML', extensions: ['html', 'htm'] }
 const SHEET_FILTER = { name: 'Excel, CSV', extensions: ['xlsx', 'csv'] }
-const IMPORT_FILTER = { name: 'HTML, Excel, CSV', extensions: ['html', 'htm', 'xlsx', 'csv'] }
+const SLIDES_FILTER = { name: 'PowerPoint', extensions: ['pptx'] }
+const IMPORT_FILTER = {
+  name: 'HTML, Excel, CSV, PowerPoint',
+  extensions: ['html', 'htm', 'xlsx', 'csv', 'pptx'],
+}
 
 /** An artifact's reference and a version number from the renderer, checked. */
 export function parseVersion(id: unknown, version: unknown): { id: string; version: number } {
@@ -214,7 +218,7 @@ export class ArtifactFiles {
   }
 
   /**
-   * `artifact:import`: asks for one HTML, Excel or CSV file or for a folder with an `index.html`;
+   * `artifact:import`: asks for one HTML, Excel, CSV or PowerPoint file or for a folder with an `index.html`;
    * the host reads it, so the renderer names no path.
    */
   async import(
@@ -232,7 +236,7 @@ export class ArtifactFiles {
       (kind as ArtifactImportKind) === 'file'
         ? {
             properties: ['openFile', 'dontAddToRecent'],
-            filters: [IMPORT_FILTER, HTML_FILTER, SHEET_FILTER],
+            filters: [IMPORT_FILTER, HTML_FILTER, SHEET_FILTER, SLIDES_FILTER],
           }
         : { properties: ['openDirectory', 'dontAddToRecent'] }
     const result = window

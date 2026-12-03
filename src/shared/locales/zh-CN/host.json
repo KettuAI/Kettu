@@ -1402,6 +1402,10 @@
     "changedSince": "{{id}} 已是版本 {{head}}，自版本 {{base}} 起 {{changed}} 有改动",
     "canvasInvalid": "{{id}} 的 {{file}} 无效：{{reason}}",
     "pptxNoBytes": "导出 PowerPoint 没有得到任何内容",
+    "importedFrom": "从 {{file}} 导入",
+    "importedPictures_other": "{{count}} 个元素转成了图片",
+    "importedTables_other": "{{count}} 个图表转成了表格",
+    "importedDropped_other": "{{count}} 个元素没有导入",
     "noQuestion": "这个问题已经不在了"
   },
   "workflow": {

@@ -131,7 +131,11 @@ export async function partPlan(
   const slide = deck.slides[part.slide - 1]
   if (!slide) return null
   const pictures: string[] = []
-  for (const value of Object.values(slide)) {
+  const named = [
+    ...Object.values(slide),
+    ...(slide.elements ?? []).map((element) => (element.type === 'image' ? element.image : null)),
+  ]
+  for (const value of named) {
     const file = typeof value === 'string' ? byPath.get(value) : undefined
     if (file) pictures.push(file.path, await contentKey(file))
   }

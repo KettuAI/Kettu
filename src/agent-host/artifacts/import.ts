@@ -1,5 +1,6 @@
 // Reads what the user chose to import as an artifact, an HTML file, a folder with an
-// `index.html`, or an Excel or CSV file made into a sheet: its files, its title and its pages.
+// `index.html`, an Excel or CSV file made into a sheet, or a PowerPoint file made into slides:
+// its files, its title and its pages.
 
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -17,7 +18,9 @@ import { ARTIFACT_TITLE_CHARS, type ArtifactImportFailure } from '@shared/artifa
 import { CANVAS_FILE, CanvasError, missingPageFiles, parseCanvasDoc } from '@shared/canvas-doc'
 import { isCanvasOverview } from '@shared/canvas-overview'
 import { parseWorkbook, workbookText, csvWorkbook, type Workbook } from '@shared/artifact-sheet'
+import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from '@shared/artifact-types'
+import { t } from '../i18n'
 import { countPages } from './pages'
 
 export type ImportRead =
@@ -27,6 +30,8 @@ export type ImportRead =
       pages: number
       /** The type it is made from, for a file a type converts. */
       type?: ArtifactTypeName
+      /** What converting the file left out or changed, for the first version's note. */
+      note?: string | null
     }
   | { failed: Exclude<ArtifactImportFailure, 'unavailable'> }
 
@@ -105,7 +110,7 @@ export async function readImport(chosen: string): Promise<ImportRead> {
   }
   // The file may have grown since the stat.
   if (bytes.length > DISK_FILE_BYTES) return { failed: 'too_large' }
-  const sheet = await readSheetFile(chosen, bytes)
+  const sheet = (await readSheetFile(chosen, bytes)) ?? (await readSlidesFile(chosen, bytes))
   if (sheet) return sheet
   const html = text(bytes)
   if (html === null) return { failed: 'not_utf8' }
@@ -236,4 +241,55 @@ export async function readSheetFile(chosen: string, bytes: Uint8Array): Promise<
     pages: 1,
     type: 'sheet',
   }
+}
+
+/**
+ * A PowerPoint file as slides, its title its file name, with a note of what it could not bring in
+ * as it was; null for any other file. The deck made from it is checked as any write of one is.
+ */
+export async function readSlidesFile(
+  chosen: string,
+  bytes: Uint8Array,
+): Promise<ImportRead | null> {
+  const { name, ext } = path.parse(chosen)
+  if (ext.toLowerCase() !== '.pptx') return null
+  let read: Awaited<ReturnType<typeof import('./types/pptx-import').pptxDeck>>
+  try {
+    const { pptxDeck } = await import('./types/pptx-import')
+    read = await pptxDeck(bytes)
+  } catch {
+    return { failed: 'unreadable' }
+  }
+  const written = `${JSON.stringify(read.deck, null, 2)}\n`
+  const images = new Set(read.images.map((image) => image.path))
+  if ('problems' in parseDeck(written, images)) return { failed: 'unreadable' }
+  const files = [
+    { path: CONTENT_ENTRIES.slides, data: new TextEncoder().encode(written) },
+    ...read.images,
+  ]
+  let total = 0
+  for (const file of files) {
+    total += file.data.length
+    if (file.data.length > DISK_FILE_BYTES || total > VERSION_BYTES) return { failed: 'too_large' }
+  }
+  if (files.length > VERSION_FILES) return { failed: 'too_many' }
+  return {
+    files,
+    title: importTitle('', name),
+    pages: read.deck.slides.length,
+    type: 'slides',
+    note: importNote(`${name}${ext}`, read.report),
+  }
+}
+
+/** The first version's note: the file it came from, and what of it changed on the way in. */
+export function importNote(
+  file: string,
+  report: { pictures: number; tables: number; dropped: number },
+): string {
+  const parts = [t('artifacts.importedFrom', { file })]
+  if (report.pictures > 0) parts.push(t('artifacts.importedPictures', { count: report.pictures }))
+  if (report.tables > 0) parts.push(t('artifacts.importedTables', { count: report.tables }))
+  if (report.dropped > 0) parts.push(t('artifacts.importedDropped', { count: report.dropped }))
+  return Array.from(parts.join(' · ')).slice(0, 200).join('')
 }

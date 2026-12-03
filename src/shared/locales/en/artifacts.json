@@ -41,11 +41,11 @@
     "errorDescription": "{{error}} Your artifacts are safe on this computer.",
     "errorDescription_web": "{{error}} Your artifacts are safe on {{host}}.",
     "imported": "Imported",
-    "import": "Import an HTML file or folder",
-    "importEllipsis": "Import an HTML file or folder…",
+    "import": "Import a file or folder",
+    "importEllipsis": "Import a file or folder…",
     "importWhat": "Import",
     "importKind": {
-      "file": "An HTML file",
+      "file": "An HTML, Excel, CSV or PowerPoint file",
       "folder": "A folder with index.html"
     },
     "importInto": "Import into",

@@ -62,7 +62,7 @@ import { HostError } from '../errors'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
-import { readSheetFile } from './import'
+import { readSheetFile, readSlidesFile } from './import'
 import { changedPlaces, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
@@ -1416,6 +1416,7 @@ export class ArtifactTools {
       }
     }
     if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
+    if (type?.name === 'slides') await slidesFromFile(sizes, changed)
     if (type) await this.checkType(type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
@@ -2197,4 +2198,37 @@ async function sheetFromFile(
   sizes.delete(path)
   changed.set(entry, data)
   sizes.set(entry, data.length)
+}
+
+/**
+ * A deck given as one .pptx file instead of its slides.json: the file converted in its place, its
+ * pictures added under images/, as the type takes its content.
+ */
+async function slidesFromFile(
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+): Promise<void> {
+  const entry = CONTENT_ENTRIES.slides
+  const given = [...changed].filter(([path, bytes]) => bytes && /\.pptx$/i.test(path)) as [
+    string,
+    Buffer,
+  ][]
+  if (given.length === 0 || changed.get(entry)) return
+  if (given.length > 1) throw invalid(`Give one .pptx file for a deck, not ${given.length}.`)
+  const [path, bytes] = given[0]!
+  const read = await readSlidesFile(path, bytes)
+  if (!read || 'failed' in read) {
+    throw invalid(
+      read && 'failed' in read && read.failed === 'too_large'
+        ? `${path} holds more pictures than a version can.`
+        : `${path} could not be read as a PowerPoint file.`,
+    )
+  }
+  changed.delete(path)
+  sizes.delete(path)
+  for (const file of read.files) {
+    const data = Buffer.from(file.data)
+    changed.set(file.path, data)
+    sizes.set(file.path, data.length)
+  }
 }
