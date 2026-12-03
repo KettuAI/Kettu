@@ -331,7 +331,7 @@
   background: var(--bg-raised);
   box-shadow:
     0 0 0 2px var(--artifact-writing),
-    0 2px 6px rgb(0 0 0 / 14%);
+    var(--elevation-float);
 }
 .adk-rail__writer > * {
   max-width: 14px;
