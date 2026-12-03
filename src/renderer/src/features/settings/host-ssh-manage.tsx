@@ -222,6 +222,7 @@ export function KettuRow({
   const legacyWaiting = useFleetUpdatesStore((s) => s.legacySshWaiting[host.id] ?? null)
   const remoteStatus = useFleetUpdatesStore((s) => s.remoteStatuses[host.id] ?? null)
   const restartSession = useFleetUpdatesStore((s) => s.restartSessions[host.id] ?? null)
+  const localError = useFleetUpdatesStore((s) => s.localErrors[host.id] ?? null)
   const [asking, setAsking] = useState(false)
   const [confirming, setConfirming] = useState<HostWork | null>(null)
   const older = compareVersions(host.version, version) < 0
@@ -232,6 +233,7 @@ export function KettuRow({
     (remoteStatus?.restartWhenIdle ?? null) !== null
   const updatingRemote =
     !waitingIdle &&
+    !localError &&
     (restartSession !== null ||
       remoteStatus?.phase === 'accepted' ||
       remoteStatus?.phase === 'downloading' ||
