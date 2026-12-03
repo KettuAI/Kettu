@@ -19,7 +19,7 @@ export function ModeSwitch({
 }) {
   const { t } = useTranslation('session')
   const label = (icon: typeof FlowIcon, text: string) => (
-    <span className="inline-flex items-center gap-1.25">
+    <span className="flex items-center gap-1.25">
       <Glyph icon={icon} size={14} />
       <span className="kettu-mode-switch__label">{text}</span>
     </span>

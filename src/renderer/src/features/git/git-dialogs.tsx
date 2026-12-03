@@ -713,7 +713,7 @@ function PublishRepoForm({ status, onClose }: { status: GitStatus; onClose: () =
               {
                 value: 'private',
                 label: (
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className="flex items-center gap-1.5">
                     <Glyph icon={SquareLock02Icon} className="size-3.5" />
                     {t('dialog.publish.private')}
                   </span>
@@ -722,7 +722,7 @@ function PublishRepoForm({ status, onClose }: { status: GitStatus; onClose: () =
               {
                 value: 'public',
                 label: (
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className="flex items-center gap-1.5">
                     <Glyph icon={GlobalIcon} className="size-3.5" />
                     {t('dialog.publish.public')}
                   </span>
