@@ -1,11 +1,11 @@
 import {
-  DashboardSquare02Icon,
   FlowIcon,
   GitBranchIcon,
   KanbanIcon,
   PencilEdit02Icon,
   PieChartIcon,
   Settings01Icon,
+  StackStarIcon,
   Store01Icon,
   TimeScheduleIcon,
   UserMultipleIcon,
@@ -69,7 +69,7 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <BotMark botId={place.botId} />
     case 'artifacts':
     case 'artifact':
-      return <Glyph icon={DashboardSquare02Icon} size={15} />
+      return <Glyph icon={StackStarIcon} size={15} />
     case 'marketplace':
       return <Glyph icon={Store01Icon} size={15} />
     case 'workflow-editor':

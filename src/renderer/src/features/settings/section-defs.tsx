@@ -4,7 +4,6 @@ import {
   Archive01Icon,
   BubbleChatIcon,
   ComputerTerminal01Icon,
-  DashboardSquare02Icon,
   GitBranchIcon,
   Globe02Icon,
   InformationCircleIcon,
@@ -15,6 +14,7 @@ import {
   ServerStack02Icon,
   Settings02Icon,
   Share08Icon,
+  StackStarIcon,
   UserCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -1737,7 +1737,7 @@ export function useArtifactsSection(): SectionDef {
     id: 'artifacts',
     title: t('sections.artifacts'),
     description: t('pages.artifacts'),
-    icon: DashboardSquare02Icon,
+    icon: StackStarIcon,
     rows: [
       {
         id: 'document-project-files',

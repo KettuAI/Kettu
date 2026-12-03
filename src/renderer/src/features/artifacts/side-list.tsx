@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState, type DragEvent, type KeyboardEvent } from
 import {
   Attachment01Icon,
   Cancel01Icon,
-  DashboardSquare02Icon,
   Search01Icon,
   SquareArrowExpand01Icon,
+  StackStarIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactSummary } from '@shared/artifacts'
@@ -295,7 +295,7 @@ export default function ArtifactsListPane({
           </div>
         ) : inScope.length === 0 ? (
           <div className="k-al-empty">
-            <Glyph icon={DashboardSquare02Icon} size={22} />
+            <Glyph icon={StackStarIcon} size={22} />
             <b>{t(`sideList.empty.${scope}.title`)}</b>
             <span>{t(`sideList.empty.${scope}.body`)}</span>
             {scope === 'session' && projectCount > 0 && (
