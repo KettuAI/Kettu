@@ -72,6 +72,7 @@ import {
   type UpdateInitiator,
   type UpdateStatus,
 } from '@shared/updates'
+import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
 import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
 import { isExecutableFile } from './executable'
@@ -126,6 +127,9 @@ export function pairingCode(value: unknown): number {
 export async function runnableProgram(file: string, platform: Platform): Promise<string> {
   if (!(await isExecutableFile(file, platform))) {
     throw invalid(t('hostAdmin.notProgram', { path: file }))
+  }
+  if (await isDesktopAppBinary(file, platform)) {
+    throw invalid(t('hostAdmin.desktopAppProgram', { path: file }))
   }
   return file
 }

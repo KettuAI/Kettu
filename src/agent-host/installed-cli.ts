@@ -9,6 +9,7 @@ import type { InstalledCli } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { codexBinary, npmCodexEnv } from './codex-binary'
+import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
 import { t } from './i18n'
 import { compareVersions } from './versions'
@@ -288,6 +289,8 @@ export interface CliVersionsOptions {
   timeoutMs?: number
   run?(options: ProgramOptions): Promise<ProgramRun>
   stat?(file: string): Promise<{ size: number; mtimeMs: number } | null>
+  /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
+  isDesktopApp?(file: string): Promise<boolean>
 }
 
 /**
@@ -315,7 +318,15 @@ export class CliVersions {
     const key = [program, ...words, info.size, info.mtimeMs].join('\0')
     let answer = this.answers.get(key)
     if (!answer) {
-      const asked: Promise<CliVersion> = this.ask(program, words, env).then(async (first) => {
+      const checkDesktopApp =
+        this.options.isDesktopApp ??
+        ((candidate: string) => isDesktopAppBinary(candidate, this.options.platform))
+      const asked: Promise<CliVersion> = Promise.resolve().then(async () => {
+        // Never spawn a desktop GUI executable (e.g. Antigravity.exe) to ask `--version`.
+        if (words.length === 0 && (await checkDesktopApp(program))) {
+          return { error: t('agent.program.desktopApp', { file: program }) }
+        }
+        const first = await this.ask(program, words, env)
         if (!first.transient) return first.answer
         const second = await this.ask(program, words, env)
         const kept = !second.transient || second.transient === first.transient
@@ -375,6 +386,8 @@ export interface FindCliContext {
   /** The user's Node.js, which runs a script the CLI resolves to. */
   node?: { nodePath: string | null }
   isExecutable(file: string): Promise<boolean>
+  /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
+  isDesktopApp?(file: string): Promise<boolean>
   files: CliFiles
   probe: CliProbe
 }
@@ -411,6 +424,17 @@ export async function findInstalledCli(
 ): Promise<FoundCli | null> {
   const named = cli.variable ? getEnv(ctx.env, cli.variable, ctx.platform)?.trim() : undefined
   if (cli.variable && named) {
+    const checkDesktopApp =
+      ctx.isDesktopApp ?? ((candidate: string) => isDesktopAppBinary(candidate, ctx.platform))
+    if (await checkDesktopApp(named)) {
+      return {
+        installed: answered(
+          { path: named, variable: cli.variable },
+          { error: t('agent.program.desktopApp', { file: named }) },
+        ),
+        env: {},
+      }
+    }
     // A `.cmd` would need a shell to ask; the adapter still runs it as it likes.
     const answer = needsShell(named, ctx.platform) ? null : await ctx.probe(named, ctx.env)
     return { installed: answered({ path: named, variable: cli.variable }, answer), env: {} }
@@ -443,6 +467,19 @@ async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Prom
     }
   }
   const { runner } = resolved
+  if (!runner) {
+    const checkDesktopApp =
+      ctx.isDesktopApp ?? ((candidate: string) => isDesktopAppBinary(candidate, ctx.platform))
+    if (await checkDesktopApp(resolved.path)) {
+      return {
+        installed: answered(
+          { path: resolved.path, variable: null },
+          { error: t('agent.program.desktopApp', { file: resolved.path }) },
+        ),
+        env: resolved.env,
+      }
+    }
+  }
   const env = { ...ctx.env, ...resolved.env }
   const answer = runner
     ? await ctx.probe(runner, env, [resolved.path])

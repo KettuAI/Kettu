@@ -232,6 +232,7 @@ import {
   type AuthMethodInfo,
   type ConnectionHooks,
 } from './connection'
+import { isDesktopAppBinary } from './desktop-app-binary'
 import type { Diagnostics } from './diagnostics'
 import type { AgentDriver, AgentTransport } from './driver'
 import { driverOf, preferredProtocol, protocolFor, type DriverOverrides } from './drivers'
@@ -490,6 +491,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   runProgram?(options: ProgramOptions): Promise<ProgramRun>
   /** Asks the user's own Claude Code or Codex its version, in place of `cliVersions`. */
   probeCli?: CliProbe
+  /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
+  isDesktopApp?(file: string): Promise<boolean>
   /** Where the versions of the user's CLIs are asked and kept; one of its own by default. */
   cliVersions?: CliVersions
   timings?: Partial<AgentTimings>
@@ -1087,7 +1090,12 @@ export class AgentManager {
       )
     }
     this.bundledManifest = bundledManifest?.ok ? bundledManifest.manifest : null
-    this.cliVersions = deps.cliVersions ?? new CliVersions({ platform: deps.platform })
+    this.cliVersions =
+      deps.cliVersions ??
+      new CliVersions({
+        platform: deps.platform,
+        ...(deps.isDesktopApp ? { isDesktopApp: deps.isDesktopApp } : {}),
+      })
     for (const def of deps.catalog) {
       const h = new Harness(def)
       this.harnesses.set(def.id, h)
@@ -1206,27 +1214,24 @@ export class AgentManager {
     const env = this.deps.env.agentEnv(h.def.id)
     const node = this.deps.env.nodeProbe()
     const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
-    const detection = await (this.deps.detect ?? detectAgent)(h.def, {
-      platform,
-      env,
-      nodeRuntime: this.deps.nodeRuntime,
-      binaryOverride: harnessSettings?.binaryPath ?? null,
-      node,
-      adaptersDir: this.deps.adaptersDir,
-      sessionRouterPath: this.deps.sessionRouterPath ?? null,
-      versions: this.versionChoice(h),
-      manifestRule: this.rule(h),
-      isExecutable,
-      probeCli: (program, cliEnv, words) => this.askVersion(program, cliEnv, words),
-    })
-    const adapter = detection.state === 'available' ? detection.adapter : null
-    const running = adapter?.current ?? adapter?.fallback
-    const log = (level: 'info' | 'warn' | 'error', message: string): void =>
-      this.deps.diagnostics.log(level, message)
-    const [installedCli, plans, route] = await Promise.all([
-      running ? readCliVersion(h.def.id, running.dir, log) : null,
-      h.def.installs
-        ? installPlans(h.def.installs, {
+    const uninstalled = harnessSettings?.uninstalled === true
+    let effective: Detection
+    let installedCli: string | null = null
+    let plans: InstallPlan[]
+    let route: { method: ProgramMethod | null; global: GlobalInstall | null } = {
+      method: null,
+      global: null,
+    }
+    if (uninstalled) {
+      // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
+      // remains in settings.json; only compute filesystem-only install plans.
+      effective = {
+        state: 'not-installed',
+        detail: t('detect.uninstalled', { agent: h.def.name }),
+        reason: { kind: 'not-installed' },
+      }
+      plans = h.def.installs
+        ? await installPlans(h.def.installs, {
             platform,
             archive: this.archiveToInstall(h),
             env,
@@ -1235,16 +1240,43 @@ export class AgentManager {
             agentId: h.def.id,
             isExecutable,
           })
-        : [],
-      this.cliMethod(h, detection),
-    ])
-    const effective: Detection = harnessSettings?.uninstalled
-      ? {
-          state: 'not-installed',
-          detail: t('detect.uninstalled', { agent: h.def.name }),
-          reason: { kind: 'not-installed' },
-        }
-      : detection
+        : []
+    } else {
+      const detection = await (this.deps.detect ?? detectAgent)(h.def, {
+        platform,
+        env,
+        nodeRuntime: this.deps.nodeRuntime,
+        binaryOverride: harnessSettings?.binaryPath ?? null,
+        node,
+        adaptersDir: this.deps.adaptersDir,
+        sessionRouterPath: this.deps.sessionRouterPath ?? null,
+        versions: this.versionChoice(h),
+        manifestRule: this.rule(h),
+        isExecutable,
+        ...(this.deps.isDesktopApp ? { isDesktopApp: this.deps.isDesktopApp } : {}),
+        probeCli: (program, cliEnv, words) => this.askVersion(program, cliEnv, words),
+      })
+      const adapter = detection.state === 'available' ? detection.adapter : null
+      const running = adapter?.current ?? adapter?.fallback
+      const log = (level: 'info' | 'warn' | 'error', message: string): void =>
+        this.deps.diagnostics.log(level, message)
+      ;[installedCli, plans, route] = await Promise.all([
+        running ? readCliVersion(h.def.id, running.dir, log) : null,
+        h.def.installs
+          ? installPlans(h.def.installs, {
+              platform,
+              archive: this.archiveToInstall(h),
+              env,
+              npm: node.npmPath,
+              root: this.deps.adaptersDir,
+              agentId: h.def.id,
+              isExecutable,
+            })
+          : [],
+        this.cliMethod(h, detection),
+      ])
+      effective = detection
+    }
     h.detection = effective
     h.installedCli = installedCli
     h.installPlans = plans
@@ -1262,9 +1294,12 @@ export class AgentManager {
       h.binaryVersionFailure = null
       h.binaryVersionAsked = null
     }
-    if (program && effective.cli?.version) {
-      h.binaryVersion = effective.cli.version
+    const alreadyProbedVersion =
+      !!program && effective.cli?.path === program && !!effective.cli.version
+    if (alreadyProbedVersion) {
+      h.binaryVersion = effective.cli!.version
       h.binaryVersionFailure = null
+      h.binaryVersionAsked = null
     }
     for (const slot of this.agentsOf(h)) {
       // A running, installing, failed or recovering agent keeps its lifecycle state.
@@ -1274,23 +1309,25 @@ export class AgentManager {
         slot.detail = effective.state === 'available' ? null : effective.detail
       }
     }
-    if (h.def.id === 'glm') {
+    if (!uninstalled && h.def.id === 'glm') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.readGlmSignIn(slot)
       }
     }
-    if (h.def.id === 'antigravity') {
+    if (!uninstalled && h.def.id === 'antigravity') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.readSignInMethod(slot)
       }
     }
-    if (h.def.id === 'claude-code' && effective.state === 'available') {
+    if (!uninstalled && h.def.id === 'claude-code' && effective.state === 'available') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.syncClaudeConfiguredAccount(slot)
       }
     }
     this.emit(this.home(h))
-    if (program) h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
+    if (program && !alreadyProbedVersion) {
+      h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
+    }
   }
 
   /**
@@ -4058,9 +4095,28 @@ export class AgentManager {
       const { platform, diagnostics } = this.deps
       const home = os.homedir()
       const env = this.deps.env.agentEnv(h.def.id)
-      const targetPath =
-        this.deps.settings().agents[h.def.id]?.binaryPath ??
-        manifest.spec.defaultTarget(env, platform, home)
+      const configuredBinary = this.deps.settings().agents[h.def.id]?.binaryPath ?? null
+      if (
+        configuredBinary &&
+        (await (this.deps.isDesktopApp
+          ? this.deps.isDesktopApp(configuredBinary)
+          : isDesktopAppBinary(configuredBinary, platform)))
+      ) {
+        const { launch } = h.def
+        const command =
+          h.def.cli?.command ??
+          (launch.kind === 'binary' || launch.kind === 'package' ? launch.command : null)
+        throw invalidParams(
+          command
+            ? t('detect.programDesktopAppCommand', {
+                agent,
+                path: configuredBinary,
+                command,
+              })
+            : t('detect.programDesktopApp', { agent, path: configuredBinary }),
+        )
+      }
+      const targetPath = configuredBinary ?? manifest.spec.defaultTarget(env, platform, home)
       const timeoutMs = this.timings.installMs
       await this.runTask(
         h,

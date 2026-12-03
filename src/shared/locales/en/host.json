@@ -494,7 +494,8 @@
       "exited": "{{name}} exited with code {{code}}. {{detail}}",
       "exitedBare": "{{name}} exited with code {{code}}",
       "fileNotFound": "{{file}} was not found.",
-      "noVersion": "{{name}} --version printed no version."
+      "noVersion": "{{name}} --version printed no version.",
+      "desktopApp": "{{file}} is a desktop app, not a command-line program."
     },
     "unknownUsageReply": "The vendor returned an unknown usage reply",
     "unknownAccountReply": "{{agent}} returned an unknown account reply",
@@ -535,6 +536,8 @@
     "uvxNotInstalled": "{{agent}} is not installed. Install it in Settings › Harnesses.",
     "npmMissing": "Kettu installs {{agent}} with npm, and npm was not found on PATH. {{hint}}",
     "programUnusable": "The program chosen for {{agent}} ({{path}}) cannot be run.",
+    "programDesktopApp": "The program chosen for {{agent}} ({{path}}) is a desktop app, not a command-line program.",
+    "programDesktopAppCommand": "The program chosen for {{agent}} ({{path}}) is a desktop app. Choose the {{command}} command-line program instead.",
     "commandMissing": "{{command}} was not found on PATH. {{hint}}",
     "scriptMissing": "{{script}} does not exist.",
     "noRouter": "{{agent}} runs through Kettu's session router, which is missing from this build. Reinstall Kettu.",
@@ -574,6 +577,8 @@
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
     "why": {
       "chosenUnusable": "{{path}} is missing or not executable",
+      "desktopApp": "{{path}} is a desktop app, not a command-line program",
+      "desktopAppCommand": "{{path}} is a desktop app; choose the {{command}} CLI instead",
       "needsShell": "{{path}} runs only through a shell",
       "versionUnread": "{{command}} --version failed: {{reason}}",
       "noRouter": "this build of Kettu lacks its session router"
