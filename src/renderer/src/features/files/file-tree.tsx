@@ -565,7 +565,10 @@ export function FileTree({
     if (current.kind === 'new') {
       const target = typedPath(typed, current.folder)
       if (!target || 'problem' in target) return
-      if (await createEntry(projectPath, target.path, current.type)) showPaths([target.path])
+      if (await createEntry(projectPath, target.path, current.type)) {
+        showPaths([target.path])
+        if (current.type === 'file') onOpenFile?.()
+      }
       return
     }
     const target = typedPath(typed, folderOf(current.path))

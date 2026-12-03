@@ -221,21 +221,50 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     return counts
   }, [reviews])
 
+  const hasOpenFiles = fileTabs.length > 0
+
+  const [railPref, setRailPref] = useState<boolean | null>(() => columnOf(columnKey).railOpen)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+
   const wsRef = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
+  const prevWideRef = useRef<boolean | null>(null)
+
+  const syncWidth = useEffectEvent((nextWide: boolean) => {
+    const prevWide = prevWideRef.current
+    prevWideRef.current = nextWide
+    setWide(nextWide)
+    if (prevWide === null || prevWide === nextWide) return
+    if (nextWide) {
+      if (drawerOpen) {
+        setDrawerOpen(false)
+        setRailPref(true)
+        saveColumn(columnKey, { railOpen: true })
+      } else if (hasOpenFiles && railPref === true) {
+        // Widening from a closed narrow drawer with open files keeps reading width instead of
+        // re-opening an older wide rail preference.
+        setRailPref(null)
+        saveColumn(columnKey, { railOpen: null })
+      }
+    } else {
+      setDrawerOpen(false)
+    }
+  })
+
   useEffect(() => {
     const el = wsRef.current
     if (!el) return
-    const check = () => setWide(el.clientWidth >= WIDE_WORKSPACE_PX)
+    const check = () => {
+      if (el.clientWidth === 0) return
+      syncWidth(el.clientWidth >= WIDE_WORKSPACE_PX)
+    }
     check()
     const observer = new ResizeObserver(check)
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
-  const [railPref, setRailPref] = useState<boolean | null>(() => columnOf(columnKey).railOpen)
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const railOpen = wide ? (railPref ?? true) : drawerOpen
+  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen
 
   const toggleRail = () => {
     if (wide) {
@@ -243,7 +272,12 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       setRailPref(next)
       saveColumn(columnKey, { railOpen: next })
     } else {
-      setDrawerOpen((open) => !open)
+      const next = !drawerOpen
+      setDrawerOpen(next)
+      if (!next) {
+        setRailPref(false)
+        saveColumn(columnKey, { railOpen: false })
+      }
     }
   }
 
@@ -315,6 +349,16 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     if (!wide && drawerOpen) setDrawerOpen(false)
   }
 
+  const handleOpenFile = () => {
+    if (!wide) {
+      setDrawerOpen(false)
+    } else if (railPref === null) {
+      // Keep the docked wide rail open after opening a file directly from it in the empty state.
+      setRailPref(true)
+      saveColumn(columnKey, { railOpen: true })
+    }
+  }
+
   const stage = (
     <div className="kp-files-ws__stage" onPointerDown={() => dismissNarrowDrawer()}>
       <FileTabBar
@@ -384,7 +428,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       onEdit={setEdit}
       collapsed={collapsed}
       onCollapseAll={() => setCollapsed((count) => count + 1)}
-      onOpenFile={!wide ? () => setDrawerOpen(false) : undefined}
+      onOpenFile={handleOpenFile}
     />
   )
 
