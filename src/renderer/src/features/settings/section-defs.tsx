@@ -30,6 +30,7 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { useHostPlatform } from '@renderer/lib/host-platform'
 import {
   formatShortcut,
   isHosted,
@@ -970,11 +971,12 @@ export function useHarnessesSection(): SectionDef {
 
 export function useTerminalSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const hostIsWindows = useHostPlatform() === 'win32'
   const rows: RowDef[] = [
     {
       id: 'shell',
       setting: 'terminal.shell',
-      description: isWindows
+      description: hostIsWindows
         ? t('terminal.shell.descriptionWindows')
         : t('terminal.shell.description'),
       group: group('shell', t('terminal.groups.shell')),
