@@ -479,6 +479,7 @@ import {
 } from './side-chat'
 import {
   agySuggestMode,
+  echoesInternalPrompt,
   planModeOn,
   SUGGEST_QUESTION,
   SUGGEST_TIMEOUT_MS,
@@ -8013,7 +8014,14 @@ export class SessionManager {
       case 'suggestion': {
         // One that comes once the next turn started, as a queued message, is about the last one.
         const text = effect.text.trim()
-        if (live.turn || !text || !this.deps.settings().promptSuggestions) break
+        if (
+          live.turn ||
+          !text ||
+          echoesInternalPrompt(text) ||
+          !this.deps.settings().promptSuggestions
+        ) {
+          break
+        }
         this.update(live, { suggestion: text })
         break
       }
@@ -16980,7 +16988,9 @@ export class SessionManager {
    */
   noteSuggestion(sessionId: string, message: string): boolean {
     const live = this.live.get(sessionId)
-    if (!live?.turn || !this.deps.settings().promptSuggestions) return false
+    if (!live?.turn || !this.deps.settings().promptSuggestions || echoesInternalPrompt(message)) {
+      return false
+    }
     const runtime = this.deps.agents.runtime(live.record.agentId)
     if (this.suggestionRouteOf(live.record, runtime) !== 'tool') return false
     live.turn.suggestion = message

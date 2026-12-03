@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest'
-import { agySuggestMode, SUGGESTION_CHARS, suggestionRoute } from './next-message'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  agySuggestMode,
+  SUGGEST_MARKER_PROMPT,
+  SUGGEST_PROMPT,
+  SUGGEST_QUESTION,
+  SUGGESTION_CHARS,
+  SuggestTools,
+  suggestionRoute,
+  suggestionText,
+} from './next-message'
 import { AgySuggestionStripper, stripSuggestionMarker } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
+import { forkPrompt, hiddenPrompt, SIDE_INSTRUCTIONS } from './side-chat'
+import { startTestHost, type TestHost } from './testing/harness'
 
 function runStreaming(input: string, chunkSize: number, mode: 'end' | 'abort' | 'replay' = 'end') {
   const stripper = new AgySuggestionStripper()
@@ -391,4 +402,96 @@ describe('AgySuggestionStripper', () => {
       status: 'ignored',
     })
   })
+})
+
+describe('suggestionText prompt-echo guard', () => {
+  it('rejects echoed side-chat and suggestion instruction text while keeping real suggestions', () => {
+    const firstSideLine = SIDE_INSTRUCTIONS.split('\n')[0]!
+    const fork = forkPrompt({ question: SUGGEST_QUESTION, history: [] })
+    const hidden = hiddenPrompt(null, { question: SUGGEST_QUESTION, history: [] })
+
+    expect(suggestionText(`> ${firstSideLine}\n\nI traced the flaky login test.`)).toBeNull()
+    expect(suggestionText(`Echo v2: ${firstSideLine}`)).toBeNull()
+    expect(suggestionText(firstSideLine.slice(0, 55))).toBeNull()
+    expect(suggestionText(fork)).toBeNull()
+    expect(suggestionText(hidden)).toBeNull()
+    expect(
+      suggestionText(
+        '> The session may still be running. Nothing above is yours to run or finish again; a step shown as interrupted is still running there.',
+      ),
+    ).toBeNull()
+    expect(suggestionText(`> ${SUGGEST_QUESTION}`)).toBeNull()
+    expect(suggestionText(SUGGEST_PROMPT)).toBeNull()
+    expect(suggestionText(SUGGEST_MARKER_PROMPT)).toBeNull()
+    expect(suggestionText('Side question:\nRun tests')).toBeNull()
+
+    // Legitimate suggestions that happen to mention side chat or side conversations pass through.
+    expect(suggestionText('Fix the side chat instruction text')).toBe(
+      'Fix the side chat instruction text',
+    )
+    expect(suggestionText('> Open a side conversation about the login test')).toBe(
+      'Open a side conversation about the login test',
+    )
+
+    // Tool and marker routes also reject echoed side-chat instructions.
+    const noted: string[] = []
+    const tools = new SuggestTools({
+      note: (_sessionId, message) => {
+        noted.push(message)
+        return true
+      },
+    })
+    const toolResult = tools.call(
+      { sessionId: 's1', project: '/repo', subagent: false },
+      'suggest_next_message',
+      { message: firstSideLine },
+    )
+    expect(toolResult.isError).toBe(true)
+    expect(noted).toEqual([])
+    expect(stripSuggestionMarker(`Done.\n<!--kettu-next: ${firstSideLine}-->`)).toEqual({
+      text: 'Done.',
+      suggestion: null,
+      status: 'malformed',
+    })
+  })
+})
+
+describe('fake-agent next-message suggestion and side chat', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  it('produces a real follow-up suggestion instead of echoing side-chat instructions', async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const window = host.connect()
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+      prompt: [{ type: 'text', text: 'Fix the flaky login test' }],
+    })
+    await window.open(id)
+    await window.untilEntry(id, (entry) => entry.kind === 'turn_end')
+    await window.untilStatus(id, 'ready')
+    await window.until(() => window.thread(id).session.suggestion != null)
+
+    const suggestion = window.thread(id).session.suggestion
+    expect(suggestion).toBe('Run the tests to verify the fix')
+    expect(suggestion).not.toContain('You are in a side conversation')
+
+    // Asking a side question answers the question cleanly without polluting the composer suggestion.
+    await window.request('sessions.sideAsk', {
+      sessionId: id,
+      question: 'Why did the login test flake?',
+    })
+    await window.until(
+      () => window.thread(id).session.sideChat?.entries.at(-1)?.status === 'answered',
+    )
+    const entry = window.thread(id).session.sideChat?.entries.at(-1)
+    expect(entry?.answer).not.toContain('You are in a side conversation')
+    expect(entry?.answer).toContain('Why did the login test flake?')
+    expect(window.thread(id).session.suggestion).toBe('Run the tests to verify the fix')
+  }, 30_000)
 })

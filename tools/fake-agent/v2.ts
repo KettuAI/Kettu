@@ -18,6 +18,7 @@ import {
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import type { Env } from './options.ts'
+import { sideQuestionReply } from './side-question.ts'
 
 export const FAKE_V2_AGENT_VERSION = '0.1.0'
 
@@ -147,7 +148,8 @@ export function createFakeV2Agent(options: FakeV2AgentOptions = {}): AgentApp {
     )
 
     try {
-      if (text.includes('[v2:error]')) {
+      const sideReply = sideQuestionReply(text)
+      if (sideReply === null && text.includes('[v2:error]')) {
         await emit(
           session,
           {
@@ -162,7 +164,13 @@ export function createFakeV2Agent(options: FakeV2AgentOptions = {}): AgentApp {
         return
       }
 
-      if (text.includes('[v2:permission-command]')) {
+      if (sideReply !== null) {
+        await emit(session, {
+          sessionUpdate: 'agent_message',
+          messageId: nextId('msg'),
+          content: [{ type: 'text', text: sideReply }],
+        })
+      } else if (text.includes('[v2:permission-command]')) {
         await emit(
           session,
           { sessionUpdate: 'state_update', state: 'requires_action', background: bg() },

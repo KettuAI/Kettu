@@ -8,6 +8,7 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import { removesHiddenSessions } from './acp/hidden-sessions'
 import type { Caller } from './artifacts/tools'
 import { SERVICE_NAME } from './service-name'
+import { HIDDEN_INSTRUCTIONS, SIDE_INSTRUCTIONS, SIDE_TURN_REMINDER } from './side-chat'
 
 export const SUGGEST_TOOL = 'suggest_next_message'
 /** Environment variable overriding Antigravity's next-message suggestion route (`marker` | `tool` | `off`). */
@@ -119,6 +120,33 @@ export function isSuggestToolName(name: string): boolean {
   return name === SUGGEST_TOOL
 }
 
+const PROMPT_ECHO_PREFIX_LEN = 40
+
+function normalizePromptText(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim()
+}
+
+const INTERNAL_PROMPT_PREFIXES: readonly string[] = [
+  ...SIDE_INSTRUCTIONS.split('\n'),
+  ...HIDDEN_INSTRUCTIONS.split('\n'),
+  SIDE_TURN_REMINDER,
+  SUGGEST_QUESTION,
+  SUGGEST_PROMPT,
+  SUGGEST_MARKER_PROMPT,
+]
+  .map((line) => normalizePromptText(line).slice(0, PROMPT_ECHO_PREFIX_LEN))
+  .filter((line) => line.length >= PROMPT_ECHO_PREFIX_LEN)
+
+/**
+ * Whether a candidate suggestion echoes Kettu's own side-chat or next-message instructions instead
+ * of a user follow-up (for example from a prompt-echoing adapter or a confused model).
+ */
+export function echoesInternalPrompt(text: string): boolean {
+  const normalized = normalizePromptText(text)
+  if (/^side question\s*[:：]?$/i.test(normalized)) return true
+  return INTERNAL_PROMPT_PREFIXES.some((prefix) => normalized.includes(prefix))
+}
+
 /**
  * A suggestion as the composer shows it, from what an agent answered: the first line that says
  * something, without quotes or a label; null for none.
@@ -135,7 +163,7 @@ export function suggestionText(answer: string): string | null {
     .trim()
   const quoted = /^(["'`“‘「『])(.*)(["'`”’」』])$/u.exec(text)
   if (quoted) text = quoted[2]!.trim()
-  if (text === '' || /^none\.?$/i.test(text)) return null
+  if (text === '' || /^none\.?$/i.test(text) || echoesInternalPrompt(text)) return null
   return [...text].slice(0, SUGGESTION_CHARS).join('')
 }
 
@@ -174,7 +202,14 @@ function messageOf(input: unknown): string | null {
   const { message } = input as { message: unknown }
   if (typeof message !== 'string') return null
   const text = message.trim()
-  if (text === '' || text.includes('\n') || [...text].length > SUGGESTION_CHARS) return null
+  if (
+    text === '' ||
+    text.includes('\n') ||
+    [...text].length > SUGGESTION_CHARS ||
+    echoesInternalPrompt(text)
+  ) {
+    return null
+  }
   return text
 }
 
