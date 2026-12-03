@@ -17413,18 +17413,41 @@ export class SessionManager {
   /** Asks a fork of the session, the way its side questions go, what the user sends next. */
   private async suggestByFork(live: Live, route: 'codex' | 'fork'): Promise<void> {
     this.stopSuggesting(live.id)
+    // A background suggestion never attaches a closed session or wakes a stopped agent.
+    if (
+      this.stopped ||
+      live.closing ||
+      live.turn ||
+      !live.connection ||
+      this.live.get(live.id) !== live
+    ) {
+      return
+    }
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    if (!runtime || runtime.connection !== live.connection || runtime.connection.isClosed) return
     const controller = new AbortController()
     this.suggestRuns.set(live.id, controller)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SUGGEST_TIMEOUT_MS)])
     const ask = { question: SUGGEST_QUESTION, history: [] }
     const events: SideAnswerEvents = { text: () => {}, step: () => {} }
     try {
       const result =
         route === 'codex'
-          ? await this.sideOwn(live, 'codex', ask, events, signal)
-          : await this.sideFork(live, ask, events, signal)
+          ? await this.sideOwn(
+              live,
+              'codex',
+              ask,
+              events,
+              AbortSignal.any([controller.signal, AbortSignal.timeout(SUGGEST_TIMEOUT_MS)]),
+              { attach: false, runtime },
+            )
+          : await this.sideFork(live, ask, events, controller.signal, {
+              attach: false,
+              runtime,
+              timeoutMs: SUGGEST_TIMEOUT_MS,
+              logLevel: 'info',
+            })
       this.recordSuggestUsage(live, result)
-      if (signal.aborted || live.turn || this.live.get(live.id) !== live) return
+      if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
       const text = result.synthetic ? null : suggestionText(result.text)
       if (text && this.deps.settings().promptSuggestions) this.update(live, { suggestion: text })
     } catch (error) {
@@ -17689,23 +17712,31 @@ export class SessionManager {
     ask: Pick<SideQuestion, 'question' | 'history'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
+    options?: { attach?: boolean; runtime?: AgentRuntime },
   ): Promise<SideAnswer> {
-    // A closed session attaches first, as a message would make it.
-    try {
-      await this.attachClosed(live)
-    } catch (error) {
-      throw agentError(error)
+    let runtime: AgentRuntime
+    if (options?.attach === false) {
+      const active = options.runtime ?? this.deps.agents.runtime(live.record.agentId)
+      if (!active || active.connection.isClosed) throw new SideQuestionUnsupported()
+      runtime = active
+    } else {
+      // A closed session attaches first, as a message would make it.
+      try {
+        await this.attachClosed(live)
+      } catch (error) {
+        throw agentError(error)
+      }
+      runtime = await this.deps.agents.ensureReady(live.record.agentId)
     }
-    const runtime = await this.deps.agents.ensureReady(live.record.agentId)
     const { connection } = runtime
     if (!connection.sideQuestion) throw new SideQuestionUnsupported()
     // A fork of Codex's thread keeps the session's tools so that its prompt starts as the
     // session's and reads its cache.
-    const options =
+    const attach =
       route === 'codex' ? await this.attachOptions(live.id, live.record, runtime) : undefined
     return connection.sideQuestion(
       live.record.acpSessionId,
-      { ...ask, ...(options ? { options } : {}) },
+      { ...ask, ...(attach ? { options: attach } : {}) },
       events,
       signal,
     )
@@ -17717,25 +17748,42 @@ export class SessionManager {
     ask: Pick<SideQuestion, 'question' | 'history'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
+    options?: {
+      attach?: boolean
+      runtime?: AgentRuntime
+      timeoutMs?: number
+      logLevel?: 'info' | 'warn'
+    },
   ): Promise<SideAnswer> {
-    // Not every agent forks a session it does not have open, so a closed one attaches first.
-    try {
-      await this.attachClosed(live)
-    } catch (error) {
-      throw agentError(error)
+    let runtime: AgentRuntime
+    if (options?.attach === false) {
+      const active = options.runtime ?? this.deps.agents.runtime(live.record.agentId)
+      if (!active || active.connection.isClosed) throw new SideQuestionUnsupported()
+      runtime = active
+    } else {
+      // Not every agent forks a session it does not have open, so a closed one attaches first.
+      try {
+        await this.attachClosed(live)
+      } catch (error) {
+        throw agentError(error)
+      }
+      runtime = await this.deps.agents.ensureReady(live.record.agentId)
     }
-    const runtime = await this.deps.agents.ensureReady(live.record.agentId)
     if (!runtime.init.capabilities.forkSession) throw new SideQuestionUnsupported()
     const { connection } = runtime
     const text = await answerFork(runtime, {
       // The session's folder: an agent forks a session only where it was made.
-      open: () =>
-        connection.forkSession(live.record.acpSessionId, workDir(live.record), { hidden: 'side' }),
+      open: (openSignal) =>
+        connection.forkSession(live.record.acpSessionId, workDir(live.record), {
+          hidden: 'side',
+          ...(openSignal ? { signal: openSignal } : {}),
+        }),
       model: modelOf(live.thread.session.config),
       prompt: forkPrompt(ask),
       signal,
       text: events.text,
-      log: (message) => this.deps.diagnostics.log('warn', message),
+      log: (message) => this.deps.diagnostics.log(options?.logLevel ?? 'warn', message),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     })
     return { text, synthetic: false }
   }

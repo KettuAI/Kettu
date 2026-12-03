@@ -525,6 +525,8 @@ export interface SessionOptions {
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
+  signal?: AbortSignal
 }
 
 /** Kettu's memory as a session starts with it. */

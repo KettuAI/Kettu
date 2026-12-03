@@ -16,7 +16,7 @@ export interface HostedRunHooks {
   event(event: string, detail?: string): void
   /** A child started, or exited: what the process record and main hold changes. */
   spawned(child: SpawnedAgent): void
-  exited(child: SpawnedAgent, info: ExitInfo): void
+  exited(child: SpawnedAgent, info: ExitInfo, aborted?: boolean): void
   /** Stops a child as a stop of the agent stops its process. */
   stop(child: SpawnedAgent, tools: ToolOptions): Promise<void>
 }
@@ -101,14 +101,15 @@ export class HostedRun implements AgentRun {
     void child.exited.then((info) => {
       signal?.removeEventListener('abort', abort)
       this.running.delete(child)
+      const aborted = Boolean(signal?.aborted)
       if (
         !this.closing &&
-        !signal?.aborted &&
+        !aborted &&
         (info.code !== 0 || info.signal !== null || info.error !== undefined)
       ) {
         this.lastAbnormalExit = { at: Date.now(), info }
       }
-      this.hooks.exited(child, info)
+      this.hooks.exited(child, info, aborted)
     })
     if (signal?.aborted) abort()
     else signal?.addEventListener('abort', abort, { once: true })
