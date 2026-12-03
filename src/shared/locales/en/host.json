@@ -2065,5 +2065,13 @@
     "copyPaths": "copy must list paths",
     "copyEntry": "copy: {{entry}} {{reason}}",
     "setupCommand": "setup must be null or a command of at most {{max}} characters"
+  },
+  "bot": {
+    "work": {
+      "startedTitle": "{{bot}} started waiting work",
+      "startedBody": "{{host}} is back online, so “{{title}}” started.",
+      "expiredTitle": "{{bot}}’s work expired",
+      "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired."
+    }
   }
 }

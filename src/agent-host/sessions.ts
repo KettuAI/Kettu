@@ -5605,6 +5605,15 @@ export class SessionManager {
     return this.countBotWorkSessions(botId) + this.countBotMainSessions(botId)
   }
 
+  /** Whether any Bot work session on this host is working now. */
+  hasWorkingBotWork(): boolean {
+    for (const live of this.live.values()) {
+      if (live.record.origin !== 'bot_work') continue
+      if (isWorkingSessionStatus(live.thread.session.status)) return true
+    }
+    return false
+  }
+
   /** Returns whether a local session currently has an active turn running. */
   isSessionWorking(sessionId: string): boolean {
     const live = this.live.get(sessionId)

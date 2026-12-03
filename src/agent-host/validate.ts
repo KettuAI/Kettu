@@ -52,6 +52,8 @@ import {
   type BotGrant,
   type BotGrantLevel,
   type BotHostProjectMode,
+  type BotMoveBundle,
+  type BotMoveFile,
   type BotTargetAccessDecision,
 } from '@shared/bots'
 import {
@@ -1452,6 +1454,40 @@ function optionalFlag(o: Fields, key: string): boolean | undefined {
   if (value !== undefined && typeof value !== 'boolean')
     throw invalidParams(`${key} must be a boolean`)
   return value
+}
+
+/** A moved Bot's shape; the Bot manager reads its definition and requests as it reads its own. */
+function botMoveBundle(params: unknown): BotMoveBundle {
+  const o = fields(params)
+  const files = (key: string): BotMoveFile[] => {
+    const list = o[key]
+    if (!Array.isArray(list) || list.length > 100_000) throw invalidParams(`${key} must be a list`)
+    return list.map((item) => {
+      const f = fields(item)
+      return { path: string(f, 'path', 1024), data: string(f, 'data', 32 * 1024 * 1024) }
+    })
+  }
+  const bot = o.bot
+  if (typeof bot !== 'object' || bot === null || Array.isArray(bot)) {
+    throw invalidParams('bot must be an object')
+  }
+  if (!Array.isArray(o.requests) || o.requests.length > 10_000) {
+    throw invalidParams('requests must be a list')
+  }
+  let avatar: BotMoveBundle['avatar'] = null
+  if (o.avatar !== null && o.avatar !== undefined) {
+    const a = fields(o.avatar)
+    avatar = { fileName: string(a, 'fileName', 64), data: string(a, 'data', 200_000) }
+  }
+  return {
+    toHostId: string(o, 'toHostId', ID_CHARS),
+    bot: bot as BotMoveBundle['bot'],
+    roleMarkdown: typeof o.roleMarkdown === 'string' ? o.roleMarkdown : '',
+    avatar,
+    memory: files('memory'),
+    workspace: files('workspace'),
+    requests: o.requests as BotMoveBundle['requests'],
+  }
 }
 
 function flag(o: Fields, key: string): boolean {
@@ -3602,6 +3638,18 @@ export function createValidators(platform: Platform): Validators {
     'bots.cancelRequest': (params) => ({
       requestId: string(fields(params), 'requestId', ID_CHARS),
     }),
+    'bots.moveRequest': (params) => {
+      const o = fields(params)
+      return {
+        requestId: string(o, 'requestId', ID_CHARS),
+        hostId: o.hostId === null ? null : string(o, 'hostId', ID_CHARS),
+      }
+    },
+    'bots.moveHome': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), hostId: string(o, 'hostId', ID_CHARS) }
+    },
+    'bots.moveIn': (params) => botMoveBundle(params),
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.answerChange': (params) => {
       const o = fields(params)

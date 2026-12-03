@@ -2056,5 +2056,13 @@
     "copyPaths": "要复制的文件必须写成路径",
     "copyEntry": "复制 {{entry}}：{{reason}}",
     "setupCommand": "初始化命令最多 {{max}} 个字符"
+  },
+  "bot": {
+    "work": {
+      "startedTitle": "{{bot}} 开始了等待中的活",
+      "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
+      "expiredTitle": "{{bot}} 的活过期了",
+      "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。"
+    }
   }
 }

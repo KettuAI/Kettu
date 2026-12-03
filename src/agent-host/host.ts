@@ -734,6 +734,7 @@ export class AgentHost {
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
   private dispatcherNeedsBridgeEvents = false
+  private botWorking = false
   private tasksNeedBridgeEvents = false
   private bridgeEventsNeeded = false
   private nextTerminalCall = 1
@@ -2612,7 +2613,9 @@ export class AgentHost {
             branch: summary.branch,
             archivedAt: summary.archivedAt,
             workPending: summary.workPending === true,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
           })
+          this.syncBotWorking()
         },
         removed: (sessionId, portIds, rev) => {
           const event: HostEvent =
@@ -2782,6 +2785,17 @@ export class AgentHost {
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        workState: (sessionId) => {
+          if (!this.sessions.has(sessionId)) return null
+          const summary = this.sessions.summary(sessionId)
+          return {
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn),
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            workPending: summary.workPending === true,
+          }
+        },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
         markRead: (sessionId) => {
           if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
@@ -2811,6 +2825,16 @@ export class AgentHost {
       memoryIndex: (botId) => this.memory.botIndex(botId),
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
+      memoryDir: (botId) => this.memory.botFolder(botId),
+      notify: ({ mainSessionId, title, body }) =>
+        this.attend({
+          type: 'host:attention',
+          sessionId: mainSessionId,
+          kind: 'turn-ended',
+          title,
+          body,
+          front: this.front(mainSessionId),
+        }),
       log,
     })
     this.memory.onChange((scope) => {
@@ -4921,6 +4945,17 @@ export class AgentHost {
   /** The computer slept or woke, so the routines' timer starts over from the wall clock. */
   power(state: 'suspend' | 'resume'): void {
     this.routines.power(state)
+    void this.bots.power(state).catch((error: unknown) => {
+      writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
+    })
+  }
+
+  /** Tells main whether Bot work runs here, which keeps the computer from idle sleep. */
+  private syncBotWorking(): void {
+    const working = this.sessions.hasWorkingBotWork()
+    if (working === this.botWorking) return
+    this.botWorking = working
+    this.options.send({ type: 'host:bot-work-working', working })
   }
 
   busy(requestId: number): void {
@@ -6385,7 +6420,13 @@ export class AgentHost {
         // A worktree is made with git, which is found as the agents find it.
         if (params.worktree) await this.env.ready()
         if (params.prompt) this.shareSurfaces(null, params.prompt)
-        return sessions.create(device ? { ...params, device: fromDevice(device) } : params, portId)
+        // Work a Bot sends from another computer records that computer as its home.
+        const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
+        const withHome = bot ? { ...params, bot } : params
+        return sessions.create(
+          device ? { ...withHome, device: fromDevice(device) } : withHome,
+          portId,
+        )
       },
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
@@ -6644,6 +6685,13 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
+      'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
+      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveIn': (bundle, { device }) => {
+        // Only another computer moving its Bot here sends this, never a window of this one.
+        if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
+        return this.bots.moveIn(bundle, device.id)
+      },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.answerChange': ({ sessionId, entryId, decision, keepSessions }, { device }) =>
         this.sessions.answerBotChange(

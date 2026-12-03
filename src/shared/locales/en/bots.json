@@ -143,13 +143,17 @@
     "online": "Online",
     "offline": "Offline",
     "workingCount": "{{count}} working",
-    "offlineSavedNote": "Saved locally on Home Host. Confirm once the target computer is back online.",
-    "hostBackOnline": "{{host}} is back online with {{count}} pending Bot task(s).",
+    "offlineSavedNote": "Saved on this Bot's home computer. It starts on its own once the computer is back online, or expires after 24 hours.",
     "noAuthorizedTargets": "No computers or projects are authorized for this Bot yet.",
     "configureTargets": "Configure targets",
     "scopeAllProjects": "Entire computer",
     "scopeSelectedProjects": "{{count}} selected",
-    "extraFoldersCount": "{{count}} extra folder(s)"
+    "extraFoldersCount": "{{count}} extra folder(s)",
+    "waitingFor": "Waiting for {{host}} to come online. It starts on its own once it is back, or expires after 24 hours.",
+    "unreachable": "Can't reach {{host}}. The work goes on there and its result comes back once it reconnects.",
+    "interruptedResumed": "{{host}} slept or shut down and cut this work off; it resumed once.",
+    "interruptedAgain": "{{host}} cut this work off again. Open it to carry on.",
+    "moveTo": "Move to"
   },
   "channels": {
     "title": "Channel plugins",
@@ -753,6 +757,14 @@
     "resumeHint": "Takes no new work until resumed",
     "deleteTitle": "Delete {{name}}",
     "deleteHint": "Sessions it opened stay, as ordinary sessions",
-    "delete": "Delete…"
+    "delete": "Delete…",
+    "moveHome": "Move to another computer",
+    "moveHomeHint": "Its role, memory, folder, grants and work record move along. Channels need connecting again there.",
+    "moveHomeBusy": "Available once its running and waiting work has finished.",
+    "moveHomeChoose": "Choose a computer",
+    "moveConfirmTitle": "Move {{name}} to {{host}}?",
+    "moveConfirmBody": "Its role, memory, folder, grants and work record move to that computer and leave this one. Its sessions stay here as ordinary sessions, and its channels need connecting again on the new computer.",
+    "moveConfirm": "Move",
+    "movedToast": "{{name}} now lives on {{host}}."
   }
 }

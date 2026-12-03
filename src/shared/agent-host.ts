@@ -43,6 +43,7 @@ import type {
   BotHostProjectMode,
   BotHostTarget,
   BotList,
+  BotMoveBundle,
   BotPairingCode,
   BotRequest,
   BotSessionRef,
@@ -1949,6 +1950,12 @@ export interface HostContract {
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
+  // Moves work waiting for its computer to another computer, null for this one.
+  'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
+  // Moves a Bot whose work has finished to another home computer.
+  'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
+  // From the computer a Bot moves away from: takes the Bot in here.
+  'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   'bots.answerChange': {
     params: {
@@ -3412,6 +3419,9 @@ export const HOST_METHODS = [
   'bots.dispatch',
   'bots.retryPending',
   'bots.cancelRequest',
+  'bots.moveRequest',
+  'bots.moveHome',
+  'bots.moveIn',
   'bots.archiveDone',
   'bots.answerChange',
   'bots.uploadAvatar',
@@ -3727,13 +3737,6 @@ export type HostEvent =
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
-  | {
-      type: 'bot.hostOnline'
-      hostId: string
-      hostName: string
-      pendingCount: number
-      botIds: string[]
-    }
   // To the port of the desktop app that sent the turn: a call for its main to run on the session's
   // page, answered by `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Add01Icon,
   Archive01Icon,
+  ArrowDataTransferHorizontalIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   BulbIcon,
@@ -64,6 +65,14 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { openPlugin } from '@renderer/features/marketplace/plugin-hooks'
@@ -270,6 +279,7 @@ function WorkTab({
   const requestsById = useBotsStore((s) => s.requestsById)
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
+  const moveRequest = useBotsStore((s) => s.moveRequest)
   const archiveDone = useBotsStore((s) => s.archiveDone)
   const detachSession = useBotsStore((s) => s.detachSession)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -311,6 +321,17 @@ function WorkTab({
     setBusyId(id)
     try {
       await retryPending(id)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleMove = async (id: string, hostId: string | null) => {
+    setBusyId(id)
+    try {
+      await moveRequest(id, hostId)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
@@ -549,7 +570,10 @@ function WorkTab({
                       key={req.id}
                       request={req}
                       busy={busyId === req.id}
-                      onRetry={() => void handleRetry(req.id)}
+                      moveTargets={visibleTargets.filter(
+                        (target) => target.online && target.hostId !== req.targetHostId,
+                      )}
+                      onMove={(hostId) => void handleMove(req.id, hostId)}
                       onCancel={() => void handleCancel(req.id)}
                     />
                   ))}
@@ -632,20 +656,36 @@ function WorkTab({
   )
 }
 
+/** The key of what happened between the work and its computer, shown under its title. */
+function hostLineKey(request: BotRequest): string | null {
+  if (request.status === 'waiting_host') return 'work.waitingFor'
+  if (request.cutAt !== undefined && request.status === 'running') return 'work.unreachable'
+  if ((request.interruptions ?? 0) > 1 && request.status === 'waiting_user') {
+    return 'work.interruptedAgain'
+  }
+  if ((request.interruptions ?? 0) > 0) return 'work.interruptedResumed'
+  return null
+}
+
 function WorkRow({
   request,
   busy,
   onRetry,
   onCancel,
   onDetach,
+  moveTargets,
+  onMove,
 }: {
   request: BotRequest
   busy: boolean
   onRetry?: () => void
   onCancel?: () => void
   onDetach?: () => void
+  moveTargets?: BotHostTarget[]
+  onMove?: (hostId: string | null) => void
 }) {
   const { t } = useTranslation('bots')
+  const lineKey = hostLineKey(request)
   const openRow = () => {
     if (request.sessionId) {
       openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
@@ -708,9 +748,14 @@ function WorkRow({
           {t('work.repliedExternal')}
         </span>
       )}
+      {lineKey && (
+        <p className="text-[11.5px] text-tertiary">
+          {t(lineKey as 'work.waitingFor', { host: request.targetHostName })}
+        </p>
+      )}
       {request.error && <p className="text-[11.5px] text-danger">{request.error}</p>}
 
-      {(request.sessionId || onDetach || onRetry || onCancel) && (
+      {(request.sessionId || onDetach || onRetry || onCancel || onMove) && (
         <div className="flex flex-wrap items-center gap-1 pt-0.5">
           {request.sessionId && (
             <Button type="button" variant="ghost" size="xs" onClick={openRow}>
@@ -728,6 +773,37 @@ function WorkRow({
               <Glyph icon={PlayIcon} size={11} />
               {t('work.dispatchNow')}
             </Button>
+          )}
+          {onMove && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy || !moveTargets || moveTargets.length === 0}
+                  />
+                }
+              >
+                <Glyph icon={ArrowDataTransferHorizontalIcon} size={11} />
+                {t('work.moveTo')}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" sideOffset={4} className="w-56">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>
+                  {(moveTargets ?? []).map((target) => (
+                    <DropdownMenuItem
+                      key={target.hostId ?? 'self'}
+                      onClick={() => onMove(target.hostId)}
+                    >
+                      <HostIcon platform={target.platform} className="size-3.5 shrink-0" />
+                      <span className="truncate">{target.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
           {onCancel && (
             <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onCancel}>

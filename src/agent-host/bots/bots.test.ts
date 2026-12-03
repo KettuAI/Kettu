@@ -12,6 +12,7 @@ import {
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotWorkSessionState,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromSession } from '@shared/thread'
@@ -346,7 +347,8 @@ describe('BotManager & BotTools', () => {
   })
 
   afterEach(async () => {
-    manager.dispose()
+    // Disposing writes the runtime file, which must finish before the folder goes.
+    await manager.dispose()
     await rm(tmpDir, { recursive: true, force: true })
   })
 
@@ -380,7 +382,7 @@ describe('BotManager & BotTools', () => {
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
   })
 
-  it('实现 6 步管线：去重、并发排队、离线待办落盘、上线提醒、确认重派与合并回报', async () => {
+  it('实现 6 步管线：去重、并发排队、离线待办落盘、上线自动开始与合并回报', async () => {
     const bot = await manager.create({
       name: '管家',
       handle: 'mgr',
@@ -452,19 +454,14 @@ describe('BotManager & BotTools', () => {
     })
     expect(rOffline.status).toBe('waiting_host')
 
-    // 4. Remote host reconnect emits bot.hostOnline without blind auto-dispatch.
+    // 4. Remote host reconnect starts the waiting work on its own; the slot is taken, so it queues.
     remoteTargets[0]!.online = true
     await manager.onRemoteEvent({
       kind: 'host_online',
       hostId: 'host-linux',
       hostName: 'Linux Build Box',
     })
-    const onlineEvt = events.find((e) => e.type === 'bot.hostOnline')
-    expect(onlineEvt).toMatchObject({
-      type: 'bot.hostOnline',
-      hostId: 'host-linux',
-      pendingCount: 1,
-    })
+    expect((await manager.workOf(bot.id)).find((w) => w.id === rOffline.id)?.status).toBe('queued')
 
     // 5. waiting_user marks needs_you without waking the main conversation.
     const sentBeforeWait = sessions.sent.length
@@ -489,15 +486,17 @@ describe('BotManager & BotTools', () => {
     expect(work.find((w) => w.id === r2.id)?.status).toBe('running')
     expect(sessions.sent.some((s) => s.kettu && s.text.includes('Bot work report'))).toBe(true)
 
-    // 7. After r2 finishes, manually confirming retries rOffline on the remote host.
+    // 7. After r2 finishes, the queue starts rOffline on the remote host.
     await manager.onLocalSessionUpdate({
       sessionId: work.find((w) => w.id === r2.id)!.sessionId!,
       status: 'ready',
       permissionCount: 0,
     })
-    const retried = await manager.retryPending(rOffline.id)
-    expect(retried.status).toBe('running')
-    expect(retried.sessionId).toMatch(/^remote-sess-/)
+    await vi.waitFor(async () => {
+      const started = (await manager.workOf(bot.id)).find((w) => w.id === rOffline.id)
+      expect(started?.status).toBe('running')
+      expect(started?.sessionId).toMatch(/^remote-sess-/)
+    })
 
     // 8. One-click archive of completed sessions.
     const arch = await manager.archiveDone(bot.id)
@@ -3981,5 +3980,373 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(sessions.sent.some((s) => s.text.includes(local.id))).toBe(false)
     expect(sessions.reports).toHaveLength(2)
+  })
+})
+
+describe('Bot work waits for offline computers and resumes cut-off work (#3695)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  const managers: BotManager[] = []
+  let clock = 1_000_000
+  let online = false
+  let remoteSeq = 1
+  let remoteState: BotWorkSessionState | null = null
+  let notices: Array<{ title: string; body: string }> = []
+  let remoteCalls: BotRemoteCall[] = []
+
+  function makeManager(options: { waitHostMs?: number } = {}): BotManager {
+    const made = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'devbox',
+                name: 'DevBox',
+                platform: 'linux',
+                online,
+                self: false,
+                projects: [{ path: '/srv/api', name: 'api' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
+        }
+        if (call.kind === 'session_state') {
+          return remoteState
+            ? { ok: true, data: remoteState }
+            : { ok: false, code: 'not_found', message: 'gone' }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 5,
+      notify: ({ title, body }) => notices.push({ title, body }),
+      ...options,
+    })
+    managers.push(made)
+    return made
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-'))
+    sessions = makeFakeSessionBridge()
+    clock = 1_000_000
+    online = false
+    remoteSeq = 1
+    remoteState = null
+    notices = []
+    remoteCalls = []
+  })
+
+  afterEach(async () => {
+    for (const made of managers.splice(0)) await made.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function makeBot(manager: BotManager) {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: null, level: 'commands' },
+        { kind: 'computer', hostId: 'devbox', level: 'commands' },
+      ],
+      limits: { maxConcurrent: 1, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
+    })
+    // A main conversation, so notifications have somewhere to open.
+    await manager.sendMain({ botId: bot.id, text: 'Hello' })
+    return bot
+  }
+
+  const dispatchRemote = (manager: BotManager, botId: string, title = 'Run tests') =>
+    manager.dispatch({
+      botId,
+      targetHostId: 'devbox',
+      projectPath: '/srv/api',
+      title,
+      prompt: title,
+    })
+
+  it('waits outside the concurrency count and starts once the computer is back', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await makeBot(manager)
+    const waiting = await dispatchRemote(manager, bot.id)
+    expect(waiting.status).toBe('waiting_host')
+
+    // The one slot is still free for other work.
+    const local = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Local',
+      prompt: 'Local',
+    })
+    expect(local.status).toBe('running')
+    await manager.onLocalSessionUpdate({
+      sessionId: local.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    online = true
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    await vi.waitFor(async () => {
+      const started = (await manager.workOf(bot.id)).find((r) => r.id === waiting.id)!
+      expect(started.status).toBe('running')
+      expect(started.sessionId).toBe('remote-1')
+      expect(started.waitingSince).toBeUndefined()
+    })
+    expect(notices).toHaveLength(1)
+    expect(notices[0]!.body).toContain('Run tests')
+  })
+
+  it('expires work that waited a day for its computer, notifying once', async () => {
+    const manager = makeManager({ waitHostMs: 30 })
+    await manager.load()
+    const bot = await makeBot(manager)
+    const waiting = await dispatchRemote(manager, bot.id)
+    expect(waiting.status).toBe('waiting_host')
+    clock += 60
+    await vi.waitFor(async () =>
+      expect((await manager.workOf(bot.id)).find((r) => r.id === waiting.id)?.status).toBe(
+        'expired',
+      ),
+    )
+    expect(notices).toHaveLength(1)
+    expect(notices[0]!.body).toContain('24 hours')
+
+    // Coming back later starts nothing.
+    online = true
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
+  })
+
+  it('resumes work its computer cut off once, and waits for the user when cut off again', async () => {
+    online = true
+    const manager = makeManager()
+    await manager.load()
+    const bot = await makeBot(manager)
+    const req = await dispatchRemote(manager, bot.id)
+    expect(req.status).toBe('running')
+
+    // Unreachable is not a failure.
+    online = false
+    clock += 1_000
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
+    let now = (await manager.workOf(bot.id))[0]!
+    expect(now.status).toBe('running')
+    expect(now.cutAt).toBe(clock)
+
+    // Back, and its turn never ended: it was cut off and resumes once.
+    online = true
+    clock += 1_000
+    remoteState = {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+    }
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    now = (await manager.workOf(bot.id))[0]!
+    expect(now.status).toBe('running')
+    expect(now.interruptions).toBe(1)
+    expect(now.cutAt).toBeUndefined()
+    const resumes = remoteCalls.filter((c) => c.kind === 'send_session')
+    expect(resumes).toHaveLength(1)
+
+    // Cut off again: Needs you, and an idle update does not finish it.
+    online = false
+    clock += 1_000
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
+    online = true
+    clock += 1_000
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    now = (await manager.workOf(bot.id))[0]!
+    expect(now.status).toBe('waiting_user')
+    expect(now.interruptions).toBe(2)
+    expect(remoteCalls.filter((c) => c.kind === 'send_session')).toHaveLength(1)
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+    })
+    expect((await manager.workOf(bot.id))[0]!.status).toBe('waiting_user')
+  })
+
+  it('keeps work that went on while its computer was unreachable', async () => {
+    online = true
+    const manager = makeManager()
+    await manager.load()
+    const bot = await makeBot(manager)
+    const req = await dispatchRemote(manager, bot.id)
+    online = false
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
+    online = true
+    remoteState = {
+      status: 'running',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+    }
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    const now = (await manager.workOf(bot.id))[0]!
+    expect(now.status).toBe('running')
+    expect(now.cutAt).toBeUndefined()
+    expect(now.interruptions).toBeUndefined()
+    expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+
+    // It finished on its own afterwards: delivered as usual.
+    clock += 1_000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+    })
+    expect((await manager.workOf(bot.id))[0]!.status).toBe('delivered')
+  })
+
+  it('moves a Bot home with its role, memory, folder, grants and work record', async () => {
+    online = true
+    const otherDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-b-'))
+    const memoryRoot = path.join(tmpDir, 'memory')
+    const otherMemory = path.join(otherDir, 'memory')
+    let target: BotManager | null = null
+    const source = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      memoryDir: (botId) => path.join(memoryRoot, botId),
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'devbox',
+                name: 'DevBox',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'move_bot') {
+          await target!.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    target = new BotManager({
+      userDataPath: otherDir,
+      platform: 'linux',
+      hostName: () => 'DevBox',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: makeFakeSessionBridge().bridge,
+      memoryDir: (botId) => path.join(otherMemory, botId),
+      remote: async () => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    managers.push(source, target)
+    try {
+      await source.load()
+      await target.load()
+      const bot = await source.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        roleMarkdown: 'Reviews pull requests.',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'commands' },
+          { kind: 'project', hostId: 'devbox', path: '/srv/api', level: 'write' },
+        ],
+      })
+      await mkdir(path.join(memoryRoot, bot.id), { recursive: true })
+      await writeFile(path.join(memoryRoot, bot.id, 'mem-1.md'), 'Run lint first.')
+      const workspace = path.join(tmpDir, 'bots', bot.id, 'workspace')
+      await mkdir(path.join(workspace, 'notes'), { recursive: true })
+      await writeFile(path.join(workspace, 'notes', 'todo.md'), 'Ship it')
+      const req = await source.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: tmpDir,
+        title: 'Read',
+        prompt: 'Read',
+        workspace: true,
+      })
+
+      // Not while its work runs.
+      await expect(source.moveHome(bot.id, 'devbox')).rejects.toThrow(/still has work/)
+      await source.onLocalSessionUpdate({
+        sessionId: req.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      await source.moveHome(bot.id, 'devbox')
+      expect((await source.list()).bots.some((b) => b.id === bot.id)).toBe(false)
+      await expect(stat(path.join(memoryRoot, bot.id))).rejects.toThrow()
+
+      const moved = await target.get(bot.id)
+      expect(moved.roleMarkdown).toBe('Reviews pull requests.')
+      expect(moved.mainSessionId).toBeNull()
+      expect(moved.grants).toEqual([
+        { kind: 'computer', hostId: 'macbook', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/srv/api', level: 'write' },
+      ])
+      expect(await readFile(path.join(otherMemory, bot.id, 'mem-1.md'), 'utf8')).toBe(
+        'Run lint first.',
+      )
+      const movedWorkspace = path.join(otherDir, 'bots', bot.id, 'workspace')
+      expect(await readFile(path.join(movedWorkspace, 'notes', 'todo.md'), 'utf8')).toBe('Ship it')
+      const record = await target.workOf(bot.id)
+      expect(record.map((r) => [r.id, r.targetHostId, r.status])).toEqual([
+        [req.id, 'macbook', 'delivered'],
+      ])
+    } finally {
+      await rm(otherDir, { recursive: true, force: true })
+    }
   })
 })

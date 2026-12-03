@@ -210,6 +210,11 @@ export class MemoryService {
     return { dir: path.join(this.deps.root, 'global'), heading: 'Global memory', project: null }
   }
 
+  /** The folder of a Bot's own memory layer. */
+  botFolder(botId: string): string {
+    return this.botLayer(botId).dir
+  }
+
   private botLayer(botId: string): Layer {
     if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) {
       throw new MemoryError('invalid', `Invalid botId ${botId}.`)

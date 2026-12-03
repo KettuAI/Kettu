@@ -526,6 +526,14 @@ export interface BotRequest {
   archivedAt: number | null
   /** Time the work session spent working, for the time limit; waits for the user or a computer do not count. */
   workedMs?: number
+  /** When it started waiting for its computer to come online; it expires a day later. */
+  waitingSince?: number
+  /** When its computer went away while it worked, until that is settled on reconnect. */
+  cutAt?: number
+  /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
+  reconnectedAt?: number
+  /** How many times its computer cut it off; it resumes on its own only after the first. */
+  interruptions?: number
 }
 
 /** Live snapshot of a target host's online state, projects, agents and load. */
@@ -692,6 +700,8 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+  | { kind: 'session_state'; hostId: string; sessionId: string }
+  | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
 
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
@@ -714,7 +724,41 @@ export type BotRemoteEvent =
       archivedAt?: number | null
       /** Its own turn ended but its sub-sessions, subagents or reports owed to it still run. */
       workPending?: boolean
+      /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
+      lastTurnEndedAt?: number | null
     }
+
+/** What a session looks like to the Bot that started it, read again after its computer came back. */
+export interface BotWorkSessionState {
+  status: string
+  permissionCount: number
+  error: string | null
+  lastTurnEndedAt: number | null
+  workPending: boolean
+}
+
+/** A file of a Bot's folder or memory carried to its new home computer. */
+export interface BotMoveFile {
+  /** Relative path with `/` separators. */
+  path: string
+  /** Contents in base64. */
+  data: string
+}
+
+/** Most bytes of files a Bot takes when it moves, which fit one message to the other computer. */
+export const BOT_MOVE_MAX_BYTES = 20 * 1024 * 1024
+
+/** Everything a Bot takes to its new home computer. */
+export interface BotMoveBundle {
+  /** The new home computer's id as the old one knows it. */
+  toHostId: string
+  bot: Bot
+  roleMarkdown: string
+  avatar: { fileName: string; data: string } | null
+  memory: BotMoveFile[]
+  workspace: BotMoveFile[]
+  requests: BotRequest[]
+}
 
 /**
  * The error a session's last turn ended with, or null when it did not end in an error. A turn's

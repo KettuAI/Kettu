@@ -1869,6 +1869,7 @@ export class Hosts {
       case 'host:badge':
       case 'host:busy-changed':
       case 'host:routines-working':
+      case 'host:bot-work-working':
       case 'host:media-grant':
       case 'host:media-revoke':
       case 'host:service-port':

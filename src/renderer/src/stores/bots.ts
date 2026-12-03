@@ -163,6 +163,8 @@ interface BotsStore {
   }): Promise<BotRequest>
   retryPending(requestId: string): Promise<BotRequest>
   cancelRequest(requestId: string): Promise<BotRequest>
+  moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
+  moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
   detachSession(sessionId: string): Promise<boolean>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
@@ -395,6 +397,18 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const req = await host('bots.cancelRequest', { requestId })
     get().receiveRequest(req)
     return req
+  },
+
+  async moveRequest(requestId, hostId) {
+    const req = await host('bots.moveRequest', { requestId, hostId })
+    get().receiveRequest(req)
+    return req
+  },
+
+  async moveHome(botId, hostId) {
+    const home = botHost(botId)
+    await host('bots.moveHome', { botId, hostId })
+    await get().load(home)
   },
 
   async archiveDone(botId) {

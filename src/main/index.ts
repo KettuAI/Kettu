@@ -64,6 +64,8 @@ import {
   checkRemoteBotFolder,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
+  readRemoteBotSessionState,
+  stopRemoteBotSession,
 } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
@@ -753,6 +755,7 @@ async function start(): Promise<void> {
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
+    onBotWorkWorking: (working) => idleSleepBlocker.setBotWorkWorking(working),
     onReady: () => {
       tray.setConnected(true)
       reconcileSharing?.()
@@ -1099,6 +1102,7 @@ async function start(): Promise<void> {
             branch: s.branch,
             archivedAt: s.archivedAt,
             workPending: s.workPending === true,
+            lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
           })
         }
         if (wantsBridge) {
@@ -1185,8 +1189,20 @@ async function start(): Promise<void> {
         return { ok: true, data: null }
       }
       if (call.kind === 'stop_session') {
-        await hostSessions.call(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
+        return await stopRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'move_bot') {
+        await hostSessions.call(call.hostId, 'bots.moveIn', call.bundle)
         return { ok: true, data: null }
+      }
+      if (call.kind === 'session_state') {
+        return await readRemoteBotSessionState({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'archive_session') {
         await hostSessions.call(call.hostId, 'sessions.archive', {
