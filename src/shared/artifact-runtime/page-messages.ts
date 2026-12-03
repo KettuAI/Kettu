@@ -20,6 +20,7 @@ const TAG = /^[a-z][a-z0-9-]{0,31}$/
 const CHANNEL = /^[A-Za-z0-9_-]{8,64}$/
 const ID_CHARS = 64
 const MAX_OFFSET = 64 * 1024 * 1024
+const MAX_VERSION = 999_999_999
 const MAX_PX = 10_000
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/
 export const TEXT_ALIGNS = ['left', 'center', 'right', 'justify'] as const
@@ -34,6 +35,8 @@ export interface RuntimeConfig {
   path: string
   /** What the file's start tags are marked with, before their offsets, in this response. */
   mark: string
+  /** The served version, when known, so the editor matches live text against the same version. */
+  version?: number
 }
 
 /** An element's look as the page computes it, for the edit panel to start from. */
@@ -46,6 +49,14 @@ export interface ElementStyle {
   /** Top, right, bottom, left. */
   padding: [number, number, number, number] | null
   radius: number | null
+}
+
+/** Live DOM text summary of a text-only element, used to detect script-controlled text. */
+export interface DomTextSummary {
+  /** Leading characters of newline-normalized textContent, capped to SNIPPET_CHARS. */
+  head: string
+  /** Full UTF-16 length of newline-normalized textContent. */
+  length: number
 }
 
 /** What a page reports of the element picked in it. */
@@ -64,6 +75,12 @@ export interface PageSelection {
   ancestors?: string[]
   /** Viewport-relative bounding box of the picked element in iframe CSS pixels. */
   box?: PageBox
+  /** True when the page runtime observed a script modifying this element's text or children. */
+  scriptedText?: boolean
+  /** Newline-normalized DOM textContent summary for text-only elements, before any Kettu preview. */
+  domText?: DomTextSummary
+  /** Artifact version the page was served from, when known. */
+  version?: number
 }
 
 /** Where an element lies in its page, in CSS pixels. */
@@ -333,7 +350,28 @@ function selection(value: unknown): PageSelection | null | undefined {
     const box = parseBox(value.box)
     if (box) picked.box = box
   }
+  if (value.scriptedText === true) picked.scriptedText = true
+  if (value.domText !== undefined) {
+    const domText = parseDomText(value.domText)
+    if (domText) picked.domText = domText
+  }
+  if (
+    Number.isSafeInteger(value.version) &&
+    (value.version as number) >= 1 &&
+    (value.version as number) <= MAX_VERSION
+  ) {
+    picked.version = value.version as number
+  }
   return picked
+}
+
+function parseDomText(value: unknown): DomTextSummary | null {
+  if (!isRecord(value)) return null
+  const { head, length } = value
+  if (typeof head !== 'string' || !Number.isSafeInteger(length)) return null
+  const n = length as number
+  if (n < 0 || n > MAX_OFFSET || head.length !== Math.min(n, SNIPPET_CHARS)) return null
+  return { head, length: n }
 }
 
 /** The most ancestors a pick names. */

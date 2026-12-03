@@ -20,6 +20,7 @@ import { findMarqueeElements, unionPageBoxes } from './marquee'
 import {
   RUNTIME_PATH,
   RUNTIME_VERSION,
+  SNIPPET_CHARS,
   type AnchorRectReport,
   type DriveMessage,
   type ElementStyle,
@@ -73,6 +74,15 @@ export function start(config: RuntimeConfig): void {
   const parse = JSON.parse
   const freeze = Object.freeze
   const parent = window.parent
+  const versionMatch = /\/_kettu\/v\/([1-9][0-9]{0,8})\//.exec(location.pathname)
+  const pageVersion =
+    typeof config.version === 'number' &&
+    Number.isSafeInteger(config.version) &&
+    config.version >= 1
+      ? config.version
+      : versionMatch
+        ? Number(versionMatch[1])
+        : undefined
   let counter = 0
   const nextId = (): string => `k${++counter}`
 
@@ -680,8 +690,23 @@ export function start(config: RuntimeConfig): void {
   }
 
   function describe(element: Element): PageSelection {
+    flushTextMutations()
     const src = sourceOffset(element)
     const text = (element as HTMLElement).innerText ?? element.textContent ?? ''
+    const textOnly = element.childElementCount === 0
+    const rawDomText = textOnly
+      ? original?.element === element && original.text !== null
+        ? original.text
+        : (element.textContent ?? '')
+      : null
+    const normalizedDomText = rawDomText !== null ? rawDomText.replace(/\r\n?/g, '\n') : null
+    const domText =
+      normalizedDomText !== null
+        ? {
+            head: normalizedDomText.slice(0, SNIPPET_CHARS),
+            length: normalizedDomText.length,
+          }
+        : undefined
     const ancestors: string[] = []
     for (let up = element.parentElement; up && up !== document.body; up = up.parentElement) {
       if (up === document.documentElement) break
@@ -693,10 +718,13 @@ export function start(config: RuntimeConfig): void {
       src,
       tag: element.localName.toLowerCase(),
       text: text.trim().slice(0, TEXT_CHARS),
-      textOnly: element.childElementCount === 0,
+      textOnly,
       style: lookOf(element),
       ancestors: ancestors.slice(-8),
       ...(box ? { box } : {}),
+      ...(scriptedTextNodes.has(element) ? { scriptedText: true } : {}),
+      ...(domText ? { domText } : {}),
+      ...(pageVersion !== undefined ? { version: pageVersion } : {}),
     }
   }
 
@@ -726,10 +754,13 @@ export function start(config: RuntimeConfig): void {
   function stopTyping(report: boolean): void {
     const now = typing
     if (!now) return
+    // Flush mutations produced during in-place typing before clearing `typing` so they are ignored.
+    flushTextMutations()
     typing = null
     now.element.removeAttribute('contenteditable')
     now.element.removeEventListener('input', onTyped)
     now.element.removeEventListener('keydown', onTypingKey)
+    now.element.removeEventListener('blur', onTypingBlur)
     if (report) sendTyped(now.element.textContent ?? '', true)
   }
 
@@ -750,12 +781,19 @@ export function start(config: RuntimeConfig): void {
     if (typing) sendTyped(typing.element.textContent ?? '', false)
   }
 
+  function onTypingBlur(): void {
+    stopTyping(true)
+  }
+
   function onTypingKey(event: KeyboardEvent): void {
     if (!typing) return
     if (event.key === 'Escape') {
       event.preventDefault()
-      typing.element.textContent = typing.before
-      sendTyped(typing.before, false)
+      const current = typing
+      withoutObservingText(() => {
+        current.element.textContent = current.before
+      })
+      sendTyped(current.before, false)
       stopTyping(true)
     } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
@@ -775,6 +813,110 @@ export function start(config: RuntimeConfig): void {
     else void request(message).catch(() => {})
   }
 
+  // Elements whose text or children were mutated by the page's own scripts, so direct text edits
+  // are not silently overwritten on the next render or reload.
+  const scriptedTextNodes = new WeakSet<Element>()
+  let parsed = document.readyState !== 'loading'
+
+  function asElement(node: unknown): Element | null {
+    if (!node || typeof node !== 'object') return null
+    if (typeof Element === 'function') return node instanceof Element ? node : null
+    return 'localName' in node ? (node as Element) : null
+  }
+
+  function handleTextMutations(records: readonly MutationRecord[]): void {
+    let pickedBecameScripted = false
+    for (const record of records) {
+      if (record.type === 'childList') {
+        const target = asElement(record.target)
+        if (
+          !target ||
+          target === host ||
+          target === document.documentElement ||
+          target === typing?.element
+        ) {
+          continue
+        }
+        if (parsed || record.removedNodes.length > 0) {
+          if (!scriptedTextNodes.has(target)) {
+            scriptedTextNodes.add(target)
+            if (target === picked) pickedBecameScripted = true
+          }
+          if (original?.element === target) original.text = null
+        }
+      } else if (record.type === 'characterData') {
+        const parentEl = (record.target as { parentElement?: Element | null } | null)?.parentElement
+        const target = asElement(parentEl)
+        if (
+          !target ||
+          target === host ||
+          target === document.documentElement ||
+          target === typing?.element
+        ) {
+          continue
+        }
+        const oldVal = record.oldValue
+        const newVal = (record.target as { nodeValue?: string | null } | null)?.nodeValue ?? ''
+        const parserChunkAppend =
+          !parsed &&
+          typeof oldVal === 'string' &&
+          newVal.length > oldVal.length &&
+          newVal.startsWith(oldVal)
+        if (!parserChunkAppend) {
+          if (!scriptedTextNodes.has(target)) {
+            scriptedTextNodes.add(target)
+            if (target === picked) pickedBecameScripted = true
+          }
+          if (original?.element === target) original.text = null
+        }
+      }
+    }
+    if (pickedBecameScripted && picked && mode === 'select') {
+      if (typing?.element === picked) stopTyping(false)
+      report(describe(picked))
+    }
+  }
+
+  const textObserver =
+    typeof MutationObserver === 'function'
+      ? new MutationObserver((records) => handleTextMutations(records))
+      : null
+  if (textObserver) {
+    try {
+      textObserver.observe(document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        characterDataOldValue: true,
+      })
+    } catch {
+      // Minimal test environments without a DOM tree skip live mutation observation.
+    }
+  }
+  if (!parsed && typeof document.addEventListener === 'function') {
+    document.addEventListener(
+      'DOMContentLoaded',
+      () => {
+        if (textObserver) handleTextMutations(textObserver.takeRecords())
+        parsed = true
+      },
+      { once: true },
+    )
+  }
+
+  function flushTextMutations(): void {
+    if (textObserver) handleTextMutations(textObserver.takeRecords())
+  }
+
+  function withoutObservingText(fn: () => void): void {
+    flushTextMutations()
+    try {
+      fn()
+    } finally {
+      textObserver?.takeRecords()
+    }
+  }
+
   function reportMany(selections: PageSelection[]): void {
     const message: Message = {
       v: RUNTIME_VERSION,
@@ -788,18 +930,23 @@ export function start(config: RuntimeConfig): void {
     else void request(message).catch(() => {})
   }
 
-  function resetPreview(): void {
+  function resetPreview(forceText = false): void {
     if (!original) return
     const { element, style, text } = original
-    original = null
+    const keepTypedText = !forceText && typing?.element === element
+    original = keepTypedText && text !== null ? { element, style, text } : null
     if (style === null) element.removeAttribute('style')
     else element.setAttribute('style', style)
-    if (text !== null) element.textContent = text
+    if (text !== null && !keepTypedText) {
+      withoutObservingText(() => {
+        element.textContent = text
+      })
+    }
   }
 
   function remember(element: Element): void {
     if (original?.element === element) return
-    resetPreview()
+    resetPreview(true)
     original = { element, style: element.getAttribute('style'), text: null }
   }
 
@@ -809,7 +956,10 @@ export function start(config: RuntimeConfig): void {
   }
 
   function pick(element: Element | null, tell: boolean): void {
-    if (picked !== element) resetPreview()
+    if (picked !== element) {
+      stopTyping(false)
+      resetPreview(true)
+    }
     clearMarquee()
     pickedMany = []
     picked = element
@@ -941,7 +1091,7 @@ export function start(config: RuntimeConfig): void {
           return
         }
         stopTyping(true)
-        resetPreview()
+        resetPreview(true)
         clearMarquee()
         hovered = null
         picked = null
@@ -1051,6 +1201,8 @@ export function start(config: RuntimeConfig): void {
           return
         }
         if (mode !== 'select' || !picked || picked.childElementCount > 0 || typing) return
+        flushTextMutations()
+        if (scriptedTextNodes.has(picked)) return
         const element = picked as HTMLElement
         remember(element)
         original!.text ??= element.textContent
@@ -1058,6 +1210,7 @@ export function start(config: RuntimeConfig): void {
         element.setAttribute('contenteditable', 'plaintext-only')
         element.addEventListener('input', onTyped)
         element.addEventListener('keydown', onTypingKey)
+        element.addEventListener('blur', onTypingBlur)
         element.focus()
         const range = document.createRange()
         range.selectNodeContents(element)
@@ -1088,15 +1241,19 @@ export function start(config: RuntimeConfig): void {
         scheduleAnchorSync()
         return
       }
-      case 'preview-text':
+      case 'preview-text': {
         if (!picked || typeof message.text !== 'string' || picked.childElementCount > 0) return
         // What is typed in place shows already, and setting it would move the caret.
         if (typing?.element === picked) return
-        remember(picked)
-        original!.text ??= picked.textContent
-        picked.textContent = message.text
+        const target = picked
+        remember(target)
+        original!.text ??= target.textContent
+        withoutObservingText(() => {
+          target.textContent = message.text
+        })
         scheduleAnchorSync()
         return
+      }
       case 'preview-reset':
         resetPreview()
         scheduleAnchorSync()

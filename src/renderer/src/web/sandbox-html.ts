@@ -262,6 +262,7 @@ export interface AssembleHtmlOptions {
   html: string
   path: string
   page: CanvasPage | null
+  version?: number
   files: ReadonlySet<string>
   readText: (path: string) => Promise<string | null>
   readDataUrl: (path: string) => Promise<string | null>
@@ -281,12 +282,17 @@ export async function assembleHtml({
   html,
   path,
   page,
+  version,
   files,
   readText,
   readDataUrl,
 }: AssembleHtmlOptions): Promise<string> {
   // Inject page-runtime and data-kettu-src first so byte offsets match the host's original HTML.
-  const served = servedHtml(html, page, { path, transport: 'port' })
+  const served = servedHtml(html, page, {
+    path,
+    transport: 'port',
+    ...(version !== undefined ? { version } : {}),
+  })
   const baseDir = dirOf(path)
   const edits: EditOp[] = []
   const deferredScripts: string[] = []
@@ -539,7 +545,7 @@ export function assembleViewerHtml({
   if (!rawPage) return null
   // Rewrite relative `_kettu/viewer/` paths to absolute `/_kettu/viewer/` regardless of shell path.
   const page = rawPage.replaceAll(VIEWER_PREFIX, SANDBOX_VIEWER_PREFIX)
-  const served = servedHtml(page, null, { path: ARTIFACT_ENTRY, transport: 'port' })
+  const served = servedHtml(page, null, { path: ARTIFACT_ENTRY, transport: 'port', version })
   return withSandboxShim(served, {
     baseDir: '',
     files: [...files],

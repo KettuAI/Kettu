@@ -791,7 +791,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
         return
       }
       // Enter types the picked element's text in place.
-      if (event.key === 'Enter' && mode === 'edit' && editor?.get().picked?.selection.textOnly) {
+      const pickedSelection = editor?.get().picked?.selection
+      if (
+        event.key === 'Enter' &&
+        mode === 'edit' &&
+        editor &&
+        pickedSelection?.textOnly &&
+        !pickedSelection.scriptedText
+      ) {
         event.preventDefault()
         editor.textEdit(true)
         return
