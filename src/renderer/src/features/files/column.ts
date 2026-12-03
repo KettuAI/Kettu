@@ -9,7 +9,7 @@ export interface Column {
   searchMode: SearchMode
   query: string
   searching: boolean
-  /** Explicit user toggle for the right file list rail; null follows viewport width. */
+  /** Explicit user preference for the right file list rail; null defaults to open only when empty. */
   railOpen: boolean | null
   expanded: ReadonlySet<string>
   /** The open file the tree last opened its folders for. */

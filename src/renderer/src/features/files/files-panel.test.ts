@@ -18,9 +18,13 @@ const DICTIONARIES = {
   'zh-CN': { files: zhFiles, common: zhCommon },
 } as const
 
-const { localeRef, workspaceWidthRef, filesStateRef } = vi.hoisted(() => ({
+const { localeRef, workspaceWidthRef, filesStateRef, railCallbacks } = vi.hoisted(() => ({
   localeRef: { current: 'en' as LocaleId },
   workspaceWidthRef: { current: 800 },
+  railCallbacks: {
+    onToggleRail: null as (() => void) | null,
+    onOpenFile: null as (() => void) | null,
+  },
   filesStateRef: {
     byProject: {
       '/workspace': {
@@ -219,16 +223,21 @@ vi.mock('./file-review-dock', () => ({
 }))
 
 vi.mock('./file-tabbar', () => ({
-  FileTabBar: ({ railOpen, onToggleRail }: { railOpen: boolean; onToggleRail: () => void }) =>
-    createElement(
+  FileTabBar: ({ railOpen, onToggleRail }: { railOpen: boolean; onToggleRail: () => void }) => {
+    railCallbacks.onToggleRail = onToggleRail
+    return createElement(
       'div',
       { 'data-mock-tabbar': '', 'data-rail-open': String(railOpen) },
       createElement('button', { type: 'button', onClick: onToggleRail }, 'Toggle rail'),
-    ),
+    )
+  },
 }))
 
 vi.mock('./file-tree', () => ({
-  FileTree: () => createElement('div', { 'data-mock-file-tree': '' }),
+  FileTree: ({ onOpenFile }: { onOpenFile?: () => void }) => {
+    railCallbacks.onOpenFile = onOpenFile ?? null
+    return createElement('div', { 'data-mock-file-tree': '' })
+  },
 }))
 
 vi.mock('./multi-root-tree', () => ({
@@ -547,6 +556,10 @@ interface MountedWorkspace {
   doc: FakeDocument
   container: FakeDomNode
   dispatchKey(event: FakeKeyboardEvent): Promise<FakeKeyboardEvent>
+  resizeTo(width: number): Promise<void>
+  toggleRail(): Promise<void>
+  openFileFromTree(file: OpenFile): Promise<void>
+  remount(width?: number): Promise<void>
   useViewStore: typeof import('@renderer/stores/view').useViewStore
   emitAppEvent: typeof import('@renderer/app/events').emitAppEvent
   cleanup(): Promise<void>
@@ -563,17 +576,28 @@ async function mountFilesWorkspace(options: {
   vi.resetModules()
   localeRef.current = options.locale ?? 'en'
   workspaceWidthRef.current = options.width ?? 800
+  railCallbacks.onToggleRail = null
+  railCallbacks.onOpenFile = null
   filesStateRef.open = options.openFile ? { '/workspace': [options.openFile] } : {}
 
   const doc = new FakeDocument()
   const captureListeners = new Map<string, Set<(event: FakeKeyboardEvent) => void>>()
   const bubbleListeners = new Map<string, Set<(event: FakeKeyboardEvent) => void>>()
+  const resizeCallbacks = new Set<() => void>()
   const storage = makeStorage()
 
   class FakeIFrame extends FakeElementBase {}
   class FakeResizeObserver {
-    observe(): void {}
-    disconnect(): void {}
+    private readonly cb: () => void
+    constructor(cb: () => void) {
+      this.cb = cb
+    }
+    observe(): void {
+      resizeCallbacks.add(this.cb)
+    }
+    disconnect(): void {
+      resizeCallbacks.delete(this.cb)
+    }
   }
 
   const fakeWindow = {
@@ -693,9 +717,9 @@ async function mountFilesWorkspace(options: {
 
   const container = doc.createElement('div')
   doc.body.appendChild(container)
-  const root: Root = createRoot(container as unknown as Element)
+  let currentRoot: Root = createRoot(container as unknown as Element)
   await act(async () => {
-    root.render(createElement(Harness))
+    currentRoot.render(createElement(Harness))
   })
 
   const dispatchKey = async (event: FakeKeyboardEvent): Promise<FakeKeyboardEvent> => {
@@ -713,15 +737,54 @@ async function mountFilesWorkspace(options: {
     return event
   }
 
+  const resizeTo = async (width: number): Promise<void> => {
+    workspaceWidthRef.current = width
+    await act(async () => {
+      for (const cb of [...resizeCallbacks]) cb()
+    })
+  }
+
+  const toggleRail = async (): Promise<void> => {
+    await act(async () => {
+      railCallbacks.onToggleRail?.()
+    })
+  }
+
+  const openFileFromTree = async (file: OpenFile): Promise<void> => {
+    filesStateRef.open = { '/workspace': [file] }
+    await act(async () => {
+      useViewStore.setState({
+        sideDocs: { [panel]: [{ kind: 'file', id: file.path, preview: false }] },
+        sideFile: { [panel]: `file:${file.path}` },
+      })
+      railCallbacks.onOpenFile?.()
+    })
+  }
+
+  const remount = async (width?: number): Promise<void> => {
+    if (width !== undefined) workspaceWidthRef.current = width
+    await act(async () => {
+      currentRoot.unmount()
+    })
+    currentRoot = createRoot(container as unknown as Element)
+    await act(async () => {
+      currentRoot.render(createElement(Harness))
+    })
+  }
+
   return {
     doc,
     container,
     dispatchKey,
+    resizeTo,
+    toggleRail,
+    openFileFromTree,
+    remount,
     useViewStore,
     emitAppEvent,
     cleanup: async () => {
       await act(async () => {
-        root.unmount()
+        currentRoot.unmount()
       })
     },
   }
@@ -1006,5 +1069,136 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
     expect(cssRuleBody(css, '.kp-ftabs__strip')).toMatch(/\boverflow-x:\s*auto\b/)
     expect(cssRuleBody(css, '.kp-ftabs__tools')).toMatch(/\bflex:\s*none\b/)
     expect(cssRuleBody(css, '.kp-ctx__tools')).toMatch(/\bflex:\s*none\b/)
+  })
+})
+
+describe('FilesPanel right rail visibility across width transitions', () => {
+  let mounted: MountedWorkspace | null = null
+
+  const markdownFile = makeOpenFile('README.md', {
+    kind: 'text',
+    path: 'README.md',
+    size: 64,
+    text: '# Reading width test',
+    version: 'v1',
+    editable: true,
+  })
+
+  const railState = (workspace: MountedWorkspace) => ({
+    tabBarRailOpen:
+      workspace.container
+        .find((node) => node.hasAttribute('data-mock-tabbar'))
+        ?.getAttribute('data-rail-open') === 'true',
+    dockedRail: workspace.container.find(
+      (node) => node.getAttribute('data-resizable-panel') === 'files-rail',
+    ),
+    drawerRail: workspace.container.find((node) => classTokens(node).includes('kp-rail--drawer')),
+  })
+
+  afterEach(async () => {
+    if (mounted) {
+      await mounted.cleanup()
+      mounted = null
+    }
+  })
+
+  it('keeps the rail collapsed when widening or maximizing with an open file, and remembers explicit toggles', async () => {
+    mounted = await mountFilesWorkspace({
+      platform: 'darwin',
+      width: 480,
+      openFile: markdownFile,
+    })
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+
+    // Widening past 600px (drag resize or maximize) must not auto-open the rail.
+    await mounted.resizeTo(720)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+
+    // Explicit toggle expands the docked rail and persists across remounts in wide mode.
+    await mounted.toggleRail()
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    await mounted.remount(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    // Ignoring 0px layout width (hidden pane) preserves the explicit wide preference.
+    await mounted.resizeTo(0)
+    await mounted.resizeTo(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+  })
+
+  it('promotes an open narrow drawer into a docked wide rail and collapses it when narrowing back', async () => {
+    mounted = await mountFilesWorkspace({
+      platform: 'darwin',
+      width: 480,
+      openFile: markdownFile,
+    })
+
+    // Open narrow drawer explicitly, then widen past 600px -> transitions smoothly to docked rail.
+    await mounted.toggleRail()
+    expect(railState(mounted).drawerRail).not.toBeNull()
+
+    await mounted.resizeTo(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+    expect(railState(mounted).drawerRail).toBeNull()
+
+    // Narrowing back below 600px collapses the drawer so it does not cover the open file.
+    await mounted.resizeTo(480)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+
+    // Widening again from the closed narrow drawer keeps reading width instead of re-opening.
+    await mounted.resizeTo(720)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+  })
+
+  it('keeps empty-state wide rail default while respecting manual narrow drawer close and wide tree opens', async () => {
+    // 1. Empty workspace in narrow mode opens the rail when widened unless explicitly closed.
+    mounted = await mountFilesWorkspace({ platform: 'darwin', width: 480 })
+    expect(railState(mounted).tabBarRailOpen).toBe(false)
+
+    await mounted.resizeTo(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    // Opening a file directly from the docked wide rail keeps it open for continued browsing.
+    await mounted.openFileFromTree(markdownFile)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    await mounted.cleanup()
+
+    // 2. Manually closing the narrow drawer syncs preference so widening does not re-open it.
+    mounted = await mountFilesWorkspace({ platform: 'darwin', width: 480 })
+    await mounted.toggleRail()
+    expect(railState(mounted).drawerRail).not.toBeNull()
+    await mounted.toggleRail()
+    expect(railState(mounted).drawerRail).toBeNull()
+
+    await mounted.resizeTo(720)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
   })
 })
