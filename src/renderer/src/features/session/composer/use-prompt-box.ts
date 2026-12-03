@@ -15,7 +15,9 @@ import { putBackDraft } from '@renderer/app/actions'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
+import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { newSessionPanel, openSingleTab } from '@renderer/stores/view'
 import {
   selectDraft,
   setDraftAttachments,
@@ -503,10 +505,17 @@ export function usePromptBox({
     requestAnimationFrame(() => editor.current?.focus())
   }
 
+  // Picked from the side panel's artifact list where the composer has a panel; else a popover.
   const openArtifactPicker = () => {
     if (disabled) return
     onActivity?.()
-    setArtifactPickerOpen(true)
+    const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+    if (!panel) {
+      setArtifactPickerOpen(true)
+      return
+    }
+    startArtifactPick({ panel, draft, hostId })
+    openSingleTab(panel, 'artifacts')
   }
 
   const openDelegatePicker = () => {

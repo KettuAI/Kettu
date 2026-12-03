@@ -172,7 +172,8 @@
     "exported": "已导出“{{title}}”",
     "exportFailed": "无法导出“{{title}}”：{{error}}",
     "deleted": "已将“{{title}}”移到最近删除",
-    "undo": "撤销"
+    "undo": "撤销",
+    "reference": "在消息里引用"
   },
   "dialog": {
     "renameTitle": "重命名产物",
@@ -1017,5 +1018,55 @@
     "csv": "CSV",
     "files": "文件",
     "fileCount_other": "{{count}} 个文件"
+  },
+  "sideList": {
+    "scopeLabel": "列出哪些产物",
+    "scope": {
+      "session": "本会话",
+      "project": "本项目",
+      "computer": "这台电脑",
+      "all": "全部电脑"
+    },
+    "search": "搜索产物",
+    "meta": "v{{version}} · {{time}}",
+    "writing": "正在写",
+    "openInMain": "在主区打开",
+    "more": "更多",
+    "date": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "earlierThisWeek": "本周早些时候",
+      "earlierThisMonth": "本月早些时候"
+    },
+    "offline": "离线 · {{time}}前在线",
+    "offlineNever": "离线",
+    "waitsForHost": "{{host}} 不在线，等它上线后才能打开它的产物。",
+    "loading": "正在读取产物…",
+    "noMatch": "没有匹配“{{query}}”的产物",
+    "empty": {
+      "session": {
+        "title": "这个会话还没有产物",
+        "body": "智能体在这里做的东西会列在这里。"
+      },
+      "project": {
+        "title": "这个项目还没有产物",
+        "body": "智能体在这个项目里做的东西会列在这里。"
+      },
+      "computer": {
+        "title": "这台电脑上还没有产物",
+        "body": "智能体在这台电脑上做的东西会列在这里。"
+      },
+      "all": {
+        "title": "还没有产物",
+        "body": "智能体在你的电脑上做的东西会列在这里。"
+      }
+    },
+    "showProject": "显示本项目的 {{count}} 个",
+    "pick": {
+      "title": "选要附上的产物",
+      "cancel": "取消",
+      "attach": "附上 {{count}} 个",
+      "attachNone": "附上"
+    }
   }
 }

@@ -32,6 +32,7 @@ import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
 import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
+import { useArtifactDrop } from './artifact-drop'
 import { AttachmentTray } from './attachment-tray'
 import { attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
@@ -193,6 +194,7 @@ export function PromptBox({
   // The highlighted row, for the list `list` names.
   const [highlight, setHighlight] = useState({ list: '', index: 0 })
   const group = useRef<HTMLDivElement>(null)
+  useArtifactDrop(group, draft, hostId, disabled)
   const popup = useRef<HTMLDivElement>(null)
   const listId = useId()
   const projects = useProjectsStore((s) => s.projects)

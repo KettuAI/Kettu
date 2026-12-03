@@ -6,6 +6,7 @@ import {
   FolderOpenIcon,
   Image01Icon,
   LinkSquare02Icon,
+  MessageAdd01Icon,
   PencilEdit02Icon,
   RefreshIcon,
   RotateLeft01Icon,
@@ -125,6 +126,8 @@ export interface MenuOptions {
   onShare?: () => void
   /** Shown in its own session, so Open the session is left out. */
   inSession?: boolean
+  /** Puts it into a composer's message as a reference, from a list beside the session. */
+  onReference?: () => void
 }
 
 /** One of the menu's actions, drawn by either menu below. */
@@ -222,6 +225,14 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         },
       ]
   const entries: Entry[] = []
+  if (options.onReference) {
+    entries.push({
+      key: 'reference',
+      label: t('menu.reference'),
+      icon: MessageAdd01Icon,
+      run: options.onReference,
+    })
+  }
   if (onOpen) entries.push({ key: 'open', label: t('menu.open'), icon: ViewIcon, run: onOpen })
   if (onReload) {
     entries.push({ key: 'reload', label: t('viewer.reload'), icon: RefreshIcon, run: onReload })

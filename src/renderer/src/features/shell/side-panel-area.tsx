@@ -73,6 +73,7 @@ const BoardPane = lazy(() => import('@renderer/features/board/board-pane'))
 const SideChatPane = lazy(() => import('@renderer/features/side-chat/side-chat-rail'))
 const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
+const ArtifactsListPane = lazy(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
 const BotWorkPane = lazy(() =>
   import('@renderer/features/bots/bot-work-panel').then((module) => ({
@@ -465,6 +466,8 @@ export function SidePanelArea({
                         <BoardPane sessionId={panel} />
                       ) : held === 'sideChat' ? (
                         <SideChatPane key={panel} sessionId={panel} />
+                      ) : held === 'artifacts' ? (
+                        <ArtifactsListPane panel={panel} projectPath={projectPath} />
                       ) : held === 'plugin' ? (
                         <PluginPane panel={panel} projectPath={projectPath} />
                       ) : held === 'botWork' ? (

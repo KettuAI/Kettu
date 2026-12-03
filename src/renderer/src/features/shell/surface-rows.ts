@@ -56,6 +56,7 @@ export type SurfaceRowId =
   | 'files'
   | 'git'
   | 'board'
+  | 'artifacts'
   | 'sideChat'
   | 'requests'
   | 'computer'
@@ -71,6 +72,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
+  artifacts: DashboardSquare02Icon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
@@ -91,6 +93,7 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
   { id: 'board', key: 'B', group: 1 },
+  { id: 'artifacts', key: 'A', group: 1 },
   { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
@@ -166,6 +169,7 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     files: null,
     git: null,
     board: sessionId ? null : 'firstMessage',
+    artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
     requests: !sessionId
       ? 'firstMessage'

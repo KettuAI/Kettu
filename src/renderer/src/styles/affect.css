@@ -7078,6 +7078,26 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-prompt[data-disabled] {
   cursor: default;
 }
+/* An artifact row dragged over the composer's card: a dashed blue frame naming the drop. */
+.ui-ccc__write[data-artifact-drop] {
+  position: relative;
+}
+.ui-ccc__write[data-artifact-drop]::after {
+  content: attr(data-artifact-drop);
+  position: absolute;
+  inset: -4px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  border: 2px dashed color-mix(in srgb, var(--control-on) 70%, transparent);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--control-on) 6%, transparent);
+  font: 500 12px/1 var(--font-sans);
+  color: var(--control-on);
+  pointer-events: none;
+}
 /* The handle on the card's top edge: its padding and 4px above it, clear of the corners. It shows
    a short bar while hovered, focused or dragged. */
 .kettu-prompt-grip {
