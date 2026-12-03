@@ -124,6 +124,7 @@
       "unpin": "取消置顶项目",
       "pinNoProject": "置顶",
       "unpinNoProject": "取消置顶",
+      "sortBy": "排序方式",
       "openInTerminal": "在终端中打开",
       "showIn": "在{{name}}中显示",
       "showArchived": "显示已归档",
@@ -508,7 +509,17 @@
     "daysHours": "{{days}} 天 {{hours}} 小时"
   },
   "pinned": {
-    "label": "已置顶"
+    "label": "已置顶",
+    "sortLabel": "已置顶排序方式"
+  },
+  "sort": {
+    "pin": "置顶顺序",
+    "activity": "最近活跃",
+    "created": "创建时间",
+    "name": "名称",
+    "custom": "自定义排序",
+    "switchedToCustom": "已将「{{name}}」切换为自定义排序",
+    "undo": "撤销"
   },
   "needsYou": {
     "label": "等你处理"

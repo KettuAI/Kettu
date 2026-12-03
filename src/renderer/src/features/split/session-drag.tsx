@@ -44,7 +44,7 @@ const pointerOf = (event: DragStartEvent | DragMoveEvent | DragEndEvent) => {
 export function SplitDragProvider({ children }: { children: React.ReactNode }) {
   const start = (event: DragStartEvent) => {
     const data = event.operation.source?.data as SessionDragData | undefined
-    if (data?.sessionId) dragStarted(data, pointerOf(event))
+    if (data?.sessionId || data?.rowId) dragStarted(data, pointerOf(event))
   }
   const move = (event: DragMoveEvent) => {
     // The operation's position is still the one before this move; the move's own is `to`.
@@ -61,7 +61,11 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     <DragDropProvider sensors={sensors} onDragStart={start} onDragMove={move} onDragEnd={end}>
       {children}
       <DragOverlay dropAnimation={null}>
-        <SessionChip sessionId={useSessionDragStore((s) => s.dragging?.sessionId)} />
+        <SessionChip
+          sessionId={useSessionDragStore((s) =>
+            s.overSidebar ? undefined : s.dragging?.sessionId,
+          )}
+        />
       </DragOverlay>
     </DragDropProvider>
   )

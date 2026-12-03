@@ -56,6 +56,8 @@ import { cn } from '@renderer/lib/utils'
 import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
+import { useTaskDragSource } from '@renderer/features/split/session-drag-model'
+import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
@@ -91,6 +93,7 @@ export const TaskRow = memo(function TaskRow({
   showHost = false,
   indent = false,
   flat = false,
+  sortGroupKey,
 }: {
   task: TaskSummary
   origin?: SessionNode
@@ -99,6 +102,8 @@ export const TaskRow = memo(function TaskRow({
   indent?: boolean
   /** In Needs you, where a row stands alone, without its steps. */
   flat?: boolean
+  /** Sortable sidebar group key when this task row can be reordered by dragging. */
+  sortGroupKey?: string
 }) {
   const { t } = useTranslation(['tasks', 'sidebar'])
   const hostId = hostOfPath(task.projectPath)
@@ -153,6 +158,9 @@ export const TaskRow = memo(function TaskRow({
   const variants = useMemo(() => rowVariants(task.id), [task.id])
   const row = useRef<HTMLDivElement>(null)
   const rename = useRenaming(() => row.current?.querySelector<HTMLElement>('[data-sidebar-row]'))
+  const reorderGroup = flat ? undefined : sortGroupKey
+  const drag = useTaskDragSource(task.id, reorderGroup, rename.renaming)
+  const sortState = useSidebarRowSortState(reorderGroup, task.id)
   const ownHints = useRenameHints(rename.renaming)
   const base = indent ? INDENT_PAD : ROW_PAD
   const status = withOrigin(
@@ -196,6 +204,7 @@ export const TaskRow = memo(function TaskRow({
 
   const button = (
     <button
+      ref={reorderGroup ? drag.ref : undefined}
       type="button"
       className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
       data-sidebar-row=""
@@ -274,7 +283,11 @@ export const TaskRow = memo(function TaskRow({
 
   return (
     <motion.li
-      className="flex flex-col"
+      className={cn('flex flex-col', reorderGroup && 'kettu-sort-row')}
+      data-sort-row-id={reorderGroup ? task.id : undefined}
+      data-indent={reorderGroup && indent ? '' : undefined}
+      data-dragging={sortState.dragging ? '' : undefined}
+      data-drop={sortState.drop ?? undefined}
       variants={variants}
       initial={isReturning(task.id) ? 'hidden' : false}
       animate="shown"
@@ -315,8 +328,10 @@ export const TaskRow = memo(function TaskRow({
               }}
             >
               <HoverCard
-                open={cardOpen}
-                onOpenChange={(open) => setCardOpen(open && !badgeInUse(row.current))}
+                open={cardOpen && !sortState.dragging}
+                onOpenChange={(open) =>
+                  setCardOpen(open && !sortState.dragging && !badgeInUse(row.current))
+                }
                 onOpenChangeComplete={(open) => {
                   if (!open) setCardMounted(false)
                 }}

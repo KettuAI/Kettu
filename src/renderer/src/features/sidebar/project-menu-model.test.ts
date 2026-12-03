@@ -110,6 +110,25 @@ describe('projectMenuGroups', () => {
       ['remove'],
     ])
   })
+
+  it('includes a dedicated sortBy group when the host supports session sorting', () => {
+    expect(projectMenuGroups({ ...BASE_CONTEXT, canSort: true })).toEqual([
+      ['newSession', 'edit', 'pin'],
+      ['sortBy'],
+      ['importSessions', 'openInTerminal', 'showInFileManager'],
+      ['worktreeSettings'],
+      ['showArchived'],
+      ['archive', 'remove'],
+    ])
+    expect(noProjectMenuGroups({ local: true, canPin: true, canSort: true, away: false })).toEqual([
+      ['newSession', 'pin'],
+      ['sortBy'],
+      ['showArchived'],
+    ])
+    expect(isProjectMenuItemDisabled('sortBy', { gone: true, away: false })).toBe(false)
+    expect(isProjectMenuItemDisabled('sortBy', { gone: false, away: true })).toBe(true)
+    expect(isNoProjectMenuItemDisabled('sortBy', { away: true })).toBe(true)
+  })
 })
 
 describe('isProjectMenuItemDisabled', () => {

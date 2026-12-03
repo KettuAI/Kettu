@@ -1019,6 +1019,27 @@ export interface EnvironmentInfo {
   npmPath: string | null
 }
 
+/** How a project or No project group orders its top-level sessions and tasks. */
+export const SESSION_SORT_MODES = ['activity', 'created', 'name', 'custom'] as const
+export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
+
+/** How the sidebar's Pinned group orders its pinned sessions and tasks. */
+export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
+export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
+
+/** Maximum number of row IDs kept in a single custom session order list. */
+export const MAX_SESSION_ORDER = 5000
+
+export function isSessionSortMode(value: unknown): value is SessionSortMode {
+  return typeof value === 'string' && (SESSION_SORT_MODES as readonly string[]).includes(value)
+}
+
+export function isPinnedSessionSortMode(value: unknown): value is PinnedSessionSortMode {
+  return (
+    typeof value === 'string' && (PINNED_SESSION_SORT_MODES as readonly string[]).includes(value)
+  )
+}
+
 export interface Project {
   path: string
   name: string
@@ -1040,6 +1061,10 @@ export interface Project {
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
   order?: number | null
+  /** How this project's sessions and tasks are ordered; absent on hosts that lack session sorting. */
+  sessionSort?: SessionSortMode
+  /** Ordered row IDs (sessions and tasks) kept for `custom` sort (absent until custom-ordered). */
+  sessionOrder?: string[]
   /**
    * The project folder, the repositories found inside it and the added folders, each once; the
    * project's repositories are the ones with `git`. Absent on older hosts and until the host has
@@ -1108,6 +1133,14 @@ export interface ProjectAddRepositoryResult {
 /** The sidebar's No project group, which holds the sessions started without a project. */
 export interface NoProject {
   pinnedAt: number | null
+  /** How the No project group's sessions are ordered; absent on older hosts. */
+  sessionSort?: SessionSortMode
+  /** Ordered row IDs kept for the No project group's `custom` sort. */
+  sessionOrder?: string[]
+  /** How the Pinned group's sessions and tasks are ordered; absent on older hosts. */
+  pinnedSessionSort?: PinnedSessionSortMode
+  /** Ordered row IDs kept for the Pinned group's `custom` sort. */
+  pinnedSessionOrder?: string[]
 }
 
 export type SessionAttention = 'none' | 'permission' | 'unread' | 'error'
@@ -1841,6 +1874,17 @@ export interface HostContract {
   'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
   // Puts a project just before another of the same host, or last with a null `before`.
   'projects.move': { params: { path: string; before: string | null }; result: void }
+  // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
+  // sorts its sessions and tasks, optionally saving a custom row order.
+  'projects.setSessionSort': {
+    params: {
+      path?: string | null
+      pinned?: boolean
+      sort: PinnedSessionSortMode
+      order?: string[]
+    }
+    result: void
+  }
   'projects.noProject': { params: void; result: NoProject }
   // How the project names and prepares its sessions' worktrees.
   'projects.worktreeSettings': { params: { path: string }; result: ProjectWorktreeSettings }
@@ -3374,6 +3418,7 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.move',
+  'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',

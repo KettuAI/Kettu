@@ -1,10 +1,12 @@
 import { create } from 'zustand'
 import type {
   NoProject,
+  PinnedSessionSortMode,
   Project,
   ProjectAddRepositoryResult,
   ProjectDeepScanResult,
   ProjectIcon,
+  SessionSortMode,
   SessionSummary,
 } from '@shared/agent-host'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -123,6 +125,20 @@ interface ProjectsStore {
   remove(path: string): Promise<void>
   /** Puts a project just before another of its host's, or last with null, as its host keeps it. */
   move(path: string, before: string | null): Promise<void>
+  /** Updates how a project orders its sessions and tasks, optionally persisting a custom order. */
+  setProjectSessionSort(
+    path: string,
+    sort: SessionSortMode,
+    order?: readonly string[],
+  ): Promise<void>
+  /** Updates how a host's No project group orders its sessions, optionally persisting an order. */
+  setNoProjectSessionSort(
+    hostId: string | null,
+    sort: SessionSortMode,
+    order?: readonly string[],
+  ): Promise<void>
+  /** Updates how the Pinned group orders its pinned sessions and tasks. */
+  setPinnedSessionSort(sort: PinnedSessionSortMode, order?: readonly string[]): Promise<void>
 }
 
 /** `projects` with one host's replaced, this computer's first. */
@@ -193,6 +209,56 @@ export function noProjectPinned(
   hostId: string | null,
 ): boolean {
   return noProjects[noProjectKey(hostId)]?.pinnedAt != null
+}
+
+/** Whether the project's host supports per-project session sorting. */
+export function canSortProjectSessions(project: Pick<Project, 'sessionSort'>): boolean {
+  return project.sessionSort !== undefined
+}
+
+/** Whether the No project group's host supports session sorting. */
+export function canSortNoProjectSessions(noProject: NoProject | undefined): boolean {
+  return noProject?.sessionSort !== undefined
+}
+
+/** Whether the local host supports Pinned group session sorting. */
+export function canSortPinnedSessions(noProject: NoProject | undefined): boolean {
+  return noProject?.pinnedSessionSort !== undefined
+}
+
+/** Active session sort mode for a project (defaults to `activity`). */
+export function projectSessionSort(project: Pick<Project, 'sessionSort'>): SessionSortMode {
+  return project.sessionSort ?? 'activity'
+}
+
+/** Active session sort mode for a host's No project group (defaults to `activity`). */
+export function noProjectSessionSort(
+  noProjects: Readonly<Record<string, NoProject>>,
+  hostId: string | null,
+): SessionSortMode {
+  return noProjects[noProjectKey(hostId)]?.sessionSort ?? 'activity'
+}
+
+/** Saved custom session order for a host's No project group, if any. */
+export function noProjectSessionOrder(
+  noProjects: Readonly<Record<string, NoProject>>,
+  hostId: string | null,
+): readonly string[] | undefined {
+  return noProjects[noProjectKey(hostId)]?.sessionOrder
+}
+
+/** Active session sort mode for the sidebar's Pinned group (defaults to `pin`). */
+export function pinnedSessionSort(
+  noProjects: Readonly<Record<string, NoProject>>,
+): PinnedSessionSortMode {
+  return noProjects[noProjectKey(null)]?.pinnedSessionSort ?? 'pin'
+}
+
+/** Saved custom session order for the sidebar's Pinned group, if any. */
+export function pinnedSessionOrder(
+  noProjects: Readonly<Record<string, NoProject>>,
+): readonly string[] | undefined {
+  return noProjects[noProjectKey(null)]?.pinnedSessionOrder
 }
 
 export const useProjectsStore = create<ProjectsStore>()((set) => ({
@@ -307,6 +373,79 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
         void hostAt(hostId, 'projects.list', undefined)
           .then((projects) => useProjectsStore.getState().setAll(projects, hostId))
           .catch(() => {})
+      }
+      throw error
+    }
+  },
+  async setProjectSessionSort(path, sort, order) {
+    const prev = useProjectsStore.getState().projects
+    const nextOrder = order ? [...order] : undefined
+    const optimistic = prev.map((project) => {
+      if (project.path !== path) return project
+      const resolvedOrder = nextOrder !== undefined ? nextOrder : project.sessionOrder
+      const updated: Project = { ...project, sessionSort: sort }
+      if (resolvedOrder && resolvedOrder.length > 0) updated.sessionOrder = resolvedOrder
+      else delete updated.sessionOrder
+      return updated
+    })
+    set({ projects: optimistic })
+    try {
+      await host('projects.setSessionSort', {
+        path,
+        sort,
+        ...(nextOrder !== undefined ? { order: nextOrder } : {}),
+      })
+    } catch (error) {
+      if (useProjectsStore.getState().projects === optimistic) {
+        set({ projects: prev })
+      }
+      throw error
+    }
+  },
+  async setNoProjectSessionSort(hostId, sort, order) {
+    const key = noProjectKey(hostId)
+    const prevAll = useProjectsStore.getState().noProjects
+    const prevEntry = prevAll[key] ?? { pinnedAt: null }
+    const nextOrder = order ? [...order] : undefined
+    const resolvedOrder = nextOrder !== undefined ? nextOrder : prevEntry.sessionOrder
+    const nextEntry: NoProject = { ...prevEntry, sessionSort: sort }
+    if (resolvedOrder && resolvedOrder.length > 0) nextEntry.sessionOrder = resolvedOrder
+    else delete nextEntry.sessionOrder
+    const optimistic = { ...prevAll, [key]: nextEntry }
+    set({ noProjects: optimistic })
+    try {
+      await hostAt(hostId, 'projects.setSessionSort', {
+        path: null,
+        sort,
+        ...(nextOrder !== undefined ? { order: nextOrder } : {}),
+      })
+    } catch (error) {
+      if (useProjectsStore.getState().noProjects === optimistic) {
+        set({ noProjects: prevAll })
+      }
+      throw error
+    }
+  },
+  async setPinnedSessionSort(sort, order) {
+    const key = noProjectKey(null)
+    const prevAll = useProjectsStore.getState().noProjects
+    const prevEntry = prevAll[key] ?? { pinnedAt: null }
+    const nextOrder = order ? [...order] : undefined
+    const resolvedOrder = nextOrder !== undefined ? nextOrder : prevEntry.pinnedSessionOrder
+    const nextEntry: NoProject = { ...prevEntry, pinnedSessionSort: sort }
+    if (resolvedOrder && resolvedOrder.length > 0) nextEntry.pinnedSessionOrder = resolvedOrder
+    else delete nextEntry.pinnedSessionOrder
+    const optimistic = { ...prevAll, [key]: nextEntry }
+    set({ noProjects: optimistic })
+    try {
+      await hostAt(null, 'projects.setSessionSort', {
+        pinned: true,
+        sort,
+        ...(nextOrder !== undefined ? { order: nextOrder } : {}),
+      })
+    } catch (error) {
+      if (useProjectsStore.getState().noProjects === optimistic) {
+        set({ noProjects: prevAll })
       }
       throw error
     }

@@ -3,14 +3,17 @@
 import { randomUUID } from 'node:crypto'
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  NoProject,
-  Project,
-  ProjectAddRepositoryResult,
-  ProjectDeepScanProgress,
-  ProjectDeepScanResult,
-  ProjectRepository,
-  SuggestedFolder,
+import {
+  MAX_SESSION_ORDER,
+  type NoProject,
+  type PinnedSessionSortMode,
+  type Project,
+  type ProjectAddRepositoryResult,
+  type ProjectDeepScanProgress,
+  type ProjectDeepScanResult,
+  type ProjectRepository,
+  type SessionSortMode,
+  type SuggestedFolder,
 } from '@shared/agent-host'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
@@ -72,6 +75,10 @@ async function isDirectory(value: string): Promise<boolean> {
 export class Projects {
   private records: ProjectRecord[] = []
   private noProjectPinnedAt: number | undefined
+  private noProjectSessionSort: SessionSortMode | undefined
+  private noProjectSessionOrder: string[] | undefined
+  private pinnedSessionSort: PinnedSessionSortMode | undefined
+  private pinnedSessionOrder: string[] | undefined
   private missing = new Map<string, boolean>()
   private listeners = new Set<(projects: Project[], noProject: NoProject) => void>()
   private readonly now: () => number
@@ -158,6 +165,12 @@ export class Projects {
       }
     }
     this.noProjectPinnedAt = file.noProjectPinnedAt
+    this.noProjectSessionSort = file.noProjectSessionSort
+    this.noProjectSessionOrder = file.noProjectSessionOrder
+      ? [...file.noProjectSessionOrder]
+      : undefined
+    this.pinnedSessionSort = file.pinnedSessionSort
+    this.pinnedSessionOrder = file.pinnedSessionOrder ? [...file.pinnedSessionOrder] : undefined
     await this.refreshMissing(false)
   }
 
@@ -183,6 +196,10 @@ export class Projects {
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       order: record.order ?? null,
+      sessionSort: record.sessionSort ?? 'activity',
+      ...(record.sessionOrder && record.sessionOrder.length > 0
+        ? { sessionOrder: [...record.sessionOrder] }
+        : {}),
       ...(ignored.length > 0 ? { ignoreRepositories: [...ignored] } : {}),
       ...this.repositoryField(record),
     }
@@ -667,7 +684,17 @@ export class Projects {
 
   /** The No project group, which holds the sessions started without a project. */
   noProject(): NoProject {
-    return { pinnedAt: this.noProjectPinnedAt ?? null }
+    return {
+      pinnedAt: this.noProjectPinnedAt ?? null,
+      sessionSort: this.noProjectSessionSort ?? 'activity',
+      ...(this.noProjectSessionOrder && this.noProjectSessionOrder.length > 0
+        ? { sessionOrder: [...this.noProjectSessionOrder] }
+        : {}),
+      pinnedSessionSort: this.pinnedSessionSort ?? 'pin',
+      ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
+        ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
+        : {}),
+    }
   }
 
   /** All folders associated with a project record, primary folder first. */
@@ -1035,6 +1062,45 @@ export class Projects {
     this.changed()
   }
 
+  /** Updates how a project orders its sessions and tasks, optionally saving a custom row order. */
+  setSessionSort(record: ProjectRecord, sort: SessionSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'activity' ? undefined : sort
+    const nextOrder = order !== undefined ? normalizeOrder(order) : record.sessionOrder
+    if (record.sessionSort === nextSort && sameOrder(record.sessionOrder, nextOrder)) return
+    if (nextSort === undefined) delete record.sessionSort
+    else record.sessionSort = nextSort
+    if (!nextOrder || nextOrder.length === 0) delete record.sessionOrder
+    else record.sessionOrder = nextOrder
+    this.changed()
+  }
+
+  /** Updates how the No project group orders its sessions, optionally saving a custom row order. */
+  setNoProjectSessionSort(sort: SessionSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'activity' ? undefined : sort
+    const nextOrder = order !== undefined ? normalizeOrder(order) : this.noProjectSessionOrder
+    if (
+      this.noProjectSessionSort === nextSort &&
+      sameOrder(this.noProjectSessionOrder, nextOrder)
+    ) {
+      return
+    }
+    this.noProjectSessionSort = nextSort
+    this.noProjectSessionOrder = nextOrder && nextOrder.length > 0 ? nextOrder : undefined
+    this.changed()
+  }
+
+  /** Updates how the Pinned group orders its sessions and tasks, optionally saving a custom row order. */
+  setPinnedSessionSort(sort: PinnedSessionSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'pin' ? undefined : sort
+    const nextOrder = order !== undefined ? normalizeOrder(order) : this.pinnedSessionOrder
+    if (this.pinnedSessionSort === nextSort && sameOrder(this.pinnedSessionOrder, nextOrder)) {
+      return
+    }
+    this.pinnedSessionSort = nextSort
+    this.pinnedSessionOrder = nextOrder && nextOrder.length > 0 ? nextOrder : undefined
+    this.changed()
+  }
+
   /** Marks projects whose folders are gone; they stay listed, so an unmounted drive loses nothing. */
   async refreshMissing(notify = true): Promise<void> {
     let changed = false
@@ -1070,10 +1136,23 @@ export class Projects {
         ...(record.rememberedRepositories
           ? { rememberedRepositories: [...record.rememberedRepositories] }
           : {}),
+        ...(record.sessionOrder ? { sessionOrder: [...record.sessionOrder] } : {}),
       })),
       ...(this.noProjectPinnedAt === undefined
         ? {}
         : { noProjectPinnedAt: this.noProjectPinnedAt }),
+      ...(this.noProjectSessionSort === undefined
+        ? {}
+        : { noProjectSessionSort: this.noProjectSessionSort }),
+      ...(this.noProjectSessionOrder && this.noProjectSessionOrder.length > 0
+        ? { noProjectSessionOrder: [...this.noProjectSessionOrder] }
+        : {}),
+      ...(this.pinnedSessionSort === undefined
+        ? {}
+        : { pinnedSessionSort: this.pinnedSessionSort }),
+      ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
+        ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
+        : {}),
     })
     this.notify()
   }
@@ -1094,4 +1173,26 @@ export class Projects {
     this.activeDeepScans.clear()
     this.repositories.dispose()
   }
+}
+
+function normalizeOrder(order: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const id of order) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+    if (out.length >= MAX_SESSION_ORDER) break
+  }
+  return out
+}
+
+function sameOrder(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const listA = a ?? []
+  const listB = b ?? []
+  if (listA.length !== listB.length) return false
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i] !== listB[i]) return false
+  }
+  return true
 }
