@@ -34,7 +34,10 @@ const ARTIFACT = {
   version: 2,
 }
 
-function makeThread(comments: CommentThread['comments'], patch: Partial<CommentThread> = {}): CommentThread {
+function makeThread(
+  comments: CommentThread['comments'],
+  patch: Partial<CommentThread> = {},
+): CommentThread {
   return {
     id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D1',
     anchor: ANCHOR,

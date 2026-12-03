@@ -93,7 +93,8 @@ import { useWorkbook } from './use-workbook'
 import { WorkbookSheet } from './workbook-sheet'
 import { ArtifactEditor, useEditorState, type EditorMode } from './editor'
 import { ArtifactExport } from './export-button'
-import { AgentFollowLayer, type AgentFollow, type AgentSight } from './agent-follow'
+import { AgentFollowLayer } from './agent-follow'
+import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
 import { mayLeave } from './unsaved'
@@ -433,20 +434,21 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const onAgentSight = useCallback((sight: AgentSight, label: string | null) => {
     setAgentSight((was) => (was.sight === sight && was.label === label ? was : { sight, label }))
   }, [])
-  const [reveal, setReveal] = useState(0)
+  const [follows, setFollows] = useState(0)
   const placeKey = writing ? JSON.stringify([writing.call, writing.place, writing.path]) : null
-  useEffect(() => {
-    if (followingWriter && placeKey) setReveal((n) => n + 1)
-  }, [followingWriter, placeKey])
+  const reveal = followingWriter && placeKey ? `${follows}:${placeKey}` : ''
+  const followWriter = useCallback((sessionId: string) => {
+    setFollowing(sessionId)
+    setFollows((n) => n + 1)
+  }, [])
   const request = changeWalk.request
-  const requestTaken = useRef<number | null>(null)
-  useEffect(() => {
-    if (!request || requestTaken.current === request.seq || !writer) return
-    requestTaken.current = request.seq
+  const [requestTaken, setRequestTaken] = useState<number | null>(null)
+  if (request && writer && requestTaken !== request.seq) {
+    setRequestTaken(request.seq)
     if (writer.writing?.live && (request.source === 'created' || request.source === 'updated')) {
       setFollowing(writer.sessionId)
     }
-  }, [request, writer])
+  }
   // Deleted while it shows, it stays on screen, dimmed, until it is restored or left.
   const showing = !!(url && shown) && !states.error && !artifact.stopped
 
@@ -1026,9 +1028,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
     },
     [summary, shown, id, title, target, targetName, t],
   )
-  const writerMark = writer ? (
-    <AgentMark agent={writer.agentId} size={13} hostId={writer.hostId} mono dot={null} />
-  ) : null
+  const writerAgentId = writer?.agentId ?? null
+  const writerHost = writer?.hostId ?? null
+  const writerMark = useMemo(
+    () =>
+      writerAgentId ? (
+        <AgentMark agent={writerAgentId} size={13} hostId={writerHost} mono dot={null} />
+      ) : null,
+    [writerAgentId, writerHost],
+  )
   const writerSession = writer?.sessionId ?? null
   const onPageFile = useCallback((file: string | null) => setViewerState(id, { file }), [id])
   const agentFollow = useMemo((): AgentFollow | null => {
@@ -1073,7 +1081,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 mark: agentFollow.mark,
                 place: agentSight.label,
                 sight: agentSight.sight,
-                onFollow: () => setFollowing(writerSession),
+                onFollow: () => followWriter(writerSession),
               }
             : null
         }
@@ -1293,7 +1301,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             actions={canvasActions}
             agents={latest ? agents : []}
             following={followingNow}
-            onFollowDone={() => setFollowing(null)}
             onViewPage={(page) => void host('artifacts.view', { id, page }).catch(() => {})}
             sessionName={(session) => noteAuthor(agents, session, t('board.note.agent'))}
             reloads={artifact.reloads}

@@ -324,7 +324,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   actions,
   agents,
   following,
-  onFollowDone,
   onViewPage,
   sessionName,
   reloads,
@@ -357,7 +356,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   agents: readonly CanvasAgent[]
   /** The session whose agent the view follows. */
   following: string | null
-  onFollowDone: () => void
   /** The page in the middle of the view, for the others' faces. */
   onViewPage?: (page: string | null) => void
   /** The name of the session that drew a note. */

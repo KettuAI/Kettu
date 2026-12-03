@@ -891,7 +891,12 @@ describe('where an agent is writing, as the viewers see it', () => {
     const sessionTurn = (sessionId: string) =>
       turn ? { session: sessionId, current: () => turn !== null } : undefined
     writers = new ArtifactWriters({ store, log: () => {}, turn: sessionTurn })
-    tools = new ArtifactTools({ store, sessionTitle: () => 'Session', runningTurn: () => turn, writers })
+    tools = new ArtifactTools({
+      store,
+      sessionTitle: () => 'Session',
+      runningTurn: () => turn,
+      writers,
+    })
   })
 
   const latest = () => seen.at(-1)?.[0]?.writing
@@ -926,7 +931,11 @@ describe('where an agent is writing, as the viewers see it', () => {
     })
     expect(error).toBeNull()
     await settled()
-    expect(latest()).toMatchObject({ call: 'tu1', text: 'behind the flag. Pinned rows', live: false })
+    expect(latest()).toMatchObject({
+      call: 'tu1',
+      text: 'behind the flag. Pinned rows',
+      live: false,
+    })
     store.stopUsing('s1')
     expect(seen.at(-1)).toEqual([])
   })

@@ -33,7 +33,7 @@ import { framePageUrl, type ShownVersion } from './use-artifact'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { WriterTag } from './viewer-states'
-import { useFollowScroll, type AgentFollow } from './agent-follow'
+import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import './page-sheet.css'
 
 /** The ground around the sheet, the band a pill takes above it and the room the dock takes. */
@@ -175,7 +175,7 @@ export function PageSheet({
     if (!onSight) return
     onSight(agentFile === null ? null : agentFile === onScreen ? 'in' : 'below', agentFile)
   }, [onSight, agentFile, onScreen])
-  const revealSeq = follow?.reveal ?? 0
+  const revealSeq = follow?.reveal ?? ''
   const followScroll = useFollowScroll(follow)
   const markRevealed = followScroll.revealed
   const agentAt = useRef(agentFile)

@@ -32,7 +32,7 @@ import { cellName, parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-s
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import { useFollowScroll, type AgentFollow } from './agent-follow'
+import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
@@ -298,7 +298,7 @@ export function WorkbookSheet({
     onSight(agentInView ? 'in' : 'below', `${agentSheetName} \u203a ${agentRange}`)
   }, [onSight, agentRange, agentSheet, agentSheetName, agentInView])
   // Only a new ask reveals; the cells it names are read when it comes.
-  const revealSeq = follow?.reveal ?? 0
+  const revealSeq = follow?.reveal ?? ''
   const markRevealed = followScroll.revealed
   const agentAt = useRef({ range: agentRange, sheet: agentSheet })
   useEffect(() => {
@@ -504,7 +504,12 @@ export function WorkbookSheet({
                   {cells && follow.writing.live && (
                     <span
                       className="k-agf-cells"
-                      style={{ left: cells.x, top: cells.y, width: cells.width, height: cells.height }}
+                      style={{
+                        left: cells.x,
+                        top: cells.y,
+                        width: cells.width,
+                        height: cells.height,
+                      }}
                     />
                   )}
                   {cell && (
@@ -512,7 +517,12 @@ export function WorkbookSheet({
                       <span
                         className="k-agf-cell"
                         data-idle={idle}
-                        style={{ left: cell.x, top: cell.y, width: cell.width, height: cell.height }}
+                        style={{
+                          left: cell.x,
+                          top: cell.y,
+                          width: cell.width,
+                          height: cell.height,
+                        }}
                       />
                       <span
                         className="k-agf-flag k-agf-flag--end"

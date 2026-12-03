@@ -355,7 +355,9 @@ export class ClaudeMapper {
         const block = event.content_block
         const messageId = this.lanes.get(lane)
         if (!block || !messageId || !isToolUse(block)) return []
-        const tool = block.name.startsWith(KETTU_PREFIX) ? block.name.slice(KETTU_PREFIX.length) : ''
+        const tool = block.name.startsWith(KETTU_PREFIX)
+          ? block.name.slice(KETTU_PREFIX.length)
+          : ''
         if (ARTIFACT_WRITES.has(tool) && event.index !== undefined) {
           this.writes.set(`${lane}:${event.index}`, { call: block.id, tool, json: '' })
         }

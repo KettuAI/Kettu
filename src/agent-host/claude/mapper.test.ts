@@ -398,7 +398,12 @@ describe('an artifact write whose arguments stream', () => {
     stream({
       type: 'content_block_start',
       index: 1,
-      content_block: { type: 'tool_use', id: 'tu1', name: 'mcp__kettu__update_artifact', input: {} },
+      content_block: {
+        type: 'tool_use',
+        id: 'tu1',
+        name: 'mcp__kettu__update_artifact',
+        input: {},
+      },
     }),
     stream({
       type: 'content_block_delta',
@@ -454,7 +459,12 @@ describe('an artifact write whose arguments stream', () => {
       stream({
         type: 'content_block_start',
         index: 2,
-        content_block: { type: 'tool_use', id: 'tu2', name: 'mcp__kettu__read_artifact', input: {} },
+        content_block: {
+          type: 'tool_use',
+          id: 'tu2',
+          name: 'mcp__kettu__read_artifact',
+          input: {},
+        },
       }),
       stream({
         type: 'content_block_delta',

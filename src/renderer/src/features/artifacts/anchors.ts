@@ -94,7 +94,9 @@ function indentContinuation(text: string, prefix: string): string {
  */
 function formatThreadBody(thread: CommentThread): string {
   if (thread.comments.length <= 1) return thread.comments[0]?.body ?? ''
-  const hasHistory = thread.comments.some((comment, index) => !isCommentUnsent(thread, comment, index))
+  const hasHistory = thread.comments.some(
+    (comment, index) => !isCommentUnsent(thread, comment, index),
+  )
   if (!hasHistory) {
     return thread.comments.map((comment) => comment.body).join('\n')
   }

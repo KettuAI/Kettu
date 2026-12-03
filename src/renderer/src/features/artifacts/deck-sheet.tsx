@@ -35,7 +35,7 @@ import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { ArtifactIframe } from './artifact-iframe'
-import { jsonWords, useFollowScroll, type AgentFollow } from './agent-follow'
+import { jsonWords, useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
   setDeckNotes,
   setDeckSlide,
@@ -398,9 +398,17 @@ export function DeckSheet({
   const agentTitle = agentSlide ? (deck?.slides[agentSlide - 1]?.title ?? null) : null
   useEffect(() => {
     if (!onSight) return
-    const label = agentSlide ? (agentTitle ?? t('viewer.follow.slide', { number: agentSlide })) : null
+    const label = agentSlide
+      ? (agentTitle ?? t('viewer.follow.slide', { number: agentSlide }))
+      : null
     onSight(
-      agentSlide === null ? null : agentSlide === current ? 'in' : agentSlide < current ? 'above' : 'below',
+      agentSlide === null
+        ? null
+        : agentSlide === current
+          ? 'in'
+          : agentSlide < current
+            ? 'above'
+            : 'below',
       label,
     )
   }, [onSight, agentSlide, agentTitle, current, t])

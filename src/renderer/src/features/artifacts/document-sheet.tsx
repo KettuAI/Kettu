@@ -58,7 +58,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
 import { ArtifactIframe } from './artifact-iframe'
-import { useFollowScroll, type AgentFollow } from './agent-follow'
+import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
   dropUnsaved,
   keepUnsaved,
@@ -543,7 +543,7 @@ export function DocumentSheet({
           : 'in'
     onSight(sight, sectionName)
   }, [onSight, agentAt, view.top, view.height, sectionName])
-  const revealSeq = follow?.reveal ?? 0
+  const revealSeq = follow?.reveal ?? ''
   const agentY = agentAt?.y ?? null
   const markRevealed = followScroll.revealed
   useEffect(() => {

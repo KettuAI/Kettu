@@ -247,7 +247,9 @@ function cursorDecorations(
     const was = old.join('\n')
     fresh = wrote.startsWith(was) ? wrote.slice(was.length) : wrote
     if (!wrote.startsWith(was) && found >= 0 && old.length === 1) {
-      out.push(Decoration.inline(at[found]!, at[found + line.length - 1]! + 1, { class: 'kd-agent-del' }))
+      out.push(
+        Decoration.inline(at[found]!, at[found + line.length - 1]! + 1, { class: 'kd-agent-del' }),
+      )
     }
   }
   if (found >= 0) pos = at[found + line.length - 1]! + 1

@@ -45,7 +45,9 @@ describe('the target of a write call', () => {
   })
 
   it('follows the edit arriving now, its old text only once whole', () => {
-    const half = partialJson(`{"id":"${ID}","edits":[{"old_text":"one","new_text":"1"},{"old_text":"tw`)
+    const half = partialJson(
+      `{"id":"${ID}","edits":[{"old_text":"one","new_text":"1"},{"old_text":"tw`,
+    )
     expect(writeTarget('update_artifact', half.value, half.open)).toEqual({
       id: ID,
       path: null,
@@ -97,7 +99,8 @@ describe('where a write lands', () => {
   const target = { id: ID, path: null, replacing: null, text: null, frame: null }
 
   it('finds the document section that holds the replaced text', () => {
-    const md = '# Plan\n\nIntro.\n\n## Rollout\n\nShip behind the flag.\n\n## Open questions\n\nNone.\n'
+    const md =
+      '# Plan\n\nIntro.\n\n## Rollout\n\nShip behind the flag.\n\n## Open questions\n\nNone.\n'
     const doc = base({ 'document.md': md }, { type: 'document' })
     expect(writePlace(doc, { ...target, replacing: 'behind the flag' })).toEqual({
       place: { kind: 'section', slug: 'rollout' },

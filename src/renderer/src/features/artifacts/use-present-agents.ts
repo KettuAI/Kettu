@@ -61,7 +61,9 @@ export interface Writer {
 export function useWriter(presence: Presence | null, deleted: boolean): Writer | null {
   const sessions = deleted ? [] : (presence?.sessions ?? [])
   const editing =
-    sessions.find((s) => s.writing?.live) ?? sessions.find((s) => s.writing) ?? sessions.find((s) => s.editing)
+    sessions.find((s) => s.writing?.live) ??
+    sessions.find((s) => s.writing) ??
+    sessions.find((s) => s.editing)
   const summary = useSessionsStore((s) => (editing ? (s.byId[editing.sessionId] ?? null) : null))
   return useMemo(() => {
     if (!editing || !summary) return null

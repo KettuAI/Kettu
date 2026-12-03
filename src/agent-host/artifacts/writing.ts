@@ -191,8 +191,7 @@ export function writeTarget(
     for (let n = args.canvas.length - 1; n >= 0; n--) {
       const op = record(args.canvas[n])
       const object = record(op?.object)
-      const frame =
-        object?.type === 'page' ? str(object.id) : op?.op === 'set' ? str(op.id) : null
+      const frame = object?.type === 'page' ? str(object.id) : op?.op === 'set' ? str(op.id) : null
       if (frame) return { ...base, frame }
     }
   }
@@ -208,8 +207,7 @@ export function jsonPathAt(text: string, offset: number): JsonPath {
   let pendingKey: string | null = null
   let afterColon = false
   let i = 0
-  const current = (): JsonPath =>
-    stack.flatMap((frame) => (frame.key === null ? [] : [frame.key]))
+  const current = (): JsonPath => stack.flatMap((frame) => (frame.key === null ? [] : [frame.key]))
   while (i < text.length && i <= offset) {
     const c = text[i]!
     if (c === '"') {
@@ -321,7 +319,7 @@ export function writePlace(
     if (text === null) return { place: null, path }
     const where = at >= 0 ? jsonPathAt(text, at) : []
     let sheetIndex = where[0] === 'sheets' && typeof where[1] === 'number' ? where[1] : null
-    let names: string[] = []
+    let names: string[]
     try {
       const book = JSON.parse(text) as { sheets?: { name?: unknown }[] }
       names = (book.sheets ?? []).map((s) => (typeof s.name === 'string' ? s.name : ''))
