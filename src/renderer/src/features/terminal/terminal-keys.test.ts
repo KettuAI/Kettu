@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createTerminalKeyController,
   terminalCopyShortcut,
+  terminalFindShortcut,
   terminalPasteShortcut,
   type TerminalKeyEvent,
   type TerminalPasteEvent,
@@ -62,6 +63,7 @@ function makeHarness(
   const copy = vi.fn()
   const paste = vi.fn()
   const askSelection = vi.fn()
+  const openSearch = vi.fn()
   const notifyHeld = vi.fn()
   const clearSelection = vi.fn(() => {
     selection = ''
@@ -77,6 +79,7 @@ function makeHarness(
     copy,
     paste,
     askSelection,
+    openSearch,
     notifyHeld,
     now: () => time,
   })
@@ -86,6 +89,7 @@ function makeHarness(
     copy,
     paste,
     askSelection,
+    openSearch,
     notifyHeld,
     clearSelection,
     setSelection(text: string) {
@@ -263,5 +267,46 @@ describe('terminal clipboard key handling', () => {
     expect(terminalPasteShortcut(true, true)).toBe('\u2318V')
     expect(terminalPasteShortcut(false, false)).toBe('Ctrl+Shift+V')
     expect(terminalPasteShortcut(false, true)).toBe('Ctrl+V')
+
+    expect(terminalFindShortcut(true)).toBe('\u2318F')
+    expect(terminalFindShortcut(false)).toBe('Ctrl+Shift+F')
+  })
+
+  it('opens terminal find on Cmd+F on macOS and Ctrl+Shift+F on Windows/Linux without hijacking Ctrl+F', () => {
+    const mac = makeHarness({ isMac: true })
+    const cmdF = makeKey('KeyF', 'f', { metaKey: true })
+    expect(mac.controller.handleKey(cmdF)).toBe(false)
+    expect(cmdF.defaultPrevented).toBe(true)
+    expect(mac.openSearch).toHaveBeenCalledTimes(1)
+
+    const macCtrlF = makeKey('KeyF', 'f', { ctrlKey: true })
+    expect(mac.controller.handleKey(macCtrlF)).toBe(true)
+    expect(macCtrlF.defaultPrevented).toBe(false)
+    expect(mac.openSearch).toHaveBeenCalledTimes(1)
+
+    const linux = makeHarness({ isMac: false })
+    const ctrlF = makeKey('KeyF', 'f', { ctrlKey: true })
+    expect(linux.controller.handleKey(ctrlF)).toBe(true)
+    expect(ctrlF.defaultPrevented).toBe(false)
+    expect(linux.openSearch).not.toHaveBeenCalled()
+
+    const ctrlShiftF = makeKey('KeyF', 'F', { ctrlKey: true, shiftKey: true })
+    expect(linux.controller.handleKey(ctrlShiftF)).toBe(false)
+    expect(ctrlShiftF.defaultPrevented).toBe(true)
+    expect(linux.openSearch).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows opening terminal find while an agent turn holds input', () => {
+    const linuxHeld = makeHarness({ isMac: false, holdsInput: true })
+    const ctrlShiftF = makeKey('KeyF', 'F', { ctrlKey: true, shiftKey: true })
+    expect(linuxHeld.controller.handleKey(ctrlShiftF)).toBe(false)
+    expect(ctrlShiftF.defaultPrevented).toBe(true)
+    expect(linuxHeld.openSearch).toHaveBeenCalledTimes(1)
+    expect(linuxHeld.notifyHeld).not.toHaveBeenCalled()
+
+    const ctrlF = makeKey('KeyF', 'f', { ctrlKey: true })
+    expect(linuxHeld.controller.handleKey(ctrlF)).toBe(false)
+    expect(linuxHeld.openSearch).toHaveBeenCalledTimes(1)
+    expect(linuxHeld.notifyHeld).toHaveBeenCalledTimes(1)
   })
 })

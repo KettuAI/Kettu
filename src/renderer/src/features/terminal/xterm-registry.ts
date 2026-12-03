@@ -263,7 +263,7 @@ async function create(id: string): Promise<Instance> {
       askAboutSelection(instance)
     },
     openSearch: () => {
-      emitAppEvent({ kind: 'find-in-terminal' })
+      emitAppEvent({ kind: 'find-in-terminal', terminalId: id })
     },
     jumpCommand: (direction) => shellIntegration.jump(direction),
     notifyHeld: () => held(instance),

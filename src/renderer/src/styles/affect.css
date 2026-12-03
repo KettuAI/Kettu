@@ -2953,6 +2953,21 @@ li[data-row-exit='dust'] > * {
   opacity: 0.35;
   cursor: default;
 }
+@media (prefers-reduced-motion: reduce) {
+  .kp-tsearch {
+    animation: none;
+  }
+  .kp-tsearch__toggle,
+  .kp-tsearch__btn {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kp-tsearch {
+  animation: none;
+}
+:root[data-reduce-motion='always'] :is(.kp-tsearch__toggle, .kp-tsearch__btn) {
+  transition: none;
+}
 .kp-texit {
   display: flex;
   flex: none;

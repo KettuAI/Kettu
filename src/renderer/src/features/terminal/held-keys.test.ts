@@ -37,10 +37,13 @@ describe('typing into a terminal a turn uses', () => {
     }
   })
 
-  it('lets copying and lone modifiers through, but not pasting', () => {
+  it('lets copying, finding, and lone modifiers through, but not pasting or raw Ctrl+F', () => {
     expect(passesHeld(key('ShiftLeft', 'Shift', { shiftKey: true }), false)).toBe(true)
     expect(passesHeld(key('KeyC', 'c', { metaKey: true }), true)).toBe(true)
+    expect(passesHeld(key('KeyF', 'f', { metaKey: true }), true)).toBe(true)
     expect(passesHeld(key('KeyC', 'C', { ctrlKey: true, shiftKey: true }), false)).toBe(true)
+    expect(passesHeld(key('KeyF', 'F', { ctrlKey: true, shiftKey: true }), false)).toBe(true)
+    expect(passesHeld(key('KeyF', 'f', { ctrlKey: true }), false)).toBe(false)
     expect(passesHeld(key('KeyV', 'V', { ctrlKey: true, shiftKey: true }), false)).toBe(false)
   })
 })
