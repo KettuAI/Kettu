@@ -347,7 +347,8 @@ describe('BotManager & BotTools', () => {
   })
 
   afterEach(async () => {
-    manager.dispose()
+    // Disposing writes the runtime file, which must finish before the folder goes.
+    await manager.dispose()
     await rm(tmpDir, { recursive: true, force: true })
   })
 
