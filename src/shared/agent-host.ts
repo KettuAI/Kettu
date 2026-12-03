@@ -2928,6 +2928,12 @@ export interface HostContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
+  // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
+  // `from` is the version converted, null when it already was a canvas document.
+  'artifacts.canvasConvert': {
+    params: { id: string }
+    result: { version: number; from: number | null }
+  }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
   // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
   // element that holds text alone.
@@ -3608,6 +3614,7 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',
   'artifacts.consents',

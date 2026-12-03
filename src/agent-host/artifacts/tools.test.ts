@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
@@ -147,6 +148,40 @@ describe("the host's records of an artifact", () => {
     await expect(store.changes(id, 1, 2, { project: '/elsewhere' })).rejects.toMatchObject({
       reason: 'not_found',
     })
+  })
+})
+
+describe('converting an old canvas when it opens', () => {
+  const legacy =
+    '<!DOCTYPE html><html><head><style>p{color:red}</style></head><body>' +
+    '<section data-page="Welcome" data-page-size="390x844"><p>hi</p></section>' +
+    '<section data-page="Plan"><p>plan</p></section></body></html>'
+
+  it('writes the canvas document as one new version, and only once', async () => {
+    const id = await create({ html: legacy })
+    expect(await store.canvases.convert(id)).toEqual({ version: 2, from: 1 })
+    const found = await store.get(id)
+    expect(found.version.note).toBe(CANVAS_SPLIT_NOTE)
+    const paths = found.files.map((f) => f.path).sort()
+    expect(paths).toEqual(['canvas.json', 'plan.html', 'welcome.html'])
+    const doc = JSON.parse(
+      (
+        await store.bytes(
+          found,
+          found.files.find((f) => f.path === 'canvas.json')!,
+        )
+      ).toString(),
+    )
+    expect(doc.pages.map((p: { name: string }) => p.name)).toEqual(['Welcome', 'Plan'])
+    // Opening it again finds a canvas document and writes nothing.
+    expect(await store.canvases.convert(id)).toEqual({ version: 2, from: null })
+    expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
+  it('refuses a page that is no canvas', async () => {
+    const id = await create({ html: '<p>one page</p>' })
+    await expect(store.canvases.convert(id)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await store.get(id)).artifact.head).toBe(1)
   })
 })
 

@@ -245,7 +245,6 @@
       "publish": "Publish to open"
     },
     "backToLatest": "Back to latest",
-    "showPages": "Show all pages",
     "chat": "Chat",
     "modes": {
       "label": "Mode",
@@ -457,7 +456,8 @@
     "showRun_one": "Show the {{count}} change",
     "showRun_other": "Show the {{count}} changes",
     "restoreNote": "Restore adds an earlier version again as the newest one; nothing is lost.",
-    "restored": "Restored v{{version}} as v{{made}}"
+    "restored": "Restored v{{version}} as v{{made}}",
+    "converted": "Converted to pages"
   },
   "share": {
     "open": "Share",
@@ -878,7 +878,7 @@
   },
   "pages": {
     "title": "Pages",
-    "heading": "Pages {{pages}} · {{frames}}",
+    "heading": "{{pages}} · {{frames}}",
     "frames_one": "{{count}} frame",
     "frames": "{{count}} frames",
     "search": "Find a frame",
@@ -891,7 +891,15 @@
     "version": "v{{version}}",
     "noMatch": "No frames match “{{query}}”",
     "noChanged": "No frame changed in this version",
-    "noComments": "No frame has comments"
+    "noComments": "No frame has comments",
+    "chipTotal_one": "{{count}} page",
+    "chipTotal_other": "{{count}} pages",
+    "chipPlace": "{{at}}/{{count}}",
+    "chipLabel": "Page {{page}}, {{where}}",
+    "converted": "Converted to pages.",
+    "convertedText": "{{pages}}, {{frames}}; nothing inside them changed.",
+    "undoConvert": "Undo",
+    "closeNote": "Close"
   },
   "frame": {
     "open": "Open",
@@ -900,7 +908,10 @@
     "count_one": "{{count}} frame",
     "count": "{{count}} frames",
     "back": "Back to page",
-    "backShort": "Back"
+    "backShort": "Back",
+    "copyLink": "Copy link",
+    "linkCopied": "Link to {{name}} copied",
+    "more": "More for {{name}}"
   },
   "reading": {
     "fit": {

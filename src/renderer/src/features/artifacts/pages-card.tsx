@@ -17,6 +17,8 @@ import { useHostHas } from '@renderer/lib/host-features'
 import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
 import { FrameThumb } from './canvas-present'
 import { ViewerSlot } from './viewer-shell'
+import { pageRowLabel } from './page-names'
+import { useInView } from './use-in-view'
 import { NoneHere } from './viewer-states'
 
 /** Frames up to this wide are drawn as phones; taller than wide by this much, as documents. */
@@ -28,6 +30,25 @@ const HOVER_MS = 400
 function frameIcon(frame: CanvasPage): IconSvgElement {
   if (frame.width <= PHONE_WIDTH) return SmartPhone01Icon
   return frame.height / frame.width > DOC_RATIO ? File01Icon : Layers01Icon
+}
+
+/** A frame's picture in its row, asked for once the row scrolls into view. */
+function FrameRowThumb({
+  artifactId,
+  version,
+  frame,
+}: {
+  artifactId: string
+  version: number
+  frame: CanvasPage
+}) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const inView = useInView(ref)
+  return (
+    <span ref={ref} className="k-pages__th">
+      <FrameThumb artifactId={artifactId} version={version} frame={frame.id} inView={inView} />
+    </span>
+  )
 }
 
 /**
@@ -98,11 +119,34 @@ export function PagesCard({
       const frames = doc.pages.filter((p) => p.canvas === canvas.id)
       const shown = frames.filter(keep)
       if (narrowed && shown.length === 0) return []
+      const row = pageRowLabel(canvas.name, i)
+      const pageComments = frames.reduce((sum, p) => sum + (comments.get(p.id) ?? 0), 0)
+      const pageWriter = frames.map((p) => writing?.get(p.id)).find(Boolean)
       return [
         {
           id: canvas.id,
-          label: `${i + 1}  ${canvas.name}`,
-          meta: <span className="k-pages__meta">{frames.length}</span>,
+          label: row.name,
+          icon:
+            row.number === null ? undefined : <span className="k-pages__idx">{row.number}</span>,
+          meta: (
+            <span className="k-pages__marks">
+              {pageWriter && (
+                <span className="k-pages__writer" title={t('viewer.writing.row')}>
+                  {pageWriter}
+                </span>
+              )}
+              {frames.some((p) => changed.has(p.id)) && (
+                <span className="k-pages__dot" title={t('pages.changed')} />
+              )}
+              {pageComments > 0 && (
+                <span className="k-pages__cm">
+                  <HugeiconsIcon icon={Comment01Icon} size={12} strokeWidth={1.9} />
+                  {pageComments}
+                </span>
+              )}
+              <span className="k-pages__meta">{frames.length}</span>
+            </span>
+          ),
           children: shown.map((p) => {
             const count = comments.get(p.id) ?? 0
             const fault = faults?.has(p.id) ?? false
@@ -110,7 +154,11 @@ export function PagesCard({
             return {
               id: p.id,
               label: p.name,
-              icon: <HugeiconsIcon icon={frameIcon(p)} size={14} strokeWidth={1.9} />,
+              icon: thumbnails ? (
+                <FrameRowThumb artifactId={artifactId} version={version} frame={p} />
+              ) : (
+                <HugeiconsIcon icon={frameIcon(p)} size={14} strokeWidth={1.9} />
+              ),
               meta:
                 changed.has(p.id) || count > 0 || fault || writer ? (
                   <span className="k-pages__marks">
@@ -125,13 +173,14 @@ export function PagesCard({
                       </span>
                     )}
                     {changed.has(p.id) && (
-                      <span className="k-pages__mark" data-changed="">
-                        {t('pages.version', { version: marks?.get(p.id) ?? version })}
-                      </span>
+                      <span
+                        className="k-pages__dot"
+                        title={t('pages.version', { version: marks?.get(p.id) ?? version })}
+                      />
                     )}
                     {count > 0 && (
-                      <span className="k-pages__mark">
-                        <HugeiconsIcon icon={Comment01Icon} size={11} strokeWidth={2} />
+                      <span className="k-pages__cm">
+                        <HugeiconsIcon icon={Comment01Icon} size={12} strokeWidth={1.9} />
                         {count}
                       </span>
                     )}
@@ -142,7 +191,21 @@ export function PagesCard({
         },
       ]
     })
-  }, [doc, filter, needle, narrowed, changed, comments, version, marks, faults, writing, t])
+  }, [
+    doc,
+    filter,
+    needle,
+    narrowed,
+    changed,
+    comments,
+    version,
+    marks,
+    faults,
+    writing,
+    thumbnails,
+    artifactId,
+    t,
+  ])
 
   // Narrowing opens every page that still holds a frame.
   const shownExpanded = narrowed ? items.map((n) => n.id) : expanded
@@ -198,6 +261,7 @@ export function PagesCard({
           <SegmentedControl<PagesFilter>
             variant="tray"
             size="sm"
+            fullWidth
             aria-label={t('pages.filter')}
             value={filter}
             onChange={(next) => setViewerState(artifactId, { pagesFilter: next })}

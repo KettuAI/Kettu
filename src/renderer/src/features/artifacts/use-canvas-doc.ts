@@ -113,6 +113,8 @@ export function useCanvasDoc(id: string, enabled: boolean) {
   const redoStack = useRef<Step[]>([])
   const [history, setHistory] = useState({ undo: 0, redo: 0 })
   const [failed, setFailed] = useState(false)
+  // Bumped to read the host's document again, after a version that has none replaced it.
+  const [reads, setReads] = useState(0)
 
   const recompute = useCallback(() => {
     const base = confirmed.current
@@ -157,7 +159,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
       live = false
       off()
     }
-  }, [id, enabled, connected, client, recompute])
+  }, [id, enabled, connected, client, recompute, reads])
 
   const send = useCallback(
     (ops: CanvasOp[]) => {
@@ -228,6 +230,8 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     canRedo: history.redo > 0,
     /** Splits an old canvas into the canvas format, with a first change. */
     start: send,
+    /** Reads the document again, as after an earlier version without one was restored. */
+    reload: () => setReads((n) => n + 1),
   }
 }
 
@@ -249,5 +253,6 @@ export function staticCanvas(doc: CanvasDoc): CanvasDocState {
     canUndo: false,
     canRedo: false,
     start: none,
+    reload: none,
   }
 }

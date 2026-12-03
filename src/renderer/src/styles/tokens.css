@@ -487,6 +487,11 @@
   --kind-canvas: #7653c9;
   /* The dots of a canvas's ground in the artifact viewer. */
   --canvas-dot: #d2d2d6;
+  /* The canvas viewer's stage, and the hairline and lift of a frame on it. */
+  --canvas-stage: var(--bg-app);
+  --canvas-frame-shadow:
+    0 0 0 1px rgb(17 17 20 / 10%), 0 1px 2px rgb(0 0 0 / 5%), 0 6px 16px rgb(0 0 0 / 5%);
+  --canvas-frame-lift: 0 8px 22px rgb(0 0 0 / 8%);
   --kind-canvas-tint: #f1edfb;
   --kind-document: #2f6bd1;
   --kind-document-tint: #e8f0fc;
@@ -1029,6 +1034,9 @@
     --kind-web-tint: #1e3236;
     --kind-canvas: #a88beb;
     --canvas-dot: #3a3a40;
+    --canvas-stage: color-mix(in srgb, #000000 22%, #141416);
+    --canvas-frame-shadow: 0 0 0 1px rgb(255 255 255 / 10%), 0 8px 22px rgb(0 0 0 / 40%);
+    --canvas-frame-lift: 0 8px 22px rgb(0 0 0 / 40%);
     --kind-canvas-tint: #2b2540;
     --kind-document: #7fa9f2;
     --kind-document-tint: #1f2a3d;
@@ -1504,6 +1512,9 @@
   --kind-web-tint: #1e3236;
   --kind-canvas: #a88beb;
   --canvas-dot: #3a3a40;
+  --canvas-stage: color-mix(in srgb, #000000 22%, #141416);
+  --canvas-frame-shadow: 0 0 0 1px rgb(255 255 255 / 10%), 0 8px 22px rgb(0 0 0 / 40%);
+  --canvas-frame-lift: 0 8px 22px rgb(0 0 0 / 40%);
   --kind-canvas-tint: #2b2540;
   --kind-document: #7fa9f2;
   --kind-document-tint: #1f2a3d;

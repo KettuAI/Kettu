@@ -4631,6 +4631,7 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'artifacts.canvas': artifact,
+    'artifacts.canvasConvert': artifact,
     'artifacts.canvasOps': (params) => {
       const o = fields(params)
       let ops: CanvasOp[]

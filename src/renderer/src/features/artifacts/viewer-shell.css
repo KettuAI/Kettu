@@ -576,6 +576,13 @@ button.avs-bar__switch:hover,
   left: 12px;
   width: min(248px, calc(100% - 24px));
 }
+/* Popped under the page chip at the content's top left, clear of the dock. */
+.avs-card[data-side='left'][data-pop] {
+  top: 50px;
+  bottom: auto;
+  left: 12px;
+  height: min(520px, calc(100% - 112px));
+}
 .avs-card[data-side='right'] {
   right: 12px;
   width: 320px;

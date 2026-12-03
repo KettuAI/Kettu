@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
+import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import type { VersionSummary } from '@shared/artifacts'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -39,4 +41,9 @@ export function useAuthor(): (author: string | null) => string {
     if (!session) return t('page.deletedSession')
     return session.title ?? t('common:untitledSession')
   }
+}
+
+/** A version's note as the interface says it: Kettu's own notes in words, an agent's as written. */
+export function versionNote(note: string | null, t: TFunction<'artifacts'>): string | null {
+  return note === CANVAS_SPLIT_NOTE ? t('history.converted') : note
 }
