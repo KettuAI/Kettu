@@ -25,6 +25,8 @@ const TABLE = { columns: 3, rows: 3, row: 48, w: 600 }
 /** How much of the slide a new picture may cover, at most, on each side. */
 const PICTURE_SHARE = 0.6
 const TITLE_SIZE = 48
+/** How far a new element steps off one already where it would land, so it shows apart. */
+const CASCADE = 24
 
 /** A new element of `seed`'s kind, in the middle of a slide of `deck`. */
 export function newElement(deck: Deck, seed: ElementSeed): SlideElement {
@@ -101,8 +103,12 @@ export function withElement(
   if (!slide) return null
   const elements = slide.elements ?? []
   if (elements.length >= LIMITS.elements) return null
+  let placed = element
+  while (elements.some((e) => e.x === placed.x && e.y === placed.y)) {
+    placed = { ...placed, x: placed.x + CASCADE, y: placed.y + CASCADE }
+  }
   return {
-    deck: withSlides(deck, deck.slides.with(index, { ...slide, elements: [...elements, element] })),
+    deck: withSlides(deck, deck.slides.with(index, { ...slide, elements: [...elements, placed] })),
     element: elements.length,
   }
 }

@@ -46,6 +46,8 @@ describe('elements', () => {
       expect(e.x + e.w).toBeLessThanOrEqual(1280)
       expect(e.y + e.h).toBeLessThanOrEqual(720)
     }
+    // Each lands apart from the one already where it would go.
+    expect(new Set(elements.map((e) => `${e.x},${e.y}`)).size).toBe(elements.length)
     // A picture keeps its proportions as it shrinks to fit.
     const image = elements[4]!
     expect(image.w / image.h).toBeCloseTo(4, 1)
@@ -68,7 +70,7 @@ describe('elements', () => {
       text: 'y',
     })!.deck
     const one = withoutElement(two, 0, 0)
-    expect(one.slides[0]!.elements).toEqual([{ ...element, text: 'y' }])
+    expect(one.slides[0]!.elements).toEqual([{ ...element, text: 'y', x: 424, y: 344 }])
     const none = withoutElement(one, 0, 0)
     expect(none.slides[0]).not.toHaveProperty('elements')
     expect(withoutElement(none, 0, 0)).toBe(none)
