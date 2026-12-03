@@ -272,6 +272,26 @@ export class Grid {
     })
   }
 
+  /**
+   * The frozen rows and columns of the sheet shown, and where their panes end in the page, as the
+   * charts lying under them are cut there.
+   */
+  frozen(): { rows: number; columns: number; bottom: number; right: number } | null {
+    const sheet = this.sheet()
+    if (!sheet) return null
+    const rows = sheet.getFrozenRows()
+    const columns = sheet.getFrozenColumns()
+    if (rows <= 0 && columns <= 0) return null
+    const rect = (row: number, col: number) =>
+      (sheet.getRange(row, col) as unknown as { getCellRect(): DOMRect }).getCellRect()
+    return {
+      rows,
+      columns,
+      bottom: rows > 0 ? rect(rows - 1, 0).bottom : -Infinity,
+      right: columns > 0 ? rect(0, columns - 1).right : -Infinity,
+    }
+  }
+
   private valueAt(sheet: FWorksheet, at: CellAt): string | number | boolean | null {
     const value = sheet.getRange(at.row, at.col).getValue()
     if (value === null || value === undefined) return null
@@ -565,18 +585,30 @@ export class Grid {
   }
 
   /** Every sheet's shown text by cell, for a print; `used` the cells with content. */
-  shownSheets(book: Workbook): { name: string; rows: string[][]; range: CellRange | null }[] {
+  shownSheets(book: Workbook): {
+    name: string
+    rows: string[][]
+    range: CellRange | null
+    charts: { chart: SheetChart; data: ChartData }[]
+  }[] {
     return book.sheets.map((sheet, index) => {
       const fsheet = this.book?.getSheetBySheetId(sheetId(index)) ?? null
+      const charts = fsheet
+        ? (sheet.charts ?? []).flatMap((chart) => {
+            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell), new Set())
+            return data ? [{ chart, data }] : []
+          })
+        : []
       const lastRow = fsheet?.getLastRow() ?? -1
       const lastColumn = fsheet?.getLastColumn() ?? -1
       if (!fsheet || lastRow < 0 || lastColumn < 0)
-        return { name: sheet.name, rows: [], range: null }
+        return { name: sheet.name, rows: [], range: null, charts }
       const values = fsheet.getRange(0, 0, lastRow + 1, lastColumn + 1).getDisplayValues()
       return {
         name: sheet.name,
         rows: values.map((row) => row.map((value) => String(value ?? ''))),
         range: { r1: 0, c1: 0, r2: lastRow, c2: lastColumn },
+        charts,
       }
     })
   }

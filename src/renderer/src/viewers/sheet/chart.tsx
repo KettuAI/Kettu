@@ -3,6 +3,7 @@
 
 import type { ChartData, ChartType } from '@shared/artifact-sheet'
 import { niceStep, topRounded } from '@renderer/features/usage/plot'
+import './chart.css'
 
 const SERIES = 6
 const PAD = 12

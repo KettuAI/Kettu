@@ -242,6 +242,9 @@ export function WorkbookSheet({
   if (reloads !== prevReloads) {
     setPrevReloads(reloads)
     setLoaded(false)
+    // A reloaded frame starts again from the version shown, so an edit it was saving is gone.
+    setSave(null)
+    setLayout(null)
   }
 
   useEffect(() => {
