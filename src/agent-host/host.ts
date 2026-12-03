@@ -477,6 +477,10 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+/** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
+const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
+/** Timeout for remote bridge RPC calls forwarded to another host. */
+const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
 
 /** The address of Kettu's connector service, which development may point elsewhere. */
 function connectorUrl(): string {
@@ -587,6 +591,8 @@ export interface HostOptions {
   resolveSystemProxy?: SystemProxyResolver
   /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
   hasMainBrowser?: boolean
+  /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
+  onCreated?: (host: AgentHost) => void
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -3238,6 +3244,7 @@ export class AgentHost {
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
     const host = new AgentHost(options)
+    options.onCreated?.(host)
     const [
       ,
       ,
@@ -3307,8 +3314,9 @@ export class AgentHost {
     await host.bots.load()
     // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
     await host.dispatcher.load()
-    // After the sessions, whose step sessions it messages when it resumes.
-    await host.tasks.load()
+    // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
+    // after `host:ready` so slow or unreachable paired hosts can never block host startup.
+    await host.tasks.load({ deferRemote: true })
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -3340,6 +3348,7 @@ export class AgentHost {
     options.send({ type: 'host:service-port', port: host.artifactService.listeningPort })
     await host.writeConnect()
     options.send({ type: 'host:ready' })
+    host.tasks.startRemote()
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.mcpTerminal.sync()
     void host.trees.stopLeftovers()
@@ -5892,11 +5901,27 @@ export class AgentHost {
     resolve(answer)
   }
 
-  /** Forwards a cross-computer Bot bridge call to main. */
+  /** Forwards a cross-computer Bot bridge call to main with a bounded timeout. */
   botRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextBotRemoteCall++
+    const timeoutMs =
+      call.kind === 'list_targets' || call.kind === 'account_context'
+        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
+        : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
-      this.botRemoteCalls.set(callId, resolve)
+      const timer = setTimeout(() => {
+        if (!this.botRemoteCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'offline',
+          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.botRemoteCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
       this.options.send({ type: 'host:bot-remote-call', callId, call })
     })
   }
@@ -5914,14 +5939,28 @@ export class AgentHost {
     void this.bots.onRemoteEvent(event)
   }
 
-  /** 向主进程转发通用跨机调度桥调用。 */
+  /** Forwards a cross-host bridge call to main with a bounded timeout. */
   hostBridgeCall(call: HostBridgeCall): Promise<HostBridgeAnswer> {
     if (this.options.hostBridge) {
       return this.options.hostBridge(call)
     }
     const callId = this.nextHostBridgeCall++
+    const timeoutMs =
+      call.kind === 'list_targets' ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
-      this.hostBridgeCalls.set(callId, resolve)
+      const timer = setTimeout(() => {
+        if (!this.hostBridgeCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'offline',
+          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.hostBridgeCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
       this.options.send({ type: 'host:bridge-call', callId, call })
     })
   }
@@ -6180,6 +6219,7 @@ export class AgentHost {
       this.activityTimer = null
     }
     this.stopping ??= (async () => {
+      this.tasks.close()
       this.autofix.beginShutdown()
       await this.routines.shutdown()
       this.webhookConnector.dispose()

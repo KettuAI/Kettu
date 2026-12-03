@@ -24,10 +24,13 @@ import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { WorkflowAgent } from './picks'
 import { parseRemoteStepReport } from './prompts'
+import { startTestHost, type TestHost } from '../testing/harness'
 
 const dirs: string[] = []
+const testHosts: TestHost[] = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const host of testHosts.splice(0)) await host.stop()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -889,5 +892,269 @@ describe('TaskEngine cross-host workflow orchestration', () => {
     expect(pinnedView.rounds[0]!.hostId).toBe('host-mac-0001')
     expect(pinnedView.rounds[0]!.hostName).toBe('mac-studio')
     expect(pinnedView.rounds[0]!.projectPath).toBe('/Users/ci/app')
+  })
+
+  it('completes load() promptly without blocking when list_targets hangs and falls back on timeout', async () => {
+    const h = await setupHarness(REMOTE_DOC_WORKFLOW)
+    const started = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Stale running remote task on boot',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.flush()
+    h.engine.close()
+
+    const hangingCalls: HostBridgeCall[] = []
+    let hang = true
+    const reloaded = new TaskEngine({
+      ...h.deps,
+      remote: {
+        ...h.deps.remote!,
+        targetsTimeoutMs: 40,
+        callTimeoutMs: 40,
+        call: async (call) => {
+          hangingCalls.push(call)
+          if (hang) {
+            return await new Promise<HostBridgeAnswer>(() => {})
+          }
+          return h.deps.remote!.call(call)
+        },
+      },
+    })
+
+    // With deferRemote: true (as AgentHost.start uses before host:ready), load() performs zero
+    // remote IPC and resolves immediately.
+    await reloaded.load({ deferRemote: true })
+    expect(hangingCalls).toHaveLength(0)
+    expect(reloaded.get(started.id).status).toBe('running')
+
+    // Starting remote recovery after ready must also stay non-blocking, time out cleanly, mark the
+    // stale working remote round stuck instead of spinning forever, and avoid an infinite recheck loop.
+    reloaded.startRemote()
+    await new Promise((resolve) => setTimeout(resolve, 120))
+
+    const listTargetCalls = hangingCalls.filter((c) => c.kind === 'list_targets')
+    expect(listTargetCalls).toHaveLength(1)
+    const stuckView = reloaded.get(started.id)
+    expect(stuckView.rounds[0]!.state).toBe('stuck')
+    expect(stuckView.rounds[0]!.stuck?.reason).toBe('start_failed')
+    expect(stuckView.rounds[0]!.sessionId).not.toBeNull()
+
+    // Once the bridge recovers and host_online fires, the interrupted round reconciles cleanly.
+    const remote = [...h.remoteSessions.values()][0]!
+    remote.summary.status = 'ready'
+    remote.lastReply =
+      '```kettu-step-report\n' +
+      JSON.stringify({
+        outcome: 'Ready',
+        note: 'Completed before reconnect.',
+        document: { title: 'Reconnected Spec', content: '# Reconnected' },
+      }) +
+      '\n```'
+    hang = false
+    reloaded.onRemoteEvent({
+      kind: 'host_online',
+      hostId: 'host-linux-0002',
+      hostName: 'linux-box',
+    })
+    await h.flush()
+
+    const recoveredView = reloaded.get(started.id)
+    expect(recoveredView.rounds[0]!.state).toBe('reviewing')
+    expect(recoveredView.rounds[0]!.document?.title).toBe('Reconnected Spec')
+    reloaded.close()
+  })
+
+  it('marks stale running remote round stuck when host is offline on boot and keeps waiting offline task intact', async () => {
+    const h = await setupHarness(REMOTE_DOC_WORKFLOW)
+    const active = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Active remote task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.flush()
+
+    h.targets[1]!.online = false
+    const waiting = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Waiting remote task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.flush()
+    h.engine.close()
+
+    const reloaded = new TaskEngine({
+      ...h.deps,
+      remote: {
+        ...h.deps.remote!,
+        targetsTimeoutMs: 50,
+        callTimeoutMs: 50,
+      },
+    })
+    await reloaded.load()
+    await h.flush()
+
+    const activeView = reloaded.get(active.id)
+    expect(activeView.rounds[0]!.state).toBe('stuck')
+    expect(activeView.rounds[0]!.stuck?.reason).toBe('start_failed')
+
+    const waitingView = reloaded.get(waiting.id)
+    expect(waitingView.waiting).toHaveLength(1)
+    expect(waitingView.waiting[0]!.blocked).toEqual({
+      kind: 'host_offline',
+      host: 'linux-box',
+      hostId: 'host-linux-0002',
+    })
+
+    // User can explicitly retry a startup-interrupted remote round once the host returns.
+    h.targets[1]!.online = true
+    await reloaded.retry(active.id, 'draft', 'Continue after restart')
+    await h.flush()
+    const retriedView = reloaded.get(active.id)
+    expect(retriedView.rounds).toHaveLength(2)
+    expect(retriedView.rounds[1]!.state).toBe('working')
+    reloaded.close()
+  })
+
+  it('clears hung remote target refresh after timeout so later refreshes succeed', async () => {
+    const h = await setupHarness(REMOTE_DOC_WORKFLOW)
+    h.engine.close()
+
+    let hangTargets = true
+    const engine = new TaskEngine({
+      ...h.deps,
+      remote: {
+        ...h.deps.remote!,
+        targetsTimeoutMs: 40,
+        callTimeoutMs: 40,
+        call: async (call) => {
+          if (call.kind === 'list_targets' && hangTargets) {
+            return await new Promise<HostBridgeAnswer>(() => {})
+          }
+          return h.deps.remote!.call(call)
+        },
+      },
+    })
+    await engine.load()
+
+    // First start() sees list_targets time out after 40ms instead of hanging forever.
+    const started = await engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Start during stalled bridge',
+      pace: 'quick',
+      agentId: 'claude-code',
+      options: {},
+    })
+    expect(started.waiting).toHaveLength(1)
+    expect(started.waiting[0]!.blocked).toEqual({ kind: 'host_unknown', host: 'linux-box' })
+
+    // After the bridge recovers, retry() refreshes targets cleanly and launches the remote step.
+    hangTargets = false
+    await engine.retry(started.id, 'draft', null)
+    await h.flush()
+    const running = engine.get(started.id)
+    expect(running.waiting).toHaveLength(0)
+    expect(running.rounds[0]!.state).toBe('working')
+    engine.close()
+  })
+
+  it('marks an orphaned working round with no sessionId as stuck on load()', async () => {
+    const h = await setupHarness(REMOTE_DOC_WORKFLOW)
+    const started = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Interrupted before session saved',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.flush()
+    const persisted = h.stored.get(started.id)!
+    persisted.rounds[0]!.sessionId = null
+    h.engine.close()
+
+    const reloaded = new TaskEngine(h.deps)
+    await reloaded.load()
+    const view = reloaded.get(started.id)
+    expect(view.rounds[0]!.state).toBe('stuck')
+    expect(view.rounds[0]!.stuck?.reason).toBe('start_failed')
+    reloaded.close()
+  })
+
+  it('reaches host:ready in AgentHost.start() even with a stale running remote task and an unanswered bridge', async () => {
+    const userDataPath = mkdtempSync(path.join(os.tmpdir(), 'kettu-agent-host-boot-'))
+    dirs.push(userDataPath)
+
+    // First launch persists a running workflow task targeting a remote host into threads.db.
+    const host1 = await startTestHost({
+      userDataPath,
+      fakeAs: ['claude-code'],
+      hostBridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux-0002',
+                name: 'linux-box',
+                platform: 'linux',
+                online: false,
+                self: false,
+                projects: [{ path: '/srv/work/project', name: 'project' }],
+                agents: [],
+                load: null,
+              } satisfies HostBridgeTarget,
+            ],
+          }
+        }
+        return { ok: false, code: 'offline', message: 'Host is offline.' }
+      },
+    })
+    testHosts.push(host1)
+    const win1 = host1.connect()
+    const added = await win1.request('workflows.add', {
+      kind: 'file',
+      name: 'remote-boot.yaml',
+      text: REMOTE_DOC_WORKFLOW,
+    })
+    await win1.request('workflows.approve', { workflowId: added.id, hash: added.hash })
+    const started = await win1.request('tasks.start', {
+      projectPath: host1.project,
+      workflowId: added.id,
+      title: 'Stale remote task across restart',
+      text: 'Stale remote task across restart',
+      pace: 'quick',
+      agentId: 'claude-code',
+      options: {},
+    })
+    expect(started.status).toBe('running')
+    await host1.stop()
+    testHosts.pop()
+
+    // Second launch uses the default IPC bridge with no parent process answering host:bridge-call.
+    // AgentHost.start() must still emit host:ready immediately without sending bridge calls first.
+    const host2 = await startTestHost({
+      userDataPath,
+      fakeAs: ['claude-code'],
+    })
+    testHosts.push(host2)
+
+    const readyIndex = host2.sent.findIndex((msg) => msg.type === 'host:ready')
+    expect(readyIndex).toBeGreaterThanOrEqual(0)
+    const firstBridgeCallIndex = host2.sent.findIndex((msg) => msg.type === 'host:bridge-call')
+    if (firstBridgeCallIndex !== -1) {
+      expect(firstBridgeCallIndex).toBeGreaterThan(readyIndex)
+    }
+    expect(host2.host.tasks.list().some((task) => task.id === started.id)).toBe(true)
   })
 })
