@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { useToastFloor } from '@renderer/components/ui/toast'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
@@ -212,6 +213,8 @@ function SessionBody({
   const pane = usePane()
   const focused = pane?.focused ?? true
   const sessionRootRef = useRef<HTMLDivElement>(null)
+  const composerGutterRef = useRef<HTMLDivElement>(null)
+  useToastFloor('composer', composerGutterRef, focused)
   usePermissionKeys(sessionId, focused, sessionRootRef)
   useEscapeToCancel(sessionId, !!session && running, focused, fail, sessionRootRef)
   const drop = useFileDrop(
@@ -683,6 +686,7 @@ function SessionBody({
             </ProjectPathContext>
             {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
             <div
+              ref={composerGutterRef}
               className="ks-composer-gutter"
               style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
             >

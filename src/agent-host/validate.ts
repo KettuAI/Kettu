@@ -3543,7 +3543,19 @@ export function createValidators(platform: Platform): Validators {
       if (problem) throw invalidParams(`command cannot run: ${problem}`)
       return { sessionId: sessionId(o), command, notify: flag(o, 'notify') }
     },
-    'sessions.unqueue': queueItem,
+    'sessions.unqueue': (params) => {
+      const o = fields(params)
+      if (o.holdForUndo !== undefined && typeof o.holdForUndo !== 'boolean') {
+        throw invalidParams('holdForUndo must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        itemId: string(o, 'itemId', ID_CHARS),
+        ...(o.holdForUndo === true ? { holdForUndo: true } : {}),
+      }
+    },
+    'sessions.restoreUnqueued': queueItem,
+    'sessions.discardUnqueued': queueItem,
     'sessions.steer': queueItem,
     'sessions.sendNow': queueItem,
     'sessions.resumeQueue': session,

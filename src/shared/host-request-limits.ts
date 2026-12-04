@@ -217,6 +217,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.queue': HOST_MS,
   'sessions.runCommand': AGENT_MS,
   'sessions.unqueue': HOST_MS,
+  'sessions.restoreUnqueued': HOST_MS,
+  'sessions.discardUnqueued': HOST_MS,
   'sessions.steer': AGENT_MS,
   'sessions.sendNow': AGENT_MS,
   'sessions.resumeQueue': AGENT_MS,

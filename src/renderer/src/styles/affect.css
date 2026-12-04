@@ -75,6 +75,17 @@
   --ui-ts-danger: var(--danger);
   --ui-ts-focus: color-mix(in srgb, var(--focus) 50%, transparent);
 }
+.ui-ts .ui-ts__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ui-ts .ui-ts__action-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ui-ts-text);
+}
 
 /* shell: the window frame on AffectUI's App Shell (components/affect/app-shell.tsx). Its variables
    point at the shell's tokens; the page is the desk, which <html> paints once. */
