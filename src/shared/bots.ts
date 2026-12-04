@@ -18,7 +18,7 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
-import type { FormValues, QuestionAnswer, SessionInterrupted } from './thread'
+import type { FormValues, QuestionAnswer, SessionInterrupted, StopReason } from './thread'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -963,6 +963,8 @@ export type BotRemoteEvent =
       workPending?: boolean
       /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
+      /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
+      lastTurnReason?: StopReason | 'failed' | 'limit' | null
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
     }
@@ -973,6 +975,7 @@ export interface BotWorkSessionState {
   permissionCount: number
   error: string | null
   lastTurnEndedAt: number | null
+  lastTurnReason?: StopReason | 'failed' | 'limit' | null
   workPending: boolean
   archivedAt?: number | null
   interrupted?: SessionInterrupted | null

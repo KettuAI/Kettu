@@ -1129,6 +1129,7 @@ async function start(): Promise<void> {
             archivedAt: s.archivedAt,
             workPending: s.workPending === true,
             lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
+            lastTurnReason: s.lastTurn?.reason ?? null,
             ...(s.interrupted ? { interrupted: s.interrupted } : {}),
           })
         }

@@ -5,7 +5,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
-import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
@@ -502,9 +502,14 @@ export class Hosts {
                 sessionId: summary.id,
                 status: summary.status,
                 permissionCount: summary.permissionCount,
+                error: lastTurnError(summary.lastTurn),
                 title: summary.title,
                 branch: summary.branch,
                 archivedAt: summary.archivedAt,
+                workPending: summary.workPending === true,
+                lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+                lastTurnReason: summary.lastTurn?.reason ?? null,
+                ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
               },
             })
           }
