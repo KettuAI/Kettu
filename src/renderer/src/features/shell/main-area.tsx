@@ -1,11 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
 import { LaunchState } from '@renderer/features/shell/launch-state'
+import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { SplitView } from '@renderer/features/split/split-view'
 import { focusedPane } from '@renderer/features/split/layout'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
+import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -19,6 +22,7 @@ import {
   openBot,
   paneProjectPath,
   panelOf,
+  resolveSplitSidePanel,
   shownLayoutSessions,
   shownProjects,
   taskPanel,
@@ -76,6 +80,47 @@ export function MainArea() {
   )
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
+  const narrow = useNarrowWindow()
+  const phone = usePhoneWindow()
+  const compactPane = phone || narrow
+  // Re-evaluate retained split side panels when remote host terminal permissions change.
+  const hostsStatus = useHostsStore((s) => s.status)
+  const sidePane = useViewStore((s) => s.sidePane)
+  const terminalPlacement = useViewStore((s) => s.terminalPlacement)
+  const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)
+  const resolvedPanel = useMemo(() => {
+    void hostsStatus
+    return resolveSplitSidePanel(
+      {
+        layout,
+        projectPath: selected,
+        sidePane,
+        terminalPlacement,
+        boardPlacement,
+        retainedSidePanel,
+      },
+      {
+        projects,
+        terminalAllowed: (path) => allowsTerminal(hostOfPath(path)),
+        compact: compactPane,
+        phone,
+      },
+    )
+  }, [
+    hostsStatus,
+    layout,
+    selected,
+    sidePane,
+    terminalPlacement,
+    boardPlacement,
+    retainedSidePanel,
+    projects,
+    compactPane,
+    phone,
+  ])
+  const panelView = resolvedPanel.pane.view
+  const panelFolder = useSessionFolder(panelView.kind === 'session' ? panelView.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
   // A Bot's current main chat lives on its page: opened from anywhere, it goes there.
   const botOfShown = useSessionsStore((s) => {
@@ -276,17 +321,16 @@ export function MainArea() {
     )
   }
 
-  // The side panel is the pane in focus's, and New session at No project has none. The area stays
-  // around the split even then, so the panes do not mount again as the focus moves.
-  const view = focused
-  const panel = panelOf(view, selected, projects)
+  // The side panel follows the focused pane, except in split view where an already-open side panel
+  // stays open when focus moves to a pane without one. The area stays around the split even when
+  // New session has No project, so the panes do not mount again as focus moves.
+  const panel = resolvedPanel.panel
+  const focusedPanel = panelOf(focused, selected, projects)
+  const fallbackPath = selected || activeProjects(projects)[0]?.path || null
   // A session's panel is its working folder's: its worktree's when it has one.
-  const panelPath =
-    focusedFolder ||
-    paneProjectPath(view, selected, projects) ||
-    selected ||
-    activeProjects(projects)[0]?.path ||
-    null
+  const panelPath = panelFolder || paneProjectPath(panelView, selected, projects) || fallbackPath
+  const focusedPanelPath =
+    focusedFolder || paneProjectPath(focused, selected, projects) || fallbackPath
   if (!panelPath) {
     return (
       <PageSheet>
@@ -295,7 +339,12 @@ export function MainArea() {
     )
   }
   return (
-    <SidePanelArea projectPath={panelPath} panel={panel}>
+    <SidePanelArea
+      projectPath={panelPath}
+      panel={panel}
+      focusedProjectPath={focusedPanelPath}
+      focusedPanel={focusedPanel}
+    >
       <SplitView />
     </SidePanelArea>
   )

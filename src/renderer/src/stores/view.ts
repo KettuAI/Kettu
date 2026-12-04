@@ -23,6 +23,7 @@ import {
   setPaneView as setPaneViewInLayout,
   showView as showViewInLayout,
   type Layout,
+  type Pane,
   type PaneView,
   type Place,
 } from '@renderer/features/split/layout'
@@ -372,6 +373,12 @@ interface ViewStore {
   /** A canvas page asked to be shown in a panel's artifact pane, until it is. Not persisted. */
   sideArtifactPage: Record<string, ArtifactPageRequest>
   sidePaneMaximized: boolean
+  /**
+   * Unfocused split pane whose open side panel stays displayed after focus moves to a pane
+   * without an open side panel; null when the side panel follows the focused pane directly.
+   * Not persisted.
+   */
+  retainedSidePanel: RetainedSidePanel | null
   /** Where terminals dock: beside the session in the side panel, or below the session main area. */
   terminalPlacement: TerminalPlacement
   /** Panels whose bottom terminal dock is open while `terminalPlacement === 'bottom'`. */
@@ -466,6 +473,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   narrowBoardPanels: {},
   sideArtifactPage: {},
   sidePaneMaximized: false,
+  retainedSidePanel: null,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
 }))
 
@@ -726,6 +734,22 @@ useViewStore.subscribe((state, previous) => {
   if (!state.sidebarDrawer && previous.sidebarDrawer) armStopGuard()
 })
 
+useViewStore.subscribe((state, previous) => {
+  if (state.retainedSidePanel === null) return
+  if (
+    state.sidePane === previous.sidePane &&
+    state.layout === previous.layout &&
+    state.terminalPlacement === previous.terminalPlacement &&
+    state.boardPlacement === previous.boardPlacement
+  ) {
+    return
+  }
+  const next = reconcileRetainedSidePanel(state)
+  if (next !== state.retainedSidePanel) {
+    useViewStore.setState({ retainedSidePanel: next })
+  }
+})
+
 /** Whether the main area shows sessions, New session or a session being created. */
 export function sessionsShown(main: MainView): boolean {
   return main.kind === 'session' || main.kind === 'new'
@@ -751,7 +775,7 @@ function mirror(s: ViewStore, layout: Layout): Pick<ViewStore, 'main' | 'project
 
 /**
  * A store update after the layout changed: the main view of the focus while sessions show or when
- * asked to. The side panel follows by itself, since it is the focused pane's.
+ * asked to. In split view, an open side panel stays displayed if focus moves to a pane without one.
  */
 function withLayout(s: ViewStore, layout: Layout, show = false): Partial<ViewStore> {
   const mirroring = show || sessionsShown(s.main)
@@ -759,6 +783,16 @@ function withLayout(s: ViewStore, layout: Layout, show = false): Partial<ViewSto
   const draft = newSessionPane(layout)?.view
   if (draft?.kind === 'new' && !draft.parentId) changes.newSessionDraft = draft
   if (mirroring) Object.assign(changes, mirror(s, layout))
+  const nextProjectPath = changes.projectPath !== undefined ? changes.projectPath : s.projectPath
+  const retainedSidePanel = nextRetainedSidePanel(s, layout, nextProjectPath)
+  if (retainedSidePanel !== s.retainedSidePanel) {
+    changes.retainedSidePanel = retainedSidePanel
+  }
+  // Moving focus away from a maximized side panel to a pane without one reveals the split
+  // alongside the retained side panel instead of keeping the newly focused pane hidden.
+  if (layout.focus !== s.layout.focus && s.sidePaneMaximized && retainedSidePanel !== null) {
+    changes.sidePaneMaximized = false
+  }
   return changes
 }
 
@@ -833,21 +867,279 @@ export function panelOf(
   return path ? newSessionPanel(path) : null
 }
 
+/** Unfocused split pane whose open side panel stays displayed while another pane is focused. */
+export interface RetainedSidePanel {
+  paneId: string
+  panel: string
+}
+
+export interface VisibleSidePaneOptions {
+  /** Whether the panel works in a folder on another host. */
+  remote?: boolean
+  /** Whether the panel's host allows terminals (defaults to true when unknown). */
+  terminalAllowed?: boolean
+  /** Override for phone viewport detection (defaults to `isPhoneWindow()`). */
+  phone?: boolean
+}
+
+export type SidePanelVisibilityState = Pick<ViewStore, 'sidePane'> &
+  Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement'>>
+
 /**
- * The panel the side panel shows: a Bot page's, else the pane in focus's; null at New session
- * with No project.
+ * The side pane kind currently visible for `panel`, accounting for bottom-docked terminals,
+ * floating boards, and remote-host capability restrictions; undefined when nothing renders.
  */
-export function shownPanel(state: ViewStore, projects?: readonly Project[]): string | null {
+export function visibleSidePane(
+  state: SidePanelVisibilityState,
+  panel: string | null,
+  options?: VisibleSidePaneOptions,
+): SidePane | undefined {
+  if (!panel) return undefined
+  const shown = state.sidePane[panel]
+  if (!shown) return undefined
+  const phone = options?.phone ?? isPhoneViewport()
+  const placement: TerminalPlacement = phone ? 'side' : (state.terminalPlacement ?? 'side')
+  if (shown === 'terminal' && placement === 'bottom') return undefined
+  if (
+    shown === 'board' &&
+    isBoardFloatingNow({ boardPlacement: state.boardPlacement ?? 'side' }, panel, phone)
+  ) {
+    return undefined
+  }
+  if (!options?.remote) return shown
+  if (shown === 'devices' || shown === 'computer') return undefined
+  return shown === 'terminal' && options.terminalAllowed === false ? undefined : shown
+}
+
+interface PaneSidePanelInfo {
+  panel: string | null
+  projectPath: string | null
+  open: boolean
+  /** True when the open pane is a remote terminal whose visibility depends on host capability. */
+  mayHideRemoteTerminal: boolean
+}
+
+function panePanelKey(
+  state: Pick<ViewStore, 'projectPath' | 'sidePane'>,
+  pane: Pane,
+  projects?: readonly Project[],
+): { panel: string | null; projectPath: string | null } {
+  const projectPath = paneProjectPath(pane.view, state.projectPath, projects)
+  if (pane.view.kind === 'session') {
+    return { panel: pane.view.sessionId, projectPath }
+  }
+  if (projectPath) {
+    return { panel: newSessionPanel(projectPath), projectPath }
+  }
+  if (!projects && !pane.view.noProject && !pane.view.parentId) {
+    if (state.projectPath) {
+      return { panel: newSessionPanel(state.projectPath), projectPath: state.projectPath }
+    }
+    const openNewPanel = Object.keys(state.sidePane).find(isNewSessionPanel)
+    if (openNewPanel) {
+      return { panel: openNewPanel, projectPath: newSessionPanelPath(openNewPanel) }
+    }
+  }
+  return { panel: null, projectPath: null }
+}
+
+function paneSidePanelInfo(
+  state: Pick<ViewStore, 'projectPath' | 'sidePane'> &
+    Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement'>>,
+  pane: Pane,
+  options?: {
+    projects?: readonly Project[]
+    terminalAllowed?: (projectPath: string) => boolean
+    phone?: boolean
+    expectedPanel?: string
+  },
+): PaneSidePanelInfo {
+  const { panel, projectPath } = panePanelKey(state, pane, options?.projects)
+  if (!panel || (options?.expectedPanel !== undefined && panel !== options.expectedPanel)) {
+    return { panel, projectPath, open: false, mayHideRemoteTerminal: false }
+  }
+  const remote = projectPath !== null && hostOfPath(projectPath) !== null
+  const terminalAllowed =
+    projectPath !== null && options?.terminalAllowed ? options.terminalAllowed(projectPath) : true
+  const shown = visibleSidePane(state, panel, {
+    remote,
+    terminalAllowed,
+    phone: options?.phone,
+  })
+  return {
+    panel,
+    projectPath,
+    open: shown !== undefined,
+    mayHideRemoteTerminal: remote && shown === 'terminal' && !options?.terminalAllowed,
+  }
+}
+
+export interface ResolvedSplitSidePanel {
+  /** The pane that owns the displayed side panel (focused pane, or retained unfocused split pane). */
+  pane: Pane
+  /** Panel key for the side panel (`sessionId` or `new-session:<path>`), or null when none applies. */
+  panel: string | null
+  /** Whether the resolved pane currently has a visible side pane open. */
+  open: boolean
+  /** Whether the side panel is kept open from an unfocused split pane. */
+  retained: boolean
+}
+
+export type SplitSidePanelState = Pick<ViewStore, 'layout' | 'projectPath' | 'sidePane'> &
+  Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement' | 'retainedSidePanel'>>
+
+/**
+ * Resolves which split pane's side panel should be displayed.
+ * The focused pane always takes precedence when it has an open side panel; in split view on
+ * non-compact viewports, focusing a pane without an open side panel retains the previously
+ * displayed pane's side panel until it is closed or another open panel takes over.
+ */
+export function resolveSplitSidePanel(
+  state: SplitSidePanelState,
+  options?: {
+    projects?: readonly Project[]
+    terminalAllowed?: (projectPath: string) => boolean
+    compact?: boolean
+    phone?: boolean
+  },
+): ResolvedSplitSidePanel {
+  const focused = focusedPane(state.layout)
+  const phone = options?.phone ?? isPhoneViewport()
+  const compact = options?.compact ?? (phone || isNarrowViewport())
+  const focusedInfo = paneSidePanelInfo(state, focused, {
+    projects: options?.projects,
+    terminalAllowed: options?.terminalAllowed,
+    phone,
+  })
+  if (focusedInfo.open) {
+    return { pane: focused, panel: focusedInfo.panel, open: true, retained: false }
+  }
+  const retained = state.retainedSidePanel ?? null
+  if (isSplit(state.layout) && !compact && retained) {
+    const candidate = findPane(state.layout, retained.paneId)
+    if (candidate && candidate.id !== focused.id) {
+      const retainedInfo = paneSidePanelInfo(state, candidate, {
+        projects: options?.projects,
+        terminalAllowed: options?.terminalAllowed,
+        phone,
+        expectedPanel: retained.panel,
+      })
+      if (retainedInfo.open) {
+        return { pane: candidate, panel: retainedInfo.panel, open: true, retained: true }
+      }
+    }
+  }
+  return { pane: focused, panel: focusedInfo.panel, open: false, retained: false }
+}
+
+/**
+ * Computes which unfocused split pane (if any) keeps its open side panel displayed after a
+ * layout or focus transition. Single-pane layouts and compact viewports never retain a panel.
+ */
+function nextRetainedSidePanel(
+  prev: Pick<
+    ViewStore,
+    | 'main'
+    | 'layout'
+    | 'projectPath'
+    | 'sidePane'
+    | 'terminalPlacement'
+    | 'boardPlacement'
+    | 'retainedSidePanel'
+  >,
+  nextLayout: Layout,
+  nextProjectPath: string | null,
+  nextSidePane: Record<string, SidePane> = prev.sidePane,
+): RetainedSidePanel | null {
+  if (!isSplit(nextLayout)) return null
+  if (isNarrowViewport() || isPhoneViewport()) return null
+  if (prev.main.kind === 'launch') return null
+
+  const prevDisplayed = resolveSplitSidePanel(prev)
+  const nextFocused = focusedPane(nextLayout)
+  const nextState = {
+    ...prev,
+    layout: nextLayout,
+    projectPath: nextProjectPath,
+    sidePane: nextSidePane,
+  }
+  const nextFocusedInfo = paneSidePanelInfo(nextState, nextFocused)
+  if (nextFocusedInfo.open && !nextFocusedInfo.mayHideRemoteTerminal) {
+    return null
+  }
+  if (!prevDisplayed.open || !prevDisplayed.panel) return null
+  const candidate = findPane(nextLayout, prevDisplayed.pane.id)
+  if (!candidate || candidate.id === nextFocused.id) return null
+  const candidateInfo = paneSidePanelInfo(nextState, candidate, {
+    expectedPanel: prevDisplayed.panel,
+  })
+  if (!candidateInfo.open || candidateInfo.panel !== prevDisplayed.panel) return null
+  return { paneId: candidate.id, panel: prevDisplayed.panel }
+}
+
+/** Reconciles `retainedSidePanel` after non-layout updates (e.g. `sidePane` or placement changes). */
+function reconcileRetainedSidePanel(
+  state: Pick<
+    ViewStore,
+    | 'layout'
+    | 'projectPath'
+    | 'sidePane'
+    | 'terminalPlacement'
+    | 'boardPlacement'
+    | 'retainedSidePanel'
+  >,
+): RetainedSidePanel | null {
+  const retained = state.retainedSidePanel
+  if (!retained || !isSplit(state.layout)) return null
+  const focused = focusedPane(state.layout)
+  if (retained.paneId === focused.id) return null
+  const focusedInfo = paneSidePanelInfo(state, focused)
+  if (focusedInfo.open && !focusedInfo.mayHideRemoteTerminal) return null
+  const candidate = findPane(state.layout, retained.paneId)
+  if (!candidate) return null
+  const retainedInfo = paneSidePanelInfo(state, candidate, { expectedPanel: retained.panel })
+  return retainedInfo.open && retainedInfo.panel === retained.panel ? retained : null
+}
+
+/** Clears `retainedSidePanel` atomically when a panel closes or the focused pane opens one. */
+function clearedRetained(
+  s: ViewStore,
+  panel: string,
+  opening: boolean,
+): Partial<Pick<ViewStore, 'retainedSidePanel'>> {
+  if (!s.retainedSidePanel) return {}
+  const focusedPanel = panePanelKey(s, focusedPane(s.layout)).panel
+  if (opening) {
+    return focusedPanel === panel ? { retainedSidePanel: null } : {}
+  }
+  return s.retainedSidePanel.panel === panel || focusedPanel === panel
+    ? { retainedSidePanel: null }
+    : {}
+}
+
+/**
+ * The panel the side panel shows: a Bot page's, else the focused pane's (or in split view, the
+ * retained open side panel when focus moved to a pane without one); null at New session with No
+ * project.
+ */
+export function shownPanel(
+  state: Pick<ViewStore, 'main' | 'layout' | 'projectPath' | 'sidePane'> &
+    Partial<
+      Pick<ViewStore, 'botPagePanel' | 'terminalPlacement' | 'boardPlacement' | 'retainedSidePanel'>
+    >,
+  projects?: readonly Project[],
+): string | null {
   if (state.main.kind === 'bot') {
     const page = state.botPagePanel
     return page && page.botId === state.main.botId ? page.panel : botPanel(state.main.botId)
   }
-  return panelOf(focusedPane(state.layout).view, state.projectPath, projects)
+  return resolveSplitSidePanel(state, { projects }).panel
 }
 
-export function shownSidePane(state: ViewStore): SidePane | undefined {
+export function shownSidePane(state: ViewStore, expectedPanel?: string): SidePane | undefined {
   const panel = shownPanel(state)
-  return panel ? state.sidePane[panel] : undefined
+  if (!panel || (expectedPanel !== undefined && panel !== expectedPanel)) return undefined
+  return state.sidePane[panel]
 }
 
 /** The file, diff or artifact tab the panel shows; none while it shows another kind. */
@@ -955,6 +1247,10 @@ export function openSession(
       true,
     )
     const nextLayout = layoutChanges.layout ?? s.layout
+    const nextFocusedPanel = panelOf(
+      focusedPane(nextLayout).view,
+      layoutChanges.projectPath ?? s.projectPath,
+    )
     const autoBoard = options?.created
       ? withNewSessionBoardDefault(
           s,
@@ -964,14 +1260,17 @@ export function openSession(
             sideTabs: s.sideTabs,
             floatingBoardOpen: s.floatingBoardOpen,
             sidePaneMaximized: s.sidePaneMaximized,
-            focusedPanel: shownPanel({ ...s, ...layoutChanges, layout: nextLayout }),
+            focusedPanel: nextFocusedPanel,
           },
           undefined,
         )
       : {}
+    const openedFocusedSidePane =
+      nextFocusedPanel === sessionId && autoBoard.sidePane?.[sessionId] !== undefined
     return {
       ...layoutChanges,
       ...autoBoard,
+      ...(openedFocusedSidePane ? { retainedSidePanel: null } : {}),
       settings: { ...s.settings, open: false },
     }
   })
@@ -1118,6 +1417,10 @@ export function showCreatedSession(
           ? withoutKey(s.boardDraftChoice, from)
           : s.boardDraftChoice
       const nextLayout = layoutChanges.layout ?? s.layout
+      const nextFocusedPanel = panelOf(
+        focusedPane(nextLayout).view,
+        layoutChanges.projectPath ?? s.projectPath,
+      )
       const autoBoard = withNewSessionBoardDefault(
         s,
         sessionId,
@@ -1126,15 +1429,42 @@ export function showCreatedSession(
           sideTabs: handedPanels?.sideTabs ?? s.sideTabs,
           floatingBoardOpen: handedPanels?.floatingBoardOpen ?? s.floatingBoardOpen,
           sidePaneMaximized: s.sidePaneMaximized,
-          focusedPanel: shownPanel({ ...s, ...layoutChanges, layout: nextLayout }),
+          focusedPanel: nextFocusedPanel,
         },
         explicitDraftChoice,
       )
+      const finalSidePane = autoBoard.sidePane ?? handedPanels?.sidePane ?? s.sidePane
+      let retainedSidePanel =
+        layoutChanges.retainedSidePanel !== undefined
+          ? layoutChanges.retainedSidePanel
+          : s.retainedSidePanel
+      // If the New session pane creating this session was the retained unfocused split pane,
+      // hand retention over to the created session's panel key as well.
+      if (
+        from &&
+        s.retainedSidePanel?.paneId === paneId &&
+        s.retainedSidePanel.panel === from &&
+        isSplit(nextLayout) &&
+        paneId !== nextLayout.focus &&
+        visibleSidePane({ ...s, sidePane: finalSidePane }, sessionId, {
+          remote: hostOfPath(projectPath) !== null,
+        }) !== undefined
+      ) {
+        retainedSidePanel = { paneId, panel: sessionId }
+      } else if (
+        nextFocusedPanel === sessionId &&
+        visibleSidePane({ ...s, sidePane: finalSidePane }, sessionId, {
+          remote: hostOfPath(projectPath) !== null,
+        }) !== undefined
+      ) {
+        retainedSidePanel = null
+      }
       return {
         ...layoutChanges,
         ...(handedPanels ?? {}),
         ...(boardDraftChoice !== s.boardDraftChoice ? { boardDraftChoice } : {}),
         ...autoBoard,
+        retainedSidePanel,
       }
     }),
   )
@@ -1769,12 +2099,14 @@ function withTab(
 function closedPanel(
   s: ViewStore,
   panel: string,
-): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> {
+): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> &
+  Partial<Pick<ViewStore, 'retainedSidePanel'>> {
   const shown = s.sidePane[panel]
   return {
     sidePane: withPane(s.sidePane, panel, null),
     sideLast: shown ? withPane(s.sideLast, panel, shown) : s.sideLast,
     sidePaneMaximized: false,
+    ...clearedRetained(s, panel, false),
   }
 }
 
@@ -1785,12 +2117,14 @@ function closedPanel(
 function emptySidePanelState(
   s: ViewStore,
   panel: string,
-): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> {
+): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> &
+  Partial<Pick<ViewStore, 'retainedSidePanel'>> {
   if (useSettingsStore.getState().settings.appearance.closeSidePanelWithLastTab) {
     return {
       sidePane: withPane(s.sidePane, panel, null),
       sideLast: withPane(s.sideLast, panel, null),
       sidePaneMaximized: shownPanel(s) === panel ? false : s.sidePaneMaximized,
+      ...clearedRetained(s, panel, false),
     }
   }
   return {
@@ -1845,6 +2179,7 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
       sideTabs: withTab(s.sideTabs, panel, pane),
       // Changing tabs keeps a maximized panel as it is; opening it starts beside the thread.
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
       ...boardPatch,
     }
   })
@@ -1889,6 +2224,7 @@ export function openSingleTab(
       sidePane: withPane(s.sidePane, panel, tab),
       sideTabs: withTab(s.sideTabs, panel, tab),
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
       ...(dockedBoard ? boardManualChange(s, panel, true) : {}),
       ...(after >= 0 &&
         !order.includes(key) && {
@@ -2009,6 +2345,7 @@ export function openDoc(
       sideDoc: { ...s.sideDoc, [panel]: key },
       // Changing tabs keeps a maximized panel as it is; opening it starts beside the thread.
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
     }
     const open = docs.find((tab) => docKey(tab) === key)
     if (open) {
@@ -2052,6 +2389,7 @@ export function selectDoc(panel: string, key: string): void {
       sidePane: withPane(s.sidePane, panel, tab.kind),
       sideDoc: { ...s.sideDoc, [panel]: key },
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
     }
   })
 }
@@ -2107,6 +2445,7 @@ export function openFileTab(
       sideTabs: withTab(s.sideTabs, panel, 'files'),
       sideFile: { ...s.sideFile, [panel]: key },
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
     }
     const open = docs.find((tab): tab is FileDocTab => tab.kind === 'file' && docKey(tab) === key)
     if (open) {
@@ -2141,6 +2480,7 @@ export function selectFileTab(panel: string, key: string): void {
       sideTabs: withTab(s.sideTabs, panel, 'files'),
       sideFile: { ...s.sideFile, [panel]: key },
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
     }
   })
 }
@@ -2305,6 +2645,12 @@ export function openSessionWithArtifact(sessionId: string, projectPath: string, 
 
 function isPhoneViewport(): boolean {
   return isPhoneWindow()
+}
+
+function isNarrowViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(NARROW_WINDOW).matches
+    : false
 }
 
 /** Whether the bottom terminal dock is open for `panel`. */
@@ -2678,9 +3024,11 @@ export function toggleTerminal(panel: string, open?: boolean): void {
       if (next === shown) return s
       return {
         bottomTerminalOpen: withBottomOpen(s.bottomTerminalOpen, panel, next),
-        // Unmaximize the side panel if opening the bottom terminal for the focused panel so the
-        // dock is immediately visible.
-        ...(next && s.sidePaneMaximized && shownPanel(s) === panel
+        // Unmaximize the side panel if opening the bottom terminal for the focused or displayed
+        // panel so the dock is immediately visible.
+        ...(next &&
+        s.sidePaneMaximized &&
+        (shownPanel(s) === panel || panePanelKey(s, focusedPane(s.layout)).panel === panel)
           ? { sidePaneMaximized: false }
           : {}),
       }
@@ -2694,6 +3042,7 @@ export function toggleTerminal(panel: string, open?: boolean): void {
 export function resetLayout(projectPath: string | null, agentId: AgentId | null): void {
   useViewStore.setState((s) => ({
     ...withLayout(s, createLayout({ kind: 'new', agentId, projectPath, noProject: false }), true),
+    retainedSidePanel: null,
     settings: { ...s.settings, open: false },
   }))
 }
@@ -2702,6 +3051,7 @@ export function resetLayout(projectPath: string | null, agentId: AgentId | null)
 export function restoreLayout(layout: Layout): void {
   useViewStore.setState((s) => ({
     ...withLayout(s, layout, true),
+    retainedSidePanel: null,
     settings: { ...s.settings, open: false },
   }))
 }
@@ -2852,7 +3202,13 @@ function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
     layout = setPaneViewInLayout(layout, focus, view)
   }
   layout = focusPaneInLayout(layout, focus)
-  const main = step.page ? { layout, main: step.page } : withLayout(s, layout, true)
+  const main = step.page
+    ? {
+        layout,
+        main: step.page,
+        retainedSidePanel: nextRetainedSidePanel(s, layout, s.projectPath),
+      }
+    : withLayout(s, layout, true)
   const settings = step.settings ?? (s.settings.open ? { ...s.settings, open: false } : s.settings)
   return { ...main, settings }
 }

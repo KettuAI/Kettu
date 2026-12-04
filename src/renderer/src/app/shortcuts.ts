@@ -14,6 +14,7 @@ import {
   openSession,
   openSettings,
   openTask,
+  panelOf,
   sessionsShown,
   shownPanel,
   taskPanel,
@@ -23,7 +24,7 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
-import { paneOrder } from '@renderer/features/split/layout'
+import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { newSession, openProjectDialog } from './actions'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
@@ -71,12 +72,22 @@ export function useKeyboardShortcuts(): void {
         // A session's More menu opens its own session's terminal on this key.
         if (document.querySelector(MENU_OPENS_TERMINAL)) return
         event.preventDefault()
-        // The terminal of the side panel in view: its session's, or New session's in a project.
+        // When focus is inside a side panel (including a retained split panel), toggle that
+        // panel's terminal; otherwise toggle the focused split pane's own terminal.
+        const sidePanelKey =
+          closestElement(document.activeElement, '[data-side-panel]')?.getAttribute(
+            'data-side-panel',
+          ) || null
         const panel = sessionsShown(view.main)
-          ? shownPanel(view, useProjectsStore.getState().projects)
+          ? (sidePanelKey ??
+            panelOf(
+              focusedPane(view.layout).view,
+              view.projectPath,
+              useProjectsStore.getState().projects,
+            ))
           : null
         if (!panel || view.settings.open) return
-        if (event.shiftKey) emitAppEvent({ kind: 'new-terminal' })
+        if (event.shiftKey) emitAppEvent({ kind: 'new-terminal', panel })
         else toggleTerminal(panel)
         return
       }
@@ -428,7 +439,13 @@ export function activeFilesPanel(
   view: Pick<
     ReturnType<typeof useViewStore.getState>,
     'main' | 'layout' | 'projectPath' | 'sidePane'
-  >,
+  > &
+    Partial<
+      Pick<
+        ReturnType<typeof useViewStore.getState>,
+        'terminalPlacement' | 'boardPlacement' | 'retainedSidePanel'
+      >
+    >,
   projects: ReturnType<typeof useProjectsStore.getState>['projects'],
   tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
 ): string | null {
@@ -439,7 +456,7 @@ export function activeFilesPanel(
       panel = taskPanel(view.main.taskId)
     }
   } else if (sessionsShown(view.main)) {
-    panel = shownPanel(view as ReturnType<typeof useViewStore.getState>, projects)
+    panel = shownPanel(view, projects)
   }
   if (!panel) return null
   const pane = view.sidePane[panel]
