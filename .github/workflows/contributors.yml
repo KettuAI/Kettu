@@ -1,7 +1,7 @@
 name: Update contributors
 
 # 按代码提交、已合并 PR 与被采纳/已解决公开 Issue 的综合贡献值刷新 README.md 与 README.zh-CN.md 中的贡献者墙。
-# main 分支受保护，因此通过独立分支提 PR 更新而非直接推送到 main。
+# 遵守 dev -> main 晋升流程，基于 dev 分支通过独立分支提 PR 更新，而非直接面向 main。
 on:
   schedule:
     - cron: '0 2 * * 1'
@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: dev
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -60,13 +60,15 @@ jobs:
         if: inputs.dry_run != true && steps.diff.outputs.changed == 'true'
         run: |
           branch="chore/update-contributors"
+          base_branch="dev"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Fetch the remote branch first so --force-with-lease has its expected commit, and skip
-          # pushing when the branch already has the exact same README changes.
+          existing="$(gh pr list --head "$branch" --base "$base_branch" --state open --json number --jq '.[0].number // empty')"
+
+          # 先拉取远端分支以提供 --force-with-lease 预期提交；若已有打开中的 PR 且 README 变更完全一致则跳过重复推送。
           if git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
-            if git diff --quiet "origin/$branch" -- README.md README.zh-CN.md; then
+            if [ -n "$existing" ] && git diff --quiet "origin/$branch" -- README.md README.zh-CN.md; then
               echo "Remote branch $branch already has the latest contributors wall"
               need_push=false
             else
@@ -88,7 +90,6 @@ jobs:
             fi
           fi
 
-          existing="$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             echo "Updated existing pull request #$existing"
             echo "Updated existing pull request #$existing on \`$branch\`." >> "$GITHUB_STEP_SUMMARY"
@@ -97,7 +98,7 @@ jobs:
 
           set +e
           pr_output="$(gh pr create \
-            --base main \
+            --base "$base_branch" \
             --head "$branch" \
             --title "docs(readme): refresh contributors wall" \
             --body "Automatically refreshes the contributors avatar wall in README.md and README.zh-CN.md ranked by contribution score from public commits, merged pull requests, and accepted/completed public issues." 2>&1)"
@@ -110,10 +111,9 @@ jobs:
             exit 0
           fi
 
-          # When the repository disables "Allow GitHub Actions to create and approve pull requests",
-          # keep the pushed branch ready and guide maintainers to open the PR or enable the setting.
+          # 当仓库未允许 GitHub Actions 创建或批准 PR 时，保留已推送分支并给出手动建 PR 引导。
           if grep -qi 'not permitted to create or approve pull requests' <<< "$pr_output"; then
-            compare_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+            compare_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$base_branch...$branch?expand=1"
             echo "::warning::Pushed updated contributors wall to $branch, but GitHub Actions is not permitted to create pull requests. Open the PR at $compare_url or enable 'Allow GitHub Actions to create and approve pull requests' in Settings > Actions > General."
             {
               echo "### Manual pull request needed"
