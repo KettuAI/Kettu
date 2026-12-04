@@ -1,4 +1,5 @@
 import type { Project } from '@shared/agent-host'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { activeProjects, findProjectForPath, projectFolders } from '@renderer/stores/projects'
 import type { PaneView } from './layout'
@@ -38,4 +39,21 @@ export function newSessionFolder(
     if (candidate && folders.includes(candidate)) return candidate
   }
   return project.path
+}
+
+/** Draft key matching what `NewSessionView` uses for a New session pane. */
+export function newSessionPaneDraft(
+  view: Extract<PaneView, { kind: 'new' }>,
+  selected: string | null,
+  projects: readonly Project[],
+): string {
+  if (view.parentId) return newSessionDraftId({ parentId: view.parentId })
+  if (view.noProject) return newSessionDraftId({ noProject: true, hostId: view.hostId ?? null })
+  const project = newSessionProject(view, selected, projects)
+  const folder = newSessionFolder(view, selected, project)
+  return newSessionDraftId({
+    projectPath: folder ?? project?.path ?? view.projectPath ?? selected,
+    noProject: false,
+    hostId: view.hostId ?? null,
+  })
 }

@@ -10,7 +10,7 @@ import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import {
   flushDraft,
-  NEW_SESSION_DRAFT,
+  newSessionDraftId,
   readDraft,
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
@@ -75,11 +75,12 @@ export async function sendToSession(
   images: UserContent[] = [],
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
-    const draft = readDraft(NEW_SESSION_DRAFT)
-    writeDraft(NEW_SESSION_DRAFT, draft.trim() ? `${draft}\n\n${text}` : text)
-    flushDraft(NEW_SESSION_DRAFT)
+    const draftKey = newSessionDraftId({ projectPath: project })
+    const draft = readDraft(draftKey)
+    writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
+    flushDraft(draftKey)
     openNewSession(project, null)
-    emitAppEvent({ kind: 'draft-written', draft: NEW_SESSION_DRAFT })
+    emitAppEvent({ kind: 'draft-written', draft: draftKey })
     return 'drafted'
   }
   await host('sessions.queue', { sessionId: target, content: [{ type: 'text', text }, ...images] })

@@ -241,6 +241,23 @@ export function usePromptBox({
   const browserAnnotations = useDraftBrowserAnnotations(draft)
   const delegateTarget = useDraftDelegateTarget(draft)
 
+  const activeDraft = useRef(draft)
+  useEffect(() => {
+    if (activeDraft.current === draft) return
+    flushDraft(activeDraft.current)
+    activeDraft.current = draft
+    hydrateDraftMentions(draft)
+    hydrateDraftQuotes(draft)
+    hydrateDraftArtifactAttachments(draft)
+    hydrateDraftBrowserAnnotations(draft)
+    hydrateDraftDelegateTarget(draft)
+    closeHistory()
+    const next = readDraft(draft)
+    source.set(next, null)
+    editor.current?.setText(next)
+    setError(null)
+  }, [draft, source, closeHistory])
+
   useEffect(() => () => flushDraft(draft), [draft])
 
   const limitError = (left: number) => setError(left > 0 ? t('attachments.limit') : null)
@@ -483,13 +500,15 @@ export function usePromptBox({
     editor.current?.setText('')
     // A draft put back after a failed send opens no mention until the caret moves.
     source.set('', null)
-    clearDraft(draft)
+    // Clear auxiliary draft stores before `clearDraft` so their persistence hooks do not schedule
+    // a trailing write after the draft entry and timer have been removed.
     setDraftAttachments(draft, [])
     setDraftMentions(draft, [])
     setDraftQuotes(draft, [])
     setDraftArtifactAttachments(draft, [])
     setDraftBrowserAnnotations(draft, [])
     setDraftDelegateTarget(draft, null)
+    clearDraft(draft)
     setError(null)
     return {
       prompt,
