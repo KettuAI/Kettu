@@ -6,7 +6,7 @@ import type { ClockRequest, ScanProgress, TokenParts } from '@shared/usage'
 import { isDiskFullText } from '../disk-full'
 import { t } from '../i18n'
 import { notifyStorageWrite, type LogFn } from '../storage'
-import type { DbSummary, SourceMap, SourceStats, UsageDbStatus } from './db'
+import type { DbSummary, DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
 import type { UsageRow } from './model'
 import type { ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { ScanOutcome } from './service'
@@ -172,8 +172,13 @@ export class UsageStore {
     to: number,
     sources: SourceMap,
     clock?: ClockRequest,
+    filter?: DbSummaryFilter,
   ): Promise<DbSummary> {
-    return this.request({ op: 'summary', dayStarts, from, to, sources, clock })
+    return this.request({ op: 'summary', dayStarts, from, to, sources, clock, filter })
+  }
+
+  projects(): Promise<string[]> {
+    return this.request({ op: 'projects' })
   }
 
   totals(

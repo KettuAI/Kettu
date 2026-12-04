@@ -2868,6 +2868,7 @@ export interface HostContract {
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.
   // `clock`: a range to sum by hour of the day as well.
+  // `model` / `project`: optional drill-down filters ('' stands for unknown model / no project).
   'usage.summary': {
     params: {
       dayStarts: number[]
@@ -2875,6 +2876,8 @@ export interface HostContract {
       to: number
       scope: UsageScope
       clock?: ClockRequest
+      model?: string
+      project?: string
     }
     result: UsageSummary
   }

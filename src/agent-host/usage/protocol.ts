@@ -4,7 +4,7 @@
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { ClockRequest, ScanProgress } from '@shared/usage'
-import type { SourceMap, UsageDbStatus } from './db'
+import type { DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
 import type { UsageRow } from './model'
 
 export interface ScanRequest {
@@ -32,7 +32,9 @@ export type UsageRequest =
       to: number
       sources: SourceMap
       clock?: ClockRequest
+      filter?: DbSummaryFilter
     }
+  | { id: number; op: 'projects' }
   | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string }
   | { id: number; op: 'stats' }

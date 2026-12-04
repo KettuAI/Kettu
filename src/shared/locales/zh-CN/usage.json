@@ -275,7 +275,29 @@
     "fromCache": "<b>{{share}}</b> 来自缓存",
     "tokens": "<b>{{tokens}}</b> token",
     "atPrices": "按 API 价格 <b>{{cost}}</b>",
-    "andMore_other": "还有 {{count}} 个"
+    "andMore_other": "还有 {{count}} 个",
+    "expandAll": "展开全部 {{count}} 项",
+    "collapseTop": "收起至前 {{count}} 项",
+    "drillDown": "下钻",
+    "drillClear": "取消筛选",
+    "filtered": "已筛选",
+    "drillAction": "按 {{name}} 筛选用量",
+    "drillClearAction": "取消按 {{name}} 筛选"
+  },
+  "drill": {
+    "label": "当前筛选",
+    "model": "模型",
+    "project": "项目",
+    "remove": "取消{{kind}}筛选：{{name}}",
+    "clearAll": "清除筛选"
+  },
+  "export": {
+    "button": "导出",
+    "csv": "导出 CSV（明细表）",
+    "json": "导出 JSON（完整统计）",
+    "exporting": "正在导出 {{name}}…",
+    "exported": "已导出 {{name}}",
+    "failed": "无法导出 {{name}}：{{error}}"
   },
   "noUsage": "这段时间没有用量。",
   "noCost": "这段时间没有费用。",

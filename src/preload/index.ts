@@ -310,6 +310,7 @@ const api: KettuApi = {
     chooseTokenFile: () => invoke('dialog:choose-token-file'),
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
+    exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
   },
   debug: {
     get: () => invoke('debug:get'),

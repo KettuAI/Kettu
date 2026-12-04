@@ -431,6 +431,85 @@ describe('BreakdownCard multi-hue palette (#3284)', () => {
       'var(--series-1)',
     ])
   })
+
+  it('offers expand/collapse for 7+ items and lists every row when expanded with drill-down controls', () => {
+    const eightModels = makeSummary({
+      models: Array.from({ length: 8 }, (_, i) => ({
+        agentId: 'claude-code',
+        model: `model-${i + 1}`,
+        ...makeParts({ input: (12 - i) * 1000 }),
+      })),
+    })
+
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(BreakdownCard, {
+        summary: eightModels,
+        facts: makeFacts(),
+        agent: 'all',
+        metric: 'tokens',
+        scope: 'computer',
+        kind: 'tokens',
+        onDrillModel: () => {},
+      }),
+    )
+    expect(collapsedHtml).toContain('k-u-bd__toggle')
+    expect(collapsedHtml).toContain('aria-expanded="false"')
+    expect(collapsedHtml).toContain('model-5')
+    expect(collapsedHtml).not.toContain('model-6')
+    expect(collapsedHtml).toContain('k-u-bd__drill')
+
+    const expandedHtml = renderToStaticMarkup(
+      createElement(BreakdownCard, {
+        summary: eightModels,
+        facts: makeFacts(),
+        agent: 'all',
+        metric: 'tokens',
+        scope: 'computer',
+        kind: 'tokens',
+        defaultExpanded: true,
+        selectedModel: 'model-7',
+        onDrillModel: () => {},
+      }),
+    )
+    expect(expandedHtml).toContain('aria-expanded="true"')
+    expect(expandedHtml).toContain('k-u-bd__toggle-icon')
+    expect(expandedHtml).toContain('model-6')
+    expect(expandedHtml).toContain('model-7')
+    expect(expandedHtml).toContain('model-8')
+    expect(expandedHtml).toContain('data-selected="true"')
+    // Donut stays compact at top 5 + rest while the expanded table lists all 8 rows.
+    expect(donutStrokes(expandedHtml)).toHaveLength(6)
+    expect(legendBackgrounds(expandedHtml)).toHaveLength(8)
+
+    const sevenProjects = makeSummary({
+      projects: Array.from({ length: 7 }, (_, i) => ({
+        agentId: 'claude-code',
+        project: i === 6 ? null : `/work/proj-${i + 1}`,
+        scratch: false,
+        ...makeParts({ input: (10 - i) * 1000 }),
+      })),
+    })
+
+    const expandedProjectsHtml = renderToStaticMarkup(
+      createElement(BreakdownCard, {
+        summary: sevenProjects,
+        facts: makeFacts(),
+        agent: 'all',
+        metric: 'tokens',
+        scope: 'computer',
+        kind: 'tokens',
+        defaultGrouping: 'project',
+        defaultExpanded: true,
+        selectedProject: '',
+        onDrillProject: () => {},
+      }),
+    )
+    expect(expandedProjectsHtml).toContain('aria-expanded="true"')
+    expect(expandedProjectsHtml).toContain('proj-6')
+    expect(expandedProjectsHtml).toContain('No project')
+    expect(expandedProjectsHtml).toContain('data-selected="true"')
+    expect(legendBackgrounds(expandedProjectsHtml)).toHaveLength(7)
+  })
 })
 
 describe('tokens.css breakdown series hues across built-in and Paper themes', () => {
