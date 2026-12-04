@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
 import type { DeviceAppearance, DeviceButton, DeviceInfo } from '@shared/device-host'
 import { Button } from '@renderer/components/affect/button'
 import { Badge } from '@renderer/components/ui/badge'
@@ -107,6 +108,9 @@ const BUTTONS: {
 export function DevicesPane({ panel }: { panel: string }) {
   const { t } = useTranslation('devices')
   const sessionId = panelSession(panel)
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const devices = useDevicesStore((s) => s.devices)
   const loaded = useDevicesStore((s) => s.loaded)
   const environment = useDevicesStore((s) => s.environment)
@@ -155,7 +159,7 @@ export function DevicesPane({ panel }: { panel: string }) {
   } else if (opening && !selected) {
     body = <Starting name={devices.find((device) => device.id === opening)?.name ?? null} />
   } else if (!selected) {
-    body = <NoDevice sessionId={sessionId} />
+    body = <NoDevice sessionId={sessionId} readOnly={readOnly} />
   } else if (selected.problems.length > 0) {
     body = (
       <div className="kp-device-scroll">
@@ -172,14 +176,16 @@ export function DevicesPane({ panel }: { panel: string }) {
         title={t('screen.shutdown', { name: selected.name })}
         text={t('screen.shutdownHint')}
       >
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<PaneIcon icon={PlayIcon} size={14} />}
-          onClick={() => void openDevice(sessionId, selected.id)}
-        >
-          {t('actions.boot')}
-        </Button>
+        {!readOnly && (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<PaneIcon icon={PlayIcon} size={14} />}
+            onClick={() => void openDevice(sessionId, selected.id)}
+          >
+            {t('actions.boot')}
+          </Button>
+        )}
       </Notice>
     )
   } else if (selected.state === 'unavailable') {
@@ -214,7 +220,7 @@ export function DevicesPane({ panel }: { panel: string }) {
       </Notice>
     )
   } else {
-    body = <Stage device={selected} sessionId={sessionId} />
+    body = <Stage device={selected} sessionId={sessionId} readOnly={readOnly} />
   }
 
   return (
@@ -250,7 +256,7 @@ export function DevicesPane({ panel }: { panel: string }) {
                   <PaneIcon icon={RecordIcon} />
                 </PanelButton>
               )}
-              <MoreMenu device={selected} sessionId={sessionId} running={running} />
+              {!readOnly && <MoreMenu device={selected} sessionId={sessionId} running={running} />}
             </>
           }
         >
@@ -265,7 +271,7 @@ export function DevicesPane({ panel }: { panel: string }) {
         </PaneContext>
       )}
       <div className="kp-body">
-        {sessionId && <DeviceRequest sessionId={sessionId} />}
+        {!readOnly && sessionId && <DeviceRequest sessionId={sessionId} />}
         {body}
       </div>
     </PaneBody>
@@ -333,7 +339,15 @@ function Elapsed({ since }: { since: number }) {
  * The device on its stage: the screen, and its hardware buttons under it; while a turn uses it,
  * the pill over the buttons says who has it.
  */
-function Stage({ device, sessionId }: { device: DeviceInfo; sessionId: string }) {
+function Stage({
+  device,
+  sessionId,
+  readOnly,
+}: {
+  device: DeviceInfo
+  sessionId: string
+  readOnly: boolean
+}) {
   const { t } = useTranslation('devices')
   const { t: tc } = useTranslation('control')
   const operator = device.operator
@@ -348,7 +362,12 @@ function Stage({ device, sessionId }: { device: DeviceInfo; sessionId: string })
   const agentName = agent?.name ?? operator?.agentName ?? tc('agent')
   const [nudge, setNudge] = useState(0)
   const held = () => setNudge((n) => n + 1)
-  const takeOver = () => controlDevice('devices.takeOver', device.id, sessionId)
+  const takeOver = () => {
+    if (!readOnly) controlDevice('devices.takeOver', device.id, sessionId)
+  }
+  const handBack = () => {
+    if (!readOnly) controlDevice('devices.handBack', device.id, sessionId)
+  }
   return (
     <div className="kp-stage">
       <DeviceScreen
@@ -357,6 +376,7 @@ function Stage({ device, sessionId }: { device: DeviceInfo; sessionId: string })
         sessionId={sessionId}
         control={control}
         agentName={agentName}
+        readOnly={readOnly}
         onHeld={held}
         onTakeOver={takeOver}
       />
@@ -370,45 +390,48 @@ function Stage({ device, sessionId }: { device: DeviceInfo; sessionId: string })
               agentName={agentName}
               scope={tc('scope.device')}
               nudge={nudge}
+              readOnly={readOnly}
               onTakeOver={takeOver}
-              onHandBack={() => controlDevice('devices.handBack', device.id, sessionId)}
+              onHandBack={handBack}
               // No step is asked on a device; Done hands it back all the same.
-              onDone={() => controlDevice('devices.handBack', device.id, sessionId)}
+              onDone={handBack}
             />
           )}
         </AnimatePresence>
       </PillDock>
-      <div role="toolbar" aria-label={t('buttons.label')} className="kp-hw">
-        {BUTTONS.map((group, index) => {
-          const shown = group.filter((entry) => entry.platforms.includes(device.platform))
-          return (
-            shown.length > 0 && (
-              <span key={index} className="contents">
-                {index > 0 && <span aria-hidden className="kp-hw__gap" />}
-                {shown.map(({ button, icon }) => (
-                  <PanelButton
-                    key={button}
-                    label={t(`buttons.${button}`)}
-                    onClick={() =>
-                      control?.kind === 'agent'
-                        ? held()
-                        : void window.kettu.devices
-                            .request('devices.input', {
-                              deviceId: device.id,
-                              sessionId,
-                              input: { type: 'button', button },
-                            })
-                            .catch(() => undefined)
-                    }
-                  >
-                    <PaneIcon icon={icon} />
-                  </PanelButton>
-                ))}
-              </span>
+      {!readOnly && (
+        <div role="toolbar" aria-label={t('buttons.label')} className="kp-hw">
+          {BUTTONS.map((group, index) => {
+            const shown = group.filter((entry) => entry.platforms.includes(device.platform))
+            return (
+              shown.length > 0 && (
+                <span key={index} className="contents">
+                  {index > 0 && <span aria-hidden className="kp-hw__gap" />}
+                  {shown.map(({ button, icon }) => (
+                    <PanelButton
+                      key={button}
+                      label={t(`buttons.${button}`)}
+                      onClick={() =>
+                        control?.kind === 'agent'
+                          ? held()
+                          : void window.kettu.devices
+                              .request('devices.input', {
+                                deviceId: device.id,
+                                sessionId,
+                                input: { type: 'button', button },
+                              })
+                              .catch(() => undefined)
+                      }
+                    >
+                      <PaneIcon icon={icon} />
+                    </PanelButton>
+                  ))}
+                </span>
+              )
             )
-          )
-        })}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -522,10 +545,13 @@ function MoreMenu({
 }
 
 /** With nothing open yet, the pane lists what can be opened, as the add menu does. */
-function NoDevice({ sessionId }: { sessionId: string }) {
+function NoDevice({ sessionId, readOnly }: { sessionId: string; readOnly: boolean }) {
   const { t } = useTranslation('devices')
   const environment = useDevicesStore((s) => s.environment)
   const groups = useAddable(sessionId)
+  if (readOnly) {
+    return <Notice icon={SmartPhone01Icon} title={t('picker.none')} />
+  }
   const list = groups.length > 0 && (
     <div className="kp-devlist">
       {groups.map((group) => (

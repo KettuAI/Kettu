@@ -52,12 +52,14 @@ function makeHarness(
     isMac?: boolean
     ctrlCopyPaste?: boolean
     holdsInput?: boolean
+    readOnly?: boolean
     selection?: string
   } = {},
 ) {
   let selection = options.selection ?? ''
   let ctrlCopyPaste = options.ctrlCopyPaste ?? false
   let holdsInput = options.holdsInput ?? false
+  let readOnly = options.readOnly ?? false
   let time = 1_000
 
   const copy = vi.fn()
@@ -73,6 +75,7 @@ function makeHarness(
     isMac: options.isMac ?? false,
     ctrlCopyPaste: () => ctrlCopyPaste,
     holdsInput: () => holdsInput,
+    readOnly: () => readOnly,
     hasSelection: () => selection.length > 0,
     getSelection: () => selection,
     clearSelection,
@@ -100,6 +103,9 @@ function makeHarness(
     },
     setHoldsInput(value: boolean) {
       holdsInput = value
+    },
+    setReadOnly(value: boolean) {
+      readOnly = value
     },
     advance(ms: number) {
       time += ms
@@ -308,5 +314,35 @@ describe('terminal clipboard key handling', () => {
     expect(linuxHeld.controller.handleKey(ctrlF)).toBe(false)
     expect(linuxHeld.openSearch).toHaveBeenCalledTimes(1)
     expect(linuxHeld.notifyHeld).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks shell typing, paste, and Ctrl+C while allowing copy and find on read-only Bot work terminals (#3901)', () => {
+    const linux = makeHarness({ isMac: false, readOnly: true, selection: 'log line' })
+
+    // Copy and Find stay enabled.
+    const ctrlShiftC = makeKey('KeyC', 'C', { ctrlKey: true, shiftKey: true })
+    expect(linux.controller.handleKey(ctrlShiftC)).toBe(false)
+    expect(linux.copy).toHaveBeenCalledTimes(1)
+    expect(linux.notifyHeld).not.toHaveBeenCalled()
+
+    const ctrlShiftF = makeKey('KeyF', 'F', { ctrlKey: true, shiftKey: true })
+    expect(linux.controller.handleKey(ctrlShiftF)).toBe(false)
+    expect(linux.openSearch).toHaveBeenCalledTimes(1)
+    expect(linux.notifyHeld).not.toHaveBeenCalled()
+
+    // Ctrl+C without ctrlCopyPaste is blocked (never interrupts Bot's shell).
+    const ctrlC = makeKey('KeyC', 'c', { ctrlKey: true })
+    expect(linux.controller.handleKey(ctrlC)).toBe(false)
+    expect(linux.notifyHeld).toHaveBeenCalledTimes(1)
+
+    // Plain typing and paste are blocked.
+    const keyA = makeKey('KeyA', 'a')
+    expect(linux.controller.handleKey(keyA)).toBe(false)
+    expect(linux.notifyHeld).toHaveBeenCalledTimes(2)
+
+    const pasteEvent = makePaste()
+    expect(linux.controller.handlePaste(pasteEvent)).toBe(true)
+    expect(pasteEvent.defaultPrevented).toBe(true)
+    expect(linux.notifyHeld).toHaveBeenCalledTimes(3)
   })
 })

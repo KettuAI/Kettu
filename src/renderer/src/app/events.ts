@@ -41,6 +41,8 @@ export type AppEvent =
       end: number
       passage: string
     }
+  // Scrolls the thread to a specific entry (e.g. an escalated Bot work request card).
+  | { kind: 'reveal-entry'; sessionId: string; entryId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…

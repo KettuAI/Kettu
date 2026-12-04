@@ -38,6 +38,7 @@
   },
   "pill": {
     "agent": "{{agent}} 正在使用{{scope}}",
+    "watchOnly": "{{agent}} 正在使用{{scope}} · 只读",
     "you": "<b>你在用{{scope}}</b> · {{agent}} 在等",
     "asks": {
       "sign_in": "<b>在这里登录</b>，然后按完成",
@@ -49,7 +50,8 @@
   "bubble": {
     "title": "{{agent}} 正在使用{{scope}}。",
     "hint": "接管后才能在这里点击和输入。",
-    "hintTerminal": "接管后才能在这里输入。{{keys}} 仍会停掉它的命令。"
+    "hintTerminal": "接管后才能在这里输入。{{keys}} 仍会停掉它的命令。",
+    "hintReadOnly": "这段工作会话归 Bot 所有，只可查看。"
   },
   "actions": {
     "takeOver": "接管",

@@ -24,6 +24,7 @@ import { BotChangeEntry } from './bot-change-entry'
 import { BotTargetAccessEntry } from './bot-target-access-entry'
 import { BotDispatchEntry } from './bot-dispatch-entry'
 import { BotHandoffEntry } from './bot-handoff-entry'
+import { BotWorkRequestEntry } from './bot-work-request-entry'
 import { SettingsChangeEntry } from './settings-change-entry'
 import { MemoryEntry } from './memory-entry'
 import { ComputerAppEntry } from './computer-app-entry'
@@ -122,6 +123,8 @@ export const Entry = memo(function Entry({
       return <BotDispatchEntry {...props} />
     case 'bot_handoff':
       return <BotHandoffEntry {...props} />
+    case 'bot_work_request':
+      return <BotWorkRequestEntry {...props} />
     case 'control_ask':
       return <ControlAskEntry {...props} agentName={agentName} />
     case 'control_note':

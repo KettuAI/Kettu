@@ -64,7 +64,7 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
  * A message a Bot wrote into one of the user's own sessions: the same quoted card, headed by the
  * Bot's avatar and name, which opens the Bot when it lives on a host shown here.
  */
-function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
+export function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
   const known = useBotsStore((s) => s.byId[bot.id])
   const name = known?.name ?? bot.name
   const avatar: BotAvatarSpec = known?.avatar ??

@@ -10,6 +10,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import {
   previewsCommand,
+  type AgentId,
   type PermissionKind,
   type PermissionOption,
   type ToolContent,
@@ -166,6 +167,9 @@ export function PermissionEntry({
   agentName,
   media,
   className,
+  agentIdOverride,
+  hostIdOverride,
+  hideStepCard = false,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -174,10 +178,15 @@ export function PermissionEntry({
   agentName: string
   media: string[]
   className?: string
+  agentIdOverride?: AgentId | null
+  hostIdOverride?: string | null
+  hideStepCard?: boolean
 }) {
   const { t } = useTranslation(['session', 'routines'])
-  const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const sessionHostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const agentId = agentIdOverride !== undefined ? agentIdOverride : sessionAgentId
+  const hostId = hostIdOverride !== undefined ? hostIdOverride : sessionHostId
   const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
   const level = useRoutinesStore((s) =>
     routine ? (s.byId[routine.routineId]?.scope.level ?? null) : null,
@@ -418,7 +427,7 @@ export function PermissionEntry({
           </p>
         )}
       </div>
-      {facts && (
+      {!hideStepCard && facts && (
         <StepCard
           {...facts}
           icon={<Icon icon={facts.glyph} size={14} />}

@@ -1,8 +1,17 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
+import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/ui/button'
 import { cn } from '@renderer/lib/utils'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openBot } from '@renderer/stores/view'
 import { toolMedia } from '../media/named'
+import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ElicitationCard, ElicitationSettled } from './elicitation-card'
 import { revealWaiting } from './helpers'
@@ -31,8 +40,15 @@ export const ToolCard = memo(function ToolCard({
   projectPath,
   agentName,
 }: ToolCardProps) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'bots'])
   const entry = useEntry(sessionId, entryId, 'tool')
+  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const botWork = isBotWorkSession(summary)
+  const botId = botWork ? (summary?.bot?.botId ?? null) : null
+  const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
+  const workRequest = useBotsStore((s) =>
+    botId ? Object.values(s.requestsById).find((r) => r.sessionId === sessionId) : undefined,
+  )
   const animation = useEntryAnimation(sessionId, entryId)
   const labels = useToolCallLabels()
   const ref = useRef<HTMLDivElement>(null)
@@ -40,11 +56,51 @@ export const ToolCard = memo(function ToolCard({
   const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
 
   useEffect(() => {
-    if (permission) revealWaiting(ref.current)
-  }, [permission])
+    if (permission && !botWork) revealWaiting(ref.current)
+  }, [permission, botWork])
 
   if (!entry) return null
   const result = entry.permissionResult
+  if (permission && botWork) {
+    const botName = bot?.name ?? summary?.bot?.botName ?? t('bots:work.botFallback')
+    const escalated = workRequest?.status === 'waiting_user'
+    const openInBot = () => {
+      if (!botId) return
+      openBot(botId)
+      const mainId = bot?.mainSessionId ?? null
+      const cardEntryId = workRequest?.escalatedEntryId ?? null
+      if (mainId && cardEntryId) {
+        requestAnimationFrame(() =>
+          emitAppEvent({ kind: 'reveal-entry', sessionId: mainId, entryId: cardEntryId }),
+        )
+      }
+    }
+    return (
+      <div ref={ref} data-entry-id={entryId} className={cn('ks-bar', animation)}>
+        {!escalated && (
+          <TurnDots phase="working" className="size-3.5 shrink-0 text-(--thread-fox)" />
+        )}
+        <p className="min-w-0 flex-1 truncate">
+          {escalated
+            ? t('bots:work.waitingInBot', { bot: botName })
+            : t('bots:work.waitingBotHandles', { bot: botName })}
+          {entry.title ? <span className="text-tertiary"> · {entry.title}</span> : null}
+        </p>
+        {escalated && botId && (
+          <Button variant="outline" className="ks-btn" onClick={openInBot}>
+            {t('bots:work.openInBot', { bot: botName })}
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              strokeWidth={1.9}
+              aria-hidden
+              data-icon="inline-end"
+              className="size-3.5"
+            />
+          </Button>
+        )}
+      </div>
+    )
+  }
   if (permission) {
     // Each request gets a card of its own, so an agent's next question in the same entry starts
     // unanswered rather than inheriting the last one's pending answer.

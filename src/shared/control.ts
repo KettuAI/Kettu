@@ -398,6 +398,8 @@ export interface ControlOverlayState {
   radius: number
   /** The surface's width in the overlay's CSS pixels, which the pill keeps inside in either layout. */
   width: number
+  /** True when the surface belongs to a Bot-owned work session (watch-only; no Take over). */
+  readOnly?: boolean
 }
 
 /** A point on the surface in the overlay's CSS pixels. */

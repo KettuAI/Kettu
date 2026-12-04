@@ -123,6 +123,7 @@ import {
   type BotSessionRef,
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
+  type BotWorkPermissionAnswer,
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
@@ -233,6 +234,7 @@ import {
   type BotDispatchEntry,
   type BotHandoffDispatchRef,
   type BotHandoffEntry,
+  type BotWorkRequestEntry,
   type GenUiEntry,
   type ComputerAppEntry,
   type ComputerSetupEntry,
@@ -449,7 +451,7 @@ import {
   type PluginDenial,
   type RequestFacts,
 } from './plugin-runtime/hooks'
-import { askingModeForScope, scopeAnswer } from './routines/scope'
+import { askingModeForScope, scopeAnswer, withinScope } from './routines/scope'
 import { CONTEXT_REPORT, runReport } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeInspection } from './worktrees/api'
@@ -824,6 +826,28 @@ export interface MemoryProposal {
   draft: MemoryDraft | null
 }
 
+export type BotWorkPermissionReason =
+  'question' | 'plan' | 'elicitation' | 'risky' | 'outside_scope' | 'above_grant' | 'other'
+
+export interface BotWorkPermissionSnapshot {
+  workSessionId: string
+  botId: string
+  requestId: string
+  toolEntryId: string
+  toolTitle: string
+  toolKind: ToolEntry['toolKind']
+  agentId: AgentId
+  hostId: string | null
+  hostName: string | null
+  projectPath: string
+  locations: ToolEntry['locations']
+  rawInput?: string
+  permission: NonNullable<ToolEntry['permission']>
+  reason: BotWorkPermissionReason
+  /** True when the request requires explicit user approval and the Bot must not self-approve it. */
+  requiresUser: boolean
+}
+
 export interface SessionManagerDeps {
   platform: Platform
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
@@ -939,6 +963,23 @@ export interface SessionManagerDeps {
   botMainContext?(botId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
+  botWorkFrom?(botId: string): FromSession | null
+  /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */
+  botWorkPermissionRequested?(snapshot: BotWorkPermissionSnapshot): void
+  /** Called when a local `bot_work` session's pending permission request settles. */
+  botWorkPermissionSettled?(
+    workSessionId: string,
+    requestId: string,
+    result: NonNullable<ToolEntry['permissionResult']>,
+  ): void
+  /** Forwards a user's answer from an escalated `bot_work_request` card in Bot main chat back to its work session. */
+  botWorkRequestAnswered?(
+    mainSessionId: string,
+    requestId: string,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>>
   /** Extra client ports showing a session via another surface (such as `bots.show`). */
   showingPorts?(sessionId: string): readonly string[]
   /** Notifies the host whenever a real user submits a prompt to a session (not `{ kettu: true }`). */
@@ -1130,6 +1171,11 @@ interface Live {
   childStartedAt: number | null
   mentioned: boolean
   permissions: Map<string, PendingRequest>
+  /** Escalated work-session requests waiting for the user in this Bot main chat, by request id. */
+  workRequests: Map<
+    string,
+    { entryId: string; workSessionId: string; permission: NonNullable<ToolEntry['permission']> }
+  >
   /** Who answered the latest requests, by request id: a device, or null for a window. */
   answered: Map<string, FromDevice | null>
   /** Each waiting new origin's entry, by `originKey`. */
@@ -1522,10 +1568,11 @@ const BOT_ATTENTION: Record<BotChangeAction, HostKey> = {
   role_edit: 'attention.botRoleEdit',
 }
 
-/** The requests that wait for the user: permissions, new sites, first uses of apps and setups. */
+/** The requests that wait for the user: permissions, escalated work requests, new sites, first uses of apps and setups. */
 function waitingCount(live: Live): number {
   return (
     live.permissions.size +
+    live.workRequests.size +
     live.origins.size +
     live.apps.size +
     live.setups.size +
@@ -1537,6 +1584,7 @@ function waitingCount(live: Live): number {
 function waitingEntries(live: Live): ThreadEntry[] {
   const ids = new Set([
     ...[...live.permissions.values()].map(({ toolEntryId }) => toolEntryId),
+    ...[...live.workRequests.values()].map(({ entryId }) => entryId),
     ...live.origins.values(),
     ...live.apps.values(),
     ...live.setups.values(),
@@ -1608,6 +1656,7 @@ function stampWaiting(live: Live, ids: readonly string[], now: number): void {
 function waitingIds(live: Live): string[] {
   return [
     ...live.permissions.keys(),
+    ...live.workRequests.keys(),
     ...live.origins.values(),
     ...live.apps.values(),
     ...live.setups.values(),
@@ -2979,6 +3028,8 @@ export class SessionManager {
     const waiting: Record<string, string[]> = {}
     const now = this.now()
     for (const live of this.live.values()) {
+      // Bot work session requests are handled by the owning Bot or escalated into its main chat.
+      if (live.record.origin === 'bot_work') continue
       count += waitingCount(live)
       const ids = waitingIds(live)
       if (ids.length > 0) waiting[live.id] = ids
@@ -3004,7 +3055,7 @@ export class SessionManager {
       if (status === 'awaiting_permission' || (status === 'running' && !waitingBackground)) {
         running++
       }
-      if (waitingCount(live) > 0) waiting++
+      if (live.record.origin !== 'bot_work' && waitingCount(live) > 0) waiting++
     }
     if (running !== this.busyCounts.running || waiting !== this.busyCounts.waiting) {
       this.busyCounts = { running, waiting }
@@ -5526,7 +5577,12 @@ export class SessionManager {
     const extraOptions = params.options ?? {}
     this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
-    live.first = { content, entryId: this.addPrompt(live, content, now) }
+    const fromBot = this.botWorkFromSession(params.bot)
+    live.first = {
+      content,
+      entryId: this.addPrompt(live, content, now, fromBot),
+      from: fromBot,
+    }
     this.touch(live.id)
     if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     try {
@@ -5848,6 +5904,380 @@ export class SessionManager {
       }
     }
     return deleted
+  }
+
+  /** True when `sessionId` is a Bot-owned work session (`origin: 'bot_work'`). */
+  isBotWork(sessionId: string): boolean {
+    return this.records.get(sessionId)?.origin === 'bot_work'
+  }
+
+  /** Rejects user-initiated mutations on Bot-owned work sessions. */
+  assertUserWritable(sessionId: string): void {
+    if (this.records.get(sessionId)?.origin === 'bot_work') {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+  }
+
+  /** Builds `FromSession` metadata for prompts initiated by a Bot inside its work session. */
+  private botWorkFromSession(bot: BotSessionRef, level: BotGrantLevel = 'commands'): FromSession {
+    const resolved = this.deps.botWorkFrom?.(bot.botId)
+    if (resolved) return resolved
+    const label = bot.botName || bot.botHandle || bot.botId
+    return {
+      sessionId: '',
+      title: label,
+      bot: {
+        id: bot.botId,
+        name: label,
+        level,
+      },
+    }
+  }
+
+  /**
+   * Stops a Bot work session if it is active, keeps it owned by the Bot, and creates a separate
+   * user-owned session in the same project carrying its full conversation.
+   */
+  async copyBotWorkSession(sessionId: string): Promise<SessionSummary> {
+    const sourceRecord = this.recordOf(sessionId)
+    if (sourceRecord.origin !== 'bot_work') {
+      throw invalidParams(t('session.botWork.notBotWork'))
+    }
+    await this.stopFromTool(sessionId, true)
+    const source = await this.revive(sessionId)
+    const sourceTitle = source.record.customTitle ?? source.thread.session.title
+    const entries = threadEntries(source.thread)
+      .filter((entry) => entry.kind !== 'subagent')
+      .map((entry) => settled(entry))
+
+    // Try native agent fork first when the source has a live ACP session id and the agent supports it.
+    if (source.record.acpSessionId) {
+      const runtime = await this.deps.agents.ensureReady(source.record.agentId).catch(() => null)
+      if (runtime?.init.capabilities.forkSession) {
+        try {
+          await this.attachClosed(source)
+          if (source.thread.session.status === 'ready') {
+            return await this.copyBotWorkNative(source, runtime, entries, sourceTitle)
+          }
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Native fork failed while copying Bot work session ${sessionId}, falling back to carried copy: ${agentError(error).message}`,
+          )
+        }
+      }
+    }
+
+    return this.copyBotWorkCarried(source, entries, sourceTitle)
+  }
+
+  private async copyBotWorkNative(
+    source: Live,
+    runtime: AgentRuntime,
+    entries: ThreadEntry[],
+    sourceTitle: string | null,
+  ): Promise<SessionSummary> {
+    const reading = Promise.all(
+      [...storedBlobs(entries)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
+    )
+    const copyId = randomUUID()
+    const own = await this.forkWorktree(source.record, 'new')
+    let setup
+    try {
+      setup = await runtime.connection.forkSession(
+        source.record.acpSessionId,
+        own?.path ?? workDir(source.record),
+        await this.attachOptions(copyId, source.record, runtime),
+      )
+    } catch (error) {
+      this.deps.mcp?.detached(copyId)
+      if (own) void this.discardWorktree(source.record.projectPath, own)
+      throw error
+    }
+    const blobs = (await reading).filter((blob) => blob !== null)
+    const now = this.now()
+    const record: SessionRecord = {
+      ...source.record,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+      origin: 'user',
+      id: copyId,
+      acpSessionId: setup.sessionId,
+      title: sourceTitle,
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      branch: own?.branch ?? null,
+      ...(own ? { worktree: own } : {}),
+    }
+    if (own) delete record.folders
+    else delete record.worktree
+    for (const key of [
+      'bot',
+      'queue',
+      'rewound',
+      'carried',
+      'pinnedAt',
+      'archivedAt',
+      'leftSubSessions',
+      'routine',
+      'task',
+      'interrupted',
+      'sessionAlwaysAllow',
+    ] as const) {
+      delete record[key]
+    }
+    if (sourceTitle === null) delete record.customTitle
+    else record.customTitle = sourceTitle
+    this.stampConfig(record)
+    const live = this.makeLive(record, false, 'starting')
+    live.unread = false
+    live.used = true
+    live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
+    const forkRefs = setup.refs ? new Map(Object.entries(setup.refs)) : null
+    const forkedEntries =
+      forkRefs && forkRefs.size > 0
+        ? entries.map((entry) => {
+            if (entry.kind !== 'user' || !entry.agentRef) return entry
+            const ref = forkRefs.get(entry.agentRef)
+            return ref ? { ...entry, agentRef: ref } : entry
+          })
+        : entries
+    for (const entry of forkedEntries) live.counter = Math.max(live.counter, idNumber(entry.id))
+    this.emit(
+      live,
+      forkedEntries.map((entry) => ({ op: 'entry.add', entry })),
+    )
+    this.update(live, {
+      acpSessionId: setup.sessionId,
+      config: source.thread.session.config,
+      usage: source.thread.session.usage,
+    })
+    this.save(live)
+    this.touch(live.id)
+    if (own) this.prepareWorktree(record.projectPath, own)
+    const carried = source.thread.session.config
+    const carriedValues = agentValues(carried)
+    const { connection } = runtime
+    const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    const config = await this.applyStartOptions(live, connection, carriedValues, {
+      restore: true,
+      from: mergeConfig(source.thread.session.config, setup.config),
+      stop: () => gone() || connection.isClosed,
+      resend: resentOnResume(record.agentId, carriedValues),
+    })
+    if (gone()) {
+      await this.closeUnseen(live, runtime)
+      if (!live.removing && this.has(live.id)) return this.summary(live.id)
+      throw removedWhileStarting()
+    }
+    if (connection.isClosed) {
+      this.update(live, { status: 'closed' })
+    } else {
+      this.attach(live, connection)
+      this.update(live, { config, status: 'ready' })
+    }
+    this.persist(live)
+    this.touch(live.id)
+    return this.summary(live.id)
+  }
+
+  private async copyBotWorkCarried(
+    source: Live,
+    entries: ThreadEntry[],
+    sourceTitle: string | null,
+  ): Promise<SessionSummary> {
+    const agentId = source.record.agentId
+    this.deps.agents.assertEnabled(agentId)
+    const blobs = (
+      await Promise.all(
+        [...storedBlobs(entries)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
+      )
+    ).filter((blob) => blob !== null)
+    const own = await this.forkWorktree(source.record, 'new').catch(() => undefined)
+    const now = this.now()
+    const ids = new Set(entries.map((entry) => entry.id))
+    const record: SessionRecord = {
+      ...source.record,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+      origin: 'user',
+      id: randomUUID(),
+      agentId,
+      acpSessionId: '',
+      title: sourceTitle,
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      branch: own?.branch ?? null,
+      ...(own ? { worktree: own } : {}),
+    }
+    if (own) delete record.folders
+    else delete record.worktree
+    for (const key of [
+      'bot',
+      'queue',
+      'rewound',
+      'carried',
+      'pinnedAt',
+      'archivedAt',
+      'leftSubSessions',
+      'routine',
+      'task',
+      'configDir',
+      'cache',
+      'model',
+      'config',
+      'suggestRoute',
+      'interrupted',
+      'sessionAlwaysAllow',
+    ] as const) {
+      delete record[key]
+    }
+    if (sourceTitle === null) delete record.customTitle
+    else record.customTitle = sourceTitle
+    const earlier = (source.record.earlier ?? [])
+      .filter((item) => ids.has(item.endedAt))
+      .map((item) => ({ ...item, acpSessionId: '' }))
+    if (earlier.length > 0) record.earlier = earlier
+    else delete record.earlier
+    const live = this.makeLive(record, false, 'starting')
+    live.unread = false
+    live.used = true
+    live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
+    for (const entry of entries) live.counter = Math.max(live.counter, idNumber(entry.id))
+    const entryId = this.nextId(live)
+    record.carry = { entryId, fromTurn: 1 }
+    this.emit(
+      live,
+      entries.map((entry): Patch => ({ op: 'entry.add', entry })),
+    )
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'takeover',
+          id: entryId,
+          agentId,
+          turns: 0,
+          omitted: 0,
+          carried: '',
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    this.update(live, {
+      agentId,
+      acpSessionId: '',
+      config: this.deps.options?.get(agentId)?.config ?? [],
+      usage: null,
+      status: 'closed',
+    })
+    this.save(live)
+    this.persist(live)
+    this.touch(live.id)
+    if (own) this.prepareWorktree(record.projectPath, own)
+    return this.summary(live.id)
+  }
+
+  /** Inserts an escalated work-session request card into a Bot's main chat thread. */
+  async addBotWorkRequestEntry(
+    mainSessionId: string,
+    draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
+  ): Promise<string | null> {
+    if (!this.records.has(mainSessionId)) return null
+    const live = await this.revive(mainSessionId)
+    const requestId = draft.permission?.requestId
+    if (!requestId) return null
+    const existing = live.workRequests.get(requestId)
+    if (existing) return existing.entryId
+    const entryId = this.nextId(live)
+    const entry: BotWorkRequestEntry = {
+      ...draft,
+      id: entryId,
+      after: agentEntryBefore(live.thread),
+    }
+    live.workRequests.set(requestId, {
+      entryId,
+      workSessionId: draft.workSessionId,
+      permission: draft.permission!,
+    })
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    this.persist(live)
+    this.updateBadge()
+    const permission = draft.permission!
+    const allow = permission.options.find((o) => o.kind === 'allow_once')
+    const deny = permission.options.find((o) => o.kind === 'reject_once')
+    const body =
+      permission.questions && permission.questions.length > 0 && permission.questions[0]!.question
+        ? permission.questions[0]!.question
+        : draft.toolTitle || draft.workSessionTitle
+    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, {
+      id: requestId,
+      ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
+      ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
+    })
+    return entryId
+  }
+
+  /** Settles an escalated work-session request card in a Bot's main chat thread. */
+  settleBotWorkRequestEntry(
+    mainSessionId: string,
+    requestId: string,
+    result: NonNullable<ToolEntry['permissionResult']>,
+  ): boolean {
+    const live = this.live.get(mainSessionId)
+    const pending = live?.workRequests.get(requestId)
+    if (!live || !pending) return false
+    live.workRequests.delete(requestId)
+    if (live.thread.byId[pending.entryId]) {
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: pending.entryId,
+          changes: { permission: null, permissionResult: result },
+        },
+      ])
+    }
+    this.touch(live.id)
+    this.persist(live)
+    this.updateBadge()
+    return true
+  }
+
+  /** Answers a pending permission/question/plan/elicitation on a Bot work session on behalf of the Bot or escalated card. */
+  async respondFromBot(
+    sessionId: string,
+    requestId: string,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    const live = this.live.get(sessionId)
+    const toolEntryId = live?.permissions.get(requestId)?.toolEntryId ?? null
+    await this.respond(sessionId, requestId, answer, device)
+    const entry = toolEntryId ? this.live.get(sessionId)?.thread.byId[toolEntryId] : undefined
+    if (entry?.kind === 'tool' && entry.permissionResult) return entry.permissionResult
+    if ('optionId' in answer) {
+      return {
+        optionId: answer.optionId,
+        kind: 'allow_once',
+        ...(answer.note ? { note: answer.note } : {}),
+      }
+    }
+    return 'cancelled'
+  }
+
+  /** Returns snapshots of all currently pending permission requests in a local Bot work session. */
+  pendingWorkPermissions(sessionId: string): BotWorkPermissionSnapshot[] {
+    const live = this.live.get(sessionId)
+    if (!live || live.record.origin !== 'bot_work' || !live.record.bot) return []
+    const out: BotWorkPermissionSnapshot[] = []
+    for (const [requestId, pending] of live.permissions) {
+      const entry = live.thread.byId[pending.toolEntryId]
+      if (entry?.kind !== 'tool' || !entry.permission) continue
+      const snapshot = this.buildBotWorkPermissionSnapshot(live, requestId, entry, entry.permission)
+      if (snapshot) out.push(snapshot)
+    }
+    return out
   }
 
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
@@ -7031,7 +7461,10 @@ export class SessionManager {
       const entries = waitingEntries(live)
       const askedAt: Record<string, number> = {}
       for (const entry of entries) {
-        const key = entry.kind === 'tool' ? entry.permission?.requestId : entry.id
+        const key =
+          entry.kind === 'tool' || entry.kind === 'bot_work_request'
+            ? entry.permission?.requestId
+            : entry.id
         const at = key === undefined ? undefined : live.waitingSince.get(key)
         if (at !== undefined) askedAt[entry.id] = at
       }
@@ -7384,6 +7817,7 @@ export class SessionManager {
       childStartedAt: null,
       mentioned: false,
       permissions: new Map(),
+      workRequests: new Map(),
       answered: new Map(),
       origins: new Map(),
       lateCards: new Set(),
@@ -9178,19 +9612,20 @@ export class SessionManager {
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
     if (prompt) {
+      const from = params.from ?? (params.bot ? this.botWorkFromSession(params.bot) : undefined)
       live.first = {
         content: prompt,
         entryId: this.addPrompt(
           live,
           prompt,
           now,
-          params.from,
+          from,
           params.device,
           undefined,
           undefined,
           params.language,
         ),
-        ...(params.from ? { from: params.from } : {}),
+        ...(from ? { from } : {}),
         ...(params.device ? { device: params.device } : {}),
         ...(portId === undefined ? {} : { portId }),
       }
@@ -13833,7 +14268,8 @@ export class SessionManager {
     const hydrated = this.hydrate(params.content)
     const live = await this.revive(sessionId)
     const { status } = live.thread.session
-    if (!canSend(status) || live.turn || waitingCount(live) > 0) throw busyError(status)
+    if (!canSend(status) || live.turn || this.blockingWaitingCount(live) > 0)
+      throw busyError(status)
     // The agent it had keeps its session cut where the edit went back to, should it come back.
     if (live.record.agentId !== agentId && live.record.rewound) {
       await this.applyRewind(live).catch((error: unknown) => {
@@ -15580,6 +16016,7 @@ export class SessionManager {
     }
     if (own) delete record.folders
     // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
+    delete record.bot
     delete record.queue
     delete record.rewound
     delete record.carried
@@ -15706,6 +16143,7 @@ export class SessionManager {
       branch: null,
     }
     for (const key of [
+      'bot',
       'queue',
       'rewound',
       'carried',
@@ -15720,6 +16158,7 @@ export class SessionManager {
       'config',
       'suggestRoute',
       'interrupted',
+      'sessionAlwaysAllow',
     ] as const) {
       delete record[key]
     }
@@ -15977,7 +16416,9 @@ export class SessionManager {
   /** Number of pending requests currently blocking the running turn. */
   private blockingWaitingCount(live: Live): number {
     const nonBlocking =
-      [...live.permissions.values()].filter((p) => p.nonBlocking).length + live.lateCards.size
+      [...live.permissions.values()].filter((p) => p.nonBlocking).length +
+      live.workRequests.size +
+      live.lateCards.size
     return Math.max(0, waitingCount(live) - nonBlocking)
   }
 
@@ -19154,6 +19595,11 @@ export class SessionManager {
     if (request.plan !== undefined || request.elicitation || request.questions) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
+    if (live.record.origin === 'bot_work') {
+      const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
+      const computedRisk = request.risk ?? (heuristicRisky ? 'risky' : 'safe')
+      if (computedRisk !== 'safe') return null
+    }
     const bot = live.record.bot
     return scopeAnswer(
       scope,
@@ -19166,6 +19612,80 @@ export class SessionManager {
       this.deps.platform,
       bot ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? []) : [],
     )
+  }
+
+  /** Classifies a pending Bot work session request and whether the Bot is forbidden to self-approve it. */
+  private buildBotWorkPermissionSnapshot(
+    live: Live,
+    requestId: string,
+    tool: ToolEntry | undefined,
+    permission: NonNullable<ToolEntry['permission']>,
+  ): BotWorkPermissionSnapshot | null {
+    const bot = live.record.bot
+    if (!bot) return null
+    const toolKind = tool?.toolKind ?? 'other'
+    const locations = tool?.locations ?? []
+    let reason: BotWorkPermissionReason
+    let requiresUser: boolean
+    if (permission.questions && permission.questions.length > 0) {
+      reason = 'question'
+      requiresUser = false
+    } else if (permission.plan !== undefined) {
+      reason = 'plan'
+      requiresUser = false
+    } else if (permission.elicitation) {
+      reason = 'elicitation'
+      requiresUser = true
+    } else if (permission.risky || (permission.risk && permission.risk !== 'safe')) {
+      reason = 'risky'
+      requiresUser = true
+    } else {
+      const effectiveScope = live.routineScope
+      const readRoots = this.deps.botReadRoots?.(bot.botId, live.id) ?? []
+      const inGrant =
+        effectiveScope !== null &&
+        withinScope(
+          effectiveScope,
+          workDir(live.record),
+          { toolKind, locations: locations.map((loc) => loc.path) },
+          this.deps.platform,
+          readRoots,
+        )
+      if (!inGrant) {
+        const outsidePath =
+          locations.length > 0 &&
+          effectiveScope !== null &&
+          withinScope(
+            { ...effectiveScope, level: 'commands', web: true },
+            workDir(live.record),
+            { toolKind, locations: locations.map((loc) => loc.path) },
+            this.deps.platform,
+            readRoots,
+          ) === false
+        reason = outsidePath ? 'outside_scope' : 'above_grant'
+        requiresUser = true
+      } else {
+        reason = 'other'
+        requiresUser = false
+      }
+    }
+    return {
+      workSessionId: live.id,
+      botId: bot.botId,
+      requestId,
+      toolEntryId: tool?.id ?? '',
+      toolTitle: tool?.title ?? t('attention.permission'),
+      toolKind,
+      agentId: live.record.agentId,
+      hostId: this.deps.hostId ?? null,
+      hostName: null,
+      projectPath: live.record.projectPath,
+      locations,
+      ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+      permission,
+      reason,
+      requiresUser,
+    }
   }
 
   /** The `allow_once` option a step's scope allows in its folder, or null to ask the user. */
@@ -19515,6 +20035,18 @@ export class SessionManager {
       } else if (live.record.origin === 'task' && this.deps.task?.current) {
         // A step's request needs the user as its task does, which says so once.
         this.deps.task.current.waiting(live.id, true)
+      } else if (live.record.origin === 'bot_work') {
+        // Bot work session requests go to the owning Bot first; only escalated items notify the user in main chat.
+        const createdPermission = tool?.permission
+        if (createdPermission) {
+          const snapshot = this.buildBotWorkPermissionSnapshot(
+            live,
+            requestId,
+            tool,
+            createdPermission,
+          )
+          if (snapshot) this.deps.botWorkPermissionRequested?.(snapshot)
+        }
       } else {
         const optionId = allowOnceOption(tool, options)
         const allow = options.find((option) => option.id === optionId)
@@ -19570,6 +20102,9 @@ export class SessionManager {
     if (live.permissions.size === 0 && live.record.origin === 'task') {
       this.deps.task?.current?.waiting(live.id, false)
     }
+    if (live.record.origin === 'bot_work') {
+      this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
+    }
     this.updateBadge()
   }
 
@@ -19586,6 +20121,11 @@ export class SessionManager {
       if (keepNonBlocking && pending.nonBlocking) continue
       this.settlePermission(live, requestId, result)
       pending.answer('cancelled')
+    }
+    if (!keepNonBlocking && (live.closing || live.removing)) {
+      for (const requestId of [...live.workRequests.keys()]) {
+        this.settleBotWorkRequestEntry(live.id, requestId, 'withdrawn')
+      }
     }
     // A new origin still waiting dies with the session's page: its card says it went unanswered.
     for (const [requestId, entryId] of [...live.origins]) {
@@ -19704,6 +20244,21 @@ export class SessionManager {
   ): void | Promise<void> {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
+    const workReq = live?.workRequests.get(requestId)
+    if (live && workReq) {
+      if (!this.deps.botWorkRequestAnswered) {
+        throw notFound(t('session.waiting.permission.gone'))
+      }
+      return this.deps
+        .botWorkRequestAnswered(sessionId, requestId, answer, device)
+        .then((result) => {
+          this.settleBotWorkRequestEntry(sessionId, requestId, result)
+          live.answered.set(requestId, device ?? null)
+          if (live.answered.size > ANSWERS_KEPT) {
+            live.answered.delete(live.answered.keys().next().value!)
+          }
+        })
+    }
     const pending = live?.permissions.get(requestId)
     if (live && !pending && live.answered.has(requestId)) {
       throw new HostError('not_found', t('session.waiting.permission.answered'), {
@@ -21814,18 +22369,32 @@ export class SessionManager {
     const content: UserContent[] = [{ type: 'text', text }]
     await this.unarchive(sessionId)
     const live = await this.revive(sessionId)
+    const effectiveFrom =
+      from ??
+      (live.record.origin === 'bot_work' && live.record.bot
+        ? this.botWorkFromSession(live.record.bot)
+        : undefined)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
     if (!canSend(status) && !working) throw busyError(status)
     if (canSend(status) && !this.waitsForWorktree(live) && live.pendingInterSession.length === 0) {
-      this.sendPrompt(live, content, from, undefined, undefined, undefined, undefined, true)
+      this.sendPrompt(
+        live,
+        content,
+        effectiveFrom,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )
       return { delivered: 'sent' }
     }
     const item: QueuedPrompt = {
       id: randomUUID(),
       content,
       at: this.now(),
-      ...(from ? { from } : {}),
+      ...(effectiveFrom ? { from: effectiveFrom } : {}),
     }
     if (canSend(status) && !this.waitsForWorktree(live)) {
       this.enqueueInterSession(live, item, now)

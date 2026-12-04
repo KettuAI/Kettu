@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import { isBotWorkSession } from '@shared/bots'
 import { IDLE_CONTROL, type ActiveControl } from '@shared/control'
 import type { PortConnectionState } from '@shared/port-rpc'
 import type { TerminalCommand, TerminalEvent, TerminalInfo } from '@shared/terminal-host'
@@ -21,6 +22,7 @@ import {
   replyRunInfo,
   replyRunTerminal,
 } from '@renderer/stores/reply-runs'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
   newSessionPanel,
@@ -353,6 +355,8 @@ export function finishTerminalLoad(
     return
   }
   if (options.explicitOpen) {
+    const sid = panelSession(panel)
+    if (sid && isBotWorkSession(useSessionsStore.getState().byId[sid])) return
     void createTerminal(projectPath, panel)
     return
   }

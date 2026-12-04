@@ -76,6 +76,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.unwatch',
   'sessions.cancel',
   'permissions.respond',
+  'sessions.toolRespondPermission',
   'settings.answerChange',
   'routines.answerChange',
   'market.answerMcpChange',

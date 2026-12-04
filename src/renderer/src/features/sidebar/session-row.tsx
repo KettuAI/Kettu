@@ -12,6 +12,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import { subagentRunning } from '@shared/session-groups'
 import { pinSession } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
@@ -56,7 +57,8 @@ import { useSessionDragSource } from '@renderer/features/split/session-drag-mode
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSession, useViewStore } from '@renderer/stores/view'
+import { openBot, openSession, useViewStore } from '@renderer/stores/view'
+import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
@@ -140,7 +142,11 @@ export const SessionRow = memo(function SessionRow({
   // A sub-agent has no row, so its parent's stands for it while it shows. Selecting a boolean
   // directly avoids re-rendering every sidebar row whenever the active session changes.
   const current = useViewStore((s) => {
-    if (s.main.kind !== 'session' || s.settings.open) return false
+    if (s.settings.open) return false
+    if (summary.origin === 'bot_main' && summary.bot?.botId) {
+      return s.main.kind === 'bot' && s.main.botId === summary.bot.botId
+    }
+    if (s.main.kind !== 'session') return false
     const shownId = s.main.sessionId
     return shownId === summary.id || node.subagents.some((agent) => agent.id === shownId)
   })
@@ -440,7 +446,17 @@ export const SessionRow = memo(function SessionRow({
         setMenuOpen(false)
         setMoreOpen(false)
         setCardOpen(false)
-        openSession(summary.id, summary.projectPath)
+        if (summary.origin === 'bot_main' && summary.bot?.botId) {
+          openBot(summary.bot.botId)
+          const waitingId = firstWaiting(summary.id)
+          if (waitingId) {
+            requestAnimationFrame(() =>
+              emitAppEvent({ kind: 'reveal-entry', sessionId: summary.id, entryId: waitingId }),
+            )
+          }
+        } else {
+          openSession(summary.id, summary.projectPath)
+        }
         onOpen?.(summary)
       }}
       onDoubleClick={rename.start}

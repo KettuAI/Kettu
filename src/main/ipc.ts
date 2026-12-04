@@ -1277,19 +1277,31 @@ export function registerIpcHandlers({
     return manageSsh(id, { kind: 'uninstall', data })
   })
 
-  handle('browser:show', 2, (_, id, agent) => browserViews.show(sessionId(id), controlAgent(agent)))
+  handle('browser:show', 3, (_, id, agent, readOnly) => {
+    if (typeof readOnly !== 'boolean')
+      throw new Error('"browser:show" takes a boolean readOnly flag')
+    browserViews.show(sessionId(id), controlAgent(agent), readOnly)
+  })
   handle('browser:hide', 1, (_, id) => browserViews.hide(sessionId(id)))
   handle('browser:close', 1, (_, id) => browserViews.close(sessionId(id)))
-  handle('browser:new-tab', 1, (_, id) => browserViews.newTab(sessionId(id)))
+  handle('browser:new-tab', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page)
+  })
   handle('browser:select-tab', 2, (_, id, tab) =>
     browserViews.selectTab(sessionId(id), browserTabId(tab)),
   )
-  handle('browser:close-tab', 2, (_, id, tab) =>
-    browserViews.closeTab(sessionId(id), browserTabId(tab)),
-  )
-  handle('browser:revoke-tab', 2, (_, id, tab) =>
-    browserViews.allowTab(sessionId(id), browserTabId(tab), false),
-  )
+  handle('browser:close-tab', 2, (_, id, tab) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.closeTab(page, browserTabId(tab))
+  })
+  handle('browser:revoke-tab', 2, (_, id, tab) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.allowTab(page, browserTabId(tab), false)
+  })
   handle('browser:bounds', 2, (_, id, bounds) =>
     browserViews.setBounds(sessionId(id), browserBounds(bounds)),
   )
@@ -1301,9 +1313,11 @@ export function registerIpcHandlers({
     if (browserViews.paneControl(page)) browserViews.navigate(page, address)
   })
   // Opening a link from the thread selects a matching tab or opens a user tab without disturbing the agent's.
-  handle('browser:open-link', 2, (_, id, url) =>
-    browserViews.openLink(sessionId(id), browserUrl(url)),
-  )
+  handle('browser:open-link', 2, (_, id, url) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.openLink(page, browserUrl(url))
+  })
   handle('browser:back', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
   })
@@ -1313,7 +1327,11 @@ export function registerIpcHandlers({
   handle('browser:reload', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.reload(sessionId(id))
   })
-  handle('browser:stop', 1, (_, id) => browserViews.stop(sessionId(id)))
+  handle('browser:stop', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.stop(page)
+  })
   handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
   handle('browser:page-size', 2, async (_, id, size) => {
     if (!(PANE_PAGE_SIZE_MODES as readonly unknown[]).includes(size)) {
@@ -1363,7 +1381,9 @@ export function registerIpcHandlers({
   })
   // The pane's bar and the thread's card both answer through main, so the page and the thread agree.
   handle('browser:answer-origin', 3, (_, id, requestId, decision) => {
-    browserViews.answerOrigin(sessionId(id), originRequestId(requestId), originDecision(decision))
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('computer:request-permission', 1, (_, kind) => {

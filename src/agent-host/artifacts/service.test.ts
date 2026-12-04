@@ -126,6 +126,8 @@ describe('the servers a session attaches with', () => {
       'list_bots',
       'request_bot_target_access',
       'read_bot_work',
+      'answer_work_request',
+      'escalate_work_request',
       'handoff_to_bot',
       'create_bot',
       'update_bot',
@@ -1192,6 +1194,8 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
+    expect(userTop.listed).not.toContain('answer_work_request')
+    expect(userTop.listed).not.toContain('escalate_work_request')
     const denied = await userTop.call('read_bot_work')
     expect(denied.result.isError).toBe(true)
     expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
@@ -1201,6 +1205,8 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('list_targets')
     expect(botMain.listed).toContain('start_session')
     expect(botMain.listed).toContain('read_bot_work')
+    expect(botMain.listed).toContain('answer_work_request')
+    expect(botMain.listed).toContain('escalate_work_request')
     expect(botMain.listed).toContain('list_bots')
     expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).toContain('handoff_to_bot')
@@ -1217,6 +1223,8 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('send_message')
     expect(child.listed).not.toContain('stop_session')
     expect(child.listed).not.toContain('list_bots')
+    expect(child.listed).not.toContain('answer_work_request')
+    expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
     expect(child.listed).not.toContain('create_bot')
   })

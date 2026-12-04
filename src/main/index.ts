@@ -61,10 +61,15 @@ import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import {
+  archiveRemoteBotSession,
   checkRemoteBotFolder,
+  copyRemoteBotWorkSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
   readRemoteBotSessionState,
+  readRemoteBotWorkRequests,
+  respondRemoteBotPermission,
+  sendRemoteBotSession,
   stopRemoteBotSession,
 } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
@@ -1203,11 +1208,10 @@ async function start(): Promise<void> {
         })
       }
       if (call.kind === 'send_session') {
-        await hostSessions.call(call.hostId, 'sessions.queue', {
-          sessionId: call.sessionId,
-          content: [{ type: 'text', text: call.text }],
+        return await sendRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
-        return { ok: true, data: null }
       }
       if (call.kind === 'stop_session') {
         return await stopRemoteBotSession({
@@ -1225,12 +1229,29 @@ async function start(): Promise<void> {
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
       }
-      if (call.kind === 'archive_session') {
-        await hostSessions.call(call.hostId, 'sessions.archive', {
-          sessionId: call.sessionId,
-          subSessions: true,
+      if (call.kind === 'read_work_requests') {
+        return await readRemoteBotWorkRequests({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
-        return { ok: true, data: null }
+      }
+      if (call.kind === 'respond_permission') {
+        return await respondRemoteBotPermission({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'copy_work_session') {
+        return await copyRemoteBotWorkSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'archive_session') {
+        return await archiveRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'read_session_reply') {
         const snap = (await hostSessions.call(call.hostId, 'sessions.snapshot', {

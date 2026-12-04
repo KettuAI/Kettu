@@ -287,7 +287,102 @@ export async function checkRemoteBotFolder(params: {
 }
 
 export type BotStopRemoteCall = Extract<BotRemoteCall, { kind: 'stop_session' }>
+export type BotSendRemoteCall = Extract<BotRemoteCall, { kind: 'send_session' }>
+export type BotArchiveRemoteCall = Extract<BotRemoteCall, { kind: 'archive_session' }>
 export type BotSessionStateRemoteCall = Extract<BotRemoteCall, { kind: 'session_state' }>
+export type BotReadWorkRequestsRemoteCall = Extract<BotRemoteCall, { kind: 'read_work_requests' }>
+export type BotRespondPermissionRemoteCall = Extract<BotRemoteCall, { kind: 'respond_permission' }>
+export type BotCopyWorkRemoteCall = Extract<BotRemoteCall, { kind: 'copy_work_session' }>
+
+/** Sends a follow-up message from a Bot to its remote work session, falling back on older hosts. */
+export async function sendRemoteBotSession(params: {
+  call: BotSendRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  try {
+    await callHost(call.hostId, 'sessions.toolSend', {
+      sessionId: call.sessionId,
+      text: call.text,
+      now: false,
+    })
+  } catch (error) {
+    if (!isUnknownRemoteMethod(error)) throw error
+    await callHost(call.hostId, 'sessions.queue', {
+      sessionId: call.sessionId,
+      content: [{ type: 'text', text: call.text }],
+    })
+  }
+  return { ok: true, data: null }
+}
+
+/** Archives a remote Bot work session through the tool RPC, falling back on older hosts. */
+export async function archiveRemoteBotSession(params: {
+  call: BotArchiveRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  try {
+    await callHost(call.hostId, 'sessions.toolArchive', {
+      sessionId: call.sessionId,
+      subSessions: true,
+    })
+  } catch (error) {
+    if (!isUnknownRemoteMethod(error)) throw error
+    await callHost(call.hostId, 'sessions.archive', {
+      sessionId: call.sessionId,
+      subSessions: true,
+    })
+  }
+  return { ok: true, data: null }
+}
+
+/** Reads pending permission/question/plan entries of a remote Bot work session. */
+export async function readRemoteBotWorkRequests(params: {
+  call: BotReadWorkRequestsRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const res = (await callHost(call.hostId, 'sessions.requests', {
+    sessionId: call.sessionId,
+  })) as { entries?: unknown[] }
+  return { ok: true, data: Array.isArray(res?.entries) ? res.entries : [] }
+}
+
+/** Answers a pending permission request on a remote Bot work session. */
+export async function respondRemoteBotPermission(params: {
+  call: BotRespondPermissionRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const payload = {
+    sessionId: call.sessionId,
+    requestId: call.requestId,
+    ...call.answer,
+  }
+  try {
+    const res = await callHost(call.hostId, 'sessions.toolRespondPermission', payload)
+    return { ok: true, data: res }
+  } catch (error) {
+    if (!isUnknownRemoteMethod(error)) throw error
+    await callHost(call.hostId, 'permissions.respond', payload)
+    return { ok: true, data: null }
+  }
+}
+
+/** Stops a remote Bot work session if active and creates a separate user-owned copy there. */
+export async function copyRemoteBotWorkSession(params: {
+  call: BotCopyWorkRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const raw = await callHost(call.hostId, 'sessions.copyBotWork', {
+    sessionId: call.sessionId,
+  })
+  const session =
+    raw && typeof raw === 'object' && 'session' in raw ? (raw as { session: unknown }).session : raw
+  return { ok: true, data: session }
+}
 
 /**
  * Stops a Bot work session on another computer together with every sub-session and subagent it

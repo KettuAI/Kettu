@@ -20,6 +20,7 @@ export function HeldBubble({
   scope,
   hint,
   leaving,
+  readOnly = false,
   onTakeOver,
   onDismiss,
 }: {
@@ -30,6 +31,8 @@ export function HeldBubble({
   /** What else it says, in place of how to take over. */
   hint?: string
   leaving?: boolean
+  /** Watch-only Bot work session: explain read-only ownership without a Take over button. */
+  readOnly?: boolean
   onTakeOver: () => void
   /** Called when the user clicks outside the bubble, presses Escape, or the window loses focus. */
   onDismiss?: () => void
@@ -71,11 +74,13 @@ export function HeldBubble({
     <span ref={bubble} role="status" className="ctl-bubble" data-leaving={leaving ? '' : undefined}>
       <span className="ctl-bubble__text">
         <b>{t('bubble.title', { agent: agentName, scope })}</b>
-        <span>{hint ?? t('bubble.hint')}</span>
+        <span>{readOnly ? t('bubble.hintReadOnly') : (hint ?? t('bubble.hint'))}</span>
       </span>
-      <Button size="dialog" onClick={onTakeOver}>
-        {t('actions.takeOver')}
-      </Button>
+      {!readOnly && (
+        <Button size="dialog" onClick={onTakeOver}>
+          {t('actions.takeOver')}
+        </Button>
+      )}
     </span>
   )
 }

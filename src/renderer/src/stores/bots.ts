@@ -36,7 +36,8 @@ import {
 } from '@shared/bots'
 import { isPermissionScope } from '@shared/routines'
 import type { UserContent } from '@shared/thread'
-import { botHost, errorMessage, host, hostAt, learnBotHost } from '@renderer/lib/host'
+import { botHost, errorMessage, fromHost, host, hostAt, learnBotHost } from '@renderer/lib/host'
+import { useSessionsStore } from './sessions'
 
 /**
  * Grace window (ms) during which a previously connected external channel keeps its
@@ -190,6 +191,7 @@ interface BotsStore {
   moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
   detachSession(sessionId: string): Promise<boolean>
+  copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
   bindChannel(
     botId: string,
@@ -657,6 +659,23 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const res = await host('bots.detachSession', { sessionId })
     await get().load()
     return res.ok
+  },
+
+  async copyAsMySession(sessionId, botId) {
+    const homeHost = botId ? botHost(botId) : null
+    const res = await hostAt(homeHost, 'bots.copyAsMySession', { sessionId })
+    const targetHost = homeHost === null ? res.hostId : res.hostId === null ? homeHost : res.hostId
+    const copied =
+      targetHost !== null
+        ? (fromHost(
+            targetHost,
+            'sessions.copyBotWork',
+            structuredClone(res.session),
+          ) as SessionSummary)
+        : res.session
+    useSessionsStore.getState().upsert(copied)
+    await get().load(homeHost)
+    return copied
   },
 
   async configureChannel(channelKey, config) {
