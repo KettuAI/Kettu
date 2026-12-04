@@ -1652,6 +1652,7 @@ async function start(): Promise<void> {
       updates: updater.getStatus().state.kind !== 'off',
       remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
       remoteSwitch: true,
+      remotePair: false,
       remoteReset: true,
       ownRelay: true,
       dualRelay: true,

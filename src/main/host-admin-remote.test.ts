@@ -16,6 +16,8 @@ const OTHER_ID = 'fedcba9876543210fedcba9876543210'
 const ANDROID_ID = '11223344556677889900aabbccddeeff'
 const HARMONY_ID = 'ffeeddccbbaa00998877665544332211'
 const DESKTOP_ID = 'aa11bb22cc33dd44ee55ff6677889900'
+const DESKTOP_TWO_ID = 'bb22cc33dd44ee55ff6677889900aa11'
+const DAEMON_ID = 'cc33dd44ee55ff6677889900aa11bb22'
 
 let dir: string
 
@@ -29,7 +31,11 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemote> = {}) {
+function createAdmin(
+  settings: SettingsStore,
+  remoteOverrides: Partial<AdminRemote> = {},
+  options: { remotePair?: boolean } = {},
+) {
   const events: { event: HostAdminEvent; deviceId: string | null }[] = []
   const remote: AdminRemote = {
     pair: vi.fn(() => 1),
@@ -113,8 +119,30 @@ function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemo
         lastConnectedAt: 1000,
         account: null,
       },
+      {
+        id: DESKTOP_TWO_ID,
+        publicKey: 'pk-desktop-2',
+        name: 'Windows PC',
+        kind: 'desktop',
+        platform: 'Windows 11',
+        model: 'Desktop',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: DAEMON_ID,
+        publicKey: 'pk-daemon',
+        name: 'Build Box',
+        kind: 'daemon',
+        platform: 'Linux',
+        model: '',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
     ],
-    online: [CALLER_ID, OTHER_ID, DESKTOP_ID],
+    online: [CALLER_ID, OTHER_ID, DESKTOP_ID, DAEMON_ID],
     plainTextKey: false,
     direct: { state: 'listening', port: 41234, addresses: [] },
     relay: { state: 'off' },
@@ -133,6 +161,7 @@ function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemo
     marketKeys: {} as never,
     thumbnail: null,
     png: null,
+    remotePair: options.remotePair,
     send: (event, deviceId) => {
       events.push({ event, deviceId })
     },
@@ -233,7 +262,7 @@ describe('HostAdmin remote trust boundary', () => {
     })
   })
 
-  it('delivers discovery requests only to online native mobile clients and rejects non-mobile approvals', async () => {
+  it('delivers discovery requests to online native mobile and desktop clients while excluding web and daemon clients', async () => {
     const settings = await SettingsStore.load(dir)
     const pending: DiscoveryRequestEvent = {
       requestId: 7,
@@ -245,10 +274,10 @@ describe('HostAdmin remote trust boundary', () => {
         expiresAt: Date.now() + 60_000,
         transcript: { hash: 'hash', hostNonce: 'host-nonce', deviceNonce: 'device-nonce' },
         device: {
-          name: 'Laptop',
-          kind: 'desktop',
-          platform: 'macOS',
-          model: 'MacBook Pro',
+          name: 'Phone',
+          kind: 'ios',
+          platform: 'iOS 26',
+          model: 'iPhone 17 Pro',
           known: false,
         },
       },
@@ -257,30 +286,43 @@ describe('HostAdmin remote trust boundary', () => {
       pendingDiscovery: () => pending,
     })
 
-    // Only currently online native mobile devices receive discovery events; web and desktop do not.
+    // Online native mobile and desktop clients receive discovery events; web and daemon clients do not.
     admin.discoveryChanged(pending)
     expect(events).toEqual([
       { event: { type: 'remote.discovery', event: pending }, deviceId: OTHER_ID },
+      { event: { type: 'remote.discovery', event: pending }, deviceId: DESKTOP_ID },
     ])
 
-    // Non-mobile clients see null for pendingDiscovery and are forbidden from answering.
+    // Web and daemon clients see null for pendingDiscovery and are forbidden from answering.
     expect(await admin.answer(CALLER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
       result: null,
     })
-    expect(await admin.answer(DESKTOP_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+    expect(await admin.answer(DAEMON_ID, 'remote.pendingDiscovery', undefined)).toEqual({
       result: null,
     })
     expect(
-      await admin.answer(DESKTOP_ID, 'remote.answerDiscovery', {
+      await admin.answer(DAEMON_ID, 'remote.answerDiscovery', {
         requestId: 7,
         add: true,
-        name: 'Laptop',
+        name: 'Phone',
       }),
     ).toEqual({
       error: { code: 'forbidden', message: enMain.hostAdmin.discoveryHostOnly },
     })
 
-    // Native mobile clients (iOS, Android, HarmonyOS) can read pendingDiscovery and answer it.
+    // Paired native desktop and mobile clients can read pendingDiscovery and answer it.
+    expect(await admin.answer(DESKTOP_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: pending,
+    })
+    expect(
+      await admin.answer(DESKTOP_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'My iPhone',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'My iPhone', 'Workstation')
+
     expect(await admin.answer(OTHER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
       result: pending,
     })
@@ -293,7 +335,7 @@ describe('HostAdmin remote trust boundary', () => {
     ).toEqual({ result: null })
     expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', 'Phone')
 
-    // Rejecting requires no non-empty name and forwards the mobile approver name.
+    // Rejecting requires no non-empty name and forwards the approver name.
     expect(
       await admin.answer(ANDROID_ID, 'remote.answerDiscovery', {
         requestId: 7,
@@ -309,32 +351,124 @@ describe('HostAdmin remote trust boundary', () => {
       await admin.answer(HARMONY_ID, 'remote.answerDiscovery', {
         requestId: 7,
         add: true,
-        name: 'Laptop',
+        name: 'Phone',
       }),
     ).toEqual({ result: 'gone' })
-    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Laptop', 'Mate')
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Phone', 'Mate')
 
-    // Host-only lifecycle RPCs remain forbidden even for native mobile clients.
+    // Host-only lifecycle RPCs remain forbidden on non-daemon hosts even for native clients.
     expect(await admin.answer(OTHER_ID, 'remote.pair', undefined)).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+    })
+    expect(await admin.answer(DESKTOP_ID, 'remote.pair', undefined)).toEqual({
       error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
     })
     expect(await admin.answer(OTHER_ID, 'remote.reset', undefined)).toEqual({
       error: { code: 'forbidden', message: enMain.hostAdmin.resetHostOnly },
     })
 
-    // When another native mobile client comes online while a request waits, it receives the pending request.
+    // Newly online native mobile and desktop clients receive a pending discovery request immediately.
     events.length = 0
     admin.remoteChanged({
       ...status,
-      online: [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID],
+      online: [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID, DESKTOP_TWO_ID, DAEMON_ID],
     })
     const discoveryDeliveries = events.filter((entry) => entry.event.type === 'remote.discovery')
     expect(discoveryDeliveries.map((entry) => entry.deviceId)).toEqual([
       OTHER_ID,
       ANDROID_ID,
       HARMONY_ID,
+      DESKTOP_ID,
+      DESKTOP_TWO_ID,
     ])
     expect(events.some((entry) => entry.event.type === 'remote.changed')).toBe(true)
+  })
+
+  it('allows only paired desktop clients to open, answer, and close pairing codes on headless daemons', async () => {
+    const settings = await SettingsStore.load(dir)
+    const listenerRef: {
+      current: ((pairing: import('@shared/remote/pairing').PairingState) => void) | null
+    } = { current: null }
+    const { admin, remote, events, status } = createAdmin(
+      settings,
+      {
+        pair: vi.fn((listener) => {
+          listenerRef.current = listener
+          // Simulate synchronous waiting event emitted before pair() returns codeId.
+          listener({ state: 'waiting', link: 'https://kettu.sh/pair#abc', expiresAt: 10_000 })
+          return 42
+        }),
+      },
+      { remotePair: true },
+    )
+
+    // Non-desktop clients (web, mobile, daemon) remain forbidden even on a daemon host.
+    for (const caller of [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DAEMON_ID]) {
+      expect(await admin.answer(caller, 'remote.pair', undefined)).toEqual({
+        error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+      })
+    }
+
+    // Paired desktop client opens a pairing code and receives synchronous events scoped to itself.
+    expect(await admin.answer(DESKTOP_ID, 'remote.pair', undefined)).toEqual({ result: 42 })
+    expect(events).toEqual([
+      {
+        event: {
+          type: 'remote.pairing',
+          event: {
+            codeId: 42,
+            pairing: { state: 'waiting', link: 'https://kettu.sh/pair#abc', expiresAt: 10_000 },
+          },
+        },
+        deviceId: DESKTOP_ID,
+      },
+    ])
+
+    // Another desktop client cannot close or answer a code opened by DESKTOP_ID.
+    expect(await admin.answer(DESKTOP_TWO_ID, 'remote.closePairing', { codeId: 42 })).toEqual({
+      result: null,
+    })
+    expect(
+      await admin.answer(DESKTOP_TWO_ID, 'remote.answerPairing', {
+        codeId: 42,
+        add: true,
+        name: 'Hijack',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.closePairing).not.toHaveBeenCalled()
+    expect(remote.answerPairing).not.toHaveBeenCalled()
+
+    // The owning desktop client answers the pairing code and receives subsequent state updates.
+    expect(
+      await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+        codeId: 42,
+        add: true,
+        name: 'Owner iPhone',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+
+    // Disconnecting the owning desktop client automatically closes an active pairing code.
+    events.length = 0
+    listenerRef.current?.({
+      state: 'confirm',
+      code: '654321',
+      device: {
+        name: 'Owner iPhone',
+        kind: 'ios',
+        platform: 'iOS 26',
+        model: 'iPhone',
+        known: false,
+      },
+    })
+    expect(events).toHaveLength(1)
+    expect(events[0]?.deviceId).toBe(DESKTOP_ID)
+
+    admin.remoteChanged({
+      ...status,
+      online: [CALLER_ID, OTHER_ID, DAEMON_ID],
+    })
+    expect(remote.closePairing).toHaveBeenCalledWith(42)
   })
 
   it('exposes all remote settings via settings.get and settings.changed while allowing only name and relayRegions updates', async () => {

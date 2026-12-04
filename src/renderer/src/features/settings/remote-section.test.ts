@@ -370,7 +370,7 @@ describe('Remote access settings UI trust boundary', () => {
       expect(zhHtml).not.toContain('role="switch"')
     })
 
-    it('mentions kettu pair for daemon remote hosts without actionable pairing or removal controls', () => {
+    it('mentions kettu pair for older daemon remote hosts without remotePair capability', () => {
       const scope = makeScope('remote-daemon', makeHostInfo({ remoteSwitch: false }))
       const html = renderRemoteSection(scope)
 
@@ -378,6 +378,28 @@ describe('Remote access settings UI trust boundary', () => {
       expect(html).toContain('Build Linux')
       expect(html).not.toContain('Prevent idle sleep')
       expect(html).not.toContain('Add device…')
+      expect(html).not.toContain('Reset…')
+      expect(html).not.toContain('role="switch"')
+
+      const deviceHtml = renderDevicePage(scope, OTHER_DEVICE_ID)
+      expect(deviceHtml).toContain(
+        'Manage or remove other devices on Build Linux using the kettu CLI.',
+      )
+      expect(deviceHtml).not.toContain('ui-sg-danger')
+    })
+
+    it('enables Add device for daemon remote hosts advertising remotePair while keeping other settings read-only', () => {
+      const scope = makeScope(
+        'remote-daemon',
+        makeHostInfo({ remoteSwitch: false, remotePair: true }),
+      )
+      const html = renderRemoteSection(scope)
+
+      expect(html).toContain('Build Linux')
+      expect(html).toContain('Add device…')
+      expect(html).toContain('You can add new devices to Build Linux right from here.')
+      expect(html).toContain('You can pair new devices to Build Linux here.')
+      expect(html).not.toContain('Prevent idle sleep')
       expect(html).not.toContain('Reset…')
       expect(html).not.toContain('role="switch"')
 
