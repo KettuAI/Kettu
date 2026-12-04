@@ -115,6 +115,10 @@ export class UsageManager {
     if (this.interval) clearInterval(this.interval)
     this.firstTimer = null
     this.interval = null
+    if (this.scanning) {
+      this.scanCancelled = true
+      void this.deps.store?.cancel().catch(() => {})
+    }
   }
 
   /** The setting changed: turning it on starts the first import, off stops a scan. */
