@@ -72,8 +72,8 @@ import { planResetShort, usageTone, type UsageTone } from '@renderer/features/si
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import {
+  cacheCountdown,
   clockTime,
-  countdown,
   exactCount,
   fullTime,
   limitLabel,
@@ -177,9 +177,9 @@ export function Ring({
 }
 
 /**
- * The prompt cache on the composer's tray: a countdown when the cache's lifetime is known (amber
- * in the last minute), or the latest request's real cache hit rate when the model has no fixed
- * documented TTL. Clicking opens the matching breakdown popover.
+ * The prompt cache on the composer's tray: shows the latest request's cache hit rate alongside
+ * the TTL countdown (or expired state) whenever the cache lifetime is known, or whichever of the
+ * two is available. Clicking opens the matching breakdown popover.
  */
 export function CacheButton({
   cache,
@@ -188,7 +188,7 @@ export function CacheButton({
   used,
 }: {
   cache: CacheExpiry | null
-  /** Latest main-thread request, used for real hit rate when there is no fixed countdown. */
+  /** Latest main-thread request, used for real hit rate alongside or without a TTL countdown. */
   lastRequest?: LastRequest | null
   /** A turn runs, which keeps the cache in use, so the time is not a warning yet. */
   running: boolean
@@ -198,37 +198,93 @@ export function CacheButton({
   const { t } = useTranslation('composer')
   const timed = knownExpiry(cache)
   const phase = useCachePhase(timed)
-  const time = useCacheLeft(timed?.expiresAt ?? null, countdown, true)
+  const time = useCacheLeft(timed?.expiresAt ?? null, cacheCountdown, true)
+  const hit = cacheHitOf(lastRequest)
   if (timed && phase) {
     const expired = phase === 'expired'
-    const label = expired
+    const warn = phase === 'ending' && !running
+    const ttlState = expired ? 'expired' : warn ? 'warn' : 'ok'
+    const countdownText = timed.estimate ? t('usage.cache.aboutShort', { time }) : (time ?? '')
+    const accessibleStatus = expired
       ? t(timed.estimate ? 'usage.cache.likelyExpired' : 'usage.cache.expired')
       : timed.estimate
         ? t('usage.cache.about', { time })
-        : time
+        : (time ?? '')
+
+    if (hit) {
+      const percent = Math.round(hit.share * 100)
+      const ttlLabel = expired ? t('usage.cache.expired') : countdownText
+      return (
+        <Popover>
+          <PopoverTrigger
+            render={
+              <button
+                type="button"
+                aria-label={t('usage.cache.hitTtlButton', {
+                  percent,
+                  status: accessibleStatus,
+                })}
+                data-combined=""
+                data-phase={phase}
+                data-tone={warn ? 'warn' : undefined}
+                data-expired={expired ? '' : undefined}
+                className="ui-as-tray-link kettu-tray-link--meter kettu-tray-link--cache"
+              />
+            }
+          >
+            <span className="tabular kettu-tray-cache__hit">
+              <Trans
+                t={t}
+                i18nKey="usage.cache.hitShort"
+                values={{ percent }}
+                components={{ word: <span className="kettu-tray-meter__word" /> }}
+              />
+            </span>
+            <span aria-hidden className="kettu-tray-cache__sep">
+              ·
+            </span>
+            <span className="kettu-tray-cache__ttl" data-state={ttlState}>
+              {!expired && (
+                <Glyph icon={Timer02Icon} size={13} className="kettu-tray-cache__icon" />
+              )}
+              <span className="tabular kettu-tray-cache__label">{ttlLabel}</span>
+            </span>
+          </PopoverTrigger>
+          <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
+            <CachePart cache={timed} phase={phase} used={used} hit={hit} />
+          </PopoverContent>
+        </Popover>
+      )
+    }
+
+    const ttlLabel = expired
+      ? t(timed.estimate ? 'usage.cache.likelyExpired' : 'usage.cache.expired')
+      : countdownText
     return (
       <Popover>
         <PopoverTrigger
           render={
             <button
               type="button"
-              aria-label={t('usage.cache.button', { time: label })}
-              data-tone={phase === 'ending' && !running ? 'warn' : undefined}
+              aria-label={t('usage.cache.button', { time: accessibleStatus })}
+              data-phase={phase}
+              data-tone={warn ? 'warn' : undefined}
               data-expired={expired ? '' : undefined}
               className="ui-as-tray-link kettu-tray-link--meter kettu-tray-link--cache"
             />
           }
         >
-          <Glyph icon={Timer02Icon} size={14} className="kettu-tray-cache__icon" />
-          <span className="tabular kettu-tray-cache__label">{label}</span>
+          <span className="kettu-tray-cache__ttl" data-state={ttlState}>
+            <Glyph icon={Timer02Icon} size={14} className="kettu-tray-cache__icon" />
+            <span className="tabular kettu-tray-cache__label">{ttlLabel}</span>
+          </span>
         </PopoverTrigger>
         <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
-          <CachePart cache={timed} phase={phase} used={used} />
+          <CachePart cache={timed} phase={phase} used={used} hit={null} />
         </PopoverContent>
       </Popover>
     )
   }
-  const hit = cacheHitOf(lastRequest)
   if (!hit) return null
   const percent = Math.round(hit.share * 100)
   return (
@@ -243,7 +299,7 @@ export function CacheButton({
         }
       >
         <Glyph icon={Database02Icon} size={14} className="kettu-tray-cache__icon" />
-        <span className="tabular kettu-tray-cache__label">
+        <span className="tabular kettu-tray-cache__hit kettu-tray-cache__label">
           <Trans
             t={t}
             i18nKey="usage.cache.hitShort"
@@ -276,15 +332,43 @@ function CacheArc({ share }: { share: number }) {
   )
 }
 
+function CacheHitRows({ hit, showPercent = false }: { hit: CacheHit; showPercent?: boolean }) {
+  const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
+  const percent = Math.round(hit.share * 100)
+  return (
+    <dl className="kettu-cache__rows tabular">
+      {showPercent && (
+        <>
+          <dt>{t('usage.cache.lastHit')}</dt>
+          <dd>{`${percent}%`}</dd>
+        </>
+      )}
+      <dt>{t('usage.context.cacheRead')}</dt>
+      <dd>{tokens(hit.cacheRead, tokenUnit)}</dd>
+      {hit.cacheWrite !== null && hit.cacheWrite > 0 && (
+        <>
+          <dt>{t('usage.context.cacheWrite')}</dt>
+          <dd>{tokens(hit.cacheWrite, tokenUnit)}</dd>
+        </>
+      )}
+      <dt>{t('usage.cache.uncachedInput')}</dt>
+      <dd>{tokens(hit.uncachedInput, tokenUnit)}</dd>
+    </dl>
+  )
+}
+
 /** What the cache saves, how long is left of it and when the last reply wrote it. */
 function CachePart({
   cache,
   phase,
   used,
+  hit,
 }: {
   cache: KnownExpiry
   phase: CachePhase
   used: number
+  hit: CacheHit | null
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
@@ -305,11 +389,12 @@ function CachePart({
           <Trans
             t={t}
             i18nKey={cache.estimate ? 'usage.cache.leftLineAbout' : 'usage.cache.leftLine'}
-            values={{ time: countdown(left), tokens: read }}
+            values={{ time: cacheCountdown(left), tokens: read }}
             components={{ time: <b /> }}
           />
         )}
       </span>
+      {hit && <CacheHitRows hit={hit} showPercent />}
       <span className="kettu-cache__note">
         {expired
           ? t(cache.estimate ? 'usage.cache.ifExpired' : 'usage.cache.costExpired', {
@@ -357,18 +442,7 @@ function CacheHitPart({ hit }: { hit: CacheHit }) {
           components={{ hit: <b /> }}
         />
       </span>
-      <dl className="kettu-cache__rows tabular">
-        <dt>{t('usage.context.cacheRead')}</dt>
-        <dd>{tokens(hit.cacheRead, tokenUnit)}</dd>
-        {hit.cacheWrite !== null && hit.cacheWrite > 0 && (
-          <>
-            <dt>{t('usage.context.cacheWrite')}</dt>
-            <dd>{tokens(hit.cacheWrite, tokenUnit)}</dd>
-          </>
-        )}
-        <dt>{t('usage.cache.uncachedInput')}</dt>
-        <dd>{tokens(hit.uncachedInput, tokenUnit)}</dd>
-      </dl>
+      <CacheHitRows hit={hit} />
       <span className="kettu-cache__note">{t('usage.cache.dynamicNote')}</span>
       <span className="kettu-cache__foot tabular">
         <span>{t('usage.cache.lastRequest', { time: clockTime(hit.at) })}</span>

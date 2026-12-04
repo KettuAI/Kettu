@@ -230,6 +230,14 @@ export function countdown(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
+/** Compact prompt cache countdown as "4m 12s" or "0m 42s", rounded up to whole seconds. */
+export function cacheCountdown(ms: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}m ${String(seconds).padStart(2, '0')}s`
+}
+
 /** Within this much time left, `timeLeft` counts seconds. */
 export const SECONDS_LEFT = 5 * 60_000
 

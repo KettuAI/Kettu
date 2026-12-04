@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useSettingsStore } from '@renderer/stores/settings-store'
-import { count, exactCount, exactTurnCost, tokens, turnCost } from './format'
+import { cacheCountdown, count, exactCount, exactTurnCost, tokens, turnCost } from './format'
 import { i18n } from './i18n'
 
 describe('turnCost and exactTurnCost', () => {
@@ -116,5 +116,19 @@ describe('tokens compact unit formatting (#3482)', () => {
     // Exact tooltip counts stay full-precision regardless of the compact unit mode.
     expect(exactCount(1_234_567)).toBe('1,234,567')
     expect(exactCount(41_700_000_000)).toBe('41,700,000,000')
+  })
+})
+
+describe('cacheCountdown', () => {
+  it('formats prompt cache TTL durations as compact tabular Xm XXs values rounded up to seconds', () => {
+    expect(cacheCountdown(-5_000)).toBe('0m 00s')
+    expect(cacheCountdown(0)).toBe('0m 00s')
+    expect(cacheCountdown(1)).toBe('0m 01s')
+    expect(cacheCountdown(41_200)).toBe('0m 42s')
+    expect(cacheCountdown(59_000)).toBe('0m 59s')
+    expect(cacheCountdown(59_001)).toBe('1m 00s')
+    expect(cacheCountdown(252_000)).toBe('4m 12s')
+    expect(cacheCountdown(1_800_000)).toBe('30m 00s')
+    expect(cacheCountdown(3_600_000)).toBe('60m 00s')
   })
 })
