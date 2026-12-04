@@ -198,6 +198,50 @@ describe('findChips with exclusive commands and stackable skills', () => {
       bot: bots[0],
     })
   })
+
+  it('resolves inline quote tokens when backed by draft quotes and leaves unknown tokens as plain text (#3558)', () => {
+    const quotes = new Map([
+      [
+        'q1',
+        {
+          id: 'q1',
+          text: 'Keep the last cache hit rate\n  even after expiry',
+          entryId: 'entry-2',
+          start: 0,
+          end: 47,
+          turnNumber: 2,
+        },
+      ],
+      [
+        'q2',
+        {
+          id: 'q2',
+          text: 'Add 8s undo toast',
+          entryId: 'entry-3',
+          start: 10,
+          end: 27,
+          turnNumber: 3,
+        },
+      ],
+    ])
+    const text = '请帮我把 [[quote:q1]] 调整为 [[quote:q2]] 并忽略 [[quote:missing]] 和 @auth.ts'
+    const chips = findChips(
+      text,
+      ctx({
+        resolveQuote: (id) => quotes.get(id) ?? null,
+      }),
+    )
+    expect(chips.map((c) => ({ kind: c.kind, from: c.from, to: c.to }))).toEqual([
+      { kind: 'quote', from: 5, to: 17 },
+      { kind: 'quote', from: 22, to: 34 },
+      { kind: 'file', from: 59, to: 67 },
+    ])
+    expect(chips[0]).toMatchObject({
+      kind: 'quote',
+      label: 'Keep the last cache hit rate even after expiry',
+      quote: quotes.get('q1'),
+    })
+  })
 })
 
 describe('composer skill feedback and popover dismissal wiring', () => {
@@ -239,6 +283,21 @@ describe('composer skill feedback and popover dismissal wiring', () => {
     expect(chipPreview).toContain('<FileHoverPreviewCard')
     expect(chipPreview).toContain('w-75 max-w-full')
     expect(chipPreview).toContain('w-72 max-w-full')
+    expect(chipPreview).toContain('w-85 max-w-full')
     expect(chipPreview).toContain("cn(REFERENCE_CARD_CLASS, 'max-w-full')")
+  })
+
+  it('renders inline quote chips with native tokens, remove button, and portaled hover preview (#3558)', () => {
+    expect(chipView).toContain("chip.kind === 'quote'")
+    expect(chipView).toContain('QuoteDownIcon')
+    expect(chipView).toContain('Cancel01Icon')
+    expect(chipView).toContain('max-w-62')
+    expect(chipView).toContain('data-chip-remove=""')
+    expect(chipView).toContain('border-default bg-subtle hover:border-strong hover:bg-hover')
+    expect(chipPreview).toContain("if (chip.kind === 'quote')")
+    expect(chipPreview).toContain("t('chips.quotedTurn'")
+    expect(chipPreview).toContain("t('chips.clickToJump')")
+    expect(editorChips).toContain("chip.kind !== 'quote'")
+    expect(editorChips).toContain("target?.closest('[data-chip-remove]')")
   })
 })

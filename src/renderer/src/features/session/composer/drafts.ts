@@ -81,11 +81,29 @@ export interface DraftComment {
   file?: DraftFileComment
 }
 
+/**
+ * An inline passage quote held in a composer draft and rendered as a compact atomic chip inside
+ * the editor, then serialized to standard Markdown blockquote semantics when sent.
+ */
+export interface DraftQuote {
+  id: string
+  text: string
+  /** Source thread entry ID, when quoted from an agent message in the session thread. */
+  entryId?: string
+  /** Character start offset inside the source entry's text content, for jumping back to it. */
+  start?: number
+  /** Character end offset inside the source entry's text content, for jumping back to it. */
+  end?: number
+  /** 1-based conversation turn number of the source reply, when known. */
+  turnNumber?: number
+}
+
 interface Draft {
   text: string
   attachments: SavedAttachment[]
   comments: DraftComment[]
   mentions: PluginMentionRef[]
+  quotes: DraftQuote[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -104,6 +122,7 @@ const EMPTY: Draft = {
   attachments: [],
   comments: [],
   mentions: [],
+  quotes: [],
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
@@ -161,6 +180,24 @@ function isMention(value: unknown): value is PluginMentionRef {
   )
 }
 
+function isDraftQuote(value: unknown): value is DraftQuote {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    /^[A-Za-z0-9_-]+$/.test(value.id) &&
+    typeof value.text === 'string' &&
+    value.text.trim().length > 0 &&
+    (value.entryId === undefined || typeof value.entryId === 'string') &&
+    (value.start === undefined ||
+      (typeof value.start === 'number' && Number.isFinite(value.start))) &&
+    (value.end === undefined || (typeof value.end === 'number' && Number.isFinite(value.end))) &&
+    (value.turnNumber === undefined ||
+      (typeof value.turnNumber === 'number' &&
+        Number.isInteger(value.turnNumber) &&
+        value.turnNumber >= 1))
+  )
+}
+
 const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
   'document',
   'slides',
@@ -201,6 +238,14 @@ export function parseDraft(raw: string): Draft {
         const mentions = Array.isArray(value.mentions)
           ? value.mentions.filter(isMention).slice(0, PLUGIN_REF_LIMITS.perMessage)
           : []
+        const seenQuotes = new Set<string>()
+        const quotes = Array.isArray(value.quotes)
+          ? value.quotes.filter((item): item is DraftQuote => {
+              if (!isDraftQuote(item) || seenQuotes.has(item.id)) return false
+              seenQuotes.add(item.id)
+              return true
+            })
+          : []
         const seenArtifacts = new Set<string>()
         const artifacts = Array.isArray(value.artifacts)
           ? value.artifacts.filter((item): item is AttachedArtifact => {
@@ -227,6 +272,7 @@ export function parseDraft(raw: string): Draft {
           attachments: value.attachments.filter(isSaved),
           comments,
           mentions,
+          quotes,
           artifacts,
           browserAnnotations,
           delegateTarget,
@@ -241,6 +287,7 @@ export function parseDraft(raw: string): Draft {
     attachments: [],
     comments: [],
     mentions: [],
+    quotes: [],
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
@@ -272,6 +319,10 @@ export function readDraftComments(sessionId: string): DraftComment[] {
 
 export function readDraftMentions(sessionId: string): PluginMentionRef[] {
   return read(sessionId).mentions
+}
+
+export function readDraftQuotes(sessionId: string): DraftQuote[] {
+  return read(sessionId).quotes
 }
 
 export function readDraftArtifacts(sessionId: string): AttachedArtifact[] {
@@ -330,6 +381,10 @@ export function writeDraftMentions(sessionId: string, mentions: PluginMentionRef
   write(sessionId, { ...read(sessionId), mentions })
 }
 
+export function writeDraftQuotes(sessionId: string, quotes: DraftQuote[]): void {
+  write(sessionId, { ...read(sessionId), quotes })
+}
+
 export function writeDraftArtifacts(sessionId: string, artifacts: AttachedArtifact[]): void {
   write(sessionId, { ...read(sessionId), artifacts })
 }
@@ -367,7 +422,14 @@ export function flushDraft(sessionId: string): void {
     memory.delete(sessionId)
     return
   }
-  const value = JSON.stringify(draft)
+  const persisted: Draft =
+    draft.quotes.length > 0
+      ? {
+          ...draft,
+          quotes: draft.quotes.filter((quote) => draft.text.includes(`[[quote:${quote.id}]]`)),
+        }
+      : draft
+  const value = JSON.stringify(persisted)
   if (value.length * 2 > MAX_DRAFT_BYTES) {
     console.warn(`Draft for ${sessionId} is over 1 MB; keeping it in memory only`)
     return

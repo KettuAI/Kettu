@@ -9,6 +9,19 @@ export type AppEvent =
   | { kind: 'close-bottom-terminal-tab' } // Mod+W with the bottom terminal dock used last
   | { kind: 'new-browser-tab' } // Mod+T with the browser used last
   | { kind: 'insert-into-composer'; sessionId: string | null; text: string; paneId?: string | null }
+  // A selected passage quoted into the session's composer as an inline quote chip.
+  | {
+      kind: 'quote-into-composer'
+      sessionId: string
+      paneId: string | null
+      quote: {
+        text: string
+        entryId?: string
+        start?: number
+        end?: number
+        turnNumber?: number
+      }
+    }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }
   // A mention, such as a terminal's, put after the text of the composer of `draft`.
@@ -18,6 +31,16 @@ export type AppEvent =
   | { kind: 'send-composer'; sessionId: string; paneId: string | null }
   // Scrolls the thread to the passage a comment in the composer is on.
   | { kind: 'reveal-comment'; sessionId: string; paneId: string | null; commentId: string }
+  // Scrolls the thread to a quoted passage and briefly highlights it.
+  | {
+      kind: 'reveal-passage'
+      sessionId: string
+      paneId: string | null
+      entryId: string
+      start: number
+      end: number
+      passage: string
+    }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…

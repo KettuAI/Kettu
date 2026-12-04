@@ -12,8 +12,9 @@ import { addComment } from '@renderer/stores/reply-comments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { getCachedOutline } from './outline/outline-cache'
 import { passageOffsets } from './passage-range'
-import { formatSelectionQuote } from './selection-quote'
+import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
 
 // Painted over the passage while the box has focus, which takes the page's own selection away.
 const HIGHLIGHT = 'reply-quote'
@@ -78,10 +79,10 @@ function rectOf(passage: Passage): DOMRect {
 }
 
 /**
- * Selection action pills beside text selected in an agent's message: Quote inserts the passage as a
- * Markdown blockquote into the session's composer, Reply opens an inline comment box whose note
- * joins the composer's comments, and Side chat asks about the passage aside. Without `commenting`,
- * as in a session without a composer, only Side chat is offered.
+ * Selection action pills beside text selected in an agent's message: Quote inserts the passage as
+ * an inline atomic quote chip at the composer's caret, Reply opens an inline comment box whose
+ * note joins the composer's comments, and Side chat asks about the passage aside. Without
+ * `commenting`, as in a session without a composer, only Side chat is offered.
  */
 export function ReplyToSelection({
   sessionId,
@@ -160,11 +161,27 @@ export function ReplyToSelection({
 
   const quoteToComposer = () => {
     if (!passage) return
-    const text = formatSelectionQuote(passage.text)
+    const text = normalizeQuoteText(passage.text)
     if (!text) return
+    const replica =
+      typeof useThreadsStore.getState === 'function'
+        ? useThreadsStore.getState().replicas[sessionId]
+        : undefined
+    const turnNumber = turnNumberOfEntry(replica, getCachedOutline(sessionId), passage.entryId)
     window.getSelection()?.removeAllRanges()
     close()
-    emitAppEvent({ kind: 'insert-into-composer', sessionId, paneId, text })
+    emitAppEvent({
+      kind: 'quote-into-composer',
+      sessionId,
+      paneId,
+      quote: {
+        text,
+        entryId: passage.entryId,
+        start: passage.start,
+        end: passage.end,
+        ...(turnNumber !== undefined ? { turnNumber } : {}),
+      },
+    })
   }
 
   const startWriting = () => {
