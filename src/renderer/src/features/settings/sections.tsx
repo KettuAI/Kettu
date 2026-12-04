@@ -17,6 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import type { NotificationToggleKey } from '@shared/attention'
 import { originLabel } from '@shared/browser'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
@@ -1394,7 +1395,7 @@ export function NotificationSwitch({
   field,
   label,
 }: {
-  field: keyof SettingsFile['notifications']
+  field: NotificationToggleKey
   label: string
 }) {
   const checked = useSettings().notifications[field]

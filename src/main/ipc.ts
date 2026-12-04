@@ -50,6 +50,10 @@ import {
 } from '@shared/browser'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
+import {
+  isNotificationSoundPreset,
+  type NotificationSoundPreset,
+} from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
@@ -92,7 +96,7 @@ import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
-import { notifyTest } from './notifications'
+import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
@@ -583,6 +587,14 @@ export function launchToInteractive(): number | null {
   return launchToInteractiveMs
 }
 
+/** A notification sound preset chosen in Settings › Notifications: untrusted input from renderer. */
+export function notificationSoundPresetArg(value: unknown): NotificationSoundPreset {
+  if (!isNotificationSoundPreset(value)) {
+    throw new Error(`Unknown notification sound preset "${String(value)}"`)
+  }
+  return value
+}
+
 export function registerIpcHandlers({
   settings,
   account,
@@ -866,6 +878,9 @@ export function registerIpcHandlers({
   })
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
+  handle('notifications:preview-sound', 1, (_, sound) =>
+    previewNotificationSound(notificationSoundPresetArg(sound)),
+  )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
 

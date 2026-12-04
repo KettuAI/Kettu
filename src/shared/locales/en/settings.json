@@ -586,7 +586,42 @@
     },
     "sound": {
       "name": "Play a sound",
-      "description": "The system’s notification sound."
+      "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",
+      "keywords": "audio sound chime tone alert preview muted background approval bot subtask routine error",
+      "timing": {
+        "name": "When to play sounds",
+        "description": "Play only while no Kettu window is in front, or always.",
+        "background": "Background only",
+        "backgroundHint": "Play only when no Kettu window is in front.",
+        "always": "Always play",
+        "alwaysHint": "Play even while a Kettu window is in front."
+      },
+      "scenarios": {
+        "approval": "Needs approval / prompts",
+        "turnEnded": "Turn finished",
+        "bot": "Bot messages & summaries",
+        "subtask": "Subagent / routine finished",
+        "error": "Errors or interruptions"
+      },
+      "scenarioDescriptions": {
+        "approval": "Sound played when an agent asks for approval or confirmation.",
+        "turnEnded": "Sound played when a regular session turn finishes.",
+        "bot": "Sound played when a Bot sends a message or work summary.",
+        "subtask": "Sound played when a subagent or scheduled routine finishes.",
+        "error": "Sound played when a session fails or is interrupted."
+      },
+      "presets": {
+        "glass": "Glass",
+        "pop": "Pop",
+        "tink": "Tink",
+        "chime": "Chime",
+        "basso": "Basso",
+        "none": "None (Muted)"
+      },
+      "selectAria": "Sound for {{scenario}}",
+      "preview": "Preview",
+      "previewAria": "Preview sound for {{scenario}}",
+      "muted": "Muted"
     },
     "badge": {
       "nameDock": "Show a count on the Dock icon",

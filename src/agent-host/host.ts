@@ -2755,6 +2755,7 @@ export class AgentHost {
               kind,
               ...(agentId ? { agentId } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
+              ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               title,
               body,
               ...(request?.allow
@@ -2777,6 +2778,7 @@ export class AgentHost {
           void this.bots.onSessionSeen(sessionId)
         },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
+        subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
       },
     })
@@ -2921,6 +2923,7 @@ export class AgentHost {
           type: 'host:attention',
           sessionId: mainSessionId,
           kind: 'turn-ended',
+          soundScenario: 'bot',
           title,
           body,
           front: this.front(mainSessionId),

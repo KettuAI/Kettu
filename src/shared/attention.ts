@@ -4,9 +4,16 @@
 
 import type { HostToMain } from './host-control'
 import type { AppCommand } from './ipc'
+import { isNotificationSoundScenario, type NotificationSoundScenario } from './notification-sounds'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { HostAttention } from './remote/host-admin'
 import type { SettingsFile } from './settings'
+
+/** Boolean notification toggle keys on `SettingsFile['notifications']`. */
+export type NotificationToggleKey = Exclude<
+  keyof SettingsFile['notifications'],
+  'soundTiming' | 'sounds'
+>
 
 /** The Settings > Notifications switch for each kind. */
 export const ATTENTION_SETTING = {
@@ -18,7 +25,7 @@ export const ATTENTION_SETTING = {
   'plan-limit': 'planLimits',
   'task-needs-you': 'permission',
   'task-ended': 'turnEnded',
-} as const satisfies Record<HostAttention['kind'], keyof SettingsFile['notifications']>
+} as const satisfies Record<HostAttention['kind'], NotificationToggleKey>
 
 const MAX_TITLE = 120
 const MAX_BODY = 400
@@ -131,4 +138,26 @@ export function attentionNotice(
 /** The title and body as a notification shows them. */
 export function attentionText(message: HostAttention): { title: string; body: string } {
   return { title: clip(message.title, MAX_TITLE), body: clip(message.body, MAX_BODY) }
+}
+
+/** Resolves which notification sound scenario an attention event belongs to. */
+export function attentionSoundScenario(message: HostAttention): NotificationSoundScenario {
+  if ('soundScenario' in message && isNotificationSoundScenario(message.soundScenario)) {
+    return message.soundScenario
+  }
+  switch (message.kind) {
+    case 'permission':
+    case 'task-needs-you':
+      return 'approval'
+    case 'error':
+    case 'routine-paused':
+      return 'error'
+    case 'routine-ended':
+      return 'subtask'
+    case 'plan-limit':
+      return message.level === 'reached' ? 'error' : 'turnEnded'
+    case 'turn-ended':
+    case 'task-ended':
+      return 'turnEnded'
+  }
 }

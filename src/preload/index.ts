@@ -355,6 +355,7 @@ const api: KettuApi = {
   },
   notifications: {
     test: () => invoke('notifications:test'),
+    previewSound: (sound) => invoke('notifications:preview-sound', sound),
   },
   island: {
     status: () => invoke('island:status'),
