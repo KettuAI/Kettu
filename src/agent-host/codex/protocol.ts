@@ -287,6 +287,11 @@ interface ItemTimes {
   completedAtMs?: number | null
 }
 
+export type ImageGenerationFailure =
+  | { type: 'usageLimitExceeded'; limitId: string; resetsAt: number | null }
+  | { type?: string; message?: string | null; [key: string]: JsonValue | undefined }
+  | string
+
 /** A question of `request_user_input_async`; no options means the user writes the answer. */
 export interface AsyncUserInputQuestion {
   title: string
@@ -374,8 +379,10 @@ export type ThreadItem = ItemTimes &
         id: string
         status: string
         revisedPrompt: string | null
-        result?: string
-        savedPath?: string
+        failure?: ImageGenerationFailure | null
+        result?: string | null
+        fileId?: string | null
+        savedPath?: string | null
       }
     | { type: 'enteredReviewMode'; id: string; review: string }
     | { type: 'exitedReviewMode'; id: string; review: string }

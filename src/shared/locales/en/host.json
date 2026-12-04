@@ -772,6 +772,7 @@
   "content": {
     "audioTooLarge": "Audio, {{size}}, too large to show",
     "videoTooLarge": "Video, {{size}}, too large to show",
+    "imageTooLarge": "Image, {{size}}, too large to show",
     "image": "Image {{number}}",
     "resource": "Embedded resource {{uri}}",
     "text": "Text",
@@ -1009,6 +1010,10 @@
       "findInPage": "Find in {{url}}",
       "viewImage": "View image '{{path}}'",
       "generateImage": "Generate image",
+      "imageUnavailable": "Generated image is unavailable",
+      "imageInvalid": "Generated image data is invalid",
+      "imageGenerationUsageLimit": "Image generation usage limit reached",
+      "imageGenerationUsageLimitReset": "Image generation usage limit reached · resets {{time}}",
       "agent": {
         "spawnAgent": "Start subagent",
         "sendInput": "Message subagent",
