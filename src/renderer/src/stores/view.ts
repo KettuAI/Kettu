@@ -29,6 +29,7 @@ import {
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { isFolderMissing } from '@renderer/stores/projects'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
+import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotExampleId } from '@shared/bots'
 import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
@@ -57,9 +58,14 @@ type PageView =
   // The Overview page, opened from the sidebar: every task and session that has something to say.
   | { kind: 'overview' }
   // The Routines page, opened from the sidebar; with a null routine id, New routine, which an
-  // example on the empty Routines page fills in.
+  // example on the empty Routines page or a duplicate draft fills in.
   | { kind: 'routines' }
-  | { kind: 'routine'; routineId: string | null; example?: RoutineExampleId }
+  | {
+      kind: 'routine'
+      routineId: string | null
+      example?: RoutineExampleId
+      duplicate?: RoutineDuplicateDraft
+    }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
   | {
@@ -1195,16 +1201,25 @@ export function openRoutines(): void {
 }
 
 /**
- * A routine's page, or New routine with a null id, filled in from `example` when given; with
- * `replace`, in place of the page shown, as New routine is by the routine it saved.
+ * A routine's page, or New routine with a null id, filled in from `example` or `duplicate` when
+ * given; with `replace`, in place of the page shown, as New routine is by the routine it saved.
  */
 export function openRoutine(
   routineId: string | null,
-  { replace = false, example }: { replace?: boolean; example?: RoutineExampleId } = {},
+  {
+    replace = false,
+    example,
+    duplicate,
+  }: { replace?: boolean; example?: RoutineExampleId; duplicate?: RoutineDuplicateDraft } = {},
 ): void {
   const open = () =>
     useViewStore.setState((s) => ({
-      main: example ? { kind: 'routine', routineId, example } : { kind: 'routine', routineId },
+      main: {
+        kind: 'routine',
+        routineId,
+        ...(example ? { example } : {}),
+        ...(duplicate ? { duplicate } : {}),
+      },
       settings: { ...s.settings, open: false },
     }))
   if (replace) inPlace(open)
@@ -2720,7 +2735,7 @@ export function viewKey(view: HistoryView): string {
     case 'new':
       return `new:${view.parentId ?? ''}`
     case 'routine':
-      return `routine:${view.routineId ?? view.example ?? ''}`
+      return `routine:${view.routineId ?? view.example ?? (view.duplicate ? `copy:${view.duplicate.sourceId}` : '')}`
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':

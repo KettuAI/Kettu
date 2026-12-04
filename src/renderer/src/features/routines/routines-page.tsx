@@ -1,5 +1,6 @@
 // The Routines page: the routines that are on and those that are off, each group a card of rows
-// with their schedule, agent and status; with none yet, examples to start from.
+// with their schedule, agent, live running actions, duplicate and status; with none yet, examples
+// to start from.
 
 import {
   useEffect,
@@ -14,11 +15,15 @@ import {
 import {
   Alert02Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   Calendar03Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
+  Copy01Icon,
   MoreHorizontalIcon,
+  PlayIcon,
   PlusSignIcon,
+  StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { RoutineView } from '@shared/routines'
@@ -30,7 +35,6 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
-import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
@@ -43,7 +47,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { openRoutine } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
-import { openActiveRun } from './actions'
+import { duplicateRoutine, openActiveRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
 import { Notice, SettingsStyles, Toggle } from './kit'
@@ -55,15 +59,16 @@ import {
   routineProject,
   rowDescription,
   runDay,
-  runningFor,
   runStatus,
   scheduleWords,
   sinceTime,
   untilTime,
+  type LastRunCell,
 } from './model'
 import { routineMenu } from './menu-items'
 import { RoutineMenuItems } from './routine-menu'
 import { RunAnnouncements } from './run-history'
+import { RunningBadge } from './run-mark'
 import { useWindowRoutines } from './window-routines'
 
 export default function RoutinesPage() {
@@ -148,8 +153,8 @@ export default function RoutinesPage() {
     )
   }
 
-  const group = (label: string, list: RoutineView[], heads: boolean) => (
-    <RoutineGroup label={label} count={list.length} heads={heads}>
+  const group = (label: string, list: RoutineView[]) => (
+    <RoutineGroup label={label} count={list.length}>
       {list.map((routine) => (
         <RoutineRow
           key={routine.id}
@@ -173,8 +178,8 @@ export default function RoutinesPage() {
   } else if (all.length > 0) {
     body = (
       <div onKeyDown={moveRowFocus}>
-        {on.length > 0 && group(t('state.on'), on, true)}
-        {off.length > 0 && group(t('state.off'), off, on.length === 0)}
+        {on.length > 0 && group(t('state.on'), on)}
+        {off.length > 0 && group(t('state.off'), off)}
       </div>
     )
   }
@@ -230,34 +235,20 @@ export default function RoutinesPage() {
   )
 }
 
-/** A group's head with its count, then its card, the columns' names over the first group. */
+/** A group's head with its count, then its card of routine rows. */
 function RoutineGroup({
   label,
   count,
-  heads,
   children,
 }: {
   label: string
   count: number
-  heads: boolean
   children: ReactNode
 }) {
-  const { t } = useTranslation('routines')
   return (
     <section aria-label={label}>
       <SectionHead title={label} count={count} />
       <div role="list" aria-label={label} className="ui-sg-card k-rcard">
-        {/* Each row's button names and describes the routine, so the heads are for the eye only. */}
-        {heads && (
-          <div aria-hidden className="k-rrow k-rrow--head">
-            <span>{t('page.columns.name')}</span>
-            <span className="k-rrow__schedule">{t('page.columns.schedule')}</span>
-            <span className="k-rrow__agent">{t('page.columns.agent')}</span>
-            <span>{t('page.columns.status')}</span>
-            <span />
-            <span />
-          </div>
-        )}
         {children}
       </div>
     </section>
@@ -280,7 +271,7 @@ function RoutineRow({
   onFocus: () => void
   onRunNow: () => void
   onDelete: () => void
-  onError: (message: string) => void
+  onError: (message: string | null) => void
 }) {
   const { t } = useTranslation('routines')
   const routineOn = routineHost(routine.id)
@@ -288,6 +279,9 @@ function RoutineRow({
   const id = useId()
   const more = useRef<HTMLSpanElement>(null)
   const [contextOpen, setContextOpen] = useState(false)
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
+  const [openingRun, setOpeningRun] = useState(false)
+  const now = useNow()
   const project = routineProject(routine, projects)
   const name = routine.name
   const schedule = scheduleWords(routine.trigger.schedule)
@@ -295,18 +289,50 @@ function RoutineRow({
   const projectName =
     project?.name ??
     (routine.projectPath === null ? t('routine.noProject') : basename(routine.projectPath))
+  const cell = lastRunCell(routine)
+  const activeRun = routine.activeRun
+  const stopping = !!activeRun && stoppingRunId === activeRun.id
+  const hasActiveBadge =
+    cell.kind === 'running' || cell.kind === 'waiting' || cell.kind === 'queued'
 
   const toggle = (enabled: boolean) => {
+    onError(null)
     useRoutinesStore
       .getState()
       .update(routine.id, { enabled })
       .catch((error: unknown) => onError(errorMessage(error)))
   }
   const open = () => openRoutine(routine.id)
+  const duplicate = () => duplicateRoutine(routine)
+  const viewRun = () => {
+    if (!activeRun?.sessionId || openingRun) return
+    onError(null)
+    setOpeningRun(true)
+    openActiveRun(routine)
+      .catch((error: unknown) => onError(errorMessage(error)))
+      .finally(() => setOpeningRun(false))
+  }
+  const stopRun = () => {
+    if (!activeRun || stopping) return
+    onError(null)
+    setStoppingRunId(activeRun.id)
+    useRoutinesStore
+      .getState()
+      .cancelRun(routine.id, activeRun.id)
+      .catch((error: unknown) => {
+        setStoppingRunId(null)
+        onError(errorMessage(error))
+      })
+  }
 
   return (
     <ContextMenu onOpenChange={setContextOpen}>
-      <div role="listitem" className="k-rrow" data-off={!routine.enabled || undefined}>
+      <div
+        role="listitem"
+        className="k-rrow"
+        data-off={!routine.enabled || undefined}
+        data-active={activeRun ? activeRun.status : undefined}
+      >
         <ContextMenuTrigger
           render={
             <button
@@ -333,68 +359,159 @@ function RoutineRow({
             />
           }
         />
-        <span className="k-rrow__name">
-          <b>{name}</b>
-          <small id={`${id}-line`}>
-            <span className="k-rrow__wide">
-              {host === null
-                ? rowDescription(routine, projectName)
-                : t('row.onHost', { host, line: rowDescription(routine, projectName) })}
-            </span>
-            <span aria-hidden className="k-rrow__narrow">
-              {schedule} · {agent}
-              {host !== null && ` · ${host}`}
-            </span>
-          </small>
-        </span>
-        <span id={`${id}-schedule`} className="k-rrow__cell k-rrow__schedule">
-          {schedule}
-        </span>
-        <span className="k-rrow__cell k-rrow__agent">
-          <AgentMark agent={routine.agentId} size={14} hostId={routineOn} />
-          <span id={`${id}-agent`}>{agent}</span>
-        </span>
-        <span id={`${id}-status`} className="k-rrow__cell">
-          <StatusCell routine={routine} tabbable={tabbable} onError={onError} />
-        </span>
-        <span ref={more} className="k-rrow__more">
-          <Dropdown
-            align="end"
-            items={routineMenu(routine, t, {
-              onOpen: open,
-              onRunNow,
-              onToggle: toggle,
-              onDelete,
-            })}
-            trigger={({ open: shown, toggle: flip }) => (
-              <button
-                type="button"
-                className="ui-as-icon-btn"
-                tabIndex={-1}
-                aria-label={t('routine.more')}
-                aria-haspopup="menu"
-                aria-expanded={shown}
-                onClick={flip}
-              >
-                <Icon icon={MoreHorizontalIcon} size={16} />
-              </button>
+        <div className="k-rrow__top">
+          <span className="k-rrow__title">
+            <b>{name}</b>
+            {cell.kind === 'running' && (
+              <span id={`${id}-status`} className="k-rrow__badge-wrap">
+                <RunningBadge status={cell.status} since={cell.since} />
+              </span>
             )}
-          />
-        </span>
-        <span className="k-rrow__switch">
-          <Toggle
-            on={routine.enabled}
-            tabIndex={tabbable ? 0 : -1}
-            label={t(routine.enabled ? 'page.switchOff' : 'page.switchOn', { name })}
-            onChange={toggle}
-          />
-        </span>
+            {cell.kind === 'waiting' && (
+              <span id={`${id}-status`} className="k-run-badge" data-tone="amber">
+                <span aria-hidden className="k-rs__dot" />
+                <span className="k-run-badge__text">
+                  {cell.since === null
+                    ? t('state.waiting')
+                    : t('row.waitingSince', { time: sinceTime(cell.since, now) })}
+                </span>
+              </span>
+            )}
+            {cell.kind === 'queued' && (
+              <span id={`${id}-status`} className="k-run-badge" data-tone="faint">
+                <span className="k-run-badge__text">{t('state.queued')}</span>
+              </span>
+            )}
+          </span>
+          <span className="k-rrow__actions">
+            {activeRun ? (
+              <>
+                {(activeRun.status !== 'queued' || activeRun.sessionId) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    tabIndex={tabbable ? 0 : -1}
+                    iconRight={<Icon icon={ArrowUpRight01Icon} size={13} />}
+                    disabled={!activeRun.sessionId || openingRun}
+                    onClick={viewRun}
+                  >
+                    {t('routine.viewRunningSession')}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="k-routine-stop"
+                  tabIndex={tabbable ? 0 : -1}
+                  icon={
+                    stopping ? (
+                      <TurnDots phase="working" className="text-current" />
+                    ) : (
+                      <Icon icon={StopCircleIcon} size={13} />
+                    )
+                  }
+                  disabled={stopping}
+                  onClick={stopRun}
+                >
+                  {t(stopping ? 'routine.stoppingRun' : 'routine.stopRun')}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                tabIndex={tabbable ? 0 : -1}
+                icon={<Icon icon={PlayIcon} size={13} />}
+                onClick={onRunNow}
+              >
+                {t('routine.runNow')}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              tabIndex={tabbable ? 0 : -1}
+              icon={<Icon icon={Copy01Icon} size={13} />}
+              onClick={duplicate}
+            >
+              {t('routine.duplicate')}
+            </Button>
+            <span ref={more} className="k-rrow__more">
+              <Dropdown
+                align="end"
+                items={routineMenu(routine, t, {
+                  onOpen: open,
+                  onViewRun: viewRun,
+                  onStopRun: stopRun,
+                  onRunNow,
+                  onDuplicate: duplicate,
+                  onToggle: toggle,
+                  onDelete,
+                })}
+                trigger={({ open: shown, toggle: flip }) => (
+                  <button
+                    type="button"
+                    className="ui-as-icon-btn"
+                    tabIndex={-1}
+                    aria-label={t('routine.more')}
+                    aria-haspopup="menu"
+                    aria-expanded={shown}
+                    onClick={flip}
+                  >
+                    <Icon icon={MoreHorizontalIcon} size={16} />
+                  </button>
+                )}
+              />
+            </span>
+            <span className="k-rrow__switch">
+              <Toggle
+                on={routine.enabled}
+                tabIndex={tabbable ? 0 : -1}
+                label={t(routine.enabled ? 'page.switchOff' : 'page.switchOn', { name })}
+                onChange={toggle}
+              />
+            </span>
+          </span>
+        </div>
+        <div className="k-rrow__details">
+          <small id={`${id}-line`} className="k-rrow__desc">
+            {host === null
+              ? rowDescription(routine, projectName)
+              : t('row.onHost', { host, line: rowDescription(routine, projectName) })}
+          </small>
+          <div className="k-rrow__meta">
+            <span id={`${id}-schedule`} className="k-rrow__meta-item">
+              <Icon icon={Calendar03Icon} size={12} />
+              <span>{schedule}</span>
+            </span>
+            <span aria-hidden className="k-rrow__sep">
+              ·
+            </span>
+            <span className="k-rrow__meta-item k-rrow__agent">
+              <AgentMark agent={routine.agentId} size={13} hostId={routineOn} />
+              <span id={`${id}-agent`}>{agent}</span>
+            </span>
+            {!hasActiveBadge && (
+              <>
+                <span aria-hidden className="k-rrow__sep">
+                  ·
+                </span>
+                <span id={`${id}-status`} className="k-rrow__meta-status">
+                  <StatusCell routine={routine} cell={cell} now={now} />
+                </span>
+              </>
+            )}
+          </div>
+        </div>
       </div>
       <ContextMenuContent side="bottom" align="start">
         <RoutineMenuItems
           routine={routine}
           onOpen={open}
+          onViewRun={viewRun}
+          onStopRun={stopRun}
           onRunNow={onRunNow}
+          onDuplicate={duplicate}
           onToggle={toggle}
           onDelete={onDelete}
         />
@@ -403,64 +520,18 @@ function RoutineRow({
   )
 }
 
-/** The Status cell: a run at work or waiting, a pause, a failure, the next run, or the last. */
+/** The non-active status summary in the row's metadata strip: pause, failure, next or last run. */
 function StatusCell({
   routine,
-  tabbable,
-  onError,
+  cell,
+  now,
 }: {
   routine: RoutineView
-  tabbable: boolean
-  onError: (message: string) => void
+  cell: Exclude<LastRunCell, { kind: 'running' | 'waiting' | 'queued' }>
+  now: number
 }) {
   const { t } = useTranslation('routines')
-  const now = useNow()
-  const cell = lastRunCell(routine)
   switch (cell.kind) {
-    case 'waiting': {
-      const openRun = () => {
-        openActiveRun(routine).catch((error: unknown) => onError(errorMessage(error)))
-      }
-      return (
-        <span className="k-rs" data-tone="amber">
-          <span className="k-rs__dot" />
-          <span className="k-rs__text">
-            {cell.since === null
-              ? t('state.waiting')
-              : t('row.waitingSince', { time: sinceTime(cell.since, now) })}
-          </span>
-          {routine.activeRun?.sessionId && (
-            <button
-              type="button"
-              className="k-rs__link"
-              tabIndex={tabbable ? 0 : -1}
-              onClick={openRun}
-            >
-              {t('routine.openRun')}
-            </button>
-          )}
-        </span>
-      )
-    }
-    case 'running':
-      return (
-        <span className="k-rs">
-          {cell.status === 'starting' ? <RingSpinner aria-hidden /> : <TurnDots phase="working" />}
-          <span className="k-rs__text">
-            {cell.status === 'starting'
-              ? t('state.starting')
-              : cell.since === null
-                ? t('state.running')
-                : t('row.running', { duration: runningFor(cell.since, now) })}
-          </span>
-        </span>
-      )
-    case 'queued':
-      return (
-        <span className="k-rs" data-tone="faint">
-          <span className="k-rs__text">{t('state.queued')}</span>
-        </span>
-      )
     case 'paused': {
       const text = t(cell.pause?.usedPercent === null ? 'row.pausedReached' : 'row.pausedNear')
       return (
@@ -551,13 +622,14 @@ function LoadingGroup() {
       <div className="ui-sg-card k-rcard">
         {[0, 1, 2].map((i) => (
           <div key={i} className="k-rrow">
-            <span className="k-rrow__name" style={{ gap: 8 }}>
-              <span className="k-bone" style={{ width: '40%' }} />
-              <span className="k-bone" style={{ width: '60%', height: 8 }} />
-            </span>
-            <span className="k-bone k-rrow__schedule" style={{ width: '70%' }} />
-            <span className="k-bone k-rrow__agent" style={{ width: '60%' }} />
-            <span className="k-bone" style={{ width: '50%' }} />
+            <div className="k-rrow__top">
+              <span className="k-bone" style={{ width: '32%', height: 12 }} />
+              <span className="k-bone" style={{ width: 120, height: 22 }} />
+            </div>
+            <div className="k-rrow__details">
+              <span className="k-bone" style={{ width: '58%', height: 9 }} />
+              <span className="k-bone" style={{ width: '42%', height: 9 }} />
+            </div>
           </div>
         ))}
       </div>
