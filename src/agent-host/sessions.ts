@@ -2273,9 +2273,21 @@ export class SessionManager {
       signedIn: (agentId) => this.agentSignedIn(agentId),
       accountChanged: (agentId) => this.accountChanged(agentId),
       optionsKnown: (agentId) => !deps.options || deps.options.known(agentId),
+      optionsMeta: (agentId) => {
+        const entry = deps.options?.get(agentId)
+        if (!entry) return null
+        return {
+          observedAt: entry.observedAt,
+          configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
+        }
+      },
+      optionsFingerprintSeen: (agentId, fingerprint) => {
+        deps.options?.setConfigFingerprint(agentId, fingerprint)
+      },
       optionsSeen: (agentId, config, folder) => {
         deps.options?.started(agentId, config, pathKey(folder, deps.platform))
       },
+      dropPrepared: (agentId) => this.dropPreparedFor(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
     }
     const watchFile = (file: { onWrite?: JsonFile<unknown>['onWrite'] } | undefined): void => {
@@ -8632,6 +8644,12 @@ export class SessionManager {
     if (patches.length > 0) this.emit(live, patches)
     if (hadUsagePatch) live.usageVersion++
     if (hadConfigPatch && live.saved) this.persist(live)
+    if (hadConfigPatch && live.record.origin !== 'subagent') {
+      const model = live.thread.session.config.find((option) => option.category === 'model')
+      if (model?.type === 'select' && model.choices && model.choices.length > 0) {
+        this.deps.options?.opened(live.record.agentId, live.thread.session.config)
+      }
+    }
     for (const tool of finished) {
       this.tellPlugins(
         live,
@@ -9591,6 +9609,7 @@ export class SessionManager {
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = params.options ?? {}
+    await agents.syncExternalConfig?.(params.agentId, projectPath)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
@@ -10067,6 +10086,13 @@ export class SessionManager {
     const key = preparedKey(params)
     const slot = this.slotOf(portId)
     slot.refused = null
+    const configFolder =
+      params.projectPath === null
+        ? undefined
+        : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => undefined)
+    if (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) {
+      slot.stale = true
+    }
     const held = slot.next ?? (slot.stale ? null : slot.current)
     if (!params.replace && held?.prepared?.key === key) {
       await held.prepared.opening
@@ -10292,6 +10318,8 @@ export class SessionManager {
         own,
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
+    if (own.length > 0)
+      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
       acpSessionId: setup.sessionId,
       config: setup.config,
@@ -10362,6 +10390,17 @@ export class SessionManager {
       this.timings.settingsDelayMs,
       (message) => this.deps.diagnostics.log('warn', message),
     )
+  }
+
+  /** Drops every un-adopted prepared draft session for `agentId`. */
+  private async dropPreparedFor(agentId: AgentId): Promise<void> {
+    const waits: Promise<void>[] = []
+    for (const live of [...this.live.values()]) {
+      if (live.record.agentId === agentId && live.prepared && !live.prepared.adopting) {
+        waits.push(this.dropPrepared(live).catch(() => {}))
+      }
+    }
+    if (waits.length > 0) await Promise.all(waits)
   }
 
   /** Takes the prepared session off its window and removes it from its agent, leaving no trace. */
@@ -10748,6 +10787,8 @@ export class SessionManager {
         own,
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
+    if (own.length > 0)
+      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
     // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
     // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
@@ -13329,6 +13370,9 @@ export class SessionManager {
         config,
         pathKey(record.projectPath, this.deps.platform),
       )
+      if (config.length > 0) {
+        void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+      }
     } else if (caps.resumeSession) {
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
@@ -13353,6 +13397,9 @@ export class SessionManager {
               config,
               pathKey(record.projectPath, this.deps.platform),
             )
+            if (config.length > 0) {
+              void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+            }
           }
         } else if (error instanceof AgentRequestError && unknownSession(error)) {
           const checked = this.otherConfig(live, error)

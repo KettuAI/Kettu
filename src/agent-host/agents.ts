@@ -285,11 +285,18 @@ import {
   type ManifestBinaryInstallOptions,
 } from './manifest-binary-update'
 import { OpenCodeClient } from './opencode/client'
+import {
+  fingerprintOpenCodeProjectConfig,
+  fingerprintOpenCodeUserConfig,
+  openCodeUserWatchTargets,
+  type OpenCodeConfigSnapshot,
+} from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
 import { readProviderUsage, type ProviderUsage } from './opencode/provider-usage'
-import { pathKey } from './paths'
+import { pathKey, samePath } from './paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
+import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { formatCommand, formatCommandForShell, type CommandLine } from './quote'
@@ -434,8 +441,14 @@ export interface AgentSessionHooks {
   accountChanged(agentId: AgentId): Promise<void> | void
   /** Whether New session knows the agent's config options already. */
   optionsKnown(agentId: AgentId): boolean
+  /** Metadata about cached options for `agentId`, used to detect external config edits. */
+  optionsMeta?(agentId: AgentId): { observedAt: number; configFingerprint: string | null } | null
+  /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
+  optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
   optionsSeen(agentId: AgentId, config: ConfigOption[], folder: string): void
+  /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
+  dropPrepared?(agentId: AgentId): Promise<void>
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
   configChanged(agentId: AgentId): void
 }
@@ -467,6 +480,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes. */
   claudeSettingsDir?: string
+  /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
+  homeDir?: string
   detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>
   install?(options: InstallOptions): Promise<InstalledAdapter>
   /** Downloads and extracts a binary agent's release archive. */
@@ -594,6 +609,20 @@ class Harness {
   constructor(readonly def: AgentDefinition) {}
 }
 
+const OPENCODE_WATCH_DEBOUNCE_MS = 400
+
+interface OpenCodeConfigCheck {
+  user: OpenCodeConfigSnapshot
+  project: OpenCodeConfigSnapshot | null
+  folderKey: string | null
+  projectFp: string | null
+  userOptionsChanged: boolean
+  projectOptionsChanged: boolean
+  runtimeStale: boolean
+  stale: boolean
+  probeKey: string
+}
+
 /** One agent: its process, sign-in, account and limits, on its harness's shared state. */
 class Slot {
   state: AgentState = 'available'
@@ -664,6 +693,22 @@ class Slot {
   resetsRetry: ReturnType<typeof setTimeout> | null = null
   optionsRun: Promise<void> | null = null
   firstOptionsRun: Promise<void> | null = null
+  /** Last OpenCode user-config fingerprint reflected in cached options, or null before baseline. */
+  openCodeOptionsFingerprint: string | null = null
+  /** Last OpenCode project-config fingerprints reflected in cached options, by `pathKey(folder)`. */
+  openCodeProjectFingerprints = new Map<string, string | null>()
+  /** OpenCode user-config fingerprint captured right before `runtime` launched. */
+  openCodeRuntimeFingerprint: string | null = null
+  /** OpenCode project-config fingerprints associated with the running `runtime`, by `pathKey`. */
+  openCodeRuntimeProjectFingerprints = new Map<string, string | null>()
+  /** True when OpenCode config changed while active user sessions prevented restarting its runtime. */
+  openCodeRestartPending = false
+  /** True when OpenCode credentials changed via Kettu and cached options must be re-read. */
+  openCodeOptionsDirty = false
+  /** Config probe key already queried on the current runtime while active user sessions stayed open. */
+  openCodeProbedFingerprint: string | null = null
+  /** Pending idle restart/refresh flush scheduled after active OpenCode sessions end. */
+  openCodeIdleFlush: Promise<void> | null = null
   /** Its sessions opening now, each settled once its start has. */
   openings = new Set<Promise<void>>()
   /** The removal of the hidden session that read the options, once its `session/new` answered. */
@@ -1055,6 +1100,8 @@ export class AgentManager {
   private manifestReadAt: number | null = null
   private limitsTimer: ReturnType<typeof setInterval> | null = null
   private signInEndTimer: ReturnType<typeof setInterval> | null = null
+  private openCodeWatchEnabled = false
+  private readonly openCodeWatchers = new Map<AgentId, () => void>()
   private readonly deferredLimitsHomes = new Set<string>()
   private stopped = false
   private readonly cliVersions: CliVersions
@@ -1412,6 +1459,7 @@ export class AgentManager {
 
   async list(): Promise<AgentStatus[]> {
     await this.detectAll()
+    void this.refreshStaleConfigOptions()
     return this.statuses()
   }
 
@@ -1461,6 +1509,7 @@ export class AgentManager {
       this.updateTimer = null
       this.scheduleUpdateChecks()
     }
+    if (this.openCodeWatchEnabled && !this.stopped) this.syncOpenCodeWatchers()
     return this.statuses()
   }
 
@@ -1551,6 +1600,7 @@ export class AgentManager {
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
     // start gets, and waits for the next one.
     for (const slot of this.slots.values()) this.emit(slot)
+    if (this.openCodeWatchEnabled && !this.stopped) this.syncOpenCodeWatchers()
     return removed
   }
 
@@ -1816,6 +1866,15 @@ export class AgentManager {
     this.emit(slot)
     diagnostics.event(agentId, 'start', formatCommand(spec.display, this.deps.platform))
     const folderConfigOff = await this.folderConfigOff(slot, env)
+    const openCodeStartEnv = spec.env ? { ...env, ...spec.env } : env
+    const openCodeStartSnapshot =
+      slot.def.id === 'opencode'
+        ? await fingerprintOpenCodeUserConfig({
+            getEnv: (name) => getEnv(openCodeStartEnv, name, this.deps.platform),
+            home: this.openCodeHome(openCodeStartEnv),
+            platform: this.deps.platform,
+          })
+        : null
     const { launched, connection } = this.connect(slot, spec, env, folderConfigOff)
     void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
 
@@ -1871,6 +1930,12 @@ export class AgentManager {
       delete remembered.ownTitles
       slot.initRecord = init.version ? { version: init.version, capabilities: remembered } : null
       slot.runtime = runtime
+      if (openCodeStartSnapshot) {
+        slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
+        slot.openCodeRuntimeProjectFingerprints.clear()
+        slot.openCodeRestartPending = false
+        slot.openCodeProbedFingerprint = null
+      }
       slot.state = 'ready'
       slot.detail = null
       if (init.capabilities.authStatus && connection.readAuthStatus) {
@@ -2111,6 +2176,7 @@ export class AgentManager {
     if (slot.launched !== launched) return
     slot.launched = null
     slot.runtime = null
+    this.clearOpenCodeRuntimeState(slot)
     this.emitProcesses()
     if (slot.intentionalStop || slot.starting) {
       // A stop we asked for, or a start that failed and reports itself.
@@ -4393,6 +4459,10 @@ export class AgentManager {
     if (!slot) return
     this.scheduleDeferredLimitsFlush(slot)
     const live = this.hooks.liveSessions(agentId)
+    if (live === 0 && slot.openCodeRestartPending && !this.stopped) {
+      this.scheduleOpenCodePendingFlush(slot)
+      return
+    }
     if (live > 0 || !slot.runtime) {
       if (slot.idleTimer) {
         clearTimeout(slot.idleTimer)
@@ -4478,6 +4548,7 @@ export class AgentManager {
     slot.runtime?.connection.close()
     slot.launched = null
     slot.runtime = null
+    this.clearOpenCodeRuntimeState(slot)
     this.givenUp.set(launched, slot)
     this.emitProcesses()
     void this.reapTree(slot, launched)
@@ -4524,9 +4595,15 @@ export class AgentManager {
     this.limitsTimer = null
     if (this.signInEndTimer) clearInterval(this.signInEndTimer)
     this.signInEndTimer = null
+    this.openCodeWatchEnabled = false
+    for (const unwatch of this.openCodeWatchers.values()) unwatch()
+    this.openCodeWatchers.clear()
     this.deferredLimitsHomes.clear()
     for (const slot of this.slots.values()) {
       slot.limitsDeferred = false
+      slot.openCodeRestartPending = false
+      slot.openCodeOptionsDirty = false
+      slot.openCodeProbedFingerprint = null
       if (slot.resetsRetry) clearTimeout(slot.resetsRetry)
       slot.resetsRetry = null
     }
@@ -6081,14 +6158,47 @@ export class AgentManager {
     // A limits report running meanwhile reads them too.
     await slot.limitsRun?.catch(() => {})
     if (slot.signIn === 'required') return null
+    const prevState = slot.state
+    const prevDetail = slot.detail
+    const prevFailures = [...slot.failures]
+    let openCodeCheck: OpenCodeConfigCheck | null = null
+    let shouldStart = start
+    let autoStartedForConfig = false
     try {
-      const runtime = start ? await this.ensureReady(agentId) : this.runtime(agentId)
+      if (slot.def.id === 'opencode') {
+        openCodeCheck = await this.inspectOpenCodeConfig(slot, folder)
+        if (openCodeCheck.stale) {
+          await this.reconcileOpenCodeRuntime(slot, folder, openCodeCheck)
+          if (!slot.runtime && (await this.canStartOpenCodeForRefresh(slot))) {
+            shouldStart = true
+            autoStartedForConfig = !start
+          }
+        }
+      }
+      const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) return null
-      return await this.readInHiddenSession(slot, runtime, log, folder)
+      const config = await this.readInHiddenSession(slot, runtime, log, folder)
+      if (slot.def.id === 'opencode' && config && config.length > 0) {
+        this.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
+      }
+      return config
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.authRequired(agentId)
         return null
+      }
+      // A background config-change refresh (e.g. mid-edit invalid JSON) must not wedge the slot
+      // in `failed` and block subsequent refreshes once the user saves valid config.
+      if (
+        autoStartedForConfig &&
+        !slot.runtime &&
+        prevState !== 'failed' &&
+        slot.state === 'failed'
+      ) {
+        slot.failures = prevFailures
+        slot.state = slot.h.detection?.state ?? 'available'
+        slot.detail = prevDetail
+        this.emit(slot)
       }
       log(`could not read its options: ${agentError(error).message}`)
       return null
@@ -6115,11 +6225,18 @@ export class AgentManager {
   private async runReadFirstOptions(slot: Slot): Promise<void> {
     const agentId = slot.id
     const wasKnown = this.hooks.optionsKnown(agentId)
+    let openCodeCheck: OpenCodeConfigCheck | null = null
+    if (slot.def.id === 'opencode') {
+      openCodeCheck = await this.inspectOpenCodeConfig(slot, undefined)
+      if (openCodeCheck.stale) {
+        await this.reconcileOpenCodeRuntime(slot, undefined, openCodeCheck)
+      }
+    }
     const runtime = await this.ensureReady(agentId)
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
-    if (!wasKnown && this.hooks.optionsKnown(agentId)) return
+    if (!wasKnown && this.hooks.optionsKnown(agentId) && !openCodeCheck?.stale) return
     if (slot.signIn === 'required' || !runtime.connection.unpromptedSessions) return
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
@@ -6141,6 +6258,9 @@ export class AgentManager {
           seconds: String(this.timings.optionsMs / 1000),
         }),
       )
+    }
+    if (slot.def.id === 'opencode' && read.length > 0) {
+      this.recordOpenCodeOptionsObserved(slot, undefined, openCodeCheck)
     }
   }
 
@@ -6193,6 +6313,306 @@ export class AgentManager {
       }
     }
     return setup.config
+  }
+
+  /**
+   * Whether `agentId` (currently OpenCode) has external configuration changes that invalidate its
+   * cached options or running runtime. Fast stat-only check; returns false for other harnesses.
+   */
+  async hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.def.id !== 'opencode') return false
+    if (this.stopped || this.isDisabled(agentId) || slot.signIn === 'required') return false
+    if (slot.state === 'failed') return false
+    if (!slot.runtime) {
+      if (slot.h.detection === null) await this.detectAll()
+      if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
+      if (!this.hooks.optionsKnown(agentId) && !slot.openCodeOptionsDirty) return false
+    }
+    const check = await this.inspectOpenCodeConfig(slot, folder)
+    if (!check.stale) return false
+    const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(agentId)
+    if (slot.runtime && activeCount > 0 && slot.openCodeProbedFingerprint === check.probeKey) {
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Triggers a non-blocking options refresh for any OpenCode slot whose configuration files
+   * changed since its options were cached. Safe to call from `agents.list` and `agents.options`.
+   */
+  async refreshStaleConfigOptions(): Promise<void> {
+    if (this.stopped) return
+    for (const slot of this.slots.values()) {
+      if (slot.def.id !== 'opencode') continue
+      if (slot.optionsRun || slot.firstOptionsRun) continue
+      if (await this.hasStaleConfigOptions(slot.id)) {
+        void this.readOptions(slot.id)
+      }
+    }
+  }
+
+  /**
+   * Reconciles `agentId`'s runtime with any external config changes before opening or reusing a
+   * session: restarts an idle runtime (dropping prepared drafts first), or marks a busy runtime
+   * for restart once idle and clears cached folder offers. Returns true when config changed.
+   */
+  async syncExternalConfig(agentId: AgentId, folder?: string): Promise<boolean> {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.def.id !== 'opencode') return false
+    if (this.stopped || this.isDisabled(agentId) || slot.signIn === 'required') return false
+    const check = await this.inspectOpenCodeConfig(slot, folder)
+    if (!check.stale) return false
+    await this.reconcileOpenCodeRuntime(slot, folder, check)
+    return true
+  }
+
+  /** Records the current OpenCode config fingerprint once fresh session options are observed. */
+  async noteOptionsObserved(agentId: AgentId, folder?: string): Promise<void> {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.def.id !== 'opencode') return
+    const check = await this.inspectOpenCodeConfig(slot, folder)
+    if (slot.openCodeRestartPending || (slot.runtime && check.runtimeStale)) {
+      slot.openCodeRestartPending = true
+      slot.openCodeProbedFingerprint = check.probeKey
+      return
+    }
+    this.recordOpenCodeOptionsObserved(slot, folder, check)
+  }
+
+  /**
+   * Watches OpenCode's user config directories for installed OpenCode agents so editing
+   * `opencode.json(c)` refreshes cached models automatically even without a prepared session.
+   */
+  startOpenCodeConfigWatch(): void {
+    if (this.stopped) return
+    this.openCodeWatchEnabled = true
+    this.syncOpenCodeWatchers()
+  }
+
+  private syncOpenCodeWatchers(): void {
+    for (const unwatch of this.openCodeWatchers.values()) unwatch()
+    this.openCodeWatchers.clear()
+    if (this.stopped || !this.openCodeWatchEnabled) return
+    for (const slot of this.slots.values()) {
+      if (slot.def.id !== 'opencode' || this.isDisabled(slot.id)) continue
+      if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) continue
+      const env = this.openCodeEnv(slot)
+      const targets = openCodeUserWatchTargets(
+        (name) => getEnv(env, name, this.deps.platform),
+        this.openCodeHome(env),
+        this.deps.platform,
+      )
+      if (targets.length === 0) continue
+      const unwatch = watchSettings(
+        targets,
+        () => {
+          if (this.stopped || this.isDisabled(slot.id) || slot.signIn === 'required') return
+          if (!slot.runtime && !this.hooks.optionsKnown(slot.id)) return
+          void this.readOptions(slot.id)
+        },
+        OPENCODE_WATCH_DEBOUNCE_MS,
+        (message) => this.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+      )
+      this.openCodeWatchers.set(slot.id, unwatch)
+    }
+  }
+
+  private clearOpenCodeRuntimeState(slot: Slot): void {
+    slot.openCodeRuntimeFingerprint = null
+    slot.openCodeRuntimeProjectFingerprints.clear()
+    slot.openCodeRestartPending = false
+    slot.openCodeProbedFingerprint = null
+  }
+
+  private openCodeHome(env: Env): string {
+    if (this.deps.homeDir) return this.deps.homeDir
+    const homeVar = this.deps.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+    return getEnv(env, homeVar, this.deps.platform)?.trim() || os.homedir()
+  }
+
+  private openCodeEnv(slot: Slot): Env {
+    const base = this.startEnv(slot)
+    const detection = slot.h.detection
+    const specEnv =
+      slot.launchSpec?.env ?? (detection?.state === 'available' ? detection.spec?.env : undefined)
+    return specEnv ? { ...base, ...specEnv } : base
+  }
+
+  private async canStartOpenCodeForRefresh(slot: Slot): Promise<boolean> {
+    if (this.stopped || this.isDisabled(slot.id) || slot.signIn === 'required') return false
+    if (slot.state === 'failed') return false
+    if (slot.h.detection === null) await this.detectAll()
+    return slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
+  }
+
+  private invalidateOpenCodeOffers(connection: AgentConnection, folder?: string): void {
+    if (connection instanceof OpenCodeFolders) {
+      connection.invalidateOffers(folder)
+    }
+  }
+
+  private async inspectOpenCodeConfig(slot: Slot, folder?: string): Promise<OpenCodeConfigCheck> {
+    const env = this.openCodeEnv(slot)
+    const platform = this.deps.platform
+    const user = await fingerprintOpenCodeUserConfig({
+      getEnv: (name) => getEnv(env, name, platform),
+      home: this.openCodeHome(env),
+      platform,
+    })
+    const projectFolder =
+      folder && !samePath(folder, this.deps.reportsDir, platform) ? folder : null
+    const folderKey = projectFolder ? pathKey(projectFolder, platform) : null
+    const project = projectFolder
+      ? await fingerprintOpenCodeProjectConfig(projectFolder, platform)
+      : null
+    const projectFp = project?.exists ? project.fingerprint : null
+    const meta = this.hooks.optionsMeta?.(slot.id) ?? null
+
+    let userOptionsChanged = false
+    if (slot.openCodeOptionsFingerprint !== null) {
+      userOptionsChanged = user.fingerprint !== slot.openCodeOptionsFingerprint
+    } else if (meta) {
+      if (meta.configFingerprint !== null) {
+        userOptionsChanged = user.fingerprint !== meta.configFingerprint
+        if (!userOptionsChanged) slot.openCodeOptionsFingerprint = user.fingerprint
+      } else if (meta.observedAt > 0) {
+        userOptionsChanged = user.exists && user.latestMtimeMs > meta.observedAt
+        if (!userOptionsChanged) {
+          slot.openCodeOptionsFingerprint = user.fingerprint
+          this.hooks.optionsFingerprintSeen?.(slot.id, user.fingerprint)
+        }
+      } else {
+        slot.openCodeOptionsFingerprint = user.fingerprint
+      }
+    } else if (this.hooks.optionsKnown(slot.id)) {
+      slot.openCodeOptionsFingerprint = user.fingerprint
+    }
+
+    let projectOptionsChanged = false
+    if (folderKey !== null) {
+      if (slot.openCodeProjectFingerprints.has(folderKey)) {
+        projectOptionsChanged = slot.openCodeProjectFingerprints.get(folderKey) !== projectFp
+      } else if (
+        project?.exists &&
+        meta &&
+        meta.observedAt > 0 &&
+        project.latestMtimeMs > meta.observedAt
+      ) {
+        projectOptionsChanged = true
+      } else {
+        slot.openCodeProjectFingerprints.set(folderKey, projectFp)
+      }
+    }
+
+    let runtimeStale = false
+    if (slot.runtime) {
+      const userRuntimeChanged =
+        slot.openCodeRuntimeFingerprint !== null &&
+        user.fingerprint !== slot.openCodeRuntimeFingerprint
+      const projectRuntimeChanged =
+        folderKey !== null &&
+        slot.openCodeRuntimeProjectFingerprints.has(folderKey) &&
+        slot.openCodeRuntimeProjectFingerprints.get(folderKey) !== projectFp
+      runtimeStale =
+        slot.openCodeRestartPending ||
+        slot.openCodeOptionsDirty ||
+        userRuntimeChanged ||
+        projectRuntimeChanged
+    }
+
+    const stale =
+      userOptionsChanged || projectOptionsChanged || runtimeStale || slot.openCodeOptionsDirty
+    const probeKey = `${user.fingerprint}:${folderKey ?? ''}:${projectFp ?? ''}`
+    return {
+      user,
+      project,
+      folderKey,
+      projectFp,
+      userOptionsChanged,
+      projectOptionsChanged,
+      runtimeStale,
+      stale,
+      probeKey,
+    }
+  }
+
+  private async reconcileOpenCodeRuntime(
+    slot: Slot,
+    folder: string | undefined,
+    check: OpenCodeConfigCheck,
+  ): Promise<void> {
+    if (!slot.runtime || !check.runtimeStale) return
+    const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id)
+    if (activeCount === 0) {
+      if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+        await this.hooks.dropPrepared(slot.id)
+      }
+      if (this.hooks.liveSessions(slot.id) === 0) {
+        await this.stopProcess(slot)
+        return
+      }
+    }
+    // Active user sessions are running: never disrupt them; invalidate offer caches and defer
+    // the runtime restart until all live sessions finish.
+    slot.openCodeRestartPending = true
+    if (slot.runtime) this.invalidateOpenCodeOffers(slot.runtime.connection, folder)
+  }
+
+  private recordOpenCodeOptionsObserved(
+    slot: Slot,
+    folder: string | undefined,
+    check: OpenCodeConfigCheck | null,
+  ): void {
+    if (slot.def.id !== 'opencode') return
+    if (check && slot.openCodeRestartPending) {
+      slot.openCodeProbedFingerprint = check.probeKey
+      return
+    }
+    const observedUserFp = slot.openCodeRuntimeFingerprint ?? check?.user.fingerprint ?? null
+    if (observedUserFp !== null) {
+      slot.openCodeOptionsFingerprint = observedUserFp
+      this.hooks.optionsFingerprintSeen?.(slot.id, observedUserFp)
+    }
+    if (check && check.folderKey !== null) {
+      slot.openCodeProjectFingerprints.set(check.folderKey, check.projectFp)
+      if (slot.runtime) {
+        slot.openCodeRuntimeProjectFingerprints.set(check.folderKey, check.projectFp)
+      }
+    } else if (folder && !samePath(folder, this.deps.reportsDir, this.deps.platform)) {
+      const folderKey = pathKey(folder, this.deps.platform)
+      void fingerprintOpenCodeProjectConfig(folder, this.deps.platform).then((snap) => {
+        const projectFp = snap.exists ? snap.fingerprint : null
+        slot.openCodeProjectFingerprints.set(folderKey, projectFp)
+        if (slot.runtime) slot.openCodeRuntimeProjectFingerprints.set(folderKey, projectFp)
+      })
+    }
+    slot.openCodeOptionsDirty = false
+    slot.openCodeProbedFingerprint = null
+  }
+
+  private scheduleOpenCodePendingFlush(slot: Slot): void {
+    if (slot.openCodeIdleFlush || this.stopped) return
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer)
+      slot.idleTimer = null
+    }
+    slot.openCodeIdleFlush = (async () => {
+      try {
+        if (this.stopped || !slot.openCodeRestartPending) return
+        if (this.hooks.liveSessions(slot.id) > 0) return
+        slot.openCodeOptionsDirty = true
+        if (slot.runtime) await this.stopProcess(slot)
+        if (this.stopped || this.isDisabled(slot.id) || slot.signIn === 'required') return
+        if (this.hooks.liveSessions(slot.id) > 0) return
+        if (this.hooks.optionsKnown(slot.id) || slot.openCodeOptionsDirty) {
+          await this.readOptions(slot.id)
+        }
+      } finally {
+        slot.openCodeIdleFlush = null
+      }
+    })()
   }
 
   /** Where the agent reads its configuration and which CLI its adapter runs, for its page. */
@@ -6511,11 +6931,15 @@ export class AgentManager {
     await this.detectAll()
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
-    if (!force && Date.now() - slot.providersReadAt < this.timings.limitsMs) return
+    if (!force && Date.now() - slot.providersReadAt < this.timings.limitsMs) {
+      if (await this.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
+      return
+    }
     slot.providersRun = this.limitedRead(slot, this.readProviders(slot)).finally(() => {
       slot.providersRun = null
     })
-    return slot.providersRun
+    await slot.providersRun
+    if (await this.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
   }
 
   private async readProviders(slot: Slot): Promise<void> {
@@ -6652,6 +7076,7 @@ export class AgentManager {
       }
       await slot.providersRun
       await this.openCodeClient(slot).action(input)
+      slot.openCodeOptionsDirty = true
       await this.credentialsChanged(slot)
       await this.refreshProviders(slot, true)
     }

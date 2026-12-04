@@ -551,6 +551,18 @@ export class OpenCodeConnection implements AgentConnection {
     return this.sessions.has(sessionId)
   }
 
+  /** Drops cached folder offers so the next session or options read queries OpenCode again. */
+  invalidateOffers(cwd?: string): void {
+    if (cwd === undefined) {
+      this.globalOfferGeneration++
+      this.offers.clear()
+      return
+    }
+    const key = this.folderKey(cwd)
+    this.offerGenerations.set(key, (this.offerGenerations.get(key) ?? 0) + 1)
+    this.offers.delete(key)
+  }
+
   get hiddenSessions(): boolean {
     return true
   }

@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { harnessOf, isAgentId, type AgentId, type HarnessId } from '@shared/thread'
 import { configLocations } from './agent-details'
+import { openCodeUserWatchTargets } from './opencode/config-fingerprint'
 import { pathKey } from './paths'
 import { JsonFile, type LogFn } from './storage'
 
@@ -114,7 +115,10 @@ const PROJECT_SETTINGS: Partial<Record<AgentId, { dir: string; names: string[] }
     { dir: '', names: ['.codex'] },
     { dir: '.codex', names: ['config.toml'] },
   ],
-  opencode: [{ dir: '', names: ['opencode.json', 'opencode.jsonc', '.opencode'] }],
+  opencode: [
+    { dir: '', names: ['opencode.json', 'opencode.jsonc', '.opencode'] },
+    { dir: '.opencode', names: ['opencode.json', 'opencode.jsonc'] },
+  ],
   pi: [
     { dir: '', names: ['.pi'] },
     { dir: '.pi', names: ['settings.json'] },
@@ -145,11 +149,18 @@ export function settingsTargets(
   }
   // An added agent reads its own folder's settings, which `getEnv` or `chosen` moves, and the project's.
   const harness = harnessOf(agentId)
-  const settings = configLocations(harness, getEnv, home, platform, chosen).find(
-    (l) => l.id === 'settings',
-  )
-  const extras = AGENT_SETTINGS_EXTRAS[harness] ?? []
-  for (const file of settings?.candidates ?? []) add(p.dirname(file), [p.basename(file), ...extras])
+  if (harness === 'opencode') {
+    for (const target of openCodeUserWatchTargets(getEnv, home, platform)) {
+      add(target.dir, target.names)
+    }
+  } else {
+    const settings = configLocations(harness, getEnv, home, platform, chosen).find(
+      (l) => l.id === 'settings',
+    )
+    const extras = AGENT_SETTINGS_EXTRAS[harness] ?? []
+    for (const file of settings?.candidates ?? [])
+      add(p.dirname(file), [p.basename(file), ...extras])
+  }
   for (const { dir, names } of PROJECT_SETTINGS[harness] ?? []) add(p.join(folder, dir), names)
   return [...targets.values()]
 }

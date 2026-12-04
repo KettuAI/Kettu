@@ -27,4 +27,10 @@ export class OpenCodeFolders extends FolderConnections<OpenCodeConnection> {
   get stored(): OpenCodeConnection['stored'] {
     return this.held.stored
   }
+
+  /** Drops cached folder offers on every started OpenCode server. */
+  invalidateOffers(cwd?: string): void {
+    this.held.invalidateOffers(cwd)
+    this.open?.invalidateOffers(cwd)
+  }
 }
