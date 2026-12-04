@@ -165,7 +165,7 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-slot="select-content"]',
   '[data-slot="combobox-content"]',
   '[data-slot="sheet-content"]',
-  '[data-overlay-layer]:not([data-slot="tooltip-content"])',
+  '[data-overlay-layer]:not([data-slot="tooltip-content"]):not(.ui-ts)',
   '.ui-as-cmd',
   '.ui-as-popover',
 ].join(', ')
