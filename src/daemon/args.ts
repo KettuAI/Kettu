@@ -9,7 +9,7 @@ import {
   parseSshTarget,
   type SshAddress,
 } from '@shared/remote/hosts'
-import { parsePairingLink } from '@shared/remote/pairing'
+import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
@@ -30,14 +30,16 @@ export type Command =
   | { kind: 'hosts' }
   | { kind: 'hosts-discover' }
   | { kind: 'hosts-add'; link: string }
+  | { kind: 'hosts-add-code'; code: string }
   | { kind: 'hosts-pair'; relayId: string; reverse: boolean }
   | { kind: 'hosts-ssh'; address: SshAddress }
   | { kind: 'hosts-remove'; id: string }
-  /** A device of the account that asks to be added: shown, added, under `name` if given, or not. */
-  | { kind: 'requests' }
+  /** A device of the account that asks to be added: shown, watched live, added, or turned down. */
+  | { kind: 'requests'; watch: boolean }
   | { kind: 'requests-add'; name: string | null }
   | { kind: 'requests-reject' }
-  | { kind: 'pair' }
+  /** `noQr`: omit the terminal QR code and print the short code and link only (`--link` / `--no-qr`). */
+  | { kind: 'pair'; noQr: boolean }
   | { kind: 'direct' }
   /** `yes`: change it without asking. */
   | { kind: 'direct-port'; port: number; yes: boolean }
@@ -52,7 +54,8 @@ export type Command =
   | { kind: 'service-install' }
   | { kind: 'service-uninstall' }
   | { kind: 'update' }
-  | { kind: 'login' }
+  /** `noQr`: omit the terminal QR code and print the URL and user code only (`--no-qr`). */
+  | { kind: 'login'; noQr: boolean }
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
@@ -96,12 +99,12 @@ Commands:
   devices remove <id>          Remove a paired device and close its sessions
   hosts                        List the remote hosts this computer connects to
   hosts discover               List online hosts of your Kettu account you can pair with
-  hosts add <link>             Pair with a remote host using its pairing link
+  hosts add <link|code>        Pair with a remote host using a pairing link or 8-character code
   hosts pair <relay-id>        Pair with a discovered host of your Kettu account
   hosts ssh <user@host[:port]> Add a remote machine over SSH
   hosts remove <id>            Remove a paired remote host and disconnect it
-  pair                         Add a device: show a code to scan, then confirm the device
-  requests                     Show the device of your Kettu account that asks to be added
+  pair [--link]                Add a device: QR code, 8-character code, link, or live account approval
+  requests [--watch]           Show or interactively watch account pairing requests
   requests add [<name>]        Add it, under another name if given, once the codes match
   requests reject              Turn it down
   direct                       Show the port and the addresses devices connect to directly
@@ -121,7 +124,7 @@ Commands:
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
   update                       Update to the latest release, and the service with it
-  login                        Sign in to a Kettu account, confirmed in a browser on any device
+  login [--no-qr]              Sign in to a Kettu account, confirmed in a browser on any device
   logout                       Sign out of the Kettu account
   report                       Save a problem report: the logs and settings, in a zip, and
                                submit it to Kettu when signed in, for an id to put in an issue
@@ -136,6 +139,9 @@ Options:
                                inspectors on 127.0.0.1 for that run only. They have no password,
                                so any program on this computer can run code in the daemon
   -y, --yes                    Change the port without asking
+  --link                       kettu pair: omit the terminal QR code (print short code and link only)
+  --no-qr                      kettu pair / kettu login: omit the terminal QR code
+  -w, --watch                  kettu requests: stay open and approve incoming requests interactively
   --reverse                    kettu hosts pair: also let the remote host connect back here
   -p, --port <port>            kettu hosts ssh: SSH server port
   -i, --identity <file>        kettu hosts ssh: absolute path to an SSH private key file
@@ -173,6 +179,9 @@ const OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean' },
   yes: { type: 'boolean', short: 'y' },
+  link: { type: 'boolean' },
+  'no-qr': { type: 'boolean' },
+  watch: { type: 'boolean', short: 'w' },
   reverse: { type: 'boolean' },
   port: { type: 'string', short: 'p' },
   identity: { type: 'string', short: 'i' },
@@ -195,6 +204,8 @@ type OptionName = keyof typeof OPTIONS
 /** The command each option is for; help and version go with any. */
 const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   yes: 'direct-port',
+  link: 'pair',
+  watch: 'requests',
   reverse: 'hosts-pair',
   port: 'hosts-ssh',
   identity: 'hosts-ssh',
@@ -264,6 +275,11 @@ export function parseCommand(argv: readonly string[]): Command {
   const debug = given.has('debug')
   if (command.kind === 'run' || command.kind === 'restart') return { ...command, debug }
   if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
+  const noQr = given.has('no-qr')
+  if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link') }
+  if (command.kind === 'login') return { ...command, noQr }
+  if (noQr) return { kind: 'usage', message: "'--no-qr' is only for kettu pair and kettu login" }
+  if (command.kind === 'requests') return { ...command, watch: given.has('watch') }
   if (command.kind === 'hosts-pair') return { ...command, reverse: given.has('reverse') }
   if (command.kind === 'hosts-ssh') return hostsSshCommand(command.address, given)
   if (command.kind === 'report') return reportCommand(given)
@@ -386,11 +402,11 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'update':
       return extra(0) ?? { kind: 'update' }
     case 'login':
-      return extra(0) ?? { kind: 'login' }
+      return extra(0) ?? { kind: 'login', noQr: false }
     case 'logout':
       return extra(0) ?? { kind: 'logout' }
     case 'pair':
-      return extra(0) ?? { kind: 'pair' }
+      return extra(0) ?? { kind: 'pair', noQr: false }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
     // Their options are read once the command is known.
@@ -436,7 +452,7 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'hosts':
       return parseHosts(rest)
     case 'requests':
-      if (rest.length === 0) return { kind: 'requests' }
+      if (rest.length === 0) return { kind: 'requests', watch: false }
       if (rest[0] === 'reject') return extra(1) ?? { kind: 'requests-reject' }
       if (rest[0] !== 'add') {
         return { kind: 'usage', message: `Unknown requests command ${quote(rest[0]!)}` }
@@ -531,14 +547,20 @@ function parseHosts(rest: string[]): Command {
       : { kind: 'hosts-discover' }
   }
   if (action === 'add') {
-    if (value === undefined) return { kind: 'usage', message: 'Name the pairing link to add' }
+    if (value === undefined) {
+      return { kind: 'usage', message: 'Name the pairing link or 8-character code to add' }
+    }
     if (extra !== undefined)
       return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
-    const link = value.trim()
-    if (!parsePairingLink(link)) {
-      return { kind: 'usage', message: 'That is not a valid Kettu pairing link' }
+    const trimmed = value.trim()
+    if (parsePairingLink(trimmed)) {
+      return { kind: 'hosts-add', link: trimmed }
     }
-    return { kind: 'hosts-add', link }
+    const shortCode = normalizeShortPairingCode(trimmed)
+    if (shortCode) {
+      return { kind: 'hosts-add-code', code: shortCode }
+    }
+    return { kind: 'usage', message: 'That is not a valid Kettu pairing link or 8-character code' }
   }
   if (action === 'pair') {
     if (value === undefined) return { kind: 'usage', message: "Name the host's relay id to pair" }

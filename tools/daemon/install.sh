@@ -258,7 +258,9 @@ if [ "$service" = 1 ]; then
   if "$target/bin/kettu" service install; then
     activate
     say_installed
-    say 'Connect it from Kettu (Settings › Hosts › Add host › SSH) or run kettu pair on this machine.'
+    say 'Next steps:'
+    say '  • Connect from your phone (Linux-only): run `kettu login`, then `kettu pair`.'
+    say '  • Connect from Kettu Desktop: open Settings › Computers › Add computer › SSH.'
   else
     after_status=''
     if [ -n "$previous" ]; then

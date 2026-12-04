@@ -558,6 +558,9 @@ function createScope(hostId: string): OtherScope {
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
     answerPairing: (codeId, add, name) =>
       done(admin('remote.answerPairing', { codeId, add, name })),
+    createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),
+    redeemShortCode: (code) => window.kettu.remote.redeemShortCode(code),
+    revokeShortCode: (code) => window.kettu.remote.revokeShortCode(code),
     pendingDiscovery: () => admin('remote.pendingDiscovery'),
     answerDiscovery: (requestId, add, name) =>
       admin('remote.answerDiscovery', { requestId, add, name }),

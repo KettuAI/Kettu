@@ -5,9 +5,11 @@
 import type { PairProgress } from '@shared/remote/pair'
 import {
   BROWSER_PAIRING_PATH,
+  normalizeShortPairingCode,
   parseBrowserPairingLink,
   type PairingPayload,
 } from '@shared/remote/pairing'
+import type { RedeemShortPairingResult } from '@shared/remote/short-pairing'
 import type { DiscoveryPairProgress, HostedDiscoveredHost } from './hosted/discovery'
 
 /** Active one-click discovery pairing controller handed back to the pairing page. */
@@ -54,6 +56,7 @@ export interface PairingControllerOptions {
     progress: (state: PairProgress) => void,
     signal: AbortSignal,
   ): Promise<boolean>
+  redeemShortCode?: (code: string, signal: AbortSignal) => Promise<RedeemShortPairingResult>
   pairDiscovery?: (
     host: HostedDiscoveredHost,
     progress: (state: DiscoveryPairProgress) => void,
@@ -184,11 +187,16 @@ export class PairingController {
   submitLink(): void {
     if (this.disposed) return
     const payload = parseBrowserPairingLink(this.state.link)
-    if (!payload) {
-      this.update({ invalid: true })
+    if (payload) {
+      this.startLink(payload, false)
       return
     }
-    this.startLink(payload, false)
+    const shortCode = normalizeShortPairingCode(this.state.link)
+    if (shortCode && this.options.redeemShortCode) {
+      this.startShortCode(shortCode)
+      return
+    }
+    this.update({ invalid: true })
   }
 
   startDiscovery(host: HostedDiscoveredHost): void {
@@ -258,6 +266,55 @@ export class PairingController {
       discoveryPairing: null,
     })
     this.options.onRefreshHosts?.()
+  }
+
+  private startShortCode(shortCode: string): void {
+    if (this.disposed || !this.options.redeemShortCode) return
+    const run = ++this.run
+    this.cancelActiveAttempts()
+    const controller = new AbortController()
+    this.linkAbort = controller
+    this.update({
+      invalid: false,
+      added: false,
+      linkOpen: false,
+      discoveryPairing: null,
+      progress: { state: 'connecting' },
+    })
+    void this.options.redeemShortCode(shortCode, controller.signal).then(
+      (redeemed) => {
+        if (this.disposed || run !== this.run || controller.signal.aborted) return
+        this.linkAbort = null
+        if (!redeemed.ok) {
+          if (redeemed.reason === 'invalid') {
+            this.update({ invalid: true, linkOpen: true, progress: null })
+            return
+          }
+          const reason = redeemed.reason === 'not_found' ? 'void' : 'unreachable'
+          this.update({ added: false, linkOpen: true, progress: { state: 'failed', reason } })
+          return
+        }
+        const payload = parseBrowserPairingLink(redeemed.link)
+        if (!payload) {
+          this.update({
+            added: false,
+            linkOpen: true,
+            progress: { state: 'failed', reason: 'unreachable' },
+          })
+          return
+        }
+        this.startLink(payload, false)
+      },
+      () => {
+        if (this.disposed || run !== this.run || controller.signal.aborted) return
+        this.linkAbort = null
+        this.update({
+          added: false,
+          linkOpen: true,
+          progress: { state: 'failed', reason: 'unreachable' },
+        })
+      },
+    )
   }
 
   private startLink(payload: PairingPayload, clearInput: boolean): void {

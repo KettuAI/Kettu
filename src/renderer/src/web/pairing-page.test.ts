@@ -96,7 +96,7 @@ describe('PairingView hosted account discovery', () => {
     const html = renderView({ discovered: null, refreshing: true })
     expect(html).toContain('Computers on your account')
     expect(html).toContain('aria-busy="true"')
-    expect(html).toContain('Pair with a link instead')
+    expect(html).toContain('Pair with a code or link instead')
     expect(html).not.toContain('id="pairing-link"')
   })
 
@@ -110,7 +110,7 @@ describe('PairingView hosted account discovery', () => {
     expect(html).toContain('Build Box')
     expect(html).toContain('Linux')
     expect(html).toContain('Connect to Build Box')
-    expect(html).toContain('Pair with a link instead')
+    expect(html).toContain('Pair with a code or link instead')
   })
 
   it('renders calm empty, unavailable, and signed-out states', () => {
