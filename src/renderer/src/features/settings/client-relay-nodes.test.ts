@@ -110,7 +110,13 @@ describe('official-only relay preference helpers and compact summary', () => {
       official: [
         { id: 'bj-1', url: 'https://bj-1.relay.kettu.sh', name: 'Beijing', rtt: 37, inUse: false },
         { id: 'sh-1', url: 'https://sh-1.relay.kettu.sh', name: 'Shanghai', rtt: 16, inUse: false },
-        { id: 'hk-1', url: 'https://hk-1.relay.kettu.sh', name: 'Hong Kong', rtt: 311, inUse: false },
+        {
+          id: 'hk-1',
+          url: 'https://hk-1.relay.kettu.sh',
+          name: 'Hong Kong',
+          rtt: 311,
+          inUse: false,
+        },
       ],
     }
 
@@ -124,11 +130,7 @@ describe('official-only relay preference helpers and compact summary', () => {
     // Automatic prefers whichever official node is actively inUse.
     const withInUse: ClientRelayNodes = {
       ...nodes,
-      official: [
-        nodes.official[0]!,
-        nodes.official[1]!,
-        { ...nodes.official[2]!, inUse: true },
-      ],
+      official: [nodes.official[0]!, nodes.official[1]!, { ...nodes.official[2]!, inUse: true }],
     }
     expect(summarizeOfficialRelay(withInUse).activeNode?.id).toBe('hk-1')
 
@@ -166,6 +168,12 @@ describe('official-only relay preference helpers and compact summary', () => {
     expect(html).toContain('16 ms')
     expect(html).toContain('Test speeds')
     expect(html).toContain('Change region…')
+    // Outbound routing description is rendered and wraps instead of truncating mid-sentence.
+    expect(html).toContain('data-wrap=""')
+    expect(html).toContain(
+      lookup(enSettings as Record<string, unknown>, 'hosts.relayNodes.description'),
+    )
+    expect(html).toContain('connecting to other computers')
     // Must stay a compact 1-row summary (no inline radio list rendered before opening the modal).
     expect(html).not.toContain('role="radiogroup"')
     // Must never leak official hostnames/IPs or mix in own relays.
@@ -369,6 +377,8 @@ describe('ClientRelayNodesCard official-only radio list and latency coloring', (
         'hosts.relayNodes.modalTitle',
         'hosts.relayNodes.modalDescription',
         'hosts.relayNodes.modalPerHostNote',
+        'remote.relay.regionsDescription',
+        'remote.relay.regionsDescription_web',
       ]) {
         const resolved = lookup(locale, key)
         expect(resolved, `missing locale key "${key}"`).not.toBe(key)

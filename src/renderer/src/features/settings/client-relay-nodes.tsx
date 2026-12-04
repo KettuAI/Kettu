@@ -92,7 +92,8 @@ export function ClientRelayNodesSummary({
   const activeNode = summary.activeNode
   const activeRegion = activeNode ? officialRegionLabel(t, i18n.language, activeNode) : null
   const tier = activeNode ? relayLatencyTier(activeNode.rtt) : null
-  const measuredMs = tier !== null && activeNode?.rtt != null ? Math.round(activeNode.rtt) || 0 : null
+  const measuredMs =
+    tier !== null && activeNode?.rtt != null ? Math.round(activeNode.rtt) || 0 : null
 
   return (
     <>
@@ -127,7 +128,7 @@ export function ClientRelayNodesSummary({
             </>
           }
         >
-          <ItemLine>{t('hosts.relayNodes.description')}</ItemLine>
+          <ItemLine wrap>{t('hosts.relayNodes.description')}</ItemLine>
         </Thing>
         <span className="k-relay-summary-end">
           {onMeasure && <ClientRelayNodesMeasureButton onMeasure={onMeasure} />}
@@ -277,9 +278,7 @@ export function ClientRelayNodesCard({
                 <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
                   {selected && <Icon icon={Tick02Icon} size={11} />}
                 </span>
-                <span className="k-list__name">
-                  {officialRegionLabel(t, i18n.language, node)}
-                </span>
+                <span className="k-list__name">{officialRegionLabel(t, i18n.language, node)}</span>
                 <ClientNodePill inUse={node.inUse} rtt={node.rtt} />
               </button>
             </li>

@@ -212,7 +212,7 @@ export function RelayRegions() {
   )
 }
 
-function RegionPill({ relay }: { relay: RelayRegionStatus }) {
+export function RegionPill({ relay }: { relay: RelayRegionStatus }) {
   const { t } = useTranslation('settings')
   const { connection } = relay
   const tier = relayLatencyTier(relay.rtt)

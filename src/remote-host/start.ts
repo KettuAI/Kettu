@@ -230,6 +230,14 @@ export function startRemoteHost(
   let regions: RemoteRegions | null = null
   // What serves devices now, for the regions to reach.
   let live: Serving | null = null
+  // Serialized snapshot last sent in `remote-host:hosts`, to skip no-op relay-node broadcasts.
+  let lastRelayNodesKey = ''
+  /** Pushes an updated client relay-node snapshot when shared official relay RTTs changed. */
+  const notifyRelayNodes = (force = false): void => {
+    if (!client) return
+    if (!force && JSON.stringify(client.relayNodes()) === lastRelayNodesKey) return
+    client.relayNodesChanged()
+  }
   // The push gateway, what waits for the user now and whether they are at the desktop app, which
   // a server starting later begins with.
   let pushUrl = PUSH_URL
@@ -489,7 +497,10 @@ export function startRemoteHost(
           discovery.on
             ? hostProfile(staticKey.publicKey, server.options.host.name, platform)
             : null,
-        changed,
+        changed: () => {
+          changed()
+          notifyRelayNodes()
+        },
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => regions?.hostConnected(region, ok),
@@ -498,6 +509,7 @@ export function startRemoteHost(
         legsChanged: () => {
           changed()
           server.regionsChanged()
+          notifyRelayNodes()
         },
         log,
       })
@@ -648,6 +660,7 @@ export function startRemoteHost(
         applyDiscovery(current)
         current.server.ownRelayChanged()
         current.server.options.changed()
+        notifyRelayNodes()
       })
       .catch((error: unknown) => log('error', `Cannot move the relay: ${(error as Error).message}`))
     return relayMoves
@@ -688,6 +701,7 @@ export function startRemoteHost(
     current.direct.stop()
     current.loopback?.stop()
     await current.server.stop(reason)
+    notifyRelayNodes()
     return null
   }
 
@@ -721,10 +735,12 @@ export function startRemoteHost(
         : {}),
       changed: () => {
         if (ready) {
+          const relayNodes = started.relayNodes()
+          lastRelayNodesKey = JSON.stringify(relayNodes)
           send({
             type: 'remote-host:hosts',
             hosts: started.list(),
-            relayNodes: started.relayNodes(),
+            relayNodes,
           })
         }
       },
@@ -765,10 +781,12 @@ export function startRemoteHost(
     started.start()
     const report = (): void => {
       ready = true
+      const relayNodes = started.relayNodes()
+      lastRelayNodesKey = JSON.stringify(relayNodes)
       send({
         type: 'remote-host:hosts',
         hosts: started.list(),
-        relayNodes: started.relayNodes(),
+        relayNodes,
       })
     }
     return { client: started, report }
@@ -859,8 +877,16 @@ export function startRemoteHost(
         selectedRegions: relayRegions,
         relayPreference,
         hostLegRtt: (url) =>
-          live?.relay.current?.legs().find((leg) => leg.url === url)?.hostRtt ?? null,
-        statusChanged: () => live?.server.options.changed(),
+          relayEnabled && relayCredential()
+            ? (live?.relay.current?.legs().find((leg) => leg.url === url)?.hostRtt ?? null)
+            : null,
+        measureHostLegs: async () => {
+          if (relayEnabled && relayCredential()) await live?.relay.current?.measure()
+        },
+        statusChanged: () => {
+          live?.server.options.changed()
+          notifyRelayNodes()
+        },
         log,
       })
     } catch (error) {
@@ -1078,6 +1104,7 @@ export function startRemoteHost(
         const started = withRunning(async () => {
           try {
             await regions?.measureNow()
+            notifyRelayNodes(true)
           } finally {
             done()
           }

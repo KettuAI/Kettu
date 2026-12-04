@@ -335,8 +335,8 @@ export function ItemRow({
 }
 
 /** A line under an item row's name, in the quiet small role. */
-export function ItemLine({ children }: { children: ReactNode }) {
-  return <small>{children}</small>
+export function ItemLine({ children, wrap }: { children: ReactNode; wrap?: boolean }) {
+  return <small data-wrap={wrap ? '' : undefined}>{children}</small>
 }
 
 /**

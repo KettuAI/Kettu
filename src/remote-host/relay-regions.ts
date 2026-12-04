@@ -115,6 +115,8 @@ export interface RemoteRegionsOptions {
   relayPreference?: string
   /** Live host-to-region RTT from an active control socket, when available. */
   hostLegRtt?(url: string): number | null
+  /** Forces a fresh RTT probe on active host control sockets during manual speed tests. */
+  measureHostLegs?(): Promise<void>
   /** Measured RTTs or available regions changed, so the host's status report should refresh. */
   statusChanged?(): void
   log: LogFn
@@ -458,15 +460,25 @@ export class RemoteRegions {
       seen.add(own.url)
       targets.push({ id: 'own', url: own.url, ...(own.pin ? { pin: own.pin } : {}) })
     }
-    if (targets.length === 0) return
-    await this.times.measure(targets, true)
+    if (targets.length === 0) {
+      if (this.running) {
+        await this.options.measureHostLegs?.()
+        this.replan()
+        this.options.statusChanged?.()
+      }
+      return
+    }
+    await Promise.all([
+      this.times.measure(targets, true),
+      this.running ? (this.options.measureHostLegs?.() ?? Promise.resolve()) : Promise.resolve(),
+    ])
     if (this.running) {
       this.replan()
       this.options.statusChanged?.()
     }
   }
 
-  /** All selectable official relay regions with device-measured RTTs. */
+  /** All selectable official relay regions with unified RTTs matching host region status. */
   officialNodes(): {
     id: string
     url: string
@@ -477,9 +489,7 @@ export class RemoteRegions {
     if (!this.running) return []
     const own = this.source.list
     if (!own) {
-      return [
-        { id: 'main', url: this.options.main, rtt: this.times.rtt({ url: this.options.main }) },
-      ]
+      return [{ id: 'main', url: this.options.main, rtt: this.hostRtt({ url: this.options.main }) }]
     }
     const result: {
       id: string
@@ -494,7 +504,7 @@ export class RemoteRegions {
       url: this.options.main,
       ...(listedMain?.name !== undefined ? { name: listedMain.name } : {}),
       ...(listedMain?.names ? { names: listedMain.names } : {}),
-      rtt: this.times.rtt({ url: this.options.main }),
+      rtt: this.hostRtt({ url: this.options.main }),
     })
     for (const region of own.regions) {
       if (region.state !== 'active' || region.url === this.options.main) continue
@@ -504,7 +514,7 @@ export class RemoteRegions {
         url: region.url,
         name: region.name,
         ...(region.names ? { names: region.names } : {}),
-        rtt: this.times.rtt(region),
+        rtt: this.hostRtt(region),
       })
     }
     return result
@@ -530,7 +540,10 @@ export class RemoteRegions {
     }
     const targets = this.measurableRegions()
     const toProbe = targets.length > 0 ? targets : [{ id: 'main', url: this.options.main }]
-    await this.times.measure(toProbe, true)
+    await Promise.all([
+      this.times.measure(toProbe, true),
+      this.options.measureHostLegs?.() ?? Promise.resolve(),
+    ])
     this.replan()
     this.options.statusChanged?.()
   }
@@ -549,8 +562,18 @@ export class RemoteRegions {
   ): RelayRegionStatus[] {
     const connectedByUrl = new Map(connected.map((entry) => [entry.url, entry]))
     const legRttByUrl = new Map(legs.map((leg) => [leg.url, leg.hostRtt]))
-    const rttOf = (url: string, status?: RelayStatus): number | null =>
-      legRttByUrl.get(url) ?? status?.rtt ?? this.times.rtt({ url })
+    const rttOf = (url: string, status?: RelayStatus): number | null => {
+      const live = legRttByUrl.get(url)
+      if (live !== undefined && live !== null) return live
+      if (
+        status?.connection.state === 'connected' &&
+        status.rtt !== undefined &&
+        status.rtt !== null
+      ) {
+        return status.rtt
+      }
+      return this.hostRtt({ url })
+    }
 
     const own = this.source.list
     if (!own) {
