@@ -1,6 +1,8 @@
 // Maths in a reply beyond remark-math's `$$`: `\[...\]` on lines of their own, a single `$` by
 // Pandoc's rule, and `\(...\)` or `\[...\]` within a line.
 
+import { BLOCKQUOTE_FENCE, closesFence, openingFence } from './code-fence'
+
 /** A micromark character code: a character, a line ending (-5 to -3), a tab (-2, -1) or the end. */
 type Code = number | null
 type State = (code: Code) => State | undefined
@@ -187,7 +189,6 @@ export function replyMath(this: { data(): object }) {
   })
 }
 
-const FENCE = /^(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})/
 // A `\[` that starts a line, after any quote markers and a list item's marker.
 const OPEN = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d{1,9}[.)])[ \t]+)?\\\[/
 const LIST_ITEM = /^(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/
@@ -259,21 +260,15 @@ function scanBracketMath(
     if (fence !== null) {
       tailOut += line
       consumed += line.length
-      const close = FENCE.exec(body)
-      if (
-        close &&
-        close[1]![0] === fence[0] &&
-        close[1]!.length >= fence.length &&
-        body.slice(close[0].length).trim() === ''
-      ) {
+      if (closesFence(body, fence, BLOCKQUOTE_FENCE)) {
         fence = null
       }
       if (canSettle && line.endsWith('\n')) settle()
       continue
     }
-    const fenceOpen = FENCE.exec(body)
-    if (fenceOpen) {
-      fence = fenceOpen[1]!
+    const fenceOpen = openingFence(body, BLOCKQUOTE_FENCE)
+    if (fenceOpen !== null) {
+      fence = fenceOpen
       tailOut += line
       consumed += line.length
       blankBefore = false

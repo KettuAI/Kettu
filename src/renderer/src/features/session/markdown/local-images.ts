@@ -1,6 +1,7 @@
 // Images that name local files: their spaces before parsing, their URLs after.
 
 import { mediaKindOfName } from '@shared/media'
+import { closesFence, openingFence } from './code-fence'
 
 interface MdNode {
   type: string
@@ -52,7 +53,6 @@ function hasControlChar(text: string): boolean {
  */
 const LOCAL_IMAGE =
   /!\[([^\]\n]*)\]\(((?:\/(?!\/)|~[\\/]|\.{1,2}[\\/]|[a-z]:[\\/])[^()<>\n]*\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|mp3|wav|m4a|aac|ogg|oga|opus|flac|weba|mp4|m4v|webm|mov|mkv))\)/gi
-const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const INDENTED = /^(?: {4}|\t)/
 // Inside `<...>` a backslash before punctuation escapes it, which would eat a Windows separator.
 const ESCAPABLE = /\\(?=[!-/:-@[-`{-~])/g
@@ -94,20 +94,14 @@ export function spacedImages(markdown: string): string {
   for (const line of markdown.split(/(?<=\n)/)) {
     if (fence !== null) {
       out += line
-      const close = FENCE.exec(line)
-      const closes =
-        close !== null &&
-        close[1]![0] === fence[0] &&
-        close[1]!.length >= fence.length &&
-        line.slice(close[0].length).trim() === ''
-      if (closes) fence = null
+      if (closesFence(line, fence)) fence = null
       continue
     }
-    const open = FENCE.exec(line)
-    if (open || INDENTED.test(line)) {
+    const open = openingFence(line)
+    if (open !== null || INDENTED.test(line)) {
       out += outsideCodeSpans(prose) + line
       prose = ''
-      if (open) fence = open[1]!
+      if (open !== null) fence = open
       continue
     }
     prose += line
