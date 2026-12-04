@@ -384,9 +384,9 @@ export function foxFlatSvg(ground = 'light') {
   )
 }
 
-// The glyph: the icon's fox without its shadow, for the macOS menu bar and the Windows and Linux
-// trays, in one color whose opacity follows the drawing's luminance, so the parts stay apart by
-// their shading. The opacity is lifted a little so the cheeks and ear tips come out solid.
+// The glyph: the icon's fox without its shadow, in one color whose opacity follows the drawing's
+// luminance, so the parts stay apart by their shading; the trays use trayGlyphSvg below instead.
+// The opacity is lifted a little so the cheeks and ear tips come out solid.
 const GLYPH_SHADE = { slope: 1.25, intercept: -0.05 }
 // On a light ground the curve is inverted, so the drawing's brightest parts are the faintest ink and
 // the fox keeps its light, instead of the murky negative the dark ground's curve gives in black.
@@ -432,5 +432,59 @@ export function glyphSvg(framing = 'menubar', { size, color = '#000', ground = '
     `<mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="${GLYPH_CANVAS}" height="${GLYPH_CANVAS}">` +
     `<g transform="${transform}" filter="url(#shade)">${FOX}</g></mask>` +
     `<rect width="${GLYPH_CANVAS}" height="${GLYPH_CANVAS}" fill="${color}" mask="url(#glyph)"/></svg>\n`
+  )
+}
+
+// The tray's glyph: the same parts, each at one flat opacity, so every edge is a hard one and the
+// parts stay apart at 16 to 48 px, where the drawing's gradients read as blur. One map serves every
+// ground: a macOS template image is tinted for each menu bar, and Windows and Linux take it in black
+// or white.
+const TRAY_LEVELS = { forehead: 1, ear: 0.85, inner: 0.55, cheek: 0.62 }
+// The menu bar's fox is as wide as its canvas, the size of the system's own icons beside it.
+const MENU_BAR_FOX_WIDTH = 18
+
+/**
+ * The tray's glyph as SVG text, `size` px wide (the framing's side by default) in `color`, its top
+ * and left edges on whole pixels at that size.
+ */
+export function trayGlyphSvg(framing = 'menubar', { size, color = '#000' } = {}) {
+  if (!GLYPH_FRAMINGS.includes(framing)) throw new Error(`Unknown framing: ${framing}`)
+  const numbers = Object.values(SHAPES).flatMap((d) => d.match(/-?[\d.]+/g).map(Number))
+  const xs = numbers.filter((_, i) => i % 2 === 0)
+  const ys = numbers.filter((_, i) => i % 2 === 1)
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
+  const side =
+    framing === 'tray' ? GLYPH_WIDTH : framing === 'linux-tray' ? LINUX_TRAY_CANVAS : GLYPH_CANVAS
+  const m = (GLYPH_CANVAS - side) / 2
+  const px = size ?? side
+  const width = framing === 'menubar' ? MENU_BAR_FOX_WIDTH : GLYPH_WIDTH
+  const scale = width / (x1 - x0)
+  const c = GLYPH_CANVAS / 2
+  // Device pixels per canvas unit; the offsets move the fox's top left onto the pixel grid.
+  const unit = px / side
+  const top = (c - ((y1 - y0) * scale) / 2 - m) * unit
+  const left = (c - width / 2 - m) * unit
+  const dx = (Math.round(left) - left) / unit
+  const dy = (Math.round(top) - top) / unit
+  const transform = `translate(${+(c + dx).toFixed(6)} ${+(c + dy).toFixed(6)}) scale(${+scale.toFixed(6)}) translate(${-(x0 + x1) / 2} ${-(y0 + y1) / 2})`
+  // Opaque grays in a luminance mask, so a part drawn over another replaces it there.
+  const gray = (level) => {
+    const v = Math.round(level * 255)
+    return `rgb(${v},${v},${v})`
+  }
+  const parts = [
+    [SHAPES['ear-left'], TRAY_LEVELS.ear],
+    [EAR_INNER.left, TRAY_LEVELS.inner],
+    [SHAPES['ear-right'], TRAY_LEVELS.ear],
+    [EAR_INNER.right, TRAY_LEVELS.inner],
+    [SHAPES.forehead, TRAY_LEVELS.forehead],
+    [SHAPES['cheek-left'], TRAY_LEVELS.cheek],
+    [SHAPES['cheek-right'], TRAY_LEVELS.cheek],
+  ]
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="${m} ${m} ${side} ${side}">` +
+    `<mask id="glyph" maskUnits="userSpaceOnUse" x="${m}" y="${m}" width="${side}" height="${side}">` +
+    `<g transform="${transform}">${parts.map(([d, level]) => `<path d="${d}" fill="${gray(level)}"/>`).join('')}</g></mask>` +
+    `<rect x="${m}" y="${m}" width="${side}" height="${side}" fill="${color}" mask="url(#glyph)"/></svg>\n`
   )
 }

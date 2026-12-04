@@ -10,7 +10,6 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
-  systemPreferences,
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron'
@@ -30,13 +29,12 @@ const WINDOWS_SYSTEM_LIGHT_VALUE = 'SystemUsesLightTheme'
 const PREFERS_LIGHT = 2
 
 /**
- * Which of resources/tray's images the icon shows. On macOS it is a template image the system
- * tints for each menu bar; a template carries one opacity map, and the shading that reads right in
- * white turns a murky black, so the map follows the system appearance, the nearest guess at the
- * bar's color.
+ * Which of resources/tray's images the icon shows. On macOS it is one template image the system
+ * tints for each menu bar, whose ink follows the wallpaper rather than the appearance, so nothing
+ * there picks between images.
  */
 export function trayImageName(platform: NodeJS.Platform, white: boolean): string {
-  if (platform === 'darwin') return `tray-menubar-on-${white ? 'dark' : 'light'}.png`
+  if (platform === 'darwin') return 'tray-menubar.png'
   const name = `tray-${white ? 'white' : 'black'}`
   return platform === 'win32' ? `${name}.ico` : `${name}.png`
 }
@@ -191,8 +189,7 @@ interface SystemThemeHint {
 
 /**
  * Windows follows the taskbar's mode (`SystemUsesLightTheme`), falling back to Electron's system
- * UI hint when the registry cannot be read. Linux reads the XDG desktop portal scheme, and macOS
- * reads the system's appearance directly, since Kettu's own theme hides it from `nativeTheme`.
+ * UI hint when the registry cannot be read. Linux reads the XDG desktop portal scheme.
  */
 function whiteGlyph(platform: NodeJS.Platform, hint: SystemThemeHint = {}): boolean {
   if (platform === 'win32') {
@@ -204,8 +201,6 @@ function whiteGlyph(platform: NodeJS.Platform, hint: SystemThemeHint = {}): bool
   if (platform === 'linux') {
     return linuxTrayIsWhite(process.env['XDG_CURRENT_DESKTOP'], hint.linuxScheme ?? null)
   }
-  if (platform === 'darwin')
-    return systemPreferences.getUserDefault('AppleInterfaceStyle', 'string') === 'Dark'
   return false
 }
 
@@ -242,7 +237,7 @@ export class KettuTray {
   private counts: BusyCounts = { running: 0, waiting: 0 }
   private remote: Pick<RemoteStatus, 'state' | 'online' | 'relay'> = { state: 'off', online: [] }
   private white = false
-  // Read once each from disk, as the appearance switches between the two.
+  // Read once each from disk, as the taskbar's mode switches between black and white.
   private readonly images = new Map<string, Electron.NativeImage>()
   // Only the latest theme reading applies, since async OS queries can answer out of order.
   private reading = 0
@@ -263,16 +258,12 @@ export class KettuTray {
         if (event.altKey || event.ctrlKey || !this.deps.togglePanel?.(bounds)) this.popUpMenu()
       })
       this.tray.on('right-click', () => this.popUpMenu())
-      systemPreferences.subscribeNotification(
-        'AppleInterfaceThemeChangedNotification',
-        () => void this.readTheme(),
-      )
     } else if (this.platform === 'win32' || this.platform === 'linux') {
       this.tray.on('click', () => this.deps.open())
+      nativeTheme.on('updated', () => void this.readTheme())
+      void this.readTheme()
     }
     this.updateMenu()
-    nativeTheme.on('updated', () => void this.readTheme())
-    void this.readTheme()
   }
 
   setBusy(counts: BusyCounts): void {
