@@ -1,7 +1,9 @@
 import { useMemo, useState, type PointerEvent } from 'react'
+import { ArrowDown01Icon, ArrowUpRight01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
 import type { UsageScope } from '@shared/usage'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -30,6 +32,7 @@ type Grouping = 'model' | 'project' | 'agent' | 'type'
 
 /** Folded "other" slice color, kept neutral so it stays distinct from the top series hues. */
 const REST = 'var(--share-rest)'
+const REST_KEY = '\nrest'
 const DONUT = 92
 const DONUT_STROKE = 13
 /** The room between two of the donut's parts, along its ring. */
@@ -37,6 +40,8 @@ const DONUT_GAP = 1.5
 
 interface Line {
   key: string
+  /** Slice key this row highlights on the donut (top rows match themselves, rest rows map to REST_KEY). */
+  donutKey: string
   label: string
   /** A project's folder, a model's name in full. */
   title?: string
@@ -51,9 +56,9 @@ interface Line {
 }
 
 /**
- * The range by model, project, agent or kind of token: a donut of the five largest beside the
- * total, then a table of them, the rest folded into one line that lists them on hover. Hovering
- * a part or its line lights both.
+ * The range by model, project, agent or kind of token: a donut of the top slices beside the total,
+ * then a table of rows that defaults to the top 5 with an expand/collapse toggle for all items.
+ * Model, project and agent rows support hover drill-down hints and click-to-filter across the page.
  */
 export function BreakdownCard({
   summary,
@@ -63,6 +68,12 @@ export function BreakdownCard({
   scope,
   kind,
   defaultGrouping = 'model',
+  defaultExpanded = false,
+  selectedModel = null,
+  selectedProject = null,
+  onDrillModel,
+  onDrillProject,
+  onDrillAgent,
   className,
 }: {
   summary: PageData['summary']
@@ -73,6 +84,12 @@ export function BreakdownCard({
   scope: UsageScope
   kind: MetricKind
   defaultGrouping?: Grouping
+  defaultExpanded?: boolean
+  selectedModel?: string | null
+  selectedProject?: string | null
+  onDrillModel?: (model: string | null) => void
+  onDrillProject?: (project: string | null) => void
+  onDrillAgent?: (agent: AgentFilter) => void
   className?: string
 }) {
   const { t } = useTranslation('usage')
@@ -82,20 +99,27 @@ export function BreakdownCard({
     agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
   const [chosen, setGrouping] = useState<Grouping>(defaultGrouping)
   const grouping = groupings.includes(chosen) ? chosen : 'model'
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [hover, setHover] = useState<{ key: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
   const formatCount = (value: number) => tokens(value, tokenUnit)
   const format = kind === 'cost' && grouping !== 'type' ? usd : formatCount
 
-  const { lines, all } = useMemo((): { lines: Line[]; all: number } => {
+  const { donutLines, allLines, canExpand, all } = useMemo((): {
+    donutLines: Line[]
+    allLines: Line[]
+    canExpand: boolean
+    all: number
+  } => {
     if (grouping === 'type') {
-      const kinds = COMPOSITION.filter((part) => facts.parts[part] > 0).map((part) => ({
+      const kinds: Line[] = COMPOSITION.filter((part) => facts.parts[part] > 0).map((part) => ({
         key: part,
+        donutKey: part,
         label: t(`parts.${part}`),
         color: PART_COLOR[part],
         value: facts.parts[part],
       }))
-      return { lines: kinds, all: kinds.length }
+      return { donutLines: kinds, allLines: kinds, canExpand: false, all: kinds.length }
     }
     const rowsOf = (m: Metric) =>
       grouping === 'model'
@@ -118,8 +142,10 @@ export function BreakdownCard({
           ? (row.name ?? t('breakdown.noProject'))
           : (row.name ?? t('breakdown.unknownModel'))
     const folded = foldRows(rows)
-    const out: Line[] = folded.rows.map((row, i) => ({
+    const hasRest = folded.rest !== null
+    const toLine = (row: BreakdownRow, i: number, inRest: boolean): Line => ({
       key: row.key,
+      donutKey: inRest ? REST_KEY : row.key,
       label: nameOf(row),
       title:
         grouping === 'project'
@@ -128,16 +154,20 @@ export function BreakdownCard({
             ? (row.name ?? undefined)
             : undefined,
       mono: grouping === 'model' && row.name !== null,
-      color: grouping === 'agent' ? color(row.key as AgentId) : seriesColor(i),
+      color: grouping === 'agent' ? color(row.key as AgentId) : inRest ? REST : seriesColor(i),
       value: row.value,
       side: sides.get(row.key) ?? null,
-    }))
+    })
+
+    const top: Line[] = folded.rows.map((row, i) => toLine(row, i, false))
+    const full: Line[] = rows.map((row, i) => toLine(row, i, hasRest && i >= BREAKDOWN_ROWS))
     if (folded.rest) {
       const others = rows.slice(BREAKDOWN_ROWS)
       const sideValues = others.map((row) => sides.get(row.key) ?? null)
       const priced = sideValues.filter((value): value is number => value !== null)
-      out.push({
-        key: '\nrest',
+      top.push({
+        key: REST_KEY,
+        donutKey: REST_KEY,
         label: t(`breakdown.others.${grouping}`, { count: folded.rest.count }),
         color: REST,
         value: folded.rest.value,
@@ -145,13 +175,43 @@ export function BreakdownCard({
         folded: others.map((row) => nameOf(row)),
       })
     }
-    return { lines: out, all: rows.length }
+    return { donutLines: top, allLines: full, canExpand: hasRest, all: rows.length }
   }, [grouping, summary, agent, metric, scope, facts.parts, color, t])
 
-  const total = lines.reduce((sum, line) => sum + (line.value ?? 0), 0)
+  const showAll = expanded && canExpand
+  const tableLines = showAll ? allLines : donutLines
+  const total = donutLines.reduce((sum, line) => sum + (line.value ?? 0), 0)
   const noSplit = grouping === 'type' && counted
   const cache = fromCache(facts.parts)
   const tokensTotal = facts.tokens
+
+  const donutActive =
+    hover === null
+      ? null
+      : (tableLines.find((line) => line.key === hover.key)?.donutKey ?? hover.key)
+
+  const handleGroupingChange = (next: Grouping) => {
+    setGrouping(next)
+    setExpanded(false)
+    setHover(null)
+  }
+
+  const drillActionFor = (line: Line): { selected: boolean; run: () => void } | null => {
+    if (line.folded) return null
+    if (grouping === 'model' && onDrillModel) {
+      const selected = selectedModel === line.key
+      return { selected, run: () => onDrillModel(selected ? null : line.key) }
+    }
+    if (grouping === 'project' && onDrillProject) {
+      const selected = selectedProject === line.key
+      return { selected, run: () => onDrillProject(selected ? null : line.key) }
+    }
+    if (grouping === 'agent' && onDrillAgent) {
+      const selected = agent === line.key
+      return { selected, run: () => onDrillAgent(selected ? 'all' : (line.key as AgentId)) }
+    }
+    return null
+  }
 
   return (
     <section className={`k-u-card k-u-bd ${className ?? ''}`} aria-labelledby="breakdown-title">
@@ -163,7 +223,7 @@ export function BreakdownCard({
           size="sm"
           className="ml-auto"
           value={grouping}
-          onChange={setGrouping}
+          onChange={handleGroupingChange}
           options={groupings.map((id) => ({ value: id, label: t(`breakdown.groups.${id}`) }))}
         />
       </header>
@@ -177,9 +237,9 @@ export function BreakdownCard({
         <div className="k-u-bd__body" onPointerLeave={() => setHover(null)}>
           <div className="k-u-bd__top">
             <Donut
-              lines={lines}
+              lines={donutLines}
               total={total}
-              active={hover?.key ?? null}
+              active={donutActive}
               onPoint={(key, at) => setHover(key === null ? null : { key, at })}
             />
             <div className="k-u-bd__sum">
@@ -224,88 +284,187 @@ export function BreakdownCard({
               </span>
             </div>
           </div>
-          <table className="k-u-bd__table" data-cols={grouping === 'type' ? 3 : 4}>
-            <thead>
-              <tr>
-                <th scope="col">{t(`breakdown.groups.${grouping}`)}</th>
-                <th scope="col">{t(`metrics.${grouping === 'type' ? 'tokens' : kind}`)}</th>
-                {grouping !== 'type' && (
-                  <th scope="col">{t(kind === 'cost' ? 'metrics.tokens' : 'metrics.cost')}</th>
-                )}
-                <th scope="col">{t('breakdown.share')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map((line) => {
-                const row = (
-                  <tr
-                    key={line.key}
-                    data-on={hover?.key === line.key || undefined}
-                    data-dim={(hover !== null && hover.key !== line.key) || undefined}
-                    onPointerEnter={() => setHover({ key: line.key, at: null })}
-                  >
-                    <th scope="row" title={line.title}>
-                      <i style={{ background: line.color }} />
-                      <span
-                        data-mono={line.mono || undefined}
-                        data-rest={!!line.folded || undefined}
-                      >
-                        {line.label}
-                      </span>
-                    </th>
-                    <td
-                      className="k-num"
-                      title={
-                        line.value !== null && (grouping === 'type' || kind !== 'cost')
-                          ? exactCount(line.value)
-                          : undefined
-                      }
+          <div className="k-u-bd__scroll" data-expanded={showAll || undefined}>
+            <table className="k-u-bd__table" data-cols={grouping === 'type' ? 3 : 4}>
+              <thead>
+                <tr>
+                  <th scope="col">{t(`breakdown.groups.${grouping}`)}</th>
+                  <th scope="col">{t(`metrics.${grouping === 'type' ? 'tokens' : kind}`)}</th>
+                  {grouping !== 'type' && (
+                    <th scope="col">{t(kind === 'cost' ? 'metrics.tokens' : 'metrics.cost')}</th>
+                  )}
+                  <th scope="col">{t('breakdown.share')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tableLines.map((line) => {
+                  const drill = drillActionFor(line)
+                  const clickable = drill !== null || Boolean(line.folded)
+                  const selected = drill?.selected ?? false
+                  const fromDonut = hover !== null && hover.at !== null
+                  const rowActive =
+                    hover !== null &&
+                    (fromDonut ? line.donutKey === hover.key : line.key === hover.key)
+                  const rowDim = hover !== null && !rowActive
+                  const onRowClick = drill
+                    ? drill.run
+                    : line.folded
+                      ? () => {
+                          setExpanded(true)
+                          setHover(null)
+                        }
+                      : undefined
+                  const row = (
+                    <tr
+                      key={line.key}
+                      data-on={rowActive || undefined}
+                      data-dim={rowDim || undefined}
+                      data-clickable={clickable || undefined}
+                      data-selected={selected || undefined}
+                      onPointerEnter={() => setHover({ key: line.key, at: null })}
+                      onClick={onRowClick}
                     >
-                      {line.value === null ? t('noPrice') : format(line.value)}
-                    </td>
-                    {grouping !== 'type' && (
+                      <th scope="row" title={clickable ? undefined : line.title}>
+                        {drill ? (
+                          <button
+                            type="button"
+                            className="k-u-bd__row-btn"
+                            title={line.title}
+                            aria-pressed={selected}
+                            aria-label={
+                              selected
+                                ? t('breakdown.drillClearAction', { name: line.label })
+                                : t('breakdown.drillAction', { name: line.label })
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              drill.run()
+                            }}
+                          >
+                            <i style={{ background: line.color }} />
+                            <span className="k-u-bd__label" data-mono={line.mono || undefined}>
+                              {line.label}
+                            </span>
+                            <span
+                              aria-hidden
+                              className="k-u-bd__drill"
+                              data-selected={selected || undefined}
+                            >
+                              {selected ? (
+                                <>
+                                  <span className="k-u-bd__drill-state">
+                                    {t('breakdown.filtered')}
+                                  </span>
+                                  <span className="k-u-bd__drill-hover">
+                                    {t('breakdown.drillClear')}
+                                  </span>
+                                  <Icon icon={Cancel01Icon} size={11} />
+                                </>
+                              ) : (
+                                <>
+                                  <span>{t('breakdown.drillDown')}</span>
+                                  <Icon icon={ArrowUpRight01Icon} size={11} />
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        ) : line.folded ? (
+                          <button
+                            type="button"
+                            className="k-u-bd__row-btn k-u-bd__row-btn--rest"
+                            aria-label={t('breakdown.expandAll', { count: all })}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setExpanded(true)
+                              setHover(null)
+                            }}
+                          >
+                            <i style={{ background: line.color }} />
+                            <span className="k-u-bd__label" data-rest="">
+                              {line.label}
+                            </span>
+                          </button>
+                        ) : (
+                          <>
+                            <i style={{ background: line.color }} />
+                            <span data-mono={line.mono || undefined}>{line.label}</span>
+                          </>
+                        )}
+                      </th>
                       <td
                         className="k-num"
-                        data-faint=""
                         title={
-                          line.side != null && kind === 'cost' ? exactCount(line.side) : undefined
+                          line.value !== null && (grouping === 'type' || kind !== 'cost')
+                            ? exactCount(line.value)
+                            : undefined
                         }
                       >
-                        {line.side == null
-                          ? t('noPrice')
-                          : kind === 'cost'
-                            ? formatCount(line.side)
-                            : usd(line.side)}
+                        {line.value === null ? t('noPrice') : format(line.value)}
                       </td>
-                    )}
-                    <td className="k-num" data-faint="">
-                      {line.value === null ? '—' : shareWhole(line.value / total)}
-                    </td>
-                  </tr>
-                )
-                return line.folded ? (
-                  <Tooltip key={line.key}>
-                    <TooltipTrigger render={row} />
-                    <TooltipContent className="max-w-72 flex-col items-start">
-                      {line.folded.slice(0, 12).map((name) => (
-                        <span key={name}>{name}</span>
-                      ))}
-                      {line.folded.length > 12 &&
-                        t('breakdown.andMore', { count: line.folded.length - 12 })}
-                    </TooltipContent>
-                  </Tooltip>
-                ) : (
-                  row
-                )
-              })}
-            </tbody>
-          </table>
+                      {grouping !== 'type' && (
+                        <td
+                          className="k-num"
+                          data-faint=""
+                          title={
+                            line.side != null && kind === 'cost' ? exactCount(line.side) : undefined
+                          }
+                        >
+                          {line.side == null
+                            ? t('noPrice')
+                            : kind === 'cost'
+                              ? formatCount(line.side)
+                              : usd(line.side)}
+                        </td>
+                      )}
+                      <td className="k-num" data-faint="">
+                        {line.value === null ? '—' : shareWhole(line.value / total)}
+                      </td>
+                    </tr>
+                  )
+                  return line.folded ? (
+                    <Tooltip key={line.key}>
+                      <TooltipTrigger render={row} />
+                      <TooltipContent className="max-w-72 flex-col items-start">
+                        {line.folded.slice(0, 12).map((name, index) => (
+                          <span key={`${index}-${name}`}>{name}</span>
+                        ))}
+                        {line.folded.length > 12 &&
+                          t('breakdown.andMore', { count: line.folded.length - 12 })}
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    row
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          {canExpand && (
+            <button
+              type="button"
+              className="k-u-bd__toggle"
+              aria-expanded={showAll}
+              onClick={() => {
+                setExpanded((open) => !open)
+                setHover(null)
+              }}
+            >
+              <span>
+                {showAll
+                  ? t('breakdown.collapseTop', { count: BREAKDOWN_ROWS })
+                  : t('breakdown.expandAll', { count: all })}
+              </span>
+              <span className="k-u-bd__toggle-icon" aria-hidden="true">
+                <Icon icon={ArrowDown01Icon} size={13} />
+              </span>
+            </button>
+          )}
         </div>
       )}
       <ChartTip at={hover?.at ?? null}>
         {hover?.at &&
           (() => {
-            const line = lines.find((l) => l.key === hover.key)
+            const line = donutLines.find((l) => l.key === hover.key)
             if (!line) return null
             return (
               <TipRow

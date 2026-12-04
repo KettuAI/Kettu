@@ -597,6 +597,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), name)
         return true
       },
+      exportUsage: async (name, format, content) => {
+        const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
+        downloadFile(new Blob([content], { type: mime }), `${safeName(name, 'usage')}.${format}`)
+        return true
+      },
     },
     // Paired devices can see debug mode and restart normally, but never turn debug mode on.
     debug: {

@@ -351,6 +351,11 @@ export interface IpcInvokeContract {
   'dialog:choose-shell': { args: []; result: string | null }
   // `title`: the session's, which names the file; the path written, false when cancelled.
   'dialog:export-conversation': { args: [title: string, markdown: string]; result: string | false }
+  // `name`: suggested file stem; `format`: csv or json; the path written, false when cancelled.
+  'dialog:export-usage': {
+    args: [name: string, format: 'csv' | 'json', content: string]
+    result: string | false
+  }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -1162,6 +1167,11 @@ export interface KettuApi {
      * written, true where a browser saved it, or false when the user cancelled.
      */
     exportConversation(title: string, markdown: string): Promise<string | boolean>
+    /**
+     * Asks where to save a usage export as CSV or JSON. The path written, true where a browser
+     * downloaded it, or false when the user cancelled.
+     */
+    exportUsage(name: string, format: 'csv' | 'json', content: string): Promise<string | boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {

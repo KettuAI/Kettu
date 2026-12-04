@@ -120,6 +120,7 @@ import { saveCapture } from './device-captures'
 import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { exportUsageFile } from './usage-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
 import { isComputerOverlay, isOverlay, isPanel } from './window'
@@ -693,6 +694,10 @@ export function registerIpcHandlers({
 
   handle('dialog:export-conversation', 2, ({ window }, title, markdown) =>
     exportConversationFile(window, title, markdown),
+  )
+
+  handle('dialog:export-usage', 3, ({ window }, name, format, content) =>
+    exportUsageFile(window, name, format, content),
   )
 
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {

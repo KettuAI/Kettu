@@ -37,14 +37,18 @@ export interface UsageFilters {
   agent: AgentFilter
   range: RangeChoice
   scope: UsageScope
+  /** Selected model id ('' for unknown model), or null for all models. */
+  model: string | null
+  /** Selected project path ('' for no project / scratch), or null for all projects. */
+  project: string | null
 }
 
 /** The page's figures, with the days they were read for. */
 export interface UsagePage {
   /** The hosts they were read for, as `usageKey` names them. */
   key: string
-  /** The range and source they were read for; others are chosen while newer figures load. */
-  filters: Pick<UsageFilters, 'range' | 'scope'>
+  /** The range, source and drill-down filters they were read for. */
+  filters: Pick<UsageFilters, 'range' | 'scope' | 'model' | 'project'>
   /** The `figures` generation of the range and source they were read for. */
   generation: number
   today: number
@@ -89,6 +93,8 @@ export const DEFAULT_FILTERS: UsageFilters = {
   agent: 'all',
   range: { kind: '1' },
   scope: 'computer',
+  model: null,
+  project: null,
 }
 
 export const useUsageStore = create<UsageStore>()(() => ({
@@ -235,7 +241,11 @@ export function setUsageFilters(patch: Partial<UsageFilters>): void {
   const { filters: before, generations } = useUsageStore.getState()
   const filters = { ...before, ...patch }
   // The agent filter is applied to the figures already read.
-  const read = filters.range !== before.range || filters.scope !== before.scope
+  const read =
+    filters.range !== before.range ||
+    filters.scope !== before.scope ||
+    filters.model !== before.model ||
+    filters.project !== before.project
   useUsageStore.setState({
     filters,
     generations: {
@@ -308,7 +318,14 @@ export async function loadUsagePage(): Promise<void> {
                 await hostAt(
                   hostId,
                   'usage.summary',
-                  summaryParams(span, filters.scope, boundaries, byHour ? clock : null),
+                  summaryParams(
+                    span,
+                    filters.scope,
+                    boundaries,
+                    byHour ? clock : null,
+                    filters.model,
+                    filters.project,
+                  ),
                 ),
               ] as const,
           ),
@@ -331,7 +348,12 @@ export async function loadUsagePage(): Promise<void> {
       if (id !== request) return
       const next: UsagePage = {
         key,
-        filters: { range: filters.range, scope: filters.scope },
+        filters: {
+          range: filters.range,
+          scope: filters.scope,
+          model: filters.model,
+          project: filters.project,
+        },
         generation: generations.figures,
         today,
         firstDay,
@@ -374,6 +396,8 @@ function summaryParams(
   scope: UsageScope,
   dayStarts: number[],
   clock: DayRange | null,
+  model: string | null,
+  project: string | null,
 ) {
   return {
     dayStarts,
@@ -381,6 +405,8 @@ function summaryParams(
     to: range.to,
     scope,
     ...(clock && { clock: { ...clock, zones: clockZones(clock.from, clock.to) } }),
+    ...(model !== null && { model }),
+    ...(project !== null && { project }),
   }
 }
 
@@ -401,7 +427,18 @@ async function readHostPart(hostId: string | null): Promise<void> {
     if (compare.range.to !== page.compare.range.to) return readPage()
   }
   const ask = (dayStarts: number[], clock: DayRange | null, span = page.range) =>
-    hostAt(hostId, 'usage.summary', summaryParams(span, page.filters.scope, dayStarts, clock))
+    hostAt(
+      hostId,
+      'usage.summary',
+      summaryParams(
+        span,
+        page.filters.scope,
+        dayStarts,
+        clock,
+        page.filters.model,
+        page.filters.project,
+      ),
+    )
   const sameTime = page.compare.kind === 'sameTime' ? page.compare.range : null
   let summary: UsageSummary | null = null
   let hours: UsageSummary | null = null

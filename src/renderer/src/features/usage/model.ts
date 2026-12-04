@@ -705,6 +705,113 @@ export function projectRows(
   return ranked(rows)
 }
 
+/** Full un-folded breakdown row with complete token and cost figures for exports. */
+export interface DetailedBreakdownRow {
+  key: string
+  /** Model id or project basename; null for unknown model, no project, or agent rows. */
+  name: string | null
+  /** Full folder path for projects; null otherwise. */
+  path: string | null
+  /** Agents with usage in the row, ordered by tokens descending. */
+  agents: AgentId[]
+  tokens: number
+  value: number | null
+  parts: TokenParts
+}
+
+interface DetailedRowSum extends Omit<DetailedBreakdownRow, 'agents'> {
+  byAgent: Map<AgentId, number>
+}
+
+function addDetailedRow(
+  rows: Map<string, DetailedRowSum>,
+  key: string,
+  name: string | null,
+  path: string | null,
+  row: TokenParts & { agentId: AgentId },
+  metric: Metric,
+  scope: UsageScope,
+): void {
+  const sum = rows.get(key) ?? {
+    key,
+    name,
+    path,
+    byAgent: new Map(),
+    tokens: 0,
+    value: metricKind(metric, scope) === 'cost' ? null : 0,
+    parts: { ...ZERO },
+  }
+  const tokens = partsTotal(row)
+  sum.tokens += tokens
+  if (tokens > 0) sum.byAgent.set(row.agentId, (sum.byAgent.get(row.agentId) ?? 0) + tokens)
+  addInto(sum.parts, row)
+  sum.value = metricValue(sum.parts, metric, scope)
+  rows.set(key, sum)
+}
+
+function rankDetailed(rows: Map<string, DetailedRowSum>): DetailedBreakdownRow[] {
+  return [...rows.values()]
+    .filter((row) => row.tokens > 0)
+    .sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || b.tokens - a.tokens)
+    .map(({ byAgent, ...row }) => ({
+      ...row,
+      agents: [...byAgent.keys()].sort((a, b) => byAgent.get(b)! - byAgent.get(a)!),
+    }))
+}
+
+export function detailedModelRows(
+  summary: Pick<UsageSummary, 'models'>,
+  agent: AgentFilter,
+  metric: Metric = 'tokens',
+  scope: UsageScope = 'computer',
+): DetailedBreakdownRow[] {
+  const rows = new Map<string, DetailedRowSum>()
+  for (const row of summary.models) {
+    if (agent !== 'all' && row.agentId !== agent) continue
+    addDetailedRow(rows, row.model, row.model || null, null, row, metric, scope)
+  }
+  return rankDetailed(rows)
+}
+
+export function detailedProjectRows(
+  summary: Pick<UsageSummary, 'projects'>,
+  agent: AgentFilter,
+  basename: (path: string) => string,
+  metric: Metric = 'tokens',
+  scope: UsageScope = 'computer',
+): DetailedBreakdownRow[] {
+  const rows = new Map<string, DetailedRowSum>()
+  for (const row of summary.projects) {
+    if (agent !== 'all' && row.agentId !== agent) continue
+    const named = row.project !== null && !row.scratch
+    const key = named ? row.project! : ''
+    addDetailedRow(
+      rows,
+      key,
+      named ? basename(row.project!) : null,
+      named ? row.project : null,
+      row,
+      metric,
+      scope,
+    )
+  }
+  return rankDetailed(rows)
+}
+
+export function detailedAgentRows(
+  summary: Pick<UsageSummary, 'models'>,
+  agent: AgentFilter,
+  metric: Metric = 'tokens',
+  scope: UsageScope = 'computer',
+): DetailedBreakdownRow[] {
+  const rows = new Map<string, DetailedRowSum>()
+  for (const row of summary.models) {
+    if (agent !== 'all' && row.agentId !== agent) continue
+    addDetailedRow(rows, row.agentId, null, null, row, metric, scope)
+  }
+  return rankDetailed(rows)
+}
+
 export interface Preset {
   id: 'yesterday' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'thisYear'
   /** Local day starts, both ends included. */

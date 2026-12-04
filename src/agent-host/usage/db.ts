@@ -314,6 +314,14 @@ export type DbSummary = Omit<UsageSummary, 'sources' | 'first' | 'agents' | 'pro
   projects: Omit<UsageSummary['projects'][number], 'scratch'>[]
 }
 
+/** Optional drill-down filters applied by `UsageDb.summary`. */
+export interface DbSummaryFilter {
+  /** Exact model id, or '' for rows without a model. */
+  model?: string
+  /** Raw `buckets.project` values to include ('' stands for no project). */
+  projects?: readonly string[]
+}
+
 /** What one agent's rows from one source hold, for Settings and the page's first day. */
 export interface SourceStats {
   agentId: AgentId
@@ -391,6 +399,11 @@ const SUMS = `
   SUM(CASE WHEN ${PRICED} THEN b.cache_read * (${INPUT_PRICE} - ${READ_PRICE}) ELSE 0 END)
     AS cache_saved`
 
+const FILTER_WHERE = `
+  WHERE b.quarter >= ? AND b.quarter < ?
+    AND (? IS NULL OR b.model = ?)
+    AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
+
 function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
   const cursor = sql('SELECT * FROM cursors WHERE id = ?')
@@ -441,20 +454,38 @@ function prepareAll(db: DatabaseSync) {
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.quarter, b.agent_id, b.source, b.model`),
+    filteredDayBuckets: sql(`
+      SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.quarter, b.agent_id, b.source, b.model`),
     // The local hour each bucket began in: its quarter moved by the offset, in quarters.
     clockBuckets: sql(`
       SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY hour, b.agent_id, b.source`),
+    filteredClockBuckets: sql(`
+      SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
+      FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY hour, b.agent_id, b.source`),
     modelBuckets: sql(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
+      GROUP BY b.agent_id, b.source, b.model`),
+    filteredModelBuckets: sql(`
+      SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
       GROUP BY b.agent_id, b.source, b.model`),
     projectBuckets: sql(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.project, b.model`),
+    filteredProjectBuckets: sql(`
+      SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.agent_id, b.source, b.project, b.model`),
+    distinctProjects: sql('SELECT DISTINCT project FROM buckets'),
     totals: sql(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
@@ -708,6 +739,11 @@ export class UsageDb {
     }, null)
   }
 
+  /** Distinct raw project paths stored in buckets ('' stands for no project). */
+  projects(): string[] {
+    return this.guard((sql) => sql.distinctProjects.all().map((row) => String(row.project)), [])
+  }
+
   /**
    * Sums per period and agent over `dayStarts`, local days or a day's hours (n periods take n + 1
    * ascending boundaries, each on a quarter hour), per model and per project over [from, to), and
@@ -719,16 +755,57 @@ export class UsageDb {
     to: number,
     sources: SourceMap,
     clock?: ClockRequest,
+    filter?: DbSummaryFilter,
   ): DbSummary {
     return this.guard(
       (sql) => {
+        if (filter?.projects !== undefined && filter.projects.length === 0) {
+          return { days: [], clock: [], models: [], projects: [], pricesAsOf: PRICES.asOf }
+        }
+        const filtered =
+          filter !== undefined && (filter.model !== undefined || filter.projects !== undefined)
+        const modelParam = filter?.model ?? null
+        const projectsFlag = filter?.projects !== undefined ? 1 : null
+        const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
+        const queryDays = (a: number, b: number) =>
+          filtered
+            ? sql.filteredDayBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            : sql.dayBuckets.all(a, b)
+        const queryModels = (a: number, b: number) =>
+          filtered
+            ? sql.filteredModelBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            : sql.modelBuckets.all(a, b)
+        const queryProjects = (a: number, b: number) =>
+          filtered
+            ? sql.filteredProjectBuckets.all(
+                a,
+                b,
+                modelParam,
+                modelParam,
+                projectsFlag,
+                projectsJson,
+              )
+            : sql.projectBuckets.all(a, b)
+        const queryClock = (offsetQuarters: number, a: number, b: number) =>
+          filtered
+            ? sql.filteredClockBuckets.all(
+                offsetQuarters,
+                a,
+                b,
+                modelParam,
+                modelParam,
+                projectsFlag,
+                projectsJson,
+              )
+            : sql.clockBuckets.all(offsetQuarters, a, b)
+
         const counts = (row: Row): boolean =>
           sources[String(row.agent_id) as AgentId] === String(row.source)
         const days = new Map<string, DayUsage>()
         if (dayStarts.length > 1) {
           const quarters = dayStarts.map(quarterOf)
           let day = 0
-          const rows = sql.dayBuckets.all(quarters[0]!, quarters[quarters.length - 1]!)
+          const rows = queryDays(quarters[0]!, quarters[quarters.length - 1]!)
           // Rows come grouped, not ordered; sorting keeps the walk over the days forward only.
           rows.sort((a, b) => num(a.quarter) - num(b.quarter))
           for (const row of rows) {
@@ -742,8 +819,7 @@ export class UsageDb {
             else days.set(key, { day, agentId, ...parts(row) })
           }
         }
-        const models = sql.modelBuckets
-          .all(quarterOf(from), quarterOf(to))
+        const models = queryModels(quarterOf(from), quarterOf(to))
           .filter(counts)
           .map((row) => ({
             agentId: String(row.agent_id) as AgentId,
@@ -751,7 +827,7 @@ export class UsageDb {
             ...parts(row),
           }))
         const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
-        for (const row of sql.projectBuckets.all(quarterOf(from), quarterOf(to)).filter(counts)) {
+        for (const row of queryProjects(quarterOf(from), quarterOf(to)).filter(counts)) {
           const agentId = String(row.agent_id) as AgentId
           const project = row.project === '' ? null : String(row.project)
           const key = `${agentId}\n${project ?? ''}`
@@ -767,7 +843,7 @@ export class UsageDb {
             const a = Math.max(quarterOf(clock.from), quarterOf(zone.from))
             const b = Math.min(end, next ? quarterOf(next.from) : end)
             if (a >= b) return
-            for (const row of sql.clockBuckets.all(zone.offset / 15, a, b)) {
+            for (const row of queryClock(zone.offset / 15, a, b)) {
               if (!counts(row)) continue
               const hour = num(row.hour)
               const agentId = String(row.agent_id) as AgentId

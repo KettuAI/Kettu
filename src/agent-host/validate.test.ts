@@ -1770,6 +1770,24 @@ describe('comment and direct edit requests', () => {
     rejects(summary({ from: 900_000, zones: [{ from: 900_000 * 2, offset: 0 }] }))
     rejects(summary({ to: -1 }))
     rejects(() => posix['usage.summary']({ ...base, clock: 'all' }))
+    expect(posix['usage.summary']({ ...base, model: 'claude-opus-4-6' })).toEqual({
+      ...base,
+      model: 'claude-opus-4-6',
+    })
+    expect(posix['usage.summary']({ ...base, model: '', project: '' })).toEqual({
+      ...base,
+      model: '',
+      project: '',
+    })
+    expect(posix['usage.summary']({ ...base, project: '/work/kettu' })).toEqual({
+      ...base,
+      project: '/work/kettu',
+    })
+    rejects(() => posix['usage.summary']({ ...base, model: 123 }))
+    rejects(() => posix['usage.summary']({ ...base, model: 'a'.repeat(513) }))
+    rejects(() => posix['usage.summary']({ ...base, model: 'bad\0model' }))
+    rejects(() => posix['usage.summary']({ ...base, project: null }))
+    rejects(() => posix['usage.summary']({ ...base, project: '/bad\0path' }))
   })
 })
 
