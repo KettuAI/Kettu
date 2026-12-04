@@ -170,6 +170,7 @@ import {
   type SurfaceRowId,
 } from './surface-rows'
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
 import { CornerControlsSpace } from './top-bar'
 
@@ -1159,7 +1160,7 @@ function SurfaceTab({
           style={editing ? { visibility: 'hidden' } : undefined}
         >
           <span className="kp-stab__icon">
-            {item.icon}
+            <TabMark icon={item.icon} control={item.control} />
             {(item.dot || item.needs > 0) && (
               <span aria-hidden className="kp-stab__badge" data-tone={item.dot?.tone ?? 'fox'} />
             )}

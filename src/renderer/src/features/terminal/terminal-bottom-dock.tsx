@@ -85,6 +85,7 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import { closeBottomTerminal, newSessionPanelPath, panelSession } from '@renderer/stores/view'
+import { TabMark } from '@renderer/features/shell/tab-mark'
 import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
 import { TerminalFolderPicker } from './terminal-folder-menu'
@@ -598,7 +599,10 @@ function BottomTerminalTab({
           style={editing ? { visibility: 'hidden' } : undefined}
         >
           <span className="kp-stab__icon">
-            <PaneIcon icon={ComputerTerminal01Icon} size={14} />
+            <TabMark
+              icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />}
+              control={item.control}
+            />
             {item.dot && <span aria-hidden className="kp-stab__badge" data-tone={item.dot.tone} />}
           </span>
           <span className="kp-stab__name">{item.name}</span>

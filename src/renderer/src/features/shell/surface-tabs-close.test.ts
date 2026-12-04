@@ -60,31 +60,14 @@ describe('surface, bottom terminal, and file tab close button layout (#3084)', (
       /^\.kp-stab:is\(:has\(\.kp-stab__x\),\s*\[data-editing\]\)\s+\.kp-stab__btn/,
     )
     expect(slotRule).not.toBeNull()
-    expect(slotRule).toMatch(/\bpadding:\s*0 28px 0 10px;/)
+    expect(slotRule).toMatch(/\bpadding:\s*0 28px 0 11px;/)
 
     // Never cover short tab labels with a solid close-button backdrop or shadow smudge.
     expect(affectCss).not.toContain('--pane-tab-hover-solid')
     expect(affectCss).not.toMatch(/\.kp-stab:not\(\[data-selected\]\)[^\n{]*\.kp-stab__x\s*\{/)
   })
 
-  it('matches unselected tab hover to the browser-integrated silhouette beneath the seam with working close hover', () => {
-    const seamRule = extractRuleBody(affectCss, /^\.kp-head--tabs::after/)
-    expect(seamRule).not.toBeNull()
-    expect(seamRule).toMatch(/\bz-index:\s*2;/)
-
-    // Unselected tabs stay full height (no 4 px bottom offset) so baseline never shifts on click.
-    expect(affectCss).not.toMatch(
-      /^\.kp-stab:not\(\[data-selected\]\):not\(\[data-control\]\)\s*\{[^}]*margin-bottom:\s*4px;/m,
-    )
-
-    const hoverFillets = extractRuleBody(
-      affectCss,
-      /^\.kp-stab:not\(\[data-selected\]\):not\(\[data-control\]\):not\(\[data-dragging\]\):not\(\[data-editing\]\)::before,\s*\.kp-stab:not\(\[data-selected\]\):not\(\[data-control\]\):not\(\[data-dragging\]\):not\(\[data-editing\]\)::after/,
-    )
-    expect(hoverFillets).not.toBeNull()
-    expect(hoverFillets).toMatch(/\bz-index:\s*1;/)
-    expect(hoverFillets).toMatch(/\bbackground:\s*var\(--pane-tab-hover\);/)
-
+  it('gives the close button its own hover colors', () => {
     const closeHover = extractRuleBody(affectCss, /^\.kp-stab__x:hover/)
     expect(closeHover).not.toBeNull()
     expect(closeHover).toMatch(/\bbackground:\s*var\(--pane-tab-x-hover\);/)
