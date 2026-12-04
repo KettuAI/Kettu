@@ -2795,7 +2795,10 @@ export class AgentHost {
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
       sessions: {
-        createRun: (params) => this.sessions.createRun(params),
+        createRun: async (params) => {
+          if (params.worktree || params.bot) await this.env.ready()
+          return this.sessions.createRun(params)
+        },
         cancel: (sessionId) => this.sessions.cancel(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
@@ -2849,7 +2852,10 @@ export class AgentHost {
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
-        createWorkSession: (params) => this.sessions.createBotWorkSession(params),
+        createWorkSession: async (params) => {
+          if (params.worktree || params.level !== 'read') await this.env.ready()
+          return this.sessions.createBotWorkSession(params)
+        },
         sendMessage: async (sessionId, content, options) => {
           await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
@@ -6749,7 +6755,7 @@ export class AgentHost {
         since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
       'sessions.create': async (params, { portId, device }) => {
         // A worktree is made with git, which is found as the agents find it.
-        if (params.worktree) await this.env.ready()
+        if (params.worktree || params.bot) await this.env.ready()
         if (params.prompt) this.shareSurfaces(null, params.prompt)
         // Work a Bot sends from another computer records that computer as its home.
         const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
