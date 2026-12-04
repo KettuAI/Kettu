@@ -18,7 +18,8 @@ export function useBotSettingsRows(): RowDef[] {
       id: 'bots-manage',
       setting: 'agents.bots-manage',
       group,
-      render: () => <BotManageRow />,
+      layout: 'block',
+      render: (text) => <BotManageRow text={text} />,
     },
     {
       id: 'bots-max-concurrent',
