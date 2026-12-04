@@ -145,21 +145,27 @@ vi.mock('@renderer/stores/side-chat', () => ({
   openSideChat: openSideChatMock,
 }))
 
-vi.mock('@renderer/stores/threads', () => ({
-  useThreadsStore: (
-    selector: (s: {
-      replicas: Record<string, { state?: { session: { sideChat?: { route: string } } } }>
-    }) => unknown,
-  ) =>
-    selector({
-      replicas: {
-        'session-1': {
-          state: {
-            session: sideOnRef.current ? { sideChat: { route: 'native' } } : {},
-          },
+const threadsState = () => ({
+  replicas: {
+    'session-1': {
+      older: null,
+      state: {
+        order: ['user-1', 'entry-1'],
+        byId: {
+          'user-1': { kind: 'user' as const },
+          'entry-1': { kind: 'agent' as const },
         },
+        session: sideOnRef.current ? { sideChat: { route: 'native' } } : {},
       },
-    }),
+    },
+  },
+})
+
+vi.mock('@renderer/stores/threads', () => ({
+  useThreadsStore: Object.assign(
+    (selector: (s: ReturnType<typeof threadsState>) => unknown) => selector(threadsState()),
+    { getState: threadsState },
+  ),
 }))
 
 vi.mock('./passage-range', () => ({
@@ -169,6 +175,8 @@ vi.mock('./passage-range', () => ({
 vi.mock('./composer/drafts', () => ({
   readDraft: readDraftMock,
   writeDraft: writeDraftMock,
+  readDraftQuotes: () => [],
+  writeDraftQuotes: () => undefined,
   flushDraft: flushDraftMock,
   clearDraft: clearDraftMock,
 }))
@@ -868,9 +876,12 @@ describe('ReplyToSelection Quote action and composer integration', () => {
     ).toEqual(['Quote', 'Reply'])
   })
 
-  it('clicking Quote inserts blockquote into composer, clears selection, dismisses toolbar, focuses composer, and appends multiple quotes', async () => {
+  it('clicking Quote inserts an inline quote chip at caret, supports multiple inline quotes on the same line, and serializes to Markdown on send (#3558)', async () => {
     const { ReplyToSelection } = await import('./reply-selection')
     const { usePromptBox } = await import('./composer/use-prompt-box')
+    const { draftQuotes, serializeComposerQuotes, setDraftQuotes } =
+      await import('./composer/draft-quotes')
+    setDraftQuotes('session-1', [])
 
     const contentEl = doc.createElement('div')
     const viewportEl = doc.createElement('div')
@@ -882,6 +893,10 @@ describe('ReplyToSelection Quote action and composer integration', () => {
     let docText = ''
     let caretPos = 0
     const focusMock = vi.fn()
+    const insertMock = vi.fn((snippet: string) => {
+      docText = `${docText.slice(0, caretPos)}${snippet}${docText.slice(caretPos)}`
+      caretPos += snippet.length
+    })
     const setTextMock = vi.fn((next: string, caret = next.length) => {
       docText = next
       caretPos = caret
@@ -891,7 +906,7 @@ describe('ReplyToSelection Quote action and composer integration', () => {
       text: () => docText,
       selection: () => ({ from: caretPos, to: caretPos }),
       atBoundary: () => false,
-      insert: vi.fn(),
+      insert: insertMock,
       setText: setTextMock,
       keepAsText: vi.fn(),
       chipElement: () => null,
@@ -946,22 +961,34 @@ describe('ReplyToSelection Quote action and composer integration', () => {
       ).toHaveLength(0)
       expect(events).toEqual([
         {
-          kind: 'insert-into-composer',
+          kind: 'quote-into-composer',
           sessionId: 'session-1',
           paneId: 'pane-1',
-          text: '> Line A\n> Line B\n\n',
+          quote: {
+            text: 'Line A\nLine B',
+            entryId: 'entry-1',
+            start: 0,
+            end: 12,
+            turnNumber: 1,
+          },
         },
       ])
-      expect(docText).toBe('> Line A\n> Line B\n\n')
+      const quotesAfterFirst = draftQuotes('session-1')
+      expect(quotesAfterFirst).toHaveLength(1)
+      const q1 = quotesAfterFirst[0]!
+      expect(docText).toBe(`[[quote:${q1.id}]] `)
+      expect(docText).not.toContain('\n')
       expect(caretPos).toBe(docText.length)
-      expect(writeDraftMock).toHaveBeenLastCalledWith('session-1', '> Line A\n> Line B\n\n')
+      expect(writeDraftMock).toHaveBeenLastCalledWith('session-1', `[[quote:${q1.id}]] `)
 
       flushFrames()
       expect(focusMock).toHaveBeenCalledTimes(1)
       expect(openSideChatMock).not.toHaveBeenCalled()
       expect(addCommentMock).not.toHaveBeenCalled()
 
-      // Second quote appended directly after the first quote.
+      // Continue typing inline on the same line, then insert a second quote chip inline.
+      docText = `${docText}compare with`
+      caretPos = docText.length
       selectPassage(msgEl, 'Follow-up detail')
       const quoteBtn2 = container.findAll((n) =>
         n.className.split(/\s+/).includes('ks-reply-pill'),
@@ -970,15 +997,32 @@ describe('ReplyToSelection Quote action and composer integration', () => {
         getReactProps(quoteBtn2).onClick?.(makeEvent('click'))
       })
       expect(removeAllRangesMock).toHaveBeenCalledTimes(2)
-      expect(docText).toBe('> Line A\n> Line B\n\n> Follow-up detail\n\n')
+      const quotesAfterSecond = draftQuotes('session-1')
+      expect(quotesAfterSecond).toHaveLength(2)
+      const q2 = quotesAfterSecond[1]!
+      expect(docText).toBe(`[[quote:${q1.id}]] compare with [[quote:${q2.id}]] `)
+      expect(docText).not.toContain('\n')
       expect(caretPos).toBe(docText.length)
-      expect(writeDraftMock).toHaveBeenLastCalledWith(
-        'session-1',
-        '> Line A\n> Line B\n\n> Follow-up detail\n\n',
+      expect(serializeComposerQuotes(docText, quotesAfterSecond)).toBe(
+        '> Line A\n> Line B\n\ncompare with\n\n> Follow-up detail',
       )
       flushFrames()
       expect(focusMock).toHaveBeenCalledTimes(2)
+
+      // Quote events targeting another pane for the same session are ignored.
+      const prevDoc = docText
+      const prevCount = draftQuotes('session-1').length
+      const { emitAppEvent } = await import('@renderer/app/events')
+      emitAppEvent({
+        kind: 'quote-into-composer',
+        sessionId: 'session-1',
+        paneId: 'pane-other',
+        quote: { text: 'Ignored from another pane', entryId: 'entry-1', start: 0, end: 5 },
+      })
+      expect(docText).toBe(prevDoc)
+      expect(draftQuotes('session-1')).toHaveLength(prevCount)
     } finally {
+      setDraftQuotes('session-1', [])
       unsub()
     }
   })

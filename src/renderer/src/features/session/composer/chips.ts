@@ -12,6 +12,8 @@ import {
 } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { findSkillTokens } from '@shared/slash'
+import type { DraftQuote } from './drafts'
+import { findQuoteTokens } from './draft-quotes'
 import { leadingCommand } from './slash'
 
 /** Metadata a Bot `@handle` chip carries so the composer and thread can render its avatar and name. */
@@ -62,6 +64,13 @@ export type Chip =
       path: string
       local: boolean
     }
+  | {
+      kind: 'quote'
+      from: number
+      to: number
+      quote: DraftQuote
+      label: string
+    }
 
 export interface ChipContext {
   /** Exclusive leading slash command names (matched only at position 0). */
@@ -70,6 +79,8 @@ export interface ChipContext {
   skills?: readonly string[]
   /** What `@token` names, or null when nothing does and it stays text. */
   resolve: (token: string) => MentionTarget | null
+  /** Resolves an inline quote token id (`[[quote:<id>]]`) in the composer draft, or null to leave text. */
+  resolveQuote?: (id: string) => DraftQuote | null
   /** Current session `cwd` GitHub repository for resolving bare `#123` references; null keeps plain text. */
   githubRepo?: GitHubRepository | null
   /** All GitHub repositories in a multi-repo project so qualified `owner/repo#123` refs resolve even when `cwd` is a plain root folder. */
@@ -205,16 +216,26 @@ export function findLinks(
   return links.sort((a, b) => a.from - b.from)
 }
 
-/** Every chip in the text, in order: the leading command, mentions, links, and inline skills. */
+/** Every chip in the text, in order: the leading command, inline quotes, mentions, links, and inline skills. */
 export function findChips(text: string, context: ChipContext): Chip[] {
   const chips: Chip[] = []
   const command = leadingCommand(text, context.commands)
   if (command) chips.push({ kind: 'command', from: 0, to: command, name: text.slice(1, command) })
+  const taken = (from: number, to: number) => chips.some((c) => from < c.to && to > c.from)
+  if (context.resolveQuote) {
+    for (const quote of findQuoteTokens(text, context.resolveQuote)) {
+      if (!taken(quote.from, quote.to)) {
+        chips.push({ kind: 'quote', ...quote })
+      }
+    }
+  }
   for (const match of text.matchAll(MENTION)) {
     const from = match.index + match[1]!.length
     const found = resolveMention(match[2]!, context.resolve)
     if (!found) continue
     const { token, name, lines, target } = found
+    const to = from + 1 + token.length
+    if (taken(from, to)) continue
     const label = isSurfaceMention(target.kind)
       ? (target.name ?? name)
       : target.kind === 'bot'
@@ -226,9 +247,8 @@ export function findChips(text: string, context: ChipContext): Chip[] {
               ? name
               : `${name}/`
             : basename(name)
-    chips.push({ ...target, from, to: from + 1 + token.length, label, lines })
+    chips.push({ ...target, from, to, label, lines })
   }
-  const taken = (from: number, to: number) => chips.some((c) => from < c.to && to > c.from)
   for (const link of findLinks(text, context.githubRepo ?? null, context.githubRepos)) {
     if (!taken(link.from, link.to)) chips.push(link)
   }

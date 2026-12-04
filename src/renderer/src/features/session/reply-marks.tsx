@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useState, type RefObject } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState, type RefObject } from 'react'
 import { onAppEvent } from '@renderer/app/events'
 import { usePane } from '@renderer/features/split/pane-context'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -16,6 +16,8 @@ import { findPassage } from './passage-range'
 // adds its ranges to the same two.
 const MARK = 'reply-comment'
 const MARK_HOVER = 'reply-comment-hover'
+const QUOTE_REVEAL = 'reply-quote-reveal'
+const QUOTE_REVEAL_MS = 1500
 
 const marked = new Map<string, { all: Range[]; hover: Range[] }>()
 
@@ -67,7 +69,18 @@ export function ReplyMarks({
   const hovered = useReplyCommentsStore((s) => s.hovered)
   const [badges, setBadges] = useState<Badge[]>([])
   const [layer, setLayer] = useState<HTMLDivElement | null>(null)
+  const revealTimer = useRef<number | undefined>(undefined)
   const { jumpTo } = useJumpToMessage(sessionId, viewport, content, jumps)
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(revealTimer.current)
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+        CSS.highlights.delete(QUOTE_REVEAL)
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     const column = layer?.parentElement
@@ -119,32 +132,72 @@ export function ReplyMarks({
     }
   }, [comments, hovered, key, layer])
 
-  const reveal = useEffectEvent((commentId: string) => {
+  const revealTarget = useEffectEvent(
+    (
+      target: { entryId: string; start: number; end: number; passage: string },
+      options?: { flash?: boolean; fallbackToMessage?: boolean },
+    ) => {
+      const view = viewport.current
+      const column = content.current
+      if (!view || !column) return
+      const show = (): boolean => {
+        const message = messageOf(column, target.entryId)
+        if (!message) return false
+        const range = findPassage(message, target)
+        const rect =
+          range?.getBoundingClientRect() ??
+          (options?.fallbackToMessage ? message.getBoundingClientRect() : undefined)
+        if (!rect) return false
+        const bounds = view.getBoundingClientRect()
+        const top = view.scrollTop + rect.top - bounds.top - view.clientHeight / 3
+        view.scrollTo({ top, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+        if (
+          options?.flash &&
+          range &&
+          typeof CSS !== 'undefined' &&
+          'highlights' in CSS &&
+          typeof Highlight === 'function'
+        ) {
+          window.clearTimeout(revealTimer.current)
+          CSS.highlights.set(QUOTE_REVEAL, new Highlight(range))
+          revealTimer.current = window.setTimeout(() => {
+            CSS.highlights.delete(QUOTE_REVEAL)
+          }, QUOTE_REVEAL_MS)
+        }
+        return true
+      }
+      if (show()) return
+      void jumpTo({ entryId: target.entryId, pos: null }, { instant: true }).then((arrived) => {
+        if (arrived) show()
+      })
+    },
+  )
+
+  const revealComment = useEffectEvent((commentId: string) => {
     const comment = commentsOf(sessionId).find((c) => c.id === commentId)
-    const view = viewport.current
-    const column = content.current
-    if (!comment || !view || !column) return
-    const show = (): boolean => {
-      const message = messageOf(column, comment.entryId)
-      const range = message && findPassage(message, comment)
-      const rect = range?.getBoundingClientRect()
-      if (!rect) return false
-      const bounds = view.getBoundingClientRect()
-      const top = view.scrollTop + rect.top - bounds.top - view.clientHeight / 3
-      view.scrollTo({ top, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
-      return true
-    }
-    if (show()) return
-    void jumpTo({ entryId: comment.entryId, pos: null }, { instant: true }).then((arrived) => {
-      if (arrived) show()
-    })
+    if (comment) revealTarget(comment)
   })
 
   useEffect(
     () =>
       onAppEvent((event) => {
-        if (event.kind !== 'reveal-comment' || event.sessionId !== sessionId) return
-        if (event.paneId === null || event.paneId === paneId) reveal(event.commentId)
+        if (event.kind === 'reveal-comment' && event.sessionId === sessionId) {
+          if (event.paneId === null || event.paneId === paneId) revealComment(event.commentId)
+          return
+        }
+        if (event.kind === 'reveal-passage' && event.sessionId === sessionId) {
+          if (event.paneId === null || event.paneId === paneId) {
+            revealTarget(
+              {
+                entryId: event.entryId,
+                start: event.start,
+                end: event.end,
+                passage: event.passage,
+              },
+              { flash: true, fallbackToMessage: true },
+            )
+          }
+        }
       }),
     [sessionId, paneId],
   )
