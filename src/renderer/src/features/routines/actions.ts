@@ -1,11 +1,14 @@
-// What the routines pages do beyond a single request, such as opening a run's session.
+// What the routines pages do beyond a single request, such as opening a run's session or
+// duplicating a routine into a prefilled new-routine draft.
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { RoutineView } from '@shared/routines'
+import { host, routineHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openRoutine, openSession } from '@renderer/stores/view'
+import { duplicateRoutineDraft } from './model'
 
 /**
  * Opens the session of the routine's run at work. The session list leaves out routine runs, so a
@@ -22,7 +25,23 @@ export async function openActiveRun(routine: RoutineView): Promise<void> {
     await useRoutinesStore.getState().loadRuns(routine.id)
     session = fromRuns()
   }
+  if (!session) {
+    // Fallback when an in-flight loadRuns skipped our call above before resolving.
+    const page = await host('routines.runs', { routineId: routine.id })
+    session = page.runs.find((item) => item.id === run.id)?.session ?? null
+  }
   if (!session) throw new Error(i18n.t('routines:routine.openRunFailed'))
   useSessionsStore.getState().upsert(session)
   openSession(session.id, session.projectPath)
+}
+
+/** Opens New routine prefilled with a full copy of the given routine's configuration. */
+export function duplicateRoutine(routine: RoutineView): void {
+  openRoutine(null, {
+    duplicate: {
+      sourceId: routine.id,
+      hostId: routineHost(routine.id),
+      draft: duplicateRoutineDraft(routine),
+    },
+  })
 }
