@@ -2641,6 +2641,35 @@ describe('worktree requests', () => {
     )
   })
 
+  it('validates sessions.regenerateTitle payloads strictly', () => {
+    expect(
+      posix['sessions.regenerateTitle']({
+        sessionId: 's1',
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+    })
+    expect(
+      posix['sessions.regenerateTitle']({
+        sessionId: 's1',
+        language: 'zh-CN',
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      language: 'zh-CN',
+    })
+    rejects(() => posix['sessions.regenerateTitle'](null))
+    rejects(() => posix['sessions.regenerateTitle']({}))
+    rejects(() => posix['sessions.regenerateTitle']({ sessionId: '' }))
+    rejects(() => posix['sessions.regenerateTitle']({ sessionId: 's1', language: '' }))
+    rejects(() =>
+      posix['sessions.regenerateTitle']({ sessionId: 's1', language: 'zh_CN; rm -rf /' }),
+    )
+    rejects(() => posix['sessions.regenerateTitle']({ sessionId: 's1', language: 123 }))
+  })
+
   it('accepts optional BCP 47 language on session and task start/prompt methods and rejects invalid tags', () => {
     expect(
       posix['sessions.create']({

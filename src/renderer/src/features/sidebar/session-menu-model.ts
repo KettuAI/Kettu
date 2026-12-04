@@ -10,6 +10,7 @@ export type SessionMenuItem =
   | 'pin'
   | 'unread'
   | 'rename'
+  | 'regenerateTitle'
   | 'fork'
   | 'forkSame'
   | 'newSubSession'
@@ -160,14 +161,16 @@ export function sessionMenuGroups(
     place === 'more'
       ? [
           recovery,
-          ['rename', ...(topLevel ? (['pin'] as const) : []), ...forks],
+          ['rename', 'regenerateTitle', ...(topLevel ? (['pin'] as const) : []), ...forks],
           ['openInEditor', 'showInFolder', 'openTerminal', 'closeTerminals'],
           ['copyResume', 'copySessionId', 'exportConversation'],
           ending,
         ]
       : [
           recovery,
-          topLevel ? ['pin', 'unread', 'rename'] : ['unread', 'rename'],
+          topLevel
+            ? ['pin', 'unread', 'rename', 'regenerateTitle']
+            : ['unread', 'rename', 'regenerateTitle'],
           [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
           [
             ...(shown ? [] : (['openInSplit'] as const)),
@@ -186,7 +189,7 @@ export function sessionMenuGroups(
     ...(terminal ? [] : (['openTerminal'] as const)),
     ...(terminal && hasTerminals ? [] : (['closeTerminals'] as const)),
     ...(resume ? [] : (['copyResume'] as const)),
-    ...(rename ? [] : (['rename'] as const)),
+    ...(rename ? [] : (['rename', 'regenerateTitle'] as const)),
   ])
   return groups
     .map((group) => group.filter((item) => !missing.has(item)))

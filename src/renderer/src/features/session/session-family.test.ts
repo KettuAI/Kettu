@@ -110,8 +110,17 @@ vi.mock('@renderer/stores/view', () => ({
 }))
 
 vi.mock('@renderer/stores/sessions', () => ({
-  useSessionsStore: <T>(selector: (state: { byId: Record<string, SessionSummary> }) => T) =>
-    selector({ byId: storeState.sessionsById }),
+  useSessionsStore: <T>(
+    selector: (state: {
+      byId: Record<string, SessionSummary>
+      regeneratingTitles: Record<string, true>
+    }) => T,
+  ) =>
+    selector({
+      byId: storeState.sessionsById,
+      regeneratingTitles:
+        (storeState as { regeneratingTitles?: Record<string, true> }).regeneratingTitles ?? {},
+    }),
   hostOfSession: (summary: Pick<SessionSummary, 'projectPath'>) => hostOfPath(summary.projectPath),
   sessionTitle: (summary: Pick<SessionSummary, 'title' | 'id'>) => summary.title ?? summary.id,
   sessionArchived: (byId: Record<string, SessionSummary>, id: string) =>
@@ -683,6 +692,26 @@ describe('SessionHeader & SessionFamilyPopoverContent rendering', () => {
       createElement(SessionHeader, { summary: solo, session: undefined }),
     )
     expect(html).not.toContain('session-family-trigger')
+  })
+
+  it('shows 3x3 TurnDots and regenerating label in the header title area while regenerating (#3827)', async () => {
+    const { SessionHeader } = await import('./session-header')
+    const solo = makeSession({ id: 'solo-regen', title: 'Original title' })
+    storeState.sessionsById = { 'solo-regen': solo }
+    ;(storeState as { regeneratingTitles?: Record<string, true> }).regeneratingTitles = {
+      'solo-regen': true,
+    }
+    try {
+      const html = renderToStaticMarkup(
+        createElement(SessionHeader, { summary: solo, session: undefined }),
+      )
+      expect(html).toContain('data-regenerating-title=""')
+      expect(html).toContain('data-turn-dots="true"')
+      expect(html).not.toContain('animate-spin')
+      expect(html).not.toContain('Original title')
+    } finally {
+      ;(storeState as { regeneratingTitles?: Record<string, true> }).regeneratingTitles = {}
+    }
   })
 
   it('renders the extended parent-session crumb trigger for child sessions and chip trigger for parent sessions', async () => {

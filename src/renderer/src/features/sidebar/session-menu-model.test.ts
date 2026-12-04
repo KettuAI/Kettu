@@ -167,11 +167,11 @@ describe('sessionMenuGroups destructive stop placement (#3398)', () => {
     const moreGroups = sessionMenuGroups(running, { ...BASE_CONTEXT, place: 'more' })
 
     expect(rowGroups[0]?.[0]).not.toBe('stop')
-    expect(rowGroups[0]).toEqual(['pin', 'unread', 'rename'])
+    expect(rowGroups[0]).toEqual(['pin', 'unread', 'rename', 'regenerateTitle'])
     expect(rowGroups.at(-1)).toContain('stop')
 
     expect(moreGroups[0]?.[0]).not.toBe('stop')
-    expect(moreGroups[0]).toEqual(['rename', 'pin', 'fork'])
+    expect(moreGroups[0]).toEqual(['rename', 'regenerateTitle', 'pin', 'fork'])
     expect(moreGroups.at(-1)).toContain('stop')
   })
 
@@ -218,5 +218,37 @@ describe('sessionMenuGroups destructive stop placement (#3398)', () => {
     expect(isAccidentalMenuStop(100, 100 + MENU_STOP_GUARD_MS, 1)).toBe(false)
     expect(isAccidentalMenuStop(100, 100, 0)).toBe(false)
     expect(isAccidentalMenuStop(null, 100, undefined)).toBe(false)
+  })
+})
+
+describe('sessionMenuGroups regenerateTitle item (#3827)', () => {
+  it('places regenerateTitle immediately after rename in both sidebar row and header More menus', () => {
+    const rowGroup = sessionMenuGroups(BASE_SUMMARY, { ...BASE_CONTEXT, place: 'row' }).find(
+      (group) => group.includes('rename'),
+    )
+    const moreGroup = sessionMenuGroups(BASE_SUMMARY, { ...BASE_CONTEXT, place: 'more' }).find(
+      (group) => group.includes('rename'),
+    )
+    expect(rowGroup).toEqual(['pin', 'unread', 'rename', 'regenerateTitle'])
+    expect(moreGroup).toEqual(['rename', 'regenerateTitle', 'pin', 'fork'])
+
+    const subSession = { ...BASE_SUMMARY, parentId: 'parent-1', origin: 'user' as const }
+    const subRowGroup = sessionMenuGroups(subSession, { ...BASE_CONTEXT, place: 'row' }).find(
+      (group) => group.includes('rename'),
+    )
+    expect(subRowGroup).toEqual(['unread', 'rename', 'regenerateTitle'])
+  })
+
+  it('omits regenerateTitle when rename is unavailable or for subagents', () => {
+    expect(
+      sessionMenuGroups(BASE_SUMMARY, { ...BASE_CONTEXT, place: 'row', rename: false }).flat(),
+    ).not.toContain('regenerateTitle')
+    const subagent = { ...BASE_SUMMARY, parentId: 'parent-1', origin: 'subagent' as const }
+    expect(sessionMenuGroups(subagent, { ...BASE_CONTEXT, place: 'row' }).flat()).not.toContain(
+      'regenerateTitle',
+    )
+    expect(sessionMenuGroups(subagent, { ...BASE_CONTEXT, place: 'more' }).flat()).not.toContain(
+      'regenerateTitle',
+    )
   })
 })

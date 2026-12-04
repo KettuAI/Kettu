@@ -223,12 +223,24 @@ vi.mock('@renderer/stores/session-selection', () => ({
   ),
 }))
 
+const regeneratingTitlesRef: { current: Record<string, true> } = { current: {} }
+
+vi.mock('@renderer/features/session/turn-dots', () => ({
+  TurnDots: ({ phase }: { phase: string }) =>
+    createElement('span', { 'data-turn-dots': '', 'data-phase': phase }),
+}))
+
 vi.mock('@renderer/stores/sessions', () => ({
   hostOfSession: () => null,
   sessionTitle: (summary: SessionSummary) => summary.title ?? summary.id,
   useSessionsStore: Object.assign(
-    <T>(selector: (state: { byId: Record<string, SessionSummary> }) => T) => selector({ byId: {} }),
-    { getState: () => ({ byId: {} }) },
+    <T>(
+      selector: (state: {
+        byId: Record<string, SessionSummary>
+        regeneratingTitles: Record<string, true>
+      }) => T,
+    ) => selector({ byId: {}, regeneratingTitles: regeneratingTitlesRef.current }),
+    { getState: () => ({ byId: {}, regeneratingTitles: regeneratingTitlesRef.current }) },
   ),
   visibleOrder: () => [],
 }))
@@ -952,5 +964,32 @@ describe('SessionRow hover prefetch debounce, row data attributes, and lazy popo
       mockViewStore.setState({ showFinishedSubagents: true })
     })
     expect(subRow?.hasAttribute('data-has-badges')).toBe(true)
+  })
+
+  it('shows 3x3 TurnDots and regenerating label on the sidebar row while title regeneration runs (#3827)', async () => {
+    const { container } = setupFakeWindow()
+    const { SessionRow } = await import('./session-row')
+    root = createRoot(container as unknown as Element)
+    const node = makeNode('sess-regen')
+    regeneratingTitlesRef.current = { 'sess-regen': true }
+    try {
+      act(() => {
+        root!.render(createElement(SessionRow, { node, tabStopId: null }))
+      })
+      const regenerating = findNode(
+        container,
+        (el) => el.tagName === 'SPAN' && el.hasAttribute('data-regenerating-title'),
+      )
+      expect(regenerating).not.toBeNull()
+      expect(regenerating?.textContent).toContain('row.regeneratingTitle')
+      const dots = findNode(
+        regenerating!,
+        (el) => el.tagName === 'SPAN' && el.hasAttribute('data-turn-dots'),
+      )
+      expect(dots).not.toBeNull()
+      expect(dots?.getAttribute('data-phase')).toBe('working')
+    } finally {
+      regeneratingTitlesRef.current = {}
+    }
   })
 })

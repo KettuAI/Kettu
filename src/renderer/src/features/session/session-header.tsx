@@ -25,6 +25,7 @@ import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
 import { buildSessionFamily, selectSessionFamilyMembers } from './session-family-model'
 import { SessionWorkspaceChip } from './session-workspace-chip'
+import { TurnDots } from './turn-dots'
 import { ViewersChip } from './viewers-chip'
 import { WorktreeBarChip } from './worktree/worktree-tag'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
@@ -44,6 +45,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine, openSession } from '@renderer/stores/view'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { cn } from '@renderer/lib/utils'
 
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
 export function ParentLink({ parent }: { parent: SessionSummary }) {
@@ -147,6 +149,7 @@ export const SessionHeader = memo(function SessionHeader({
   )
   const title = originTask ? tt('row.startedHere') : (stepTitle ?? sessionTitle(summary))
   const pane = usePane()
+  const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
   const projectIsArchived = useProjectsStore((s) => isSessionInArchivedProject(summary, s.projects))
   const archived = sessionIsArchived || projectIsArchived
@@ -201,6 +204,7 @@ export const SessionHeader = memo(function SessionHeader({
             paneId={pane?.paneId ?? null}
             sessionId={summary.id}
             title={title}
+            regenerating={regeneratingTitle}
             description={agentName(summary.agentId, hostOfSession(summary))}
             focused={pane?.focused ?? true}
             onRename={() => {
@@ -250,6 +254,7 @@ function TitleButton({
   paneId,
   sessionId,
   title,
+  regenerating = false,
   description,
   focused,
   onRename,
@@ -258,11 +263,14 @@ function TitleButton({
   paneId: string | null
   sessionId: string
   title: string
+  regenerating?: boolean
   description: string
   focused: boolean
   onRename: () => void
 }) {
+  const { t } = useTranslation('sidebar')
   const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)
+  const label = regenerating ? t('row.regeneratingTitle') : title
   return (
     <Button
       ref={(element) => {
@@ -270,12 +278,18 @@ function TitleButton({
         drag.ref(element)
       }}
       variant="ghost"
-      title={`${title} · ${description}`}
+      title={`${label} · ${description}`}
       data-unfocused={focused ? undefined : ''}
-      className="ks-title -mx-1 h-7 min-w-16 shrink-10 rounded-md px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
-      onClick={onRename}
+      data-regenerating-title={regenerating ? '' : undefined}
+      aria-busy={regenerating || undefined}
+      className={cn(
+        'ks-title -mx-1 h-7 min-w-16 shrink-10 rounded-md px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0',
+        regenerating && 'gap-1.5 text-tertiary',
+      )}
+      onClick={regenerating ? undefined : onRename}
     >
-      <span className="truncate">{title}</span>
+      {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
+      <span className="truncate">{label}</span>
     </Button>
   )
 }
