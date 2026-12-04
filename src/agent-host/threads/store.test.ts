@@ -172,3 +172,158 @@ it('reads stored usages after pending writes for those sessions settle', async (
   })
   expect(await store.usages([])).toEqual({})
 })
+
+it('closes reader and writer workers in parallel and rejects new requests during close', async () => {
+  const closeOrder: ('reader' | 'writer')[] = []
+  let releaseReaderClose = (): void => {}
+  const readerHeld = new Promise<void>((resolve) => {
+    releaseReaderClose = resolve
+  })
+  let readerReadyResolve = (): void => {}
+  const readerReady = new Promise<void>((resolve) => {
+    readerReadyResolve = resolve
+  })
+  const logs: string[] = []
+  const store = new ThreadStore({
+    file: tempFile(),
+    closeTimeoutMs: 500,
+    log: (_level, message) => logs.push(message),
+    createWorker: (data) => {
+      const inner = inThreadWorker(data)
+      const kind = data.reader ? 'reader' : 'writer'
+      return {
+        ...inner,
+        onMessage: (listener) =>
+          inner.onMessage((reply) => {
+            if (kind === 'reader' && reply.type === 'ready') readerReadyResolve()
+            listener(reply)
+          }),
+        postMessage: (request) => {
+          if (request.op === 'close') {
+            closeOrder.push(kind)
+            if (kind === 'reader') {
+              // Reader close only completes once writer has also received close, proving parallelism.
+              void readerHeld.then(() => inner.postMessage(request))
+              return
+            }
+            releaseReaderClose()
+          }
+          inner.postMessage(request)
+        },
+      }
+    },
+  })
+  stores.push(store)
+  await store.ready
+  await readerReady
+  // Wait one tick so ThreadStore assigns `this.reader` after `slot.ready` resolves.
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const closing = store.close()
+  await expect(store.write('s1', change('after-close'))).rejects.toThrow(
+    'The thread store is closed',
+  )
+  await closing
+  expect(closeOrder).toEqual(['reader', 'writer'])
+  expect(logs).toEqual([])
+})
+
+it('terminates a fast reader while waiting on a hung writer and bounds double hangs to one timeout', async () => {
+  let readerReadyResolve = (): void => {}
+  const readerReady = new Promise<void>((resolve) => {
+    readerReadyResolve = resolve
+  })
+  const terminated: ('reader' | 'writer')[] = []
+  const logs: string[] = []
+  let readerTerminatedBeforeWriterTimeout = false
+  let writerTimedOut = false
+  const store = new ThreadStore({
+    file: tempFile(),
+    closeTimeoutMs: 80,
+    log: (_level, message) => {
+      logs.push(message)
+      if (message.includes('thread writer did not close in time')) writerTimedOut = true
+    },
+    createWorker: (data) => {
+      const inner = inThreadWorker(data)
+      const kind = data.reader ? 'reader' : 'writer'
+      return {
+        ...inner,
+        onMessage: (listener) =>
+          inner.onMessage((reply) => {
+            if (kind === 'reader' && reply.type === 'ready') readerReadyResolve()
+            listener(reply)
+          }),
+        postMessage: (request) => {
+          // Writer ignores close so it hits closeTimeoutMs; reader closes immediately.
+          if (request.op === 'close' && kind === 'writer') return
+          inner.postMessage(request)
+        },
+        terminate: async () => {
+          terminated.push(kind)
+          if (kind === 'reader' && !writerTimedOut) readerTerminatedBeforeWriterTimeout = true
+          await inner.terminate()
+        },
+      }
+    },
+  })
+  stores.push(store)
+  await store.ready
+  await readerReady
+  await new Promise((resolve) => setImmediate(resolve))
+
+  await store.close()
+  expect(readerTerminatedBeforeWriterTimeout).toBe(true)
+  expect(terminated).toEqual(['reader', 'writer'])
+  expect(logs).toContain('The thread writer did not close in time; stopping it')
+
+  // When both workers hang on close, both time out under one closeTimeoutMs window.
+  let reader2ReadyResolve = (): void => {}
+  const reader2Ready = new Promise<void>((resolve) => {
+    reader2ReadyResolve = resolve
+  })
+  const bothLogs: string[] = []
+  const bothTerminated: ('reader' | 'writer')[] = []
+  const closeReceived: ('reader' | 'writer')[] = []
+  const store2 = new ThreadStore({
+    file: tempFile(),
+    closeTimeoutMs: 180,
+    log: (_level, message) => bothLogs.push(message),
+    createWorker: (data) => {
+      const inner = inThreadWorker(data)
+      const kind = data.reader ? 'reader' : 'writer'
+      return {
+        ...inner,
+        onMessage: (listener) =>
+          inner.onMessage((reply) => {
+            if (kind === 'reader' && reply.type === 'ready') reader2ReadyResolve()
+            listener(reply)
+          }),
+        postMessage: (request) => {
+          if (request.op === 'close') {
+            closeReceived.push(kind)
+            return
+          }
+          inner.postMessage(request)
+        },
+        terminate: async () => {
+          bothTerminated.push(kind)
+          await inner.terminate()
+        },
+      }
+    },
+  })
+  stores.push(store2)
+  await store2.ready
+  await reader2Ready
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const startedAt = Date.now()
+  await store2.close()
+  const elapsedMs = Date.now() - startedAt
+  expect(closeReceived).toEqual(['reader', 'writer'])
+  expect(bothTerminated).toHaveLength(2)
+  expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
+  expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
+  expect(elapsedMs).toBeLessThan(320)
+})

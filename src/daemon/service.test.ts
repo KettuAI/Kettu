@@ -6,12 +6,17 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   installService,
   restartService,
+  runTool,
+  SERVICE_STOP_TIMEOUT_MS,
   serviceFile,
   ServiceError,
+  SYSTEMD_STOP_TIMEOUT_S,
   SYSTEMD_UNIT,
+  systemdUnit,
   systemdUserEnv,
   uninstallService,
   type CommandResult,
+  type RunToolOptions,
   type ServiceCommand,
   type ServiceDeps,
 } from './service'
@@ -23,6 +28,7 @@ interface RecordedCall {
   command: string
   args: string[]
   env?: NodeJS.ProcessEnv
+  timeoutMs?: number
 }
 
 const OK: CommandResult = { code: 0, stdout: '', stderr: '' }
@@ -85,8 +91,13 @@ function makeDeps(
     username: 'alice',
     dir,
     runtimeRoot,
-    run: async (command, args, env) => {
-      const call: RecordedCall = { command, args, env }
+    run: async (command, args, options?: RunToolOptions) => {
+      const call: RecordedCall = {
+        command,
+        args,
+        env: options?.env,
+        timeoutMs: options?.timeoutMs,
+      }
       calls.push(call)
       return handler ? handler(call) : OK
     },
@@ -342,5 +353,129 @@ describeUnix('Linux systemd service operations', () => {
     )
     await expect(uninstallService(failDisable.deps)).rejects.toBeInstanceOf(ServiceError)
     expect(await readFile(unit, 'utf8')).toBe('[Unit]\n')
+  })
+
+  it('systemdUnit configures an explicit TimeoutStopSec shorter than the stop tool timeout', () => {
+    const unit = systemdUnit(COMMAND)
+    expect(unit).toContain('KillMode=mixed')
+    expect(unit).toContain(`TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s`)
+    expect(SERVICE_STOP_TIMEOUT_MS).toBeGreaterThan(SYSTEMD_STOP_TIMEOUT_S * 1000)
+    // Also exceeds systemd's 90s default in case an older unit or drop-in overrides TimeoutStopSec.
+    expect(SERVICE_STOP_TIMEOUT_MS).toBeGreaterThan(90_000)
+  })
+
+  it('passes SERVICE_STOP_TIMEOUT_MS to systemctl restart and disable --now calls', async () => {
+    const { deps, calls } = makeDeps()
+    await installService(deps, COMMAND, path.join(root, 'data'))
+    const installRestart = calls.find(
+      (call) => call.command === 'systemctl' && call.args.includes('restart'),
+    )
+    const installReload = calls.find(
+      (call) => call.command === 'systemctl' && call.args.includes('daemon-reload'),
+    )
+    expect(installRestart?.timeoutMs).toBe(SERVICE_STOP_TIMEOUT_MS)
+    expect(installReload?.timeoutMs).toBeUndefined()
+
+    calls.length = 0
+    await restartService(deps)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.args).toEqual(['--user', 'restart', SYSTEMD_UNIT])
+    expect(calls[0]?.timeoutMs).toBe(SERVICE_STOP_TIMEOUT_MS)
+
+    calls.length = 0
+    await uninstallService(deps)
+    const disableCall = calls.find(
+      (call) => call.command === 'systemctl' && call.args.includes('disable'),
+    )
+    expect(disableCall?.args).toEqual(['--user', 'disable', '--now', SYSTEMD_UNIT])
+    expect(disableCall?.timeoutMs).toBe(SERVICE_STOP_TIMEOUT_MS)
+  })
+
+  it('surfaces timeout and signal failures clearly without misreporting exit code 127 or retrying --machine', async () => {
+    const timedOut = makeDeps({}, ({ command, args }) => {
+      if (command === 'systemctl' && args.includes('restart')) {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          signal: 'SIGTERM',
+          timedOut: true,
+          timeoutMs: SERVICE_STOP_TIMEOUT_MS,
+        }
+      }
+      return OK
+    })
+    const unit = serviceFile(timedOut.deps)
+    await mkdir(path.dirname(unit), { recursive: true })
+    await writeFile(unit, '[Unit]\nDescription=Existing\n')
+
+    const timeoutErr = await installService(timedOut.deps, COMMAND, path.join(root, 'data')).catch(
+      (err: unknown) => err,
+    )
+    expect(timeoutErr).toBeInstanceOf(ServiceError)
+    expect((timeoutErr as Error).message).toBe(
+      `systemctl --user restart ${SYSTEMD_UNIT} timed out after ${SERVICE_STOP_TIMEOUT_MS / 1000}s`,
+    )
+    expect((timeoutErr as Error).message).not.toContain('127')
+    expect(
+      timedOut.calls.some((call) => call.args.some((arg) => arg.startsWith('--machine='))),
+    ).toBe(false)
+
+    const signaled = makeDeps({ dir: timedOut.deps.dir }, ({ command, args }) => {
+      if (command === 'systemctl' && args.includes('restart')) {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          signal: 'SIGKILL',
+        }
+      }
+      return OK
+    })
+    const signalErr = await restartService(signaled.deps).catch((err: unknown) => err)
+    expect(signalErr).toBeInstanceOf(ServiceError)
+    expect((signalErr as Error).message).toBe(
+      `systemctl --user restart ${SYSTEMD_UNIT} terminated by signal SIGKILL`,
+    )
+    expect((signalErr as Error).message).not.toContain('127')
+    expect(signaled.calls).toHaveLength(1)
+  })
+})
+
+describeUnix('runTool', () => {
+  it('captures zero and non-zero exit codes accurately', async () => {
+    const ok = await runTool(process.execPath, ['-e', 'process.stdout.write("hello")'])
+    expect(ok).toEqual({ code: 0, stdout: 'hello', stderr: '' })
+
+    const failed = await runTool(process.execPath, [
+      '-e',
+      'process.stderr.write("bad"); process.exit(42)',
+    ])
+    expect(failed).toEqual({ code: 42, stdout: '', stderr: 'bad' })
+  })
+
+  it('reports timed-out commands with timedOut=true and code=null rather than 127', async () => {
+    const result = await runTool(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)'], {
+      timeoutMs: 100,
+    })
+    expect(result.code).toBeNull()
+    expect(result.timedOut).toBe(true)
+    expect(result.timeoutMs).toBe(100)
+    expect(result.signal).toBe('SIGTERM')
+  })
+
+  it('reports signal-terminated commands with signal and code=null rather than 127', async () => {
+    const result = await runTool(process.execPath, ['-e', 'process.kill(process.pid, "SIGKILL")'])
+    expect(result.code).toBeNull()
+    expect(result.timedOut).toBeUndefined()
+    expect(result.signal).toBe('SIGKILL')
+  })
+
+  it('reports ENOENT as exit code 127 with the spawn error', async () => {
+    const result = await runTool(path.join(root, 'does-not-exist-tool'), [])
+    expect(result.code).toBe(127)
+    expect(result.timedOut).toBeUndefined()
+    expect(result.signal).toBeUndefined()
+    expect(result.stderr).toContain('ENOENT')
   })
 })
