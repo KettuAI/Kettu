@@ -2698,6 +2698,7 @@ export class AgentHost {
             error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
+            origin: summary.origin,
             workPending: summary.workPending === true,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             interrupted: summary.interrupted ?? null,
@@ -2715,6 +2716,7 @@ export class AgentHost {
           }
           this.browserTabs.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
+          void this.bots.onMainSessionRemoved(sessionId)
           this.hub.broadcast(event)
           this.sendFolders()
           this.scheduleActivity()
@@ -2872,6 +2874,15 @@ export class AgentHost {
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
         countBotMainSessions: (botId) => this.sessions.countBotMainSessions(botId),
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
+        hasActiveMainSession: (sessionId, botId) => {
+          if (!this.sessions.has(sessionId)) return false
+          const summary = this.sessions.summary(sessionId)
+          return (
+            summary.origin === 'bot_main' &&
+            summary.archivedAt === null &&
+            summary.bot?.botId === botId
+          )
+        },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
         workState: (sessionId) => {

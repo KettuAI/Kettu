@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
+import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -20,6 +21,7 @@ import {
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import {
   openBot,
+  openNewSession,
   paneProjectPath,
   panelOf,
   resolveSplitSidePanel,
@@ -27,6 +29,7 @@ import {
   shownProjects,
   taskPanel,
   useViewStore,
+  type MainView,
 } from '@renderer/stores/view'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -44,12 +47,53 @@ const MarketplacePage = lazy(() => import('@renderer/features/marketplace/market
 const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
 const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
 
+function mainResetKey(main: MainView): string {
+  switch (main.kind) {
+    case 'session':
+      return `session:${main.sessionId}`
+    case 'new':
+      return `new:${main.hostId ?? ''}:${main.parentId ?? ''}:${main.noProject ? '1' : '0'}`
+    case 'bot':
+      return `bot:${main.botId}`
+    case 'bot-edit':
+      return `bot-edit:${main.botId ?? 'new'}:${main.hostId ?? ''}:${main.example ?? ''}`
+    case 'routine':
+      return `routine:${main.routineId ?? 'new'}`
+    case 'artifact':
+      return `artifact:${main.id}:${main.history ? '1' : '0'}`
+    case 'artifacts':
+      return `artifacts:${main.deleted ? '1' : '0'}`
+    case 'marketplace':
+      return `marketplace:${main.hostId ?? ''}:${main.tab ?? ''}:${main.item ?? ''}`
+    case 'task':
+      return `task:${main.taskId}:${main.flow ? '1' : '0'}`
+    case 'workflow-editor':
+      return `workflow:${main.hostId ?? ''}:${main.workflowId ?? 'new'}`
+    default:
+      return main.kind
+  }
+}
+
 /**
  * What the main area shows: the split of sessions and New session, the Overview, the usage page, the routines
  * pages, the Artifacts page, an artifact, the Marketplace or a task. A page shows alone, and the
  * split waits as it was.
  */
 export function MainArea() {
+  const main = useViewStore((s) => s.main)
+  return (
+    <ErrorBoundary
+      label="main-area"
+      resetKey={mainResetKey(main)}
+      onRecover={() => openNewSession(null, null)}
+      className={cn('h-full', SHEET)}
+    >
+      <MainAreaContent />
+    </ErrorBoundary>
+  )
+}
+
+function MainAreaContent() {
   const projects = useProjectsStore((s) => s.projects)
   const selected = useViewStore((s) => s.projectPath)
   const main = useViewStore((s) => s.main)

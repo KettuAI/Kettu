@@ -55,11 +55,11 @@ const isLevel = (o: ConfigOption): o is SelectOption =>
 
 /** The levels an agent offers on `model`, else on whatever model it starts on. */
 function levelsOn(
-  options: { config: ConfigOption[]; levels: Record<string, ConfigOption> } | undefined,
+  options: { config?: ConfigOption[]; levels?: Record<string, ConfigOption> } | undefined,
   model: string | undefined,
 ): SelectOption | undefined {
-  const own = model ? options?.levels[model] : undefined
-  return own && isLevel(own) ? own : options?.config.find(isLevel)
+  const own = model ? options?.levels?.[model] : undefined
+  return own && isLevel(own) ? own : options?.config?.find(isLevel)
 }
 
 /** The rail's agents: the Bot's own stays listed whatever its state, so it always shows. */
@@ -142,7 +142,7 @@ export function AgentModelPicker({
   }
 
   const modelOf = (opts: typeof options, saved: string | null): string | undefined => {
-    const option = opts?.config.find(isModel)
+    const option = opts?.config?.find(isModel)
     if (!saved) return typeof option?.value === 'string' ? option.value : undefined
     const choices = option?.choices ?? []
     if (choices.some((c) => c.value === saved)) return saved
@@ -151,7 +151,7 @@ export function AgentModelPicker({
   }
   const ownModel = modelOf(ownOptions, value.model)
   const listed = current ? ownModel : undefined
-  const modelOption = options?.config.find(isModel)
+  const modelOption = options?.config?.find(isModel)
   const lists = useMemo(
     () =>
       modelLists(modelOption?.choices ?? [], listed, {
@@ -201,7 +201,7 @@ export function AgentModelPicker({
 
   // The trigger: the Bot's own agent, its model and a level other than the agent's Default.
   const ownLists = useMemo(
-    () => modelLists(ownOptions?.config.find(isModel)?.choices ?? [], ownModel),
+    () => modelLists(ownOptions?.config?.find(isModel)?.choices ?? [], ownModel),
     [ownOptions, ownModel],
   )
   const ownRead = ownLists.chosen
