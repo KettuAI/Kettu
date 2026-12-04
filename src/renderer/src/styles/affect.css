@@ -1706,7 +1706,8 @@ li[data-row-exit='dust'] > * {
   background: var(--pane-tab-well);
 }
 .kp-head--tabs::after {
-  z-index: 1;
+  /* Sit above unselected and hovered tabs (z-index: 1) so only the selected tab (z-index: 3) breaks the seam. */
+  z-index: 2;
   background: var(--pane-tab-seam);
 }
 .kp-head--tabs.kp-head--dock {
@@ -1822,7 +1823,7 @@ li[data-row-exit='dust'] > * {
   flex: none;
   width: 26px;
   height: 26px;
-  margin-top: 2px;
+  margin-top: 4px;
   margin-left: 2px;
   border-radius: 7px;
   color: var(--pane-tab-icon);
@@ -1834,7 +1835,7 @@ li[data-row-exit='dust'] > * {
 .kp-head--tabs .kp-head__tools {
   position: relative;
   z-index: 2;
-  padding-top: 2px;
+  padding-top: 4px;
   padding-left: 6px;
 }
 .kp-head--tabs.kp-head--cornered .kp-head__main > .kp-tool,
@@ -2129,24 +2130,54 @@ li[data-row-exit='dust'] > * {
     color 140ms ease;
   animation: kp-stab-in 160ms var(--ease-out-quint);
 }
-/* Unselected tabs stay compact in the well; long names yield first via --stab-cap. */
+/* Unselected tabs stay full height so icons and titles never shift vertically on activation;
+   long names yield first via --stab-cap. */
 .kp-stab:not([data-selected]) {
   max-width: min(204px, var(--stab-cap, 204px));
-}
-.kp-stab:not([data-selected]):not([data-control]) {
-  height: calc(100% - 4px);
-  margin-bottom: 4px;
-  border-radius: 7px;
 }
 .kp-stabs[data-measuring] .kp-stab {
   max-width: 204px;
 }
-.kp-stab:not([data-selected]):not([data-control]):hover {
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not([data-editing]):hover {
   background: var(--pane-tab-hover);
   color: var(--pane-tab-ink-active);
 }
-/* Hairline vertical divider between unselected tabs; hidden next to the selected or hovered tab. */
-.kp-stab:not([data-selected]):not([data-control])::after {
+/* Vector-masked inverted bottom fillets mirror the active tab silhouette on hover while staying
+   beneath the 1 px seam (z-index: 2) and the active tab's fillets (z-index: 3). */
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not([data-editing])::before,
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not([data-editing])::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  z-index: 1;
+  width: var(--kp-tab-r, 8px);
+  height: var(--kp-tab-r, 8px);
+  background: var(--pane-tab-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not([data-editing])::before {
+  left: calc(-1 * var(--kp-tab-r, 8px));
+  -webkit-mask: var(--kp-tab-mask-l) no-repeat center / 100% 100%;
+  mask: var(--kp-tab-mask-l) no-repeat center / 100% 100%;
+}
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not([data-editing])::after {
+  right: calc(-1 * var(--kp-tab-r, 8px));
+  -webkit-mask: var(--kp-tab-mask-r) no-repeat center / 100% 100%;
+  mask: var(--kp-tab-mask-r) no-repeat center / 100% 100%;
+}
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not(
+    [data-editing]
+  ):hover::before,
+.kp-stab:not([data-selected]):not([data-control]):not([data-dragging]):not(
+    [data-editing]
+  ):hover::after {
+  opacity: 1;
+}
+/* Hairline vertical divider between unselected tabs; lives on the button so tab pseudo-elements
+   remain dedicated to inverted bottom fillets, and hides next to selected, hovered, control, or dragged tabs. */
+.kp-stab:not([data-selected]):not([data-control]) > .kp-stab__btn::after {
   content: '';
   position: absolute;
   top: 50%;
@@ -2159,10 +2190,15 @@ li[data-row-exit='dust'] > * {
   pointer-events: none;
   transition: opacity 120ms ease;
 }
-.kp-stab:not([data-selected]):not([data-control]):hover::after,
-.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-selected])::after,
-.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab:hover)::after,
-.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-control])::after {
+.kp-stab:not([data-selected]):not([data-control]):is(:hover, [data-dragging], [data-editing])
+  > .kp-stab__btn::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-selected])
+  > .kp-stab__btn::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab:hover) > .kp-stab__btn::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-control])
+  > .kp-stab__btn::after,
+.kp-stab:not([data-selected]):not([data-control]):has(+ .kp-stab[data-dragging])
+  > .kp-stab__btn::after {
   opacity: 0;
 }
 /* Selected tab: raised onto the panel's --bg-app surface and merged seamlessly across the seam. */
@@ -2205,8 +2241,9 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stab[data-dragging] {
   z-index: 6;
-  height: calc(100% - 4px);
-  margin-bottom: 4px;
+  align-self: center;
+  height: calc(100% - 6px);
+  margin: 0;
   border-radius: 8px;
   background: var(--bg-app);
   box-shadow: var(--pane-tab-drag-shadow);
@@ -2236,11 +2273,9 @@ li[data-row-exit='dust'] > * {
   text-align: left;
   outline: none;
 }
-/* Reserve the right-side close slot on closable and editing tabs so hover never shifts text. */
+/* Reserve the full right-side close slot on all closable and editing tabs so short names never
+   collide with the close button and switching tabs never shifts text horizontally. */
 .kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
-  padding-right: 22px;
-}
-.kp-stab:is([data-selected], [data-editing]):is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
   padding: 0 28px 0 10px;
 }
 .kp-stab__btn:focus-visible,
@@ -2385,14 +2420,6 @@ li[data-row-exit='dust'] > * {
     background-color 120ms ease,
     color 120ms ease;
 }
-.kp-stab:not([data-selected]):not([data-control]):is(:hover, :has(:focus-visible)):not(
-    [data-editing],
-    [data-dragging]
-  )
-  .kp-stab__x {
-  background: var(--pane-tab-hover-solid);
-  box-shadow: -6px 0 6px var(--pane-tab-hover-solid);
-}
 /* Status dots share the right-side close slot at rest and cross-fade out when close appears. */
 .kp-stab:has(.kp-stab__x) .kp-stab__dot {
   position: absolute;
@@ -2414,11 +2441,6 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stab__x:hover {
   background: var(--pane-tab-x-hover);
-  box-shadow: none;
-  color: var(--pane-tab-ink-active);
-}
-.kp-stab[data-selected] .kp-stab__x:hover {
-  background: var(--pane-tab-x-hover);
   color: var(--pane-tab-ink-active);
 }
 
@@ -2426,8 +2448,8 @@ li[data-row-exit='dust'] > * {
    hover, so a click anywhere on them still chooses them. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) {
   flex: none;
-  min-width: 30px;
-  max-width: 32px;
+  min-width: 34px;
+  max-width: 34px;
 }
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__btn {
   justify-content: center;
@@ -2440,6 +2462,11 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__badge {
   display: block;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected]):not([data-control]):hover
+  .kp-stab__badge {
+  box-shadow: 0 0 0 1.5px var(--pane-tab-hover);
 }
 /* The selected tab keeps its name, cut short only when even the icons leave it too little room. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
@@ -2471,8 +2498,9 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stab[data-control]:not([data-selected]) {
   isolation: isolate;
-  height: calc(100% - 4px);
-  margin: 0 2px 4px;
+  align-self: center;
+  height: calc(100% - 6px);
+  margin: 0 2px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--stab-color) var(--stab-rest), transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stab-color) 36%, transparent);
@@ -2565,6 +2593,12 @@ li[data-row-exit='dust'] > * {
   .kp-ftab__dirty {
     transition: none !important;
   }
+  .kp-stab,
+  .kp-stab::before,
+  .kp-stab::after,
+  .kp-stab__btn::after {
+    transition: none !important;
+  }
 }
 :root[data-reduce-motion='always'] .kp-stab,
 :root[data-reduce-motion='always'] .kp-stab::before,
@@ -2582,6 +2616,10 @@ li[data-row-exit='dust'] > * {
 }
 :root[data-reduce-motion='always']
   :is(.kp-stab__x, .kp-stab__dot, .kp-ftab__close, .kp-ftab__dirty) {
+  transition: none;
+}
+:root[data-reduce-motion='always']
+  :is(.kp-stab, .kp-stab::before, .kp-stab::after, .kp-stab__btn::after) {
   transition: none;
 }
 .kp-tablist__mark {
