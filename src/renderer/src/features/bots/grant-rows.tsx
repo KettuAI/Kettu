@@ -28,12 +28,12 @@ import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { Segmented } from '@renderer/features/settings/controls'
+import { Pill, Segmented } from '@renderer/features/settings/controls'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSettings } from '@renderer/stores/view'
 import { platformName, useLevelWords } from './bot-page-model'
 
 function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
@@ -139,15 +139,16 @@ export function GrantRow({
   let icon = Folder01Icon
   let name: string
   let line: string
+  let production = false
   if (grant.kind === 'ssh') {
     const server = servers.find((s) => s.id === grant.serverId)
     icon = ServerStack02Icon
     name = server?.alias ?? grant.name ?? grant.serverId
+    production = server?.tier === 'production'
     const parts: string[] = []
-    if (server?.tier === 'production') parts.push(t('grants.production'))
     if (server) parts.push(`${server.username}@${server.host}`)
     else parts.push(t('grants.sshKind'))
-    if (detail && server?.tier === 'production') parts.push(t('grants.highRisk'))
+    if (production) parts.push(t('grants.highRisk'))
     line = parts.join(' · ')
   } else {
     const host = hostNameOf(targets, grant.hostId, grant.hostName)
@@ -174,7 +175,10 @@ export function GrantRow({
           <Icon icon={icon} size={16} />
         </span>
         <span className="ui-sg-label">
-          <b>{name}</b>
+          <b>
+            {name}
+            {production && <Pill tone="warning">{t('grants.production')}</Pill>}
+          </b>
           <small title={line}>{line}</small>
         </span>
         <span className="ui-sg-control">
@@ -481,6 +485,8 @@ function AddGrantPanel({
           </>
         ) : (
           <SshList
+            home={home}
+            homeName={hostOf(targets, null)?.name ?? ''}
             servers={servers}
             needle={needle}
             granted={(id) => grants.some((g) => g.kind === 'ssh' && g.serverId === id)}
@@ -561,13 +567,21 @@ function PickRow({
   )
 }
 
+/**
+ * The SSH servers Kettu holds on the Bot's home computer, to pick from. Its link opens that
+ * computer's Settings › SSH servers, where they are added, not this computer's.
+ */
 function SshList({
+  home,
+  homeName,
   servers,
   needle,
   granted,
   picked,
   onToggle,
 }: {
+  home: string | null
+  homeName: string
   servers: readonly ManagedSshServer[]
   needle: string
   granted: (id: string) => boolean
@@ -575,14 +589,24 @@ function SshList({
   onToggle: (server: ManagedSshServer) => void
 }) {
   const { t } = useTranslation('bots')
+  const openSsh = () => openHostSettingsItem(home, 'ssh-servers', null)
+  const note = (
+    <p className="kbg-pop__note">
+      {t('grants.sshFrom', { home: homeName })}{' '}
+      <button type="button" className="kbg-pop__link" onClick={openSsh}>
+        {t('grants.openSsh')}
+      </button>
+      {t('grants.sshProduction')}
+    </p>
+  )
   if (servers.length === 0) {
     return (
-      <div className="kbg-pop__none">
-        <p>{t('grants.noSsh')}</p>
-        <button type="button" className="kbg-pop__link" onClick={() => openSettings('ssh-servers')}>
-          {t('grants.openSsh')}
-        </button>
-      </div>
+      <>
+        <div className="kbg-pop__none">
+          <p>{t('grants.noSsh', { home: homeName })}</p>
+        </div>
+        {note}
+      </>
     )
   }
   const shown = servers.filter(
@@ -592,9 +616,9 @@ function SshList({
       s.host.toLowerCase().includes(needle) ||
       s.groups.some((g) => g.toLowerCase().includes(needle)),
   )
-  if (shown.length === 0) return <p className="kbg-pop__empty">{t('grants.noMatch')}</p>
   return (
     <div className="kbg-group">
+      {shown.length === 0 && <p className="kbg-pop__empty">{t('grants.noMatch')}</p>}
       {shown.map((server) => (
         <PickRow
           key={server.id}
@@ -609,6 +633,7 @@ function SshList({
           onToggle={() => onToggle(server)}
         />
       ))}
+      {note}
     </div>
   )
 }

@@ -1006,7 +1006,7 @@ export function BotEmptyComposer({
                 <button
                   type="button"
                   className="kbw-hero__meta-link"
-                  onClick={() => openBotManage(bot.id, 'grants')}
+                  onClick={() => openBotManage(bot.id, 'resources')}
                 >
                   <Glyph icon={Folder01Icon} size={13} />
                   <span>{grantsLabel}</span>

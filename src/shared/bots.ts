@@ -393,6 +393,10 @@ export interface BotWebhook {
   maxLevel: Exclude<BotGrantLevel, 'full'>
   /** Where the result is posted once the work ends; null for none. */
   callbackUrl: string | null
+  /** Off: every call is turned down until it is on again. */
+  enabled: boolean
+  /** The granted project a call's work runs in; absent: the Bot's own folder. */
+  project?: BotChannelProject
   createdAt: number
   /** When the secret was last made, at creation or a rotation. */
   secretAt: number
@@ -404,6 +408,92 @@ export interface BotWebhookInput {
   instruction: string
   maxLevel?: BotWebhook['maxLevel']
   callbackUrl?: string | null
+  enabled?: boolean
+  /** null clears it, so calls work in the Bot's own folder. */
+  project?: BotChannelProject | null
+}
+
+/** How the home computer answered a webhook call. */
+export type BotWebhookAnswerStatus = 'accepted' | 'invalid_signature' | 'rate_limited' | 'rejected'
+
+/** The HTTP status the caller of a webhook gets for each answer of the home computer. */
+export const BOT_WEBHOOK_HTTP_STATUS: Readonly<Record<BotWebhookAnswerStatus, number>> = {
+  accepted: 202,
+  invalid_signature: 401,
+  rate_limited: 429,
+  rejected: 409,
+}
+
+/** One call a webhook entry received, as its page lists it. */
+export interface BotWebhookDelivery {
+  /** The connector's id of the call. */
+  id: string
+  webhookId: string
+  at: number
+  status: BotWebhookAnswerStatus
+  /** Why it was turned down, when it was. */
+  reason?: string
+  /** What an accepted call did: started work, joined open work, or repeated one already taken. */
+  outcome?: 'opened' | 'joined' | 'repeat'
+  /** The work it started or joined. */
+  requestId?: string
+  /** Whether the work's result reached the callback address. */
+  callback?: 'sent' | 'failed'
+}
+
+/** How many calls each entry keeps in its list, the newest first. */
+export const BOT_WEBHOOK_DELIVERIES_KEPT = 20
+const BOT_WEBHOOK_REASON_CHARS = 200
+
+function isWebhookAnswerStatus(value: unknown): value is BotWebhookAnswerStatus {
+  return typeof value === 'string' && Object.hasOwn(BOT_WEBHOOK_HTTP_STATUS, value)
+}
+
+/**
+ * A Bot's webhook calls read from untrusted input: malformed ones dropped, the newest first, at
+ * most `BOT_WEBHOOK_DELIVERIES_KEPT` per entry, and only for `entries` when given.
+ */
+export function normalizeBotWebhookDeliveries(
+  raw: unknown,
+  entries?: ReadonlySet<string>,
+): BotWebhookDelivery[] {
+  if (!Array.isArray(raw)) return []
+  const out: BotWebhookDelivery[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const o = item as Record<string, unknown>
+    if (typeof o.id !== 'string' || !o.id || o.id.length > 80) continue
+    if (typeof o.webhookId !== 'string' || !BOT_WEBHOOK_ID_RE.test(o.webhookId)) continue
+    if (entries && !entries.has(o.webhookId)) continue
+    if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at < 0) continue
+    if (!isWebhookAnswerStatus(o.status)) continue
+    const key = `${o.webhookId}\n${o.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const reason = typeof o.reason === 'string' ? o.reason.trim() : ''
+    out.push({
+      id: o.id,
+      webhookId: o.webhookId,
+      at: o.at,
+      status: o.status,
+      ...(reason ? { reason: reason.slice(0, BOT_WEBHOOK_REASON_CHARS) } : {}),
+      ...(o.outcome === 'opened' || o.outcome === 'joined' || o.outcome === 'repeat'
+        ? { outcome: o.outcome }
+        : {}),
+      ...(typeof o.requestId === 'string' && o.requestId && o.requestId.length <= 80
+        ? { requestId: o.requestId }
+        : {}),
+      ...(o.callback === 'sent' || o.callback === 'failed' ? { callback: o.callback } : {}),
+    })
+  }
+  out.sort((a, b) => b.at - a.at)
+  const perEntry = new Map<string, number>()
+  return out.filter((delivery) => {
+    const count = (perEntry.get(delivery.webhookId) ?? 0) + 1
+    perEntry.set(delivery.webhookId, count)
+    return count <= BOT_WEBHOOK_DELIVERIES_KEPT
+  })
 }
 
 export const BOT_WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/
@@ -444,6 +534,7 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
     if (!name || !instruction) continue
     const createdAt =
       typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
+    const project = parseBotChannelProject(o.project)
     seen.add(o.id)
     out.push({
       id: o.id,
@@ -451,6 +542,9 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       instruction,
       maxLevel: isWebhookLevel(o.maxLevel) ? o.maxLevel : 'read',
       callbackUrl: cleanBotWebhookUrl(o.callbackUrl),
+      // Entries saved before the switch were always on.
+      enabled: o.enabled !== false,
+      ...(project ? { project } : {}),
       createdAt,
       secretAt:
         typeof o.secretAt === 'number' && Number.isFinite(o.secretAt) ? o.secretAt : createdAt,
@@ -492,6 +586,24 @@ export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
   maxDaily: 50,
   timeLimitMinutes: 60,
   maxUnattendedRounds: 10,
+}
+
+/** Which of a Bot's moments show a notification: waiting for the user, done, or not done. */
+export interface BotNotify {
+  waiting: boolean
+  done: boolean
+  failed: boolean
+}
+
+export const DEFAULT_BOT_NOTIFY: Readonly<BotNotify> = { waiting: true, done: true, failed: true }
+
+/** A Bot's notification switches, each on unless stored as off. */
+export function normalizeBotNotify(raw: unknown): BotNotify {
+  const o =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  return { waiting: o.waiting !== false, done: o.done !== false, failed: o.failed !== false }
 }
 
 export const DEFAULT_BOT_GLOBAL_SETTINGS: Readonly<BotGlobalSettings> = {
@@ -828,6 +940,10 @@ export interface Bot {
   chats?: BotChat[]
   /** The level new chats start at; absent means `DEFAULT_BOT_CHAT_LEVEL`. */
   chatLevel?: BotGrantLevel
+  /** Which notifications it shows; absent means all of them. */
+  notify?: BotNotify
+  /** When ROLE.md was last changed; absent on a Bot saved before it was recorded. */
+  roleChangedAt?: number
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
   unread?: boolean
   /** Provenance record of which Bot or session created this Bot, when, and at which request. */
@@ -875,6 +991,8 @@ export interface BotView extends Bot {
    * is not signed in to a Kettu account, which webhook entries need.
    */
   webhookBaseUrl?: string | null
+  /** The latest calls of its webhook entries, the newest first; absent from older hosts. */
+  webhookDeliveries?: BotWebhookDelivery[]
   /** Group replies kept for the owner to send; absent from hosts that predate them. */
   channelReplies?: BotChannelReplyWait[]
 }
@@ -943,6 +1061,8 @@ export interface BotChanges {
   paused?: boolean
   /** The level new chats start at; chats already open keep theirs. */
   chatLevel?: BotGrantLevel
+  /** The switches given replace the kept ones. */
+  notify?: Partial<BotNotify>
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */

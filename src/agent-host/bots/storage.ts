@@ -39,7 +39,10 @@ import {
   normalizeBotChannels,
   normalizeBotCreatedBy,
   normalizeBotLimits,
+  normalizeBotNotify,
+  normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
+  type BotWebhookDelivery,
   botChats,
   normalizeBotChats,
   type Bot,
@@ -156,6 +159,8 @@ export interface BotRuntimeState {
   mainTurnArmed: string[]
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
   memoryProposals: Record<string, BotMemoryProposal[]>
+  /** The latest calls of each Bot's webhook entries, the newest first. */
+  webhookDeliveries: Record<string, BotWebhookDelivery[]>
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -170,6 +175,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     mainTurnQueues: {},
     mainTurnArmed: [],
     memoryProposals: {},
+    webhookDeliveries: {},
   }
 }
 
@@ -264,6 +270,10 @@ function parseRuntime(raw: unknown): BotRuntimeState {
   state.mainTurnQueues = botKeyed(raw.mainTurnQueues, list(parseSlot))
   state.mainTurnArmed = stringList(raw.mainTurnArmed)
   state.memoryProposals = botKeyed(raw.memoryProposals, list(parseMemoryProposal))
+  state.webhookDeliveries = botKeyed(raw.webhookDeliveries, (v) => {
+    const kept = normalizeBotWebhookDeliveries(v)
+    return kept.length > 0 ? kept : null
+  })
   return state
 }
 
@@ -590,6 +600,8 @@ function parseBotJson(raw: unknown): Bot | null {
   const createdBy = normalizeBotCreatedBy(o.createdBy, createdAt)
   const lastWorkAt = isTime(o.lastWorkAt) ? o.lastWorkAt : undefined
   const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
+  const roleChangedAt = isTime(o.roleChangedAt) ? o.roleChangedAt : undefined
+  const notify = normalizeBotNotify(o.notify)
   const mainSessionId =
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   return {
@@ -609,6 +621,9 @@ function parseBotJson(raw: unknown): Bot | null {
     mainSessionId,
     chats: normalizeBotChats(o.chats, { mainSessionId, createdAt }),
     ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
+    // Kept only once a switch is off, so a Bot with every one on stores none.
+    ...(Object.values(notify).includes(false) ? { notify } : {}),
+    ...(roleChangedAt !== undefined ? { roleChangedAt } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),
     ...(lastWorkAt !== undefined ? { lastWorkAt } : {}),

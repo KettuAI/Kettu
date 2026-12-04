@@ -1,31 +1,43 @@
-// A Bot's settings, shown in the main area in place of its chat: Profile, Grants, Entries and
-// Advanced, each change applied as it is made.
+// A Bot's settings, shown in the main area in place of its chat: Role, Resources, Collaboration,
+// Entries and Advanced, each change applied as it is made.
 
 import {
   useCallback,
   useEffect,
   useMemo,
   useState,
+  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
-import { Add01Icon, ArrowLeft01Icon, Edit02Icon, LaptopIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ArrowLeft01Icon,
+  BubbleChatIcon,
+  Clock01Icon,
+  Edit02Icon,
+  FolderOpenIcon,
+  LaptopIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ExtraProps } from 'streamdown'
 import {
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
+  normalizeBotNotify,
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
   type BotGrantLevel,
   type BotHostTarget,
+  type BotNotify,
   type BotView,
 } from '@shared/bots'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
-import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -39,14 +51,15 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { toast } from '@renderer/components/ui/toast'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
-import { DangerButton, SetButton, SettingSelect } from '@renderer/features/settings/controls'
-import { EmptyRow, RowFrame, RowGroup, RowText } from '@renderer/features/settings/rows'
+import { Markdown } from '@renderer/features/session/markdown'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
-import { storageBytes } from '@renderer/lib/format'
+import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { useBotsStore } from '@renderer/stores/bots'
-import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
@@ -70,13 +83,20 @@ import {
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
+import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
+import { isPrivateEntry, usesChannel } from './channel-view'
 import { AddGrantRow, GrantRow, GrantsCard, LevelMenu } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
-import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
-import { WebhookRows } from './webhook-entries'
+import {
+  NewWebhookPage,
+  WebhookPage,
+  WebhookRows,
+  WebhookSecretDialog,
+  type MadeSecret,
+} from './webhook-entries'
 import './bot-pages.css'
 
-const PAGES: BotManagePage[] = ['profile', 'grants', 'entries', 'advanced']
+const PAGES: BotManagePage[] = ['role', 'resources', 'collab', 'entries', 'advanced']
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -86,8 +106,8 @@ function isEditable(target: EventTarget | null): boolean {
 
 /**
  * A Bot's settings in the main area, in its page's place under its top bar: back to the chat, the
- * Bot's identity edited in place, and Profile, Grants, Entries and Advanced as line tabs. Each
- * change is applied as it is made.
+ * Bot's identity edited in place, and Role, Resources, Collaboration, Entries and Advanced as line
+ * tabs. Each change is applied as it is made.
  */
 export default function BotSettings({ botId, page }: { botId: string; page: BotManagePage }) {
   const { t } = useTranslation('bots')
@@ -96,6 +116,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const homeName = useHomeName(botId)
   // The home host's computers, so grants name them and the add popover lists them.
   const targets = useBotTargets(home)
+  const entryCount = useEntryCount(bot)
 
   // Esc goes back to the chat, unless a field is being typed in or a menu, popover or dialog is
   // open; a tooltip does not count.
@@ -121,11 +142,9 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     )
   }
   const grants = Array.isArray(bot.grants) ? bot.grants : []
-  const titles: Record<BotManagePage, string> = {
-    profile: t('manage.pages.profile'),
-    grants: t('manage.pages.grants'),
-    entries: t('manage.pages.entries'),
-    advanced: t('manage.pages.advanced'),
+  const counts: Partial<Record<BotManagePage, number>> = {
+    resources: grants.length,
+    entries: entryCount,
   }
   return (
     <div className="kbs-scroll">
@@ -142,18 +161,17 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               <TabsList variant="line" aria-label={t('manage.title', { name: bot.name })}>
                 {PAGES.map((id) => (
                   <TabsTrigger key={id} value={id}>
-                    {titles[id]}
-                    {id === 'grants' && grants.length > 0 && (
-                      <span className="kbs-tabs__count">{grants.length}</span>
-                    )}
+                    {t(`manage.pages.${id}`)}
+                    {(counts[id] ?? 0) > 0 && <span className="kbs-tabs__count">{counts[id]}</span>}
                   </TabsTrigger>
                 ))}
               </TabsList>
             </div>
             <TabsContent value={page} key={page}>
-              {page === 'profile' && <ProfilePage bot={bot} />}
-              {page === 'grants' && <GrantsPage bot={bot} home={home} targets={targets} />}
-              {page === 'entries' && <EntriesPage bot={bot} home={home} homeName={homeName} />}
+              {page === 'role' && <RolePage bot={bot} />}
+              {page === 'resources' && <ResourcesPage bot={bot} home={home} targets={targets} />}
+              {page === 'collab' && <CollabPage />}
+              {page === 'entries' && <EntriesPage bot={bot} homeName={homeName} />}
               {page === 'advanced' && <AdvancedPage bot={bot} home={home} homeName={homeName} />}
             </TabsContent>
           </Tabs>
@@ -187,34 +205,58 @@ function useHomeName(botId: string): string {
   return local ?? (home === null ? t('thisComputer') : '')
 }
 
+/** The Routines that name a Bot. */
+function useBotRoutines(botId: string | undefined) {
+  const routinesById = useRoutinesStore((s) => s.byId)
+  return useMemo(
+    () => Object.values(routinesById).filter((r) => r.botId === botId),
+    [routinesById, botId],
+  )
+}
+
+/** What Entries counts on its tab: outside channels, webhooks and Routines, not the owner's own. */
+function useEntryCount(bot: BotView | undefined): number {
+  const channels = useBotChannels(bot?.id ?? '')
+  const routines = useBotRoutines(bot?.id)
+  if (!bot) return 0
+  const outside = channels.filter(
+    (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
+  ).length
+  return outside + (bot.webhooks?.length ?? 0) + routines.length
+}
+
 /** A page's one line under the tabs, in place of its own title. */
 function Lede({ children }: { children: ReactNode }) {
   return <p className="ui-as-page-sub k-page-sub kbs-lede">{children}</p>
 }
 
-function Group({
-  label,
-  note,
-  children,
-}: {
-  label: string
-  note?: ReactNode
-  children: ReactNode
-}) {
+/** How much the Bot is doing now, as its header says it. */
+function BotState({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const running = useBotsStore(
+    (s) =>
+      Object.values(s.requestsById).filter((r) => r.botId === bot.id && r.status === 'running')
+        .length,
+  )
+  if (running > 0) {
+    return (
+      <span className="kbs-state">
+        <TurnDots phase="working" className="size-3 shrink-0" />
+        {t('manage.stateWorking', { count: running })}
+      </span>
+    )
+  }
   return (
-    <section aria-label={label} className="k-group">
-      <header className="ui-sg-head">
-        <h2>{label}</h2>
-        {note && <p>{note}</p>}
-      </header>
-      {children}
-    </section>
+    <span className="kbs-state">
+      {bot.paused ? t('manage.statePaused') : t('manage.stateIdle')}
+    </span>
   )
 }
 
 /**
  * The Bot's identity, as New Bot shows it, on every tab: the avatar, whose pencil opens the avatar
- * picker, the name large and the handle, each edited in place, and the computer it lives on.
+ * picker, the name large and the handle, each edited in place, the computer it lives on and how
+ * much it is doing.
  */
 function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   const { t, i18n } = useTranslation('bots')
@@ -246,6 +288,11 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   const blurOnEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
   }
+  const dot = (
+    <span className="kbn-ident__dot" aria-hidden>
+      ·
+    </span>
+  )
 
   return (
     <div className="kbn kbs-ident">
@@ -321,18 +368,16 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
                 onKeyDown={blurOnEnter}
               />
             </label>
-            <span className="kbn-ident__dot" aria-hidden>
-              ·
-            </span>
+            {dot}
             <span className="kbs-home">
               <Icon icon={LaptopIcon} size={14} />
               {t('create.livesOn', { host: homeName })}
             </span>
+            {dot}
+            <BotState bot={bot} />
             {provenance && (
               <>
-                <span className="kbn-ident__dot" aria-hidden>
-                  ·
-                </span>
+                {dot}
                 <span className="kbs-provenance" title={bot.createdBy?.request || provenance}>
                   {provenance}
                 </span>
@@ -345,53 +390,172 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   )
 }
 
-// ---------- Profile ----------
+// ---------- Role ----------
 
-function ProfilePage({ bot }: { bot: BotView }) {
+const DELIVERY_HEADING = /交付|deliver/i
+
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return ''
+}
+
+/** A heading of the role; the one about delivery is marked, since delivery follows it. */
+function RoleHeading({
+  as: Tag,
+  slot,
+  children,
+  className,
+  id,
+}: { as: 'h1' | 'h2' | 'h3'; slot: string } & ComponentProps<'h2'>) {
+  const { t } = useTranslation('bots')
+  return (
+    <Tag data-streamdown={slot} className={className} id={id}>
+      {children}
+      {DELIVERY_HEADING.test(textOf(children)) && (
+        <>
+          {' '}
+          <Pill tone="primary">{t('manage.deliveryTag')}</Pill>
+        </>
+      )}
+    </Tag>
+  )
+}
+
+type HeadingProps = ComponentProps<'h2'> & ExtraProps
+
+const ROLE_COMPONENTS = {
+  h1: ({ children, className, id }: HeadingProps) => (
+    <RoleHeading as="h1" slot="heading-1" className={className} id={id}>
+      {children}
+    </RoleHeading>
+  ),
+  h2: ({ children, className, id }: HeadingProps) => (
+    <RoleHeading as="h2" slot="heading-2" className={className} id={id}>
+      {children}
+    </RoleHeading>
+  ),
+  h3: ({ children, className, id }: HeadingProps) => (
+    <RoleHeading as="h3" slot="heading-3" className={className} id={id}>
+      {children}
+    </RoleHeading>
+  ),
+}
+
+function RolePage({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const currentRole = bot.roleMarkdown ?? ''
+  const [editing, setEditing] = useState(false)
   const [role, setRole] = useState(currentRole)
   const saveRole = () => {
     if (role === currentRole) return
     void save({ roleMarkdown: role, description: summaryOf(role) })
   }
+  const lines = currentRole.trim() ? currentRole.trim().split('\n').length : 0
+  const facts = [
+    ...(bot.roleChangedAt ? [t('manage.roleChanged', { when: mediumAgo(bot.roleChangedAt) })] : []),
+    t('manage.roleLines', { count: lines }),
+  ].join(' · ')
   return (
     <>
-      <Lede>{t('manage.profileSub')}</Lede>
+      <Lede>{t('manage.roleSub', { name: bot.name })}</Lede>
       <div className="k-groups">
-        <Group label={t('create.role')}>
-          <RoleEditor
-            value={role}
-            onChange={setRole}
-            onBlur={saveRole}
-            foot={[t('create.roleSummary'), t('manage.roleFoot')]}
+        <section aria-label="ROLE.md" className="k-group">
+          <GroupLabel
+            group={{
+              id: 'role',
+              label: 'ROLE.md',
+              description: facts,
+              actions: editing ? (
+                <SetButton
+                  variant="primary"
+                  onClick={() => {
+                    saveRole()
+                    setEditing(false)
+                  }}
+                >
+                  {t('manage.roleDone')}
+                </SetButton>
+              ) : (
+                <SetButton
+                  icon={<Icon icon={Edit02Icon} size={14} />}
+                  onClick={() => {
+                    setRole(currentRole)
+                    setEditing(true)
+                  }}
+                >
+                  {t('manage.roleEdit')}
+                </SetButton>
+              ),
+            }}
           />
-        </Group>
+          {editing ? (
+            <RoleEditor
+              value={role}
+              onChange={setRole}
+              onBlur={saveRole}
+              foot={[t('create.roleSummary'), t('manage.roleMarkdown')]}
+            />
+          ) : (
+            <RowGroup>
+              <div className="k-row">
+                {currentRole.trim() ? (
+                  <div className="kbs-doc">
+                    <Markdown
+                      markdown={currentRole}
+                      className="k-mem__prose"
+                      components={ROLE_COMPONENTS}
+                    />
+                  </div>
+                ) : (
+                  <EmptyRow title={t('manage.roleEmpty')} hint={t('manage.roleEmptyHint')} />
+                )}
+              </div>
+            </RowGroup>
+          )}
+          <GroupNote>{t('manage.roleFoot')}</GroupNote>
+        </section>
       </div>
     </>
   )
 }
 
-// ---------- Grants ----------
+// ---------- Resources ----------
 
-function GrantsPage({
+function ResourcesPage({
   bot,
   home,
   targets,
 }: {
   bot: BotView
   home: string | null
-  targets: ReturnType<typeof useBotTargets>
+  targets: BotHostTarget[]
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const servers = useSshServers(home)
+  const listWorkspace = useBotsStore((s) => s.listWorkspace)
+  const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
+  const [bytes, setBytes] = useState<number | null>(null)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const indexed = grants.map((grant, index) => ({ grant, index }))
   const places = indexed.filter(({ grant }) => grant.kind !== 'ssh')
   const ssh = indexed.filter(({ grant }) => grant.kind === 'ssh')
+
+  useEffect(() => {
+    let live = true
+    listWorkspace(bot.id)
+      .then((list) => {
+        if (live) setBytes(list.totalBytes)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [bot.id, listWorkspace])
+
   const row = ({ grant, index }: { grant: BotGrant; index: number }) => (
     <GrantRow
       key={index}
@@ -403,11 +567,43 @@ function GrantsPage({
       onRemove={() => setGrants(grants.filter((_, j) => j !== index))}
     />
   )
+  const add = (tabs: ('projects' | 'ssh')[], label: string) => (
+    <AddGrantRow
+      home={home}
+      grants={grants}
+      targets={targets}
+      servers={servers}
+      tabs={tabs}
+      label={label}
+      onAdd={(added) => setGrants(mergeGrants(grants, added))}
+    />
+  )
   return (
     <>
-      <Lede>{t('manage.grantsSub', { name: bot.name })}</Lede>
+      <Lede>{t('manage.resourcesSub', { name: bot.name })}</Lede>
       <div className="k-groups">
-        <Group label={t('manage.projectsAndComputers')}>
+        <Section label={t('manage.space')} description={t('manage.spaceNote')}>
+          <PlainRow
+            lead={<Icon icon={FolderOpenIcon} size={16} />}
+            name={t('manage.spaceName', { name: bot.name })}
+            line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
+              ' · ',
+            )}
+          >
+            {home === null && !isWeb && (
+              <SetButton
+                onClick={() =>
+                  void revealWorkspace(bot.id).catch((error: unknown) =>
+                    toast(errorMessage(error), undefined, { tone: 'warning' }),
+                  )
+                }
+              >
+                {t('manage.showIn', { name: fileManagerName() })}
+              </SetButton>
+            )}
+          </PlainRow>
+        </Section>
+        <Section label={t('manage.projectsAndComputers')} count={places.length || undefined}>
           <GrantsCard>
             {places.length === 0 && (
               <div className="k-row">
@@ -418,18 +614,14 @@ function GrantsPage({
               </div>
             )}
             {places.map(row)}
-            <AddGrantRow
-              home={home}
-              grants={grants}
-              targets={targets}
-              servers={servers}
-              tabs={['projects']}
-              label={t('grants.addProjects')}
-              onAdd={(added) => setGrants(mergeGrants(grants, added))}
-            />
+            {add(['projects', 'ssh'], t('grants.addProjects'))}
           </GrantsCard>
-        </Group>
-        <Group label={t('manage.sshServers')} note={t('manage.sshNote', { name: bot.name })}>
+        </Section>
+        <Section
+          label={t('manage.sshServers')}
+          count={ssh.length || undefined}
+          description={t('manage.sshNote', { name: bot.name })}
+        >
           <GrantsCard>
             {ssh.length === 0 && (
               <div className="k-row">
@@ -437,120 +629,89 @@ function GrantsPage({
               </div>
             )}
             {ssh.map(row)}
-            <AddGrantRow
-              home={home}
-              grants={grants}
-              targets={targets}
-              servers={servers}
-              tabs={['ssh']}
-              label={t('grants.addSsh')}
-              onAdd={(added) => setGrants(mergeGrants(grants, added))}
-            />
+            {add(['ssh', 'projects'], t('grants.addSsh'))}
           </GrantsCard>
-        </Group>
+        </Section>
       </div>
     </>
   )
 }
 
+// ---------- Collaboration ----------
+
+/** Who else works with the Bot; filled in by the collaboration settings. */
+function CollabPage() {
+  return <div className="k-groups" data-bot-collab="" />
+}
+
 // ---------- Entries ----------
 
-function EntriesPage({
-  bot,
-  home,
-  homeName,
-}: {
-  bot: BotView
-  home: string | null
-  homeName: string
-}) {
-  const { t } = useTranslation('bots')
-  const scope = home === null ? LOCAL_SCOPE : hostScope(home)
-  const handoffOn = scope.useSettingsStore((s) => s.settings.bots.allowAgentHandoff)
-  const routinesById = useRoutinesStore((s) => s.byId)
-  const routines = useMemo(
-    () => Object.values(routinesById).filter((r) => r.botId === bot.id),
-    [routinesById, bot.id],
-  )
-  const channels = useBotChannels(bot.id)
-  const [entry, setEntry] = useState<string | null>(null)
-  const back = useCallback(() => setEntry(null), [])
+type EntryView =
+  | { kind: 'list' }
+  | { kind: 'channel'; key: string }
+  | { kind: 'hook'; id: string }
+  | { kind: 'new-hook' }
 
-  if (entry !== null) {
-    return <ChannelEntryPage bot={bot} channelKey={entry} homeName={homeName} onBack={back} />
+function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
+  const { t } = useTranslation('bots')
+  const routines = useBotRoutines(bot.id)
+  const channels = useBotChannels(bot.id)
+  const [view, setView] = useState<EntryView>({ kind: 'list' })
+  const [made, setMade] = useState<MadeSecret | null>(null)
+  const back = useCallback(() => setView({ kind: 'list' }), [])
+  const openChannel = useCallback((key: string) => setView({ kind: 'channel', key }), [])
+  const outside = channels.filter(
+    (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
+  ).length
+  const hooks = bot.webhooks ?? []
+
+  const secret = <WebhookSecretDialog made={made} onClose={() => setMade(null)} />
+  if (view.kind === 'channel') {
+    return <ChannelEntryPage bot={bot} channelKey={view.key} homeName={homeName} onBack={back} />
+  }
+  if (view.kind === 'hook') {
+    return (
+      <>
+        <WebhookPage
+          bot={bot}
+          hookId={view.id}
+          homeName={homeName}
+          onBack={back}
+          onSecret={setMade}
+        />
+        {secret}
+      </>
+    )
+  }
+  if (view.kind === 'new-hook') {
+    return (
+      <NewWebhookPage
+        bot={bot}
+        homeName={homeName}
+        onBack={back}
+        onCreated={(next) => {
+          setView({ kind: 'list' })
+          setMade(next)
+        }}
+      />
+    )
   }
   return (
     <>
-      <Lede>{t('manage.entriesSub', { name: bot.name })}</Lede>
+      <Lede>{t('manage.entriesSub')}</Lede>
       <div className="k-groups">
-        <Group label={t('manage.you')}>
-          <RowGroup>
-            <RowFrame
-              text={<RowText name={t('manage.botPage')} description={t('manage.botPageHint')} />}
-            >
-              <span className="kbm-static">{t('manage.alwaysOn')}</span>
-            </RowFrame>
-            <RowFrame
-              text={
-                <RowText
-                  name={t('manage.mention', { handle: bot.handle })}
-                  description={t('manage.mentionHint')}
-                />
-              }
-            >
-              <span className="kbm-static">{t('manage.alwaysOn')}</span>
-            </RowFrame>
-            <RowFrame
-              text={<RowText name={t('manage.handoff')} description={t('manage.handoffHint')} />}
-            >
-              <span className="kbm-static">{handoffOn ? t('manage.on') : t('manage.off')}</span>
-            </RowFrame>
-          </RowGroup>
-        </Group>
-        <Group label={t('manage.routines')}>
-          <RowGroup>
-            {routines.map((routine) => (
-              <RowFrame
-                key={routine.id}
-                text={
-                  <RowText
-                    name={routine.name}
-                    description={[
-                      scheduleWords(routine.trigger.schedule),
-                      routine.enabled ? t('manage.routineOn') : t('manage.routineOff'),
-                    ].join(' · ')}
-                  />
-                }
-              >
-                <SetButton
-                  onClick={() => {
-                    closeBotManage()
-                    openRoutine(routine.id)
-                  }}
-                >
-                  {t('manage.routineEdit')}
-                </SetButton>
-              </RowFrame>
-            ))}
-            <div className="k-row kbg-add">
-              <button
-                type="button"
-                className="kbg-add__row"
-                onClick={() => {
-                  closeBotManage()
-                  openRoutine(null)
-                }}
-              >
-                <Icon icon={Add01Icon} size={15} />
-                {t('manage.routineAssign', { name: bot.name })}
-              </button>
-            </div>
-          </RowGroup>
-        </Group>
-        <Group label={t('manage.webhooks')} note={t('manage.webhooksNote')}>
-          <WebhookRows bot={bot} />
-        </Group>
-        <Group label={t('manage.channels')} note={t('manage.channelsNote')}>
+        <Section label={t('manage.you')}>
+          <PlainRow
+            lead={<Icon icon={BubbleChatIcon} size={16} />}
+            name={t('manage.botPage')}
+            line={t('manage.botPageHint')}
+          >
+            <Fact>{t('manage.alwaysOn')}</Fact>
+          </PlainRow>
+          <ChannelEntryRows bot={bot} homeName={homeName} part="private" onOpen={openChannel} />
+        </Section>
+        <section aria-label={t('manage.channels')} className="k-group">
+          <SectionHead label={t('manage.channels')} count={outside} />
           {channels.length === 0 ? (
             <RowGroup>
               <div className="k-row">
@@ -571,11 +732,69 @@ function EntriesPage({
               </div>
             </RowGroup>
           ) : (
-            <ChannelEntryRows bot={bot} homeName={homeName} onOpen={setEntry} />
+            <ChannelEntryRows bot={bot} homeName={homeName} part="external" onOpen={openChannel} />
           )}
-        </Group>
+          <p className="ui-sg-hint">{t('manage.channelsNote')}</p>
+        </section>
+        <section aria-label={t('manage.webhooks')} className="k-group">
+          <SectionHead label={t('manage.webhooks')} count={hooks.length} />
+          <WebhookRows
+            bot={bot}
+            onOpen={(id) => setView({ kind: 'hook', id })}
+            onNew={() => setView({ kind: 'new-hook' })}
+          />
+        </section>
+        <Section label={t('manage.routines')} count={routines.length || undefined}>
+          {routines.map((routine) => (
+            <PlainRow
+              key={routine.id}
+              lead={<Icon icon={Clock01Icon} size={16} />}
+              name={routine.name}
+              line={[
+                scheduleWords(routine.trigger.schedule),
+                ...(routine.enabled ? [] : [t('manage.routineOff')]),
+              ].join(' · ')}
+            >
+              <SetButton
+                variant="ghost"
+                onClick={() => {
+                  closeBotManage()
+                  openRoutine(routine.id)
+                }}
+              >
+                {t('manage.routineEdit')}
+              </SetButton>
+            </PlainRow>
+          ))}
+          <div className="k-row kbg-add">
+            <button
+              type="button"
+              className="kbg-add__row"
+              onClick={() => {
+                closeBotManage()
+                openRoutine(null)
+              }}
+            >
+              <Icon icon={Add01Icon} size={15} />
+              {t('manage.routineAssign', { name: bot.name })}
+            </button>
+          </div>
+        </Section>
       </div>
+      {secret}
     </>
+  )
+}
+
+/** A group's head when its card is drawn by another component. */
+function SectionHead({ label, count }: { label: string; count: number }) {
+  return (
+    <header className="ui-sg-head">
+      <h2>
+        {label}
+        {count > 0 && <span className="k-num">· {count}</span>}
+      </h2>
+    </header>
   )
 }
 
@@ -583,9 +802,11 @@ function EntriesPage({
 
 const CONCURRENT_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10]
 const DAILY_CHOICES = [10, 20, 50, 100, 200, 500]
+const NOTIFY: (keyof BotNotify)[] = ['waiting', 'done', 'failed']
 
-function withCurrent(choices: number[], current: number): number[] {
-  return choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b)
+function withCurrent(choices: readonly number[], current: number): string[] {
+  const all = choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b)
+  return all.map(String)
 }
 
 function AdvancedPage({
@@ -600,34 +821,23 @@ function AdvancedPage({
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const setPaused = useBotsStore((s) => s.setPaused)
-  const listWorkspace = useBotsStore((s) => s.listWorkspace)
-  const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const moveHome = useBotsStore((s) => s.moveHome)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const targets = useBotsStore((s) => s.targets)
   const target = targets.find((h) => h.hostId === null)
   const homes = useMemo(() => targets.filter((h) => h.hostId !== null && h.online), [targets])
   const requestsById = useBotsStore((s) => s.requestsById)
-  const [storage, setStorage] = useState<{ path: string; bytes: number } | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
+  const notify = normalizeBotNotify(bot.notify)
+  const concurrent = bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent
+  const daily = bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily
+  const timeLimit = bot.limits?.timeLimitMinutes ?? DEFAULT_BOT_LIMITS.timeLimitMinutes
 
   useEffect(() => {
     void refreshTargets(home)
   }, [home, refreshTargets])
-
-  useEffect(() => {
-    let live = true
-    listWorkspace(bot.id)
-      .then((list) => {
-        if (live) setStorage({ path: list.displayPath, bytes: list.totalBytes })
-      })
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [bot.id, listWorkspace])
 
   const busyWork = Object.values(requestsById).some(
     (r) => r.botId === bot.id && !BOT_TERMINAL_STATUSES.has(r.status),
@@ -651,194 +861,129 @@ function AdvancedPage({
     }
   }
 
-  const storagePath = storage?.path.split('/').filter(Boolean).join(' › ') ?? ''
-  const localHome = home === null && !isWeb
+  const homeLine = [
+    t('manage.homeHolds'),
+    ...(target?.online === false ? [t('manage.homeOffline')] : []),
+    ...(busyWork ? [t('manage.moveHomeBusy')] : []),
+  ].join(t('manage.sentenceSep'))
 
   return (
     <>
-      <Lede>{t('manage.advancedSub')}</Lede>
       <div className="k-groups">
-        <Group label={t('manage.chatsGroup')}>
-          <RowGroup>
-            <RowFrame
-              text={
-                <RowText name={t('manage.agentAndModel')} description={t('manage.chatAgentHint')} />
-              }
-            >
-              <AgentModelPicker
-                hostId={home}
-                owner={bot.name}
-                value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
-                onChange={(next) => void save(next)}
-                side="bottom"
-                align="end"
-                className="kbs-agent-field"
-              />
-            </RowFrame>
-            <RowFrame
-              text={
-                <RowText name={t('manage.chatLevel')} description={t('manage.chatLevelHint')} />
-              }
-            >
-              <LevelMenu
-                label={t('manage.chatLevel')}
-                value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
-                levels={CHAT_LEVELS}
-                words={(level) => t(`grants.levels.${level}`)}
-                onChange={(chatLevel) => void save({ chatLevel })}
-              />
-            </RowFrame>
-          </RowGroup>
-        </Group>
-        <Group label={t('manage.home')}>
-          <RowGroup>
-            <RowFrame
-              text={
-                <RowText
-                  name={t('manage.livesOn')}
-                  description={t('manage.homeState', {
-                    host: home === null ? t('manage.thisOne', { host: homeName }) : homeName,
-                    state: target?.online === false ? t('manage.offline') : t('manage.online'),
-                  })}
-                />
-              }
+        <Section label={t('manage.chatsGroup')}>
+          <PlainRow name={t('manage.agentAndModel')} line={t('manage.chatAgentHint')}>
+            <AgentModelPicker
+              hostId={home}
+              owner={bot.name}
+              value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
+              onChange={(next) => void save(next)}
+              side="bottom"
+              align="end"
+              className="kbs-agent-field"
             />
-            <RowFrame
-              text={
-                <RowText
-                  name={t('manage.storage')}
-                  description={
-                    storage
-                      ? t('manage.storageLine', {
-                          path: storagePath,
-                          size: storageBytes(storage.bytes),
-                        })
-                      : undefined
-                  }
-                />
-              }
-            >
-              {localHome && (
+          </PlainRow>
+          <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
+            <LevelMenu
+              label={t('manage.chatLevel')}
+              value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
+              levels={CHAT_LEVELS}
+              words={(level) => t(`grants.levels.${level}`)}
+              onChange={(chatLevel) => void save({ chatLevel })}
+            />
+          </PlainRow>
+        </Section>
+        <Section label={t('manage.home')}>
+          <PlainRow lead={<Icon icon={LaptopIcon} size={16} />} name={homeName} line={homeLine}>
+            <Dropdown
+              align="end"
+              title={t('manage.moveHomeChoose')}
+              items={homes.map((h) => ({ label: h.name, onSelect: () => setMoveTo(h) }))}
+              trigger={({ open, toggle }) => (
                 <SetButton
-                  onClick={() =>
-                    void revealWorkspace(bot.id).catch((error: unknown) =>
-                      toast(errorMessage(error), undefined, { tone: 'warning' }),
-                    )
-                  }
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  disabled={busyWork || homes.length === 0}
+                  title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
+                  onClick={toggle}
                 >
-                  {t('manage.showIn', { name: fileManagerName() })}
+                  {t('manage.moveHome')}
                 </SetButton>
               )}
-            </RowFrame>
-            <RowFrame
-              text={
-                <RowText
-                  name={t('manage.moveHome')}
-                  description={busyWork ? t('manage.moveHomeBusy') : t('manage.moveHomeHint')}
-                />
+            />
+          </PlainRow>
+        </Section>
+        <Section label={t('manage.limits')}>
+          <PlainRow name={t('manage.concurrent')} line={t('manage.concurrentHint')}>
+            <LevelMenu
+              label={t('manage.concurrent')}
+              value={String(concurrent)}
+              levels={withCurrent(CONCURRENT_CHOICES, concurrent)}
+              words={(n) => t('manage.concurrentValue', { count: Number(n) })}
+              onChange={(n) => void save({ limits: { maxConcurrent: Number(n) } })}
+            />
+          </PlainRow>
+          <PlainRow name={t('manage.daily')} line={t('manage.dailyHint')}>
+            <LevelMenu
+              label={t('manage.daily')}
+              value={String(daily)}
+              levels={withCurrent(DAILY_CHOICES, daily)}
+              words={(n) => t('manage.dailyValue', { count: Number(n) })}
+              onChange={(n) => void save({ limits: { maxDaily: Number(n) } })}
+            />
+          </PlainRow>
+          <PlainRow name={t('manage.timeLimit')} line={t('manage.timeLimitHint')}>
+            <LevelMenu
+              label={t('manage.timeLimit')}
+              value={String(timeLimit)}
+              levels={TIME_LIMITS.map(String)}
+              words={(n) => minutesLabel(Number(n) as TimeLimitMinutes)}
+              onChange={(n) =>
+                void save({ limits: { timeLimitMinutes: Number(n) as TimeLimitMinutes } })
               }
+            />
+          </PlainRow>
+        </Section>
+        <Section label={t('manage.notify')}>
+          {NOTIFY.map((kind) => (
+            <PlainRow
+              key={kind}
+              name={t(`manage.notifyKinds.${kind}`)}
+              line={t(`manage.notifyHints.${kind}`)}
             >
-              <SettingSelect
-                label={t('manage.moveHome')}
-                value=""
-                disabled={busyWork || homes.length === 0}
-                options={[
-                  { value: '', label: t('manage.moveHomeChoose') },
-                  ...homes.map((h) => ({ value: h.hostId ?? '', label: h.name })),
-                ]}
-                onChange={(hostId) => setMoveTo(homes.find((h) => h.hostId === hostId) ?? null)}
+              <SettingSwitch
+                label={t(`manage.notifyKinds.${kind}`)}
+                checked={notify[kind]}
+                onChange={(on) => void save({ notify: { [kind]: on } })}
               />
-            </RowFrame>
-          </RowGroup>
-        </Group>
-        <Group label={t('manage.limits')}>
-          <RowGroup>
-            <RowFrame
-              text={
-                <RowText name={t('manage.concurrent')} description={t('manage.concurrentHint')} />
+            </PlainRow>
+          ))}
+        </Section>
+        <Section label={t('manage.pauseAndDelete')}>
+          <PlainRow
+            name={
+              bot.paused
+                ? t('manage.resumeTitle', { name: bot.name })
+                : t('manage.pauseTitle', { name: bot.name })
+            }
+            line={bot.paused ? t('manage.resumeHint') : t('manage.pauseHint')}
+          >
+            <SetButton
+              onClick={() =>
+                void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
+                  toast(errorMessage(error), undefined, { tone: 'warning' }),
+                )
               }
             >
-              <SettingSelect
-                label={t('manage.concurrent')}
-                value={String(bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent)}
-                options={withCurrent(
-                  CONCURRENT_CHOICES,
-                  bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent,
-                ).map((n) => ({
-                  value: String(n),
-                  label: t('manage.concurrentValue', { count: n }),
-                }))}
-                onChange={(value) => void save({ limits: { maxConcurrent: Number(value) } })}
-              />
-            </RowFrame>
-            <RowFrame
-              text={<RowText name={t('manage.daily')} description={t('manage.dailyHint')} />}
-            >
-              <SettingSelect
-                label={t('manage.daily')}
-                value={String(bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily)}
-                options={withCurrent(
-                  DAILY_CHOICES,
-                  bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily,
-                ).map((n) => ({
-                  value: String(n),
-                  label: t('manage.dailyValue', { count: n }),
-                }))}
-                onChange={(value) => void save({ limits: { maxDaily: Number(value) } })}
-              />
-            </RowFrame>
-            <RowFrame
-              text={
-                <RowText name={t('manage.timeLimit')} description={t('manage.timeLimitHint')} />
-              }
-            >
-              <SettingSelect
-                label={t('manage.timeLimit')}
-                value={String(bot.limits?.timeLimitMinutes ?? DEFAULT_BOT_LIMITS.timeLimitMinutes)}
-                options={TIME_LIMITS.map((n) => ({ value: String(n), label: minutesLabel(n) }))}
-                onChange={(value) =>
-                  void save({ limits: { timeLimitMinutes: Number(value) as TimeLimitMinutes } })
-                }
-              />
-            </RowFrame>
-          </RowGroup>
-        </Group>
-        <Group label={t('manage.other')}>
-          <RowGroup>
-            <RowFrame
-              text={
-                <RowText
-                  name={
-                    bot.paused
-                      ? t('manage.resumeTitle', { name: bot.name })
-                      : t('manage.pauseTitle', { name: bot.name })
-                  }
-                  description={bot.paused ? t('manage.resumeHint') : t('manage.pauseHint')}
-                />
-              }
-            >
-              <SetButton
-                onClick={() =>
-                  void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
-                    toast(errorMessage(error), undefined, { tone: 'warning' }),
-                  )
-                }
-              >
-                {bot.paused ? t('resume') : t('pause')}
-              </SetButton>
-            </RowFrame>
-            <RowFrame
-              text={
-                <RowText
-                  name={t('manage.deleteTitle', { name: bot.name })}
-                  description={t('manage.deleteHint')}
-                />
-              }
-            >
-              <DangerButton onClick={() => setDeleteOpen(true)}>{t('manage.delete')}</DangerButton>
-            </RowFrame>
-          </RowGroup>
-        </Group>
+              {bot.paused ? t('resume') : t('pause')}
+            </SetButton>
+          </PlainRow>
+          <PlainRow
+            name={t('manage.deleteTitle', { name: bot.name })}
+            line={t('manage.deleteHint')}
+          >
+            <DangerButton onClick={() => setDeleteOpen(true)}>{t('manage.delete')}</DangerButton>
+          </PlainRow>
+        </Section>
       </div>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
         <AlertDialogContent>

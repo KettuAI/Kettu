@@ -20,6 +20,7 @@ import {
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
   BOT_MAX_WEBHOOKS,
+  BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
@@ -60,7 +61,9 @@ import {
   normalizeBotChannels,
   normalizeBotCreatedBy,
   normalizeBotLimits,
+  normalizeBotNotify,
   normalizeBotProjectPath,
+  parseBotChannelProject,
   resolveAuthorizedTarget,
   slugifyBotHandle,
   type AuthorizedBotTargetResult,
@@ -104,7 +107,9 @@ import {
   type BotTemporaryGrant,
   type BotUnassignedHostIndex,
   type BotView,
+  type BotNotify,
   type BotWebhook,
+  type BotWebhookDelivery,
   type BotWebhookInput,
   type BotWorkPermissionAnswer,
   type BotWorkSessionState,
@@ -853,11 +858,15 @@ function headerToken(value: string | undefined): string | null {
   return text.length > 0 && text.length <= 200 ? text : null
 }
 
+/** What a webhook call came to: the answer for the caller and the work it led to. */
+interface RoutedWebhookCall {
+  answer: WebhookAnswer
+  outcome?: BotWebhookDelivery['outcome']
+  requestId?: string
+}
+
 /** A webhook entry's fields with `input` applied over `current`, checked. */
-function webhookFields(
-  input: Partial<BotWebhookInput>,
-  current: BotWebhook | null,
-): Pick<BotWebhook, 'name' | 'instruction' | 'maxLevel' | 'callbackUrl'> {
+function webhookFields(input: Partial<BotWebhookInput>, current: BotWebhook | null): WebhookFields {
   const name = input.name !== undefined ? input.name.trim() : (current?.name ?? '')
   if (!name || name.length > BOT_WEBHOOK_NAME_CHARS) {
     throw invalidParams(`A webhook name must be 1 to ${BOT_WEBHOOK_NAME_CHARS} characters.`)
@@ -881,7 +890,30 @@ function webhookFields(
       throw invalidParams('The callback address must be an http or https URL without a password.')
     }
   }
-  return { name, instruction, maxLevel, callbackUrl }
+  let project = current?.project ?? null
+  if (input.project !== undefined) {
+    project = input.project === null ? null : parseBotChannelProject(input.project)
+    if (input.project !== null && !project) throw invalidParams('The project is not valid.')
+  }
+  const enabled = input.enabled ?? current?.enabled ?? true
+  return { name, instruction, maxLevel, callbackUrl, enabled, project }
+}
+
+type WebhookFields = Pick<
+  BotWebhook,
+  'name' | 'instruction' | 'maxLevel' | 'callbackUrl' | 'enabled'
+> & { project: BotWebhook['project'] | null }
+
+/** An entry with checked fields put over it; a null project goes back to the Bot's own folder. */
+function withWebhookFields(
+  hook: Pick<BotWebhook, 'id' | 'createdAt' | 'secretAt'> & Partial<BotWebhook>,
+  fields: WebhookFields,
+): BotWebhook {
+  const { project, ...rest } = fields
+  const next: BotWebhook = { ...hook, ...rest }
+  if (project) next.project = project
+  else delete next.project
+  return next
 }
 
 function normalizeScopeBasename(scope: string): string {
@@ -945,6 +977,10 @@ export class BotManager {
   private readonly mainTurnArmed = new WatchedSet<string>(() => this.saveRuntimeSoon())
   /** Group replies kept for the owner to send, by Bot. */
   private readonly channelReplies = new WatchedMap<string, BotStoredChannelReply[]>(() =>
+    this.saveRuntimeSoon(),
+  )
+  /** The latest calls of each Bot's webhook entries, the newest first. */
+  private readonly webhookDeliveries = new WatchedMap<string, BotWebhookDelivery[]>(() =>
     this.saveRuntimeSoon(),
   )
   /** Chat sessions other than the main one whose turn started and has not ended. */
@@ -1260,6 +1296,12 @@ export class BotManager {
     for (const [botId, proposals] of Object.entries(runtime.memoryProposals)) {
       if (this.bots.has(botId) && proposals.length > 0) this.memoryProposals.set(botId, proposals)
     }
+    this.webhookDeliveries.clear()
+    for (const [botId, deliveries] of Object.entries(runtime.webhookDeliveries)) {
+      const hooks = new Set((this.bots.get(botId)?.webhooks ?? []).map((hook) => hook.id))
+      const kept = deliveries.filter((delivery) => hooks.has(delivery.webhookId))
+      if (kept.length > 0) this.webhookDeliveries.set(botId, kept)
+    }
   }
 
   private runtimeSnapshot(): BotRuntimeState {
@@ -1276,6 +1318,7 @@ export class BotManager {
       mainTurnQueues: byBot(this.mainTurnQueues, (items) => [...items]),
       mainTurnArmed: [...this.mainTurnArmed],
       memoryProposals: byBot(this.memoryProposals, (items) => [...items]),
+      webhookDeliveries: byBot(this.webhookDeliveries, (items) => [...items]),
     }
   }
 
@@ -2292,6 +2335,7 @@ export class BotManager {
       memoryCount,
       lastActivityAt,
       webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
+      webhookDeliveries: this.webhookDeliveries.get(bot.id) ?? [],
     }
   }
 
@@ -2570,6 +2614,7 @@ export class BotManager {
       ...(draft.chatLevel && isBotGrantLevel(draft.chatLevel)
         ? { chatLevel: draft.chatLevel }
         : {}),
+      ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
       createdAt: now,
       updatedAt: now,
@@ -2640,11 +2685,20 @@ export class BotManager {
     if (changes.paused !== undefined) {
       next.paused = changes.paused
     }
+    if (changes.notify !== undefined) {
+      const notify = normalizeBotNotify({
+        ...normalizeBotNotify(current.notify),
+        ...changes.notify,
+      })
+      if (Object.values(notify).includes(false)) next.notify = notify
+      else delete next.notify
+    }
     const roleMarkdown =
       changes.roleMarkdown !== undefined
         ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS)
         : (this.roles.get(botId) ?? '')
     next.updatedAt = this.now()
+    if (roleMarkdown !== (this.roles.get(botId) ?? '')) next.roleChangedAt = next.updatedAt
     await this.writeBot(botId, () => this.storage.saveBot(next, roleMarkdown))
     this.bots.set(botId, next)
     this.roles.set(botId, roleMarkdown)
@@ -2755,6 +2809,7 @@ export class BotManager {
       this.deps.webhooks?.changed()
       for (const hook of bot.webhooks) this.forgetWebhookSecret(hook.id)
     }
+    this.webhookDeliveries.delete(botId)
     let hadShownPort = false
     for (const [portId, shownId] of this.shownBots.entries()) {
       if (shownId === botId) {
@@ -6539,7 +6594,7 @@ export class BotManager {
     const secret = newWebhookSecret()
     await this.webhookStore().setSecret(id, secret)
     const now = this.now()
-    const hook: BotWebhook = { id, ...fields, createdAt: now, secretAt: now }
+    const hook = withWebhookFields({ id, createdAt: now, secretAt: now }, fields)
     const view = await this.changeWebhooks(botId, (hooks) => [...hooks, hook])
     this.deps.log('info', `Webhook entry ${id} added to bot ${botId}`)
     return { bot: view, webhookId: id, url: `${base}${id}`, secret }
@@ -6554,7 +6609,7 @@ export class BotManager {
     const { hook } = this.webhookOf(botId, webhookId)
     const fields = webhookFields(changes, hook)
     return this.changeWebhooks(botId, (hooks) =>
-      hooks.map((item) => (item.id === webhookId ? { ...item, ...fields } : item)),
+      hooks.map((item) => (item.id === webhookId ? withWebhookFields(item, fields) : item)),
     )
   }
 
@@ -6579,6 +6634,7 @@ export class BotManager {
   async removeWebhook(botId: string, webhookId: string): Promise<BotView> {
     await this.load()
     this.webhookOf(botId, webhookId)
+    this.changeDeliveries(botId, (list) => list.filter((item) => item.webhookId !== webhookId))
     const view = await this.changeWebhooks(botId, (hooks) =>
       hooks.filter((item) => item.id !== webhookId),
     )
@@ -6587,28 +6643,95 @@ export class BotManager {
     return view
   }
 
+  /** Changes a Bot's list of webhook calls; an empty list is dropped. */
+  private changeDeliveries(
+    botId: string,
+    change: (list: BotWebhookDelivery[]) => BotWebhookDelivery[],
+  ): boolean {
+    const current = this.webhookDeliveries.get(botId) ?? []
+    const next = change(current)
+    if (next === current) return false
+    if (next.length > 0) this.webhookDeliveries.set(botId, next)
+    else this.webhookDeliveries.delete(botId)
+    return true
+  }
+
+  /** Puts a call first in its entry's list, which keeps the latest few, and shows it. */
+  private recordDelivery(botId: string, delivery: BotWebhookDelivery): void {
+    if (this.disposed || !this.bots.has(botId)) return
+    this.changeDeliveries(botId, (list) => {
+      let kept = 0
+      const rest = list.filter(
+        (item) =>
+          item.webhookId !== delivery.webhookId ||
+          (item.id !== delivery.id && ++kept < BOT_WEBHOOK_DELIVERIES_KEPT),
+      )
+      return [delivery, ...rest]
+    })
+    this.emitDeliveries(botId)
+  }
+
+  /** Notes whether the result of the work a call started reached its callback address. */
+  private markDeliveryCallback(botId: string, requestId: string, sent: boolean): void {
+    const changed = this.changeDeliveries(botId, (list) => {
+      const at = list.findIndex((item) => item.requestId === requestId && item.outcome === 'opened')
+      if (at === -1) return list
+      const next = [...list]
+      next[at] = { ...next[at]!, callback: sent ? 'sent' : 'failed' }
+      return next
+    })
+    if (changed) this.emitDeliveries(botId)
+  }
+
+  private emitDeliveries(botId: string): void {
+    const bot = this.bots.get(botId)
+    if (!bot) return
+    void this.emitBotChanged(bot).catch((error: unknown) => {
+      this.deps.log('warn', `Could not show the webhook calls of bot ${botId}: ${String(error)}`)
+    })
+  }
+
   /**
    * Answers a call the connector forwarded: its signature checked with the entry's secret, then
    * one work session per call, or the open one of a call with the same key. The answer comes
    * within the connector's wait even while the session still starts; a later failure goes to
-   * the callback address.
+   * the callback address. Every call to a known entry is listed on its page with the answer.
    */
   async handleWebhookCall(call: WebhookCall): Promise<WebhookAnswer> {
     await this.load()
     const found = this.findWebhook(call.entryId)
     if (!found) return { status: 'rejected', reason: 'No webhook entry has this address.' }
     const { bot, hook } = found
+    const at = call.receivedAt > 0 ? call.receivedAt : this.now()
+    const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) =>
+      this.recordDelivery(bot.id, {
+        id: call.deliveryId,
+        webhookId: hook.id,
+        at,
+        status: answer.status,
+        ...(answer.status === 'rejected' && answer.reason ? { reason: answer.reason } : {}),
+        ...(routed?.outcome ? { outcome: routed.outcome } : {}),
+        ...(routed?.requestId ? { requestId: routed.requestId } : {}),
+      })
+    const answerNow = (answer: WebhookAnswer, routed?: RoutedWebhookCall): WebhookAnswer => {
+      record(answer, routed)
+      return answer
+    }
     const secret = this.deps.webhooks?.secret(hook.id) ?? null
     if (!secret) {
-      return { status: 'rejected', reason: 'This entry has no secret; make a new one in Kettu.' }
+      return answerNow({
+        status: 'rejected',
+        reason: 'This entry has no secret; make a new one in Kettu.',
+      })
     }
     const now = this.now()
     const signed = checkWebhookSignature(call.headers, call.body, secret, now)
     if (!signed) {
       this.deps.log('warn', `Webhook ${hook.id}: call ${call.deliveryId} has no valid signature`)
-      return { status: 'invalid_signature' }
+      return answerNow({ status: 'invalid_signature' })
     }
-    if (bot.paused) return { status: 'rejected', reason: `${bot.name} is paused.` }
+    if (!hook.enabled) return answerNow({ status: 'rejected', reason: `${hook.name} is off.` })
+    if (bot.paused) return answerNow({ status: 'rejected', reason: `${bot.name} is paused.` })
     let signature: string | null = null
     if (signed === 'kettu') {
       for (const [seen, until] of this.seenSignatures) {
@@ -6616,31 +6739,42 @@ export class BotManager {
       }
       signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
       // The same signed call again is taken once; one turned down may come again.
-      if (this.seenSignatures.has(signature)) return { status: 'accepted' }
+      if (this.seenSignatures.has(signature)) {
+        return answerNow(
+          { status: 'accepted' },
+          { answer: { status: 'accepted' }, outcome: 'repeat' },
+        )
+      }
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
     const outcome = this.routeWebhookCall(bot, hook, call)
-      .catch((error: unknown): WebhookAnswer => {
+      .catch((error: unknown): RoutedWebhookCall => {
         if (error instanceof HostError && error.code === 'conflict') {
-          return { status: 'rate_limited' }
+          return { answer: { status: 'rate_limited' } }
         }
-        return { status: 'rejected', reason: (error as Error).message }
+        return { answer: { status: 'rejected', reason: (error as Error).message } }
       })
-      .then((answer) => {
-        if (signature && answer.status !== 'accepted') this.seenSignatures.delete(signature)
-        return answer
+      .then((routed) => {
+        if (signature && routed.answer.status !== 'accepted') {
+          this.seenSignatures.delete(signature)
+        }
+        return routed
       })
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<WebhookAnswer>((resolve) => {
       timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
       timer.unref?.()
     })
+    let answer: WebhookAnswer
     try {
-      return await Promise.race([outcome, deadline])
+      answer = await Promise.race([outcome.then((routed) => routed.answer), deadline])
     } finally {
       clearTimeout(timer)
     }
+    // The list shows what the caller got, with the work the call led to once that is known.
+    void outcome.then((routed) => record(answer, routed))
+    return answer
   }
 
   /** The open work of an entry that a call with this key joins. */
@@ -6661,16 +6795,16 @@ export class BotManager {
     bot: Bot,
     hook: BotWebhook,
     call: WebhookCall,
-  ): Promise<WebhookAnswer> {
+  ): Promise<RoutedWebhookCall> {
     const key = headerToken(call.headers['x-kettu-key'])
     const githubDelivery = headerToken(call.headers['x-github-delivery'])
     // GitHub sends a delivery again with the same id.
     const dedupKey = githubDelivery ? `webhook:${hook.id}:${githubDelivery}` : null
-    if (
-      dedupKey &&
-      [...this.requests.values()].some((r) => r.dedupKey === dedupKey && r.status === 'delivered')
-    ) {
-      return { status: 'accepted' }
+    const delivered = dedupKey
+      ? [...this.requests.values()].find((r) => r.dedupKey === dedupKey && r.status === 'delivered')
+      : undefined
+    if (delivered) {
+      return { answer: { status: 'accepted' }, outcome: 'repeat', requestId: delivered.id }
     }
     const slot = key ? `${hook.id}\n${key}` : null
     const starting = slot ? this.webhookStarts.get(slot) : undefined
@@ -6678,13 +6812,13 @@ export class BotManager {
     const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
     if (open) {
       await this.joinWebhookWork(open, call, key)
-      return { status: 'accepted' }
+      return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
     const started = this.dispatch({
       botId: bot.id,
-      targetHostId: null,
-      projectPath: '',
-      workspace: true,
+      ...(hook.project
+        ? { targetHostId: hook.project.hostId, projectPath: hook.project.path }
+        : { targetHostId: null, projectPath: '', workspace: true }),
       title: hook.name,
       prompt: webhookPrompt({
         bot,
@@ -6716,9 +6850,13 @@ export class BotManager {
     const request = await started
     if (request.status === 'failed') {
       void this.sendWebhookResult(bot, request)
-      return { status: 'rejected', reason: request.error ?? 'The work could not start.' }
+      return {
+        answer: { status: 'rejected', reason: request.error ?? 'The work could not start.' },
+        outcome: 'opened',
+        requestId: request.id,
+      }
     }
-    return { status: 'accepted' }
+    return { answer: { status: 'accepted' }, outcome: 'opened', requestId: request.id }
   }
 
   /** Hands a call with the same key to the open work as data, or adds it to work yet to start. */
@@ -6778,7 +6916,10 @@ export class BotManager {
           body: new Uint8Array(body),
           signal: AbortSignal.timeout(10_000),
         })
-        if (res.ok) return
+        if (res.ok) {
+          this.markDeliveryCallback(bot.id, request.id, true)
+          return
+        }
         problem = `HTTP ${res.status}`
         // Only a server's failure or a busy one is worth another try.
         if (res.status < 500 && res.status !== 429) attempt = waits.length
@@ -6791,6 +6932,7 @@ export class BotManager {
           'warn',
           `Webhook ${hook.id}: could not post the result to ${target}: ${problem}`,
         )
+        this.markDeliveryCallback(bot.id, request.id, false)
         return
       }
       if (!(await this.sleepUntilDisposed(waits[attempt]!))) return
@@ -7531,6 +7673,7 @@ export class BotManager {
     const latest = this.bots.get(bot.id) ?? bot
     this.notifyBot(
       latest,
+      'waiting',
       t('bot.channel.reply.waitingTitle', { chat: stored.chatTitle }),
       body.slice(0, 200),
       sessionId,
@@ -7990,15 +8133,28 @@ export class BotManager {
     delete request.waitingSince
     this.notifyBot(
       bot,
+      'waiting',
       t('bot.work.startedTitle', { bot: bot.name }),
       t('bot.work.startedBody', { title: request.title, host: request.targetHostName }),
       this.chatSessionOfRequest(bot, request),
     )
   }
 
-  private notifyBot(bot: Bot, title: string, body: string, chatSessionId?: string | null): void {
+  /** Whether a Bot shows notifications of this kind; one not known here shows them. */
+  notifies(botId: string, kind: keyof BotNotify): boolean {
+    const bot = this.bots.get(botId)
+    return !bot || normalizeBotNotify(bot.notify)[kind]
+  }
+
+  private notifyBot(
+    bot: Bot,
+    kind: keyof BotNotify,
+    title: string,
+    body: string,
+    chatSessionId?: string | null,
+  ): void {
     const sessionId = this.openChatOf(bot, chatSessionId) ? chatSessionId! : bot.mainSessionId
-    if (!sessionId || !this.deps.notify) return
+    if (!sessionId || !this.deps.notify || !this.notifies(bot.id, kind)) return
     try {
       this.deps.notify({ botId: bot.id, mainSessionId: sessionId, title, body })
     } catch (error) {
@@ -8050,6 +8206,7 @@ export class BotManager {
       delete request.waitingSince
       this.notifyBot(
         bot,
+        'failed',
         t('bot.work.expiredTitle', { bot: bot.name }),
         t('bot.work.expiredBody', { title: request.title, host: request.targetHostName }),
         this.chatSessionOfRequest(bot, request),

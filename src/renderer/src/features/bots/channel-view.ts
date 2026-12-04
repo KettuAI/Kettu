@@ -4,7 +4,9 @@
 import { useTranslation } from 'react-i18next'
 import {
   botChannelConnection,
+  channelModeOf,
   type BotChannelGroupView,
+  type BotChannelProject,
   type BotChannelReplyWait,
   type BotChannelView,
   type BotView,
@@ -48,4 +50,42 @@ export function useChannelWaits(bot: BotView): ChannelWaits {
         .map((group) => ({ channel, group })),
     ),
   }
+}
+
+/** Whether a Bot uses a channel: it has its own bot there, or the channel is on for it. */
+export function usesChannel(bot: BotView, channel: BotChannelView): boolean {
+  if (bot.channels?.[channel.channelKey]?.enabled) return true
+  return channelModeOf(channel) === 'connections' && !!botChannelConnection(channel, bot.id)
+}
+
+/**
+ * Whether a channel is only the owner's private chat with the Bot's own bot: it takes private
+ * chats and has joined no group, so Entries lists it under You rather than outside channels.
+ */
+export function isPrivateEntry(bot: BotView, channel: BotChannelView): boolean {
+  if (channelModeOf(channel) !== 'connections' || !channel.capabilities.direct) return false
+  const conn = botChannelConnection(channel, bot.id)
+  return !!conn && !(conn.groups ?? []).some((group) => group.state === 'joined')
+}
+
+export function projectKey(project: BotChannelProject): string {
+  return `${project.hostId ?? ''}\n${project.path}`
+}
+
+/** The projects the Bot is granted, the entry's own first even when its grant is gone. */
+export function grantedProjects(
+  bot: BotView,
+  current: BotChannelProject | undefined,
+): BotChannelProject[] {
+  const out: BotChannelProject[] = current ? [current] : []
+  for (const grant of bot.grants) {
+    if (grant.kind !== 'project') continue
+    const project: BotChannelProject = {
+      hostId: grant.hostId,
+      path: grant.path,
+      name: grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path,
+    }
+    if (!out.some((item) => projectKey(item) === projectKey(project))) out.push(project)
+  }
+  return out
 }

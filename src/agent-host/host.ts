@@ -2816,6 +2816,17 @@ export class AgentHost {
               reason: kind,
             })
           }
+          // A Bot's chats and work notify only for the moments its settings keep on.
+          const bot = this.sessions.botRefOf(sessionId)
+          const moment =
+            kind === 'turn-ended'
+              ? 'done'
+              : kind === 'error'
+                ? 'failed'
+                : kind === 'permission'
+                  ? 'waiting'
+                  : null
+          if (bot && moment && !this.bots.notifies(bot.botId, moment)) return
           this.attend(
             {
               type: 'host:attention',
