@@ -396,10 +396,6 @@ const GLYPH_INK_SHADE = { slope: -0.95, intercept: 1.38 }
 export const GLYPH_CANVAS = 18
 const GLYPH_WIDTH = 16
 const LINUX_TRAY_CANVAS = 20
-// The dot of a waiting permission request, at the bottom right, with a gap around it; the running
-// dot is the smaller one there.
-const DOT = { cx: 14.5, cy: 14, r: 3, gap: 1.5 }
-const RUNNING_DOT_R = 2.5
 
 /**
  * `menubar`, the 18 pt canvas of a macOS template image; `tray`, the fox filling a square;
@@ -407,23 +403,8 @@ const RUNNING_DOT_R = 2.5
  */
 export const GLYPH_FRAMINGS = ['menubar', 'tray', 'linux-tray']
 
-/**
- * The glyph as SVG text, `size` px wide, in `color` at `opacity`, shaded for a `dark` or `light`
- * ground. `dot` adds the waiting dot (true) or the running one ('running') at `dotOpacity`, in the
- * glyph's color, or in `dotColor` for an image that is no template.
- */
-export function glyphSvg(
-  framing = 'menubar',
-  {
-    size,
-    color = '#000',
-    opacity = 1,
-    dot = false,
-    dotOpacity = 1,
-    dotColor = null,
-    ground = 'dark',
-  } = {},
-) {
+/** The glyph as SVG text, `size` px wide, in `color`, shaded for a `dark` or `light` ground. */
+export function glyphSvg(framing = 'menubar', { size, color = '#000', ground = 'dark' } = {}) {
   if (!GLYPH_FRAMINGS.includes(framing)) throw new Error(`Unknown framing: ${framing}`)
   if (!['dark', 'light'].includes(ground)) throw new Error(`Unknown ground: ${ground}`)
   const { slope, intercept } = ground === 'light' ? GLYPH_INK_SHADE : GLYPH_SHADE
@@ -441,13 +422,6 @@ export function glyphSvg(
     `<feComponentTransfer><feFuncA type="linear" slope="${slope}" intercept="${intercept}"/></feComponentTransfer>` +
     '<feComposite in2="SourceAlpha" operator="in" result="opacity"/>' +
     '<feFlood flood-color="#fff"/><feComposite in2="opacity" operator="in"/></filter>'
-  const r = dot === 'running' ? RUNNING_DOT_R : DOT.r
-  const circle = (radius, fill, extra = '') =>
-    `<circle cx="${DOT.cx}" cy="${DOT.cy}" r="${+radius.toFixed(3)}" fill="${fill}"${extra}/>`
-  const gap = dot ? circle(r + DOT.gap, '#000') : ''
-  const badge =
-    dot && !dotColor ? circle(r, '#fff', dotOpacity < 1 ? ` fill-opacity="${dotOpacity}"` : '') : ''
-  const colored = dot && dotColor ? circle(r, dotColor) : ''
   const side =
     framing === 'tray' ? GLYPH_WIDTH : framing === 'linux-tray' ? LINUX_TRAY_CANVAS : GLYPH_CANVAS
   const m = (GLYPH_CANVAS - side) / 2
@@ -456,7 +430,7 @@ export function glyphSvg(
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${px}" height="${px}" viewBox="${m} ${m} ${side} ${side}">` +
     `<defs>${FOX_DEFS}${shade}</defs>` +
     `<mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="${GLYPH_CANVAS}" height="${GLYPH_CANVAS}">` +
-    `<g transform="${transform}" filter="url(#shade)">${FOX}</g>${gap}${badge}</mask>` +
-    `<rect width="${GLYPH_CANVAS}" height="${GLYPH_CANVAS}" fill="${color}"${opacity < 1 ? ` opacity="${opacity}"` : ''} mask="url(#glyph)"/>${colored}</svg>\n`
+    `<g transform="${transform}" filter="url(#shade)">${FOX}</g></mask>` +
+    `<rect width="${GLYPH_CANVAS}" height="${GLYPH_CANVAS}" fill="${color}" mask="url(#glyph)"/></svg>\n`
   )
 }

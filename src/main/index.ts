@@ -9,7 +9,6 @@ import {
   safeStorage,
   session,
   shell,
-  systemPreferences,
   webContents,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
@@ -399,9 +398,6 @@ async function start(): Promise<void> {
   setBadgeEnabled(settings.get().notifications.badge)
   // From launch until quitting, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
-  const reducedMotion = (): boolean =>
-    settings.get().appearance.reduceMotion === 'always' ||
-    (process.platform !== 'linux' && systemPreferences.getAnimationSettings().prefersReducedMotion)
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
   let trayHostAgents: TrayHostAgentsFeed | null = null
@@ -426,7 +422,6 @@ async function start(): Promise<void> {
     },
     openDebugMode: () => sendCommand({ kind: 'open-settings', section: 'advanced' }),
     setRemoteEnabled: (enabled) => void settings.update({ remote: { enabled } }),
-    reducedMotion,
     ...(trayPanel
       ? {
           togglePanel: (bounds: Electron.Rectangle) => {
@@ -780,12 +775,10 @@ async function start(): Promise<void> {
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
     onBotWorkWorking: (working) => idleSleepBlocker.setBotWorkWorking(working),
     onReady: () => {
-      tray.setConnected(true)
       reconcileSharing?.()
       island.localHostReady()
     },
     onDown: () => {
-      tray.setConnected(false)
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
@@ -1820,7 +1813,6 @@ async function start(): Promise<void> {
       computerOverlay.settingsChanged()
     }
     if (changed.has('appearance')) {
-      tray.motionChanged()
       applyAppIcon(next.appearance.appIcon)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
