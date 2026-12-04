@@ -21,13 +21,13 @@ import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { signIn } from '@renderer/stores/account'
 import { connectTo, loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
-import { Pill, SetButton, Skel } from './controls'
+import { Pill, SetButton } from './controls'
 import { Added } from './host-added'
 import { platformName } from './host-text'
 import { closeRequest } from './pair-close'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { useRereadDiscovered } from './use-discovered'
-import { EmptyRow, ItemLine, RowLine, RowText, Thing } from './rows'
+import { EmptyRow, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -118,19 +118,7 @@ export function AccountHostsState({ discovered }: { discovered: DiscoveredHosts 
   const { t } = useTranslation('settings')
   const refresh = useRefresh()
   if (discovered === null) {
-    return (
-      <div className="ui-sg-row" aria-busy="true">
-        <span className="k-thing">
-          <span className="k-mark">
-            <Skel width={24} className="k-skel--mark" />
-          </span>
-          <span className="ui-sg-label k-lines">
-            <Skel width={132} />
-            <Skel width={64} />
-          </span>
-        </span>
-      </div>
-    )
+    return <PendingItemRow nameWidth={132} detailWidth={64} />
   }
   if (discovered.state === 'signed_out') {
     return (

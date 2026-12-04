@@ -13,7 +13,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
 import { useThemesStore } from '@renderer/stores/themes'
 import { catalogView, type CatalogAnswer } from './catalog-view'
-import { FindField, SetButton, Spin } from './controls'
+import { FindField, LoadingDots, SetButton } from './controls'
 import {
   SettingsDialogContent,
   SettingsDialogFooter,
@@ -146,8 +146,8 @@ function CatalogDialog({
         )}
         <div className="kettu-sd__scroll">
           {view.kind === 'loading' && (
-            <p className="kettu-sd__loading">
-              <Spin />
+            <p role="status" className="kettu-sd__loading">
+              <LoadingDots decorative className="size-3.5" />
               {t('appearance.catalog.loading')}
             </p>
           )}

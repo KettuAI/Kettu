@@ -26,7 +26,7 @@ import {
 import { listInstalledFonts, type FontList } from '@renderer/features/terminal/local-fonts'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError } from './controls'
+import { ControlError, LoadingDots } from './controls'
 import { FlashMark, RowGroup, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
@@ -344,7 +344,11 @@ function FontPicker({
           </ComboboxList>
           <ComboboxEmpty>{t(monospace ? 'fonts.noMonospaceMatch' : 'fonts.noMatch')}</ComboboxEmpty>
           {fonts === null && open && (
-            <p role="status" className="px-3.5 pb-2 text-small text-tertiary">
+            <p
+              role="status"
+              className="flex items-center gap-2 px-3.5 pb-2 text-small text-tertiary"
+            >
+              <LoadingDots decorative className="size-3" />
               {t('fonts.loading')}
             </p>
           )}

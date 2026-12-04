@@ -33,9 +33,9 @@ import {
   ControlError,
   IconAction,
   LinkButton,
+  LoadingDots,
   Meter,
   SetButton,
-  Spin,
 } from './controls'
 import { GroupLabel, Notice, RowFrame, RowGroup, RowShell, RowText } from './rows'
 import { openInstall } from './harness-install'
@@ -244,7 +244,7 @@ export function SignInNotice({
     return (
       <Notice
         variant="info"
-        icon={<Spin />}
+        icon={<LoadingDots decorative className="size-4" />}
         title={t('session:signIn.pageOpen')}
         action={
           <>
@@ -482,7 +482,12 @@ export function UsageGroup({
       ) : limitsReason ? (
         <p className="k-reading">{limitsReason}</p>
       ) : reading && status.capabilities.reports ? (
-        <p className="k-reading">{t('agents.readingUsage')}</p>
+        <p className="k-reading">
+          <span className="k-end">
+            <LoadingDots decorative className="size-3" />
+            {t('agents.readingUsage')}
+          </span>
+        </p>
       ) : status.signIn === 'required' && status.capabilities.reports ? (
         <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
       ) : limitsReadable(status) && (!running || readError) ? (
