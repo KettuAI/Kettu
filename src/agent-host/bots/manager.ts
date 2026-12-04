@@ -89,6 +89,7 @@ import {
   type BotDraft,
   type BotFolderAccess,
   type BotGrant,
+  type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
   type BotHostTarget,
@@ -144,6 +145,7 @@ import {
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
+import { botDeliveryWaits, type BotDeliveryAction } from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import type { ModeRank } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -155,8 +157,10 @@ import {
 } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
 import type {
-  BotDispatchEntry,
+  BotDeliveryEntry,
   BotHandoffDispatchRef,
+  BotNoticeEntry,
+  BotReceiptJob,
   BotTargetAccessEntry,
   BotChannelReplyEntry,
   BotWorkRequestEntry,
@@ -187,6 +191,17 @@ import {
 } from './channels/manager'
 import type { ChannelInboundMessage, ChannelReplyTarget } from './channels/types'
 import { channelReplyText, type ChatTurnOrigin } from './channel-chats'
+import {
+  checksPassed,
+  deliveryActionText,
+  deliveryAfterAction,
+  deliveryCleaned,
+  deliveryContext,
+  deliveryFromReport,
+  deliveryNextText,
+  type BotDeliveryReport,
+  type BotWorkChange,
+} from './delivery'
 import { botExportName, botExportZip } from './export'
 import {
   BotStorage,
@@ -230,6 +245,15 @@ const REPORT_DEBOUNCE_MS = 1_500
 
 /** How long state changes gather before the runtime file is written once. */
 const RUNTIME_SAVE_MS = 200
+
+/** How often delivered work is checked for a merged change whose worktree can go. */
+const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
+
+/** How long after it ended delivered work is still checked for a merge. */
+const DELIVERY_WATCH_MS = 7 * 24 * 60 * 60_000
+
+/** The most characters of what someone outside asked that a notice keeps. */
+const ASKED_CHARS = 280
 
 /** How long work waits for its computer to come online before it expires. */
 const WAIT_HOST_MS = 24 * 60 * 60_000
@@ -457,8 +481,22 @@ export interface BotSessionBridge {
    * and task sessions) whose status is starting, running, or awaiting_permission.
    */
   countWorkingSessions?(): number
-  /** Inserts or updates a dispatch card inside the Bot's main conversation. */
-  upsertDispatchEntry(sessionId: string, entry: Omit<BotDispatchEntry, 'id' | 'after'>): void
+  /** Puts a job a chat handed out on that chat's receipt card. */
+  upsertReceiptJob(sessionId: string, botId: string, job: BotReceiptJob): void
+  /** Adds or updates a request's notice or delivery card in a chat, reviving a closed chat. */
+  upsertRequestCard?(
+    sessionId: string,
+    draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+  ): Promise<void>
+  /** The grant cards still waiting in a Bot's live sessions. */
+  pendingTargetAsks?(botId: string): BotGrantAsk[]
+  /** The change a local work session made in its worktree; null without a worktree. */
+  botWorkChange?(sessionId: string): Promise<BotWorkChange | null>
+  /** Removes a local work session's worktree once merged, or when the user discarded it. */
+  removeBotWorktree?(
+    sessionId: string,
+    why: 'merged' | 'discarded',
+  ): Promise<'removed' | 'kept' | 'gone'>
   /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(
     sessionId: string,
@@ -1050,6 +1088,9 @@ export class BotManager {
   private approvalTimer: ReturnType<typeof setTimeout> | null = null
   /** Clears what lay in the Bots' temporary folders too long. */
   private tempSweepTimer: ReturnType<typeof setInterval> | null = null
+  private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
+  /** Requests whose worktree is being removed. */
+  private readonly deliveryCleaning = new Set<string>()
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
   private readonly heldAnswers = new Map<
     string,
@@ -1395,6 +1436,8 @@ export class BotManager {
     this.approvalTimer = null
     if (this.tempSweepTimer) clearInterval(this.tempSweepTimer)
     this.tempSweepTimer = null
+    if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
+    this.deliverySweepTimer = null
     this.heldAnswers.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
@@ -2100,6 +2143,13 @@ export class BotManager {
     void this.sweepTempFolders()
     this.tempSweepTimer = setInterval(() => void this.sweepTempFolders(), TEMP_SWEEP_EVERY_MS)
     this.tempSweepTimer.unref?.()
+    if (!this.deliverySweepTimer) {
+      this.deliverySweepTimer = setInterval(
+        () => void this.sweepDeliveries(),
+        DELIVERY_SWEEP_EVERY_MS,
+      )
+      this.deliverySweepTimer.unref?.()
+    }
   }
 
   /** Records a Bot memory an outside session proposed, for the Bot's panel to list. */
@@ -2421,6 +2471,7 @@ export class BotManager {
       ) {
         needsYouCount++
       }
+      if (req.status === 'delivered' && botDeliveryWaits(req.delivery)) needsYouCount++
       if (req.status === 'waiting_host') pendingHostCount++
       if (BOT_WORKING_STATUSES.has(req.status)) activeCount++
     }
@@ -2443,9 +2494,14 @@ export class BotManager {
     )
     needsYouCount += channelReplies.length + this.channels.askingGroups(bot.id)
     const memoryCount = this.deps.memoryCount ? await this.deps.memoryCount(bot.id) : 0
+    const grantAsks = this.deps.sessions.pendingTargetAsks?.(bot.id) ?? []
+    needsYouCount += grantAsks.filter(
+      (ask) => !this.openChatSessions(bot).includes(ask.sessionId),
+    ).length
     return {
       ...bot,
       channelReplies,
+      grantAsks,
       ...legacyView(bot),
       roleMarkdown: this.roles.get(bot.id) ?? '',
       status: computeBotStatus(bot, { needsYouCount, activeCount, mainRunning }),
@@ -2503,6 +2559,12 @@ export class BotManager {
       const bot = this.bots.get(id)
       if (bot) await this.emitBotChanged(bot).catch(() => {})
     }
+  }
+
+  /** Sends a Bot's view again after something it shows changed elsewhere, such as a grant card. */
+  async viewChanged(botId: string): Promise<void> {
+    const bot = this.bots.get(botId)
+    if (bot && !this.disposed) await this.emitBotChanged(bot)
   }
 
   private async emitBotChanged(bot: Bot): Promise<BotView> {
@@ -5380,9 +5442,10 @@ export class BotManager {
   }
 
   /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */
-  accessWaitMs(ref: BotSessionRef | null): number {
+  accessWaitMs(ref: BotSessionRef | null, sessionId?: string): number {
     const external =
-      ref?.role === 'work' && ref.sourceKind !== undefined && !isOwnerBotSource(ref.sourceKind)
+      (ref?.role === 'work' && ref.sourceKind !== undefined && !isOwnerBotSource(ref.sourceKind)) ||
+      (sessionId !== undefined && this.isSessionFromOutsideChat(sessionId))
     return external ? EXTERNAL_ACCESS_WAIT_MS : OWNER_ACCESS_WAIT_MS
   }
 
@@ -7086,6 +7149,7 @@ export class BotManager {
         deliveryId: call.deliveryId,
         channelTitle: hook.name,
         senderLabel: hook.name,
+        asked: hook.instruction.trim().slice(0, ASKED_CHARS),
       },
     })
     if (slot) {
@@ -7473,6 +7537,7 @@ export class BotManager {
           messageId: message.messageId,
           senderLabel: message.senderLabel,
           externalUrl: message.externalUrl ?? null,
+          asked: message.text.trim().slice(0, ASKED_CHARS),
           repliedAt: null,
         },
       })
@@ -8756,6 +8821,7 @@ export class BotManager {
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
+    if (request.delivery) void this.cleanUpDelivery(request)
     const latestBot = this.bots.get(request.botId)
     if (
       latestBot &&
@@ -8790,36 +8856,209 @@ export class BotManager {
     return null
   }
 
-  /** Mirrors the latest BotRequest state into the Dispatch Card of the chat that handed it out. */
+  /**
+   * Mirrors a request into the chat it belongs to: a row on the receipt of the chat that handed it
+   * out, or, for work that came from outside or a schedule, Kettu's notice in the main chat; and its
+   * delivery card once its change is ready.
+   */
   private syncMainDispatchCard(bot: Bot, request: BotRequest): void {
     const chatSessionId = this.chatSessionOfRequest(bot, request)
     if (!chatSessionId) return
-    this.deps.sessions.upsertDispatchEntry(chatSessionId, {
-      kind: 'bot_dispatch',
-      requestId: request.id,
+    const job = receiptJobOf(request)
+    const kind = request.source.kind
+    if (kind === 'channel' || kind === 'webhook' || kind === 'routine') {
+      if (!request.parentRequestId) {
+        void this.deps.sessions.upsertRequestCard?.(chatSessionId, {
+          kind: 'bot_notice',
+          botId: bot.id,
+          requestId: request.id,
+          sourceKind: kind,
+          sourceLabel: request.source.channelTitle ?? request.source.senderLabel ?? request.title,
+          ...(request.source.channelKey ? { channelKey: request.source.channelKey } : {}),
+          senderLabel: request.source.senderLabel ?? null,
+          asked: request.source.asked ?? request.title,
+          externalUrl: request.source.externalUrl ?? null,
+          job,
+        })
+      }
+    } else {
+      this.deps.sessions.upsertReceiptJob(chatSessionId, bot.id, job)
+    }
+    if (request.delivery) this.syncDeliveryCard(bot, request)
+  }
+
+  /** Shows a request's delivery in the chat that handed the work out. */
+  private syncDeliveryCard(bot: Bot, request: BotRequest): void {
+    const chatSessionId = this.chatSessionOfRequest(bot, request)
+    if (!chatSessionId || !request.delivery) return
+    void this.deps.sessions.upsertRequestCard?.(chatSessionId, {
+      kind: 'bot_delivery',
       botId: bot.id,
+      requestId: request.id,
       title: request.title,
-      targetHostId: request.targetHostId,
-      targetHostName: request.targetHostName,
-      targetPlatform: request.targetPlatform,
-      projectPath: request.projectPath,
       projectName: request.projectName,
-      agentId: request.agentId,
-      model: request.model,
+      projectPath: request.projectPath,
+      targetHostId: request.targetHostId,
       branch: request.branch,
-      scope: request.scope,
       sessionId: request.sessionId,
-      status: request.status,
-      sourceKind: request.source.kind,
-      sourceLabel:
-        request.source.channelShortLabel ??
-        request.source.senderLabel ??
-        request.source.chatId ??
-        null,
-      repliedAt: request.source.repliedAt ?? null,
-      summary: request.summary,
-      error: request.error,
+      delivery: request.delivery,
     })
+  }
+
+  /** The local work request a session runs, by its Bot reference first. */
+  private workRequestOf(sessionId: string): BotRequest | undefined {
+    const requestId = this.deps.sessions.botRefOf?.(sessionId)?.requestId
+    const request = requestId ? this.requests.get(requestId) : undefined
+    return request ?? this.findRequestBySession(sessionId)
+  }
+
+  /** The block a Bot work session that changes code gets: how it checks and delivers its change. */
+  async workContext(botId: string, sessionId: string): Promise<string | null> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    const request = this.workRequestOf(sessionId)
+    if (!bot || !request || request.botId !== botId) return null
+    if (!request.worktree || request.targetHostId !== null) return null
+    return deliveryContext({
+      botName: bot.name,
+      botHandle: bot.handle,
+      branch: request.branch,
+      role: (this.roles.get(bot.id) ?? '').trim(),
+    })
+  }
+
+  /**
+   * A work session's report that its change is checked and ready: kept on the request and shown as
+   * the delivery card in the chat that handed the work out. Returns what the session does next.
+   */
+  async reportDelivery(sessionId: string, report: BotDeliveryReport): Promise<string> {
+    await this.load()
+    const request = this.workRequestOf(sessionId)
+    if (!request || request.targetHostId !== null) {
+      throw new HostError(
+        'forbidden',
+        'Only a Bot work session on this computer reports a delivery.',
+      )
+    }
+    if (!request.worktree) {
+      throw new HostError(
+        'conflict',
+        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
+      )
+    }
+    const bot = this.bots.get(request.botId)
+    if (!bot) throw notFound(`Bot ${request.botId} not found`)
+    const previous = request.delivery
+    if (previous?.choice === 'discard' || previous?.cleanedAt !== undefined) {
+      return deliveryNextText(previous)
+    }
+    if (!checksPassed(report)) {
+      return (
+        'A check failed, so the change is not delivered. Keep fixing it and report again once ' +
+        'every check passes, or say where you are stuck.'
+      )
+    }
+    const change = (await this.deps.sessions.botWorkChange?.(sessionId)) ?? null
+    const delivery = deliveryFromReport(previous, report, change, this.now())
+    request.delivery = delivery
+    request.updatedAt = this.now()
+    await this.persistRequests()
+    this.syncDeliveryCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    return deliveryNextText(delivery)
+  }
+
+  /**
+   * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
+   * file says nothing about, discard it, push it with a pull request or merge it.
+   */
+  async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
+    await this.load()
+    const request = this.requests.get(requestId)
+    if (!request) throw notFound(`Bot request ${requestId} not found`)
+    const delivery = request.delivery
+    if (!delivery) throw new HostError('conflict', 'This work has no change to deliver.')
+    if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
+      throw new HostError('conflict', 'This change was already merged or discarded.')
+    }
+    const choosing = action === 'discard' || action === 'push_pr' || action === 'merge'
+    if (choosing && !botDeliveryWaits(delivery)) {
+      throw new HostError('conflict', 'This change already has a way to be delivered.')
+    }
+    const bot = this.bots.get(request.botId)
+    if (!bot) throw notFound(`Bot ${request.botId} not found`)
+    if (action === 'discard') {
+      let result: 'removed' | 'kept' | 'gone' = 'gone'
+      if (request.sessionId && request.targetHostId === null) {
+        result =
+          (await this.deps.sessions.removeBotWorktree?.(request.sessionId, 'discarded')) ?? 'kept'
+      }
+      const discarded = deliveryAfterAction(delivery, 'discard')
+      request.delivery = result === 'kept' ? discarded : { ...discarded, cleanedAt: this.now() }
+    } else {
+      const next = deliveryAfterAction(delivery, action)
+      const text = deliveryActionText(action, next)
+      request.delivery = next
+      if (text) {
+        try {
+          await this.sendToWorkSession(request.id, text)
+        } catch (error) {
+          request.delivery = delivery
+          throw error
+        }
+      }
+    }
+    request.updatedAt = this.now()
+    await this.persistRequests()
+    this.syncDeliveryCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    return request
+  }
+
+  /**
+   * Removes the worktree of ended work whose change is merged, and marks its delivery cleaned up.
+   * Work still running, from another computer, or discarded is left alone.
+   */
+  private async cleanUpDelivery(request: BotRequest): Promise<void> {
+    const delivery = request.delivery
+    if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
+    if (!request.sessionId || request.targetHostId !== null || !request.worktree) return
+    if (!BOT_TERMINAL_STATUSES.has(request.status)) return
+    if (this.deliveryCleaning.has(request.id)) return
+    this.deliveryCleaning.add(request.id)
+    try {
+      const result = await this.deps.sessions.removeBotWorktree?.(request.sessionId, 'merged')
+      if (result !== 'removed' && result !== 'gone') return
+      const latest = this.requests.get(request.id)
+      if (!latest?.delivery || latest.delivery.cleanedAt !== undefined) return
+      latest.delivery = deliveryCleaned(latest.delivery, this.now(), result === 'removed')
+      latest.updatedAt = this.now()
+      await this.persistRequests()
+      const bot = this.bots.get(latest.botId)
+      if (bot) this.syncDeliveryCard(bot, latest)
+      this.emitRequest(latest)
+      if (bot) await this.emitBotChanged(bot)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    } finally {
+      this.deliveryCleaning.delete(request.id)
+    }
+  }
+
+  /** Looks again at delivered work whose change may have been merged since. */
+  private async sweepDeliveries(): Promise<void> {
+    if (this.disposed) return
+    const since = this.now() - DELIVERY_WATCH_MS
+    for (const request of [...this.requests.values()]) {
+      if (this.disposed) return
+      if (!request.delivery || (request.endedAt ?? request.updatedAt) < since) continue
+      await this.cleanUpDelivery(request)
+    }
   }
 
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
@@ -9935,5 +10174,23 @@ function remoteToolEntryToSnapshot(
     permission,
     reason,
     requiresUser,
+  }
+}
+
+/** A request as a row of the receipt in the chat that handed it out. */
+function receiptJobOf(request: BotRequest): BotReceiptJob {
+  return {
+    requestId: request.id,
+    title: request.title,
+    agentId: request.agentId,
+    targetHostId: request.targetHostId,
+    targetHostName: request.targetHostName,
+    projectPath: request.projectPath,
+    projectName: request.projectName,
+    ...(request.workspace ? { workspace: true as const } : {}),
+    branch: request.branch,
+    ...(request.level ? { level: request.level } : {}),
+    sessionId: request.sessionId,
+    status: request.status,
   }
 }

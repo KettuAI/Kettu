@@ -817,18 +817,22 @@
     "decline": "Deny",
     "allowOnce": "Just this once",
     "allowPermanent": "Add to grants",
-    "donePermanentAll": "Permanently authorized {{host}} (all projects)",
-    "donePermanentSelected": "Permanently authorized {{count}} project(s) on {{host}}",
-    "doneOnceAll": "Allowed once on {{host}} (all projects)",
-    "doneOnceSelected": "Allowed once for {{count}} project(s) on {{host}}",
     "notDoneDeclined": "Declined access to {{host}}",
     "notDoneExpired": "Access request for {{host}} expired",
     "notDoneEnded": "Access request for {{host}} ended with the turn",
-    "wantsProject": "access a project it has no grant for",
-    "wantsComputer": "access a computer it has no grant for",
     "needsGrant": "Needs a grant",
     "pickHint": "Pick the whole computer or at least one project first.",
-    "levelOf": "Level to add at"
+    "levelOf": "Level to add at",
+    "wantsRead": "read a project it has no grant for",
+    "wantsWrite": "change a project it has no grant for",
+    "wantsHost": "use a computer it has no grant for",
+    "addedLine": "Added to grants: <b>{{name}}</b> ({{level}})",
+    "onceLine": "Allowed just this once: <b>{{name}}</b> ({{level}})",
+    "wholeComputer": "the whole computer",
+    "askRow": "Allow {{what}} {{name}}",
+    "askRead": "reading",
+    "askWrite": "changing",
+    "askHost": "using"
   },
   "handoff": {
     "banner": "Routing to {{name}} (@{{handle}}) with context from this session",
@@ -1352,6 +1356,7 @@
       "received": "Received",
       "worktree": "Worktree",
       "working": "Work",
+      "selfCheck": "Self-check",
       "deliver": "Deliver",
       "waitingAnswer": "Waiting for your answer",
       "deliverTo": "Results go back to {{chat}}"
@@ -1377,5 +1382,115 @@
     "added_other": "Handed {{count}} files to {{name}}",
     "tooLarge": "{{name}} is larger than 25 MB",
     "new": "New"
+  },
+  "receipt": {
+    "head_one": "Handed out {{count}} · follow it in Tasks on the right",
+    "head_other": "Handed out {{count}} · follow them in Tasks on the right",
+    "open": "Open in Tasks",
+    "status": {
+      "running": "Working",
+      "queued": "Queued",
+      "host": "Waiting for computer",
+      "needs": "Needs you",
+      "done": "Done",
+      "failed": "Not done",
+      "stopped": "Stopped",
+      "expired": "Expired"
+    }
+  },
+  "notice": {
+    "fromChannel": "{{channel}} started work",
+    "fromWebhook": "Webhook “{{name}}” started work",
+    "fromRoutine": "Routine “{{name}}” started work",
+    "asked": "{{who}} asked",
+    "askedNoOne": "Asked",
+    "level": "Runs at {{level}}",
+    "outside": "Work from outside cannot be passed to another Bot.",
+    "onlyYou": "Only you see this; {{name}} does not read it.",
+    "open": "Open in Tasks"
+  },
+  "delivery": {
+    "title": "Done: {{summary}}",
+    "files_one": "{{count}} file",
+    "files_other": "{{count}} files",
+    "checkCount": "{{name}} · {{count}}",
+    "rule": "Per <b>ROLE.md</b>: {{rule}}",
+    "noRule": "You haven’t said how to deliver {{project}}, so the change stays in its worktree, not pushed",
+    "hint": "Want it the same way next time? Tell {{name}}, or write it into ROLE.md.",
+    "viewChanges": "View changes",
+    "openSession": "Open session",
+    "hold": "Hold merge",
+    "continue": "Go ahead and merge",
+    "held": "Holding before the merge",
+    "discard": "Discard",
+    "pushPr": "Push and open PR",
+    "merge": "Merge into {{base}}",
+    "mergeAny": "Merge into the base branch",
+    "steps": {
+      "push": "Push",
+      "pr": "PR",
+      "prNumber": "PR #{{number}}",
+      "ci": "CI",
+      "ciRunning": "CI running {{passed}}/{{total}}",
+      "merge": "Merge",
+      "mergeInto": "Merge into {{base}}",
+      "cleanup": "Clean up worktree"
+    },
+    "discarded": "Discarded · worktree cleaned up",
+    "discardedKept": "Discarded · worktree kept",
+    "cleaned": "Worktree cleaned up",
+    "outcome": {
+      "merged": "Merged",
+      "prMerged": "PR #{{number}} merged",
+      "waitsMerge": "Waiting for you to merge",
+      "prOpen": "PR #{{number}} open",
+      "choose": "Choose how to deliver",
+      "discarded": "Discarded",
+      "delivering": "Delivering",
+      "cleaned": "worktree cleaned up",
+      "kept": "worktree kept"
+    },
+    "waitsTitle": "{{project}} is ready, how to deliver it"
+  },
+  "workflow": {
+    "title": "Task",
+    "step": "Step {{at}} / {{total}} · {{name}}",
+    "stepShort": "Step {{at}} / {{total}}",
+    "startedAt": "Started at {{time}}",
+    "workflow": "Workflow",
+    "openTask": "Open task",
+    "stop": "Stop",
+    "stepWaits": "Not started yet",
+    "stepAgent": "{{agent}} · {{time}}"
+  },
+  "record": {
+    "title": "Work record",
+    "sub": "Every job {{name}} took: who handed it over, where it ran and how it went. Kept on {{host}}, only you see it.",
+    "back": "Back to chat",
+    "search": "Search by job, project or source",
+    "source": "Source: {{value}}",
+    "result": "Result: {{value}}",
+    "all": "All",
+    "sources": {
+      "chat": "Chats",
+      "channel": "Channels",
+      "routine": "Routines",
+      "webhook": "Webhooks",
+      "handoff": "Other Bots"
+    },
+    "results": {
+      "done": "Done",
+      "needsYou": "Waiting for you",
+      "notDone": "Not done",
+      "working": "In progress"
+    },
+    "dayFacts": "{{count}} / {{max}} sessions · {{minutes}} min",
+    "more": "{{count}} more · <a>Show</a>",
+    "empty": "No jobs yet.",
+    "none": "Nothing matches.",
+    "replied": "Replied",
+    "calledBack": "Called back",
+    "handedBack": "Handed back",
+    "working": "In progress"
   }
 }

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { BOT_APPROVAL_EXPIRE_MS, BOT_APPROVAL_RELEASE_MS, type BotRequest } from '@shared/bots'
+import type { BotDelivery } from '@shared/bot-delivery'
 import {
   approvalMinutesLeft,
+  botDeliveryOutcome,
   botDoneWeek,
+  botRecordResult,
   botTaskLists,
+  botWorkRecord,
   expiryHoursLeft,
   isReleasedRequest,
 } from './bot-tasks'
@@ -156,5 +160,124 @@ describe('waiting on the user', () => {
     const host = req({ status: 'waiting_host', waitingSince: NOW - 23 * 60 * 60_000 })
     expect(expiryHoursLeft(host, NOW)).toBe(1)
     expect(expiryHoursLeft(req({ status: 'running' }), NOW)).toBeNull()
+  })
+})
+
+function delivery(overrides: Partial<BotDelivery> = {}): BotDelivery {
+  return {
+    summary: 'Retry after the session expires',
+    checks: [{ name: 'Tests', ok: true }],
+    checksMs: null,
+    rule: 'Open a PR, merge into dev once CI is green',
+    steps: [],
+    base: 'dev',
+    added: 1,
+    removed: 0,
+    files: 1,
+    reportedAt: NOW,
+    ...overrides,
+  }
+}
+
+describe('a delivered change', () => {
+  it('waits under Needs you while its role file said nothing and the user has not chosen', () => {
+    const waits = req({ status: 'delivered', endedAt: NOW - 1, delivery: delivery({ rule: null }) })
+    const chosen = req({
+      status: 'delivered',
+      endedAt: NOW - 1,
+      delivery: delivery({ rule: null, choice: 'push_pr' }),
+    })
+    const lists = botTaskLists([waits, chosen], NOW)
+    expect(lists.you).toEqual([waits])
+    expect(lists.today).toEqual([chosen])
+    expect(botDeliveryOutcome(waits.delivery)).toEqual({ kind: 'choose' })
+  })
+
+  it('tells merged, open and discarded changes apart', () => {
+    expect(
+      botDeliveryOutcome(
+        delivery({
+          steps: [
+            { kind: 'pr', state: 'done', pr: 4031 },
+            { kind: 'merge', state: 'done' },
+            { kind: 'cleanup', state: 'done' },
+          ],
+          cleanedAt: NOW,
+        }),
+      ),
+    ).toEqual({ kind: 'merged', pr: 4031 })
+    expect(
+      botDeliveryOutcome(
+        delivery({ rule: 'Open a PR', steps: [{ kind: 'pr', state: 'done', pr: 7 }] }),
+      ),
+    ).toEqual({ kind: 'waitsMerge', pr: 7 })
+    expect(
+      botDeliveryOutcome(
+        delivery({
+          steps: [
+            { kind: 'ci', state: 'running' },
+            { kind: 'merge', state: 'todo' },
+          ],
+        }),
+      ),
+    ).toEqual({ kind: 'delivering', pr: null })
+    expect(botDeliveryOutcome(delivery({ rule: null, choice: 'discard' }))).toEqual({
+      kind: 'discarded',
+    })
+  })
+})
+
+describe('the work record', () => {
+  it('lists every job by the day it came in, newest first, each retried task once', () => {
+    const first = req({ title: 'Fix login', status: 'failed', createdAt: NOW - 3_600_000 })
+    const retry = req({
+      title: 'Fix login',
+      status: 'delivered',
+      taskId: first.id,
+      attempt: 2,
+      createdAt: NOW - 60_000,
+      startedAt: NOW - 60_000,
+      endedAt: NOW,
+      workedMs: 19 * 60_000,
+    })
+    first.supersededBy = retry.id
+    const yesterday = req({
+      title: 'Deploy failed',
+      status: 'delivered',
+      source: { kind: 'webhook', channelTitle: 'Deploy failed' },
+      createdAt: NOW - DAY_MS,
+      workedMs: 8 * 60_000,
+      archivedAt: NOW,
+    })
+    const days = botWorkRecord([first, retry, yesterday], {
+      query: '',
+      source: 'all',
+      result: 'all',
+    })
+    expect(days.map((d) => d.requests.map((r) => r.id))).toEqual([[retry.id], [yesterday.id]])
+    expect(days[0]!.minutes).toBe(19)
+  })
+
+  it('filters by words, source and result', () => {
+    const chat = req({ title: 'Fix login', status: 'running', projectName: 'KettuAI' })
+    const hook = req({
+      title: 'Look into it',
+      status: 'delivered',
+      source: { kind: 'webhook', channelTitle: 'Deploy failed' },
+    })
+    const waits = req({
+      title: 'Update changelog',
+      status: 'delivered',
+      projectName: 'website',
+      delivery: delivery({ rule: null }),
+    })
+    const all = [chat, hook, waits]
+    const ids = (filter: Parameters<typeof botWorkRecord>[1]) =>
+      botWorkRecord(all, filter).flatMap((d) => d.requests.map((r) => r.id))
+    expect(ids({ query: 'deploy', source: 'all', result: 'all' })).toEqual([hook.id])
+    expect(ids({ query: 'kettuai', source: 'all', result: 'all' })).toEqual([chat.id])
+    expect(ids({ query: '', source: 'webhook', result: 'all' })).toEqual([hook.id])
+    expect(ids({ query: '', source: 'all', result: 'needsYou' })).toEqual([waits.id])
+    expect(botRecordResult(chat)).toBe('working')
   })
 })

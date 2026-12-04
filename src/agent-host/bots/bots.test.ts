@@ -259,7 +259,7 @@ function makeFakeSessionBridge() {
     markRead: vi.fn((sessionId) => {
       markedRead.push(sessionId)
     }),
-    upsertDispatchEntry: vi.fn((sessionId, entry) => {
+    upsertReceiptJob: vi.fn((sessionId, _botId, entry) => {
       dispatches.push({ sessionId, requestId: entry.requestId, status: entry.status })
     }),
     addHandoffEntry: vi.fn((sessionId, entry) => {

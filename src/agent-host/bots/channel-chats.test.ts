@@ -242,7 +242,7 @@ describe('channel chats of a Bot', () => {
       countBotWorkSessions: () => 0,
       isBotMainNonEmpty: () => true,
       isSessionRunning: (sessionId) => running.has(sessionId),
-      upsertDispatchEntry: () => {},
+      upsertReceiptJob: () => {},
       addHandoffEntry: () => null,
       updateHandoffEntry: () => {},
     }
@@ -453,6 +453,12 @@ describe('channel chats of a Bot', () => {
     await expect(
       manager.handoff({ botId: other.id, sessionId: chat.sessionId!, text: 'take it' }),
     ).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('lets a grant card in a group chat wait a day, as other outside work does', async () => {
+    const { chat } = await joinedGroup()
+    expect(manager.accessWaitMs(null, chat.sessionId!)).toBe(24 * 60 * 60_000)
+    expect(manager.accessWaitMs(null, 'session-of-the-owner')).toBe(10 * 60_000)
   })
 
   it("keeps a group's reply for the owner, then sends what they wrote", async () => {

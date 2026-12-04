@@ -23,6 +23,9 @@ import { McpChangeEntry } from './mcp-change-entry'
 import { BotChangeEntry } from './bot-change-entry'
 import { BotTargetAccessEntry } from './bot-target-access-entry'
 import { BotDispatchEntry } from './bot-dispatch-entry'
+import { BotReceiptEntry } from './bot-receipt-entry'
+import { BotNoticeEntry } from './bot-notice-entry'
+import { BotDeliveryEntry } from './bot-delivery-entry'
 import { BotHandoffEntry } from './bot-handoff-entry'
 import { BotWorkRequestEntry } from './bot-work-request-entry'
 import { BotChannelReplyEntry } from './bot-channel-reply-entry'
@@ -122,6 +125,12 @@ export const Entry = memo(function Entry({
       return <BotTargetAccessEntry {...props} />
     case 'bot_dispatch':
       return <BotDispatchEntry {...props} />
+    case 'bot_receipt':
+      return <BotReceiptEntry {...props} />
+    case 'bot_notice':
+      return <BotNoticeEntry {...props} />
+    case 'bot_delivery':
+      return <BotDeliveryEntry {...props} />
     case 'bot_handoff':
       return <BotHandoffEntry {...props} />
     case 'bot_work_request':

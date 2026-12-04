@@ -70,6 +70,7 @@ import {
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { isAgentId } from '@shared/agents'
+import { parseBotDelivery } from '@shared/bot-delivery'
 import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -696,6 +697,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? o.targetPlatform
       : 'darwin'
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  const delivery = parseBotDelivery(o.delivery)
   return {
     id: o.id,
     botId: o.botId,
@@ -764,6 +766,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.supersededBy === 'string' && o.supersededBy.length > 0
       ? { supersededBy: o.supersededBy }
       : {}),
+    ...(delivery ? { delivery } : {}),
   }
 }
 

@@ -817,18 +817,22 @@
     "decline": "拒绝",
     "allowOnce": "只这一次",
     "allowPermanent": "加入授权",
-    "donePermanentAll": "已永久授权「{{host}}」（整台电脑）",
-    "donePermanentSelected": "已永久授权「{{host}}」上的 {{count}} 个项目",
-    "doneOnceAll": "已临时允许本次访问「{{host}}」（整台电脑）",
-    "doneOnceSelected": "已临时允许本次访问「{{host}}」上的 {{count}} 个项目",
     "notDoneDeclined": "已拒绝访问「{{host}}」",
     "notDoneExpired": "访问「{{host}}」的授权请求已超时",
     "notDoneEnded": "回合已结束，未授权访问「{{host}}」",
-    "wantsProject": "访问一个没授权的项目",
-    "wantsComputer": "访问一台没授权的电脑",
     "needsGrant": "需要授权",
     "pickHint": "先勾选整台电脑或至少一个项目。",
-    "levelOf": "加入授权的级别"
+    "levelOf": "加入授权的级别",
+    "wantsRead": "读一个还没授权的项目",
+    "wantsWrite": "修改一个还没授权的项目",
+    "wantsHost": "用一台还没授权的电脑",
+    "addedLine": "已加入授权：<b>{{name}}</b>（{{level}}）",
+    "onceLine": "只这一次：<b>{{name}}</b>（{{level}}）",
+    "wholeComputer": "整台电脑",
+    "askRow": "允许{{what}} {{name}}",
+    "askRead": "读取",
+    "askWrite": "修改",
+    "askHost": "使用"
   },
   "handoff": {
     "banner": "将以当前会话上下文转交给 {{name}}（@{{handle}}）",
@@ -1352,6 +1356,7 @@
       "received": "收下",
       "worktree": "开工作树",
       "working": "干活",
+      "selfCheck": "自检",
       "deliver": "交付",
       "waitingAnswer": "等你回答",
       "deliverTo": "结果回到「{{chat}}」"
@@ -1377,5 +1382,115 @@
     "added_other": "交给 {{name}} 保管了 {{count}} 个文件",
     "tooLarge": "{{name}} 超过 25 MB",
     "new": "新"
+  },
+  "receipt": {
+    "head_one": "交出去 {{count}} 件 · 在右边「任务」里看进度",
+    "head_other": "交出去 {{count}} 件 · 在右边「任务」里看进度",
+    "open": "在任务里打开",
+    "status": {
+      "running": "在做",
+      "queued": "排队",
+      "host": "等电脑",
+      "needs": "等你",
+      "done": "做完",
+      "failed": "没做成",
+      "stopped": "已停止",
+      "expired": "过期"
+    }
+  },
+  "notice": {
+    "fromChannel": "{{channel}} 开了一件活",
+    "fromWebhook": "Webhook「{{name}}」开了一件活",
+    "fromRoutine": "定时任务「{{name}}」开了一件活",
+    "asked": "{{who}} 说",
+    "askedNoOne": "交代的是",
+    "level": "级别：{{level}}",
+    "outside": "外部来的活不能再转给别的 Bot。",
+    "onlyYou": "只有你看得到这条，{{name}} 读不到。",
+    "open": "在任务里打开"
+  },
+  "delivery": {
+    "title": "改好了：{{summary}}",
+    "files_one": "{{count}} 个文件",
+    "files_other": "{{count}} 个文件",
+    "checkCount": "{{name}} {{count}} 个",
+    "rule": "按 <b>ROLE.md</b>：{{rule}}",
+    "noRule": "你没交代 {{project}} 怎么交付，改动先留在工作树里，没推送",
+    "hint": "想以后都一样？跟 {{name}} 说一句，或者写进 ROLE.md。",
+    "viewChanges": "看改动",
+    "openSession": "打开会话",
+    "hold": "先别合",
+    "continue": "继续合并",
+    "held": "停在合并之前",
+    "discard": "丢弃",
+    "pushPr": "推送并开 PR",
+    "merge": "合并到 {{base}}",
+    "mergeAny": "合并到基础分支",
+    "steps": {
+      "push": "推送",
+      "pr": "PR",
+      "prNumber": "PR #{{number}}",
+      "ci": "CI",
+      "ciRunning": "CI 运行中 {{passed}}/{{total}}",
+      "merge": "合并",
+      "mergeInto": "合并到 {{base}}",
+      "cleanup": "清理工作树"
+    },
+    "discarded": "已丢弃 · 工作树已清理",
+    "discardedKept": "已丢弃 · 工作树保留",
+    "cleaned": "工作树已清理",
+    "outcome": {
+      "merged": "已合并",
+      "prMerged": "PR #{{number}} 已合并",
+      "waitsMerge": "等你合并",
+      "prOpen": "PR #{{number}} 已开",
+      "choose": "等你定怎么交付",
+      "discarded": "已丢弃",
+      "delivering": "交付中",
+      "cleaned": "工作树已清理",
+      "kept": "工作树保留"
+    },
+    "waitsTitle": "{{project}} 改好了，怎么交付"
+  },
+  "workflow": {
+    "title": "需求",
+    "step": "第 {{at}} 步 / {{total}} · {{name}}",
+    "stepShort": "第 {{at}} 步 / {{total}}",
+    "startedAt": "开始于 {{time}}",
+    "workflow": "工作流",
+    "openTask": "打开需求",
+    "stop": "停止",
+    "stepWaits": "还没开始",
+    "stepAgent": "{{agent}} · {{time}}"
+  },
+  "record": {
+    "title": "工作记录",
+    "sub": "{{name}} 接过的每件活：谁交来的、在哪做、结果怎样。存在 {{host}} 上，只有你看得到。",
+    "back": "回到对话",
+    "search": "搜活的名字、项目或来处",
+    "source": "来处：{{value}}",
+    "result": "结果：{{value}}",
+    "all": "全部",
+    "sources": {
+      "chat": "对话",
+      "channel": "外部渠道",
+      "routine": "定时任务",
+      "webhook": "Webhook",
+      "handoff": "别的 Bot"
+    },
+    "results": {
+      "done": "做完",
+      "needsYou": "等你",
+      "notDone": "没做成",
+      "working": "在做"
+    },
+    "dayFacts": "{{count}} / {{max}} 段会话 · 用了 {{minutes}} 分",
+    "more": "还有 {{count}} 件 · <a>展开</a>",
+    "empty": "还没有接过活。",
+    "none": "没有符合的活。",
+    "replied": "已发回",
+    "calledBack": "已回调",
+    "handedBack": "交回了",
+    "working": "在做"
   }
 }

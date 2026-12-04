@@ -7,6 +7,7 @@ import {
   isBotCardFields,
   isBotGrantLevel,
   isBotProposerInfo,
+  isBotRequestSourceKind,
   isBotTargetAccessOutcome,
   type BotAvatar,
   type BotCardFields,
@@ -14,10 +15,12 @@ import {
   type BotChangeOutcome,
   type BotGrantLevel,
   type BotProposerInfo,
+  type BotRequestSourceKind,
   type BotRequestStatus,
   type BotSessionRef,
   type BotTargetAccessOutcome,
 } from './bots'
+import { parseBotDelivery, type BotDelivery } from './bot-delivery'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -924,6 +927,9 @@ export type ThreadEntry =
   | BotWorkRequestEntry // Escalated approval/question/plan card from a Bot work session in main chat
   | BotHandoffEntry // Inline event row for a normal session handing work off to a Bot via @handle
   | BotChannelReplyEntry // A Bot channel chat's reply back to its chat, or the card it waits on
+  | BotReceiptEntry // The jobs one turn of a Bot's chat handed out, one row each
+  | BotNoticeEntry // Kettu's note in a Bot's main chat that outside work started a session
+  | BotDeliveryEntry // A Bot's code change ready to deliver, and the steps it went through
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
@@ -1812,6 +1818,75 @@ export interface BotChannelReplyEntry {
   /** Set when the owner changed the copy that went out. */
   edited?: true
   error?: string
+  after: string | null
+}
+
+/** One job a Bot's chat handed out, as a row of the receipt in that chat. */
+export interface BotReceiptJob {
+  requestId: string
+  title: string
+  agentId: AgentId
+  targetHostId: string | null
+  targetHostName: string
+  projectPath: string
+  projectName: string
+  /** Set when it works in the Bot's own folder rather than a project. */
+  workspace?: true
+  branch: string | null
+  level?: BotGrantLevel
+  sessionId: string | null
+  status: BotRequestStatus
+}
+
+/**
+ * The jobs one turn of a Bot's chat handed out, one row each; a row opens the job in the Bot's
+ * Tasks. The work sessions' reports never land here: the result comes back as a reply or a
+ * delivery card.
+ */
+export interface BotReceiptEntry {
+  kind: 'bot_receipt'
+  id: string
+  botId: string
+  jobs: BotReceiptJob[]
+  after: string | null
+}
+
+/**
+ * Kettu's own card in a Bot's main chat when outside work, a comment or a webhook, starts a
+ * session: shown to the user only, and never part of the chat agent's context.
+ */
+export interface BotNoticeEntry {
+  kind: 'bot_notice'
+  id: string
+  botId: string
+  requestId: string
+  sourceKind: BotRequestSourceKind
+  /** The channel or webhook entry it came through, such as "GitHub" or a webhook's name. */
+  sourceLabel: string
+  /** The channel's key, for its mark. */
+  channelKey?: string
+  /** Who asked, as the channel names them. */
+  senderLabel: string | null
+  /** What they asked, cut short. */
+  asked: string
+  externalUrl?: string | null
+  job: BotReceiptJob
+  after: string | null
+}
+
+/** A Bot's code change ready to deliver, in the chat that handed it out. */
+export interface BotDeliveryEntry {
+  kind: 'bot_delivery'
+  id: string
+  botId: string
+  requestId: string
+  title: string
+  projectName: string
+  projectPath: string
+  targetHostId: string | null
+  branch: string | null
+  sessionId: string | null
+  delivery: BotDelivery
   after: string | null
 }
 
@@ -3232,6 +3307,37 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.endedAt === undefined || typeof value.endedAt === 'number') &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'bot_receipt':
+      return (
+        typeof value.botId === 'string' &&
+        isListOf(value.jobs, isBotReceiptJob) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_notice':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.requestId === 'string' &&
+        isBotRequestSourceKind(value.sourceKind) &&
+        typeof value.sourceLabel === 'string' &&
+        (value.channelKey === undefined || typeof value.channelKey === 'string') &&
+        (value.senderLabel === null || typeof value.senderLabel === 'string') &&
+        typeof value.asked === 'string' &&
+        isBotReceiptJob(value.job) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_delivery':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.requestId === 'string' &&
+        typeof value.title === 'string' &&
+        typeof value.projectName === 'string' &&
+        typeof value.projectPath === 'string' &&
+        (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+        (value.branch === null || typeof value.branch === 'string') &&
+        (value.sessionId === null || typeof value.sessionId === 'string') &&
+        parseBotDelivery(value.delivery) !== null &&
+        (value.after === null || typeof value.after === 'string')
+      )
     case 'bot_channel_reply':
       return (
         typeof value.botId === 'string' &&
@@ -3586,6 +3692,24 @@ function isBotChangeOutcome(value: unknown): value is BotChangeOutcome {
     default:
       return false
   }
+}
+
+function isBotReceiptJob(value: unknown): value is BotReceiptJob {
+  return (
+    isRecord(value) &&
+    typeof value.requestId === 'string' &&
+    typeof value.title === 'string' &&
+    isAgentId(value.agentId) &&
+    (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+    typeof value.targetHostName === 'string' &&
+    typeof value.projectPath === 'string' &&
+    typeof value.projectName === 'string' &&
+    (value.workspace === undefined || value.workspace === true) &&
+    (value.branch === null || typeof value.branch === 'string') &&
+    (value.level === undefined || isBotGrantLevel(value.level)) &&
+    (value.sessionId === null || typeof value.sessionId === 'string') &&
+    typeof value.status === 'string'
+  )
 }
 
 function isBotHandoffDispatchRef(value: unknown): value is BotHandoffDispatchRef {

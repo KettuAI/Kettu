@@ -3,6 +3,7 @@
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
 import { isAgentId, type AgentId } from './agents'
+import type { BotDelivery } from './bot-delivery'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { Platform } from './platform'
 import {
@@ -1088,6 +1089,20 @@ export interface BotView extends Bot {
    * newest first; absent from hosts that predate them.
    */
   handoffs?: BotHandoffView[]
+  /** Cards in its sessions asking for something it has no grant for; absent from older hosts. */
+  grantAsks?: BotGrantAsk[]
+}
+
+/** A card in one of a Bot's sessions that asks for a project or computer it has no grant for. */
+export interface BotGrantAsk {
+  sessionId: string
+  entryId: string
+  /** The project asked for; null for a whole computer. */
+  projectName: string | null
+  hostName: string
+  level: BotGrantLevel
+  /** When the card stops waiting. */
+  expiresAt: number
 }
 
 /** The most characters of a reply Kettu sends back to a chat channel. */
@@ -1230,6 +1245,8 @@ export interface BotRequestSource {
   /** Linked Routine and run IDs when triggered from a scheduled Routine. */
   routineId?: string
   runId?: string
+  /** What someone outside asked, or a webhook's instruction, for the notice in the main chat. */
+  asked?: string
   /** Optional external link (e.g. issue, PR, or chat thread URL). */
   externalUrl?: string | null
   /** Timestamp when the final summary was posted back to the external channel. */
@@ -1321,6 +1338,8 @@ export interface BotRequest {
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */
   escalatedSessionId?: string | null
+  /** How its code change is delivered, once its work session checked it and reported. */
+  delivery?: BotDelivery
 }
 
 /** Whether a session is a Bot-owned work session (read-only to the user). */

@@ -1384,11 +1384,13 @@ export class AgentHost {
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
-      accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
+      accessWaitMs: (sessionId) =>
+        this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
       workOf: (botId) => this.bots.workOf(botId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
+      reportDelivery: (sessionId, report) => this.bots.reportDelivery(sessionId, report),
       handoff: (params) => this.bots.handoff(params),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
@@ -1410,8 +1412,15 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
-      askTargetAccess: (sessionId, ask, waitMs) =>
-        this.sessions.botTargetAccessAsked(sessionId, ask, waitMs),
+      askTargetAccess: (sessionId, ask, waitMs) => {
+        const asked = this.sessions.botTargetAccessAsked(sessionId, ask, waitMs)
+        if (asked) {
+          const changed = () => void this.bots.viewChanged(ask.botId).catch(() => {})
+          changed()
+          void asked.answer.finally(changed)
+        }
+        return asked
+      },
       settleTargetAccess: (sessionId, entryId, outcome) =>
         this.sessions.botTargetAccessSettled(sessionId, entryId, outcome),
       tell: (sessionId, text) => {
@@ -2698,6 +2707,8 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       botMainContext: (botId, sessionId) =>
         this.bots?.mainContextPreamble(botId, sessionId) ?? Promise.resolve(null),
+      botWorkContext: (botId, sessionId) =>
+        this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -3035,8 +3046,13 @@ export class AgentHost {
           if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
         },
         countWorkingSessions: () => this.sessions.countWorkingSessions(),
-        upsertDispatchEntry: (sessionId, entry) =>
-          this.sessions.upsertBotDispatchEntry(sessionId, entry),
+        upsertReceiptJob: (sessionId, botId, job) =>
+          this.sessions.upsertBotReceiptJob(sessionId, botId, job),
+        upsertRequestCard: (sessionId, draft) =>
+          this.sessions.upsertBotRequestCard(sessionId, draft),
+        pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
+        botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
+        removeBotWorktree: (sessionId, why) => this.sessions.removeBotWorktree(sessionId, why),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
         updateHandoffEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotHandoffEntry(sessionId, entryId, changes),
@@ -7419,6 +7435,7 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
+      'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
       'bots.moveIn': (bundle, { device }) => {

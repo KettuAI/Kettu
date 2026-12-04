@@ -119,6 +119,7 @@ import {
   normalizeBotProjectPath,
   type Bot,
   type BotChangeAction,
+  type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
   type BotSessionRef,
@@ -233,9 +234,12 @@ import {
   type BotChangeEntry,
   type BotChangeOutcome,
   type BotTargetAccessEntry,
-  type BotDispatchEntry,
   type BotHandoffDispatchRef,
   type BotChannelReplyEntry,
+  type BotDeliveryEntry,
+  type BotNoticeEntry,
+  type BotReceiptEntry,
+  type BotReceiptJob,
   type BotHandoffEntry,
   type BotWorkRequestEntry,
   type GenUiEntry,
@@ -968,6 +972,8 @@ export interface SessionManagerDeps {
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
   botMainContext?(botId: string, sessionId: string): Promise<string | null>
+  /** The hidden block for a Bot's work session: how its change is checked and delivered. */
+  botWorkContext?(botId: string, sessionId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
@@ -5088,6 +5094,27 @@ export class SessionManager {
     this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
   }
 
+  /** The grant cards still waiting in a Bot's live sessions. */
+  pendingBotTargetAsks(botId: string): BotGrantAsk[] {
+    const asks: BotGrantAsk[] = []
+    for (const live of this.live.values()) {
+      for (const id of live.thread.order) {
+        const entry = live.thread.byId[id]
+        if (entry?.kind !== 'bot_target_access' || entry.botId !== botId) continue
+        if (entry.outcome !== null || !this.botTargetWaits.has(entry.id)) continue
+        asks.push({
+          sessionId: live.id,
+          entryId: entry.id,
+          projectName: entry.requestedProjectName,
+          hostName: entry.hostName,
+          level: entry.level ?? 'read',
+          expiresAt: entry.expiresAt,
+        })
+      }
+    }
+    return asks.sort((a, b) => a.expiresAt - b.expiresAt)
+  }
+
   /** Whether a live local session is currently waiting on any user permission or confirmation card. */
   isSessionWaiting(sessionId: string): boolean {
     const live = this.live.get(sessionId)
@@ -5655,42 +5682,6 @@ export class SessionManager {
     return { sessionId: live.id, branch: live.record.branch }
   }
 
-  /** Inserts or updates a cross-computer dispatch card inside a Bot's main conversation. */
-  upsertBotDispatchEntry(sessionId: string, draft: Omit<BotDispatchEntry, 'id' | 'after'>): void {
-    const live = this.live.get(sessionId)
-    if (!live) return
-    const existing = Object.values(live.thread.byId).find(
-      (entry): entry is BotDispatchEntry =>
-        entry.kind === 'bot_dispatch' && entry.requestId === draft.requestId,
-    )
-    if (existing) {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: existing.id,
-          changes: {
-            status: draft.status,
-            sessionId: draft.sessionId,
-            branch: draft.branch,
-            sourceKind: draft.sourceKind,
-            sourceLabel: draft.sourceLabel,
-            repliedAt: draft.repliedAt,
-            summary: draft.summary,
-            error: draft.error,
-          },
-        },
-      ])
-    } else {
-      const entry: BotDispatchEntry = {
-        ...draft,
-        id: this.nextId(live),
-        after: agentEntryBefore(live.thread),
-      }
-      this.emit(live, [{ op: 'entry.add', entry }])
-    }
-    this.touch(live.id)
-  }
-
   /** Appends an @Bot handoff event row inside a regular user session or Bot main chat. */
   addBotHandoffEntry(
     sessionId: string,
@@ -5854,6 +5845,160 @@ export class SessionManager {
     this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
     this.checkpoint(live)
     this.touch(live.id)
+  }
+
+  /**
+   * Puts a job a Bot's chat handed out on that chat's receipt: on the row of the same job, else on
+   * the card of the turn handing it out, else on a new card. A job an older dispatch card tracks
+   * updates that card instead.
+   */
+  upsertBotReceiptJob(sessionId: string, botId: string, job: BotReceiptJob): void {
+    const live = this.live.get(sessionId)
+    if (!live) return
+    const { order, byId } = live.thread
+    for (const id of order) {
+      const entry = byId[id]
+      if (entry?.kind === 'bot_receipt' && entry.jobs.some((j) => j.requestId === job.requestId)) {
+        const jobs = entry.jobs.map((j) => (j.requestId === job.requestId ? job : j))
+        this.emit(live, [{ op: 'entry.update', id, changes: { jobs } }])
+        this.touch(live.id)
+        return
+      }
+      if (entry?.kind === 'bot_dispatch' && entry.requestId === job.requestId) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id,
+            changes: { status: job.status, sessionId: job.sessionId, branch: job.branch },
+          },
+        ])
+        this.touch(live.id)
+        return
+      }
+    }
+    for (let i = order.length - 1; i >= 0; i--) {
+      const entry = byId[order[i]!]
+      if (!entry) continue
+      if (entry.kind === 'user' || entry.kind === 'turn_end') break
+      if (entry.kind === 'bot_receipt' && entry.botId === botId) {
+        this.emit(live, [
+          { op: 'entry.update', id: entry.id, changes: { jobs: [...entry.jobs, job] } },
+        ])
+        this.touch(live.id)
+        return
+      }
+    }
+    const entry: BotReceiptEntry = {
+      kind: 'bot_receipt',
+      id: this.nextId(live),
+      botId,
+      jobs: [job],
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+  }
+
+  /**
+   * Adds a Bot's notice or delivery card for a request to a chat, or updates the one already there,
+   * reviving a closed chat without starting its agent.
+   */
+  async upsertBotRequestCard(
+    sessionId: string,
+    draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+  ): Promise<void> {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined) return
+    let live = this.live.get(sessionId)
+    if (!live) {
+      try {
+        live = await this.revive(sessionId)
+      } catch {
+        return
+      }
+    }
+    const existing = Object.values(live.thread.byId).find(
+      (entry) =>
+        entry.kind === draft.kind &&
+        (entry as BotNoticeEntry | BotDeliveryEntry).requestId === draft.requestId,
+    )
+    if (existing) {
+      this.emit(live, [{ op: 'entry.update', id: existing.id, changes: draft }])
+    } else {
+      const entry = {
+        ...draft,
+        id: this.nextId(live),
+        after: agentEntryBefore(live.thread),
+      } as BotNoticeEntry | BotDeliveryEntry
+      this.emit(live, [{ op: 'entry.add', entry }])
+      if (!this.inFront(live.id)) {
+        live.unread = true
+        this.updateBadge()
+      }
+    }
+    this.checkpoint(live)
+    this.touch(live.id)
+  }
+
+  /**
+   * The change a Bot work session made in its worktree: the branch it merges into, without the
+   * remote's name, and the lines and files it changes against it; null without a worktree.
+   */
+  async botWorkChange(sessionId: string): Promise<{
+    base: string
+    added: number | null
+    removed: number | null
+    files: number | null
+  } | null> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const worktree = record?.worktree
+    if (!worktree || worktree.path === '' || worktree.removed !== undefined) return null
+    const git = this.deps.git()
+    const cwd = worktree.cwd ?? worktree.path
+    let base = worktree.base
+    if (!git || (worktree.repositories && worktree.repositories.length > 0)) {
+      return { base, added: null, removed: null, files: null }
+    }
+    try {
+      const status = await git.status(cwd)
+      const remote = status.remote?.name
+      if (remote && base.startsWith(`${remote}/`)) base = base.slice(remote.length + 1)
+      const context = await git.pullRequestContext(cwd, worktree.base)
+      let added = 0
+      let removed = 0
+      for (const file of context.files) {
+        added += file.insertions ?? 0
+        removed += file.deletions ?? 0
+      }
+      return { base, added, removed, files: context.files.length }
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the change of ${sessionId}: ${(error as Error).message}`,
+      )
+      return { base, added: null, removed: null, files: null }
+    }
+  }
+
+  /**
+   * Removes a Bot work session's worktree once its change is merged, or when the user discarded
+   * it. A merge is checked first: a worktree whose change is not in its base, or that still holds
+   * uncommitted files, stays. The branch goes only when git finds it merged.
+   */
+  async removeBotWorktree(
+    sessionId: string,
+    why: 'merged' | 'discarded',
+  ): Promise<'removed' | 'kept' | 'gone'> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const worktree = record?.worktree
+    if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
+    if (worktree.removed !== undefined) return 'gone'
+    const state = await this.inspectWorktree(sessionId)
+    if (!state.exists && !state.branchExists) return 'gone'
+    if (why === 'merged' && (!state.merged || state.uncommitted > 0)) return 'kept'
+    if (state.others.length > 0) return 'kept'
+    await this.removeWorktree(sessionId, 'delete', state)
+    return 'removed'
   }
 
   /**
@@ -8669,16 +8814,21 @@ export class SessionManager {
     this.dirtyBotContextSessions.add(sessionId)
   }
 
-  /** Reads the hidden `<kettu-bot-context>` block for a Bot main session, if any. */
+  /** Reads the hidden Bot block for a Bot's chat or work session, if any. */
   private async botMainContextFor(
     sessionId: string,
     record: SessionRecord,
   ): Promise<string | null> {
-    if (record.origin !== 'bot_main' || !record.bot?.botId || !this.deps.botMainContext) {
-      return null
-    }
+    const botId = record.bot?.botId
+    const read =
+      record.origin === 'bot_main'
+        ? this.deps.botMainContext
+        : record.origin === 'bot_work'
+          ? this.deps.botWorkContext
+          : undefined
+    if (!botId || !read) return null
     try {
-      const text = await this.deps.botMainContext(record.bot.botId, sessionId)
+      const text = await read(botId, sessionId)
       return text && text.trim() ? text : null
     } catch (error) {
       this.deps.diagnostics.log(
@@ -25970,7 +26120,10 @@ export function turnRoundOf(
 function isConversationEntry(entry: ThreadEntry | undefined): boolean {
   return (
     entry !== undefined &&
-    (entry.kind === 'user' || entry.kind === 'agent' || entry.kind === 'bot_dispatch')
+    (entry.kind === 'user' ||
+      entry.kind === 'agent' ||
+      entry.kind === 'bot_dispatch' ||
+      entry.kind === 'bot_receipt')
   )
 }
 

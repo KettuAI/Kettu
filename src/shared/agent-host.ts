@@ -39,6 +39,7 @@ import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
+import type { BotDeliveryAction } from './bot-delivery'
 import type {
   BotAvatarMimeType,
   BotChannelBindingPatch,
@@ -2051,6 +2052,11 @@ export interface HostContract {
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
+  /** The user's answer on a delivery card. */
+  'bots.deliveryAction': {
+    params: { requestId: string; action: BotDeliveryAction }
+    result: BotRequest
+  }
   // Moves work waiting for its computer to another computer, null for this one.
   'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
   // Moves a Bot whose work has finished to another home computer.
@@ -3712,6 +3718,7 @@ export const HOST_METHODS = [
   'bots.dispatch',
   'bots.retryPending',
   'bots.cancelRequest',
+  'bots.deliveryAction',
   'bots.moveRequest',
   'bots.moveHome',
   'bots.moveIn',

@@ -13,6 +13,16 @@ interface BotPanelState {
   view: Record<string, BotPanelView>
   /** The Bot whose panel lies over its chat in a narrow window, until closed; not kept. */
   overlay: string | null
+  /** A task the panel opens once it draws, a work request or a Workflow task; not kept. */
+  focus: BotTaskFocus | null
+  /** The Bot whose work record shows in place of its chat; not kept. */
+  record: string | null
+}
+
+export interface BotTaskFocus {
+  botId: string
+  kind: 'request' | 'workflow'
+  id: string
 }
 
 const KEY = 'bot-panel'
@@ -29,7 +39,7 @@ function read(): BotPanelState {
       if (VIEWS.includes(value)) view[botId] = value
     }
   }
-  return { closed, view, overlay: null }
+  return { closed, view, overlay: null, focus: null, record: null }
 }
 
 export const useBotPanelStore = create<BotPanelState>(() => read())
@@ -59,4 +69,32 @@ export function setBotPanelOverlay(botId: string, open: boolean): void {
 export function setBotPanelView(botId: string, view: BotPanelView): void {
   useBotPanelStore.setState((s) => ({ view: { ...s.view, [botId]: view } }))
   save()
+}
+
+/** Opens a Bot's panel on one of its tasks, such as a row of a receipt in its chat. */
+export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: string): void {
+  useBotPanelStore.setState((s) => {
+    const closed = { ...s.closed }
+    delete closed[botId]
+    return {
+      closed,
+      view: { ...s.view, [botId]: 'tasks' },
+      overlay: botId,
+      focus: { botId, kind, id },
+      record: s.record === botId ? null : s.record,
+    }
+  })
+  save()
+}
+
+/** The panel took the task it was asked to show. */
+export function takeBotTaskFocus(): void {
+  useBotPanelStore.setState({ focus: null })
+}
+
+/** Shows a Bot's work record in place of its chat, or the chat again. */
+export function setBotRecord(botId: string, open: boolean): void {
+  useBotPanelStore.setState((s) =>
+    open ? { record: botId } : s.record === botId ? { record: null } : s,
+  )
 }

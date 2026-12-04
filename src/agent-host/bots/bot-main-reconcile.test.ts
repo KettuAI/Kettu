@@ -83,7 +83,7 @@ describe('BotManager mainSessionId reconciliation', () => {
       shownChanged: (sessionId) => {
         shownChanges.push(sessionId)
       },
-      upsertDispatchEntry: () => {},
+      upsertReceiptJob: () => {},
       addHandoffEntry: () => null,
       updateHandoffEntry: () => {},
     }

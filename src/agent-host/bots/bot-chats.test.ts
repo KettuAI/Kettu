@@ -118,7 +118,7 @@ function makeHarness(tmpDir: string) {
     }),
     sessionTitle: (sessionId) => sessions.get(sessionId)?.title ?? null,
     isSessionRunning: () => false,
-    upsertDispatchEntry: vi.fn((sessionId, entry) => {
+    upsertReceiptJob: vi.fn((sessionId, _botId, entry) => {
       dispatchCards.push({ sessionId, requestId: entry.requestId, status: entry.status })
     }),
     addHandoffEntry: () => null,
