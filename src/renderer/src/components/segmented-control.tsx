@@ -150,7 +150,7 @@ export function SegmentedControl<T extends string>({
               wrap && 'max-w-full min-w-0 flex-[1_0_auto]',
               size === 'small' && 'rounded-md',
               s.disabled &&
-                'cursor-not-allowed opacity-40 hover:text-(--shell-text) focus-visible:opacity-60',
+                'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-(--segment-text) focus-visible:opacity-60',
               itemClassName,
             )}
           >
