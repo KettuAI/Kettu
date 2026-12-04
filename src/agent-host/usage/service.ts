@@ -178,8 +178,12 @@ export function startUsageService(
             request.to,
             request.sources,
             request.clock,
+            request.filter,
           ),
         )
+        return
+      case 'projects':
+        answer(() => store.projects())
         return
       case 'totals':
         answer(() => store.totals(request.from, request.to, request.sources))

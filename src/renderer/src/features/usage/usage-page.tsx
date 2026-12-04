@@ -6,10 +6,16 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  Cancel01Icon,
   ChartLineData01Icon,
+  CodeIcon,
   ComputerIcon,
+  CpuIcon,
   DatabaseIcon,
+  Download04Icon,
   FilterIcon,
+  Folder01Icon,
+  GridTableIcon,
   InformationCircleIcon,
   Layers01Icon,
   RefreshIcon,
@@ -32,7 +38,7 @@ import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { bytes, longAgo, tokens } from '@renderer/lib/format'
+import { basename, bytes, longAgo, tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -62,6 +68,7 @@ import {
 } from '@renderer/stores/window-host'
 import { Activity } from './activity'
 import { BreakdownCard } from './breakdown'
+import { exportUsageReport, type UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
 import {
   addDays,
@@ -122,8 +129,13 @@ function Page() {
   const fromComputer = useStatusStore((s) => !!s.status?.fromComputer)
   const page = useUsageStore((s) => s.page)
   const error = useUsageStore((s) => s.error)
-  // Kettu only can be empty while the logs are not; the filters must stay to switch back.
-  const narrowed = useUsageStore((s) => s.filters.scope === 'kettu') && fromComputer
+  // Kettu only or an active drill-down filter can be empty while overall logs are not; keep filters.
+  const narrowed = useUsageStore(
+    (s) =>
+      (s.filters.scope === 'kettu' && fromComputer) ||
+      s.filters.model !== null ||
+      s.filters.project !== null,
+  )
   const away = useWindowHostAway() !== null
 
   useEffect(() => {
@@ -261,12 +273,18 @@ function Head({
         </span>
       </div>
       {!bare && (
-        <div className="k-u__toolbar" inert={away || undefined} data-away={away || undefined}>
-          <MetricSwitch />
-          <span className="k-u__group k-u__range">
-            <RangeChoice page={page} used={used} />
-          </span>
-        </div>
+        <>
+          <div className="k-u__toolbar" inert={away || undefined} data-away={away || undefined}>
+            <MetricSwitch />
+            <span className="k-u__group k-u__range">
+              <span className="k-u__group">
+                <RangeChoice page={page} used={used} />
+              </span>
+              <ExportMenu page={page} waiting={waiting} />
+            </span>
+          </div>
+          <DrillFilterBar away={away} />
+        </>
       )}
     </header>
   )
@@ -534,6 +552,166 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         }
       />
     </>
+  )
+}
+
+/** Export dropdown in the toolbar: downloads complete CSV details or full JSON summary. */
+function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean }) {
+  const { t } = useTranslation('usage')
+  const filters = useUsageStore((s) => s.filters)
+  const hosts = useOtherHosts()
+  const hostFilter = useViewStore((s) => s.hostFilter)
+  const hostName = useHostName()
+  const stale =
+    !page ||
+    page.filters.range !== filters.range ||
+    page.filters.scope !== filters.scope ||
+    page.filters.model !== filters.model ||
+    page.filters.project !== filters.project
+  const disabled = stale || waiting
+
+  const hostLabel = useMemo(() => {
+    if (isWeb || hosts.length === 0) return hostName(null)
+    const chosen = chosenHost(
+      hostFilter,
+      hosts.map((host) => host.id),
+    )
+    if (chosen === null) return t('page.allHosts')
+    return hostName(chosen === THIS_COMPUTER ? null : chosen)
+  }, [hosts, hostFilter, hostName, t])
+
+  const runExport = (format: UsageExportFormat) => {
+    if (disabled || !page) return
+    exportUsageReport(format, {
+      page,
+      filters,
+      hostLabel,
+      labels: {
+        unknownModel: t('breakdown.unknownModel'),
+        noProject: t('breakdown.noProject'),
+        agentName: usageAgentName,
+      },
+    })
+  }
+
+  return (
+    <span className="k-u__group" data-ruled="">
+      <Dropdown
+        align="end"
+        items={[
+          {
+            label: t('export.csv'),
+            icon: GridTableIcon,
+            disabled,
+            onSelect: () => runExport('csv'),
+          },
+          {
+            label: t('export.json'),
+            icon: CodeIcon,
+            disabled,
+            onSelect: () => runExport('json'),
+          },
+        ]}
+        trigger={({ open, toggle }) => (
+          <ExportTrigger
+            open={open}
+            toggle={toggle}
+            disabled={disabled}
+            label={t('export.button')}
+          />
+        )}
+      />
+    </span>
+  )
+}
+
+function ExportTrigger({
+  open,
+  toggle,
+  disabled,
+  label,
+}: {
+  open: boolean
+  toggle: () => void
+  disabled: boolean
+  label: string
+}) {
+  useOverlayPresence(open, { dismissible: true })
+  return (
+    <button
+      type="button"
+      className="ui-as-tool ui-as-tool--label k-u-pick k-u-export"
+      aria-label={label}
+      aria-expanded={open}
+      aria-haspopup="menu"
+      disabled={disabled}
+      onClick={toggle}
+    >
+      <Icon icon={Download04Icon} size={14} />
+      <span className="k-u-pick__label">{label}</span>
+      <Icon icon={ArrowDown01Icon} size={13} />
+    </button>
+  )
+}
+
+/** Active breakdown drill-down tags under the toolbar; clicking a tag clears that filter. */
+function DrillFilterBar({ away }: { away: boolean }) {
+  const { t } = useTranslation('usage')
+  const model = useUsageStore((s) => s.filters.model)
+  const project = useUsageStore((s) => s.filters.project)
+  if (model === null && project === null) return null
+
+  const modelLabel = model === '' ? t('breakdown.unknownModel') : (model ?? '')
+  const projectLabel = project === '' ? t('breakdown.noProject') : project ? basename(project) : ''
+
+  return (
+    <div
+      className="k-u__drill"
+      role="region"
+      aria-label={t('drill.label')}
+      inert={away || undefined}
+      data-away={away || undefined}
+    >
+      {model !== null && (
+        <button
+          type="button"
+          className="k-u-chip"
+          title={model || undefined}
+          aria-label={t('drill.remove', { kind: t('drill.model'), name: modelLabel })}
+          onClick={() => setUsageFilters({ model: null })}
+        >
+          <Icon icon={CpuIcon} size={12} />
+          <span className="k-u-chip__kind">{t('drill.model')}</span>
+          <span className="k-u-chip__value" data-mono={model !== '' || undefined}>
+            {modelLabel}
+          </span>
+          <Icon icon={Cancel01Icon} size={12} />
+        </button>
+      )}
+      {project !== null && (
+        <button
+          type="button"
+          className="k-u-chip"
+          title={project || undefined}
+          aria-label={t('drill.remove', { kind: t('drill.project'), name: projectLabel })}
+          onClick={() => setUsageFilters({ project: null })}
+        >
+          <Icon icon={Folder01Icon} size={12} />
+          <span className="k-u-chip__kind">{t('drill.project')}</span>
+          <span className="k-u-chip__value">{projectLabel}</span>
+          <Icon icon={Cancel01Icon} size={12} />
+        </button>
+      )}
+      {model !== null && project !== null && (
+        <button
+          type="button"
+          className="k-u-drill__clear"
+          onClick={() => setUsageFilters({ model: null, project: null })}
+        >
+          {t('drill.clearAll')}
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -815,7 +993,10 @@ function useWaiting(page: PageData | null): boolean {
   const other =
     !!page &&
     !failed &&
-    (page.filters.range !== filters.range || page.filters.scope !== filters.scope)
+    (page.filters.range !== filters.range ||
+      page.filters.scope !== filters.scope ||
+      page.filters.model !== filters.model ||
+      page.filters.project !== filters.project)
   const [late, setLate] = useState<object | null>(null)
   useEffect(() => {
     if (!other) return
@@ -903,6 +1084,11 @@ function Body({
         metric={metric}
         scope={scope}
         kind={kind}
+        selectedModel={filters.model}
+        selectedProject={filters.project}
+        onDrillModel={(model) => setUsageFilters({ model })}
+        onDrillProject={(project) => setUsageFilters({ project })}
+        onDrillAgent={(next) => setUsageFilters({ agent: next })}
       />
       <Activity className="k-u-span-8" days={days} page={page} metric={metric} scope={scope} />
       <TimeOfDay

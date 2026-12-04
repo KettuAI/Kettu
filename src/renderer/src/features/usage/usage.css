@@ -142,6 +142,91 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.k-u-export:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.k-u__drill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 var(--k-u-side) 10px;
+  transition: opacity 140ms ease;
+  -webkit-app-region: no-drag;
+}
+.k-u__drill[data-away] {
+  opacity: 0.5;
+}
+.k-u-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+  font-size: 12px;
+  color: var(--ink);
+  transition:
+    background-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+.k-u-chip:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.k-u-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.k-u-chip > svg {
+  flex: none;
+  color: var(--accent);
+}
+.k-u-chip > svg:last-child {
+  color: var(--muted);
+}
+.k-u-chip:hover > svg:last-child {
+  color: var(--ink);
+}
+.k-u-chip__kind {
+  flex: none;
+  color: var(--muted);
+}
+.k-u-chip__value {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-u-chip__value[data-mono] {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.k-u-drill__clear {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast);
+}
+.k-u-drill__clear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.k-u-drill__clear:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
 /* Cap the calendar popover to the usage container width so it switches to its single-month layout
    before overflowing a narrow pane beside the sidebar. */
 .k-u__cal {
@@ -1167,6 +1252,14 @@ button.k-u-legend__item:hover {
 }
 /* The name column flexes and truncates; numeric columns size to fit their widest header or value,
    and fall back inside the card if the card is narrower than the figures alone. */
+.k-u-bd__scroll {
+  margin: 0 -6px;
+}
+.k-u-bd__scroll[data-expanded] {
+  max-height: 360px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
 .k-u-bd__table {
   display: grid;
   grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, max-content));
@@ -1184,9 +1277,16 @@ button.k-u-legend__item:hover {
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
 }
+.k-u-bd__table thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--usage-well);
+}
 .k-u-bd__table thead tr {
   align-items: center;
   height: 22px;
+  padding: 0 6px;
 }
 .k-u-bd__table thead th {
   min-width: 0;
@@ -1205,14 +1305,33 @@ button.k-u-legend__item:hover {
 .k-u-bd__table tbody tr {
   align-items: center;
   height: 26px;
+  padding: 0 6px;
   border-top: 1px solid var(--line);
-  transition: opacity 140ms ease;
+  border-radius: 5px;
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease;
 }
 .k-u-bd__table tbody tr[data-dim] {
   opacity: 0.5;
 }
+.k-u-bd__table tbody tr[data-clickable] {
+  cursor: pointer;
+}
+.k-u-bd__table tbody tr[data-clickable]:hover,
+.k-u-bd__table tbody tr[data-clickable]:focus-within {
+  background: var(--hover);
+}
+.k-u-bd__table tbody tr[data-selected] {
+  background: var(--accent-soft);
+}
+.k-u-bd__table tbody tr[data-selected]:hover,
+.k-u-bd__table tbody tr[data-selected]:focus-within {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
 .k-u-bd__table tbody th {
   min-width: 0;
+  height: 100%;
   padding: 0;
   overflow: hidden;
   font-weight: 400;
@@ -1229,12 +1348,77 @@ button.k-u-legend__item:hover {
   border-radius: 2.5px;
   vertical-align: -0.5px;
 }
-.k-u-bd__table tbody th > span[data-mono] {
+.k-u-bd__table tbody th > span[data-mono],
+.k-u-bd__label[data-mono] {
   font-family: var(--font-mono);
   font-size: 12px;
 }
-.k-u-bd__table tbody th > span[data-rest] {
+.k-u-bd__table tbody th > span[data-rest],
+.k-u-bd__label[data-rest] {
   color: var(--muted);
+}
+.k-u-bd__row-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+.k-u-bd__row-btn:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  border-radius: 4px;
+}
+.k-u-bd__row-btn > i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+}
+.k-u-bd__label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-u-bd__drill {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.k-u-bd__drill > svg {
+  flex: none;
+}
+.k-u-bd__drill-hover {
+  display: none;
+}
+.k-u-bd__table tbody tr[data-clickable]:hover .k-u-bd__drill,
+.k-u-bd__table tbody tr[data-clickable]:focus-within .k-u-bd__drill,
+.k-u-bd__drill[data-selected] {
+  display: inline-flex;
+}
+.k-u-bd__table tbody tr[data-selected]:hover .k-u-bd__drill-state,
+.k-u-bd__table tbody tr[data-selected]:focus-within .k-u-bd__drill-state {
+  display: none;
+}
+.k-u-bd__table tbody tr[data-selected]:hover .k-u-bd__drill-hover,
+.k-u-bd__table tbody tr[data-selected]:focus-within .k-u-bd__drill-hover {
+  display: inline;
 }
 .k-u-bd__table td {
   min-width: 0;
@@ -1251,6 +1435,41 @@ button.k-u-legend__item:hover {
 }
 .k-u-bd__table td:last-child {
   color: var(--muted);
+}
+.k-u-bd__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 30px;
+  margin-top: 2px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast);
+}
+.k-u-bd__toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.k-u-bd__toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.k-u-bd__toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  transition: transform 140ms ease;
+}
+.k-u-bd__toggle[aria-expanded='true'] .k-u-bd__toggle-icon {
+  transform: rotate(180deg);
 }
 .k-u-bd__none {
   display: flex;
@@ -1595,7 +1814,21 @@ button.k-u-legend__item:hover {
   .k-u-import__bar i,
   .k-u__body,
   .k-u__group,
-  .k-u__toolbar {
+  .k-u__toolbar,
+  .k-u__drill,
+  .k-u-chip,
+  .k-u-drill__clear,
+  .k-u-bd__table tbody tr,
+  .k-u-bd__toggle,
+  .k-u-bd__toggle-icon {
     transition: none;
   }
+}
+:root[data-reduce-motion='always'] .k-u-bd__toggle,
+:root[data-reduce-motion='always'] .k-u-bd__toggle-icon,
+:root[data-reduce-motion='always'] .k-u-bd__table tbody tr,
+:root[data-reduce-motion='always'] .k-u__drill,
+:root[data-reduce-motion='always'] .k-u-chip,
+:root[data-reduce-motion='always'] .k-u-drill__clear {
+  transition: none;
 }

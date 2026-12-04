@@ -290,6 +290,16 @@ function optionalString(o: Fields, key: string, max: number): string | undefined
   return o[key] === undefined ? undefined : string(o, key, max)
 }
 
+/** Optional usage drill-down filter: allows '' (unknown model / no project), rejects NUL. */
+function optionalUsageFilterValue(o: Fields, key: string, max: number): string | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw invalidParams(`${key} must be a string`)
+  if (value.length > max) throw invalidParams(t('validate.tooLong', { key, max }))
+  if (value.includes('\0')) throw invalidParams(`${key} must not contain a NUL character`)
+  return value
+}
+
 const LANGUAGE_TAG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
 
 function languageTag(o: Fields): string {
@@ -4366,11 +4376,15 @@ export function createValidators(platform: Platform): Validators {
       if (o.scope !== 'computer' && o.scope !== 'kettu') {
         throw invalidParams('scope must be computer or kettu')
       }
+      const model = optionalUsageFilterValue(o, 'model', 512)
+      const project = optionalUsageFilterValue(o, 'project', PATH_CHARS)
       return {
         dayStarts: dayStarts(o),
         ...range(o),
         scope: o.scope,
         ...(o.clock === undefined ? {} : { clock: clock(o.clock) }),
+        ...(model === undefined ? {} : { model }),
+        ...(project === undefined ? {} : { project }),
       }
     },
     'usage.total': (params) => range(fields(params)),
