@@ -3320,6 +3320,7 @@
     },
     "fields": {
       "alias": "别名",
+      "aliasPlaceholder": "英文/数字开头，支持 . _ -，最多 {{max}} 位",
       "host": "主机 / IP",
       "port": "端口",
       "username": "用户名",
@@ -3332,6 +3333,15 @@
       "unboundCredential": "暂不绑定",
       "note": "用途备注",
       "notePlaceholder": "例如：Nginx 反向代理"
+    },
+    "aliasError": {
+      "empty": "请输入服务器别名：需以英文字母或数字开头，仅支持英文字母、数字及 . _ -，最长 {{max}} 位。",
+      "nonAscii": "服务器别名不支持中文等非 ASCII 字符。仅支持英文字母、数字及 . _ -，以英文字母或数字开头，最长 {{max}} 位。",
+      "whitespace": "服务器别名不能包含空格。仅支持英文字母、数字及 . _ -，以英文字母或数字开头，最长 {{max}} 位。",
+      "invalidChars": "服务器别名包含不支持的字符。仅支持英文字母、数字及 . _ -，不能包含中文、空格或其他符号，最长 {{max}} 位。",
+      "invalidStart": "服务器别名必须以英文字母或数字开头，不能以 . _ - 开头。",
+      "tooLong": "服务器别名不能超过 {{max}} 个字符。",
+      "duplicate": "已存在名为“{{alias}}”的服务器。"
     },
     "dialog": {
       "addTitle": "添加 SSH 服务器",
