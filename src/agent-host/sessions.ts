@@ -5700,6 +5700,7 @@ export class SessionManager {
       botHandle: string
       botSessionId: string | null
       prompt: string
+      title?: string
       fromBot?: true
     },
   ): string | null {
@@ -5715,6 +5716,7 @@ export class SessionManager {
       prompt: params.prompt,
       status: 'sent',
       summary: null,
+      ...(params.title ? { title: params.title } : {}),
       ...(params.fromBot ? { fromBot: true as const } : {}),
       after: agentEntryBefore(live.thread),
     }
@@ -5731,6 +5733,7 @@ export class SessionManager {
     changes: {
       status: 'sent' | 'completed' | 'failed'
       summary: string | null
+      endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
     },
   ): Promise<void> {

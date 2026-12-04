@@ -274,63 +274,49 @@ function BotChangeCard({
       >
         <div className="ks-settings-rows ks-routine-rows" data-selectable="">
           {isCreate ? (
-            <ul>
-              <li className="ks-settings-rows__row">
-                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldName')}</span>
-                <span className="ks-settings-rows__value ks-routine-rows__value">
-                  <span className="kbh-gr">
-                    <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={16} />
-                    <ins>{entry.bot.name}</ins>
-                    <span className="text-tertiary">
-                      @{entry.bot.handle} · {t('bots:changeCard.livesOn', { host: homeHostLabel })}
-                    </span>
-                  </span>
-                </span>
-              </li>
-              <li className="ks-settings-rows__row">
-                <span className="ks-routine-rows__label">
-                  {t('bots:changeCard.fieldAgentShort')}
-                </span>
-                <span className="ks-settings-rows__value ks-routine-rows__value">
-                  <span className="kbh-gr">
-                    <AgentMark agent={entry.bot.agentId} size={14} dot={null} hostId={hostId} />
-                    <ins>{agentLabel}</ins>
-                  </span>
-                </span>
-              </li>
-              <li className="ks-settings-rows__row">
-                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldGrants')}</span>
-                <span className="ks-settings-rows__value ks-routine-rows__value">
+            <div className="kbh-nb">
+              <div className="kbh-nb__id">
+                <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={44} />
+                <div className="kbh-nb__who">
+                  <div className="kbh-nb__name">{entry.bot.name}</div>
+                  <div className="kbh-nb__handle">
+                    @{entry.bot.handle} · {t('bots:changeCard.livesOn', { host: homeHostLabel })}
+                  </div>
+                </div>
+              </div>
+              <dl className="kbh-facts">
+                <dt>{t('bots:changeCard.fieldAgentShort')}</dt>
+                <dd>
+                  <AgentMark agent={entry.bot.agentId} size={14} dot={null} hostId={hostId} />
+                  {agentLabel}
+                </dd>
+                <dt>{t('bots:changeCard.fieldResources')}</dt>
+                <dd>
                   {proposedGrants.length === 0 ? (
                     <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
                   ) : (
-                    <span className="kbh-grants">
-                      {proposedGrants.map((grant, idx) => {
-                        const label = formatGrantLabel(grant)
-                        const wider = Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx)
-                        if (wider) {
-                          return (
-                            <span key={idx} className="kbh-gr">
-                              <span className="kbh-wider">
-                                {t('bots:changeCard.proposerLacks', { name: proposerName })}
-                              </span>
-                              <ins>{label}</ins>
+                    proposedGrants.map((grant, idx) => {
+                      const label = formatGrantLabel(grant)
+                      const wider = Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx)
+                      return (
+                        <span key={idx} className="kbh-pill">
+                          {wider && (
+                            <span className="kbh-wider">
+                              {t('bots:changeCard.proposerLacks', { name: proposerName })}
                             </span>
-                          )
-                        }
-                        return <ins key={idx}>{label}</ins>
-                      })}
-                    </span>
+                          )}
+                          {label}
+                        </span>
+                      )
+                    })
                   )}
-                </span>
-              </li>
-              <li className="ks-settings-rows__row">
-                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldEntries')}</span>
-                <span className="ks-settings-rows__value ks-routine-rows__value">
+                </dd>
+                <dt>{t('bots:changeCard.fieldEntries')}</dt>
+                <dd>
                   <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
-                </span>
-              </li>
-            </ul>
+                </dd>
+              </dl>
+            </div>
           ) : (
             <ul>
               <li className="ks-settings-rows__row">

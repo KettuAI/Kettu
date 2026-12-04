@@ -265,6 +265,45 @@ describe('Per-Bot channel connections', () => {
     ).toThrow(/Unknown connection/)
   })
 
+  it('stops a private Bot’s connection and starts it again once it is no longer private', async () => {
+    const lifeId = await manager.connect('bot-life', TG_KEY, { botToken: '222:bbb' })
+    await pairOwner('bot-life')
+    const setPrivate = async (on: boolean) => {
+      bots = bots.map((b) =>
+        b.id !== 'bot-life'
+          ? b
+          : {
+              ...b,
+              collab: on ? { acceptHandoffs: true, private: true, exceptions: [] } : undefined,
+            },
+      )
+      await manager.syncAll()
+    }
+
+    await setPrivate(true)
+    const stops = delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.stop)
+    expect(stops.map((e) => e.payload.connection)).toContain(lifeId)
+    const refused = await manager.handlePluginInbound(TG, {
+      ...message(lifeId, {}),
+      dedupId: 'private-1',
+      text: 'add the dinner receipt',
+    })
+    expect(refused).toMatchObject({ accepted: false, action: 'ignored' })
+    expect(inbound).toHaveLength(0)
+
+    const startsBefore = delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.start).length
+    await setPrivate(false)
+    expect(delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.start).length).toBe(
+      startsBefore + 1,
+    )
+    const routed = await manager.handlePluginInbound(TG, {
+      ...message(lifeId, {}),
+      dedupId: 'private-2',
+      text: 'add the dinner receipt',
+    })
+    expect(routed).toEqual({ accepted: true, action: 'routed', botId: 'bot-life' })
+  })
+
   it('refuses a bot another Bot already uses and names that Bot', async () => {
     await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
     await expect(

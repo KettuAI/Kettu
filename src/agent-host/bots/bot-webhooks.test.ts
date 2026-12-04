@@ -339,6 +339,36 @@ describe('Bot webhook entries', () => {
     expect(sessions.created).toHaveLength(1)
   })
 
+  it('turns calls away while the Bot is private and takes them again once it is not', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    await manager.update(bot.id, { collab: { private: true } })
+    expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))).toEqual({
+      status: 'rejected',
+      reason: 'This Bot is private and takes no outside entries.',
+    })
+    expect(sessions.created).toHaveLength(0)
+
+    await manager.update(bot.id, { collab: { private: false } })
+    expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 2 }))).toEqual({
+      status: 'accepted',
+    })
+    expect(sessions.created).toHaveLength(1)
+  })
+
+  it('never lets work a webhook started be handed to another Bot', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    const other = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
+    const work = sessions.created[0]!.sessionId
+    expect(manager.handoffTrailOf(work).origin).toBe('outside')
+    await expect(
+      manager.handoff({ botId: other.id, sessionId: work, text: 'Look at it for me' }),
+    ).rejects.toThrow(
+      'This work came from outside (a group chat, a comment, an email or a webhook), so it ' +
+        'cannot be handed to any Bot. Do it here, or tell the user.',
+    )
+  })
+
   it('takes the same signed call once', async () => {
     const { webhookId, secret } = await botWithEntry()
     const call = signedCall(webhookId, secret, { run: 1 })

@@ -613,6 +613,47 @@
   align-items: center;
   gap: 12px;
 }
+/* A private Bot's exceptions, each a chip with its avatar, and the add button after them. */
+.kbm-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.kbm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 5px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.kbm-chip__x {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--text-tertiary);
+}
+.kbm-chip__x:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbm-chip__x:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+/* An entry a private Bot does not take: its name and line fade, its state stays readable. */
+.ui-sg-row[data-dim] > .ui-sg-label,
+.ui-sg-row[data-dim] > .kbg-row__lead {
+  opacity: 0.5;
+}
 .kbm .k-select.kbm-select {
   min-width: 0;
   width: auto;
@@ -641,6 +682,12 @@
   color: var(--text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.kbw-ident__lock {
+  display: inline-flex;
+  flex: none;
+  margin-left: -2px;
+  color: var(--text-tertiary);
 }
 .kbw-ident__handle {
   flex: none;

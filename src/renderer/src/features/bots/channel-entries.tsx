@@ -21,6 +21,7 @@ import {
   botChats,
   channelModeOf,
   formatChannelHowToAsk,
+  isBotPrivate,
   type BotChannelBindingPatch,
   type BotChannelConnectionView,
   type BotChat,
@@ -144,16 +145,19 @@ function LeadRow({
   lead,
   name,
   line,
+  dim,
   children,
 }: {
   lead: ReactNode
   name: ReactNode
   line?: ReactNode
+  /** An entry that is off for now, such as every outside entry of a private Bot. */
+  dim?: boolean
   children?: ReactNode
 }) {
   return (
     <div className="k-row">
-      <div className="ui-sg-row kbg-row">
+      <div className="ui-sg-row kbg-row" data-dim={dim || undefined}>
         <span className="kbg-row__lead" aria-hidden>
           {lead}
         </span>
@@ -226,6 +230,34 @@ export function ChannelEntryRows({
   const used = channels.filter(
     (channel) => usesChannel(bot, channel) && isPrivateEntry(bot, channel) === (part === 'private'),
   )
+  // A private Bot takes nothing from outside: every channel it uses is off while it is private.
+  if (isBotPrivate(bot)) {
+    const rows = used.map((channel) => {
+      const name = title(channel)
+      const conn = botChannelConnection(channel, bot.id)
+      return (
+        <LeadRow
+          key={channel.channelKey}
+          lead={<ChannelIcon channel={channel} size={16} />}
+          name={part === 'private' ? t('manage.privateChat', { name }) : name}
+          line={t('collab.privateEntry')}
+          dim
+        >
+          <span className="kbm-pair">
+            <Fact>{t('collab.entryOff')}</Fact>
+            {conn && chev(channel, name)}
+          </span>
+        </LeadRow>
+      )
+    })
+    if (part === 'private') return rows
+    return (
+      <RowGroup>
+        {rows}
+        <ChannelPicker bot={bot} homeName={homeName} channels={channels} onOpen={onOpen} />
+      </RowGroup>
+    )
+  }
   if (part === 'private') {
     return used.map((channel) => {
       const name = title(channel)
@@ -1091,16 +1123,19 @@ export function PlainRow({
   name,
   line,
   lead,
+  dim,
   children,
 }: {
   name: ReactNode
   line?: ReactNode
   lead?: ReactNode
+  /** An entry that is off for now, such as every outside entry of a private Bot. */
+  dim?: boolean
   children?: ReactNode
 }) {
   return (
     <div className="k-row">
-      <div className={lead ? 'ui-sg-row kbg-row' : 'ui-sg-row'}>
+      <div className={lead ? 'ui-sg-row kbg-row' : 'ui-sg-row'} data-dim={dim || undefined}>
         {lead && (
           <span className="kbg-row__lead" aria-hidden>
             {lead}

@@ -19,6 +19,7 @@ import {
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
+  isBotPrivate,
   type BotChannelProject,
   type BotView,
   type BotWebhook,
@@ -103,6 +104,8 @@ export function WebhookRows({
 }) {
   const { t } = useTranslation('bots')
   const hooks = bot.webhooks ?? []
+  // A private Bot turns every call away, whatever each hook's own switch says.
+  const off = isBotPrivate(bot)
   return (
     <RowGroup>
       {hooks.map((hook) => (
@@ -110,13 +113,18 @@ export function WebhookRows({
           key={hook.id}
           lead={<Icon icon={WebhookIcon} size={16} />}
           name={hook.name}
-          line={[
-            t('manage.webhookWhen', { instruction: hook.instruction }),
-            ...(hook.callbackUrl ? [t('manage.webhookCalledBack')] : []),
-          ].join(' · ')}
+          line={
+            off
+              ? t('collab.privateEntry')
+              : [
+                  t('manage.webhookWhen', { instruction: hook.instruction }),
+                  ...(hook.callbackUrl ? [t('manage.webhookCalledBack')] : []),
+                ].join(' · ')
+          }
+          dim={off}
         >
           <span className="kbm-pair">
-            <HookState hook={hook} />
+            {off ? <Fact>{t('collab.entryOff')}</Fact> : <HookState hook={hook} />}
             <button
               type="button"
               className="kbc-chev"

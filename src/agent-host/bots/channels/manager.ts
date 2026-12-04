@@ -11,6 +11,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   DEFAULT_BOT_CHANNEL_CONFIG,
+  isBotPrivate,
   normalizeBotChannelConfig,
   type Bot,
   type BotChannelConfig,
@@ -213,7 +214,8 @@ function botAllowsSharedChannel(
   channelKey: string,
   defaultBotId: string | null,
 ): boolean {
-  if (bot.paused) return false
+  // A private Bot takes nothing from outside.
+  if (bot.paused || isBotPrivate(bot)) return false
   const binding = bot.channels?.[channelKey]
   if (binding) return binding.enabled
   return defaultBotId === bot.id
@@ -1024,7 +1026,7 @@ export class BotChannelManager {
   /** Sends a proactive alert to the owner's private chat with one of the Bot's channels. */
   async notifyOwnerAlert(botId: string, title: string, body: string): Promise<boolean> {
     const bot = this.deps.botById(botId)
-    if (!bot || bot.paused) return false
+    if (!bot || bot.paused || isBotPrivate(bot)) return false
     for (const item of this.deps.plugins.installedChannels()) {
       const mode = botChannelMode(item.channel)
       let dm: { channelKey: string; chatId: string } | undefined
@@ -1704,7 +1706,8 @@ export class BotChannelManager {
 
   private connectionShouldRun(conn: StoredConnection, item: InstalledBotChannel): boolean {
     const bot = this.deps.botById(conn.botId)
-    if (!bot || bot.paused || bot.channels?.[conn.channelKey]?.enabled !== true) return false
+    if (!bot || bot.paused || isBotPrivate(bot)) return false
+    if (bot.channels?.[conn.channelKey]?.enabled !== true) return false
     return this.credentialsComplete(conn, item)
   }
 

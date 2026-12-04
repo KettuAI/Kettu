@@ -468,13 +468,23 @@ export const BOT_TOOLS: Tool[] = [
     name: HANDOFF_TO_BOT,
     title: 'Hand off work to a Bot',
     description:
-      'Hands off a task from the current session or Bot main chat to another Kettu Bot ' +
-      '(by botId or @handle). One hop only: work that was already handed off to a Bot cannot ' +
-      'be handed off again. Requires Settings › Bots › allowAgentHandoff to be enabled.',
+      'Hands one job from the current session or Bot chat to another Kettu Bot (by botId or ' +
+      '@handle), like a ticket: the Bot works with its own role, memory and space, and only this ' +
+      "job's answer and the files it hands back come back here, as a report that wakes this " +
+      'session. Work the user started (in person or in their own Routine) may be passed on ' +
+      'again, but never back to a Bot already on its chain; work from outside (group chats, ' +
+      'comments, email, webhooks) is never handed to any Bot. A Bot can turn off taking work ' +
+      'from other Bots, and a private Bot is not found. Requires Settings › Bots › ' +
+      'allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
         bot: { type: 'string', description: 'Target Bot id or @handle.' },
+        title: {
+          type: 'string',
+          maxLength: 80,
+          description: 'Short title of the job, shown on its card and in Tasks.',
+        },
         text: {
           type: 'string',
           minLength: 1,
@@ -645,7 +655,10 @@ export interface BotToolsDeps {
     sessionId: string
     text: string
     contextSummary?: string
+    title?: string
   }): Promise<{ botSessionId: string; entryId: string }>
+  /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
+  canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number
   allowAgentHandoff(): boolean
   /**
@@ -1000,7 +1013,7 @@ export class BotTools {
       const o = parseToolArgs(name, input)
       switch (name) {
         case LIST_BOTS:
-          return await this.listBots()
+          return await this.listBots(caller)
         case REQUEST_BOT_TARGET_ACCESS:
           return await this.requestTargetAccess(caller, o)
         case READ_BOT_WORK:
@@ -1026,12 +1039,15 @@ export class BotTools {
     }
   }
 
-  private async resolveBot(ref: unknown): Promise<BotView> {
+  private async resolveBot(ref: unknown, caller?: Caller): Promise<BotView> {
     if (typeof ref !== 'string' || !ref.trim()) throw new Refusal('Missing bot id or @handle.')
     const clean = ref.trim().replace(/^@/, '')
-    const byHandle = this.deps.findByHandle(clean)
-    if (byHandle) return byHandle
-    return this.deps.get(clean)
+    const found = this.deps.findByHandle(clean) ?? (await this.deps.get(clean))
+    // A private Bot reads as missing to everyone it does not let in.
+    if (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id)) {
+      throw new Refusal(`Bot ${clean} not found`)
+    }
+    return found
   }
 
   private resolveCallerBotId(caller: Caller, explicit: unknown): string {
@@ -1050,8 +1066,10 @@ export class BotTools {
     throw new Refusal('botId is required when calling outside a Bot main conversation.')
   }
 
-  private async listBots(): Promise<CallToolResult> {
-    const { bots } = await this.deps.list()
+  private async listBots(caller: Caller): Promise<CallToolResult> {
+    const all = (await this.deps.list()).bots
+    const canSee = this.deps.canSeeBot
+    const bots = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
     if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
     const lines = bots.map(
       (b) =>
@@ -1428,7 +1446,7 @@ export class BotTools {
     if (!this.deps.allowAgentHandoff()) {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
-    const target = await this.resolveBot(o.bot)
+    const target = await this.resolveBot(o.bot, caller)
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
       throw new Refusal('A Bot cannot hand off work to itself.')
@@ -1437,11 +1455,15 @@ export class BotTools {
     if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
       throw new Refusal('contextSummary must be a string.')
     }
+    if (o.title !== undefined && typeof o.title !== 'string') {
+      throw new Refusal('title must be a string.')
+    }
     const res = await this.deps.handoff({
       botId: target.id,
       sessionId: caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
+      ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
     })
     return okResult(
       `Handed off to Bot "${target.name}" (@${target.handle}). Its main session is ${res.botSessionId}.`,
@@ -1535,7 +1557,7 @@ export class BotTools {
   }
 
   private async proposeUpdate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    const existing = await this.resolveBot(o.bot)
+    const existing = await this.resolveBot(o.bot, caller)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
     if (o.name !== undefined) {
@@ -1629,7 +1651,7 @@ export class BotTools {
   }
 
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    const existing = await this.resolveBot(o.bot)
+    const existing = await this.resolveBot(o.bot, caller)
     const sessions = this.deps.countSessions(existing.id)
     const fields = toCardFields(existing)
     return this.runCard(caller, `delete:${existing.id}`, {

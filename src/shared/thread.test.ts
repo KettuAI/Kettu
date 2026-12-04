@@ -1606,3 +1606,42 @@ describe('Bot work report parsing and resolution', () => {
     )
   })
 })
+
+describe('a hand-off result in a report (#4061)', () => {
+  it('keeps the job and only files inside the Bot space', () => {
+    const from = parseFromSession({
+      sessionId: 'bot-main-x',
+      title: 'X Ops',
+      handoff: {
+        id: 'ho-1',
+        botId: 'b-x',
+        name: 'X Ops',
+        title: 'Write the weekly report',
+        status: 'completed',
+        result: '5 posts',
+        tookMs: 360_000,
+        files: [
+          { name: 'report.md', path: 'notes/handoffs/ho-1/report.md', bytes: 10 },
+          { name: 'abs', path: '/etc/hosts', bytes: 1 },
+          { name: 'up', path: 'notes/../../secrets', bytes: 1 },
+          { name: 'win', path: 'notes\\..\\x', bytes: 1 },
+          { name: '', path: 'notes/a', bytes: 1 },
+        ],
+      },
+    })
+    expect(from?.handoff).toEqual({
+      id: 'ho-1',
+      botId: 'b-x',
+      name: 'X Ops',
+      title: 'Write the weekly report',
+      status: 'completed',
+      result: '5 posts',
+      tookMs: 360_000,
+      files: [{ name: 'report.md', path: 'notes/handoffs/ho-1/report.md', bytes: 10 }],
+    })
+    expect(
+      parseFromSession({ sessionId: 's', title: 't', handoff: { id: 'h', status: 'running' } })
+        ?.handoff,
+    ).toBeUndefined()
+  })
+})

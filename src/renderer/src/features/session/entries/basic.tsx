@@ -56,6 +56,7 @@ import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
+import { HandoffResultCard } from './handoff-cards'
 import { FromBotCard, FromSessionCard, KettuCard, ReportLine } from './session-origin'
 import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
@@ -94,6 +95,14 @@ export const UserEntry = memo(function UserEntry({
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
   const report = sessionReportFrom(entry)
+  if (report?.handoff) {
+    return (
+      <div className={cn('flex flex-col', animation)}>
+        <HandoffResultCard sessionId={sessionId} handoff={report.handoff} />
+        {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
+      </div>
+    )
+  }
   if (report) {
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
   }

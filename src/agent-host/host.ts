@@ -1390,6 +1390,7 @@ export class AgentHost {
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
       handoff: (params) => this.bots.handoff(params),
+      canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
@@ -7446,7 +7447,8 @@ export class AgentHost {
         targets: await this.bots.listTargets(params?.botId),
       }),
       'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
-      'bots.handoff': (params) => this.bots.handoff(params),
+      // The user's own @handle in a composer reaches even a private Bot.
+      'bots.handoff': (params) => this.bots.handoff({ ...params, byUser: true }),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.copyAsMySession': ({ sessionId }) => this.bots.copyAsMySession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),
