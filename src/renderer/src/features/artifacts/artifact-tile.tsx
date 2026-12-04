@@ -205,6 +205,7 @@ export function TileThumb({
   inView,
   whole,
   opensAtRef,
+  flipEnabled = true,
 }: {
   id: string
   version: number
@@ -218,11 +219,13 @@ export function TileThumb({
   whole: ReactNode
   /** Set to where the card opens while the pointer flips it. */
   opensAtRef: RefObject<OpenAt | null>
+  /** Whether hovering scrubs through canvas pages or slides; off during multi-select. */
+  flipEnabled?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const dark = useDark()
   const [pointed, setAt] = useState<number | null>(null)
-  const steps = parts ? flipCount(outline) : 0
+  const steps = parts && flipEnabled ? flipCount(outline) : 0
   const at = pointed !== null && pointed < steps ? pointed : null
   const label =
     at === null
