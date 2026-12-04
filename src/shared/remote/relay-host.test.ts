@@ -168,4 +168,68 @@ describe('RelayHost auth refusal and resume recovery', () => {
     expect(host.status[0]?.rtt).toBeUndefined()
     expect(parseRelayStatuses(host.status)).not.toBeNull()
   })
+
+  it('replaces stale rolling RTT median on measure() and resolves cleanly when disconnected', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('token-1', 'account-1')
+    const key = await importRelayKey(await newRelaySeed())
+    const id = await relayHostId(key.publicKey)
+    let clock = 1_000
+    let simulatedPingMs = 800
+    let legUpdates = 0
+
+    const openSocket = (url: string, pin?: string): WebSocket => {
+      const socket = relays.openSocket(url, pin)
+      const origSend = socket.send.bind(socket)
+      socket.send = (data: Parameters<WebSocket['send']>[0]): void => {
+        if (data === 'ping') clock += simulatedPingMs
+        origSend(data)
+      }
+      return socket
+    }
+
+    const host = new RelayHost({
+      main: MAIN,
+      id,
+      key,
+      openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      legsChanged: () => {
+        legUpdates++
+      },
+      log,
+      now: () => clock,
+      timings: { pingMs: 60_000, pongMs: 100 },
+    })
+    cleanups.push(() => host.stop())
+
+    // Disconnected measure() resolves immediately without blocking.
+    await host.measure()
+
+    host.start()
+    host.setToken('token-1')
+    await expect.poll(() => host.legs()[0]?.hostRtt).toBe(800)
+
+    // Populate additional high-latency samples so a single regular ping would not move the median.
+    host.resume()
+    await expect.poll(() => legUpdates).toBeGreaterThanOrEqual(2)
+    host.resume()
+    await expect.poll(() => legUpdates).toBeGreaterThanOrEqual(3)
+    expect(host.legs()[0]?.hostRtt).toBe(800)
+
+    // After network recovery, measure() replaces the stale median with the freshly measured sample.
+    simulatedPingMs = 154
+    const updatesBefore = legUpdates
+    await host.measure()
+    expect(host.legs()[0]?.hostRtt).toBe(154)
+    expect(host.status[0]?.rtt).toBe(154)
+    expect(legUpdates).toBeGreaterThan(updatesBefore)
+
+    // If the relay stops answering pings, measure() settles when the socket drops.
+    relays.relay(MAIN).pongs = false
+    await host.measure()
+    expect(host.status[0]?.connection.state).toBe('retrying')
+  })
 })

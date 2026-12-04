@@ -1981,7 +1981,7 @@
     },
     "relayNodes": {
       "group": "Official relay routing",
-      "description": "Local network is always preferred. Automatically picks the fastest official region when relaying (per-computer own relay is configured on each computer’s page).",
+      "description": "Used when connecting to other computers. Local network is always preferred; automatically picks the fastest official region when relaying (per-computer own relay is configured on each computer’s page).",
       "keywords": "relay node region speed latency test auto official routing",
       "note": "Local network connections are always preferred over relays when available.",
       "ownLabel": "Your relay",
@@ -2718,7 +2718,8 @@
     "relay": {
       "keywords": "relay cloud anywhere internet region node latency speed account kettu self-hosted own server access key",
       "regions": "Official relay regions",
-      "regionsDescription": "Automatically connects to the main relay, the fastest regions for this computer, and regions preferred by paired devices.",
+      "regionsDescription": "For phones or other computers to reach this computer. Automatically connects to the main relay, the fastest regions here, and regions preferred by paired devices.",
+      "regionsDescription_web": "For phones or other computers to reach {{host}}. Automatically connects to the main relay, the fastest regions there, and regions preferred by paired devices.",
       "regionsNone": "Shown once signed in to the relay.",
       "regionMain": "Main relay",
       "region": "Region {{id}}",
