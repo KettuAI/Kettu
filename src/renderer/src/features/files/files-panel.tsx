@@ -143,9 +143,10 @@ interface FilesPanelProps {
 }
 
 /**
- * Unified Files workspace: open file tabs, directly editable file stage, and bottom review dock on
- * the left; collapsible/resizable file list rail docked on the right (or sliding out as a right
- * drawer on narrow panes that auto-dismisses when clicking file content or blank space).
+ * Unified Files workspace: full-width open file tab bar across the top, with the directly editable
+ * file stage and bottom review dock on the left and a collapsible/resizable file list rail docked
+ * on the right (or sliding out as a right drawer below the tab bar on narrow panes that
+ * auto-dismisses when clicking file content, blank space, or switching tabs).
  */
 export default function FilesPanel(props: FilesPanelProps) {
   return <FilesWorkspace key={`${props.panel}\0${props.projectPath}`} {...props} />
@@ -361,14 +362,6 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   const stage = (
     <div className="kp-files-ws__stage" onPointerDown={() => dismissNarrowDrawer()}>
-      <FileTabBar
-        panel={panel}
-        projectPath={projectPath}
-        tabs={fileTabs}
-        activePath={openPath ?? null}
-        railOpen={railOpen}
-        onToggleRail={toggleRail}
-      />
       <div className="kp-files-ws__doc">
         {activeTab ? (
           <ActiveFileDoc
@@ -435,48 +428,59 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   return (
     <PaneBody data-files-panel={projectPath}>
       <div ref={wsRef} className="kp-files-ws">
-        {wide ? (
-          <ResizablePanelGroup
-            orientation="horizontal"
-            defaultLayout={railLayout.defaultLayout}
-            onLayoutChanged={railLayout.onLayoutChanged}
-            className="h-full min-h-0 min-w-0 flex-1"
-          >
-            <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
+        <FileTabBar
+          panel={panel}
+          projectPath={projectPath}
+          tabs={fileTabs}
+          activePath={openPath ?? null}
+          railOpen={railOpen}
+          onToggleRail={toggleRail}
+          onSelectTab={dismissNarrowDrawer}
+        />
+        <div className="kp-files-ws__body">
+          {wide ? (
+            <ResizablePanelGroup
+              orientation="horizontal"
+              defaultLayout={railLayout.defaultLayout}
+              onLayoutChanged={railLayout.onLayoutChanged}
+              className="h-full min-h-0 min-w-0 flex-1"
+            >
+              <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
+                {stage}
+              </ResizablePanel>
+              {railOpen && (
+                <>
+                  <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
+                  <ResizablePanel
+                    id="files-rail"
+                    defaultSize="236px"
+                    minSize={180}
+                    maxSize={380}
+                    groupResizeBehavior="preserve-pixel-size"
+                    className="min-w-0"
+                  >
+                    <aside className="kp-rail" aria-label={t('panel.title')}>
+                      {rail}
+                    </aside>
+                  </ResizablePanel>
+                </>
+              )}
+            </ResizablePanelGroup>
+          ) : (
+            <>
               {stage}
-            </ResizablePanel>
-            {railOpen && (
-              <>
-                <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
-                <ResizablePanel
-                  id="files-rail"
-                  defaultSize="236px"
-                  minSize={180}
-                  maxSize={380}
-                  groupResizeBehavior="preserve-pixel-size"
-                  className="min-w-0"
+              {drawerOpen && (
+                <aside
+                  className="kp-rail kp-rail--drawer"
+                  aria-label={t('panel.title')}
+                  onPointerDown={(event) => event.stopPropagation()}
                 >
-                  <aside className="kp-rail" aria-label={t('panel.title')}>
-                    {rail}
-                  </aside>
-                </ResizablePanel>
-              </>
-            )}
-          </ResizablePanelGroup>
-        ) : (
-          <div className="relative flex min-h-0 min-w-0 flex-1">
-            {stage}
-            {drawerOpen && (
-              <aside
-                className="kp-rail kp-rail--drawer"
-                aria-label={t('panel.title')}
-                onPointerDown={(event) => event.stopPropagation()}
-              >
-                {rail}
-              </aside>
-            )}
-          </div>
-        )}
+                  {rail}
+                </aside>
+              )}
+            </>
+          )}
+        </div>
       </div>
       <ReplacePrompt panel={panel} />
     </PaneBody>
