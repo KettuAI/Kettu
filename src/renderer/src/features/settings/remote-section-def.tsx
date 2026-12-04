@@ -161,6 +161,7 @@ export function useRemoteSection(): SectionDef {
           {
             id: 'relay-regions',
             setting: 'remote.relay-regions',
+            params: onHost,
             group: relayGroup,
             // Drawn by the relay's card, under the official relay row.
             searchOnly: true,

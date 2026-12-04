@@ -3303,6 +3303,11 @@ export class HostClient {
     this.options.changed()
   }
 
+  /** Re-emits the host and relay-node snapshot after shared official relay RTTs update. */
+  relayNodesChanged(): void {
+    this.options.changed()
+  }
+
   /**
    * A host's relay regions in the order to try them, each with the whole path's round trip when
    * known; null before the host said which it is signed in to, or where the relays take the

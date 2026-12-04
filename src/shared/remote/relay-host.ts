@@ -176,6 +176,9 @@ class Control {
   /** When the ping waiting for its `pong` went out. */
   private pingAt: number | null = null
   private readonly rtts: number[] = []
+  private resetRttsOnPong = false
+  private measureWaiters: (() => void)[] = []
+  private measureTimer: ReturnType<typeof setTimeout> | null = null
   /** Left out of the regions to sign in to: closes once no device is joined through it. */
   leaving = false
   private leaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -237,6 +240,30 @@ class Control {
     if (this.host.now() - this.openedAt >= SIGN_IN_TIMEOUT_MS) {
       this.dropped(this.socket, 'no_answer')
     }
+  }
+
+  /**
+   * Forces a fresh ping/pong on a connected control socket and replaces the rolling RTT window
+   * with the fresh sample once its pong arrives. Resolves immediately when not connected.
+   */
+  measure(): Promise<void> {
+    if (this.closed || !this.socket || this.connection.state !== 'connected') {
+      return Promise.resolve()
+    }
+    this.resetRttsOnPong = true
+    const done = new Promise<void>((resolve) => {
+      this.measureWaiters.push(resolve)
+    })
+    // Reuse an in-flight ping so its original send timestamp stays accurate; otherwise probe now.
+    // Probe before arming the safety timer so pong timeout drops the socket before measure resolves.
+    if (this.pingAt === null) this.probe()
+    if (this.measureWaiters.length > 0 && this.measureTimer === null) {
+      this.measureTimer = setTimeout(() => {
+        this.measureTimer = null
+        this.resolveMeasures()
+      }, this.timings.pongMs)
+    }
+    return done
   }
 
   /** The host's leg: the median of the last round trips timed, null before the first. */
@@ -369,16 +396,25 @@ class Control {
 
   /** A `pong`: the round trip of the ping waiting for it. */
   private timed(): void {
-    if (this.pingAt === null) return
+    if (this.pingAt === null) {
+      this.resolveMeasures()
+      return
+    }
     const rtt = Math.max(0, Math.round(this.host.now() - this.pingAt))
     this.pingAt = null
+    const reset = this.resetRttsOnPong
     // Discard implausible RTTs (e.g. a wall-clock jump during an in-flight ping) so status
     // validation (`isValidRtt`) never drops subsequent reports.
-    if (rtt > MAX_VALID_RTT_MS) return
+    if (rtt > MAX_VALID_RTT_MS) {
+      this.resolveMeasures()
+      return
+    }
+    if (reset) this.rtts.length = 0
     this.rtts.push(rtt)
     if (this.rtts.length > this.timings.rttSamples) this.rtts.shift()
     this.options.measured?.(this.region, rtt)
     this.host.legsChanged()
+    this.resolveMeasures()
   }
 
   /**
@@ -554,6 +590,17 @@ class Control {
     if (this.pingTimer) clearTimeout(this.pingTimer)
     this.pingTimer = null
     this.pingAt = null
+    this.resolveMeasures()
+  }
+
+  private resolveMeasures(): void {
+    this.resetRttsOnPong = false
+    if (this.measureTimer) clearTimeout(this.measureTimer)
+    this.measureTimer = null
+    if (this.measureWaiters.length === 0) return
+    const waiters = this.measureWaiters
+    this.measureWaiters = []
+    for (const resolve of waiters) resolve()
   }
 
   private clearTimer(): void {
@@ -684,6 +731,12 @@ export class RelayHost {
   resume(): void {
     if (this.stopped) return
     for (const control of this.controls) control.resume()
+  }
+
+  /** Forces a fresh ping/pong RTT sample on every currently connected control socket. */
+  async measure(): Promise<void> {
+    if (this.stopped) return
+    await Promise.all(this.controls.map((control) => control.measure()))
   }
 
   stop(): void {
