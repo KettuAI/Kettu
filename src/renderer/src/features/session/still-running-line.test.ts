@@ -273,6 +273,61 @@ describe('Background still-running work in SessionLiveDock (#2933, #2947, #2951)
     expect(html).toContain('stillRunning.reportsBack')
   })
 
+  it('keeps rendering active background work during a running turn after a follow-up is sent (#3986)', () => {
+    mockSessionsById.s1 = {
+      ...summary({
+        commands: 1,
+        subagents: 0,
+        scheduled: 1,
+        reportsBack: true,
+      }),
+      status: 'running',
+      phase: 'thinking',
+    }
+    const activeTasks: BackgroundTaskView[] = [
+      {
+        id: 'cmd-1',
+        kind: 'shell',
+        title: 'Dev server',
+        command: 'pnpm dev',
+        status: 'running',
+        startedAt: 80_000,
+        endedAt: null,
+        summary: null,
+        entryId: 't:cmd-1',
+      },
+      {
+        id: 't1',
+        kind: 'monitor',
+        title: 'Check CI',
+        command: 'Timer: 1m',
+        status: 'running',
+        startedAt: 90_000,
+        endedAt: null,
+        summary: null,
+        entryId: 't:t1',
+        schedule: { mode: 'timer', durationSeconds: 60, fireAt: 150_000 },
+      },
+    ]
+    const baseReplica = replicaWith(activeTasks)
+    mockReplicas.s1 = {
+      state: {
+        ...baseReplica.state,
+        session: {
+          ...baseReplica.state.session,
+          status: 'running',
+          waitingBackground: false,
+        },
+      },
+    }
+
+    const html = renderDock()
+    expect(html).toContain('stillRunning.commands(count=1)')
+    expect(html).toContain('stillRunning.timerLeft(left=50s)')
+    expect(html).toContain('stillRunning.reportsBack')
+    expect(html).toContain('stillRunning.openBoard')
+  })
+
   it('formats subagents, commands, both, multiple scheduled tasks, and reportsBack=false cleanly', () => {
     const t = ((key: string, params?: Record<string, unknown>) =>
       params

@@ -292,7 +292,12 @@ describe('Antigravity (agy) waiting on background tasks', () => {
     expect(followUp).toEqual({ itemId: null })
     await window.until(() => window.thread(id).session.waitingBackground === false)
     expect(window.thread(id).session.queue).toEqual([])
-    expect(window.summary(id)?.stillRunning).toBeNull()
+    expect(window.summary(id)?.stillRunning).toEqual({
+      commands: 0,
+      subagents: 0,
+      scheduled: 1,
+      reportsBack: true,
+    })
     expect(window.thread(id).session.turnStartedAt).not.toBeNull()
     const userEntries = window
       .entries(id)
@@ -496,7 +501,11 @@ describe('Antigravity (agy) waiting on background tasks', () => {
     expect(followUp).toEqual({ itemId: null })
     await window.until(() => window.thread(id).session.waitingBackground === false)
     expect(window.thread(id).session.queue).toEqual([])
-    expect(window.summary(id)?.stillRunning).toBeNull()
+    expect(window.summary(id)?.stillRunning).toEqual({
+      commands: 1,
+      subagents: 0,
+      reportsBack: true,
+    })
     await vi.waitFor(() => expect(agy.prompts).toHaveLength(2))
     expect(agy.prompts[1]!.text).toContain('Status check while command runs?')
 

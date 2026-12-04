@@ -33,7 +33,7 @@ type TrayProps = {
       agentId: AgentId
       hostId: string | null
       computerView: ComputerUseView | null
-      /** Whether background work still running after the turn may show. */
+      /** Whether active background work may show in the live dock. */
       showBackground: boolean
     }
 )

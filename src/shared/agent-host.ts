@@ -1236,8 +1236,8 @@ export interface SessionSummary {
   phase?: TurnPhase['phase'] | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
-  // What runs on after its turn ended; null while a turn runs or nothing does; absent from older
-  // hosts
+  // Background work currently running for this session (between turns and during active turns);
+  // null when nothing runs in the background; absent from older hosts
   stillRunning?: StillRunning | null
   // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
   // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
@@ -1248,10 +1248,10 @@ export interface SessionSummary {
 }
 
 /**
- * What a session's agent still runs between turns, by its own reports: the background tasks the
- * session board lists and the subagents at work. Agents that list no tasks count subagents alone,
- * or mark `unnamed` when waiting on background work without listed commands or sub-agents (such
- * as scheduled timers).
+ * What a session's agent currently runs in the background, by its own reports: the background
+ * tasks the session board lists and the subagents at work. Agents that list no tasks count
+ * subagents alone, or mark `unnamed` when idle-waiting on background work without listed commands
+ * or sub-agents (such as scheduled timers).
  */
 export interface StillRunning {
   commands: number
