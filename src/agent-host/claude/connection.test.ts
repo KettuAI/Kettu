@@ -28,6 +28,7 @@ import {
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
+import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
 import {
   newTurnScope,
@@ -3730,6 +3731,190 @@ describe('sessions', () => {
     ).toEqual([
       { cwd: '/repo', settingSources: [] },
       { cwd: '/repo', settingSources: ['user'] },
+    ])
+  })
+
+  it('forwards user model catalog settings alongside sign-in settings to hidden sessions without hooks, permissions, or plugins', async () => {
+    const s = await setup()
+    const modelPicker = {
+      replaceBuiltInOptions: true,
+      options: [
+        { model: 'auto/deepseek-v4.1-flash[1m]', label: 'DeepSeek V4.1 Flash' },
+        { model: 'auto/claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    }
+    const modelSettings = {
+      'auto/deepseek-v4.1-flash': { effortLevel: 'low', autoCompactWindow: 200_000 },
+    }
+    const availableModels = ['auto/deepseek-v4.1-flash[1m]', 'auto/claude-sonnet-4-6']
+    const modelOverrides = { 'claude-haiku-4-5': 'us.anthropic.claude-haiku-4-5-v1:0' }
+    s.sdk.settings = {
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      modelPicker,
+      modelSettings,
+      availableModels,
+      modelOverrides,
+      model: 'auto/claude-sonnet-4-6',
+      hooks: { Stop: [] },
+      permissions: { allow: ['Bash'] },
+      enabledPlugins: { tools: true },
+      extraKnownMarketplaces: { custom: {} },
+    }
+    const expectedFlags = {
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      modelPicker,
+      modelSettings,
+      availableModels,
+      modelOverrides,
+      model: 'auto/claude-sonnet-4-6',
+    }
+
+    await s.connection.newSession('/repo', { hidden: 'titles' })
+    expect(s.sdk.last.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(s.sdk.last.flagSettings).toEqual(expectedFlags)
+
+    await s.connection.newSession('/repo', { hidden: 'limits' })
+    expect(s.sdk.last.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(s.sdk.last.flagSettings).toEqual(expectedFlags)
+
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_1', [{ type: 'text', text: 'Done.' }]))
+      query.finish()
+    }
+    await s.connection.answerQuestion!(
+      '/repo',
+      [{ type: 'text', text: 'Hi' }],
+      () => {},
+      new AbortController().signal,
+    )
+    expect(s.sdk.last.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(s.sdk.last.flagSettings).toEqual(expectedFlags)
+  })
+
+  it('supports small, follow, and pinned custom gateway models in hidden titles sessions', async () => {
+    const s = await setup()
+    const userSettings = {
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'gateway-secret' },
+      model: 'auto/claude-sonnet-4-6',
+      modelPicker: {
+        replaceBuiltInOptions: true,
+        options: [
+          { model: 'auto/claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+          { model: 'auto/deepseek-v4.1-flash[1m]', label: 'DeepSeek V4.1 Flash' },
+        ],
+      },
+      modelSettings: {
+        'auto/deepseek-v4.1-flash': { effortLevel: 'low' },
+      },
+      hooks: { Stop: [] },
+      permissions: { allow: ['Bash'] },
+      enabledPlugins: { tools: true },
+    }
+    // Mirror real Claude Code: empty settingSources resolves no user settings, and initialization
+    // populates custom models from the forwarded flagSettings.modelPicker.
+    s.sdk.resolveSettings = async (options) => {
+      s.sdk.calls.push({
+        method: 'resolveSettings',
+        args: [options, process.env.CLAUDE_CONFIG_DIR],
+      })
+      return {
+        effective: options.settingSources?.includes('user') ? userSettings : {},
+        sources: [],
+      }
+    }
+    const baseQuery = s.sdk.query.bind(s.sdk)
+    s.sdk.query = (params) => {
+      const query = baseQuery(params) as FakeQuery
+      const baseInit = query.initializationResult.bind(query)
+      query.initializationResult = async () => {
+        const answer = await baseInit()
+        const picker = query.flagSettings?.modelPicker as
+          { options?: { model: string; label: string }[] } | undefined
+        return {
+          ...answer,
+          models: picker?.options
+            ? picker.options.map((entry) => ({
+                value: entry.model,
+                displayName: entry.label,
+                description: '',
+              }))
+            : answer.models,
+        }
+      }
+      return query
+    }
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_1', [{ type: 'text', text: '{"0":"Gateway Title"}' }]))
+      query.finish()
+    }
+
+    const runtime = { connection: s.connection }
+
+    // 1. Auto small model picks the gateway flash model from forwarded modelPicker.
+    const smallResult = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: true, model: 'auto/claude-sonnet-4-6' },
+      prompt: 'Title this',
+      name: 'small title',
+      log: () => {},
+    })
+    expect(smallResult).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'DeepSeek V4.1 Flash',
+    })
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'auto/deepseek-v4.1-flash[1m]',
+    ])
+
+    // 2. Follow session keeps the active session's gateway model.
+    const followResult = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: false, model: 'auto/claude-sonnet-4-6' },
+      prompt: 'Title this',
+      name: 'follow title',
+      log: () => {},
+    })
+    expect(followResult).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'Claude Sonnet 4.6',
+    })
+    // Matches the forwarded default model, so no redundant setModel call is needed.
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')).toBeUndefined()
+
+    const followOther = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: false, model: 'auto/claude-opus-4-6' },
+      prompt: 'Title this',
+      name: 'follow other title',
+      log: () => {},
+    })
+    expect(followOther).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'auto/claude-opus-4-6',
+    })
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'auto/claude-opus-4-6',
+    ])
+
+    // 3. Pinned gateway model validates against setup.config choices and switches cleanly.
+    const pinnedResult = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: false, model: 'auto/deepseek-v4.1-flash[1m]', pinned: true },
+      prompt: 'Title this',
+      name: 'pinned title',
+      log: () => {},
+    })
+    expect(pinnedResult).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'DeepSeek V4.1 Flash',
+    })
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'auto/deepseek-v4.1-flash[1m]',
     ])
   })
 
