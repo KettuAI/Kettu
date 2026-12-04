@@ -38,6 +38,7 @@ describe('tray preload contract', () => {
     expect(Object.keys(api).sort()).toEqual([
       'agents',
       'client',
+      'island',
       'platform',
       'remote',
       'settings',
@@ -50,6 +51,7 @@ describe('tray preload contract', () => {
     expect((api.settings as Record<string, unknown>).update).toBeUndefined()
     expect(ipcListeners.has('host-sessions:port')).toBe(false)
     expect(ipcSend).not.toHaveBeenCalledWith('host-sessions:connect')
+    expect((api.island as Record<string, unknown>).retry).toBeUndefined()
   })
 
   it('wires tray.hostAgents and tray.onHostAgentsChanged to the dedicated read-only channels', async () => {

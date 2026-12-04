@@ -1,22 +1,45 @@
-import '@renderer/styles/globals.css'
+import './tray.css'
 
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { followPageVisibility } from '@renderer/lib/page-visibility'
-import { initSettings } from '@renderer/stores/settings'
-import { initThemes } from '@renderer/stores/themes'
-import { initTrayPanel } from '@renderer/stores/tray-panel'
+import { resolveLocale } from '@shared/locale'
+import type { TrayPanelApi } from '@shared/tray'
+import { applyAppearance, applyTheme, followSystemMode } from './appearance'
+import { showLanguage } from './i18n'
+import { trayController, useTrayStore } from './store'
 import { TrayRoot } from './tray-panel'
 
-followPageVisibility()
+// The panel's page has its own preload, which exposes these calls alone.
+const api = window.kettu as unknown as TrayPanelApi
+const controller = trayController(api)
 
-// As the window does, the first render waits for the language, the text size and the colors.
-Promise.all([initSettings(), initThemes(), initTrayPanel()])
-  .then(() =>
-    createRoot(document.getElementById('root')!).render(
-      <StrictMode>
-        <TrayRoot />
-      </StrictMode>,
-    ),
-  )
-  .catch((error: unknown) => console.error('The menu bar panel could not start', error))
+// The look and the language follow the settings and the theme as they are read and change.
+useTrayStore.subscribe((state, previous) => {
+  const { settings, themes } = state
+  if (settings && settings !== previous.settings) {
+    applyAppearance(settings)
+    const locale = resolveLocale(settings.general.language, api.systemLocale)
+    if (locale !== state.language) {
+      showLanguage(locale).then(
+        () => useTrayStore.setState({ language: locale }),
+        (error: unknown) => console.error('The menu bar panel could not read its strings', error),
+      )
+    }
+  }
+  if (themes && themes !== previous.themes) applyTheme(themes)
+})
+followSystemMode(() => {
+  const { shown, settings } = useTrayStore.getState()
+  return shown ? settings : null
+})
+
+api.tray.onShown(() => controller.open())
+api.tray.onHidden(() => controller.close())
+// A new page starts as shown.
+controller.open()
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <TrayRoot api={api} controller={controller} />
+  </StrictMode>,
+)

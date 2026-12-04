@@ -120,6 +120,8 @@ async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<b
 
 export interface AgentHostDeps {
   settings(): HostSettings
+  /** The only events a page's port takes, as the menu bar panel's; undefined for every event. */
+  portEvents?(webContents: WebContents): readonly string[] | undefined
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
   marketKeys(): MarketKeysPush
   /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
@@ -504,7 +506,12 @@ export class AgentHost {
             : []),
         ]
       },
-      connectMessage: (windowId) => ({ type: 'host:connect', windowId }),
+      connectMessage: (windowId, webContents) => {
+        const events = deps.portEvents?.(webContents)
+        return events
+          ? { type: 'host:connect', windowId, events }
+          : { type: 'host:connect', windowId }
+      },
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',

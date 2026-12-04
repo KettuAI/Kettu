@@ -183,6 +183,7 @@ import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from 
 import { KettuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openTrayTarget, TrayPanel } from './tray-panel'
+import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
 import { devUserDataPath } from './user-data'
@@ -408,8 +409,18 @@ async function start(): Promise<void> {
           systemLocale,
           open: (target) => openTrayTarget(target),
           quit: () => app.quit(),
-          onShown: () => trayHostAgents?.ensureLoaded(),
-          onClosed: () => trayHostAgents?.deactivate(),
+          toggle: (which, action) => {
+            if (which === 'island') {
+              if (action === 'retry') island.retry()
+              else settings.update({ notifications: { island: action === 'on' } })
+            } else if (action === 'retry') {
+              // Applying the setting again reads the key anew, which is what failed.
+              void remoteHost.setEnabled(settings.get().remote.enabled)
+            } else {
+              settings.update({ remote: { enabled: action === 'on' } })
+            }
+          },
+          onHidden: () => trayHostAgents?.deactivate(),
         })
       : null
   const tray = new KettuTray({
@@ -711,6 +722,8 @@ async function start(): Promise<void> {
   })
   const agentHost = new AgentHost({
     settings: () => hostSettings(settings.get(), systemLocale),
+    // The menu bar panel's port takes only the events it draws, never sessions or requests.
+    portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
     marketKeys: () => marketKeys.contentsForHost(),
     sshVault: () => sshVault.snapshot(),

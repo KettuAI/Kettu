@@ -44,6 +44,15 @@ function memoryStorage(initial: Record<string, string> = {}) {
   }
 }
 
+/** The window's stylesheet with the theme it imports, which holds the faces and sizes. */
+function windowCss(): string {
+  return ['globals.css', 'theme.css']
+    .map((name) =>
+      readFileSync(fileURLToPath(new URL(`../styles/${name}`, import.meta.url)), 'utf8'),
+    )
+    .join('\n')
+}
+
 describe('applyUserFonts and globals.css Latin prefixes', () => {
   it('clears all user font CSS properties and data attributes when unset', () => {
     const { root, properties, attributes } = fakeRoot()
@@ -78,8 +87,7 @@ describe('applyUserFonts and globals.css Latin prefixes', () => {
   })
 
   it('defines pure-Latin prefixes in globals.css without system-ui or Platform Chinese', () => {
-    const cssPath = fileURLToPath(new URL('../styles/globals.css', import.meta.url))
-    const css = readFileSync(cssPath, 'utf8')
+    const css = windowCss()
     const systemLatin = /--face-system-latin:\s*([^;]+);/.exec(css)?.[1] ?? ''
     const systemMonoLatin = /--face-system-mono-latin:\s*([^;]+);/.exec(css)?.[1] ?? ''
 
@@ -187,10 +195,7 @@ describe('code font size appearance, web persistence and CSS tokens', () => {
   })
 
   it('preserves exact default CSS sizes and wires code size offsets across code surfaces', () => {
-    const globalsCss = readFileSync(
-      fileURLToPath(new URL('../styles/globals.css', import.meta.url)),
-      'utf8',
-    )
+    const globalsCss = windowCss()
     const sessionCss = readFileSync(
       fileURLToPath(new URL('../styles/session.css', import.meta.url)),
       'utf8',

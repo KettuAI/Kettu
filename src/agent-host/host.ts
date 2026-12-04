@@ -3859,9 +3859,16 @@ export class AgentHost {
     this.options.send({ type: 'host:agent-processes', processes })
   }
 
-  /** Serves a window's port, or a paired device's when `device` names it. */
-  connect(channel: PortChannel<FromPort<HostEvent>>, device: PortDevice | null = null): string {
-    return this.hub.add(channel, device)
+  /**
+   * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
+   * takes only those events.
+   */
+  connect(
+    channel: PortChannel<FromPort<HostEvent>>,
+    device: PortDevice | null = null,
+    events: readonly string[] | null = null,
+  ): string {
+    return this.hub.add(channel, device, events)
   }
 
   /** `host:battery`: whether the computer runs on battery, which main reads on Windows. */

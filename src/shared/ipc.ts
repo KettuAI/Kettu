@@ -91,7 +91,7 @@ import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult 
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { AgentId, HarnessId } from './thread'
-import type { TrayHostAgents, TrayTarget } from './tray'
+import type { TrayHostAgents, TraySwitch, TraySwitchAction, TrayTarget } from './tray'
 import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
 
 /** Optional configuration passed when creating an added agent. */
@@ -201,7 +201,8 @@ export interface AllowedSites {
 export type AppCommand =
   | { kind: 'open-project' }
   | { kind: 'new-session' }
-  | { kind: 'open-settings'; section?: string }
+  /** Settings, at a section and one of its rows when they are named. */
+  | { kind: 'open-settings'; section?: string; row?: string }
   /** A device that joined this computer: its page in Settings, asking to remove it. */
   | { kind: 'remove-device'; deviceId: string }
   /** Kettu was started again to debug, while this run is a normal one. */
@@ -211,6 +212,8 @@ export type AppCommand =
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
+  | { kind: 'open-artifacts' }
+  | { kind: 'open-marketplace' }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
   | { kind: 'go-back' }
@@ -736,6 +739,10 @@ export interface IpcInvokeContract {
   'browser:site-opened': { args: [url: string]; result: void }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: TrayHostAgents[] }
+  /** A switch's round button in the menu bar panel. */
+  'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
+  /** Of the accounts the panel finds old, the keys it may read now. */
+  'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
 
 export type IpcInvokeChannel = keyof IpcInvokeContract
@@ -793,7 +800,7 @@ export interface IpcEventContract {
   'sign-ins:changed': BroughtSite[]
   /** To the menu bar panel: it came forward. */
   'tray:shown': null
-  /** To the menu bar panel: it was hidden, so it can pause animations and timers. */
+  /** To the menu bar panel: it was hidden, so it stops following anything until it shows. */
   'tray:hidden': null
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]

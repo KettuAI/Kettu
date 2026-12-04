@@ -10,12 +10,26 @@ export function sendEvent<C extends IpcEventChannel>(
   if (!webContents.isDestroyed()) webContents.send(channel, payload)
 }
 
+// Pages that take only some broadcasts, as the menu bar panel takes its few while it shows.
+const limited = new WeakMap<WebContents, ReadonlySet<IpcEventChannel>>()
+
+/** Sends `webContents` only the broadcasts on `channels` from now on; null lifts the limit. */
+export function limitBroadcasts(
+  webContents: WebContents,
+  channels: readonly IpcEventChannel[] | null,
+): void {
+  if (channels) limited.set(webContents, new Set(channels))
+  else limited.delete(webContents)
+}
+
 export function broadcast<C extends IpcEventChannel>(
   channel: C,
   payload: IpcEventContract[C],
 ): void {
-  for (const window of BrowserWindow.getAllWindows())
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (limited.get(window.webContents)?.has(channel) === false) continue
     sendEvent(window.webContents, channel, payload)
+  }
 }
 
 /** Brings a window forward and sends it a command once its page has loaded. */

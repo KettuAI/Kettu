@@ -40,7 +40,8 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   initMessage(): ToChild
   /** What follows init at each start, before any other message, as state the process needs first. */
   startMessages?(): ToChild[]
-  connectMessage?(windowId: number): ToChild
+  /** The message that hands the process a page's port; `webContents` is the page's. */
+  connectMessage?(windowId: number, webContents: WebContents): ToChild
   shutdownMessage: ToChild
   readyType: FromChild['type']
   stoppedType: FromChild['type']
@@ -327,7 +328,7 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
       this.log.warn(`Could not hand a port to a page that is going away: ${String(error)}`)
       return
     }
-    this.child.postMessage(connectMessage(windowId), [port1])
+    this.child.postMessage(connectMessage(windowId, webContents), [port1])
   }
 
   private resetClients(failed: boolean): void {

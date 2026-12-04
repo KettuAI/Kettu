@@ -9,6 +9,8 @@ const APP_SHELL_PATH = fileURLToPath(
 )
 const PHONE_CSS_PATH = fileURLToPath(new URL('../../styles/phone.css', import.meta.url))
 const GLOBALS_CSS_PATH = fileURLToPath(new URL('../../styles/globals.css', import.meta.url))
+// The theme the window's stylesheet imports, which holds its custom variants.
+const THEME_CSS_PATH = fileURLToPath(new URL('../../styles/theme.css', import.meta.url))
 const NAV_ENDS_PATH = fileURLToPath(new URL('./nav-ends.tsx', import.meta.url))
 
 describe('badgeInUse', () => {
@@ -132,7 +134,7 @@ describe('sidebar badged row spacing styles', () => {
 describe('mobile and touch sidebar tool visibility styles', () => {
   const appShell = readFileSync(APP_SHELL_PATH, 'utf8')
   const phoneCss = readFileSync(PHONE_CSS_PATH, 'utf8')
-  const globalsCss = readFileSync(GLOBALS_CSS_PATH, 'utf8')
+  const globalsCss = readFileSync(GLOBALS_CSS_PATH, 'utf8') + readFileSync(THEME_CSS_PATH, 'utf8')
   const navEnds = readFileSync(NAV_ENDS_PATH, 'utf8')
 
   it('reveals sidebar row tools and folder arrows for coarse pointers and phone viewports too', () => {

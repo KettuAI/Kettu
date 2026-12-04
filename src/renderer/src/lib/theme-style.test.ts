@@ -358,7 +358,8 @@ describe('prose vs tool-summary contrast hierarchy across built-in and official 
 })
 
 describe('serif Chinese font fallbacks in globals.css', () => {
-  const globalsCss = readStyle('globals.css')
+  // The window's stylesheet with the theme it imports, which holds the faces.
+  const globalsCss = readStyle('globals.css') + readStyle('theme.css')
   const faceTokens = [...globalsCss.matchAll(/(--(?:face-[\w-]+|greeting-face))\s*:\s*([^;]+);/g)]
     .map((match) => [match[1]!, normalize(match[2]!)] as const)
     .reduce((map, [name, value]) => map.set(name, value), new Map<string, string>())

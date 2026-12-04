@@ -80,3 +80,34 @@ describe('PortClient reset states', () => {
     })
   })
 })
+
+describe('PortClient disconnect', () => {
+  it('closes the port, fails what was asked and connects again on the next request', async () => {
+    const harness = makeHarness()
+    const port = harness.attachPort()
+    const inFlight = harness.client.request('sessions.list', {})
+
+    harness.client.disconnect()
+    expect(port.close).toHaveBeenCalledTimes(1)
+    await expect(inFlight).rejects.toMatchObject({ code: 'unavailable' })
+    // A reset or a port that crosses the close is not taken while disconnected.
+    harness.emitReset({ failed: false })
+    const late = harness.attachPort()
+    expect(late.close).toHaveBeenCalledTimes(1)
+    expect(harness.requestPort).toHaveBeenCalledTimes(1)
+
+    const next = harness.client.request('sessions.list', {})
+    expect(harness.requestPort).toHaveBeenCalledTimes(2)
+    const fresh = harness.attachPort()
+    expect(fresh.postMessage).toHaveBeenCalledWith({
+      type: 'request',
+      id: 1,
+      method: 'sessions.list',
+      params: {},
+    })
+    // Connected again after a close is reported again, so the page reads what it missed.
+    expect(harness.states).toEqual(['connected', 'connected'])
+    fresh.onmessage?.({ data: { type: 'response', id: 1, result: [] } })
+    await expect(next).resolves.toEqual([])
+  })
+})

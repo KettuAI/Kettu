@@ -1,0 +1,36 @@
+/* The menu bar panel's own stylesheet: the theme and its tokens, the interface face and the classes
+   its files use, without the window's stylesheet. */
+@import 'tailwindcss' source(none);
+@import '@fontsource-variable/inter/opsz.css';
+@import '../../styles/tokens.css';
+@import '../../styles/theme.css';
+
+@source './';
+@source '../../../tray.html';
+@source '../../components/plan-rings.tsx';
+@source '../../lib/plan-limit.ts';
+
+@custom-variant reduce-transparency (@media (prefers-reduced-transparency: reduce));
+
+@layer base {
+  html {
+    @apply font-sans;
+    font-feature-settings: var(--ui-features);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply text-primary;
+    font-size: var(--ui-size);
+    line-height: 1.4;
+    font-weight: var(--weight-normal);
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  /* Keyboard focus only: a pointer never shows the ring. */
+  :focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}

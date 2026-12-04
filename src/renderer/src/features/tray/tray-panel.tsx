@@ -1,860 +1,797 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowLeft01Icon,
-  Cancel01Icon,
-  ComputerIcon,
-  PencilEdit02Icon,
-  Settings01Icon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import Alert02Icon from '@hugeicons/core-free-icons/Alert02Icon'
+import AlignBoxTopCenterIcon from '@hugeicons/core-free-icons/AlignBoxTopCenterIcon'
+import ComputerIcon from '@hugeicons/core-free-icons/ComputerIcon'
+import ComputerPhoneSyncIcon from '@hugeicons/core-free-icons/ComputerPhoneSyncIcon'
+import PencilEdit02Icon from '@hugeicons/core-free-icons/PencilEdit02Icon'
+import PieChartIcon from '@hugeicons/core-free-icons/PieChartIcon'
+import StackStarIcon from '@hugeicons/core-free-icons/StackStarIcon'
+import Store01Icon from '@hugeicons/core-free-icons/Store01Icon'
+import TimeScheduleIcon from '@hugeicons/core-free-icons/TimeScheduleIcon'
 import type { IconSvgElement } from '@hugeicons/react'
-import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react'
-import { useTranslation } from 'react-i18next'
-import type { AgentId } from '@shared/thread'
-import type { SessionActivity, SessionSummary } from '@shared/agent-host'
-import type { BrowserOriginDecision } from '@shared/browser'
-import type { ComputerAppDecision } from '@shared/computer-use'
-import { relaySummary, type RemoteStatus } from '@shared/remote/status'
-import type { PendingTool } from '@shared/pending-requests'
-import {
-  elapsed,
-  groupSessions,
-  limitRows,
-  type SessionGroups as TrayGroups,
-} from '@shared/session-groups'
-import type { TrayTarget } from '@shared/tray'
-import { botSessionTitle } from '@shared/bots'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { BrandIcon } from '@renderer/components/brand'
-import { mcpLabel } from '@renderer/features/session/entries/mcp-tools'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import type { TrayPage, TrayPanelApi, TraySwitch, TrayTarget } from '@shared/tray'
+import { PlanRings } from '@renderer/components/plan-rings'
+import { windowPace } from '@renderer/features/usage/plan-cards'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { useLimitView } from '@renderer/hooks/use-limit-view'
-import { useCloudOff } from '@renderer/lib/cloud'
-import { relativePath } from '@renderer/lib/format'
-import { i18n } from '@renderer/lib/i18n'
-import { glide } from '@renderer/lib/motion'
-import { LIMIT_FILL, limitLevel, shownPercent } from '@renderer/lib/plan-limit'
+import { shownPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { useNow } from '@renderer/lib/use-now'
-import { cn } from '@renderer/lib/utils'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { agoText, amountText, clockTime, untilText, windowLabel } from './format'
+import { t } from './i18n'
+import { Mark } from './mark'
 import {
-  agentsWithNewestLimits,
-  answer,
-  review,
-  trayApi,
-  useTrayPanelStore,
-  type AnswerChoice,
-} from '@renderer/stores/tray-panel'
-import { ago, when } from './ago'
-import type { SessionDetail, TrayRequest } from './model'
+  islandAction,
+  islandTile,
+  limitsView,
+  LIMITS_FADE_MS,
+  remoteAction,
+  remoteTile,
+  routineMark,
+  trayPages,
+  type IslandTile,
+  type LimitCell,
+  type RemoteTile,
+  type RoutineMark as RoutineMarkSignal,
+} from './model'
+import { useTrayStore, type TrayController } from './store'
 
-const ORIGIN_DECISIONS: BrowserOriginDecision[] = ['session', 'project', 'deny']
-const APP_DECISIONS: ComputerAppDecision[] = ['session', 'always', 'deny']
+const cx = (...parts: (string | false | null | undefined)[]): string =>
+  parts.filter(Boolean).join(' ')
 
-const WANTS_KEY = {
-  read: 'read',
-  edit: 'edit',
-  delete: 'delete',
-  move: 'move',
-  search: 'search',
-  execute: 'execute',
-  think: 'other',
-  fetch: 'fetch',
-  switch_mode: 'switchMode',
-  other: 'other',
-} as const
+// The modules' look: a platter on the panel's ground, solid with a hairline when the system
+// reduces transparency; a pressed one sinks a little unless motion is reduced.
+const PLATTER =
+  'rounded-[12px] bg-(--tray-platter) shadow-(--tray-platter-shadow) reduce-transparency:bg-(--tray-platter-solid) reduce-transparency:shadow-(--tray-platter-solid-ring)'
+const PRESSABLE =
+  'outline-offset-2 transition-[background-color,scale] duration-150 hover:bg-(--tray-platter-hover) active:scale-[0.97] active:bg-(--tray-platter-press) motion-reduce:active:scale-100 reduce-transparency:hover:bg-hover reduce-transparency:active:bg-selected'
+const CELL =
+  'rounded-[8px] transition-[background-color,scale] duration-150 hover:bg-(--tray-cell-hover) active:bg-(--tray-cell-hover)'
 
-const VERB_KEY = { read: 'read', edit: 'edit', delete: 'delete', move: 'move' } as const
-
-// Review pushes the list aside, and going back pushes it in again: `custom` is 1 into a review.
-const SLIDE: Variants = {
-  enter: (into: number) => ({ x: `${into * 100}%`, opacity: 0 }),
-  center: { x: 0, opacity: 1 },
-  exit: (into: number) => ({ x: `${into * -100}%`, opacity: 0 }),
+const PAGE_ICON: Record<TrayPage, IconSvgElement> = {
+  usage: PieChartIcon,
+  routines: TimeScheduleIcon,
+  artifacts: StackStarIcon,
+  marketplace: Store01Icon,
 }
 
-function open(target: TrayTarget): void {
-  trayApi().tray.open(target)
+/** How long the pointer rests on something before its tooltip shows. */
+const TIP_DELAY_MS = 400
+
+const PanelApi = createContext<TrayPanelApi | null>(null)
+const Controller = createContext<TrayController | null>(null)
+
+function useApi(): TrayPanelApi {
+  return useContext(PanelApi)!
 }
 
-/**
- * Whether the panel leaves a key press alone: an IME still composing, or Enter and Space on a
- * focused button, which press it themselves.
- */
-function passes(event: KeyboardEvent): boolean {
-  if (event.isComposing || event.keyCode === 229) return true
-  return (event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement
-}
-
-/** A call of an MCP tool as the thread names it, without the names of what its ids stand for. */
-function mcpText(tool: PendingTool, projectPath: string): string | null {
-  const label = mcpLabel(tool, projectPath)
-  if (!label) return null
-  return [label.verb, label.target].filter(Boolean).join(i18n.t('session:summary.separator'))
-}
-
-/** The request's target as the row's second line and the review's box show it. */
-function requestTarget(request: TrayRequest, projectPath: string): { text: string; code: boolean } {
-  if (request.kind === 'origin') return { text: request.origin, code: false }
-  if (request.kind === 'app') return { text: request.app, code: false }
-  if (request.kind === 'setup') return { text: i18n.t('tray:setupTarget'), code: false }
-  if (request.kind === 'step') {
-    return { text: request.target ?? i18n.t('control:target.browser'), code: false }
-  }
-  const { tool } = request
-  if (request.permission.questions && tool.question !== undefined) {
-    return { text: tool.question, code: false }
-  }
-  const mcp = mcpText(tool, projectPath)
-  if (mcp) return { text: mcp, code: false }
-  const location = tool.locations[0]?.path
-  if (tool.toolKind in VERB_KEY && location) {
-    return { text: relativePath(location, projectPath), code: true }
-  }
-  if (tool.toolKind === 'execute') {
-    return { text: tool.rawInput ?? tool.title.replace(/^run\s+/i, ''), code: true }
-  }
-  return { text: tool.title, code: false }
-}
-
-/** The panel under Motion's reduce-motion rule, which follows the setting as the window does. */
-export function TrayRoot() {
-  const reduceMotion = useSettingsStore((s) => s.settings.appearance.reduceMotion)
+/** The panel's page: nothing until its settings and language are read. */
+export function TrayRoot({ api, controller }: { api: TrayPanelApi; controller: TrayController }) {
+  const ready = useTrayStore((s) => s.settings !== null)
+  const language = useTrayStore((s) => s.language)
+  if (!ready || !language) return null
   return (
-    <MotionConfig reducedMotion={reduceMotion === 'always' ? 'always' : 'user'}>
-      <TrayPanel />
-    </MotionConfig>
+    <PanelApi.Provider value={api}>
+      <Controller.Provider value={controller}>
+        <TrayPanel key={language} />
+      </Controller.Provider>
+    </PanelApi.Provider>
   )
 }
 
-/** The panel: a list of what goes on, or the request the user reviews. */
-export function TrayPanel() {
-  const { t } = useTranslation('tray')
-  const content = useRef<HTMLDivElement>(null)
-  const reviewing = useTrayPanelStore((s) => s.reviewing)
-  const shown = useTrayPanelStore((s) => s.shown)
-  const visible = useTrayPanelStore((s) => s.visible)
-  const summary = useTrayPanelStore((s) =>
-    reviewing ? s.sessions[reviewing.sessionId] : undefined,
-  )
-  const request = useTrayPanelStore((s) =>
-    reviewing
-      ? s.details[reviewing.sessionId]?.requests.find((r) => r.entryId === reviewing.entryId)
-      : undefined,
-  )
-  const reviewed = summary && request ? { summary, request } : null
+interface TipState {
+  key: string
+  anchor: DOMRect
+  content: ReactNode
+}
 
-  // The window takes the content's natural height; past the room main gives it, the panel scrolls.
-  // Each opening reports it at once, since main shows the panel only then and a hidden page's
-  // observer stays idle.
+const TipContext = createContext<{
+  show(key: string, element: HTMLElement, content: ReactNode): void
+  hide(key: string): void
+} | null>(null)
+
+/** Shows `content` above the element the pointer rests on, or that the keyboard reached. */
+function useTip(key: string, content: () => ReactNode) {
+  const tips = useContext(TipContext)!
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancel = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+  }, [])
+  useEffect(() => cancel, [cancel])
+  const start = (element: HTMLElement) => {
+    cancel()
+    timer.current = setTimeout(() => tips.show(key, element, content()), TIP_DELAY_MS)
+  }
+  const stop = () => {
+    cancel()
+    tips.hide(key)
+  }
+  return {
+    onPointerEnter: (event: React.PointerEvent<HTMLElement>) => start(event.currentTarget),
+    onPointerLeave: stop,
+    onFocus: (event: React.FocusEvent<HTMLElement>) => {
+      if (event.currentTarget.matches(':focus-visible')) start(event.currentTarget)
+    },
+    onBlur: stop,
+  }
+}
+
+function TrayPanel() {
+  const api = useApi()
+  const shown = useTrayStore((s) => s.shown)
+  const content = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const [tip, setTip] = useState<TipState | null>(null)
+
+  // The window takes the content's height; main shows it only once told, at every opening.
   useLayoutEffect(() => {
-    if (!visible) return
+    if (!shown) return
     const element = content.current
     if (!element) return
-    const report = () => trayApi().tray.resize(Math.ceil(element.offsetHeight))
+    const report = () => api.tray.resize(Math.ceil(element.offsetHeight))
     const observer = new ResizeObserver(report)
     observer.observe(element)
     report()
     return () => observer.disconnect()
-  }, [shown, visible])
-
-  if (!visible) {
-    return (
-      <div
-        aria-label={t('label')}
-        className="h-screen overflow-y-auto rounded-2xl bg-[color-mix(in_srgb,var(--bg-surface)_92%,transparent)] text-foreground shadow-[inset_0_0_0_1px_var(--panel-highlight)]"
-      />
-    )
-  }
-
-  return (
-    <div
-      aria-label={t('label')}
-      className="h-screen overflow-y-auto rounded-2xl bg-[color-mix(in_srgb,var(--bg-surface)_92%,transparent)] text-foreground shadow-[inset_0_0_0_1px_var(--panel-highlight)]"
-    >
-      <div ref={content} className="relative flex flex-col overflow-hidden">
-        <AnimatePresence key={shown} initial={false} mode="popLayout" custom={reviewed ? 1 : -1}>
-          <motion.div
-            key={reviewed ? `${reviewed.summary.id}:${reviewed.request.entryId}` : 'list'}
-            custom={reviewed ? 1 : -1}
-            variants={SLIDE}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            transition={glide}
-            className="flex flex-col"
-          >
-            {reviewed ? <Review summary={reviewed.summary} request={reviewed.request} /> : <List />}
-          </motion.div>
-        </AnimatePresence>
-      </div>
-    </div>
-  )
-}
-
-function List() {
-  const { t } = useTranslation('tray')
-  const sessions = useTrayPanelStore((s) => s.sessions)
-  const details = useTrayPanelStore((s) => s.details)
-  const loaded = useTrayPanelStore((s) => s.loaded)
-  const groups = groupSessions(Object.values(sessions))
-  const idle = loaded && !busy(groups)
-  const rows = [...groups.needsYou, ...groups.running, ...groups.finished, ...groups.recent]
-  const menu: { icon: IconSvgElement; label: string; keys: string; target: TrayTarget }[] = idle
-    ? [
-        {
-          icon: PencilEdit02Icon,
-          label: t('newSession'),
-          keys: '⌘N',
-          target: { kind: 'new-session' },
-        },
-        { icon: ComputerIcon, label: t('openKettu'), keys: '⌘O', target: { kind: 'app' } },
-      ]
-    : []
-  const items = [...menu.map((m) => `menu:${m.target.kind}`), ...rows.map((s) => s.id)]
-  const [chosen, setHighlight] = useState<string | null>(null)
-  // Until the arrows or the pointer pick a row, ↵ reviews the first waiting request.
-  const highlight = chosen && items.includes(chosen) ? chosen : (groups.needsYou[0]?.id ?? null)
-  const activate = (id: string) => {
-    const item = menu.find((m) => `menu:${m.target.kind}` === id)
-    if (item) return open(item.target)
-    if (groups.needsYou.some((s) => s.id === id) && details[id]?.requests.length) return review(id)
-    open({ kind: 'session', sessionId: id })
-  }
-
-  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    // A held key repeats into the view it opened, which must never answer for the user.
-    if (passes(event) || event.repeat) return
-    const mod = event.metaKey || event.ctrlKey
-    if (mod && event.key.toLowerCase() === 'n') open({ kind: 'new-session' })
-    else if (mod && event.key.toLowerCase() === 'o') open({ kind: 'app' })
-    else if (mod && event.key === ',') open({ kind: 'settings' })
-    else if (event.key === 'Escape') trayApi().tray.hide()
-    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const at = highlight ? items.indexOf(highlight) : -1
-      const step = event.key === 'ArrowDown' ? 1 : -1
-      const next = items[(at + step + items.length) % items.length]
-      if (next) setHighlight(next)
-    } else if (event.key === 'Enter' && highlight && items.includes(highlight)) {
-      activate(highlight)
-    } else return
-    event.preventDefault()
-  })
+  }, [api, shown])
 
   useEffect(() => {
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
+    if (!shown) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        api.tray.hide()
+        return
+      }
+      if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return
+      const target: TrayTarget | 'quit' | null =
+        event.key === 'n'
+          ? { kind: 'new-session' }
+          : event.key === 'o'
+            ? { kind: 'app' }
+            : event.key === ','
+              ? { kind: 'settings' }
+              : event.key === 'q'
+                ? 'quit'
+                : null
+      if (!target) return
+      event.preventDefault()
+      if (target === 'quit') api.tray.quit()
+      else api.tray.open(target)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      setTip(null)
+    }
+  }, [api, shown])
 
-  const row = (summary: SessionSummary, mark: ReactNode, line: string, action?: ReactNode) => (
-    <SessionRow
-      key={summary.id}
-      summary={summary}
-      line={line}
-      mark={mark}
-      action={action}
-      highlighted={highlight === summary.id}
-      onHover={() => setHighlight(summary.id)}
-    />
-  )
+  const tips = {
+    show: (key: string, element: HTMLElement, node: ReactNode) =>
+      setTip({ key, anchor: element.getBoundingClientRect(), content: node }),
+    hide: (key: string) => setTip((current) => (current?.key === key ? null : current)),
+  }
 
   return (
-    <>
-      <Header groups={groups} idle={idle} />
-      <div>
-        <div>
-          {idle && (
-            <div className="px-1.5 py-1">
-              {menu.map((item) => (
-                <MenuRow
-                  key={item.target.kind}
-                  {...item}
-                  highlighted={highlight === `menu:${item.target.kind}`}
-                  onHover={() => setHighlight(`menu:${item.target.kind}`)}
-                />
-              ))}
-            </div>
-          )}
-          {groups.needsYou.length > 0 && <GroupLabel>{t('group.needsYou')}</GroupLabel>}
-          {groups.needsYou.map((s) =>
-            row(
-              s,
-              <WaitingDot />,
-              waitingLine(s, details[s.id]),
-              details[s.id]?.requests.length ? (
-                <ReviewButton onClick={() => review(s.id)} />
-              ) : undefined,
-            ),
-          )}
-          {groups.running.length > 0 && <GroupLabel>{t('group.running')}</GroupLabel>}
-          {groups.running.map((s) => (
-            <RunningRow key={s.id} summary={s}>
-              {(line) =>
-                row(
-                  s,
-                  <span role="img" aria-label={t('status.running')} className="grid">
-                    <TurnDots phase="working" />
-                  </span>,
-                  line,
-                )
-              }
-            </RunningRow>
-          ))}
-          {groups.finished.length > 0 && <GroupLabel>{t('group.finished')}</GroupLabel>}
-          {groups.finished.map((s) =>
-            row(s, <UnreadDot failed={s.attention === 'error'} />, finishedLine(s, details[s.id])),
-          )}
-          {idle && groups.recent.length > 0 && (
-            <>
-              <Divider />
-              <GroupLabel>{t('group.recent')}</GroupLabel>
-              {groups.recent.map((s) =>
-                row(
-                  s,
-                  s.status === 'failed' ? (
-                    <span role="img" aria-label={t('status.failed')} className="grid text-danger">
-                      <Glyph icon={Cancel01Icon} size={12} />
-                    </span>
-                  ) : (
-                    <span role="img" aria-label={t('status.done')} className="grid text-success">
-                      <Glyph icon={Tick02Icon} size={12} />
-                    </span>
-                  ),
-                  when(s.updatedAt),
-                ),
-              )}
-            </>
-          )}
-        </div>
-      </div>
-      <Limits />
-      <Footer />
-    </>
-  )
-}
-
-function busy(groups: TrayGroups): boolean {
-  return groups.needsYou.length + groups.running.length + groups.finished.length > 0
-}
-
-/** A tool's step as a row's second line: "Run pnpm test", "Edit src/app.ts", or its title. */
-function toolLine(tool: PendingTool, projectPath: string): string {
-  const mcp = mcpText(tool, projectPath)
-  if (mcp) return mcp
-  const location = tool.locations[0]?.path
-  if (tool.toolKind === 'execute') {
-    const command = tool.rawInput ?? tool.title.replace(/^run\s+/i, '')
-    return `${i18n.t('session:tool.verb.run')} ${command}`
-  }
-  if (tool.toolKind in VERB_KEY && location) {
-    const verb = i18n.t(`session:tool.verb.${VERB_KEY[tool.toolKind as keyof typeof VERB_KEY]}`)
-    return `${verb} ${relativePath(location, projectPath)}`
-  }
-  return tool.title
-}
-
-function waitingLine(summary: SessionSummary, detail: SessionDetail | undefined): string {
-  const request = detail?.requests[0]
-  if (!request) return ''
-  if (request.kind === 'app') return request.app
-  if (request.kind === 'setup') return i18n.t('tray:setupTarget')
-  if (request.kind === 'step') return request.target ?? i18n.t('control:target.browser')
-  return request.kind === 'origin' ? request.origin : toolLine(request.tool, summary.projectPath)
-}
-
-function finishedLine(summary: SessionSummary, detail: SessionDetail | undefined): string {
-  const done =
-    summary.attention === 'error'
-      ? i18n.t('tray:failedAgo', { ago: ago(summary.updatedAt) })
-      : i18n.t('tray:doneAgo', { ago: ago(summary.updatedAt) })
-  const files = detail?.files ?? 0
-  return files > 0 ? `${done} · ${i18n.t('tray:files', { count: files })}` : done
-}
-
-/** The call a session's summary says it runs, as the lines of a request's tool read it. */
-function activityTool(activity: SessionActivity): PendingTool {
-  const { toolKind, title, detail } = activity
-  return {
-    toolKind,
-    title,
-    locations: detail && toolKind in VERB_KEY ? [{ path: detail }] : [],
-    ...(detail && toolKind === 'execute' ? { rawInput: detail } : {}),
-  }
-}
-
-/** A running row's second line: the step the agent takes and the turn's time so far. */
-function RunningRow({
-  summary,
-  children,
-}: {
-  summary: SessionSummary
-  children: (line: string) => ReactNode
-}) {
-  const { t } = useTranslation('tray')
-  const now = useNow()
-  const what =
-    summary.origin === 'routine'
-      ? t('routine')
-      : summary.activity
-        ? toolLine(activityTool(summary.activity), summary.projectPath)
-        : t('working')
-  const started = summary.turnStartedAt ?? null
-  if (started === null) return children(what)
-  const { h, m } = elapsed(now - started)
-  const time = h > 0 ? t('elapsedHours', { h, m }) : t('elapsedMinutes', { count: m })
-  return children(`${what} · ${time}`)
-}
-
-function Header({ groups, idle }: { groups: TrayGroups; idle: boolean }) {
-  const { t } = useTranslation('tray')
-  const remote = useTrayPanelStore((s) => s.remote)
-  const latest = useTrayPanelStore((s) =>
-    Object.values(s.sessions).reduce((at, x) => Math.max(at, x.updatedAt), 0),
-  )
-  const elsewhere = useTrayPanelStore((s) =>
-    s.answeredElsewhere ? (s.sessions[s.answeredElsewhere]?.title ?? t('untitled')) : null,
-  )
-  const host = remote?.hostName ?? ''
-  const parts = [
-    groups.needsYou.length > 0 && t('headline.needsYou', { count: groups.needsYou.length }),
-    groups.running.length > 0 && t('headline.running', { count: groups.running.length }),
-  ].filter(Boolean)
-  const title =
-    parts.length > 0
-      ? parts.join(' · ')
-      : groups.finished.length > 0
-        ? t('headline.finished', { count: groups.finished.length })
-        : t('headline.quiet')
-  const subtitle = idle && latest > 0 ? t('lastSession', { host, ago: ago(latest) }) : host
-  return (
-    <div className="flex items-center gap-2.5 px-3 pt-3 pb-2.5">
-      <BrandIcon size={28} />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-control/[1.3] font-semibold text-primary">{title}</div>
-        {elsewhere === null ? (
-          <div className="truncate text-caption/[1.3] text-tertiary">{subtitle}</div>
-        ) : (
-          <div role="status" className="truncate text-caption/[1.3] text-tertiary">
-            {t('answeredElsewhere', { title: elsewhere })}
+    <div ref={root} className="relative h-screen overflow-y-auto">
+      <TipContext.Provider value={tips}>
+        <main
+          ref={content}
+          aria-label={t('label')}
+          className="flex min-h-full flex-col gap-2 rounded-[20px] bg-(--tray-ground) p-2 shadow-(--tray-ground-edge) reduce-transparency:bg-(--tray-ground-solid)"
+        >
+          <HostDown />
+          <div className="grid grid-cols-2 gap-2">
+            <ActionTile
+              icon={PencilEdit02Icon}
+              title={t('newSession')}
+              keys="⌘N"
+              onClick={() => api.tray.open({ kind: 'new-session' })}
+            />
+            <ActionTile
+              icon={ComputerIcon}
+              title={t('openKettu')}
+              keys="⌘O"
+              onClick={() => api.tray.open({ kind: 'app' })}
+            />
+            <RemoteSwitch />
+            <IslandSwitch />
           </div>
-        )}
-      </div>
-      <IconButton label={`${t('newSession')} ⌘N`} onClick={() => open({ kind: 'new-session' })}>
-        <Glyph icon={PencilEdit02Icon} />
-      </IconButton>
-      <IconButton label={t('settings')} onClick={() => open({ kind: 'settings' })}>
-        <Glyph icon={Settings01Icon} />
-      </IconButton>
+          <Pages />
+          <Limits />
+          <Footer />
+        </main>
+      </TipContext.Provider>
+      {tip && <Tip tip={tip} root={root} />}
     </div>
   )
 }
 
-function IconButton({
-  label,
-  onClick,
-  children,
-  className,
-}: {
-  label: string
-  onClick(): void
-  children: ReactNode
-  className?: string
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      className={cn(
-        'flex size-6.5 shrink-0 items-center justify-center rounded-[7px] text-secondary outline-none focus-ring hover:bg-hover hover:text-primary',
-        className,
-      )}
-    >
-      {children}
-    </button>
-  )
-}
-
-/** A session's agent mark; the panel never loads the agents store, so the dot comes from its own. */
-function SessionMark({ agent }: { agent: AgentId }) {
-  const dot = useTrayPanelStore((s) => s.agents.find((a) => a.id === agent)?.color ?? null)
-  return <AgentMark agent={agent} size={16} dot={dot} />
-}
-
-function GroupLabel({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-6 items-center px-3.5 text-caption font-medium text-tertiary">
-      {children}
-    </div>
-  )
-}
-
-function Divider() {
-  return <div aria-hidden className="my-1.25 h-px bg-border-soft" />
-}
-
-function SessionRow({
-  summary,
-  line,
-  mark,
-  action,
-  highlighted,
-  onHover,
-}: {
-  summary: SessionSummary
-  line: string
-  mark: ReactNode
-  action?: ReactNode
-  highlighted: boolean
-  onHover(): void
-}) {
-  const { t } = useTranslation('tray')
+/** A tooltip above its anchor, or under it without room above, kept inside the panel's edge. */
+function Tip({ tip, root }: { tip: TipState; root: React.RefObject<HTMLDivElement | null> }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const element = box.current
+    const frame = root.current
+    if (!element || !frame) return
+    const edge = 8
+    const width = element.offsetWidth
+    const height = element.offsetHeight
+    const { anchor } = tip
+    const left = Math.min(
+      Math.max(anchor.left + anchor.width / 2 - width / 2, edge),
+      frame.clientWidth - edge - width,
+    )
+    const above = anchor.top - 6 - height
+    const top = above >= edge ? above : anchor.bottom + 6
+    setPlace({ left, top: top + frame.scrollTop })
+  }, [tip, root])
   return (
     <div
-      onMouseMove={onHover}
-      className={cn(
-        'mx-1.5 flex min-h-12.5 items-center gap-2.25 rounded-tile px-2 py-1.25',
-        highlighted && 'bg-selected',
-      )}
+      ref={box}
+      role="tooltip"
+      style={place ?? { left: 0, top: 0, visibility: 'hidden' }}
+      className="pointer-events-none absolute z-10 w-60 rounded-tile bg-primary px-2.5 py-2 text-caption text-background shadow-(--tray-tip-shadow)"
     >
-      <button
-        type="button"
-        onClick={() => open({ kind: 'session', sessionId: summary.id })}
-        className="flex min-w-0 flex-1 items-center gap-2.25 rounded-md text-left outline-none focus-ring"
-      >
-        <SessionMark agent={summary.agentId} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-control/[1.3] text-primary">
-            {botSessionTitle(summary.bot, summary.title ?? t('untitled'))}
-          </span>
-          {line && <span className="block truncate text-caption/[1.3] text-tertiary">{line}</span>}
-        </span>
-      </button>
-      {action}
-      <span className="flex w-3.5 shrink-0 justify-center">{mark}</span>
+      {tip.content}
     </div>
   )
 }
 
-function ReviewButton({ onClick }: { onClick(): void }) {
-  const { t } = useTranslation('tray')
+function Platter({ className, children }: { className?: string; children: ReactNode }) {
+  return <div className={cx(PLATTER, className)}>{children}</div>
+}
+
+/** Kettu's background process stopped: said first, since nothing else in the panel is live. */
+function HostDown() {
+  const api = useApi()
+  const down = useTrayStore((s) => s.connection === 'failed')
+  if (!down) return null
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="inline-flex h-6 shrink-0 items-center rounded-xl bg-card px-3 text-control font-medium whitespace-nowrap text-primary shadow-[0_0_0_var(--hairline)_var(--border-default),var(--elevation-control)] outline-none focus-ring hover:bg-hover"
-    >
-      {t('review')}
-    </button>
+    <Platter className="flex items-center gap-2.5 px-2.75 py-2.5">
+      <span className="grid size-7.5 shrink-0 place-items-center rounded-full bg-danger-tint text-danger">
+        <Glyph icon={Alert02Icon} size={16} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-control/[1.25] font-medium text-primary">
+          {t('hostDown.title')}
+        </span>
+        <span className="block truncate text-caption/[1.3] text-tertiary">
+          {t('hostDown.body')}
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={() =>
+          void api.agents
+            .restart()
+            .catch((error: unknown) => console.warn('Could not restart the agent host', error))
+        }
+        className="flex h-6.5 shrink-0 items-center rounded-[8px] bg-(--tray-disc) px-2.5 text-small font-medium text-primary transition-colors duration-150 hover:bg-(--tray-cell-hover)"
+      >
+        {t('hostDown.restart')}
+      </button>
+    </Platter>
   )
 }
 
-function WaitingDot() {
-  const { t } = useTranslation('tray')
+type Tone = 'neutral' | 'on' | 'dim'
+type Badge = 'warn' | 'error'
+type NoteTone = 'muted' | 'warn' | 'error'
+
+/** A tile's round icon: neutral for an action, the accent while a switch is on. */
+function Disc({ icon, tone, badge }: { icon: IconSvgElement; tone: Tone; badge?: Badge }) {
   return (
-    <span
-      role="img"
-      aria-label={t('status.needsYou')}
-      className="size-1.75 rounded-full bg-attention-dot shadow-[0_0_0_3px_color-mix(in_srgb,var(--attention-dot)_18%,transparent)]"
-    />
+    <span className="relative shrink-0">
+      <span
+        className={cx(
+          'grid size-7.5 place-items-center rounded-full transition-[background-color,opacity] duration-150',
+          tone === 'neutral'
+            ? 'bg-(--tray-disc) text-primary shadow-(--tray-disc-ring)'
+            : 'bg-(image:--tray-disc-on) text-(--tray-disc-on-ink) shadow-(--tray-disc-on-ring)',
+          tone === 'dim' && 'opacity-50',
+        )}
+      >
+        <Glyph icon={icon} size={16} />
+      </span>
+      {badge && (
+        <span
+          aria-hidden
+          className={cx(
+            'absolute -right-0.75 -bottom-0.75 grid size-3.5 place-items-center rounded-full text-(--tray-disc-on-ink) shadow-[0_0_0_1.5px_var(--tray-badge-ring)]',
+            badge === 'warn' ? 'bg-warning' : 'bg-danger',
+          )}
+        >
+          <span className="text-[9.5px] leading-none font-bold">!</span>
+        </span>
+      )}
+    </span>
   )
 }
 
-function UnreadDot({ failed }: { failed: boolean }) {
-  const { t } = useTranslation('tray')
+function TileText({ title, note, tone }: { title: string; note: string; tone: NoteTone }) {
   return (
-    <span
-      role="img"
-      aria-label={t(failed ? 'status.failed' : 'status.unread')}
-      className={cn('size-1.5 rounded-full', failed ? 'bg-danger' : 'bg-(--shell-accent)')}
-    />
+    <span className="min-w-0 text-left">
+      <span className="block truncate text-control/[1.25] font-medium text-primary">{title}</span>
+      <span
+        className={cx(
+          'block truncate text-caption/[1.3]',
+          tone === 'muted' && 'text-tertiary',
+          tone === 'warn' && 'text-warning',
+          tone === 'error' && 'text-danger',
+        )}
+      >
+        {note}
+      </span>
+    </span>
   )
 }
 
-function MenuRow({
+function ActionTile({
   icon,
-  label,
+  title,
   keys,
-  target,
-  highlighted,
-  onHover,
+  onClick,
 }: {
   icon: IconSvgElement
-  label: string
+  title: string
   keys: string
-  target: TrayTarget
-  highlighted: boolean
-  onHover(): void
+  onClick(): void
 }) {
   return (
     <button
       type="button"
-      onMouseMove={onHover}
-      onClick={() => open(target)}
-      className={cn(
-        'flex h-7.5 w-full items-center gap-2.25 rounded-tile px-2 text-left text-menu whitespace-nowrap text-primary outline-none focus-ring',
-        highlighted && 'bg-selected',
-      )}
+      onClick={onClick}
+      className={cx(PLATTER, PRESSABLE, 'flex h-13 items-center gap-2.5 px-2.75')}
     >
-      <span className="flex w-4 justify-center text-secondary">
-        <Glyph icon={icon} />
-      </span>
-      <span className="min-w-0">{label}</span>
-      <span className="ml-auto pl-4 text-small text-tertiary tabular">{keys}</span>
+      <Disc icon={icon} tone="neutral" />
+      <TileText title={title} note={keys} tone="muted" />
     </button>
   )
+}
+
+interface SwitchView {
+  tone: Tone
+  note: string
+  noteTone: NoteTone
+  badge?: Badge
+  hint: string | null
+  /** What the round button does, and its name; null while it cannot be pressed. */
+  action: { run(): void; label: string } | null
+}
+
+/**
+ * A switch's tile: its round button turns it on or off, or starts it again, and keeps the panel
+ * open to show how that went; its words open the switch's row in Settings.
+ */
+function SwitchTile({
+  which,
+  icon,
+  title,
+  view,
+}: {
+  which: TraySwitch
+  icon: IconSvgElement
+  title: string
+  view: SwitchView
+}) {
+  const api = useApi()
+  const tip = useTip(which, () => view.hint)
+  return (
+    <div className={cx(PLATTER, 'flex h-13 items-center')}>
+      <button
+        type="button"
+        disabled={!view.action}
+        aria-label={view.action?.label ?? title}
+        onClick={() => view.action?.run()}
+        className="grid h-full shrink-0 place-items-center rounded-l-[12px] pr-1 pl-2.75 outline-offset-[-2px] transition-[scale] duration-150 active:scale-[0.97] motion-reduce:active:scale-100 disabled:active:scale-100"
+      >
+        <Disc icon={icon} tone={view.tone} badge={view.badge} />
+      </button>
+      <button
+        type="button"
+        onClick={() => api.tray.open({ kind: 'setting', row: which })}
+        aria-description={t(`${which}.openSettings`)}
+        {...(view.hint ? tip : {})}
+        className="flex h-full min-w-0 flex-1 items-center rounded-r-[12px] pr-2.75 pl-1.5 outline-offset-[-2px] transition-colors duration-150 hover:bg-(--tray-cell-hover)"
+      >
+        <TileText title={title} note={view.note} tone={view.noteTone} />
+      </button>
+    </div>
+  )
+}
+
+function remoteView(tile: RemoteTile, retrying: boolean): Omit<SwitchView, 'action'> {
+  if (retrying) return { tone: 'dim', note: t('remote.starting'), noteTone: 'muted', hint: null }
+  switch (tile.kind) {
+    case 'off':
+      return {
+        tone: 'neutral',
+        note: t('remote.off'),
+        noteTone: 'muted',
+        hint: t('remote.hint.off'),
+      }
+    case 'starting':
+      return {
+        tone: 'dim',
+        note: t('remote.starting'),
+        noteTone: 'muted',
+        hint: t('remote.hint.starting'),
+      }
+    case 'on':
+      return {
+        tone: 'on',
+        note:
+          tile.online === 0 ? t('remote.noDevices') : t('remote.devices', { count: tile.online }),
+        noteTone: 'muted',
+        hint:
+          tile.devices === 0
+            ? t('remote.hint.noDevices')
+            : tile.online === 0
+              ? t('remote.hint.noneOnline')
+              : t('remote.hint.online', { count: tile.online }),
+      }
+    case 'connecting':
+      return {
+        tone: 'on',
+        note: t('remote.connecting'),
+        noteTone: 'muted',
+        hint: t('remote.hint.connecting'),
+      }
+    case 'relay-failed':
+      return {
+        tone: 'on',
+        note: t('remote.relayFailed'),
+        noteTone: 'warn',
+        badge: 'warn',
+        hint: t('remote.hint.relayFailed'),
+      }
+    case 'conflict':
+      return {
+        tone: 'on',
+        note: t('remote.conflict'),
+        noteTone: 'warn',
+        badge: 'warn',
+        hint: t('remote.hint.conflict'),
+      }
+    case 'failed':
+      return {
+        tone: 'neutral',
+        note: t('remote.failed'),
+        noteTone: 'error',
+        badge: 'error',
+        hint: t('remote.hint.failed'),
+      }
+  }
+}
+
+const ACTION_LABEL = {
+  remote: { on: 'remote.turnOn', off: 'remote.turnOff', retry: 'remote.retry' },
+  island: { on: 'island.turnOn', off: 'island.turnOff', retry: 'island.retry' },
+} as const
+
+function RemoteSwitch() {
+  const controller = useContext(Controller)!
+  const status = useTrayStore((s) => s.remote)
+  const enabled = useTrayStore((s) => s.settings!.remote.enabled)
+  const cloudOff = useTrayStore((s) => !s.settings!.cloud.enabled)
+  const retrying = useTrayStore((s) => s.remoteRetrying)
+  const tile = remoteTile(status, enabled, cloudOff)
+  const action = retrying ? null : remoteAction(tile)
+  return (
+    <SwitchTile
+      which="remote"
+      icon={ComputerPhoneSyncIcon}
+      title={t('remote.title')}
+      view={{
+        ...remoteView(tile, retrying),
+        action: action && {
+          run: () => controller.toggle('remote', action),
+          label: t(ACTION_LABEL.remote[action]),
+        },
+      }}
+    />
+  )
+}
+
+function islandView(tile: IslandTile): Omit<SwitchView, 'action'> {
+  if (tile.kind === 'failed') {
+    return {
+      tone: 'neutral',
+      note: t('island.failed'),
+      noteTone: 'error',
+      badge: 'error',
+      hint: t(`island.hint.${tile.reason}`),
+    }
+  }
+  return tile.kind === 'on'
+    ? { tone: 'on', note: t('island.on'), noteTone: 'muted', hint: null }
+    : { tone: 'neutral', note: t('island.off'), noteTone: 'muted', hint: null }
+}
+
+function IslandSwitch() {
+  const controller = useContext(Controller)!
+  const state = useTrayStore((s) => s.island)
+  const enabled = useTrayStore((s) => s.settings!.notifications.island)
+  const tile = islandTile(state, enabled)
+  const action = islandAction(tile)
+  return (
+    <SwitchTile
+      which="island"
+      icon={AlignBoxTopCenterIcon}
+      title={t('island.title')}
+      view={{
+        ...islandView(tile),
+        action: {
+          run: () => controller.toggle('island', action),
+          label: t(ACTION_LABEL.island[action]),
+        },
+      }}
+    />
+  )
+}
+
+const COLUMNS = ['', 'grid-cols-1', 'grid-cols-2', 'grid-cols-3', 'grid-cols-4']
+
+function Pages() {
+  const api = useApi()
+  const order = useTrayStore((s) => s.settings!.appearance.sidebarOrder)
+  const hidden = useTrayStore((s) => s.settings!.appearance.sidebarHidden)
+  const routines = useTrayStore((s) => s.routines)
+  const down = useTrayStore((s) => s.connection === 'failed')
+  const pages = trayPages(order, hidden)
+  if (pages.length === 0) return null
+  const mark = down ? null : routineMark(Object.values(routines))
+  return (
+    <nav
+      aria-label={t('pages.label')}
+      className={cx(PLATTER, 'grid gap-0.5 p-1', COLUMNS[pages.length])}
+    >
+      {pages.map((page) => (
+        <button
+          key={page}
+          type="button"
+          aria-label={page === 'routines' && mark ? routineMarkLabel(mark) : t(`pages.${page}`)}
+          onClick={() => api.tray.open({ kind: 'page', page })}
+          className={cx(
+            CELL,
+            'flex h-14.5 flex-col items-center justify-center gap-1.5 active:scale-[0.95] motion-reduce:active:scale-100',
+          )}
+        >
+          <span className="relative text-primary">
+            <Glyph icon={PAGE_ICON[page]} size={19} />
+            {page === 'routines' && mark && <RoutineMark mark={mark} />}
+          </span>
+          <span className="text-[11px] leading-none text-secondary">{t(`pages.${page}`)}</span>
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+function routineMarkLabel(mark: RoutineMarkSignal): string {
+  if (mark.kind === 'waiting') return t('routineSignal.waiting', { count: mark.count })
+  return t(mark.kind === 'failed' ? 'routineSignal.failed' : 'routineSignal.unread')
+}
+
+/** The Routines row's own mark from the sidebar, on the icon's corner. */
+function RoutineMark({ mark }: { mark: RoutineMarkSignal }) {
+  if (mark.kind === 'waiting') {
+    return (
+      <span
+        aria-hidden
+        className="absolute -top-1.5 -right-2.75 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-attention px-1 text-[10.5px] leading-none font-semibold text-attention-foreground tabular"
+      >
+        {mark.count}
+      </span>
+    )
+  }
+  return (
+    <span aria-hidden className="absolute -top-1.5 -right-2.75 grid size-4 place-items-center">
+      {mark.kind === 'failed' ? (
+        <Glyph icon={Alert02Icon} size={13} className="text-danger" />
+      ) : (
+        <span className="size-1.75 rounded-full bg-(--shell-accent)" />
+      )}
+    </span>
+  )
+}
+
+const PERCENT_TONE = { ok: 'text-primary', warn: 'text-warning', bad: 'text-danger' } as const
+
+function percentText(percent: number, view: LimitView): string {
+  const shown = shownPercent(percent, view)
+  return view === 'left'
+    ? t('limits.left', { percent: shown })
+    : t('limits.used', { percent: shown })
 }
 
 function Limits() {
-  const { t } = useTranslation('tray')
-  const agents = useTrayPanelStore((s) => s.agents)
-  const hostAgents = useTrayPanelStore((s) => s.hostAgents)
-  const view = useLimitView()
+  const api = useApi()
+  const agents = useTrayStore((s) => s.agents)
+  const hostAgents = useTrayStore((s) => s.hostAgents)
+  const view = useTrayStore((s) => s.settings!.usage.limits)
+  const down = useTrayStore((s) => s.connection === 'failed')
   const now = useNow()
-  const rows = limitRows(agentsWithNewestLimits(agents, hostAgents), now)
-  if (rows.length === 0) return <div className="h-1.5" />
+  const { cells, more, readAt } = limitsView(agents, hostAgents, now)
+  if (cells.length === 0) return null
+  const faded = down || (readAt !== null && now - readAt > LIMITS_FADE_MS)
+  const openUsage = () => api.tray.open({ kind: 'page', page: 'usage' })
+  return (
+    <section aria-label={t('limits.title')} className={cx(PLATTER, 'px-1.5 pt-0.5 pb-1.5')}>
+      <div className="flex h-7 items-center px-1.5 text-caption">
+        <span className="font-semibold text-secondary">{t('limits.title')}</span>
+        {faded && readAt !== null && (
+          <span className="ml-auto text-tertiary">
+            {t('limits.updated', { ago: agoText(readAt, now) })}
+          </span>
+        )}
+      </div>
+      <div className={cx('grid grid-cols-2 gap-x-1 gap-y-0.5', faded && 'opacity-55')}>
+        {cells.map((cell) => (
+          <AccountCell key={cell.key} cell={cell} view={view} now={now} onClick={openUsage} />
+        ))}
+        {more > 0 && (
+          <button
+            type="button"
+            onClick={openUsage}
+            className={cx(CELL, 'flex h-11 min-w-0 items-center gap-2.25 px-1.5 text-left')}
+          >
+            <span className="grid size-8.5 shrink-0 place-items-center rounded-full text-caption font-semibold text-secondary tabular shadow-[inset_0_0_0_3px_var(--bg-selected)]">
+              +{more}
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-caption/[1.3] text-secondary">
+                {t('limits.more', { count: more })}
+              </span>
+              <span className="block truncate text-small/[1.35] text-primary">
+                {t('limits.seeUsage')}
+              </span>
+            </span>
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function AccountRings({ cell, view, now }: { cell: LimitCell; view: LimitView; now: number }) {
+  const many = cell.rings.length > 2
+  if (cell.rings.length === 0) {
+    return (
+      <span className="grid size-8.5 shrink-0 place-items-center rounded-full shadow-[inset_0_0_0_3px_var(--bg-selected)]">
+        <Mark agent={cell.agentId} dot={cell.dot} size={13} />
+      </span>
+    )
+  }
+  return (
+    <span className="relative grid shrink-0 place-items-center">
+      <PlanRings
+        size={34}
+        stroke={cell.rings.length > 3 ? 2 : many ? 2.5 : 3}
+        gap={cell.rings.length > 3 ? 1 : many ? 1.25 : 1.5}
+        rings={[...cell.rings].reverse().map((ring) => ({
+          id: ring.limit.window,
+          percent: shownPercent(ring.percent, view),
+          level: ring.level,
+          passed: view === 'used' ? windowPace(ring.limit, now)?.passed : null,
+        }))}
+      />
+      <span className="absolute">
+        <Mark agent={cell.agentId} dot={cell.dot} size={many ? 11 : 13} />
+      </span>
+    </span>
+  )
+}
+
+function AccountCell({
+  cell,
+  view,
+  now,
+  onClick,
+}: {
+  cell: LimitCell
+  view: LimitView
+  now: number
+  onClick(): void
+}) {
+  const tip = useTip(cell.key, () => <LimitTip cell={cell} view={view} now={now} />)
+  const top = cell.headline
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      {...tip}
+      className={cx(CELL, 'flex h-11 min-w-0 items-center gap-2.25 px-1.5 text-left')}
+    >
+      <AccountRings cell={cell} view={view} now={now} />
+      <span className="min-w-0">
+        <span className="block truncate text-caption/[1.3] text-secondary">{cell.name}</span>
+        {!top ? (
+          <span className="block truncate text-small/[1.35] font-semibold text-primary tabular">
+            {cell.balance ? amountText(cell.balance.amount, cell.balance.currency) : null}
+          </span>
+        ) : top.reached && top.limit.resetsAt !== null ? (
+          <span className="block truncate text-small/[1.35] font-medium text-danger">
+            {t('limits.resets', { time: clockTime(top.limit.resetsAt, now) })}
+          </span>
+        ) : (
+          <span className="block truncate text-small/[1.35]">
+            <span className={cx('font-semibold tabular', PERCENT_TONE[top.level])}>
+              {percentText(top.percent, view)}
+            </span>
+            <span className="ml-1 text-tertiary">{windowLabel(top.limit)}</span>
+          </span>
+        )}
+      </span>
+    </button>
+  )
+}
+
+/** Every window of an account, with how much is used and when it starts again. */
+function LimitTip({ cell, view, now }: { cell: LimitCell; view: LimitView; now: number }) {
   return (
     <>
-      <Divider />
-      <GroupLabel>{t('group.limits')}</GroupLabel>
-      {rows.map(({ agent, plan, limit }) => {
-        const shown = shownPercent(Math.round(limit.usedPercent ?? 0), view)
+      <div className="mb-1 flex items-baseline gap-1.5">
+        <span className="truncate font-semibold">{cell.name}</span>
+        {cell.plan && <span className="shrink-0 opacity-60">{cell.plan}</span>}
+      </div>
+      {cell.rings.map((ring) => {
+        const at = ring.limit.resetsAt
         return (
-          <div key={agent.id} className="flex h-6 items-center gap-2 px-3.5">
-            <AgentMark agent={agent.id} size={14} dot={agent.color ?? null} />
-            <span className="min-w-0 flex-1 truncate text-small text-secondary">
-              {plan ? t('limitLabel', { agent: agent.name, plan }) : agent.name}
+          <div key={ring.limit.window} className="flex h-5 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate opacity-80">{windowLabel(ring.limit)}</span>
+            <span className="font-semibold tabular">
+              {ring.reached ? t('limits.usedUp') : percentText(ring.percent, view)}
             </span>
-            <span className="h-1 w-17.5 overflow-hidden rounded-full bg-border-soft">
-              <span
-                className={cn('block h-full', LIMIT_FILL[limitLevel(limit)])}
-                style={{ width: `${Math.min(100, Math.max(0, shown))}%` }}
-              />
+            <span className="w-26 truncate text-right opacity-60">
+              {at === null
+                ? null
+                : ring.reached
+                  ? t('limits.resetsAt', { time: clockTime(at, now) })
+                  : untilText(at, now)}
             </span>
-            <span className="w-7.5 text-right text-caption text-primary tabular">{shown}%</span>
           </div>
         )
       })}
-      <div className="h-1.5" />
+      {cell.balance && (
+        <div className="flex h-5 items-center gap-2">
+          <span className="font-semibold tabular">
+            {amountText(cell.balance.amount, cell.balance.currency)}
+          </span>
+        </div>
+      )}
+      <div className="mt-1 border-t border-current/15 pt-1 opacity-60">{t('limits.openUsage')}</div>
     </>
   )
-}
-
-/** The footer's remote access line; self-hosted, it says nothing of the relay. */
-function remoteLine(remote: RemoteStatus | null, cloudOff: boolean): { text: string; dot: string } {
-  switch (remote?.state ?? 'off') {
-    case 'on': {
-      const relay = cloudOff
-        ? remote?.relay?.own
-          ? relaySummary({ state: 'off', own: remote.relay.own })
-          : null
-        : relaySummary(remote!.relay)
-      if (relay === 'failed' || relay === 'conflict') {
-        const key = relay === 'failed' ? 'tray:remote.relayFailed' : 'tray:remote.relayConflict'
-        return { text: i18n.t(key), dot: 'bg-warning' }
-      }
-      if (relay === 'connecting' && remote!.direct.state !== 'listening') {
-        return { text: i18n.t('tray:remote.relayConnecting'), dot: 'bg-warning' }
-      }
-      return {
-        text: i18n.t('tray:remote.devices', { count: remote!.online.length }),
-        dot: 'bg-success',
-      }
-    }
-    case 'starting':
-      return { text: i18n.t('tray:remote.starting'), dot: 'bg-warning' }
-    case 'failed':
-      return { text: i18n.t('tray:remote.failed'), dot: 'bg-danger' }
-    default:
-      return { text: i18n.t('tray:remote.off'), dot: 'bg-border-strong' }
-  }
 }
 
 function Footer() {
-  const { t } = useTranslation('tray')
-  const remote = useTrayPanelStore((s) => s.remote)
-  const connection = useTrayPanelStore((s) => s.connection)
-  const down = connection === 'failed'
-  const cloudOff = useCloudOff()
-  const line = remoteLine(remote, cloudOff)
+  const api = useApi()
+  const item = (label: string, keys: string, onClick: () => void) => (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-small text-secondary transition-colors duration-150 hover:bg-(--tray-cell-hover) hover:text-primary"
+    >
+      {label}
+      <span className="text-tertiary">{keys}</span>
+    </button>
+  )
   return (
-    <div className="flex items-center gap-2 bg-[color-mix(in_srgb,var(--bg-subtle)_60%,transparent)] px-3 py-2 text-small leading-[normal] text-secondary shadow-[inset_0_1px_0_var(--border-subtle)]">
-      <span
-        aria-hidden
-        className={cn('size-1.5 shrink-0 rounded-full', down ? 'bg-danger' : line.dot)}
-      />
-      <span className="min-w-0 flex-1 truncate whitespace-nowrap">
-        {down ? t('hostDown') : line.text}
-      </span>
-      <button
-        type="button"
-        onClick={() => open({ kind: 'app' })}
-        className="shrink-0 rounded-sm whitespace-nowrap text-secondary outline-none focus-ring hover:text-primary"
-      >
-        {t('openKettu')} ⌘O
-      </button>
-      <span aria-hidden className="text-border-strong">
-        ·
-      </span>
-      <button
-        type="button"
-        onClick={() => trayApi().tray.quit()}
-        className="shrink-0 rounded-sm text-tertiary outline-none focus-ring hover:text-primary"
-      >
-        {t('quit')}
-      </button>
+    <div className="flex items-center justify-between px-0.5">
+      {item(t('settings'), '⌘,', () => api.tray.open({ kind: 'settings' }))}
+      {item(t('quit'), '⌘Q', () => api.tray.quit())}
     </div>
-  )
-}
-
-/** The request the user answers here: what the agent wants, and its answers by number. */
-function Review({ summary, request }: { summary: SessionSummary; request: TrayRequest }) {
-  const { t } = useTranslation(['tray', 'session'])
-  const waiting = useTrayPanelStore((s) =>
-    groupSessions(Object.values(s.sessions)).needsYou.reduce(
-      (n, x) => n + Math.max(1, s.details[x.id]?.requests.length ?? 0),
-      0,
-    ),
-  )
-  // Questions, MCP requests, the computer use setup and a step the agent asked for are answered in
-  // the window: the panel has no room for their steps, text and fields, and a page request's Open
-  // has to open the page.
-  const asks =
-    request.kind === 'setup' ||
-    request.kind === 'step' ||
-    (request.kind === 'tool' &&
-      (request.permission.questions !== undefined || request.permission.elicitation !== undefined))
-  const options: { label: string; choice: AnswerChoice | null }[] = asks
-    ? [{ label: t('answerInKettu'), choice: null }]
-    : request.kind === 'tool'
-      ? request.permission.options.map((o) => ({ label: o.name, choice: { optionId: o.id } }))
-      : request.kind === 'app'
-        ? APP_DECISIONS.map((decision) => ({
-            label: t(`session:computerApp.decision.${decision}`, { app: request.app }),
-            choice: { appDecision: decision },
-          }))
-        : ORIGIN_DECISIONS.map((decision) => ({
-            label: t(`session:browserOrigin.decision.${decision}`),
-            choice: { decision },
-          }))
-  const primary =
-    request.kind === 'tool' && !asks
-      ? Math.max(
-          0,
-          request.permission.options.findIndex((o) => o.kind === 'allow_once'),
-        )
-      : 0
-  const [highlight, setHighlight] = useState(primary)
-  const [failure, setFailure] = useState<string | null>(null)
-  const sending = useRef(false)
-  const target = requestTarget(request, summary.projectPath)
-  const wants =
-    request.kind === 'setup'
-      ? t('wants.setup')
-      : request.kind === 'step'
-        ? t('wants.step')
-        : asks
-          ? t('wants.question')
-          : request.kind === 'origin'
-            ? t('wants.origin')
-            : request.kind === 'app'
-              ? t('wants.app')
-              : t(`wants.${WANTS_KEY[request.tool.toolKind]}`)
-
-  const choose = (index: number) => {
-    const option = options[index]
-    if (!option || sending.current) return
-    if (option.choice === null) {
-      open({ kind: 'session', sessionId: summary.id })
-      return
-    }
-    sending.current = true
-    setHighlight(index)
-    void answer(summary.id, request, option.choice).then((message) => {
-      sending.current = false
-      if (message) setFailure(t('answerFailed', { message }))
-    })
-  }
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      // A held key repeats into the view it opened, which must never answer for the user.
-      if (passes(event) || event.repeat) return
-      if (event.key === 'Escape' || event.key === 'ArrowLeft') review(null)
-      else if (event.key === 'ArrowDown') setHighlight((i) => (i + 1) % options.length)
-      else if (event.key === 'ArrowUp')
-        setHighlight((i) => (i - 1 + options.length) % options.length)
-      else if (event.key === 'Enter') choose(highlight)
-      else if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.ctrlKey) {
-        choose(Number(event.key) - 1)
-      } else return
-      event.preventDefault()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
-
-  return (
-    <>
-      <div className="flex items-center gap-2 px-3 py-2.5 shadow-[inset_0_-1px_0_var(--border-subtle)]">
-        <IconButton label={t('back')} onClick={() => review(null)} className="size-6">
-          <Glyph icon={ArrowLeft01Icon} size={14} />
-        </IconButton>
-        <SessionMark agent={summary.agentId} />
-        <span className="min-w-0 flex-1 truncate text-control font-semibold text-primary">
-          {botSessionTitle(summary.bot, summary.title ?? t('untitled'))}
-        </span>
-      </div>
-      <div className="px-3 pt-2.5 pb-1 text-hint leading-[normal] text-secondary">{wants}</div>
-      <div
-        data-selectable
-        className={cn(
-          'mx-3 max-h-30 overflow-y-auto rounded-tile bg-code-block px-2.5 py-2 text-primary shadow-[inset_0_0_0_1px_var(--border-subtle)] wrap-anywhere whitespace-pre-wrap',
-          target.code ? 'font-mono text-command leading-[normal]' : 'text-small leading-[normal]',
-        )}
-      >
-        {target.text}
-      </div>
-      <div role="group" aria-label={t('answerGroup')} className="px-1.5 pt-2 pb-1.5">
-        {options.map((option, i) => (
-          <button
-            key={i}
-            type="button"
-            onMouseMove={() => setHighlight(i)}
-            onClick={() => choose(i)}
-            className={cn(
-              'flex h-8 w-full items-center gap-2.25 rounded-lg px-2 text-left text-control text-primary outline-none focus-ring',
-              highlight === i && 'bg-selected',
-            )}
-          >
-            <span
-              className={cn(
-                'flex h-4.5 min-w-4.5 items-center justify-center rounded-md text-[10.5px] font-semibold',
-                highlight === i
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-card text-secondary shadow-[0_0_0_var(--hairline)_var(--border-default),var(--elevation-control)]',
-              )}
-            >
-              {i + 1}
-            </span>
-            <span className="min-w-0 flex-1 truncate">{option.label}</span>
-            {highlight === i && <span className="text-small text-tertiary">↵</span>}
-          </button>
-        ))}
-      </div>
-      {failure && <div className="px-3 pb-1.5 text-caption text-danger">{failure}</div>}
-      <div className="px-3 pb-2.5 text-caption leading-[normal] text-tertiary">
-        {waiting > 1 && <>{t('moreWaiting', { count: waiting - 1 })} · </>}
-        <button
-          type="button"
-          onClick={() => open({ kind: 'session', sessionId: summary.id })}
-          className="rounded-sm text-secondary underline outline-none focus-ring"
-        >
-          {t('openInKettu')}
-        </button>
-      </div>
-    </>
   )
 }
