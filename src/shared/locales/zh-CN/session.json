@@ -39,6 +39,24 @@
     "moveMore": "移动了 {{names}} 及另外 {{more}} 个文件",
     "failed": "{{failed}} 项失败"
   },
+  "turnCollapse": {
+    "completed_other": "已完成 {{count}} 个步骤",
+    "completedWithDetails_other": "已完成 {{count}} 个步骤（{{details}}）",
+    "badge": "自动折叠",
+    "thought": "思考",
+    "thoughtFor": "思考 {{duration}}",
+    "read_other": "读 {{count}} 个文件",
+    "create_other": "新建 {{count}} 个文件",
+    "edit_other": "改 {{count}} 处",
+    "delete_other": "删 {{count}} 个文件",
+    "move_other": "移动 {{count}} 个文件",
+    "execute_other": "运行 {{count}} 条命令",
+    "search_other": "搜索 {{count}} 次",
+    "fetch_other": "获取 {{count}} 个网页",
+    "memory_other": "更新记忆 {{count}} 次",
+    "compaction": "压缩上下文",
+    "other_other": "工具 {{count}} 次"
+  },
   "stopReason": {
     "endTurn": "用时 {{duration}}",
     "cancelled": "已取消",

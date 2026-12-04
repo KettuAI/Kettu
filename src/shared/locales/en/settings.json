@@ -188,6 +188,11 @@
       "details": "Details",
       "full": "Full"
     },
+    "autoCollapseAfterTurn": {
+      "name": "Auto-collapse intermediate steps after turn",
+      "description": "Steps still expand according to the rules above while running. Once a turn finishes, intermediate thinking, tool calls and step groups collapse into one summary row above the final reply.",
+      "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking tools groups"
+    },
     "webLinkPreviews": {
       "name": "Automatic web link previews",
       "description": "Fetch page titles, descriptions and cover images for public web links in replies as they scroll into view. Turn off to show plain links without background requests.",
