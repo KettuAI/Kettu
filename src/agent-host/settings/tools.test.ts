@@ -297,6 +297,29 @@ describe('find_settings', () => {
     expect(file().thread.webLinkPreviews).toBe(true)
   })
 
+  it('finds and toggles general.auto-collapse-after-turn in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'auto-collapse intermediate' })
+    expect(text(en)).toContain('general.auto-collapse-after-turn')
+    expect(text(en)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zhName = (zhSettings.general as Record<string, { name?: string }>).autoCollapseAfterTurn
+      ?.name
+    expect(zhName).toBeTruthy()
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhName! })
+    expect(text(zh)).toContain('general.auto-collapse-after-turn')
+    expect(text(zh)).toContain(`${zhName!} (Auto-collapse intermediate steps after turn)`)
+
+    const enabled = await change(tools, [{ id: 'general.auto-collapse-after-turn', value: true }])
+    expect(enabled.isError).toBeUndefined()
+    expect(file().thread.autoCollapseAfterTurn).toBe(true)
+
+    const disabled = await change(tools, [{ id: 'general.auto-collapse-after-turn', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().thread.autoCollapseAfterTurn).toBe(false)
+  })
+
   it('finds and updates optional Chinese fonts independently of primary fonts in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'chinese font' })

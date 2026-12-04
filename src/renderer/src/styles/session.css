@@ -1536,6 +1536,136 @@
     transform: translateX(-75%);
   }
 }
+/* Auto-collapsed intermediate process bar for a finished turn, sitting above the final reply. */
+.ks-turn-collapse-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ks-turn-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  max-width: calc(100% + 6px);
+  min-width: 0;
+  margin-left: -6px;
+  padding: 5px 10px 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-turn-collapse:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-turn-collapse:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-turn-collapse__chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse .ks-turn-collapse__chevron {
+  transform: rotate(90deg);
+}
+.ks-turn-collapse:hover .ks-turn-collapse__chevron {
+  color: var(--text-primary);
+}
+.ks-turn-collapse__icons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-right: 1px;
+}
+.ks-turn-collapse__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  margin-left: -4px;
+}
+.ks-turn-collapse__dot:first-child {
+  margin-left: 0;
+}
+.ks-turn-collapse__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-turn-collapse__failed {
+  flex: none;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-turn-collapse__time {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-turn-collapse__badge {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+.ks-turn-collapse__body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 260ms var(--ease-out-quint);
+}
+.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body {
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 320ms var(--ease-out-quint);
+}
+.ks-turn-collapse__clip {
+  overflow: hidden;
+  min-height: 0;
+  margin-left: -8px;
+  padding-left: 8px;
+}
+.ks-turn-collapse__content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 14px;
+  border-left: 1px solid var(--border-subtle);
+}
+.ks-turn-collapse__content--steps {
+  gap: 0;
+}
+.ks-turn-collapse__content .ui-tcc {
+  --ks-card-x: 0px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before,
   .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
@@ -1550,6 +1680,10 @@
   .ks-compaction-words > span {
     transition: none;
   }
+  .ks-turn-collapse,
+  .ks-turn-collapse__chevron,
+  .ks-turn-collapse__body,
+  .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   .ks-thread .ui-tcc::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
@@ -1576,6 +1710,10 @@
   & .ks-compaction-words > span {
     transition: none;
   }
+  & .ks-turn-collapse,
+  & .ks-turn-collapse__chevron,
+  & .ks-turn-collapse__body,
+  & .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   & .ks-thread .ui-tcc::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,

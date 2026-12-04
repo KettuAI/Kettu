@@ -356,6 +356,7 @@ const SECTION_FIELDS = {
     autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
     autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
     thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),
+    autoCollapseAfterTurn: isBoolean,
     confirmLinks: isBoolean,
     openLinksIn: oneOf('browser', 'session', 'ask'),
     alwaysOpenIn: isLinkSites,

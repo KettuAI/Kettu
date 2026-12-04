@@ -181,6 +181,11 @@
       "details": "步骤详情",
       "full": "完整内容"
     },
+    "autoCollapseAfterTurn": {
+      "name": "回合完成后自动折叠中间步骤",
+      "description": "执行过程中仍按上方规则实时展开；本轮结束后自动将中间思考、工具调用与分组收起为一条摘要，仅保留最终回复。",
+      "keywords": "自动折叠 回合 完成 中间步骤 思考 工具 分组 摘要 收起 auto collapse turn steps"
+    },
     "webLinkPreviews": {
       "name": "自动网页链接预览",
       "description": "当回复中的公开网页链接滚动到视野内时，自动获取页面标题、摘要和封面图。关闭后仅显示纯链接，不发起后台请求。",

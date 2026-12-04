@@ -649,6 +649,17 @@ const ENTRIES = {
       choices(AUTO_EXPAND_DEPTHS, (depth) => `general.autoExpandDepth.${depth}`),
     ),
   },
+  'general.auto-collapse-after-turn': {
+    section: 'general',
+    row: 'auto-collapse-after-turn',
+    group: 'general.groups.thread',
+    name: 'general.autoCollapseAfterTurn.name',
+    description: 'general.autoCollapseAfterTurn.description',
+    keywords: 'general.autoCollapseAfterTurn.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'autoCollapseAfterTurn', (file) => file.thread.autoCollapseAfterTurn),
+  },
   'general.web-link-previews': {
     section: 'general',
     row: 'web-link-previews',

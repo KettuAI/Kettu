@@ -2424,6 +2424,40 @@ describe('web link previews setting', () => {
   })
 })
 
+describe('auto-collapse after turn setting (#3811)', () => {
+  it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)
+    await save({ version: 1, thread: { autoCollapseAfterTurn: true } })
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(true)
+    await save({ version: 1, thread: { autoCollapseAfterTurn: false } })
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, thread: { autoCollapseAfterTurn: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ thread: { autoCollapseAfterTurn: true } })
+    expect(patch).toEqual({ thread: { autoCollapseAfterTurn: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.autoCollapseAfterTurn).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.autoCollapseAfterTurn,
+    ).toBe(true)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { autoCollapseAfterTurn: bad } })).toThrow()
+    }
+  })
+})
+
 describe('remote.preventSleep setting (#3040)', () => {
   it('defaults to off, loads valid modes, and falls back to off on invalid stored values', async () => {
     expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('off')

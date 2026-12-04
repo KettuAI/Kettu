@@ -806,6 +806,33 @@ describe('web link previews persistence in WebSettings', () => {
   })
 })
 
+describe('auto-collapse after turn persistence in WebSettings (#3811)', () => {
+  it('defaults to false, persists true in browser storage without calling the host, and restores on reload', async () => {
+    const storage = memoryStorage()
+    const web = new WebSettings(storage, 20)
+    expect(web.current().thread.autoCollapseAfterTurn).toBe(false)
+
+    const updated = await web.update({ thread: { autoCollapseAfterTurn: true } })
+    expect(updated.thread.autoCollapseAfterTurn).toBe(true)
+
+    const reloaded = new WebSettings(storage, 20)
+    expect(reloaded.current().thread.autoCollapseAfterTurn).toBe(true)
+
+    // Merging host settings preserves the browser's own autoCollapseAfterTurn choice.
+    reloaded.takeHost(hostSettingsPart(DEFAULT_SETTINGS))
+    expect(reloaded.current().thread.autoCollapseAfterTurn).toBe(true)
+
+    // Invalid stored values fall back to false.
+    const corrupted = new WebSettings(
+      memoryStorage({
+        'kettu.settings': JSON.stringify({ thread: { autoCollapseAfterTurn: 'nope' } }),
+      }),
+      20,
+    )
+    expect(corrupted.current().thread.autoCollapseAfterTurn).toBe(false)
+  })
+})
+
 describe('general.defaultAgent host routing in WebSettings (#3028)', () => {
   function fakeLink(initialPart: HostSettingsPart) {
     let currentPart = structuredClone(initialPart)

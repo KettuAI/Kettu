@@ -145,6 +145,7 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AutoCollapseAfterTurn,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
@@ -324,6 +325,12 @@ export function useGeneralSection(): SectionDef {
           autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
         group: thread,
         render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
+      },
+      {
+        id: 'auto-collapse-after-turn',
+        setting: 'general.auto-collapse-after-turn',
+        group: thread,
+        render: () => <AutoCollapseAfterTurn label={t('general.autoCollapseAfterTurn.name')} />,
       },
       {
         id: 'web-link-previews',
