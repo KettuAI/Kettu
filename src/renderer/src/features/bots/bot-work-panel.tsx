@@ -17,6 +17,7 @@ import type { TFunction } from 'i18next'
 import { Trans, useTranslation } from 'react-i18next'
 import {
   BOT_TERMINAL_STATUSES,
+  DEFAULT_BOT_LIMITS,
   groupBotAttempts,
   type BotHostTarget,
   type BotRequest,
@@ -241,12 +242,16 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
             ·
           </span>
           <span className="truncate">
-            {t('work.maxConcurrent', { count: bot.limits.maxConcurrent })}
+            {t('work.maxConcurrent', {
+              count: bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent,
+            })}
           </span>
           <span aria-hidden className="text-(--text-disabled)">
             ·
           </span>
-          <span className="truncate">{t('work.maxDaily', { count: bot.limits.maxDaily })}</span>
+          <span className="truncate">
+            {t('work.maxDaily', { count: bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily })}
+          </span>
         </div>
       </PaneContext>
       {empty ? (

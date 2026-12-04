@@ -124,7 +124,7 @@ const Drawing = memo(function Drawing({
   preset: BotAvatarPreset
   small: boolean
 }) {
-  const figure = BOT_FIGURES[preset]
+  const figure = BOT_FIGURES[preset] ?? BOT_FIGURES.fox
   const tree = useMemo(() => {
     const frame = frameOf(figure, small)
     const [lx, ly] = figure.loop ?? [50, 50]

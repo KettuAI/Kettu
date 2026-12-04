@@ -356,7 +356,7 @@ function BotRowSub({ bot, line }: { bot: BotView; line: BotLine }) {
  */
 function useBotModelName(bot: BotView, home: string | null): string {
   const option = useAgentOptionsStore((s) =>
-    optionsOn(s, home)[bot.agentId]?.config.find((o) => o.category === 'model'),
+    optionsOn(s, home)[bot.agentId]?.config?.find((o) => o.category === 'model'),
   )
   const agentName = useAgentsStore((s) => agentsOn(s, home).byId[bot.agentId]?.name)
   return useMemo(() => {

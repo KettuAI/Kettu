@@ -21,7 +21,7 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
-import { BOT_CHANNEL_RECONNECT_GRACE_MS, useBotsStore } from './bots'
+import { BOT_CHANNEL_RECONNECT_GRACE_MS, normalizeBotView, useBotsStore } from './bots'
 import { shownBotId } from './view'
 
 function makeChannel(overrides: Partial<BotChannelView> = {}): BotChannelView {
@@ -346,5 +346,96 @@ describe('useBotsStore pendingMain first-message feedback (#3736)', () => {
       'Agent unavailable',
     )
     expect(useBotsStore.getState().pendingMain[failingBot.id]).toBeUndefined()
+  })
+})
+
+describe('normalizeBotView & legacy remote Bot payload resilience', () => {
+  beforeEach(() => {
+    hostMock.mockReset()
+    useBotsStore.setState({
+      byId: {},
+      homes: {},
+      requestsById: {},
+      channels: [],
+      targets: [],
+      avatars: {},
+      pendingMain: {},
+    })
+  })
+
+  it('returns already-normalized BotView payloads by the same reference', () => {
+    const bot = makeBot()
+    expect(normalizeBotView(bot)).toBe(bot)
+  })
+
+  it('derives grants and fills defaults for pre-grants legacy remote BotView payloads', async () => {
+    const legacyRaw = {
+      id: 'bot-legacy-1',
+      name: 'Legacy Remote',
+      handle: 'legacy',
+      // Simulate an older remote daemon missing grants, description, roleMarkdown, and limits,
+      // and sending a pre-origami avatar preset id.
+      description: undefined,
+      roleMarkdown: undefined,
+      avatar: { kind: 'preset', preset: 'architect', palette: 'indigo' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      grants: undefined,
+      authorizedHosts: [
+        {
+          hostId: null,
+          projectMode: 'selected_projects',
+          projects: [{ path: '/work/app', name: 'app' }],
+        },
+      ],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'selected',
+      targets: [{ hostId: null, projectPath: '/work/app', projectName: 'app' }],
+      scope: { level: 'commands', web: true },
+      limits: undefined,
+      paused: false,
+      mainSessionId: null,
+      createdAt: 10,
+      updatedAt: 20,
+      status: 'idle',
+      unread: false,
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      lastActivityAt: null,
+    } as unknown as BotView
+
+    hostMock.mockResolvedValueOnce({ bots: [legacyRaw], requests: [], channels: [] })
+    await useBotsStore.getState().load('remote-host-1')
+
+    const stored = useBotsStore.getState().byId['bot-legacy-1']
+    expect(stored).toBeDefined()
+    expect(stored?.description).toBe('')
+    expect(stored?.roleMarkdown).toBe('')
+    expect(stored?.avatar).toEqual({ kind: 'preset', preset: 'fox', palette: 'indigo' })
+    expect(stored?.limits).toEqual(DEFAULT_BOT_LIMITS)
+    expect(stored?.grants).toEqual([
+      { kind: 'project', hostId: null, path: '/work/app', name: 'app', level: 'commands' },
+    ])
+  })
+
+  it('falls back safely when receiveBot receives corrupt avatar or full-access legacy BotView', () => {
+    const broken = {
+      ...makeBot({ id: 'bot-legacy-2', ownerPermissionMode: 'full-access' }),
+      grants: undefined,
+      avatar: { kind: 'preset', preset: 'unknown-future-animal', palette: 'invalid-palette' },
+      limits: { maxConcurrent: -5 },
+      mainSessionId: '',
+    } as unknown as BotView
+
+    useBotsStore.getState().receiveBot(broken, 'remote-host-2')
+    const stored = useBotsStore.getState().byId['bot-legacy-2']
+    expect(stored?.avatar).toEqual({ kind: 'preset', preset: 'fox', palette: 'fox' })
+    expect(stored?.limits).toEqual({ ...DEFAULT_BOT_LIMITS, maxConcurrent: 1 })
+    expect(stored?.mainSessionId).toBeNull()
+    expect(stored?.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
   })
 })

@@ -44,7 +44,11 @@
     "hostOffline": "The host is not connected. Try again once it is back.",
     "hostTimeout": "Kettu got no answer in time. Try again.",
     "terminalNotAllowed": "This computer does not allow devices to use its terminal.",
-    "windowRevoked": "This window lost access to Kettu and needs to reload."
+    "windowRevoked": "This window lost access to Kettu and needs to reload.",
+    "viewCrashedTitle": "This view ran into a problem",
+    "viewCrashedBody": "Something went wrong while displaying this view. You can retry or switch to another item.",
+    "reloadWindow": "Reload window",
+    "newSession": "New session"
   },
   "planReset": {
     "in": "Resets in {{time}}",

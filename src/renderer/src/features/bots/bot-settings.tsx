@@ -14,6 +14,7 @@ import {
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
+  DEFAULT_BOT_LIMITS,
   type BotAvatar as BotAvatarSpec,
   type BotChannelView,
   type BotChanges,
@@ -118,6 +119,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
       </div>
     )
   }
+  const grants = Array.isArray(bot.grants) ? bot.grants : []
   const titles: Record<BotManagePage, string> = {
     profile: t('manage.pages.profile'),
     grants: t('manage.pages.grants'),
@@ -140,8 +142,8 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                 {PAGES.map((id) => (
                   <TabsTrigger key={id} value={id}>
                     {titles[id]}
-                    {id === 'grants' && bot.grants.length > 0 && (
-                      <span className="kbs-tabs__count">{bot.grants.length}</span>
+                    {id === 'grants' && grants.length > 0 && (
+                      <span className="kbs-tabs__count">{grants.length}</span>
                     )}
                   </TabsTrigger>
                 ))}
@@ -333,9 +335,10 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
 function ProfilePage({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
-  const [role, setRole] = useState(bot.roleMarkdown)
+  const currentRole = bot.roleMarkdown ?? ''
+  const [role, setRole] = useState(currentRole)
   const saveRole = () => {
-    if (role === bot.roleMarkdown) return
+    if (role === currentRole) return
     void save({ roleMarkdown: role, description: summaryOf(role) })
   }
   return (
@@ -369,8 +372,9 @@ function GrantsPage({
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const servers = useSshServers(home)
-  const setGrants = (grants: BotGrant[]) => void save({ grants })
-  const indexed = bot.grants.map((grant, index) => ({ grant, index }))
+  const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
+  const indexed = grants.map((grant, index) => ({ grant, index }))
   const places = indexed.filter(({ grant }) => grant.kind !== 'ssh')
   const ssh = indexed.filter(({ grant }) => grant.kind === 'ssh')
   const row = ({ grant, index }: { grant: BotGrant; index: number }) => (
@@ -380,8 +384,8 @@ function GrantsPage({
       targets={targets}
       servers={servers}
       detail
-      onChange={(next) => setGrants(bot.grants.map((g, j) => (j === index ? next : g)))}
-      onRemove={() => setGrants(bot.grants.filter((_, j) => j !== index))}
+      onChange={(next) => setGrants(grants.map((g, j) => (j === index ? next : g)))}
+      onRemove={() => setGrants(grants.filter((_, j) => j !== index))}
     />
   )
   return (
@@ -401,12 +405,12 @@ function GrantsPage({
             {places.map(row)}
             <AddGrantRow
               home={home}
-              grants={bot.grants}
+              grants={grants}
               targets={targets}
               servers={servers}
               tabs={['projects']}
               label={t('grants.addProjects')}
-              onAdd={(added) => setGrants(mergeGrants(bot.grants, added))}
+              onAdd={(added) => setGrants(mergeGrants(grants, added))}
             />
           </GrantsCard>
         </Group>
@@ -420,12 +424,12 @@ function GrantsPage({
             {ssh.map(row)}
             <AddGrantRow
               home={home}
-              grants={bot.grants}
+              grants={grants}
               targets={targets}
               servers={servers}
               tabs={['ssh']}
               label={t('grants.addSsh')}
-              onAdd={(added) => setGrants(mergeGrants(bot.grants, added))}
+              onAdd={(added) => setGrants(mergeGrants(grants, added))}
             />
           </GrantsCard>
         </Group>
@@ -796,8 +800,11 @@ function AdvancedPage({
             >
               <SettingSelect
                 label={t('manage.concurrent')}
-                value={String(bot.limits.maxConcurrent)}
-                options={withCurrent(CONCURRENT_CHOICES, bot.limits.maxConcurrent).map((n) => ({
+                value={String(bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent)}
+                options={withCurrent(
+                  CONCURRENT_CHOICES,
+                  bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent,
+                ).map((n) => ({
                   value: String(n),
                   label: t('manage.concurrentValue', { count: n }),
                 }))}
@@ -809,8 +816,11 @@ function AdvancedPage({
             >
               <SettingSelect
                 label={t('manage.daily')}
-                value={String(bot.limits.maxDaily)}
-                options={withCurrent(DAILY_CHOICES, bot.limits.maxDaily).map((n) => ({
+                value={String(bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily)}
+                options={withCurrent(
+                  DAILY_CHOICES,
+                  bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily,
+                ).map((n) => ({
                   value: String(n),
                   label: t('manage.dailyValue', { count: n }),
                 }))}
@@ -824,7 +834,7 @@ function AdvancedPage({
             >
               <SettingSelect
                 label={t('manage.timeLimit')}
-                value={String(bot.limits.timeLimitMinutes)}
+                value={String(bot.limits?.timeLimitMinutes ?? DEFAULT_BOT_LIMITS.timeLimitMinutes)}
                 options={TIME_LIMITS.map((n) => ({ value: String(n), label: minutesLabel(n) }))}
                 onChange={(value) =>
                   void save({ limits: { timeLimitMinutes: Number(value) as TimeLimitMinutes } })
