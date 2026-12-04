@@ -28,7 +28,12 @@ import {
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
-import { HostScopeContext, hostScope } from '@renderer/stores/host-scope'
+import {
+  cachedHostScopeOf,
+  HostScopeContext,
+  hostScope,
+  subscribeHostInfo,
+} from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { Fact } from './agent-parts'
@@ -292,7 +297,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             </RowFrame>
           </RowGroup>
         </section>
-        {!isWeb && host.connection.state === 'online' && <PairRemoteDaemonSection host={host} />}
+        {!isWeb && host.connection.state === 'online' && (
+          <PairRemoteDaemonSection key={host.id} host={host} />
+        )}
         <section aria-label={t('hostPicker.label')} className="k-group">
           <RowGroup>
             <RowFrame
@@ -338,9 +345,20 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
 /** Direct QR/link pairing action for headless daemons that advertise `remotePair`. */
 function PairRemoteDaemonSection({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
-  const scope = hostScope(host.id)
-  const canPair = scope.useInfoStore((s) => s.info?.remotePair === true)
+  const [canPair, setCanPair] = useState(
+    () => cachedHostScopeOf(host.id)?.useInfoStore.getState().info?.remotePair === true,
+  )
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    let live = true
+    const off = subscribeHostInfo(host.id, (info) => {
+      if (live) setCanPair(info?.remotePair === true)
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [host.id])
   if (!canPair) return null
   const name = hostDisplayName(host)
   return (
@@ -363,9 +381,11 @@ function PairRemoteDaemonSection({ host }: { host: HostStatus }) {
           </SetButton>
         </RowFrame>
       </RowGroup>
-      <HostScopeContext.Provider value={scope}>
-        <PairDialog open={open} onOpenChange={setOpen} />
-      </HostScopeContext.Provider>
+      {open && (
+        <HostScopeContext.Provider value={hostScope(host.id)}>
+          <PairDialog open={open} onOpenChange={setOpen} />
+        </HostScopeContext.Provider>
+      )}
     </section>
   )
 }
