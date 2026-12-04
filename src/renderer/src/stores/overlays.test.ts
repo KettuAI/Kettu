@@ -30,6 +30,7 @@ function resetOverlayStore(): void {
   const state = useOverlayStore.getState()
   for (const id of Object.keys(state.open)) state.set(id, false)
   for (const id of Object.keys(useOverlayStore.getState().dismissible)) state.set(id, false)
+  for (const id of Object.keys(useOverlayStore.getState().holding)) state.set(id, false)
 }
 
 function listFiles(dir: string, ext: string): string[] {
@@ -131,6 +132,27 @@ describe('useOverlayStore', () => {
     expect(useOverlayStore.getState().open).toEqual({ 'menu-1': true })
     expect(useOverlayStore.getState().dismissible).toEqual({})
     expect(doc.documentElement.hasAttribute(OVERLAY_OPEN_ATTR)).toBe(false)
+  })
+
+  it('tracks passive overlays in open for browser overlap checks without adding them to holding', () => {
+    const store = useOverlayStore.getState()
+
+    store.set('toast-1', true, { passive: true })
+    expect(useOverlayStore.getState().open).toEqual({ 'toast-1': true })
+    expect(useOverlayStore.getState().holding).toEqual({})
+    expect(useOverlayStore.getState().dismissible).toEqual({})
+
+    store.set('hover-card-1', true)
+    expect(useOverlayStore.getState().open).toEqual({ 'toast-1': true, 'hover-card-1': true })
+    expect(useOverlayStore.getState().holding).toEqual({ 'hover-card-1': true })
+
+    store.set('hover-card-1', false)
+    expect(useOverlayStore.getState().open).toEqual({ 'toast-1': true })
+    expect(useOverlayStore.getState().holding).toEqual({})
+
+    store.set('toast-1', false)
+    expect(useOverlayStore.getState().open).toEqual({})
+    expect(useOverlayStore.getState().holding).toEqual({})
   })
 
   it('does not throw when document is unavailable', () => {

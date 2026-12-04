@@ -18,12 +18,19 @@ export interface OverlayOptions {
    * suspend Electron window drag regions like `dismissible` menus and popovers.
    */
   modal?: boolean
+  /**
+   * Marks ambient notifications (such as toasts or the quit hint) that still need browser-pane
+   * overlap checks without holding a hover-peeking sidebar open.
+   */
+  passive?: boolean
 }
 
 interface OverlayStore {
   open: Record<string, true>
   /** Open overlays that dismiss on outside clicks and suspend window drag regions. */
   dismissible: Record<string, true>
+  /** Open non-passive overlays that hold a hover-peeking sidebar open until closed. */
+  holding: Record<string, true>
   set(id: string, open: boolean, options?: OverlayOptions): void
 }
 
@@ -40,12 +47,17 @@ function syncDocumentOverlayOpen(active: boolean): void {
 export const useOverlayStore = create<OverlayStore>()((set) => ({
   open: {},
   dismissible: {},
+  holding: {},
   set(id, open, options) {
     const wantDismissible = open && Boolean(options?.dismissible)
+    const wantHolding = open && !options?.passive
     set((s) => {
       const hadOpen = Boolean(s.open[id])
       const hadDismissible = Boolean(s.dismissible[id])
-      if (hadOpen === open && hadDismissible === wantDismissible) return s
+      const hadHolding = Boolean(s.holding[id])
+      if (hadOpen === open && hadDismissible === wantDismissible && hadHolding === wantHolding) {
+        return s
+      }
 
       const nextOpen = hadOpen === open ? s.open : { ...s.open }
       if (open) nextOpen[id] = true
@@ -56,11 +68,15 @@ export const useOverlayStore = create<OverlayStore>()((set) => ({
       if (wantDismissible) nextDismissible[id] = true
       else delete nextDismissible[id]
 
+      const nextHolding = hadHolding === wantHolding ? s.holding : { ...s.holding }
+      if (wantHolding) nextHolding[id] = true
+      else delete nextHolding[id]
+
       const wasActive = Object.keys(s.dismissible).length > 0
       const isActive = Object.keys(nextDismissible).length > 0
       if (wasActive !== isActive) syncDocumentOverlayOpen(isActive)
 
-      return { open: nextOpen, dismissible: nextDismissible }
+      return { open: nextOpen, dismissible: nextDismissible, holding: nextHolding }
     })
   },
 }))
@@ -77,11 +93,12 @@ export const OVERLAY_LAYER = 'data-overlay-layer'
 export function useOverlayPresence(shown: boolean, options?: OverlayOptions): void {
   const id = useId()
   const dismissible = Boolean(options?.dismissible)
+  const passive = Boolean(options?.passive)
   useEffect(() => {
     if (!shown) return
-    useOverlayStore.getState().set(id, true, { dismissible })
+    useOverlayStore.getState().set(id, true, { dismissible, passive })
     return () => useOverlayStore.getState().set(id, false)
-  }, [id, shown, dismissible])
+  }, [id, shown, dismissible, passive])
 }
 
 function createEscapeDetails(): {
