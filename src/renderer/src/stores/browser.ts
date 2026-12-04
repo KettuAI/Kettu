@@ -3,6 +3,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import {
   activeBrowserControl,
   MAX_BROWSER_ANNOTATIONS,
+  type BrowserConsoleError,
   type BrowserElementAnnotatedEvent,
   type BrowserState,
 } from '@shared/browser'
@@ -28,7 +29,10 @@ interface BrowserStore {
   stills: Record<string, string>
   /** Sessions whose page an agent opened while the pane showed something else. */
   unseen: Record<string, true>
+  /** Captured console errors for each session's selected browser tab. */
+  consoleErrors: Record<string, { tabId: string | null; items: BrowserConsoleError[] }>
   receive(state: BrowserState): void
+  setConsoleErrors(sessionId: string, tabId: string | null, items: BrowserConsoleError[]): void
   setStill(sessionId: string, still: string | null): void
   /** The pane shows the page now, so the toggle's dot is no longer needed. */
   seen(sessionId: string): void
@@ -39,8 +43,14 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
   bySession: {},
   stills: {},
   unseen: {},
+  consoleErrors: {},
   receive(state) {
     set((s) => ({ bySession: { ...s.bySession, [state.sessionId]: state } }))
+  },
+  setConsoleErrors(sessionId, tabId, items) {
+    set((s) => ({
+      consoleErrors: { ...s.consoleErrors, [sessionId]: { tabId, items } },
+    }))
   },
   setStill(sessionId, still) {
     set((s) => {
@@ -63,10 +73,12 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
       const bySession = { ...s.bySession }
       const stills = { ...s.stills }
       const unseen = { ...s.unseen }
+      const consoleErrors = { ...s.consoleErrors }
       delete bySession[sessionId]
       delete stills[sessionId]
       delete unseen[sessionId]
-      return { bySession, stills, unseen }
+      delete consoleErrors[sessionId]
+      return { bySession, stills, unseen, consoleErrors }
     })
   },
 }))
@@ -263,6 +275,9 @@ export function initBrowser(): void {
     rememberPages(state)
   })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
+  window.kettu.browser.onConsoleErrors((event) => {
+    useBrowserStore.getState().setConsoleErrors(event.sessionId, event.tabId, event.errors)
+  })
   window.kettu.browser.onOpened(({ sessionId }) => {
     const { byId } = useSessionsStore.getState()
     if (!(sessionId in byId) || sessionArchived(byId, sessionId)) return

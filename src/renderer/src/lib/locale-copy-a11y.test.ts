@@ -18,6 +18,8 @@ vi.mock('@renderer/stores/settings', () => ({
 
 import enBots from '@shared/locales/en/bots.json'
 import zhBots from '@shared/locales/zh-CN/bots.json'
+import enBrowser from '@shared/locales/en/browser.json'
+import zhBrowser from '@shared/locales/zh-CN/browser.json'
 import enCommon from '@shared/locales/en/common.json'
 import zhCommon from '@shared/locales/zh-CN/common.json'
 import enComposer from '@shared/locales/en/composer.json'
@@ -78,6 +80,7 @@ describe('locale catalogs parity and remote access Android copy (#2887)', () => 
   it('keeps en and zh-CN base keys synchronized for updated namespaces', () => {
     const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
       ['bots', enBots, zhBots],
+      ['browser', enBrowser, zhBrowser],
       ['settings', enSettings, zhSettings],
       ['sidebar', enSidebar, zhSidebar],
       ['composer', enComposer, zhComposer],

@@ -135,6 +135,32 @@
     "disabledNoPage": "Annotate · Open a web page first",
     "disabledAgent": "Annotate · Take over the page from {{agent}} first"
   },
+  "find": {
+    "toggle": "Find in page",
+    "label": "Find in page",
+    "placeholder": "Find in page…",
+    "noResults": "No results",
+    "matchCase": "Match case",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close find bar"
+  },
+  "devtools": {
+    "title": "DevTools",
+    "toggle": "DevTools",
+    "open": "Open DevTools",
+    "close": "Close DevTools",
+    "popOut": "Pop out DevTools window",
+    "detachedTooltip": "DevTools open in separate window · Click to close",
+    "errorsCount_one": "{{count}} error",
+    "errorsCount_other": "{{count}} errors",
+    "showErrors": "Show console errors",
+    "hideErrors": "Hide console errors",
+    "clearErrors": "Clear errors",
+    "sendToAgent": "Send to Agent",
+    "sentToAgent": "Added to composer",
+    "noActiveSession": "Open an active session to send console errors."
+  },
   "viewport": {
     "size": "{{width}} × {{height}}",
     "scaled": "{{width}} × {{height}} · {{percent}}%",
