@@ -5228,7 +5228,19 @@ li[data-row-exit='dust'] > * {
   max-width: 640px;
   margin: 0 auto;
   padding: 40px 32px 48px;
-  animation: ui-as-cmd-in 220ms var(--ease) both;
+  animation: kettu-settings-body-in var(--duration-slow) var(--ease) both;
+}
+/* Pure vertical translation + fade so entrance direction and travel stay identical regardless of
+   page height or width (including wider 800 px sections such as Harnesses and Archived). */
+@keyframes kettu-settings-body-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 @container ui-as-main (max-width: 600px) {
   .kettu-settings .kettu-settings__body {
@@ -7826,6 +7838,53 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .ui-sg-label small .k-mono {
   font-size: 11.5px;
+}
+
+/* Reduce motion: stop Settings modal, tab entrance, skeleton pulse, disclosure, and control motion
+   for both OS prefers-reduced-motion and the in-app Reduce motion setting. */
+@media (prefers-reduced-motion: reduce) {
+  .kettu-settings-scrim,
+  .kettu-settings.ui-as,
+  :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+  .kettu-sd .kettu-sd__output-toggle > svg {
+    transition: none;
+  }
+  .kettu-settings.ui-as[data-starting-style],
+  .kettu-settings.ui-as[data-ending-style] {
+    transform: none;
+  }
+  .kettu-settings .kettu-settings__body,
+  .kettu-settings .kettu-settings__group .ui-as-side__count,
+  :is(.kettu-settings, .kettu-sd)
+    :is(.k-skel, .k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm, .ui-ss-spinner) {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-settings-scrim,
+:root[data-reduce-motion='always'] .kettu-settings.ui-as,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+:root[data-reduce-motion='always'] .kettu-sd .kettu-sd__output-toggle > svg,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-ss-switch::after,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-provider__head > svg,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-models,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
+  transition: none !important;
+}
+:root[data-reduce-motion='always'] .kettu-settings.ui-as[data-starting-style],
+:root[data-reduce-motion='always'] .kettu-settings.ui-as[data-ending-style] {
+  transform: none;
+}
+:root[data-reduce-motion='always'] .kettu-settings .kettu-settings__body,
+:root[data-reduce-motion='always'] .kettu-settings .kettu-settings__group .ui-as-side__count,
+:root[data-reduce-motion='always']
+  :is(.kettu-settings, .kettu-sd)
+  :is(.k-skel, .k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm, .ui-ss-spinner),
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
+  animation: none !important;
 }
 
 /* composer: affectUI's Chat Composer as the session's and New session's composer, the Model
