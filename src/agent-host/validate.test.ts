@@ -761,6 +761,39 @@ describe('createValidators', () => {
     rejects(() => windows['projects.move']({ path: '/a', before: null }))
   })
 
+  it('validates pinned project order keys for local projects, No project, and remote hosts', () => {
+    const setPinnedOrder = posix['projects.setPinnedOrder']
+    const remoteHost = '0123456789abcdef0123456789abcdef'
+    expect(setPinnedOrder({ order: [] })).toEqual({ order: [] })
+    expect(
+      setPinnedOrder({
+        order: [
+          '/b',
+          'no-project',
+          `kettu-host:${remoteHost}:/srv/app`,
+          `no-project:${remoteHost}`,
+          '/b',
+        ],
+      }),
+    ).toEqual({
+      order: ['/b', 'no-project', `kettu-host:${remoteHost}:/srv/app`, `no-project:${remoteHost}`],
+    })
+    expect(
+      windows['projects.setPinnedOrder']({
+        order: ['C:\\Work\\App', 'no-project', `kettu-host:${remoteHost}:/srv/app`],
+      }),
+    ).toEqual({
+      order: ['C:\\Work\\App', 'no-project', `kettu-host:${remoteHost}:/srv/app`],
+    })
+    rejects(() => setPinnedOrder({ order: 'not-an-array' }))
+    rejects(() => setPinnedOrder({ order: ['relative/path'] }))
+    rejects(() => setPinnedOrder({ order: [''] }))
+    rejects(() => setPinnedOrder({ order: ['/a\0/b'] }))
+    rejects(() => setPinnedOrder({ order: [`kettu-host:${remoteHost}:`] }))
+    rejects(() => setPinnedOrder({ order: ['no-project:not-hex'] }))
+    rejects(() => windows['projects.setPinnedOrder']({ order: ['/posix-path'] }))
+  })
+
   it('validates session sort mode and custom order lists for project, No project, and Pinned groups', () => {
     const setSort = posix['projects.setSessionSort']
     expect(setSort({ path: '/repo', sort: 'created' })).toEqual({ path: '/repo', sort: 'created' })

@@ -50,6 +50,7 @@ import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/store
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
   activeProjects,
+  canReorderPinnedProjects,
   canSortNoProjectSessions,
   canSortPinnedSessions,
   canSortProjectSessions,
@@ -58,9 +59,12 @@ import {
   isSessionInArchivedProject,
   noProjectKey,
   noProjectPinned,
+  pinnedFolderKey,
   pinnedFolders,
+  pinnedProjectOrder,
   projectFolders,
   projectSessionSort,
+  reorderPinnedProjectOrder,
   useProjectsStore,
 } from '@renderer/stores/projects'
 import {
@@ -735,6 +739,23 @@ function ProjectGroup({
   const pin = async (pinned: boolean) => {
     try {
       await hostAt(hostId, 'projects.pin', { path: projectPath, pinned })
+      if (hostId !== null) {
+        const currentOrder = pinnedProjectOrder(useProjectsStore.getState().noProjects)
+        if (currentOrder) {
+          const nextOrder = pinned
+            ? [...currentOrder.filter((entry) => entry !== key), key]
+            : currentOrder.filter((entry) => entry !== key)
+          if (
+            nextOrder.length !== currentOrder.length ||
+            nextOrder.some((entry, index) => entry !== currentOrder[index])
+          ) {
+            void useProjectsStore
+              .getState()
+              .setPinnedProjectOrder(nextOrder)
+              .catch(() => {})
+          }
+        }
+      }
       const group = pinned ? PINNED_GROUP : hostGroup(hostId)
       if (useViewStore.getState().collapsedProjects[group]) toggleGroup(group)
       // The row moved between groups, so it is a new element; focus follows it there.
@@ -1093,6 +1114,23 @@ function PinnedGroup({
       ),
     [projects, noProjects, hosts, scratchHosts],
   )
+  const canReorderFolders = canReorderPinnedProjects(localNoProject) && folders.length > 1
+  const handlePinnedFolderMove = useCallback(
+    (from: number, to: number) => {
+      const nextOrder = reorderPinnedProjectOrder(
+        localNoProject?.pinnedProjectOrder,
+        folders.map(pinnedFolderKey),
+        from,
+        to,
+      )
+      if (!nextOrder) return
+      useProjectsStore
+        .getState()
+        .setPinnedProjectOrder(nextOrder)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+    },
+    [folders, localNoProject?.pinnedProjectOrder],
+  )
   if (rows.length === 0 && folders.length === 0) return null
   const toggle = () => toggleGroup(PINNED_GROUP)
   const tabStopId = stop?.kind === 'session' ? stop.id : null
@@ -1169,20 +1207,36 @@ function PinnedGroup({
       </div>
       {open && (
         <>
-          {folders.map(({ project, hostId }) => (
-            <ProjectGroup
-              key={project?.path ?? noProjectGroup(hostId)}
-              project={project}
-              stop={stop}
-              onEdit={onEdit}
-              onImport={onImport}
-              onArchive={onArchive}
-              onRemove={onRemove}
-              hostId={hostId}
-              away={hostId !== null && away?.includes(hostId)}
-              showHost={!!hosts}
-            />
-          ))}
+          {folders.length > 0 && (
+            <SortableList onMove={handlePinnedFolderMove} onPress={toggleGroup}>
+              {folders.map(({ project, hostId }, index) => {
+                const folderKey = project?.path ?? noProjectGroup(hostId)
+                return (
+                  <SortableGroup
+                    key={folderKey}
+                    id={folderKey}
+                    index={index}
+                    disabled={!canReorderFolders}
+                  >
+                    {(handleRef) => (
+                      <ProjectGroup
+                        project={project}
+                        stop={stop}
+                        onEdit={onEdit}
+                        onImport={onImport}
+                        onArchive={onArchive}
+                        onRemove={onRemove}
+                        hostId={hostId}
+                        away={hostId !== null && away?.includes(hostId)}
+                        showHost={!!hosts}
+                        handleRef={handleRef}
+                      />
+                    )}
+                  </SortableGroup>
+                )
+              })}
+            </SortableList>
+          )}
           <ul ref={listRef} className="flex flex-col">
             <RenameScope value={PINNED_GROUP}>
               <AnimatePresence initial={false}>

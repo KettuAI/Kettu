@@ -570,4 +570,44 @@ describe('session sorting and reordering', () => {
     )
     expect(order).toEqual(['p2', 'p1', 'np2', 'np1', 's-c', 's-a', 's-b'])
   })
+
+  it('orders pinned projects and their sessions according to pinnedProjectOrder', () => {
+    const sA = makeSummary('sa', { projectPath: '/proj/a', updatedAt: 100 })
+    const sB = makeSummary('sb', { projectPath: '/proj/b', updatedAt: 200 })
+    const sC = makeSummary('sc', { projectPath: '/proj/c', updatedAt: 300 })
+    const projA: Project = {
+      path: '/proj/a',
+      name: 'a',
+      missing: false,
+      lastOpenedAt: 0,
+      pinnedAt: 10,
+    }
+    const projB: Project = {
+      path: '/proj/b',
+      name: 'b',
+      missing: false,
+      lastOpenedAt: 0,
+      pinnedAt: 20,
+    }
+    const projC: Project = {
+      path: '/proj/c',
+      name: 'c',
+      missing: false,
+      lastOpenedAt: 0,
+      pinnedAt: 30,
+    }
+    const order = visibleOrder(
+      { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
+      { sa: sA, sb: sB, sc: sC },
+      [projA, projB, projC],
+      {},
+      {
+        '': {
+          pinnedAt: null,
+          pinnedProjectOrder: ['/proj/b', '/proj/a'],
+        },
+      },
+    )
+    expect(order).toEqual(['sb', 'sa', 'sc'])
+  })
 })
