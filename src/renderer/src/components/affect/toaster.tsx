@@ -34,6 +34,7 @@ export type ToastPosition = "top-left" | "top-center" | "top-right" | "bottom-le
 
 export type ToastAction = {
   label: string;
+  icon?: ReactNode;
   /** Runs on click; the toast closes afterwards unless you call event.preventDefault() */
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 };
@@ -449,6 +450,11 @@ function ToastItem({
                   if (!e.defaultPrevented) dismiss(t.id);
                 }}
               >
+                {t.action.icon && (
+                  <span className="ui-ts__action-icon" aria-hidden="true">
+                    {t.action.icon}
+                  </span>
+                )}
                 <span className="ui-ts__action-label" dir="auto">
                   {t.action.label}
                 </span>

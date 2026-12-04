@@ -2600,7 +2600,18 @@ export interface HostContract {
     params: { sessionId: string; command: string; notify: boolean }
     result: { terminalId: string; notified: boolean }
   }
-  'sessions.unqueue': { params: { sessionId: string; itemId: string }; result: void }
+  'sessions.unqueue': {
+    params: { sessionId: string; itemId: string; holdForUndo?: boolean }
+    result: void
+  }
+  'sessions.restoreUnqueued': {
+    params: { sessionId: string; itemId: string }
+    result: { restored: boolean }
+  }
+  'sessions.discardUnqueued': {
+    params: { sessionId: string; itemId: string }
+    result: void
+  }
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
@@ -3494,6 +3505,8 @@ export const HOST_METHODS = [
   'sessions.queue',
   'sessions.runCommand',
   'sessions.unqueue',
+  'sessions.restoreUnqueued',
+  'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendNow',
   'sessions.resumeQueue',
