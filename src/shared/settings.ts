@@ -142,6 +142,7 @@ export interface SettingsFile {
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
     thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
+    autoCollapseAfterTurn: boolean // collapse intermediate steps into one summary row once a turn finishes
     confirmLinks: boolean // ask before opening a site that has no `alwaysOpenIn` entry
     openLinksIn: OpenLinksIn // where a click on a link in a reply opens it
     // By site: its registrable domain, or the whole host when that is the domain. Replaced whole.
@@ -515,6 +516,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoExpandTools: 'none',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',
+    autoCollapseAfterTurn: false,
     confirmLinks: true,
     openLinksIn: 'browser',
     alwaysOpenIn: {},

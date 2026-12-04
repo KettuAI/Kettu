@@ -758,6 +758,22 @@ export function AutoExpandDepthChoice({ label }: { label: string }) {
   )
 }
 
+export function AutoCollapseAfterTurn({ label }: { label: string }) {
+  const checked =
+    useSettings().thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { autoCollapseAfterTurn: v } })}
+      />
+    </>
+  )
+}
+
 export function OpenAtLogin({ label, disabled }: { label: string; disabled: boolean }) {
   const checked = useSettings().general.openAtLogin
   const [apply, error] = useApply()
