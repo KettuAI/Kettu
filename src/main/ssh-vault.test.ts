@@ -142,6 +142,25 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     expect(saved.username).toBe('张三')
 
+    const badAliases: Array<[string, RegExp]> = [
+      ['   ', /Server alias is required/],
+      ['生产服务器', /Invalid server alias "生产服务器": .*non-ASCII/],
+      ['prod web', /Invalid server alias "prod web": .*spaces are not allowed/],
+      ['prod@01', /Invalid server alias "prod@01": .*unsupported characters/],
+      ['-prod', /Invalid server alias "-prod": .*must start with an ASCII letter or digit/],
+      ['a'.repeat(65), /must be at most 64 characters/],
+    ]
+    for (const [badAlias, expectedMessage] of badAliases) {
+      await expect(
+        vault.upsertServer({
+          alias: badAlias,
+          host: '10.0.1.21',
+          username: 'deploy',
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(expectedMessage)
+    }
+
     for (const badUsername of [
       '-oProxyCommand=id',
       '张 三',

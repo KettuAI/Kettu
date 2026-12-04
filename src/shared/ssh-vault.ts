@@ -11,6 +11,7 @@ export type SshAuditAction = 'grant' | 'revoke' | 'read_file' | 'exec' | 'blocke
 /** Hard caps shared between main, agent-host and renderer. */
 export const MAX_MANAGED_SSH_SERVERS = 500
 export const MAX_SSH_CREDENTIALS = 100
+export const MAX_SSH_ALIAS_CHARS = 64
 export const MAX_SSH_JUMP_HOPS = 3
 export const MAX_SSH_COMMAND_BYTES = 16 * 1024
 export const MAX_SSH_READ_LINES = 2000
@@ -198,7 +199,12 @@ export interface SshAuditQuery {
   limit?: number
 }
 
-const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+export type SshAliasError =
+  'empty' | 'nonAscii' | 'whitespace' | 'invalidChars' | 'invalidStart' | 'tooLong'
+
+const ALIAS_ALLOWED_RE = /^[A-Za-z0-9._-]+$/
+const ALIAS_ALLOWED_WITH_SPACE_RE = /^[A-Za-z0-9._\s-]+$/
+const ALIAS_START_RE = /^[A-Za-z0-9]/
 const HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/
 // Allow Unicode letters, numbers, combining marks (for scripts such as Devanagari/Thai and NFD
 // accents), and POSIX-safe ._- while rejecting leading '-', whitespace, control/invisible chars,
@@ -212,8 +218,51 @@ const DISGUISE_CONTROL_RE =
   // eslint-disable-next-line no-control-regex
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/
 
+function hasNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return true
+  }
+  return false
+}
+
+/**
+ * Validates a managed SSH server alias, returning null when valid or a specific error code.
+ * Rules: starts with an ASCII letter or digit, uses only ASCII letters, digits, `.`, `_`, or `-`,
+ * and is at most `MAX_SSH_ALIAS_CHARS` characters long.
+ */
+export function validateSshAlias(alias: string): SshAliasError | null {
+  if (alias.length === 0) return 'empty'
+  if (!ALIAS_ALLOWED_RE.test(alias)) {
+    if (hasNonAscii(alias)) return 'nonAscii'
+    if (/\s/.test(alias) && ALIAS_ALLOWED_WITH_SPACE_RE.test(alias)) return 'whitespace'
+    return 'invalidChars'
+  }
+  if (!ALIAS_START_RE.test(alias)) return 'invalidStart'
+  if (alias.length > MAX_SSH_ALIAS_CHARS) return 'tooLong'
+  return null
+}
+
+/** Plain English validation reason for SSH server alias errors. */
+export function sshAliasErrorMessage(error: SshAliasError, alias?: string): string {
+  const prefix = alias ? `Invalid server alias "${alias}": ` : 'Invalid server alias: '
+  switch (error) {
+    case 'empty':
+      return `Server alias is required. Start with an ASCII letter or digit and use only letters, digits, ".", "_", or "-" (max ${MAX_SSH_ALIAS_CHARS} characters).`
+    case 'nonAscii':
+      return `${prefix}only ASCII letters, digits, ".", "_", and "-" are allowed (no non-ASCII characters, max ${MAX_SSH_ALIAS_CHARS} characters).`
+    case 'whitespace':
+      return `${prefix}spaces are not allowed. Start with an ASCII letter or digit and use only letters, digits, ".", "_", or "-" (max ${MAX_SSH_ALIAS_CHARS} characters).`
+    case 'invalidChars':
+      return `${prefix}contains unsupported characters. Use only ASCII letters, digits, ".", "_", or "-" (max ${MAX_SSH_ALIAS_CHARS} characters).`
+    case 'invalidStart':
+      return `${prefix}must start with an ASCII letter or digit (A-Z, a-z, 0-9).`
+    case 'tooLong':
+      return `${prefix}must be at most ${MAX_SSH_ALIAS_CHARS} characters.`
+  }
+}
+
 export function isValidSshAlias(alias: string): boolean {
-  return ALIAS_RE.test(alias)
+  return validateSshAlias(alias) === null
 }
 
 export function isValidSshHost(host: string): boolean {
@@ -309,7 +358,8 @@ const HIGH_RISK_RULES: readonly HighRiskRule[] = [
   {
     id: 'disk_wipe',
     label: 'Filesystem format or raw disk write (mkfs/dd/shred/wipefs)',
-    pattern: /(?:^|[;&|]\s*|sudo\s+)(?:mkfs(?:\.[a-z0-9]+)?|wipefs|shred)\b|\bdd\b[^\n]*\bof=\/dev\//i,
+    pattern:
+      /(?:^|[;&|]\s*|sudo\s+)(?:mkfs(?:\.[a-z0-9]+)?|wipefs|shred)\b|\bdd\b[^\n]*\bof=\/dev\//i,
   },
   {
     id: 'host_power',
@@ -320,7 +370,8 @@ const HIGH_RISK_RULES: readonly HighRiskRule[] = [
   {
     id: 'firewall_reset',
     label: 'Firewall flush or disable',
-    pattern: /(?:iptables|ip6tables)\s+[^\n]*(?:-F|--flush|-X)|ufw\s+disable|nft\s+flush\s+ruleset/i,
+    pattern:
+      /(?:iptables|ip6tables)\s+[^\n]*(?:-F|--flush|-X)|ufw\s+disable|nft\s+flush\s+ruleset/i,
   },
   {
     id: 'ssh_lockout',
@@ -330,7 +381,8 @@ const HIGH_RISK_RULES: readonly HighRiskRule[] = [
   {
     id: 'remote_pipe_shell',
     label: 'Unreviewed remote script piped to shell',
-    pattern: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?)\b|base64\s+(?:-d|--decode)\s*\|\s*(?:sudo\s+)?(?:sh|bash)/i,
+    pattern:
+      /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?)\b|base64\s+(?:-d|--decode)\s*\|\s*(?:sudo\s+)?(?:sh|bash)/i,
   },
 ]
 
@@ -351,9 +403,15 @@ export function isLikelySecretFile(remotePath: string): boolean {
   return SECRET_FILE_RE.test(remotePath.trim())
 }
 
+export interface CsvParseError {
+  line: number
+  reason: string
+  aliasError?: SshAliasError
+}
+
 export interface CsvParseResult {
   candidates: SshImportCandidate[]
-  errors: { line: number; reason: string }[]
+  errors: CsvParseError[]
 }
 
 /**
@@ -366,7 +424,7 @@ export function parseSshCsvBatch(
   existingAliases: ReadonlySet<string> = new Set(),
 ): CsvParseResult {
   const candidates: SshImportCandidate[] = []
-  const errors: { line: number; reason: string }[] = []
+  const errors: CsvParseError[] = []
   const seen = new Set<string>()
   const lines = text.replace(/\r/g, '').split('\n')
 
@@ -387,7 +445,7 @@ export function parseSshCsvBatch(
       const hostPort = at >= 0 ? endpoint.slice(at + 1) : endpoint
       const colon = hostPort.lastIndexOf(':')
       const hostOnly = colon > 0 ? hostPort.slice(0, colon) : hostPort
-      alias = hostOnly.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64)
+      alias = hostOnly.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, MAX_SSH_ALIAS_CHARS)
     } else {
       alias = cols[0] ?? ''
       endpoint = cols[1] ?? ''
@@ -397,7 +455,10 @@ export function parseSshCsvBatch(
 
     const at = endpoint.indexOf('@')
     if (at <= 0) {
-      errors.push({ line: lineNo, reason: 'Endpoint must be in user@host or user@host:port format.' })
+      errors.push({
+        line: lineNo,
+        reason: 'Endpoint must be in user@host or user@host:port format.',
+      })
       continue
     }
     const username = endpoint.slice(0, at)
@@ -415,8 +476,9 @@ export function parseSshCsvBatch(
       port = parsedPort
     }
 
-    if (!isValidSshAlias(alias)) {
-      errors.push({ line: lineNo, reason: `Invalid server alias "${alias}".` })
+    const aliasError = validateSshAlias(alias)
+    if (aliasError) {
+      errors.push({ line: lineNo, reason: sshAliasErrorMessage(aliasError, alias), aliasError })
       continue
     }
     if (!isValidSshUsername(username)) {
