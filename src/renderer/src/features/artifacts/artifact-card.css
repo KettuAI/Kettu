@@ -72,7 +72,34 @@
   min-width: 0;
   padding: 7px 38px 9px 9px;
 }
+.k-art__top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.k-art__chk {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--switch-thumb);
+  flex: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.k-art__chk[data-state='on'] {
+  background: var(--control-on);
+  border-color: var(--control-on);
+}
 .k-art__name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   font-size: 13px;
   line-height: 20px;
@@ -315,6 +342,24 @@
   color: var(--shell-muted);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.k-art[data-selecting] .k-art__head {
+  padding-right: 9px;
+}
+.k-art[data-selecting] .k-art__meta[data-tile] {
+  margin-right: 0;
+}
+.k-art[data-selected] .k-art__open,
+.k-art[data-selected]:is(:hover, [data-held]) .k-art__open {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 1px var(--control-on);
+  background: color-mix(in srgb, var(--control-on-tint) 45%, var(--bg-surface));
+}
+.k-art[data-selected] .k-art__open:focus-visible {
+  border-color: var(--control-on);
+  box-shadow:
+    0 0 0 1px var(--control-on),
+    0 0 0 3px var(--control-on-tint);
 }
 /* Open beside the thread: pressed into the page, a gray fill and a firmer edge, the glow up. */
 .k-art[data-open] .k-art__open,

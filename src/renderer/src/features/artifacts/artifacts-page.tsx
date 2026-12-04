@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -14,7 +15,9 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
+  CheckmarkSquare02Icon,
   Delete02Icon,
+  DeletePutBackIcon,
   File01Icon,
   Folder01Icon,
   Search01Icon,
@@ -36,6 +39,7 @@ import {
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,6 +66,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   artifactListShown,
+  askArtifactDialog,
   dismissImportFailure,
   importArtifact,
   retryArtifacts,
@@ -72,16 +77,29 @@ import {
   setArtifactsProjectFilter,
   setArtifactsStatusFilter,
   useArtifactsStore,
+  type BatchArtifactTarget,
   type ImportFailure,
 } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openArtifact, setArtifactsView, useViewStore } from '@renderer/stores/view'
-import { artifactSharing } from './artifact-host'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
 import { ArtifactCard, CardSkeleton } from './artifact-card'
 import type { OpenAt } from './artifact-tile'
 import { askForArtifact } from './ask'
+import { runBatchRestore, runBatchSoftDelete } from './batch-ops'
+import {
+  groupSelectionState,
+  invertSelectionInView,
+  pruneArtifactSelection,
+  selectAllInView,
+  toggleArtifactSelection,
+  toggleGroupSelection,
+  type GroupCheckState,
+  type SelectionScope,
+} from './batch-selection'
 import { growInto, shrinkFrom } from './glide'
 import { isEditable } from './keys'
 import { KIND_ICON } from './kinds'
@@ -114,6 +132,17 @@ interface SessionInfo {
 
 /** Where the list was scrolled when the viewer opened, for Back. */
 let scrolledTo = 0
+
+const EMPTY_SELECTION: ReadonlySet<string> = new Set()
+
+function toBatchTarget(artifact: ArtifactSummary): BatchArtifactTarget {
+  return {
+    id: artifact.id,
+    title: artifact.title,
+    versions: artifact.version,
+    published: isArtifactPublishedNow(artifact.id),
+  }
+}
 
 /** The area the viewer takes, which the page's own scroller covers. */
 function viewerArea(): DOMRect | null {
@@ -188,9 +217,18 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const [active, setActive] = useState<string | null>(null)
   const [binOpen, setBinOpen] = useState(deleted)
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set())
+  const [selectionScope, setSelectionScope] = useState<SelectionScope | null>(null)
+  const [rawSelectedIds, setRawSelectedIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION)
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null)
+  const [batchBusy, setBatchBusy] = useState(false)
   const replies = useWaitingCounts()
   // Published pages change what the filter keeps; this computer's are read here.
   const published = localSharing.useSharingStore((s) => s.status?.published)
+  const shortcutsRef = useRef({
+    selecting: false,
+    exitSelectMode: () => {},
+    selectAll: () => {},
+  })
 
   useEffect(() => {
     artifactListShown(true)
@@ -220,13 +258,26 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
         field?.focus()
         field?.select()
       } else if (
-        event.key === 'Escape' &&
-        useArtifactsStore.getState().filter &&
+        isMod(event) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'a' &&
+        shortcutsRef.current.selecting &&
+        useArtifactsStore.getState().dialog === null &&
         onPage &&
         !isEditable(event.target)
       ) {
         event.preventDefault()
-        setArtifactsFilter('')
+        shortcutsRef.current.selectAll()
+      } else if (event.key === 'Escape' && onPage && !isEditable(event.target)) {
+        if (useArtifactsStore.getState().dialog !== null) return
+        if (shortcutsRef.current.selecting) {
+          event.preventDefault()
+          shortcutsRef.current.exitSelectMode()
+        } else if (useArtifactsStore.getState().filter) {
+          event.preventDefault()
+          setArtifactsFilter('')
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -307,6 +358,217 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     [shown, arrange, projects, collator, openedAt],
   )
   const changedCount = useMemo(() => (list ? list.filter(isUnseen).length : 0), [list])
+  const orderedLiveIds = useMemo(
+    () => groups.flatMap((g) => g.artifacts.map((a) => a.id)),
+    [groups],
+  )
+  const renderedLiveIds = useMemo(
+    () => groups.flatMap((g) => (folded.has(g.key) ? [] : g.artifacts.map((a) => a.id))),
+    [groups, folded],
+  )
+  const orderedTrashIds = useMemo(() => (trash ?? []).map((a) => a.id), [trash])
+
+  // Drop selected ids that a filter, search, or host change hid so they never return if filters widen.
+  const filterKey = JSON.stringify([
+    filter,
+    kindFilter,
+    projectFilter,
+    agentFilter,
+    statusFilter,
+    onlyChanged,
+    windowHost.kind === 'one' ? windowHost.hostId : 'all',
+  ])
+  const [filterKeyWas, setFilterKeyWas] = useState(filterKey)
+  if (filterKey !== filterKeyWas) {
+    setFilterKeyWas(filterKey)
+    if (selectionScope === 'live' && rawSelectedIds.size > 0) {
+      const pruned = pruneArtifactSelection(rawSelectedIds, orderedLiveIds)
+      if (pruned.size !== rawSelectedIds.size) setRawSelectedIds(pruned)
+      if (selectionAnchorId !== null && !orderedLiveIds.includes(selectionAnchorId)) {
+        setSelectionAnchorId(null)
+      }
+    }
+  }
+
+  const liveSelecting = !away && selectionScope === 'live' && orderedLiveIds.length > 0
+  const trashSelecting =
+    !away && selectionScope === 'trash' && binOpen && orderedTrashIds.length > 0
+  const activeLiveSelection = useMemo(
+    () =>
+      liveSelecting ? pruneArtifactSelection(rawSelectedIds, orderedLiveIds) : EMPTY_SELECTION,
+    [liveSelecting, rawSelectedIds, orderedLiveIds],
+  )
+  const activeTrashSelection = useMemo(
+    () =>
+      trashSelecting ? pruneArtifactSelection(rawSelectedIds, orderedTrashIds) : EMPTY_SELECTION,
+    [trashSelecting, rawSelectedIds, orderedTrashIds],
+  )
+
+  const exitSelectMode = () => {
+    setSelectionScope(null)
+    setRawSelectedIds(EMPTY_SELECTION)
+    setSelectionAnchorId(null)
+  }
+
+  const toggleLiveSelectMode = () => {
+    if (batchBusy || away) return
+    if (liveSelecting) {
+      exitSelectMode()
+    } else if (orderedLiveIds.length > 0) {
+      setSelectionScope('live')
+      setRawSelectedIds(EMPTY_SELECTION)
+      setSelectionAnchorId(null)
+    }
+  }
+
+  const toggleTrashSelectMode = () => {
+    if (batchBusy || away) return
+    if (trashSelecting) {
+      exitSelectMode()
+    } else if (orderedTrashIds.length > 0) {
+      setBinOpen(true)
+      setSelectionScope('trash')
+      setRawSelectedIds(EMPTY_SELECTION)
+      setSelectionAnchorId(null)
+    }
+  }
+
+  const toggleCardSelection = (
+    scope: SelectionScope,
+    id: string,
+    event: MouseEvent<HTMLButtonElement>,
+  ) => {
+    if (batchBusy || away) return
+    const ordered = scope === 'live' ? renderedLiveIds : orderedTrashIds
+    const current = scope === 'live' ? activeLiveSelection : activeTrashSelection
+    const alreadyInScope = selectionScope === scope
+    if (!alreadyInScope) {
+      const initialAnchor = event.shiftKey && active && ordered.includes(active) ? active : null
+      const next = toggleArtifactSelection(
+        EMPTY_SELECTION,
+        ordered,
+        id,
+        initialAnchor,
+        event.shiftKey,
+      )
+      if (scope === 'trash') setBinOpen(true)
+      setSelectionScope(scope)
+      setRawSelectedIds(next.selected)
+      setSelectionAnchorId(next.anchorId)
+      return
+    }
+    const next = toggleArtifactSelection(current, ordered, id, selectionAnchorId, event.shiftKey)
+    setRawSelectedIds(next.selected)
+    setSelectionAnchorId(next.anchorId)
+  }
+
+  const toggleGroup = (groupIds: readonly string[]) => {
+    if (batchBusy || !liveSelecting) return
+    setRawSelectedIds(toggleGroupSelection(activeLiveSelection, groupIds))
+    setSelectionAnchorId(groupIds.at(-1) ?? null)
+  }
+
+  const selectAllLive = () => {
+    if (batchBusy || !liveSelecting) return
+    setRawSelectedIds(selectAllInView(orderedLiveIds))
+    setSelectionAnchorId(orderedLiveIds.at(-1) ?? null)
+  }
+
+  const invertLive = () => {
+    if (batchBusy || !liveSelecting) return
+    setRawSelectedIds(invertSelectionInView(orderedLiveIds, activeLiveSelection))
+    setSelectionAnchorId(null)
+  }
+
+  const selectAllTrash = () => {
+    if (batchBusy || !trashSelecting) return
+    setRawSelectedIds(selectAllInView(orderedTrashIds))
+    setSelectionAnchorId(orderedTrashIds.at(-1) ?? null)
+  }
+
+  const invertTrash = () => {
+    if (batchBusy || !trashSelecting) return
+    setRawSelectedIds(invertSelectionInView(orderedTrashIds, activeTrashSelection))
+    setSelectionAnchorId(null)
+  }
+
+  const afterBatchRemoved = (succeededIds: readonly string[], requestedCount: number) => {
+    if (succeededIds.length >= requestedCount) {
+      exitSelectMode()
+      return
+    }
+    if (succeededIds.length === 0) return
+    const removed = new Set(succeededIds)
+    setRawSelectedIds((prev) => new Set([...prev].filter((id) => !removed.has(id))))
+  }
+
+  const selectedLiveArtifacts = useMemo(
+    () => shown.filter((artifact) => activeLiveSelection.has(artifact.id)),
+    [shown, activeLiveSelection],
+  )
+  const selectedTrashArtifacts = useMemo(
+    () => (trash ?? []).filter((artifact) => activeTrashSelection.has(artifact.id)),
+    [trash, activeTrashSelection],
+  )
+
+  const handleBatchSoftDelete = async () => {
+    if (selectedLiveArtifacts.length === 0 || batchBusy || away) return
+    const targets = selectedLiveArtifacts.map(toBatchTarget)
+    if (targets.some((item) => item.published)) {
+      askArtifactDialog({
+        kind: 'deleteBatch',
+        items: targets,
+        onDone: (succeededIds) => afterBatchRemoved(succeededIds, targets.length),
+      })
+      return
+    }
+    setBatchBusy(true)
+    try {
+      const result = await runBatchSoftDelete(targets)
+      afterBatchRemoved(result.succeededIds, targets.length)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const handleBatchRestore = async (items: readonly ArtifactSummary[]) => {
+    if (items.length === 0 || batchBusy || away) return
+    setBatchBusy(true)
+    try {
+      const result = await runBatchRestore(items)
+      if (selectionScope === 'trash') {
+        afterBatchRemoved(result.succeededIds, items.length)
+      }
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const handleBatchErase = (items: readonly ArtifactSummary[], mode: 'selected' | 'emptyTrash') => {
+    if (items.length === 0 || batchBusy || away) return
+    const targets = items.map(toBatchTarget)
+    askArtifactDialog({
+      kind: 'eraseBatch',
+      mode,
+      items: targets,
+      onDone: (succeededIds) => {
+        if (selectionScope === 'trash') {
+          afterBatchRemoved(succeededIds, targets.length)
+        }
+      },
+    })
+  }
+
+  useLayoutEffect(() => {
+    shortcutsRef.current = {
+      selecting: liveSelecting || trashSelecting,
+      exitSelectMode,
+      selectAll: () => {
+        if (liveSelecting) selectAllLive()
+        else if (trashSelecting) selectAllTrash()
+      },
+    }
+  })
 
   const projectName = (artifact: ArtifactSummary): string =>
     artifact.scratch
@@ -324,49 +586,70 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     return opened > artifact.updatedAt ? opened : artifact.updatedAt
   }
   const query = filter.trim()
-  const card = (artifact: ArtifactSummary, tabbable: string | null, i: number) => (
-    <div
-      key={artifact.id}
-      className="k-arts__cell"
-      style={{ '--i': Math.min(i, 8) } as CSSProperties}
-    >
-      <ArtifactCard
-        id={artifact.id}
-        title={artifact.title}
-        summary={artifact}
-        standing={artifact.deletedAt === null ? 'live' : 'deleted'}
-        form="tile"
-        still={artifact.version}
-        agent={agentOf(artifact.sessionId)}
-        agentHost={hostOfPath(sessions.get(artifact.sessionId)?.projectPath ?? '')}
-        what={[
-          t('card.kindVersion', {
-            kind: t(`page.kinds.${artifactKind(artifact)}`),
-            version: artifact.version,
-          }),
-        ]}
-        at={timeOf(artifact)}
-        host={hostOf(artifact.id)}
-        current
-        onOpen={(at) => openFromPage(artifact.id, { at })}
-        menu={{
-          onOpen: () => openFromPage(artifact.id, {}),
-          onVersionHistory: () => openFromPage(artifact.id, { history: true }),
-        }}
-        page={{
-          tabbable: artifact.id === tabbable,
-          query,
-          tip: (
-            <>
-              <span>{projectName(artifact)}</span>
-              <span>{sessionName(artifact.sessionId)}</span>
-              <VersionTime artifact={artifact} />
-            </>
-          ),
-        }}
-      />
-    </div>
-  )
+  const card = (
+    artifact: ArtifactSummary,
+    tabbable: string | null,
+    i: number,
+    scope: SelectionScope,
+  ) => {
+    const isScopeSelecting = scope === 'live' ? liveSelecting : trashSelecting
+    const isSelected =
+      scope === 'live'
+        ? activeLiveSelection.has(artifact.id)
+        : activeTrashSelection.has(artifact.id)
+    return (
+      <div
+        key={artifact.id}
+        className="k-arts__cell"
+        style={{ '--i': Math.min(i, 8) } as CSSProperties}
+      >
+        <ArtifactCard
+          id={artifact.id}
+          title={artifact.title}
+          summary={artifact}
+          standing={artifact.deletedAt === null ? 'live' : 'deleted'}
+          form="tile"
+          still={artifact.version}
+          agent={agentOf(artifact.sessionId)}
+          agentHost={hostOfPath(sessions.get(artifact.sessionId)?.projectPath ?? '')}
+          what={[
+            t('card.kindVersion', {
+              kind: t(`page.kinds.${artifactKind(artifact)}`),
+              version: artifact.version,
+            }),
+          ]}
+          at={timeOf(artifact)}
+          host={hostOf(artifact.id)}
+          current
+          onOpen={(at) => openFromPage(artifact.id, { at })}
+          menu={{
+            onOpen: () => openFromPage(artifact.id, {}),
+            onVersionHistory: () => openFromPage(artifact.id, { history: true }),
+          }}
+          selection={
+            away
+              ? undefined
+              : {
+                  active: isScopeSelecting,
+                  selected: isSelected,
+                  onToggle: (event) => toggleCardSelection(scope, artifact.id, event),
+                }
+          }
+          page={{
+            tabbable: artifact.id === tabbable,
+            query,
+            tip: (
+              <>
+                <span>{projectName(artifact)}</span>
+                <span>{sessionName(artifact.sessionId)}</span>
+                <VersionTime artifact={artifact} />
+              </>
+            ),
+          }}
+        />
+      </div>
+    )
+  }
   const cardsProps = {
     onKeyDown: moveCardFocus,
     onFocus: (event: React.FocusEvent) => {
@@ -438,12 +721,19 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
       <>
         {error && <ListError error={error} />}
         <div {...cardsProps} className="k-arts__cards">
-          {groups.map((g) =>
-            g.of.kind === 'all' ? (
-              <div key={g.key} className="k-arts__grid">
-                {g.artifacts.map((artifact) => card(artifact, tabbable, i++))}
-              </div>
-            ) : (
+          {groups.map((g) => {
+            if (g.of.kind === 'all') {
+              return (
+                <div key={g.key} className="k-arts__grid">
+                  {g.artifacts.map((artifact) => card(artifact, tabbable, i++, 'live'))}
+                </div>
+              )
+            }
+            const groupIds = g.artifacts.map((a) => a.id)
+            const groupSel = liveSelecting
+              ? groupSelectionState(groupIds, activeLiveSelection)
+              : null
+            return (
               <GroupView
                 key={g.key}
                 group={g}
@@ -458,11 +748,21 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                     return next
                   })
                 }
+                selection={
+                  groupSel
+                    ? {
+                        state: groupSel.state,
+                        selectedCount: groupSel.selectedCount,
+                        disabled: batchBusy,
+                        onToggle: () => toggleGroup(groupIds),
+                      }
+                    : undefined
+                }
               >
-                {g.artifacts.map((artifact) => card(artifact, tabbable, i++))}
+                {g.artifacts.map((artifact) => card(artifact, tabbable, i++, 'live'))}
               </GroupView>
-            ),
-          )}
+            )
+          })}
         </div>
       </>
     )
@@ -472,148 +772,377 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const tabLabel = (kind: (typeof kindTabs)[number]) =>
     kind === ALL ? t('page.allKinds') : t(`page.kindsPlural.${kind}`)
   const strip = !query && changedCount > 0 && !statusFilter.includes('updated')
+  const showLiveBulkBar = liveSelecting && activeLiveSelection.size > 0
+  const showTrashBulkBar = trashSelecting && activeTrashSelection.size > 0
+  const showBulkBar = showLiveBulkBar || showTrashBulkBar
 
   return (
-    <div
-      ref={scroller}
-      onScroll={(event) => (scrolledTo = event.currentTarget.scrollTop)}
-      className="k-arts-scroll"
-    >
-      <div aria-hidden className="k-arts-drag app-region-drag" />
-      <div className="ui-as-page k-arts">
-        <h1 className="ui-as-page-title">{t('page.title')}</h1>
-        <p className="ui-as-page-sub">
-          {!namesHosts
-            ? t('page.description')
-            : windowHost.kind === 'all'
-              ? t('page.descriptionAll')
-              : windowHost.hostId === null
-                ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
-                : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}
-        </p>
-        {any && <MakeRow />}
-        {any && (
-          <SectionHead
-            title={t('page.title')}
-            count={shown.length}
-            left={
-              <Tabs
-                items={kindTabs.map(tabLabel)}
-                value={tabLabel(kindFilter ?? ALL)}
-                onChange={(label) =>
-                  setArtifactsKindFilter(
-                    ARTIFACT_KINDS.find((kind) => tabLabel(kind) === label) ?? null,
-                  )
-                }
-              />
-            }
-            right={
-              <>
-                <FilterButton
-                  label={t('page.filterLabel')}
-                  groups={filterGroups}
-                  value={{
-                    agent: [...agentFilter],
-                    project: [...projectFilter],
-                    status: [...statusFilter],
-                  }}
-                  onChange={(value) => {
-                    setArtifactsAgentFilter(agentChoices.filter((id) => value.agent?.includes(id)))
-                    setArtifactsProjectFilter(value.project ?? [])
-                    setArtifactsStatusFilter(
-                      ARTIFACT_STATUSES.filter((s) => value.status?.includes(s)),
+    <div className="k-arts-shell">
+      <div
+        ref={scroller}
+        onScroll={(event) => (scrolledTo = event.currentTarget.scrollTop)}
+        className="k-arts-scroll"
+      >
+        <div aria-hidden className="k-arts-drag app-region-drag" />
+        <div className="ui-as-page k-arts" data-bulk-bar={showBulkBar || undefined}>
+          <h1 className="ui-as-page-title">{t('page.title')}</h1>
+          <p className="ui-as-page-sub">
+            {!namesHosts
+              ? t('page.description')
+              : windowHost.kind === 'all'
+                ? t('page.descriptionAll')
+                : windowHost.hostId === null
+                  ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
+                  : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}
+          </p>
+          {any && <MakeRow />}
+          {any && (
+            <SectionHead
+              title={t('page.title')}
+              count={shown.length}
+              left={
+                <Tabs
+                  items={kindTabs.map(tabLabel)}
+                  value={tabLabel(kindFilter ?? ALL)}
+                  onChange={(label) =>
+                    setArtifactsKindFilter(
+                      ARTIFACT_KINDS.find((kind) => tabLabel(kind) === label) ?? null,
                     )
-                  }}
+                  }
                 />
-                <ArrangeMenu arrange={arrange} />
-                <SearchField
-                  placeholder={t('page.filter')}
-                  width={172}
-                  value={filter}
-                  onChange={setArtifactsFilter}
-                />
-                {!isWeb && <ImportMenu />}
-              </>
-            }
-          />
-        )}
-        {any && chips.length > 0 && (
-          <div className="k-arts__chips">
-            {chips.map(({ group, option }) => (
-              <span key={`${group.id}:${option.id}`} className="k-arts__chip">
-                <span className="k-arts__chip-group">{group.label}</span>
-                {option.label}
+              }
+              right={
+                <>
+                  <FilterButton
+                    label={t('page.filterLabel')}
+                    groups={filterGroups}
+                    value={{
+                      agent: [...agentFilter],
+                      project: [...projectFilter],
+                      status: [...statusFilter],
+                    }}
+                    onChange={(value) => {
+                      setArtifactsAgentFilter(
+                        agentChoices.filter((id) => value.agent?.includes(id)),
+                      )
+                      setArtifactsProjectFilter(value.project ?? [])
+                      setArtifactsStatusFilter(
+                        ARTIFACT_STATUSES.filter((s) => value.status?.includes(s)),
+                      )
+                    }}
+                  />
+                  <ArrangeMenu arrange={arrange} />
+                  <SearchField
+                    placeholder={t('page.filter')}
+                    width={172}
+                    value={filter}
+                    onChange={setArtifactsFilter}
+                  />
+                  <button
+                    type="button"
+                    className="ui-as-tool ui-as-tool--label k-arts__select-btn"
+                    aria-pressed={liveSelecting}
+                    data-selecting={liveSelecting || undefined}
+                    disabled={away || orderedLiveIds.length === 0 || batchBusy}
+                    onClick={toggleLiveSelectMode}
+                  >
+                    <Icon icon={CheckmarkSquare02Icon} size={14} />
+                    <span>
+                      {liveSelecting && activeLiveSelection.size > 0
+                        ? t('page.selectCount', { count: activeLiveSelection.size })
+                        : t('page.select')}
+                    </span>
+                  </button>
+                  {!isWeb && <ImportMenu />}
+                </>
+              }
+            />
+          )}
+          {any && chips.length > 0 && (
+            <div className="k-arts__chips">
+              {chips.map(({ group, option }) => (
+                <span key={`${group.id}:${option.id}`} className="k-arts__chip">
+                  <span className="k-arts__chip-group">{group.label}</span>
+                  {option.label}
+                  <button
+                    type="button"
+                    aria-label={t('page.removeFilter', { value: option.label })}
+                    onClick={() => removeChip(group.id, option.id)}
+                  >
+                    <Icon icon={Cancel01Icon} size={11} />
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                className="k-arts__link"
+                onClick={() => {
+                  setArtifactsAgentFilter([])
+                  setArtifactsProjectFilter([])
+                  setArtifactsStatusFilter([])
+                }}
+              >
+                {t('page.clearAll')}
+              </button>
+            </div>
+          )}
+          {any && query && (
+            <p className="k-arts__line" aria-live="polite">
+              {t('page.matchCount', { shown: shown.length, count: filtered.length, query })}
+            </p>
+          )}
+          {any && liveSelecting && activeLiveSelection.size === 0 && (
+            <p className="k-arts__line k-arts__select-hint" aria-live="polite">
+              <span>{t('page.selectHint')}</span>
+              <button
+                type="button"
+                className="k-arts__link"
+                disabled={batchBusy}
+                onClick={selectAllLive}
+              >
+                {t('page.selectAllInView', { count: orderedLiveIds.length })}
+              </button>
+              <button
+                type="button"
+                className="k-arts__link k-arts__link--muted"
+                disabled={batchBusy}
+                onClick={exitSelectMode}
+              >
+                {t('common:actions.cancel')}
+              </button>
+            </p>
+          )}
+          {any && strip && (
+            <p className="k-arts__line" key={onlyChanged ? 'only' : 'all'}>
+              <i className="k-art__dot" aria-hidden />
+              {onlyChanged
+                ? t('page.showingChanged', { count: changedCount })
+                : t('page.changedLine', { count: changedCount })}
+              <button
+                type="button"
+                className="k-arts__link"
+                onClick={() => setArtifactsOnlyChanged(!onlyChanged)}
+              >
+                {onlyChanged ? t('page.showAll') : t('page.showChanged')}
+              </button>
+            </p>
+          )}
+          {importFailed && <ImportError failure={importFailed} />}
+          <WindowHostAway read={read} className="mt-4" />
+          <AwayContent away={away}>{body}</AwayContent>
+          {list !== null && trash !== null && trash.length > 0 && (
+            <div ref={bin} className="k-arts__bin-box" data-open={binOpen || undefined}>
+              <div className="k-arts__bin-strip">
                 <button
                   type="button"
-                  aria-label={t('page.removeFilter', { value: option.label })}
-                  onClick={() => removeChip(group.id, option.id)}
+                  className="k-arts__bin"
+                  aria-expanded={binOpen}
+                  onClick={() => {
+                    const next = !binOpen
+                    setBinOpen(next)
+                    if (!next && selectionScope === 'trash') exitSelectMode()
+                  }}
                 >
-                  <Icon icon={Cancel01Icon} size={11} />
+                  <Icon icon={Delete02Icon} size={14} />
+                  <span className="k-arts__bin-title">{t('page.recentlyDeleted')}</span>
+                  <span className="k-arts__bin-meta k-num">
+                    ({t('page.trashSummary', { count: trash.length })})
+                  </span>
+                  <span className="k-arts__bin-chevron">
+                    <Icon icon={ArrowRight01Icon} size={13} />
+                  </span>
                 </button>
-              </span>
-            ))}
-            <button
-              type="button"
-              className="k-arts__link"
-              onClick={() => {
-                setArtifactsAgentFilter([])
-                setArtifactsProjectFilter([])
-                setArtifactsStatusFilter([])
-              }}
-            >
-              {t('page.clearAll')}
-            </button>
-          </div>
-        )}
-        {any && query && (
-          <p className="k-arts__line" aria-live="polite">
-            {t('page.matchCount', { shown: shown.length, count: filtered.length, query })}
-          </p>
-        )}
-        {any && strip && (
-          <p className="k-arts__line" key={onlyChanged ? 'only' : 'all'}>
-            <i className="k-art__dot" aria-hidden />
-            {onlyChanged
-              ? t('page.showingChanged', { count: changedCount })
-              : t('page.changedLine', { count: changedCount })}
-            <button
-              type="button"
-              className="k-arts__link"
-              onClick={() => setArtifactsOnlyChanged(!onlyChanged)}
-            >
-              {onlyChanged ? t('page.showAll') : t('page.showChanged')}
-            </button>
-          </p>
-        )}
-        {importFailed && <ImportError failure={importFailed} />}
-        <WindowHostAway read={read} className="mt-4" />
-        <AwayContent away={away}>{body}</AwayContent>
-        {list !== null && trash !== null && trash.length > 0 && (
-          <div ref={bin} className="k-arts__bin-box" data-open={binOpen || undefined}>
-            <button
-              type="button"
-              className="k-arts__bin"
-              aria-expanded={binOpen}
-              onClick={() => setBinOpen((open) => !open)}
-            >
-              <Icon icon={Delete02Icon} size={14} />
-              {t('page.recentlyDeleted')}
-              <span className="k-num">{trash.length}</span>
-              <span className="k-arts__bin-chevron">
-                <Icon icon={ArrowRight01Icon} size={13} />
-              </span>
-            </button>
-            {binOpen && (
-              <div className="k-arts__bin-body">
-                <p className="k-arts__bin-note">{t('page.deletedNote')}</p>
-                <div {...cardsProps} className="k-arts__grid">
-                  {trash.map((artifact, i) => card(artifact, binTabbable, i))}
+                <div className="k-arts__bin-actions">
+                  <button
+                    type="button"
+                    className="k-arts__bin-action"
+                    aria-pressed={trashSelecting}
+                    data-active={trashSelecting || undefined}
+                    disabled={away || batchBusy}
+                    onClick={toggleTrashSelectMode}
+                  >
+                    <Icon icon={CheckmarkSquare02Icon} size={13} />
+                    <span>
+                      {trashSelecting && activeTrashSelection.size > 0
+                        ? t('page.trashSelectCount', { count: activeTrashSelection.size })
+                        : t('page.trashSelect')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="k-arts__bin-action k-arts__bin-action--accent"
+                    disabled={away || batchBusy}
+                    onClick={() =>
+                      void handleBatchRestore(
+                        trashSelecting && activeTrashSelection.size > 0
+                          ? selectedTrashArtifacts
+                          : trash,
+                      )
+                    }
+                  >
+                    {batchBusy ? (
+                      <TurnDots phase="working" />
+                    ) : (
+                      <Icon icon={DeletePutBackIcon} size={13} />
+                    )}
+                    <span>
+                      {trashSelecting && activeTrashSelection.size > 0
+                        ? t('batch.restore', { count: activeTrashSelection.size })
+                        : t('page.trashRestoreAll')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="k-arts__bin-action k-arts__bin-action--danger"
+                    disabled={away || batchBusy}
+                    onClick={() => handleBatchErase(trash, 'emptyTrash')}
+                  >
+                    <span>{t('page.trashEmpty')}</span>
+                  </button>
                 </div>
               </div>
-            )}
-          </div>
-        )}
+              {binOpen && (
+                <div className="k-arts__bin-body">
+                  <p className="k-arts__bin-note">
+                    {trashSelecting && activeTrashSelection.size === 0 ? (
+                      <>
+                        <span>{t('page.trashSelectHint')}</span>
+                        <button
+                          type="button"
+                          className="k-arts__link"
+                          disabled={batchBusy}
+                          onClick={selectAllTrash}
+                        >
+                          {t('page.trashSelectAll', { count: orderedTrashIds.length })}
+                        </button>
+                        <button
+                          type="button"
+                          className="k-arts__link k-arts__link--muted"
+                          disabled={batchBusy}
+                          onClick={exitSelectMode}
+                        >
+                          {t('common:actions.cancel')}
+                        </button>
+                      </>
+                    ) : (
+                      t('page.deletedNote')
+                    )}
+                  </p>
+                  <div {...cardsProps} className="k-arts__grid">
+                    {trash.map((artifact, i) => card(artifact, binTabbable, i, 'trash'))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
+      {showBulkBar && (
+        <div className="k-arts__bulk-bar" role="toolbar" aria-label={t('batch.toolbar')}>
+          {showLiveBulkBar ? (
+            <>
+              <span className="k-arts__bulk-count k-num">
+                {t('batch.selectedCount', { count: activeLiveSelection.size })}
+              </span>
+              <button
+                type="button"
+                className="k-arts__bulk-btn"
+                disabled={batchBusy || activeLiveSelection.size === orderedLiveIds.length}
+                onClick={selectAllLive}
+              >
+                {t('batch.selectAllInView', { count: orderedLiveIds.length })}
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn"
+                disabled={batchBusy}
+                onClick={invertLive}
+              >
+                {t('batch.invert')}
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn k-arts__bulk-btn--danger"
+                disabled={batchBusy}
+                onClick={() => void handleBatchSoftDelete()}
+              >
+                {batchBusy ? <TurnDots phase="working" /> : <Icon icon={Delete02Icon} size={13} />}
+                <span>
+                  {batchBusy
+                    ? t('batch.moving')
+                    : t('batch.moveToTrash', { count: activeLiveSelection.size })}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn k-arts__bulk-btn--ghost"
+                disabled={batchBusy}
+                onClick={exitSelectMode}
+              >
+                <span>{t('batch.cancel')}</span>
+                <kbd className="k-arts__bulk-kbd">Esc</kbd>
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="k-arts__bulk-count k-num">
+                {t('batch.selectedCount', { count: activeTrashSelection.size })}
+              </span>
+              <button
+                type="button"
+                className="k-arts__bulk-btn"
+                disabled={batchBusy || activeTrashSelection.size === orderedTrashIds.length}
+                onClick={selectAllTrash}
+              >
+                {t('batch.selectAll', { count: orderedTrashIds.length })}
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn"
+                disabled={batchBusy}
+                onClick={invertTrash}
+              >
+                {t('batch.invert')}
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn k-arts__bulk-btn--accent"
+                disabled={batchBusy}
+                onClick={() => void handleBatchRestore(selectedTrashArtifacts)}
+              >
+                {batchBusy ? (
+                  <TurnDots phase="working" />
+                ) : (
+                  <Icon icon={DeletePutBackIcon} size={13} />
+                )}
+                <span>
+                  {batchBusy
+                    ? t('batch.restoring')
+                    : t('batch.restore', { count: activeTrashSelection.size })}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn k-arts__bulk-btn--danger"
+                disabled={batchBusy}
+                onClick={() => handleBatchErase(selectedTrashArtifacts, 'selected')}
+              >
+                <Icon icon={Delete02Icon} size={13} />
+                <span>{t('batch.erase', { count: activeTrashSelection.size })}</span>
+              </button>
+              <button
+                type="button"
+                className="k-arts__bulk-btn k-arts__bulk-btn--ghost"
+                disabled={batchBusy}
+                onClick={exitSelectMode}
+              >
+                <span>{t('batch.cancel')}</span>
+                <kbd className="k-arts__bulk-kbd">Esc</kbd>
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -625,6 +1154,7 @@ function GroupView({
   projectName,
   folded,
   onFold,
+  selection,
   children,
 }: {
   group: Group
@@ -632,6 +1162,12 @@ function GroupView({
   projectName: (path: string) => string
   folded: boolean
   onFold: () => void
+  selection?: {
+    state: GroupCheckState
+    selectedCount: number
+    disabled: boolean
+    onToggle: () => void
+  }
   children: ReactNode
 }) {
   const { t } = useTranslation(['artifacts', 'common'])
@@ -661,15 +1197,39 @@ function GroupView({
   }
   return (
     <section aria-label={label} className="k-arts__group" data-folded={folded || undefined}>
-      <button type="button" className="k-arts__group-head" aria-expanded={!folded} onClick={onFold}>
-        {mark}
-        <span className="k-arts__group-name">{label}</span>
-        <small className="k-num">{group.artifacts.length}</small>
-        {where && <small className="k-arts__group-where">{where}</small>}
-        <span className="k-arts__group-fold">
-          <Icon icon={ArrowDown01Icon} size={13} />
-        </span>
-      </button>
+      <div className="k-arts__group-row">
+        {selection && (
+          <Checkbox
+            className="k-arts__group-check"
+            checked={selection.state === 'on'}
+            indeterminate={selection.state === 'mixed'}
+            disabled={selection.disabled}
+            aria-label={t('page.selectGroup', { name: label })}
+            onCheckedChange={selection.onToggle}
+          />
+        )}
+        <button
+          type="button"
+          className="k-arts__group-head"
+          aria-expanded={!folded}
+          onClick={onFold}
+        >
+          {mark}
+          <span className="k-arts__group-name">{label}</span>
+          <small className="k-num">
+            {selection && selection.selectedCount > 0
+              ? t('page.groupSelected', {
+                  selected: selection.selectedCount,
+                  total: group.artifacts.length,
+                })
+              : group.artifacts.length}
+          </small>
+          {where && <small className="k-arts__group-where">{where}</small>}
+          <span className="k-arts__group-fold">
+            <Icon icon={ArrowDown01Icon} size={13} />
+          </span>
+        </button>
+      </div>
       <div className="k-arts__group-body">
         <div className="k-arts__group-inner">
           {!folded && <div className="k-arts__grid">{children}</div>}
