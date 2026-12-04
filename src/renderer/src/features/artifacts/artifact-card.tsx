@@ -1,10 +1,11 @@
-import { memo, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { memo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import {
   Comment01Icon,
   Globe02Icon,
   LockPasswordIcon,
   MoreHorizontalIcon,
   RotateLeft01Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -23,6 +24,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { restoreArtifact, type ArtifactStanding } from '@renderer/stores/artifacts'
 import { useWritingPlace } from '@renderer/stores/artifact-writing'
@@ -84,6 +86,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   onOpen,
   menu,
   page,
+  selection,
 }: {
   id: string
   title: string
@@ -123,6 +126,12 @@ export const ArtifactCard = memo(function ArtifactCard({
    * its title marks.
    */
   page?: { tabbable: boolean; tip: ReactNode; query?: string }
+  /** On the Artifacts page: multi-select state and toggle handler (also handles Cmd/Ctrl & Shift clicks). */
+  selection?: {
+    active: boolean
+    selected: boolean
+    onToggle: (event: MouseEvent<HTMLButtonElement>) => void
+  }
 }) {
   const { t } = useTranslation('artifacts')
   const card = useRef<HTMLDivElement>(null)
@@ -194,8 +203,11 @@ export const ArtifactCard = memo(function ArtifactCard({
     onShare: shares && live && summary ? () => setSharing(true) : undefined,
   }
   const items = useArtifactMenu(target, options)
+  const selecting = selection?.active === true
+  const isSelected = selecting && selection.selected
   // The thread offers only Restore on a deleted card; the page keeps its menu for Delete permanently.
-  const hasMenu = summary !== null && (live || (form === 'tile' && standing === 'deleted'))
+  const hasMenu =
+    !selecting && summary !== null && (live || (form === 'tile' && standing === 'deleted'))
   const deletion = form === 'deleted'
   const opens = deletion ? live : standing !== 'erased'
   const kindName = kind && t(`page.kinds.${kind}`)
@@ -274,6 +286,7 @@ export const ArtifactCard = memo(function ArtifactCard({
             inView={inView}
             whole={preview}
             opensAtRef={opensAt}
+            flipEnabled={!selecting}
           />
         </span>
       </span>
@@ -290,11 +303,21 @@ export const ArtifactCard = memo(function ArtifactCard({
       data-artifact-card={form === 'tile' ? id : undefined}
       tabIndex={page && !page.tabbable ? -1 : undefined}
       disabled={!opens}
-      aria-pressed={pressed}
-      onClick={() => onOpen(opensAt.current ?? undefined)}
+      aria-pressed={selecting ? isSelected : pressed}
+      onClick={(event) => {
+        if (selection && (selecting || isMod(event) || event.shiftKey)) {
+          event.preventDefault()
+          selection.onToggle(event)
+          return
+        }
+        onOpen(opensAt.current ?? undefined)
+      }}
       onKeyDown={(event) => {
         // The context menu key opens the More menu, the card's menu for the keyboard.
-        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        if (
+          !selecting &&
+          (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
+        ) {
           event.preventDefault()
           more.current?.click()
         }
@@ -302,10 +325,17 @@ export const ArtifactCard = memo(function ArtifactCard({
       className="k-art__open"
     >
       <span className="k-art__head">
-        <b className="k-art__name">
-          {unseen && <i className="k-art__dot" role="img" aria-label={t('card.unseen')} />}
-          {page?.query ? <Marked text={title} query={page.query} /> : title}
-        </b>
+        <span className="k-art__top">
+          {selecting && (
+            <span aria-hidden className="k-art__chk" data-state={isSelected ? 'on' : 'off'}>
+              {isSelected && <Icon icon={Tick02Icon} size={11} />}
+            </span>
+          )}
+          <b className="k-art__name">
+            {unseen && <i className="k-art__dot" role="img" aria-label={t('card.unseen')} />}
+            {page?.query ? <Marked text={title} query={page.query} /> : title}
+          </b>
+        </span>
         {tile ? (
           <span ref={metaFit} className="ui-as-meta k-art__meta" data-tile="">
             {writingLine ?? (
@@ -405,6 +435,8 @@ export const ArtifactCard = memo(function ArtifactCard({
       data-open={pressed || undefined}
       data-held={held || undefined}
       data-gone={live ? undefined : standing}
+      data-selecting={selecting || undefined}
+      data-selected={isSelected || undefined}
     >
       {hasMenu ? (
         <ContextMenu onOpenChange={setHeld}>
@@ -419,7 +451,7 @@ export const ArtifactCard = memo(function ArtifactCard({
         <Tipped tip={page?.tip}>{button}</Tipped>
       )}
       {changed && live && <span className="k-art__changed">{changed}</span>}
-      {standing === 'deleted' && (
+      {standing === 'deleted' && !selecting && (
         <span className="k-art__restore">
           <Button
             variant="secondary"

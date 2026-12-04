@@ -42,6 +42,15 @@ export function useArtifactPublished(id: string): boolean | null {
   )
 }
 
+/** Whether the artifact is currently known to be published on its host, outside any component. */
+export function isArtifactPublishedNow(id: string): boolean {
+  return (
+    artifactSharing(id)
+      .useSharingStore.getState()
+      .status?.published.some((page) => page.id === id) ?? false
+  )
+}
+
 /** Whether the artifact's host answers now: this computer's agent host, or the other host's session. */
 export function useArtifactHostConnected(id: string | null): boolean {
   const hostId = id === null ? null : artifactHost(id)
@@ -73,6 +82,11 @@ function hostConnected(hostId: string | null): boolean {
         'online'
 }
 
+/** Whether the artifact's owning host is currently reachable, outside any component. */
+export function isArtifactHostConnected(id: string): boolean {
+  return hostConnected(artifactHost(id))
+}
+
 /** Resolves once the artifact's host answers, at once when it does now. */
 export function whenArtifactHostConnected(id: string): Promise<void> {
   const hostId = artifactHost(id)
@@ -87,6 +101,14 @@ export function whenArtifactHostConnected(id: string): Promise<void> {
     const offOwn = useConnectionStore.subscribe(check)
     const offOther = useHostsStore.subscribe(check)
   })
+}
+
+/** The name of the computer the artifact is kept on, outside any component; null for this one. */
+export function artifactHostNameNow(id: string): string | null {
+  const hostId = artifactHost(id)
+  if (hostId === null) return null
+  const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId)
+  return host ? hostDisplayName(host) : null
 }
 
 /** The name of the computer the artifact is kept on: another host's own, or null for this one. */
