@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
+  PINNED_NO_PROJECT_KEY,
   type NoProject,
   type PinnedSessionSortMode,
   type Project,
@@ -79,6 +81,7 @@ export class Projects {
   private noProjectSessionOrder: string[] | undefined
   private pinnedSessionSort: PinnedSessionSortMode | undefined
   private pinnedSessionOrder: string[] | undefined
+  private pinnedProjectOrder: string[] | undefined
   private missing = new Map<string, boolean>()
   private listeners = new Set<(projects: Project[], noProject: NoProject) => void>()
   private readonly now: () => number
@@ -171,6 +174,8 @@ export class Projects {
       : undefined
     this.pinnedSessionSort = file.pinnedSessionSort
     this.pinnedSessionOrder = file.pinnedSessionOrder ? [...file.pinnedSessionOrder] : undefined
+    const loadedPinnedOrder = this.normalizePinnedProjectOrder(file.pinnedProjectOrder ?? [])
+    this.pinnedProjectOrder = loadedPinnedOrder.length > 0 ? loadedPinnedOrder : undefined
     await this.refreshMissing(false)
   }
 
@@ -694,6 +699,10 @@ export class Projects {
       ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
         ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
         : {}),
+      pinnedProjectOrder:
+        this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
+          ? [...this.pinnedProjectOrder]
+          : null,
     }
   }
 
@@ -1009,6 +1018,7 @@ export class Projects {
   remove(record: ProjectRecord): void {
     this.cancelDeepScan(record)
     this.records = this.records.filter((item) => item !== record)
+    this.removePinnedProjectOrderEntry(record.path)
     this.repositories.forget(record.path)
     for (const folder of this.foldersOf(record)) {
       this.missing.delete(this.key(folder))
@@ -1020,6 +1030,7 @@ export class Projects {
   archive(record: ProjectRecord): Project {
     if (record.archivedAt !== undefined) return this.toProject(record)
     delete record.pinnedAt
+    this.removePinnedProjectOrderEntry(record.path)
     record.archivedAt = this.now()
     this.changed()
     return this.toProject(record)
@@ -1042,8 +1053,13 @@ export class Projects {
   pin(record: ProjectRecord, pinned: boolean): void {
     if (pinned && record.archivedAt !== undefined) return
     if (pinned === (record.pinnedAt !== undefined)) return
-    if (pinned) record.pinnedAt = this.now()
-    else delete record.pinnedAt
+    if (pinned) {
+      record.pinnedAt = this.now()
+      this.appendPinnedProjectOrderEntry(record.path)
+    } else {
+      delete record.pinnedAt
+      this.removePinnedProjectOrderEntry(record.path)
+    }
     this.changed()
   }
 
@@ -1058,8 +1074,64 @@ export class Projects {
 
   pinNoProject(pinned: boolean): void {
     if (pinned === (this.noProjectPinnedAt !== undefined)) return
-    this.noProjectPinnedAt = pinned ? this.now() : undefined
+    if (pinned) {
+      this.noProjectPinnedAt = this.now()
+      this.appendPinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
+    } else {
+      this.noProjectPinnedAt = undefined
+      this.removePinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
+    }
     this.changed()
+  }
+
+  /** Saves the user's custom order for pinned projects and No project groups. */
+  setPinnedProjectOrder(order: readonly string[]): void {
+    const normalized = this.normalizePinnedProjectOrder(order)
+    const nextOrder = normalized.length > 0 ? normalized : undefined
+    if (sameOrder(this.pinnedProjectOrder, nextOrder)) return
+    this.pinnedProjectOrder = nextOrder
+    this.changed()
+  }
+
+  private canonicalPinnedOrderEntry(entry: string): string {
+    if (isSpecialPinnedKey(entry)) return entry
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const resolved = isAbsolutePath(entry, this.deps.platform) ? api.resolve(entry) : entry
+    return this.findPrimary(resolved)?.path ?? resolved
+  }
+
+  private pinnedOrderKey(entry: string): string {
+    return isSpecialPinnedKey(entry) ? entry : this.key(entry)
+  }
+
+  private normalizePinnedProjectOrder(order: readonly string[]): string[] {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const raw of order) {
+      if (!raw) continue
+      const entry = this.canonicalPinnedOrderEntry(raw)
+      const dedupKey = this.pinnedOrderKey(entry)
+      if (seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+      out.push(entry)
+      if (out.length >= MAX_PINNED_PROJECT_ORDER) break
+    }
+    return out
+  }
+
+  private appendPinnedProjectOrderEntry(entry: string): void {
+    if (!this.pinnedProjectOrder || this.pinnedProjectOrder.length === 0) return
+    const target = this.pinnedOrderKey(entry)
+    const next = this.pinnedProjectOrder.filter((item) => this.pinnedOrderKey(item) !== target)
+    next.push(entry)
+    this.pinnedProjectOrder = next.slice(-MAX_PINNED_PROJECT_ORDER)
+  }
+
+  private removePinnedProjectOrderEntry(entry: string): void {
+    if (!this.pinnedProjectOrder || this.pinnedProjectOrder.length === 0) return
+    const target = this.pinnedOrderKey(entry)
+    const next = this.pinnedProjectOrder.filter((item) => this.pinnedOrderKey(item) !== target)
+    this.pinnedProjectOrder = next.length > 0 ? next : undefined
   }
 
   /** Updates how a project orders its sessions and tasks, optionally saving a custom row order. */
@@ -1153,6 +1225,9 @@ export class Projects {
       ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
         ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
         : {}),
+      ...(this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
+        ? { pinnedProjectOrder: [...this.pinnedProjectOrder] }
+        : {}),
     })
     this.notify()
   }
@@ -1173,6 +1248,17 @@ export class Projects {
     this.activeDeepScans.clear()
     this.repositories.dispose()
   }
+}
+
+const REMOTE_HOST_PATH_KEY = /^kettu-host:[0-9a-f]{32}:[\s\S]+$/
+const REMOTE_NO_PROJECT_KEY = /^no-project:[0-9a-f]{32}$/
+
+function isSpecialPinnedKey(entry: string): boolean {
+  return (
+    entry === PINNED_NO_PROJECT_KEY ||
+    REMOTE_NO_PROJECT_KEY.test(entry) ||
+    REMOTE_HOST_PATH_KEY.test(entry)
+  )
 }
 
 function normalizeOrder(order: readonly string[]): string[] {

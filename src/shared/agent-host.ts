@@ -1030,6 +1030,12 @@ export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
 /** Maximum number of row IDs kept in a single custom session order list. */
 export const MAX_SESSION_ORDER = 5000
 
+/** Maximum number of pinned folder keys kept in the custom pinned project order list. */
+export const MAX_PINNED_PROJECT_ORDER = 500
+
+/** Key representing the local host's No project group in `pinnedProjectOrder`. */
+export const PINNED_NO_PROJECT_KEY = 'no-project'
+
 export function isSessionSortMode(value: unknown): value is SessionSortMode {
   return typeof value === 'string' && (SESSION_SORT_MODES as readonly string[]).includes(value)
 }
@@ -1141,6 +1147,11 @@ export interface NoProject {
   pinnedSessionSort?: PinnedSessionSortMode
   /** Ordered row IDs kept for the Pinned group's `custom` sort. */
   pinnedSessionOrder?: string[]
+  /**
+   * Ordered pinned folder keys (project paths or No project keys) once the user reorders the
+   * Pinned group; null until reordered, absent on older hosts that cannot reorder pinned projects.
+   */
+  pinnedProjectOrder?: string[] | null
 }
 
 export type SessionAttention = 'none' | 'permission' | 'unread' | 'error'
@@ -1874,6 +1885,8 @@ export interface HostContract {
   'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
   // Puts a project just before another of the same host, or last with a null `before`.
   'projects.move': { params: { path: string; before: string | null }; result: void }
+  // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
+  'projects.setPinnedOrder': { params: { order: string[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
   // sorts its sessions and tasks, optionally saving a custom row order.
   'projects.setSessionSort': {
@@ -3432,6 +3445,7 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.move',
+  'projects.setPinnedOrder',
   'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',

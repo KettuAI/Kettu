@@ -141,6 +141,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'projects.touch': HOST_MS,
   'projects.pin': HOST_MS,
   'projects.move': HOST_MS,
+  'projects.setPinnedOrder': HOST_MS,
   'projects.setSessionSort': HOST_MS,
   'projects.noProject': HOST_MS,
   'projects.worktreeSettings': HOST_MS,
