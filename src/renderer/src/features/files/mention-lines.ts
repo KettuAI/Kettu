@@ -9,7 +9,7 @@ import type { Project, SessionSummary } from '@shared/agent-host'
 import type { SessionView } from '@shared/thread'
 import { usePendingSession } from '@renderer/app/actions'
 import { attachMention } from '@renderer/features/session/composer/attachments'
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { isNewSessionDraft, newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, findPane, focusedPane, type Layout } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
@@ -34,7 +34,7 @@ import { nameOf } from './paths'
 
 /** Resolved editable composer target for Files pane mention and quote actions. */
 export interface ComposerTarget {
-  /** Draft/session key used for attachments and draft state: a session id or `NEW_SESSION_DRAFT`. */
+  /** Draft/session key used for attachments and draft state: a session id or scoped New session draft key. */
   draft: string
   /** Split pane id hosting the target composer so multi-pane layouts route precisely. */
   paneId: string
@@ -117,7 +117,9 @@ export function resolveComposerTarget(
   )
   if (!paneId) return null
   if (isNewSessionPanel(panel)) {
-    return snapshot.hostAway ? null : { draft: NEW_SESSION_DRAFT, paneId }
+    return snapshot.hostAway
+      ? null
+      : { draft: newSessionDraftId({ projectPath: newSessionPanelPath(panel) }), paneId }
   }
   const sessionId = panelSession(panel)
   if (!sessionId) return null
@@ -197,7 +199,8 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
 
   return useMemo(() => {
     if (isTask || !paneId) return null
-    if (isNew) return hostAway ? null : { draft: NEW_SESSION_DRAFT, paneId }
+    if (isNew)
+      return hostAway ? null : { draft: newSessionDraftId({ projectPath: newPath }), paneId }
     if (!sessionId) return null
     const editable = isSessionComposerEditable({
       summary,
@@ -207,7 +210,18 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
       hostAway,
     })
     return editable ? { draft: sessionId, paneId } : null
-  }, [isTask, paneId, isNew, hostAway, sessionId, summary, archivedSession, projects, threadStatus])
+  }, [
+    isTask,
+    paneId,
+    isNew,
+    newPath,
+    hostAway,
+    sessionId,
+    summary,
+    archivedSession,
+    projects,
+    threadStatus,
+  ])
 }
 
 /** The new file's lines a selection covers, or null when it holds only removed lines. */
@@ -246,19 +260,17 @@ function composerOf(target: ComposerDestination): EditorView | null {
   if (typeof target !== 'string') {
     const pane = findPane(layout, target.paneId)
     if (!pane) return null
-    const matches =
-      target.draft === NEW_SESSION_DRAFT
-        ? pane.view.kind === 'new'
-        : pane.view.kind === 'session' && pane.view.sessionId === target.draft
+    const matches = isNewSessionDraft(target.draft)
+      ? pane.view.kind === 'new'
+      : pane.view.kind === 'session' && pane.view.sessionId === target.draft
     return matches ? editorInPane(pane.id) : null
   }
   const focused = focusedPane(layout)
   const candidates = [focused, ...allPanes(layout).filter((p) => p.id !== focused.id)]
   for (const candidate of candidates) {
-    const matches =
-      target === NEW_SESSION_DRAFT
-        ? candidate.view.kind === 'new'
-        : candidate.view.kind === 'session' && candidate.view.sessionId === target
+    const matches = isNewSessionDraft(target)
+      ? candidate.view.kind === 'new'
+      : candidate.view.kind === 'session' && candidate.view.sessionId === target
     if (!matches) continue
     const view = editorInPane(candidate.id)
     if (view) return view
@@ -338,7 +350,14 @@ export function mentionLines(
         target = { draft: pane.view.sessionId, paneId: pane.id }
       } else if (pane.view.kind === 'new') {
         const pendingPaneId = usePendingSession.getState().pending?.paneId ?? null
-        if (pendingPaneId !== pane.id) target = { draft: NEW_SESSION_DRAFT, paneId: pane.id }
+        if (pendingPaneId !== pane.id) {
+          target = {
+            draft: pane.view.parentId
+              ? newSessionDraftId({ parentId: pane.view.parentId })
+              : newSessionDraftId({ projectPath }),
+            paneId: pane.id,
+          }
+        }
       }
     }
   }

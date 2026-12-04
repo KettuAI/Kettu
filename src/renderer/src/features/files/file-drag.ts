@@ -2,7 +2,7 @@
 // into a session composer, mirroring `stores/board.ts` + `features/board/drag-overlay.tsx`.
 
 import { create } from 'zustand'
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 export interface FileDragEntry {
@@ -12,7 +12,7 @@ export interface FileDragEntry {
 }
 
 export interface FileDragSession {
-  /** Target session id, or `NEW_SESSION_DRAFT` for the New session screen. */
+  /** Target session id, or a scoped New session draft key for the New session screen. */
   sessionId: string
   projectPath: string
   entries: FileDragEntry[]
@@ -106,7 +106,7 @@ export function startFileComposerDrag(
   data: { sessionId: string | null; projectPath: string; entries: FileDragEntry[] },
   point: { x: number; y: number },
 ): void {
-  const sessionId = data.sessionId ?? NEW_SESSION_DRAFT
+  const sessionId = data.sessionId ?? newSessionDraftId({ projectPath: data.projectPath })
   setFileDragPointer(point.x, point.y)
   lastPose = { x: point.x, y: point.y, angle: 0, scale: 1 }
   lastGhostRect = null

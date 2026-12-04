@@ -129,6 +129,8 @@ vi.mock('@renderer/features/session/composer/affect-styles', () => ({
 vi.mock('@renderer/features/session/composer/drafts', () => ({
   NEW_SESSION_DRAFT: 'new',
   hasMessage: () => false,
+  newSessionDraftId: (target?: { projectPath?: string | null }) =>
+    target?.projectPath ? `new:project:${target.projectPath}` : 'new',
   readDraft: () => '',
   readDraftArtifacts: () => [],
   readDraftAttachments: () => [],

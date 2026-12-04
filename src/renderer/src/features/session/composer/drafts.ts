@@ -15,8 +15,37 @@ import { normalizeLineBreaks } from './editor-selection'
 // One stored as plain text, before drafts had attachments, reads as text alone, and older drafts
 // default missing fields to empty/null. A draft that is too large or fails to save stays in memory.
 
-/** The New session screen's draft, kept like a session's until the session it starts exists. */
+/** The legacy/fallback New session draft key when no project, scratch host, or parent is chosen. */
 export const NEW_SESSION_DRAFT = 'new'
+
+/** Prefix for scoped New session drafts (per project, per host No-project, or per sub-session). */
+export const NEW_SESSION_DRAFT_PREFIX = 'new:'
+
+/** Target identity for scoping a New session screen's composer draft. */
+export interface NewSessionDraftTarget {
+  projectPath?: string | null
+  noProject?: boolean
+  hostId?: string | null
+  parentId?: string | null
+}
+
+/**
+ * Draft key for a New session composer, scoped to its target so unsent drafts in one project,
+ * scratch host, or sub-session never leak into another. Falls back to `NEW_SESSION_DRAFT` when no
+ * target is selected yet.
+ */
+export function newSessionDraftId(target?: NewSessionDraftTarget): string {
+  if (!target) return NEW_SESSION_DRAFT
+  if (target.parentId) return `${NEW_SESSION_DRAFT_PREFIX}sub:${target.parentId}`
+  if (target.noProject) return `${NEW_SESSION_DRAFT_PREFIX}scratch:${target.hostId ?? 'local'}`
+  if (target.projectPath) return `${NEW_SESSION_DRAFT_PREFIX}project:${target.projectPath}`
+  return NEW_SESSION_DRAFT
+}
+
+/** Whether `id` is any New session draft key (scoped or fallback). */
+export function isNewSessionDraft(id: string): boolean {
+  return id === NEW_SESSION_DRAFT || id.startsWith(NEW_SESSION_DRAFT_PREFIX)
+}
 
 /** Prefix for a Bot's initial empty main-conversation draft before its first turn starts. */
 export const BOT_DRAFT_PREFIX = 'bot:'
@@ -462,7 +491,7 @@ export function draftIds(): string[] {
  */
 export function draftedSessions(): string[] {
   return draftIds().filter((id) => {
-    if (id === NEW_SESSION_DRAFT || id.startsWith(BOT_DRAFT_PREFIX)) return false
+    if (isNewSessionDraft(id) || id.startsWith(BOT_DRAFT_PREFIX)) return false
     const draft = read(id)
     return (
       draft.text.trim() !== '' ||
