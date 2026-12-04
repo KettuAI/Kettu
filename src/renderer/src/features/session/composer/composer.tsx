@@ -905,7 +905,9 @@ export function Composer({
   const idleLine = !isBotMain
     ? t('prompt.placeholder.ask')
     : botChat && botChat.kind !== 'main'
-      ? tBots('chats.placeholderIn', { title: botChat.title || sessionTitle(session) })
+      ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
+          title: botChat.title || sessionTitle(session),
+        })
       : tBots('page.placeholder', { name: botName })
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })

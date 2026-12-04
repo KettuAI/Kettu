@@ -61,6 +61,8 @@ import { useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { botOfPanel, openSession } from '@renderer/stores/view'
+import { useChannelWaits } from './channel-view'
+import { ChannelWaitRows } from './channel-waits'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 
 const GROUP_BOX =
@@ -146,7 +148,9 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
   const waitingHost = rows.filter((r) => r.status === 'waiting_host')
   const queued = rows.filter((r) => r.status === 'queued')
   const done = rows.filter((r) => BOT_TERMINAL_STATUSES.has(r.status))
-  const empty = rows.length === 0
+  const channelWaits = useChannelWaits(bot)
+  const waitCount = channelWaits.replies.length + channelWaits.asking.length
+  const empty = rows.length === 0 && waitCount === 0
   const mainWorking = empty && bot.status === 'running'
   const moveTargets = (request: BotRequest) =>
     targets.filter((target) => target.online && target.hostId !== request.targetHostId)
@@ -199,8 +203,20 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
     />
   )
 
-  const sections: { key: string; title: string; items: BotRequest[]; end?: ReactNode }[] = [
-    { key: 'you', title: t('work.waitingYou'), items: waitingYou },
+  const sections: {
+    key: string
+    title: string
+    items: BotRequest[]
+    /** Rows that are not work, listed before it: what the Bot's channels wait on you for. */
+    extra?: { count: number; rows: ReactNode }
+    end?: ReactNode
+  }[] = [
+    {
+      key: 'you',
+      title: t('work.waitingYou'),
+      items: waitingYou,
+      extra: { count: waitCount, rows: <ChannelWaitRows bot={bot} waits={channelWaits} /> },
+    },
     { key: 'running', title: t('work.running'), items: running },
     { key: 'host', title: t('work.pendingOffline'), items: waitingHost },
     { key: 'queued', title: t('work.queued'), items: queued },
@@ -268,14 +284,15 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
         <div className="kp-body overflow-y-auto px-3 pt-3 pb-6">
           <div className="flex flex-col gap-3.5">
             {sections
-              .filter((section) => section.items.length > 0)
+              .filter((section) => section.items.length + (section.extra?.count ?? 0) > 0)
               .map((section) => (
                 <section key={section.key} className="flex flex-col gap-px">
                   <SectionHead
                     title={section.title}
-                    count={section.items.length}
+                    count={section.items.length + (section.extra?.count ?? 0)}
                     end={section.end}
                   />
+                  {section.extra?.rows}
                   {section.items.map(row)}
                 </section>
               ))}

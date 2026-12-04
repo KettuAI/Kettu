@@ -2147,7 +2147,38 @@
         "notPaired": "This account is not paired yet. Get a 6-digit code in Kettu and send /pair <code>.",
         "onlyOwner": "Only my owner can ask me.",
         "newGone": "To start over, archive this chat in Kettu; the next message opens a new one.",
-        "whichBot": "Start your message with one of: {{handles}}"
+        "whichBot": "Start your message with one of: {{handles}}",
+        "groupAsking": "Waiting for my owner to agree in Kettu.",
+        "received": "Received.",
+        "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "waitingOwner": "Waiting for my owner to decide in Kettu.",
+        "more": "This is cut short; the rest is in Kettu.",
+        "failed": "This did not finish. Look in Kettu.",
+        "done": "Done.",
+        "notSent": "Could not send it to the chat.",
+        "answered": "This reply was already answered.",
+        "waitingTitle": "Reply waiting for you to send · {{chat}}",
+        "statusTitle": "{{name}}’s status",
+        "stoppedTitle": "{{name}} stopped",
+        "stopped": "Stopped what this chat was doing.",
+        "stoppedWork": "Stopped “{{title}}”.",
+        "nothingRunning": "Nothing is running right now.",
+        "status": {
+          "gone": "This Bot is gone.",
+          "paused": "Paused",
+          "waiting": "Waiting for you in Kettu",
+          "running": "Working",
+          "idle": "Idle",
+          "work": "Working: {{active}} jobs, {{chats}} chats · Waiting for you: {{waiting}}",
+          "today": "Today: {{count}}/{{max}}"
+        }
+      },
+      "groupGone": "This group is no longer on the list.",
+      "levelAboveCeiling": "A group’s chat goes no higher than its entry allows.",
+      "noHandoffFromGroup": "Work from a group chat cannot be handed to another Bot.",
+      "chat": {
+        "direct": "{{channel}} private chat",
+        "group": "{{channel}} group"
       }
     }
   }

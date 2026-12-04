@@ -51,6 +51,7 @@ import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
+import { ChannelSource } from './channel-source'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
@@ -108,6 +109,9 @@ export const UserEntry = memo(function UserEntry({
   const agentSide = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
     <div className={cn('ks-user', agentSide && 'ks-user--agent', animation)}>
+      {entry.channel && (
+        <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
+      )}
       {attachments.length > 0 && (
         <div className="flex w-full justify-end pb-1">
           <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />

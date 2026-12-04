@@ -2611,5 +2611,29 @@
     "removedNote": "Pick another agent to carry on, or add it again",
     "offNote": "Turn it on, or pick another agent to carry on",
     "actionFailed": "That didn't go through"
+  },
+  "channelReply": {
+    "waiting": "Reply waiting for you to send · <b>{{place}}</b>",
+    "took": "Took {{time}}",
+    "audience": "Everyone in the group can see it · Sent as “{{name}}”",
+    "audienceNoName": "Everyone in the group can see it",
+    "editNote": "You are changing only the copy that goes out; {{name}}’s chat stays as it is",
+    "keep": "Keep in Kettu",
+    "edit": "Edit",
+    "send": "Send",
+    "cancel": "Cancel",
+    "sentAuto": "Sent back to <b>{{place}}</b> · {{time}}",
+    "sentReport": "Result sent back to <b>{{place}}</b> · {{time}}",
+    "sentGroup": "Sent to <b>{{place}}</b> · {{time}}",
+    "sentOwner": "Sent to <b>{{place}}</b> · You sent it at {{time}}",
+    "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",
+    "kept": "Kept in Kettu, not sent to <b>{{place}}</b>",
+    "failed": "Could not send it to <b>{{place}}</b>",
+    "ask": "{{sender}}: {{text}}"
+  },
+  "channelSource": {
+    "direct": "From {{channel}} · {{time}}",
+    "group": "From {{channel}} {{chat}} · {{time}}",
+    "quoted": "Replying to {{author}}: {{text}}"
   }
 }

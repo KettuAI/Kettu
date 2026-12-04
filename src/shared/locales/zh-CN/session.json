@@ -2475,5 +2475,29 @@
     "removedNote": "换一个智能体接着做，或重新添加它",
     "offNote": "启用它，或换一个智能体接着做",
     "actionFailed": "操作没有完成"
+  },
+  "channelReply": {
+    "waiting": "回帖等你发出 · <b>{{place}}</b>",
+    "took": "做了 {{time}}",
+    "audience": "群里的人都看得到 · 以「{{name}}」发",
+    "audienceNoName": "群里的人都看得到",
+    "editNote": "改的是要发出去的这一份，{{name}} 的会话里不变",
+    "keep": "只留在 Kettu",
+    "edit": "改一下",
+    "send": "发出",
+    "cancel": "取消",
+    "sentAuto": "已发回 <b>{{place}}</b> · {{time}}",
+    "sentReport": "结果已发回 <b>{{place}}</b> · {{time}}",
+    "sentGroup": "已发到 <b>{{place}}</b> · {{time}}",
+    "sentOwner": "已发到 <b>{{place}}</b> · 你 {{time}} 点了发出",
+    "sentEdited": "已发到 <b>{{place}}</b> · 你 {{time}} 改过后发出",
+    "kept": "回帖只留在 Kettu，没发到 <b>{{place}}</b>",
+    "failed": "没发到 <b>{{place}}</b>",
+    "ask": "{{sender}}：{{text}}"
+  },
+  "channelSource": {
+    "direct": "从 {{channel}} 发来 · {{time}}",
+    "group": "从{{channel}}{{chat}}发来 · {{time}}",
+    "quoted": "回复 {{author}}：{{text}}"
   }
 }

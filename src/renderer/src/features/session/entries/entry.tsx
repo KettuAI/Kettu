@@ -25,6 +25,7 @@ import { BotTargetAccessEntry } from './bot-target-access-entry'
 import { BotDispatchEntry } from './bot-dispatch-entry'
 import { BotHandoffEntry } from './bot-handoff-entry'
 import { BotWorkRequestEntry } from './bot-work-request-entry'
+import { BotChannelReplyEntry } from './bot-channel-reply-entry'
 import { SettingsChangeEntry } from './settings-change-entry'
 import { MemoryEntry } from './memory-entry'
 import { ComputerAppEntry } from './computer-app-entry'
@@ -125,6 +126,8 @@ export const Entry = memo(function Entry({
       return <BotHandoffEntry {...props} />
     case 'bot_work_request':
       return <BotWorkRequestEntry {...props} />
+    case 'bot_channel_reply':
+      return <BotChannelReplyEntry {...props} />
     case 'control_ask':
       return <ControlAskEntry {...props} agentName={agentName} />
     case 'control_note':

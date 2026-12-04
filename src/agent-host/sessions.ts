@@ -184,6 +184,7 @@ import {
   type BackgroundTaskView,
   type ConfigOption,
   type FormValues,
+  type FromChannel,
   type FromDevice,
   type FromSession,
   type MemoryWriteEntry,
@@ -233,6 +234,7 @@ import {
   type BotTargetAccessEntry,
   type BotDispatchEntry,
   type BotHandoffDispatchRef,
+  type BotChannelReplyEntry,
   type BotHandoffEntry,
   type BotWorkRequestEntry,
   type GenUiEntry,
@@ -282,6 +284,7 @@ import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
+import { chatTurnOrigin, quotedDataBlock, type ChatTurnOrigin } from './bots/channel-chats'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { parseContextReport } from './acp/claude-reports'
@@ -5465,6 +5468,7 @@ export class SessionManager {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    outside?: true
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
     if (!agents.has(params.bot.agentId)) {
@@ -5491,6 +5495,8 @@ export class SessionManager {
         homeHostId: null,
         botName: params.bot.name,
         botHandle: params.bot.handle,
+        // A group's chat reads someone else's text: its memory writes wait for the owner's card.
+        ...(params.outside ? { sourceKind: 'channel' as const } : {}),
       },
       description: null,
       branch: null,
@@ -5785,6 +5791,70 @@ export class SessionManager {
     }
     this.checkpoint(live)
     this.touch(live.id)
+  }
+
+  /** Adds a Bot channel chat's reply line or waiting card, reviving a closed thread for it. */
+  async addBotChannelReplyEntry(
+    sessionId: string,
+    draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>,
+  ): Promise<string | null> {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined) return null
+    let live = this.live.get(sessionId)
+    if (!live) {
+      try {
+        live = await this.revive(sessionId)
+      } catch {
+        return null
+      }
+    }
+    const entry: BotChannelReplyEntry = {
+      kind: 'bot_channel_reply',
+      ...draft,
+      id: this.nextId(live),
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.checkpoint(live)
+    this.touch(live.id)
+    return entry.id
+  }
+
+  /** Settles a Bot channel chat's waiting reply card: sent, kept in Kettu or failed. */
+  async updateBotChannelReplyEntry(
+    sessionId: string,
+    entryId: string,
+    changes: Partial<
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+    >,
+  ): Promise<void> {
+    const record = this.records.get(sessionId)
+    if (!record) return
+    let live = this.live.get(sessionId)
+    if (!live) {
+      try {
+        live = await this.revive(sessionId)
+      } catch {
+        return
+      }
+    }
+    if (live.thread.byId[entryId]?.kind !== 'bot_channel_reply') return
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
+    this.checkpoint(live)
+    this.touch(live.id)
+  }
+
+  /**
+   * What started a session's latest turn and its reply so far, for where a Bot chat's reply goes;
+   * read at once, before a queued message starts the next turn. Null without a turn.
+   */
+  chatTurn(sessionId: string): { origin: ChatTurnOrigin; reply: string | null } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    this.flushPatches(live)
+    const entries = threadEntries(live.thread)
+    const origin = chatTurnOrigin(entries)
+    return origin ? { origin, reply: latestTurnReply(entries) } : null
   }
 
   /** Re-evaluates idle-release timers for a live session (e.g. when Bot dispatched work settles). */
@@ -6465,7 +6535,8 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (!live || !live.userTurn) return false
     const { origin, parentId, startedBy } = live.record
-    if (origin === 'bot_main') return true
+    // A group's chat holds someone else's text, however its turn started.
+    if (origin === 'bot_main') return live.record.bot?.sourceKind !== 'channel'
     if (origin === 'user' && !parentId && !startedBy) return true
     return false
   }
@@ -14366,6 +14437,7 @@ export class SessionManager {
     kettu?: true,
     interSession?: true,
     language?: string,
+    channel?: FromChannel,
   ): void {
     live.used = true
     live.userTurn =
@@ -14375,7 +14447,17 @@ export class SessionManager {
       this.deps.options?.used(live.record.agentId, live.thread.session.config)
     }
     const now = this.now()
-    const entryId = this.addPrompt(live, content, now, from, device, approval, kettu, language)
+    const entryId = this.addPrompt(
+      live,
+      content,
+      now,
+      from,
+      device,
+      approval,
+      kettu,
+      language,
+      channel,
+    )
     this.startTurn(live, content, now, entryId, portId, interSession === true)
   }
 
@@ -14793,6 +14875,7 @@ export class SessionManager {
     approval?: true,
     kettu?: true,
     language?: string,
+    channel?: FromChannel,
   ): string {
     const entryId = this.nextId(live)
     const entry: ThreadEntry = {
@@ -14804,6 +14887,7 @@ export class SessionManager {
       ...(device ? { device } : {}),
       ...(approval ? { approval } : {}),
       ...(kettu ? { kettu } : {}),
+      ...(channel ? { channel } : {}),
     }
     this.emit(live, [{ op: 'entry.add', entry }])
     this.keepOrigin(live, entry)
@@ -15036,7 +15120,7 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: { kettu?: true; from?: FromSession; language?: string },
+    options?: { kettu?: true; from?: FromSession; language?: string; channel?: FromChannel },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -15046,6 +15130,7 @@ export class SessionManager {
     const kettu = options?.kettu === true ? (true as const) : undefined
     const from = options?.from
     const language = options?.language
+    const channel = options?.channel
     if (!kettu && !from) {
       this.reportsSent.delete(sessionId)
     }
@@ -15056,7 +15141,18 @@ export class SessionManager {
     const { status, queue, queuePaused } = live.thread.session
     if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
       // At once: another prompt waiting on the same revive must see this turn running.
-      this.sendPrompt(live, content, from, portId, device, undefined, kettu, undefined, language)
+      this.sendPrompt(
+        live,
+        content,
+        from,
+        portId,
+        device,
+        undefined,
+        kettu,
+        undefined,
+        language,
+        channel,
+      )
       return { itemId: null }
     }
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
@@ -15070,6 +15166,7 @@ export class SessionManager {
       ...(device ? { device } : {}),
       ...(comments ? { comments } : {}),
       ...(kettu ? { kettu } : {}),
+      ...(channel ? { channel } : {}),
     }
     // While the agent is idle waiting on background work, steer the follow-up straight in instead
     // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
@@ -15165,6 +15262,7 @@ export class SessionManager {
         ...(item.device ? { device: item.device } : {}),
         ...(item.approval ? { approval: item.approval } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
+        ...(item.channel ? { channel: item.channel } : {}),
       }
       this.emit(live, [{ op: 'entry.add', entry }])
       this.keepOrigin(live, entry)
@@ -15557,6 +15655,7 @@ export class SessionManager {
       next.kettu,
       undefined,
       queuedLanguage,
+      next.channel,
     )
   }
 
@@ -16465,6 +16564,11 @@ export class SessionManager {
       const attached = await this.pluginAttachments(live, turn, resolved.wire)
       if (turn.ended) return
       if (attached.length > 0) wire = [...wire, ...attached]
+      const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+      // Someone else's message the owner replied to in a chat channel goes as data after theirs.
+      if (opening?.kind === 'user' && opening.channel?.quoted) {
+        wire = [...wire, { type: 'text', text: quotedDataBlock(opening.channel.quoted) }]
+      }
       const entryId = turn.entryId
       const sent = (ref: string): void => {
         if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return

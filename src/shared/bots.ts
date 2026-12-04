@@ -6,11 +6,13 @@ import { isAgentId, type AgentId } from './agents'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { Platform } from './platform'
 import {
-  isBotChannelReplyMode,
+  isBotChannelReplyLength,
+  isBotChannelReplySend,
   parseBotChannelKey,
   type BotChannelMode,
   type BotChannelOwnerIdentity,
-  type BotChannelReplyMode,
+  type BotChannelReplyLength,
+  type BotChannelReplySend,
   type PluginBotChannelCapabilities,
 } from './plugin-bot-channels'
 import type { PluginSetting, PluginTexts } from './plugins'
@@ -81,15 +83,34 @@ export type BotStatus = 'needs_you' | 'running' | 'paused' | 'idle'
 export type BotChannelConnectionState =
   'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 
+/** A project an entry's group chats change through work sessions. */
+export interface BotChannelProject {
+  hostId: string | null
+  path: string
+  name: string
+}
+
 /** Per-Bot lightweight binding to an installed plugin Bot channel (`plugin:<pluginId>:<channelId>`). */
 export interface BotChannelBinding {
   enabled: boolean
-  /** Optional reply strategy override when supported by the channel plugin. */
-  replyMode?: BotChannelReplyMode
+  /** How a group chat's reply goes back; review first when absent. Private chats always send. */
+  replyMode?: BotChannelReplySend
+  /** How much of a reply goes back; a summary for groups when absent. */
+  replyLength?: BotChannelReplyLength
   /** Optional routing scopes matched by the channel (e.g. `owner/repo` on GitHub). */
   scope?: string[]
   /** Highest level work from this channel may run at; read-only when absent, never full access. */
   maxLevel?: Exclude<BotGrantLevel, 'full'>
+  /** The agent, model and effort a new chat of this entry starts on; absent: the Bot's. */
+  start?: BotChatStart
+  /** Where a group chat of this entry changes code; absent: the Bot's own folder. */
+  project?: BotChannelProject
+}
+
+/** A change to an entry: the fields given replace the kept ones; null clears its agent or project. */
+export type BotChannelBindingPatch = Omit<Partial<BotChannelBinding>, 'start' | 'project'> & {
+  start?: BotChatStart | null
+  project?: BotChannelProject | null
 }
 
 /** Per-Bot channel bindings keyed by `plugin:<pluginId>:<channelId>` (zero plaintext secrets). */
@@ -131,6 +152,24 @@ export interface BotChannelOwner {
   pairedAt: number
 }
 
+/** Whether a group the Bot's own bot was mentioned in takes work: joined, declined, or asking the owner. */
+export type BotChannelGroupState = 'joined' | 'declined' | 'asking'
+
+/** A group a Bot's own bot was mentioned in, as clients see it. */
+export interface BotChannelGroupView {
+  /** The platform's chat id. */
+  chatId: string
+  /** The group's name, or its id until the plugin names it. */
+  title: string
+  state: BotChannelGroupState
+  /** When it was joined, declined or asked about. */
+  at: number
+  /** The owner's latest mention there. */
+  lastAt: number | null
+  /** The mention waiting for the owner's answer, while asking. */
+  ask: { senderLabel: string; text: string; at: number } | null
+}
+
 /** Who a Bot's own bot or app is on its platform, from the plugin's test. */
 export interface BotChannelIdentity {
   /** The platform's id for it: a Telegram bot's numeric id, a Feishu App ID. */
@@ -158,6 +197,8 @@ export interface BotChannelConnectionView {
   /** Accounts that count as the user here; for a `platform` identity, shared by the channel. */
   owners: BotChannelOwner[]
   pairingCode: BotPairingCode | null
+  /** Groups it was mentioned in; absent from hosts that predate group admission. */
+  groups?: BotChannelGroupView[]
 }
 
 /** What a chat channel asks of each Bot's own bot or app. */
@@ -532,6 +573,8 @@ export interface BotChatChannel {
   topicId?: string | null
   /** The chat's name on the platform, such as the group's title. */
   chatTitle?: string | null
+  /** The owner's private chat with the Bot's own bot, rather than a group. */
+  direct?: true
 }
 
 export interface BotChat {
@@ -610,12 +653,59 @@ export function botRequestChatSession(
   return chat && !chat.archived ? chat.sessionId : bot.mainSessionId
 }
 
-/** The level a chat runs at. */
-export function botChatLevel(
-  bot: Pick<Bot, 'chatLevel'>,
-  chat: Pick<BotChat, 'level'> | null | undefined,
+/**
+ * Whether a chat holds a group: what is said there is someone else's text, so it runs under its
+ * entry's ceiling, is never handed to another Bot and writes memory only through the owner's card.
+ */
+export function isBotOutsideChat(
+  chat: Pick<BotChat, 'kind' | 'channel'> | null | undefined,
+): boolean {
+  return chat?.kind === 'channel' && chat.channel?.direct !== true
+}
+
+const LEVEL_RANK: Record<BotGrantLevel, number> = { read: 0, write: 1, commands: 2, full: 3 }
+
+/**
+ * The highest level a chat may run at: a group's entry ceiling, read-only unless widened to at most
+ * read-write + commands; full access for every other chat.
+ */
+export function botChatCeiling(
+  bot: Pick<Bot, 'channels'>,
+  chat: Pick<BotChat, 'kind' | 'channel'> | null | undefined,
 ): BotGrantLevel {
-  return chat?.level ?? bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL
+  if (!isBotOutsideChat(chat)) return 'full'
+  const max = bot.channels?.[chat!.channel!.channelKey]?.maxLevel ?? 'read'
+  return LEVEL_RANK[max] < LEVEL_RANK.commands ? max : 'commands'
+}
+
+/** The level a chat runs at, never above its ceiling. */
+export function botChatLevel(
+  bot: Pick<Bot, 'chatLevel' | 'channels'>,
+  chat: Pick<BotChat, 'level' | 'kind' | 'channel'> | null | undefined,
+): BotGrantLevel {
+  const ceiling = botChatCeiling(bot, chat)
+  const level =
+    chat?.level ?? (isBotOutsideChat(chat) ? ceiling : bot.chatLevel) ?? DEFAULT_BOT_CHAT_LEVEL
+  return LEVEL_RANK[level] <= LEVEL_RANK[ceiling] ? level : ceiling
+}
+
+/**
+ * The open chat a channel conversation holds. A Bot has one connection per channel, so the channel
+ * and the platform's chat id name it, across a bot reconnected under a new connection.
+ */
+export function botChannelChat(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
+  where: { channelKey: string; chatId: string },
+): BotChat | null {
+  return (
+    botChats(bot).find(
+      (chat) =>
+        chat.kind === 'channel' &&
+        !chat.archived &&
+        chat.channel?.channelKey === where.channelKey &&
+        chat.channel.chatId === where.chatId,
+    ) ?? null
+  )
 }
 
 function cleanChatText(value: unknown, max: number): string {
@@ -637,6 +727,7 @@ function parseBotChatChannel(raw: unknown): BotChatChannel | null {
     ...(connectionId ? { connectionId } : {}),
     ...(topicId ? { topicId } : {}),
     ...(chatTitle ? { chatTitle } : {}),
+    ...(o.direct === true ? { direct: true as const } : {}),
   }
 }
 
@@ -784,6 +875,24 @@ export interface BotView extends Bot {
    * is not signed in to a Kettu account, which webhook entries need.
    */
   webhookBaseUrl?: string | null
+  /** Group replies kept for the owner to send; absent from hosts that predate them. */
+  channelReplies?: BotChannelReplyWait[]
+}
+
+/** The most characters of a reply Kettu sends back to a chat channel. */
+export const BOT_CHANNEL_REPLY_CHARS = 20_000
+
+/** A group chat's reply kept for the owner to send, listed under Needs you in the Bot's tasks. */
+export interface BotChannelReplyWait {
+  id: string
+  /** The Bot chat it waits in, its session and its card there. */
+  chatId: string
+  sessionId: string
+  entryId: string
+  channelKey: string
+  /** The group's name. */
+  chatTitle: string
+  createdAt: number
 }
 
 /** Payload for creating a new Bot. */
@@ -2810,6 +2919,28 @@ function cleanStringList(value: unknown, max = 100): string[] {
   return out
 }
 
+/** An entry's agent, model and effort, checked; null when it names no agent. */
+export function parseBotChatStart(raw: unknown): BotChatStart | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (!isAgentId(o.agentId)) return null
+  const text = (value: unknown) =>
+    typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : null
+  return { agentId: o.agentId, model: text(o.model), effort: text(o.effort) }
+}
+
+/** An entry's project, checked; null when it names none. */
+export function parseBotChannelProject(raw: unknown): BotChannelProject | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.path !== 'string' || !o.path.trim() || o.path.length > 4096) return null
+  if (o.hostId !== null && (typeof o.hostId !== 'string' || !o.hostId || o.hostId.length > 128)) {
+    return null
+  }
+  const name = typeof o.name === 'string' && o.name.trim() ? o.name.trim().slice(0, 200) : o.path
+  return { hostId: o.hostId, path: o.path, name }
+}
+
 /** Normalizes per-Bot plugin channel bindings (`Record<channelKey, BotChannelBinding>`). */
 export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
@@ -2819,12 +2950,22 @@ export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
     const o = entry as Record<string, unknown>
     const binding: BotChannelBinding = { enabled: o.enabled === true }
-    if (isBotChannelReplyMode(o.replyMode)) binding.replyMode = o.replyMode
+    if (isBotChannelReplySend(o.replyMode)) binding.replyMode = o.replyMode
+    // Before group replies could wait for the owner, `summary` and `full` meant sent at that length.
+    else if (isBotChannelReplyLength(o.replyMode)) {
+      binding.replyMode = 'auto'
+      binding.replyLength = o.replyMode
+    }
+    if (isBotChannelReplyLength(o.replyLength)) binding.replyLength = o.replyLength
     const scope = cleanStringList(o.scope, 200)
     if (scope.length > 0) binding.scope = scope
     if (o.maxLevel === 'read' || o.maxLevel === 'write' || o.maxLevel === 'commands') {
       binding.maxLevel = o.maxLevel
     }
+    const start = parseBotChatStart(o.start)
+    if (start) binding.start = start
+    const project = parseBotChannelProject(o.project)
+    if (project) binding.project = project
     result[key] = binding
   }
   return result

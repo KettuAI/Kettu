@@ -5514,7 +5514,7 @@ describe('Bot folder work restart and dropped report guards (#3753)', () => {
       agentId: 'claude-code',
       grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
       channels: {
-        'plugin:chat:main': { enabled: true, replyMode: 'summary' },
+        'plugin:chat:main': { enabled: true, replyMode: 'auto', replyLength: 'summary' },
       },
     })
     await first.sendMain({ botId: bot.id, text: 'Standing by' })

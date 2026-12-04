@@ -97,13 +97,13 @@ describe('Plugin-driven BotChannelManager', () => {
     bots = [
       makeBot('bot-dev', 'dev', {
         channels: {
-          [tg.channelKey]: { enabled: true, replyMode: 'summary' },
+          [tg.channelKey]: { enabled: true, replyLength: 'summary' },
           [gh.channelKey]: { enabled: true, replyMode: 'review_first', scope: ['KettuAI/Kettu'] },
         },
       }),
       makeBot('bot-rev', 'reviewer', {
         channels: {
-          [tg.channelKey]: { enabled: true, replyMode: 'full' },
+          [tg.channelKey]: { enabled: true, replyLength: 'full' },
           [gh.channelKey]: { enabled: true, replyMode: 'auto' },
         },
       }),

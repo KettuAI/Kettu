@@ -3654,7 +3654,8 @@ describe('worktree requests', () => {
       channelKey,
       binding: {
         enabled: true,
-        replyMode: 'summary',
+        replyMode: 'auto',
+        replyLength: 'summary',
         scope: ['owner/repo'],
         maxLevel: 'commands',
       },

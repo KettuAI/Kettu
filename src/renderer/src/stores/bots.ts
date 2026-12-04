@@ -20,7 +20,7 @@ import {
   normalizeBotLimits,
   type BotAvatar,
   type BotAvatarMimeType,
-  type BotChannelBinding,
+  type BotChannelBindingPatch,
   type BotChannelConfig,
   type BotChannelView,
   type BotChanges,
@@ -244,11 +244,23 @@ interface BotsStore {
   detachSession(sessionId: string): Promise<boolean>
   copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
-  bindChannel(
+  bindChannel(botId: string, channelKey: string, binding: BotChannelBindingPatch): Promise<BotView>
+  /** Sends a group reply kept for the owner, with their own copy when given, or keeps it in Kettu. */
+  answerChannelReply(
+    botId: string,
+    replyId: string,
+    action: 'send' | 'keep',
+    text?: string,
+  ): Promise<BotView>
+  /** Lets a group that asked into a Bot's own bot, or keeps it out. */
+  answerChannelGroup(
     botId: string,
     channelKey: string,
-    binding: Partial<BotChannelBinding>,
-  ): Promise<BotView>
+    chatId: string,
+    join: boolean,
+  ): Promise<void>
+  /** Takes a group off a Bot's own bot; a later mention there asks again. */
+  removeChannelGroup(botId: string, channelKey: string, chatId: string): Promise<void>
   /** Tests a Bot's own connection on a channel, on the Bot's home host. */
   testChannel(
     channelKey: string,
@@ -865,6 +877,25 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const bot = await host('bots.channelBind', { botId, channelKey, binding })
     get().receiveBot(bot)
     return bot
+  },
+
+  async answerChannelReply(botId, replyId, action, text) {
+    const bot = await host('bots.channelReplyAnswer', {
+      botId,
+      replyId,
+      action,
+      ...(text !== undefined ? { text } : {}),
+    })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async answerChannelGroup(botId, channelKey, chatId, join) {
+    await host('bots.channelGroupAnswer', { botId, channelKey, chatId, join })
+  },
+
+  async removeChannelGroup(botId, channelKey, chatId) {
+    await host('bots.channelGroupRemove', { botId, channelKey, chatId })
   },
 
   async testChannel(channelKey, botId) {

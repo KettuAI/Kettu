@@ -2,6 +2,7 @@
 // says: Kettu keeps it apart from the thread, so a thread rebuilt from that history gets it back.
 
 import {
+  parseFromChannel,
   parseFromSession,
   stripLegacyBotContext,
   type ThreadEntry,
@@ -10,8 +11,8 @@ import {
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
-/** Another session, a paired device, a card's answer or Kettu itself. */
-export type MessageOrigin = Pick<UserEntry, 'from' | 'device' | 'approval' | 'kettu'>
+/** Another session, a paired device, a card's answer, Kettu itself or a Bot's chat channel. */
+export type MessageOrigin = Pick<UserEntry, 'from' | 'device' | 'approval' | 'kettu' | 'channel'>
 
 /** A message Kettu marked, as its store keeps it: the text it was sent with and its origin. */
 export interface StoredOrigin {
@@ -23,11 +24,13 @@ export interface StoredOrigin {
 export function originOf(entry: ThreadEntry | undefined): MessageOrigin | null {
   if (entry?.kind !== 'user') return null
   const from = entry.from ? parseFromSession(entry.from) : undefined
+  const channel = entry.channel ? parseFromChannel(entry.channel) : undefined
   const origin: MessageOrigin = {
     ...(from ? { from } : {}),
     ...(entry.device ? { device: entry.device } : {}),
     ...(entry.approval ? { approval: entry.approval } : {}),
     ...(entry.kettu ? { kettu: entry.kettu } : {}),
+    ...(channel ? { channel } : {}),
   }
   return Object.keys(origin).length > 0 ? origin : null
 }

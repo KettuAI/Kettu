@@ -1,11 +1,13 @@
 // A Bot's chat channels in Manage > Entries: a row for each channel it uses, the menu that connects
 // another, and a channel's own page with the Bot's own bot or app, the pairing code and the
-// accounts that count as the owner. Groups, reply modes and the agent a chat starts on come later.
+// accounts that count as the owner, then what happens to a message: its chat, the agent a new chat
+// starts on, the groups taken and how replies go back.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
+  Cancel01Icon,
   Copy01Icon,
   Plug01Icon,
   RefreshIcon,
@@ -16,10 +18,13 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
   botChannelConnection,
+  botChats,
   channelModeOf,
   formatChannelHowToAsk,
-  type BotChannelBinding,
+  type BotChannelBindingPatch,
   type BotChannelConnectionView,
+  type BotChannelProject,
+  type BotChat,
   type BotChannelView,
   type BotGrantLevel,
   type BotPairingCode,
@@ -37,12 +42,15 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { toast } from '@renderer/components/ui/toast'
 import { openPlugin } from '@renderer/features/marketplace/plugin-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
   DangerButton,
+  IconAction,
   SetButton,
   SettingSelect,
   SettingSwitch,
@@ -57,12 +65,16 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
-import { countdown, monthDay } from '@renderer/lib/format'
+import { countdown, mediumAgo, monthDay } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { useNow } from '@renderer/lib/use-now'
+import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openMarketplace } from '@renderer/stores/view'
+import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
 
 const LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
@@ -197,7 +209,7 @@ export function ChannelEntryRows({
   const { t, title, shown } = useWords()
   const channels = useBotChannels(bot.id)
   const bindChannel = useBotsStore((s) => s.bindChannel)
-  const bind = (channel: BotChannelView, binding: Partial<BotChannelBinding>) =>
+  const bind = (channel: BotChannelView, binding: BotChannelBindingPatch) =>
     void bindChannel(bot.id, channel.channelKey, binding).catch(warn)
 
   return (
@@ -609,6 +621,8 @@ export function ChannelEntryPage({
         )}
 
         {conn && pairs && <OwnerSection bot={bot} channel={channel} conn={conn} />}
+
+        {conn && <ChannelChatSections bot={bot} channel={channel} />}
 
         {conn && (
           <Section label={t('channel.leaveTitle')}>
@@ -1026,5 +1040,362 @@ function CredentialsDialog({
         </SetButton>
       </SettingsDialogFooter>
     </SettingsDialogContent>
+  )
+}
+
+/** A row of words and a control, without a leading icon. */
+function PlainRow({
+  name,
+  line,
+  lead,
+  children,
+}: {
+  name: ReactNode
+  line?: ReactNode
+  lead?: ReactNode
+  children?: ReactNode
+}) {
+  return (
+    <div className="k-row">
+      <div className={lead ? 'ui-sg-row kbg-row' : 'ui-sg-row'}>
+        {lead && (
+          <span className="kbg-row__lead" aria-hidden>
+            {lead}
+          </span>
+        )}
+        <span className="ui-sg-label">
+          <b>{name}</b>
+          {line && <small title={typeof line === 'string' ? line : undefined}>{line}</small>}
+        </span>
+        {children && <span className="ui-sg-control">{children}</span>}
+      </div>
+    </div>
+  )
+}
+
+function Fact({ children }: { children: ReactNode }) {
+  return <span className="text-control text-secondary">{children}</span>
+}
+
+const REPLY_SENDS = ['review_first', 'auto', 'kettu_only'] as const
+const REPLY_HINTS = {
+  review_first: ['channel.reviewFirst', 'channel.reviewFirstHint'],
+  auto: ['channel.autoReply', 'channel.autoReplyHint'],
+  kettu_only: ['channel.kettuOnly', 'channel.kettuOnlyHint'],
+} as const
+
+/**
+ * What happens to a message once it comes: the chat it goes into, the agent and model a new chat
+ * starts on, the groups taken, where a group's chat works and how far, and how replies go back.
+ */
+function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChannelView }) {
+  const { t, title } = useWords()
+  const bindChannel = useBotsStore((s) => s.bindChannel)
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const binding = bot.channels?.[channel.channelKey]
+  const name = title(channel)
+  const { direct, group } = channel.capabilities
+  const bind = (patch: BotChannelBindingPatch) =>
+    void bindChannel(bot.id, channel.channelKey, patch).catch(warn)
+  const start = binding?.start
+  const directChat = botChats(bot).find(
+    (chat) =>
+      chat.kind === 'channel' &&
+      !chat.archived &&
+      chat.channel?.channelKey === channel.channelKey &&
+      chat.channel.direct === true,
+  )
+
+  const picker = (
+    <span className="kbm-pair">
+      {start?.agentId && (
+        <SetButton onClick={() => bind({ start: null })}>{t('channel.useBot')}</SetButton>
+      )}
+      <AgentModelPicker
+        hostId={home}
+        owner={bot.name}
+        value={
+          start?.agentId
+            ? { agentId: start.agentId, model: start.model ?? null, effort: start.effort ?? null }
+            : { agentId: bot.agentId, model: bot.model, effort: bot.effort }
+        }
+        onChange={(next) => bind({ start: next })}
+        side="bottom"
+        align="end"
+      />
+    </span>
+  )
+  const pickerLine = (hint: string) =>
+    start?.agentId ? hint : `${t('channel.sameAsBot')} · ${hint}`
+
+  return (
+    <>
+      {direct && (
+        <Section label={t('channel.afterTitle')}>
+          <PlainRow
+            name={t('channel.whichChat')}
+            line={t('channel.whichChatHint', { channel: name, name: bot.name })}
+          >
+            <Fact>{directChat?.title || t('channel.privateChat', { channel: name })}</Fact>
+          </PlainRow>
+          {!group && (
+            <PlainRow name={t('channel.agentModel')} line={pickerLine(t('channel.agentModelHint'))}>
+              {picker}
+            </PlainRow>
+          )}
+          <PlainRow name={t('channel.replyTo')} line={t('channel.replyToHint')}>
+            <Fact>{t('channel.replyToValue', { channel: name })}</Fact>
+          </PlainRow>
+          <PlainRow name={t('channel.level')} line={t('channel.levelOwnerHint')}>
+            <Fact>{t('channel.levelOwner')}</Fact>
+          </PlainRow>
+        </Section>
+      )}
+      {group && (
+        <>
+          <Section label={t('channel.agentTitle')}>
+            <PlainRow
+              name={direct ? t('channel.newChatsUse') : t('channel.newGroupsUse')}
+              line={pickerLine(t('channel.newGroupsHint', { name: bot.name }))}
+            >
+              {picker}
+            </PlainRow>
+          </Section>
+          <GroupsSection bot={bot} channel={channel} />
+          <Section label={t('channel.whereTitle')} foot={t('channel.whereFoot')}>
+            <PlainRow
+              name={t('channel.project')}
+              line={t('channel.projectHint', { name: bot.name })}
+            >
+              <SettingSelect
+                label={t('channel.project')}
+                value={binding?.project ? projectKey(binding.project) : ''}
+                className="kbm-select"
+                options={[
+                  { value: '', label: t('channel.projectNone', { name: bot.name }) },
+                  ...grantedProjects(bot, binding?.project).map((project) => ({
+                    value: projectKey(project),
+                    label: project.name,
+                  })),
+                ]}
+                onChange={(value) =>
+                  bind({
+                    project:
+                      grantedProjects(bot, binding?.project).find(
+                        (project) => projectKey(project) === value,
+                      ) ?? null,
+                  })
+                }
+              />
+            </PlainRow>
+            <PlainRow name={t('channel.ceiling')} line={t('channel.ceilingHint')}>
+              <SettingSelect
+                label={t('channel.ceiling')}
+                value={binding?.maxLevel ?? 'read'}
+                className="kbm-select"
+                options={LEVELS.map((value) => ({
+                  value,
+                  label: t(`manage.channelMax.${value}`),
+                }))}
+                onChange={(maxLevel) => bind({ maxLevel })}
+              />
+            </PlainRow>
+          </Section>
+          <section aria-label={t('channel.replyTitle')} className="k-group">
+            <GroupLabel group={{ id: 'reply', label: t('channel.replyTitle') }} />
+            <RowGroup>
+              <RadioGroup
+                aria-label={t('channel.replyTitle')}
+                value={binding?.replyMode ?? 'review_first'}
+                onValueChange={(next) => {
+                  if (REPLY_SENDS.includes(next as (typeof REPLY_SENDS)[number])) {
+                    bind({ replyMode: next as (typeof REPLY_SENDS)[number] })
+                  }
+                }}
+                className="gap-0"
+              >
+                {REPLY_SENDS.map((mode) => (
+                  <label key={mode} className="k-row cursor-pointer">
+                    <div className="ui-sg-row kbg-row">
+                      <span className="kbg-row__lead">
+                        <RadioGroupItem value={mode} />
+                      </span>
+                      <span className="ui-sg-label">
+                        <b>
+                          {t(REPLY_HINTS[mode][0])}
+                          {mode === 'review_first' && (
+                            <span className="ml-1.5 rounded-sm bg-(--bg-subtle) px-1 text-caption font-normal text-tertiary">
+                              {t('channel.recommended')}
+                            </span>
+                          )}
+                        </b>
+                        <small>{t(REPLY_HINTS[mode][1])}</small>
+                      </span>
+                    </div>
+                  </label>
+                ))}
+              </RadioGroup>
+              <PlainRow name={t('channel.replyLength')} line={t('channel.replyLengthHint')}>
+                <SettingSelect
+                  label={t('channel.replyLength')}
+                  value={binding?.replyLength ?? 'summary'}
+                  className="kbm-select"
+                  options={(['summary', 'full'] as const).map((value) => ({
+                    value,
+                    label: t(`channel.lengths.${value}`),
+                  }))}
+                  onChange={(replyLength) => bind({ replyLength })}
+                />
+              </PlainRow>
+            </RowGroup>
+          </section>
+        </>
+      )}
+    </>
+  )
+}
+
+function projectKey(project: BotChannelProject): string {
+  return `${project.hostId ?? ''}\n${project.path}`
+}
+
+/** The projects the Bot is granted, the entry's own first even when its grant is gone. */
+function grantedProjects(
+  bot: BotView,
+  current: BotChannelProject | undefined,
+): BotChannelProject[] {
+  const out: BotChannelProject[] = current ? [current] : []
+  for (const grant of bot.grants) {
+    if (grant.kind !== 'project') continue
+    const project: BotChannelProject = {
+      hostId: grant.hostId,
+      path: grant.path,
+      name: grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path,
+    }
+    if (!out.some((item) => projectKey(item) === projectKey(project))) out.push(project)
+  }
+  return out
+}
+
+/**
+ * The groups the Bot's own bot was mentioned in: each joined one with its chat, the ones asking to
+ * be let in, and the ones declined.
+ */
+function GroupsSection({ bot, channel }: { bot: BotView; channel: BotChannelView }) {
+  const { t } = useWords()
+  const answer = useBotsStore((s) => s.answerChannelGroup)
+  const remove = useBotsStore((s) => s.removeChannelGroup)
+  const showChat = useBotsStore((s) => s.showChat)
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const summaries = useSessionsStore((s) => s.byId)
+  const now = useNow()
+  const groups = [...(botChannelConnection(channel, bot.id)?.groups ?? [])].sort(
+    (a, b) => (b.lastAt ?? b.at) - (a.lastAt ?? a.at),
+  )
+  const act = (run: () => Promise<unknown>) => void run().catch(warn)
+  return (
+    <Section label={t('channel.groupsTitle')} foot={t('channel.groupsFoot', { name: bot.name })}>
+      {groups.length === 0 && (
+        <div className="k-row">
+          <EmptyRow
+            title={t('channel.groupsEmpty')}
+            hint={t('channel.groupsEmptyHint', { name: bot.name })}
+          />
+        </div>
+      )}
+      {groups.map((group) => {
+        const chat = botChannelChatOf(bot, channel.channelKey, group.chatId)
+        const summary = chat?.sessionId ? summaries[chat.sessionId] : undefined
+        const line =
+          group.state === 'asking'
+            ? t('channel.groupAsking', { text: group.ask?.text ?? '' })
+            : group.state === 'declined'
+              ? t('channel.groupDeclined', { name: bot.name })
+              : chat
+                ? t('channel.groupLine', {
+                    name: bot.name,
+                    when: mediumAgo(group.lastAt ?? group.at, now),
+                  })
+                : t('channel.groupNoChat')
+        const removeButton = (
+          <IconAction
+            label={t('channel.remove', { group: group.title })}
+            icon={Cancel01Icon}
+            onClick={() => act(() => remove(bot.id, channel.channelKey, group.chatId))}
+          />
+        )
+        return (
+          <LeadRow
+            key={group.chatId}
+            lead={<ChannelIcon channel={channel} size={16} />}
+            name={group.title}
+            line={line}
+          >
+            <span className="kbm-pair">
+              {group.state === 'asking' ? (
+                <>
+                  <SetButton
+                    onClick={() =>
+                      act(() => answer(bot.id, channel.channelKey, group.chatId, false))
+                    }
+                  >
+                    {t('channel.decline')}
+                  </SetButton>
+                  <SetButton
+                    variant="primary"
+                    onClick={() =>
+                      act(() => answer(bot.id, channel.channelKey, group.chatId, true))
+                    }
+                  >
+                    {t('channel.join')}
+                  </SetButton>
+                </>
+              ) : group.state === 'declined' ? (
+                <>
+                  <SetButton
+                    onClick={() =>
+                      act(() => answer(bot.id, channel.channelKey, group.chatId, true))
+                    }
+                  >
+                    {t('channel.join')}
+                  </SetButton>
+                  {removeButton}
+                </>
+              ) : (
+                <>
+                  {summary && (
+                    <span className="flex items-center gap-1.5 text-control text-secondary">
+                      <AgentMark agent={summary.agentId} size={14} hostId={home} />
+                      {agentName(summary.agentId, home)}
+                    </span>
+                  )}
+                  {chat && (
+                    <SetButton
+                      onClick={() => {
+                        closeBotManage()
+                        showChat(bot.id, chat.id)
+                      }}
+                    >
+                      {t('channel.openChat')}
+                    </SetButton>
+                  )}
+                  {removeButton}
+                </>
+              )}
+            </span>
+          </LeadRow>
+        )
+      })}
+    </Section>
+  )
+}
+
+function botChannelChatOf(bot: BotView, channelKey: string, chatId: string): BotChat | undefined {
+  return botChats(bot).find(
+    (chat) =>
+      chat.kind === 'channel' &&
+      !chat.archived &&
+      chat.channel?.channelKey === channelKey &&
+      chat.channel.chatId === chatId,
   )
 }
