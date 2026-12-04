@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -31,6 +32,12 @@ import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { notePanel } from '@renderer/stores/files'
 import { useProjectsStore } from '@renderer/stores/projects'
+import {
+  PreviewFloatingChatContext,
+  resolvePreviewChatSession,
+  usePreviewChatStore,
+} from '@renderer/stores/preview-chat'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   createTerminal,
   finishTerminalLoad,
@@ -66,6 +73,11 @@ import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
 const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
 const DocPane = lazy(() => import('@renderer/features/files/doc-pane'))
+const PreviewFloatingChat = lazy(() =>
+  import('@renderer/features/files/preview-floating-chat').then((module) => ({
+    default: module.PreviewFloatingChat,
+  })),
+)
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const DevicesPane = lazy(() => import('@renderer/features/devices/devices-pane'))
 const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pane'))
@@ -220,6 +232,7 @@ export function SidePanelArea({
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
   const sidePanelBox = useRef<HTMLDivElement>(null)
+  const paneShellRef = useRef<HTMLDivElement>(null)
   const mainColRef = useRef<HTMLDivElement>(null)
   const [mainCol, setMainCol] = useState<HTMLDivElement | null>(null)
   const setMainColElement = useCallback((node: HTMLDivElement | null) => {
@@ -230,6 +243,23 @@ export function SidePanelArea({
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
   const [folded, setFolded] = useState(false)
+  const floatingChatSessionId = resolvePreviewChatSession(panel, held, maximized || folded)
+  const floatingChatSessionExists = useSessionsStore((s) =>
+    floatingChatSessionId ? !!s.byId[floatingChatSessionId] : false,
+  )
+  const floatingChatActive =
+    !!floatingChatSessionId && floatingChatSessionExists && glide !== 'close'
+  const floatingChatMode = usePreviewChatStore((s) =>
+    panel ? (s.modeByPanel[panel] ?? 'collapsed') : 'collapsed',
+  )
+  const floatingChatHost = useMemo(
+    () => ({
+      active: floatingChatActive,
+      panel: floatingChatActive ? panel : null,
+      sessionId: floatingChatActive ? floatingChatSessionId : null,
+    }),
+    [floatingChatActive, panel, floatingChatSessionId],
+  )
   const overlayGlide = maximized || compactPane || folded || (glide === 'close' && wasMaximized)
   const interruptedTx = useRef<number | null>(null)
   useLayoutEffect(() => {
@@ -437,62 +467,75 @@ export function SidePanelArea({
           >
             {panel && (
               <LinkSessionContext value={panelSession(panel)}>
-                <div
-                  data-side-panel={panel}
-                  data-pane={held}
-                  data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
-                  className={cn('kp-pane', SHEET)}
-                >
-                  <SurfaceTabs panel={panel} projectPath={projectPath} maximized={maximized} />
-                  {held === 'terminal' ? (
-                    <TerminalPanel projectPath={projectPath} panel={panel} />
-                  ) : (
-                    <Suspense fallback={<div className="min-h-0 flex-1" />}>
-                      {held === 'files' || held === 'file' ? (
-                        <FilesPanel projectPath={projectPath} panel={panel} />
-                      ) : held === 'diff' ? (
-                        <DocPane projectPath={projectPath} panel={panel} />
-                      ) : held === 'git' ? (
-                        <GitPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'gitGraph' ? (
-                        <BranchGraphPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'browser' ? (
-                        <BrowserPane panel={panel} maximized={maximized} />
-                      ) : held === 'devices' ? (
-                        <DevicesPane panel={panel} />
-                      ) : held === 'surfaces' ? (
-                        <SurfacesPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'computer' ? (
-                        <ComputerPane panel={panel} />
-                      ) : held === 'requests' ? (
-                        <RequestsPane key={panel} panel={panel} />
-                      ) : held === 'board' ? (
-                        <BoardPane sessionId={panel} />
-                      ) : held === 'sideChat' ? (
-                        <SideChatPane key={panel} sessionId={panel} />
-                      ) : held === 'artifacts' ? (
-                        <ArtifactsListPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'plugin' ? (
-                        <PluginPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'botWork' ? (
-                        <BotWorkPane panel={panel} />
-                      ) : held === 'botMemory' ? (
-                        <BotMemoryPane key={panel} panel={panel} />
-                      ) : (
-                        artifactId && (
-                          <ArtifactViewer
-                            key={artifactId}
-                            where="panel"
-                            projectPath={projectPath}
-                            panel={panel}
-                            id={artifactId}
-                            maximized={maximized}
-                          />
-                        )
-                      )}
-                    </Suspense>
-                  )}
-                </div>
+                <PreviewFloatingChatContext value={floatingChatHost}>
+                  <div
+                    ref={paneShellRef}
+                    data-side-panel={panel}
+                    data-pane={held}
+                    data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
+                    data-floating-chat={floatingChatActive ? floatingChatMode : undefined}
+                    className={cn('kp-pane', SHEET)}
+                  >
+                    <SurfaceTabs panel={panel} projectPath={projectPath} maximized={maximized} />
+                    {held === 'terminal' ? (
+                      <TerminalPanel projectPath={projectPath} panel={panel} />
+                    ) : (
+                      <Suspense fallback={<div className="min-h-0 flex-1" />}>
+                        {held === 'files' || held === 'file' ? (
+                          <FilesPanel projectPath={projectPath} panel={panel} />
+                        ) : held === 'diff' ? (
+                          <DocPane projectPath={projectPath} panel={panel} />
+                        ) : held === 'git' ? (
+                          <GitPane panel={panel} projectPath={projectPath} />
+                        ) : held === 'gitGraph' ? (
+                          <BranchGraphPane panel={panel} projectPath={projectPath} />
+                        ) : held === 'browser' ? (
+                          <BrowserPane panel={panel} maximized={maximized} />
+                        ) : held === 'devices' ? (
+                          <DevicesPane panel={panel} />
+                        ) : held === 'surfaces' ? (
+                          <SurfacesPane panel={panel} projectPath={projectPath} />
+                        ) : held === 'computer' ? (
+                          <ComputerPane panel={panel} />
+                        ) : held === 'requests' ? (
+                          <RequestsPane key={panel} panel={panel} />
+                        ) : held === 'board' ? (
+                          <BoardPane sessionId={panel} />
+                        ) : held === 'sideChat' ? (
+                          <SideChatPane key={panel} sessionId={panel} />
+                        ) : held === 'artifacts' ? (
+                          <ArtifactsListPane panel={panel} projectPath={projectPath} />
+                        ) : held === 'plugin' ? (
+                          <PluginPane panel={panel} projectPath={projectPath} />
+                        ) : held === 'botWork' ? (
+                          <BotWorkPane panel={panel} />
+                        ) : held === 'botMemory' ? (
+                          <BotMemoryPane key={panel} panel={panel} />
+                        ) : (
+                          artifactId && (
+                            <ArtifactViewer
+                              key={artifactId}
+                              where="panel"
+                              projectPath={projectPath}
+                              panel={panel}
+                              id={artifactId}
+                              maximized={maximized}
+                            />
+                          )
+                        )}
+                      </Suspense>
+                    )}
+                    {floatingChatActive && floatingChatSessionId && (
+                      <Suspense fallback={null}>
+                        <PreviewFloatingChat
+                          panel={panel}
+                          sessionId={floatingChatSessionId}
+                          paneRef={paneShellRef}
+                        />
+                      </Suspense>
+                    )}
+                  </div>
+                </PreviewFloatingChatContext>
               </LinkSessionContext>
             )}
           </ResizablePanel>
