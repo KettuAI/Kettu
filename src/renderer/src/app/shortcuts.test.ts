@@ -762,4 +762,50 @@ describe('useKeyboardShortcuts Mod+P routing for the Files workspace', () => {
     expect(linuxDt.defaultPrevented).toBe(true)
     expect(harness.events).toEqual([{ kind: 'toggle-browser-devtools' }])
   })
+
+  it('routes Ctrl+` to the focused pane or active retained side panel and Mod+P to a retained Files panel', async () => {
+    harness = await mountShortcuts('darwin')
+    const { allPanes, openBeside } = await import('@renderer/features/split/layout')
+    const { focusPane, restoreLayout, toggleSidePane } = await import('@renderer/stores/view')
+
+    const split = openBeside(
+      harness.createLayout({ kind: 'session', sessionId: 'sess-1', projectPath: '/workspace' }),
+      { kind: 'session', sessionId: 'sess-2', projectPath: '/workspace-2' },
+      'right',
+      { width: 1400, height: 900 },
+    )!
+    const [pane1, pane2] = allPanes(split).map((pane) => pane.id) as [string, string]
+    restoreLayout({ ...split, focus: pane1 })
+    toggleSidePane('sess-1', 'files', true)
+    focusPane(pane2)
+
+    // Mod+P targets the retained Files workspace of sess-1 even while sess-2 is focused.
+    harness.doc.activeElement = harness.doc.body
+    const cmdP = harness.dispatchKey(makeKeyEvent({ key: 'p', metaKey: true }))
+    expect(cmdP.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([{ kind: 'focus-files-search', panel: 'sess-1' }])
+
+    // Ctrl+Shift+` outside the side panel creates a terminal for focused sess-2.
+    harness.events.length = 0
+    const newTermFocused = harness.dispatchKey(
+      makeKeyEvent({ key: '~', code: 'Backquote', ctrlKey: true, shiftKey: true }),
+    )
+    expect(newTermFocused.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([{ kind: 'new-terminal', panel: 'sess-2' }])
+
+    // Ctrl+Shift+` while focus is inside the retained side panel targets sess-1.
+    harness.events.length = 0
+    const sidePanelEl = harness.doc.createElement('div')
+    sidePanelEl.setAttribute('data-side-panel', 'sess-1')
+    const termInput = harness.doc.createElement('textarea')
+    sidePanelEl.appendChild(termInput)
+    harness.doc.body.appendChild(sidePanelEl)
+    harness.doc.activeElement = termInput
+
+    const newTermRetained = harness.dispatchKey(
+      makeKeyEvent({ key: '~', code: 'Backquote', ctrlKey: true, shiftKey: true }),
+    )
+    expect(newTermRetained.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([{ kind: 'new-terminal', panel: 'sess-1' }])
+  })
 })
