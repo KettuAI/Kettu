@@ -77,7 +77,7 @@ export function MemoryEntryPage({ item }: { item: string }) {
     return (
       <Page item={item} scope={parsed.scope}>
         <div className="k-mem__pending" aria-busy="true">
-          <Skel width={320} className="k-mem__skel-title" />
+          <Skel width={320} className="h-5.5" />
           <Skel width="60%" />
           <div className="k-mem__body">
             <Skel width="90%" />

@@ -6,8 +6,8 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, Pill, SetButton, Spin } from './controls'
-import { EmptyCard, ItemLine, Notice, Thing } from './rows'
+import { ControlError, Pill, SetButton } from './controls'
+import { EmptyCard, ItemLine, Notice, PendingCard, Thing } from './rows'
 
 /** An artifact the user allowed something: what, and Revoke, which takes all of it back. */
 export function ConsentRow({ row, where }: { row: ArtifactConsentRow; where: string }) {
@@ -64,12 +64,7 @@ export function ConsentsState({
 }) {
   const { t } = useTranslation('settings')
   if (state === 'loading') {
-    return (
-      <div className="k-loading">
-        <Spin />
-        {t('artifacts.loading')}
-      </div>
-    )
+    return <PendingCard label={t('artifacts.loading')} />
   }
   if (state === 'failed') {
     return (

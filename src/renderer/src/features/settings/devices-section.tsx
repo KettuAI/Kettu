@@ -6,6 +6,7 @@ import { loadDevices } from '@renderer/stores/devices'
 import { useViewStore } from '@renderer/stores/view'
 import { AllowedDeviceRow } from './devices-parts'
 import type { RowDef, SectionDef } from './model'
+import { PendingItemRow } from './rows'
 
 /**
  * The devices agents may always use on this host, read each time the page shows; removing one
@@ -51,11 +52,12 @@ export function useDevicesSection(): SectionDef {
       searchOnly: !!ids?.length,
       group,
       layout: 'custom',
-      render: () => (
-        <p className="ui-ss-empty">
-          {error ?? (ids === null ? t('devices.allowed.loading') : t('devices.allowed.none'))}
-        </p>
-      ),
+      render: () =>
+        !error && ids === null ? (
+          <PendingItemRow label={t('devices.allowed.loading')} />
+        ) : (
+          <p className="ui-ss-empty">{error ?? t('devices.allowed.none')}</p>
+        ),
     },
     ...(ids ?? []).map((deviceId): RowDef => ({
       id: `device-${deviceId}`,

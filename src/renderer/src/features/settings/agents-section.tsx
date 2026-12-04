@@ -118,6 +118,7 @@ import {
   ControlError,
   DangerButton,
   IconAction,
+  LoadingDots,
   PathText,
   Pill,
   Segmented,
@@ -126,7 +127,6 @@ import {
   SettingSelect,
   SettingSwitch,
   Skel,
-  Spin,
 } from './controls'
 import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin, requestAgyLoginDialog } from './antigravity-login-state'
@@ -845,7 +845,7 @@ function AddAgentDialog({
                         >
                           <div className="k-agy-slot__lead">
                             {probingFolder ? (
-                              <Spin />
+                              <LoadingDots decorative className="size-3.5" />
                             ) : folderProbe?.usable ? (
                               <Icon icon={CheckmarkCircle02Icon} size={15} />
                             ) : (
@@ -911,7 +911,7 @@ function AddAgentDialog({
                                 {t('agents.antigravity.sourceKeychainShort')}
                               </span>
                               {probingKeychain ? (
-                                <Spin />
+                                <LoadingDots decorative className="size-3" />
                               ) : keychainProbe?.available ? (
                                 <span className="k-agy-tag" data-tone="ok">
                                   {t('agents.antigravity.sourceAvailable')}
@@ -2106,7 +2106,7 @@ function StartModeRow({ status }: { status: AgentStatus }) {
     <RowShell id="start-mode">
       <RowLine text={<RowText name={name} description={description} />}>
         {view.state === 'loading' ? (
-          <Skel width={210} className="k-skel--field" />
+          <Skel width={210} shape="field" />
         ) : (
           <SettingSelect
             label={name}

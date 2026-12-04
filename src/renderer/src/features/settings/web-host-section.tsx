@@ -13,12 +13,11 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage } from '@renderer/lib/host'
 import { isRelayPage } from '@renderer/lib/platform'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
-import { CONFIRM, ControlError, DangerButton, SetButton, SetInput, Spin } from './controls'
+import { CONFIRM, ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
 import { LoadColumns } from './host-load'
 import { webHostLine } from './host-text'
 import { HostState, OtherAccountHosts } from './hosts-section'
@@ -137,7 +136,7 @@ export function BrowserNameField() {
   }
   return (
     <>
-      {sent !== null && <Spin />}
+      {sent !== null && <LoadingDots className="size-3" />}
       <SetInput
         aria-label={t('hosts.web.self', { name: host?.name ?? '' })}
         value={draft ?? sent ?? current}
@@ -188,7 +187,7 @@ export function ForgetHost() {
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void run()}>
-              {busy && <Spinner data-icon="inline-start" />}
+              {busy && <LoadingDots decorative className="size-3 text-current" />}
               {t('hosts.web.forget.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -455,7 +455,10 @@ export function SshServersWorkbench() {
       )}
 
       {loading && !loaded ? (
-        <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary">
+        <div
+          role="status"
+          className="flex items-center justify-center gap-2 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary"
+        >
           <TurnDots phase="working" className="size-3.5" />
           <span>{t('sshServers.loading')}</span>
         </div>

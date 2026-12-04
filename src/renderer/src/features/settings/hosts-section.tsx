@@ -42,7 +42,7 @@ import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { deviceShape } from './remote-text'
 import { ControlError, IconAction, Pill, SetButton, SettingSwitch } from './controls'
-import { GroupNote, ItemLine, ItemRow, Thing } from './rows'
+import { GroupNote, ItemLine, ItemRow, PendingItemRow, Thing } from './rows'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -550,11 +550,7 @@ export function OtherAccountHosts({ count }: { count: number }) {
 
 /** In place of the hosts while the remote host has not reported them. */
 export function HostsLoading() {
-  return (
-    <div className="ui-sg-row">
-      <TurnDots phase="working" className="size-3.5" />
-    </div>
-  )
+  return <PendingItemRow nameWidth={148} detailWidth={96} />
 }
 
 /** Desktop toggle under Settings › Computers to automatically sync connected SSH host daemons. */

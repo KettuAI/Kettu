@@ -34,10 +34,10 @@ import {
   ControlError,
   CopyAction,
   LinkButton,
+  LoadingDots,
   SetButton,
   SettingSelect,
   Skel,
-  Spin,
 } from './controls'
 import { FlashMark, PageHeader, RowText } from './rows'
 import { useApply } from './use-apply'
@@ -93,7 +93,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
                 : t('about.version.line', { version: info.version, system: info.system })}
             </small>
           ) : (
-            <Skel width={176} className="k-about__skel" />
+            <Skel width={176} className="mt-1" />
           )}
         </span>
         <span data-setting-row="github" className="k-row">
@@ -143,7 +143,7 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
     return (
       <div className="k-line">
         <RowText name={t('about.updates.name')} />
-        <Spin />
+        <LoadingDots className="size-3.5" />
       </div>
     )
   }

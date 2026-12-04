@@ -16,7 +16,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitLevel } from '@renderer/lib/plan-limit'
@@ -33,13 +32,13 @@ import {
   ControlError,
   DangerButton,
   LinkButton,
+  LoadingDots,
   Masked,
   Meter,
   Pill,
   SetButton,
-  Skel,
-  Spin,
 } from './controls'
+import { PendingItemRow } from './rows'
 import { subscriptionLabel } from './subscription-label'
 
 type SignedIn = Extract<AccountStatus, { state: 'signed-in' }>
@@ -68,12 +67,7 @@ export function AccountRow() {
   }
 
   let content: ReactNode
-  if (!status)
-    content = (
-      <div className="ui-sg-row">
-        <Skel width="60%" />
-      </div>
-    )
+  if (!status) content = <PendingItemRow nameWidth={140} detailWidth={200} />
   else if (status.state === 'signed-in') {
     content = <SignedInRow status={status} onSignOut={act(signOut)} />
   } else if (status.state === 'signing-in') {
@@ -148,7 +142,7 @@ function SigningInRow({ onCancel }: { onCancel: () => void }) {
   return (
     <RowFrame tile={ACCOUNT_TILE} name={t('account.name')} line={t('account.waitingHint')}>
       <span className="k-end k-muted">
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {t('account.waiting')}
       </span>
       <SetButton variant="ghost" data-account-action="" onClick={onCancel}>
@@ -225,7 +219,7 @@ function SignOutAndClear() {
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void run()}>
-              {busy && <Spinner data-icon="inline-start" />}
+              {busy && <LoadingDots decorative className="size-3 text-current" />}
               {t('account.clear.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
