@@ -6,6 +6,7 @@ import {
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isMultiVendorAgent } from '@shared/agents'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
@@ -264,6 +265,7 @@ export function ModelMenu({
         open={isOpen}
         onOpenChange={changeOpen}
         triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
+        hideTriggerGlyph={isMultiVendorAgent(agentId)}
         triggerLabel={outOfCredit ? t('controls.modelOutOfCredit') : undefined}
         labels={{
           model: t('controls.model'),
