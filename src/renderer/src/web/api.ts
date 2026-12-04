@@ -42,7 +42,12 @@ import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
 import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
-import { relayUrl } from './hosted/config'
+import { HOSTED, accountUrl, relayUrl } from './hosted/config'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+} from '@shared/remote/short-pairing'
 import { downloadFile, mediaRequest, saveMedia, type SaveProgress } from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
 import { playWebNotificationSound } from '@renderer/lib/notification-sound'
@@ -476,6 +481,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
       answerPairing: (codeId, add, name) =>
         done(admin('remote.answerPairing', { codeId, add, name })),
+      createShortCode: (link, expiresAt) =>
+        HOSTED
+          ? createShortPairingCode({ base: accountUrl, link, expiresAt })
+          : Promise.resolve(null),
+      redeemShortCode: (code) =>
+        HOSTED
+          ? redeemShortPairingCode({ base: accountUrl, code })
+          : Promise.resolve({ ok: false, reason: 'unreachable' }),
+      revokeShortCode: (code) =>
+        HOSTED ? revokeShortPairingCode({ base: accountUrl, code }) : Promise.resolve(),
       pendingDiscovery: () => admin('remote.pendingDiscovery'),
       answerDiscovery: (requestId, add, name) =>
         admin('remote.answerDiscovery', { requestId, add, name }),

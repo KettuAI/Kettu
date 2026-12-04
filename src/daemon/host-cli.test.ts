@@ -64,6 +64,10 @@ describe('kettu hosts 参数解析', () => {
     expect(parseCommand(['hosts'])).toEqual({ kind: 'hosts' })
     expect(parseCommand(['hosts', 'discover'])).toEqual({ kind: 'hosts-discover' })
     expect(parseCommand(['hosts', 'add', link])).toEqual({ kind: 'hosts-add', link })
+    expect(parseCommand(['hosts', 'add', 'k7m9p4x2'])).toEqual({
+      kind: 'hosts-add-code',
+      code: 'K7M9-P4X2',
+    })
     expect(parseCommand(['hosts', 'pair', RELAY_ID])).toEqual({
       kind: 'hosts-pair',
       relayId: RELAY_ID,
@@ -144,6 +148,7 @@ describe('control socket 出向主机管理端到端交互', () => {
       'devices.list': stub,
       'devices.remove': stub,
       'requests.get': stub,
+      'requests.subscribe': stub,
       'requests.answer': stub,
       'pair.open': stub,
       'pair.answer': stub,

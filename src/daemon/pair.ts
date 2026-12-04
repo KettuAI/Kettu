@@ -1,9 +1,11 @@
-// `kettu pair`: a pairing code in the terminal, as Add device shows it in the app, with the links
-// a browser opens it with, and the question whether to add the device that used it, with its name
-// to edit.
+// `kettu pair`: unified pairing command in the terminal. Shows a QR code, an 8-character short
+// code, and a copyable link (with browser links when available), while also listening for live
+// same-account discovery requests so a phone tapping Connect under the account can be approved in
+// the same terminal.
 
-import { renderUnicodeCompact } from 'uqr'
 import { platformName } from '@shared/platform'
+import { normalizeDeviceName } from '@shared/remote/device'
+import type { DiscoveryEnd, DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   browserPairingLink,
   hostedPairingLink,
@@ -14,8 +16,10 @@ import {
   type PairingPayload,
   type PairingState,
 } from '@shared/remote/pairing'
-import { normalizeDeviceName } from '@shared/remote/device'
 import type { ControlClient } from './control'
+import { terminalQr } from './qr'
+
+export { terminalQr }
 
 export interface PairTerminal {
   write(text: string): void
@@ -35,6 +39,13 @@ const ENDS: Record<PairingEnd, string> = {
   stopped: 'Remote access stopped, and the code with it.',
 }
 
+const DISCOVERY_ENDS: Record<Exclude<DiscoveryEnd, 'added'>, string> = {
+  rejected: 'turned down',
+  cancelled: 'cancelled on the device',
+  expired: 'expired',
+  stopped: 'remote access stopped',
+}
+
 /** Where a browser on the owner's own computer reaches this one through an SSH forward. */
 export interface SshForward {
   /** The direct port, forwarded to the same port on the owner's computer. */
@@ -50,22 +61,29 @@ export interface PairOptions {
   ownRelayWeb?: string | null
   /** Whether the cleartext LAN HTTP web client is enabled on the direct port. */
   directWeb?: boolean
+  /** Omit the terminal QR code (`kettu pair --link` or `--no-qr`). */
+  noQr?: boolean
+  /** Warning shown before pairing instructions when no relay is configured or signed in. */
+  relayWarning?: string | null
+  /** Also subscribe to live same-account discovery requests so Connect taps can be approved here. */
+  watchDiscovery?: boolean
+  /** Whether this computer is currently reachable through the Kettu account discovery list. */
+  discoverable?: boolean
+  /** Best-effort helper to mint an 8-character short code for the pairing link. */
+  createShortCode?: (link: string, expiresAt: number) => Promise<string | null>
+  /** Best-effort helper to revoke the minted 8-character short code when pairing ends. */
+  revokeShortCode?: (code: string) => Promise<void>
 }
 
 const KINDS: Record<string, string> = {
   ios: 'iOS app',
   android: 'Android app',
+  harmonyos: 'HarmonyOS app',
   desktop: 'Desktop app',
   web: 'Web',
 }
 
-/** The QR code black on white whatever the terminal's colors, so a camera reads it. */
-export function terminalQr(text: string): string {
-  return renderUnicodeCompact(text, { ecc: 'L', border: 2 })
-    .split('\n')
-    .map((line) => `\x1b[30;107m${line}\x1b[0m`)
-    .join('\n')
-}
+const REVOKE_WAIT_MS = 1_500
 
 /** "4:05" */
 function timeLeft(ms: number): string {
@@ -140,6 +158,17 @@ export function deviceLine(device: PairingDevice): string {
     .join(' · ')
 }
 
+function revokeWithCap(
+  revokeShortCode: ((code: string) => Promise<void>) | undefined,
+  code: string | null,
+): Promise<void> {
+  if (!revokeShortCode || !code) return Promise.resolve()
+  return Promise.race([
+    revokeShortCode(code).catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, REVOKE_WAIT_MS)),
+  ])
+}
+
 /**
  * Opens a code on `client` and talks the owner through it. Resolves with the exit code: 0 once a
  * device is added, 1 when the code ends without one, 130 when `signal` aborts.
@@ -148,13 +177,32 @@ export function pairDevice(
   client: ControlClient,
   terminal: PairTerminal,
   signal: AbortSignal,
-  { now = Date.now, ssh = null, ownRelayWeb = null, directWeb = false }: PairOptions = {},
+  {
+    now = Date.now,
+    ssh = null,
+    ownRelayWeb = null,
+    directWeb = false,
+    noQr = false,
+    relayWarning = null,
+    watchDiscovery = false,
+    discoverable = false,
+    createShortCode,
+    revokeShortCode,
+  }: PairOptions = {},
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     let codeId: number | null = null
     let ticker: ReturnType<typeof setInterval> | null = null
     let counting = false
     let settled = false
+    let shortCode: string | null = null
+    let waitingExpiresAt: number | null = null
+    let waitingGeneration = 0
+    let activePrompt: 'none' | 'link' | 'discovery' = 'none'
+    let activeDiscoveryId: number | null = null
+    let approvedDiscovery: { requestId: number; name: string } | null = null
+    const seenDiscovery = new Set<number>()
+    const closedDiscovery = new Set<number>()
 
     const stopCounting = (): void => {
       if (ticker) clearInterval(ticker)
@@ -162,37 +210,11 @@ export function pairDevice(
       if (counting) terminal.write('\r\x1b[2K')
       counting = false
     }
-    const finish = (code: number, line: string): void => {
-      if (settled) return
-      settled = true
-      stopCounting()
-      terminal.write(`${line}\n`)
-      client.close()
-      resolve(code)
-    }
-    const fail = (error: unknown): void => {
-      if (settled) return
-      settled = true
-      stopCounting()
-      client.close()
-      reject(error)
-    }
 
-    const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
-      const payload = parsePairingLink(pairing.link)
-      terminal.write(
-        `${terminalQr(pairing.link)}\n\n` +
-          'Scan it with Kettu on an iPhone or iPad. The same code as a link, which another computer\n' +
-          `pastes in Kettu's Settings › Hosts › Add host…:\n\n  ${pairing.link}\n\n` +
-          (payload ? browserText(payload, ssh, ownRelayWeb, directWeb) : '') +
-          (payload?.relay
-            ? 'It adds one device, which reaches this computer through the relay, or directly on the\n' +
-              'same network, the same VPN or at an address of your own.\n\n'
-            : 'It adds one device, which must reach this computer directly: on the same network, the\n' +
-              'same VPN, or at an address of your own.\n\n'),
-      )
+    const startCountdown = (expiresAt: number): void => {
+      stopCounting()
       const line = (): string =>
-        `Waiting for a device… the code expires in ${timeLeft(pairing.expiresAt - now())}.`
+        `Waiting for a device… the code expires in ${timeLeft(expiresAt - now())}.`
       if (!terminal.live) {
         terminal.write(`${line()}\n`)
         return
@@ -202,10 +224,93 @@ export function pairDevice(
       ticker = setInterval(() => terminal.write(`\r\x1b[2K${line()}`), 1000)
     }
 
-    const confirm = async (
-      device: PairingDevice,
-      verificationCode?: string,
-    ): Promise<void> => {
+    const finish = (code: number, line: string): void => {
+      if (settled) return
+      settled = true
+      waitingGeneration++
+      stopCounting()
+      terminal.write(`${line}\n`)
+      client.close()
+      const toRevoke = shortCode
+      shortCode = null
+      void revokeWithCap(revokeShortCode, toRevoke).finally(() => resolve(code))
+    }
+
+    const fail = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      waitingGeneration++
+      stopCounting()
+      client.close()
+      const toRevoke = shortCode
+      shortCode = null
+      void revokeWithCap(revokeShortCode, toRevoke).finally(() => reject(error))
+    }
+
+    const renderWaiting = (
+      pairing: Extract<PairingState, { state: 'waiting' }>,
+      mintedShortCode: string | null,
+    ): void => {
+      const payload = parsePairingLink(pairing.link)
+      const shortCodeBlock = mintedShortCode
+        ? 'Short pairing code (enter in Kettu on iPhone, iPad, Android, HarmonyOS, or Desktop):\n\n' +
+          `  ${mintedShortCode}\n\n`
+        : ''
+      const appBlock = noQr
+        ? mintedShortCode
+          ? `Or paste this pairing link in Kettu:\n\n  ${pairing.link}\n\n`
+          : `Paste this pairing link in Kettu on your phone or another computer (Settings › Computers › Add computer…):\n\n  ${pairing.link}\n\n`
+        : `${terminalQr(pairing.link)}\n\n` +
+          shortCodeBlock +
+          (mintedShortCode
+            ? 'Scan the QR code with Kettu on iPhone, iPad, Android, or HarmonyOS, enter the short code\n' +
+              `above, or paste this pairing link:\n\n  ${pairing.link}\n\n`
+            : 'Scan it with Kettu on iPhone, iPad, Android, or HarmonyOS. Or paste this link in the app\n' +
+              `or another computer's Settings › Computers › Add computer…:\n\n  ${pairing.link}\n\n`)
+      const discoveryBlock =
+        watchDiscovery && discoverable
+          ? 'If your phone is signed in to the same Kettu account, you can also tap Connect there —\n' +
+            'this terminal will show the 6-digit code and let you approve it here.\n\n'
+          : ''
+      terminal.write(
+        (relayWarning ? `${relayWarning.trimEnd()}\n\n` : '') +
+          (noQr ? shortCodeBlock : '') +
+          appBlock +
+          (payload ? browserText(payload, ssh, ownRelayWeb, directWeb) : '') +
+          (payload?.relay
+            ? 'It adds one device, which reaches this computer through the relay, or directly on the\n' +
+              'same network, the same VPN or at an address of your own.\n\n'
+            : 'It adds one device, which must reach this computer directly: on the same network, the\n' +
+              'same VPN, or at an address of your own.\n\n') +
+          discoveryBlock,
+      )
+      waitingExpiresAt = pairing.expiresAt
+      startCountdown(pairing.expiresAt)
+    }
+
+    const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
+      const generation = ++waitingGeneration
+      if (!createShortCode) {
+        renderWaiting(pairing, null)
+        return
+      }
+      void createShortCode(pairing.link, pairing.expiresAt)
+        .catch(() => null)
+        .then((minted) => {
+          if (settled) {
+            if (minted) void revokeShortCode?.(minted).catch(() => undefined)
+            return
+          }
+          shortCode = minted
+          if (generation !== waitingGeneration || activePrompt !== 'none') return
+          renderWaiting(pairing, minted)
+        })
+    }
+
+    const confirm = async (device: PairingDevice, verificationCode?: string): Promise<void> => {
+      if (activePrompt === 'link') return
+      waitingGeneration++
+      activePrompt = 'link'
       stopCounting()
       const codeBlock = verificationCode
         ? `Verification code: ${verificationCode.slice(0, 3)} ${verificationCode.slice(3)}\n` +
@@ -218,15 +323,115 @@ export function pairDevice(
           'cannot connect unless you add it here. Rejecting voids the code.\n\n',
       )
       const add = await terminal.ask('Add this device? [y/N] ')
+      if (settled) return
       if (add === null) return finish(1, '\nNo answer; the code is void.')
       if (!/^y(es)?$/i.test(add.trim())) {
         await client.call('pair.answer', { codeId: codeId!, add: false, name: '' })
         return
       }
       const typed = await terminal.ask('Name: ', device.name)
+      if (settled) return
       if (typed === null) return finish(1, '\nNo answer; the code is void.')
       const name = normalizeDeviceName(typed) ?? device.name
       await client.call('pair.answer', { codeId: codeId!, add: true, name })
+    }
+
+    const confirmDiscovery = async (
+      requestId: number,
+      request: Extract<DiscoveryRequestEvent['request'], { state: 'confirm' }>,
+    ): Promise<void> => {
+      waitingGeneration++
+      activePrompt = 'discovery'
+      activeDiscoveryId = requestId
+      stopCounting()
+      const { device, code, deviceConfirmed } = request
+      terminal.write(
+        `\n${device.name} (${deviceLine(device)}) on your Kettu account asks to be added.\n` +
+          `Verification code: ${code.slice(0, 3)} ${code.slice(3)}\n` +
+          (deviceConfirmed
+            ? 'Its user already confirmed the code. Check that it matches before adding.\n\n'
+            : 'Confirm that this code matches the one shown on the device before adding.\n\n'),
+      )
+      try {
+        const add = await terminal.ask('Add this device? [y/N] ')
+        if (settled) return
+        if (add === null) return finish(1, '\nNo answer; stopped.')
+        if (closedDiscovery.has(requestId)) {
+          terminal.write('That request ended before it was answered.\n')
+          return
+        }
+        if (!/^y(es)?$/i.test(add.trim())) {
+          const outcome = await client.call('requests.answer', {
+            requestId,
+            add: false,
+            name: '',
+          })
+          if (outcome === 'gone') {
+            terminal.write('The request was already answered or ended.\n')
+          } else {
+            terminal.write(`Turned down ${device.name}.\n`)
+          }
+          return
+        }
+        const typed = await terminal.ask('Name: ', device.name)
+        if (settled) return
+        if (typed === null) return finish(1, '\nNo answer; stopped.')
+        if (closedDiscovery.has(requestId)) {
+          terminal.write('That request ended before it was answered.\n')
+          return
+        }
+        const name = normalizeDeviceName(typed) ?? device.name
+        // Record before sending `requests.answer` because the daemon may emit the `closed`
+        // (`added`) notification before the RPC response resolves when the device already confirmed.
+        approvedDiscovery = { requestId, name }
+        const outcome = await client.call('requests.answer', { requestId, add: true, name })
+        if (outcome === 'gone') {
+          if (approvedDiscovery?.requestId === requestId) approvedDiscovery = null
+          terminal.write('The request was already answered or ended.\n')
+          return
+        }
+        if (settled || closedDiscovery.has(requestId)) return
+        terminal.write(
+          deviceConfirmed
+            ? `Adding ${name}…\n`
+            : `Approved ${name}. Waiting for ${device.name} to confirm the code…\n`,
+        )
+      } finally {
+        if (activeDiscoveryId === requestId) activeDiscoveryId = null
+        if (!settled && activePrompt === 'discovery') {
+          activePrompt = 'none'
+          if (!approvedDiscovery && waitingExpiresAt !== null) startCountdown(waitingExpiresAt)
+        }
+      }
+    }
+
+    const handleDiscovery = (event: DiscoveryRequestEvent, alreadyAdded = false): void => {
+      if (settled) return
+      if (event.request.state === 'closed') {
+        closedDiscovery.add(event.requestId)
+        if (approvedDiscovery?.requestId === event.requestId) {
+          const name = approvedDiscovery.name
+          approvedDiscovery = null
+          if (event.request.reason === 'added') {
+            finish(0, `Added ${name}; it can connect now.`)
+            return
+          }
+          const reason = DISCOVERY_ENDS[event.request.reason]
+          terminal.write(`The account request ended (${reason}).\n`)
+          if (waitingExpiresAt !== null && activePrompt === 'none') {
+            startCountdown(waitingExpiresAt)
+          }
+        }
+        return
+      }
+      if (alreadyAdded) {
+        seenDiscovery.add(event.requestId)
+        approvedDiscovery = { requestId: event.requestId, name: event.request.device.name }
+        return
+      }
+      if (activePrompt !== 'none' || seenDiscovery.has(event.requestId)) return
+      seenDiscovery.add(event.requestId)
+      void confirmDiscovery(event.requestId, event.request).catch(fail)
     }
 
     const show = (pairing: PairingState): void => {
@@ -247,12 +452,25 @@ export function pairDevice(
     })
     client.onClose(() => fail(new Error('The daemon closed the connection')))
     client.onEvent((event) => {
-      if (event.type !== 'pairing' || settled) return
+      if (settled) return
+      if (event.type === 'discovery') {
+        if (watchDiscovery) handleDiscovery(event.event)
+        return
+      }
+      if (event.type !== 'pairing') return
       // The code's events may come before the answer that names it.
       if (codeId !== null && event.codeId !== codeId) return
       codeId ??= event.codeId
       show(event.pairing)
     })
     client.call('pair.open', undefined).then(({ codeId: id }) => (codeId ??= id), fail)
+    if (watchDiscovery) {
+      client
+        .call('requests.subscribe', undefined)
+        .then((pending) => {
+          if (pending) handleDiscovery(pending.event, pending.added)
+        })
+        .catch(() => undefined)
+    }
   })
 }

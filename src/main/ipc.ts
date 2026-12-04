@@ -34,6 +34,12 @@ import {
   type SshManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+  type ShortPairingFetch,
+} from '@shared/remote/short-pairing'
 import { isRelayHostId } from '@shared/remote/relay'
 import { parseOwnRelayInput } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -139,6 +145,8 @@ const actionLog = createLogger('action')
 export interface IpcDeps {
   settings: SettingsStore
   account: Account
+  accountBase: string
+  accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
   themes: ThemeStore
   avatars: Avatars
@@ -598,6 +606,8 @@ export function notificationSoundPresetArg(value: unknown): NotificationSoundPre
 export function registerIpcHandlers({
   settings,
   account,
+  accountBase,
+  accountFetch,
   agentFolders,
   themes,
   avatars,
@@ -1064,6 +1074,40 @@ export function registerIpcHandlers({
     if (typeof add !== 'boolean') throw new Error('"remote:pair-answer" takes whether to add')
     const owned = ownCode(event.sender, codeId)
     if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
+  })
+  handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
+    if (!settings.get().cloud.enabled) return null
+    const link = typeof value === 'string' && value.length <= MAX_PAIRING_LINK ? value.trim() : ''
+    if (!parsePairingLink(link)) return null
+    if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null
+    const token =
+      account.status().state === 'signed-in'
+        ? ((await account.currentToken().catch(() => null))?.token ?? null)
+        : null
+    return createShortPairingCode({
+      base: accountBase,
+      link,
+      expiresAt,
+      token,
+      fetch: accountFetch,
+    })
+  })
+  handle('remote:short-code-redeem', 1, async (_, code) => {
+    if (!settings.get().cloud.enabled) return { ok: false, reason: 'unreachable' }
+    if (typeof code !== 'string') return { ok: false, reason: 'invalid' }
+    return redeemShortPairingCode({
+      base: accountBase,
+      code,
+      fetch: accountFetch,
+    })
+  })
+  handle('remote:short-code-revoke', 1, async (_, code) => {
+    if (!settings.get().cloud.enabled || typeof code !== 'string') return
+    await revokeShortPairingCode({
+      base: accountBase,
+      code,
+      fetch: accountFetch,
+    })
   })
   handle('remote:discovery-pending', 0, () => remoteHost.pendingDiscovery())
   handle('remote:discovery-answer', 3, async (_, requestId, add, name) => {

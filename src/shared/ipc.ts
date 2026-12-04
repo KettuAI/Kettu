@@ -51,6 +51,7 @@ import type {
   SshManageResult,
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
+import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
@@ -551,6 +552,13 @@ export interface IpcInvokeContract {
   'remote:pair': { args: []; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
   'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
+  // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
+  'remote:short-code-create': {
+    args: [link: string, expiresAt: number]
+    result: ShortPairingCode | null
+  }
+  'remote:short-code-redeem': { args: [code: string]; result: RedeemShortPairingResult }
+  'remote:short-code-revoke': { args: [code: string]; result: void }
   // The discovery request the owner is asked about now, for a window that opens after it came.
   'remote:discovery-pending': { args: []; result: DiscoveryRequestEvent | null }
   'remote:discovery-answer': {
@@ -1045,6 +1053,12 @@ export interface KettuApi {
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */
     answerPairing(codeId: number, add: boolean, name: string): Promise<void>
+    /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
+    createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
+    /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
+    redeemShortCode(code: string): Promise<RedeemShortPairingResult>
+    /** Revokes a minted 8-character short code early (best-effort). */
+    revokeShortCode(code: string): Promise<void>
     /** The discovery request waiting for the owner's answer, if any. */
     pendingDiscovery(): Promise<DiscoveryRequestEvent | null>
     /**
