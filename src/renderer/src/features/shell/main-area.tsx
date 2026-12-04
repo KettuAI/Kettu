@@ -173,9 +173,10 @@ export function MainArea() {
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={main.routineId ?? `new:${main.example ?? ''}`}
+            key={main.routineId ?? `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}`}
             routineId={main.routineId}
             example={main.example ?? null}
+            duplicate={main.duplicate ?? null}
           />
         </Suspense>
       </PageSheet>

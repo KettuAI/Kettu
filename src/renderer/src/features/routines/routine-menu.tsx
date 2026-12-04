@@ -2,8 +2,10 @@
 
 import {
   ArrowUpRight01Icon,
+  Copy01Icon,
   Delete02Icon,
   PlayIcon,
+  StopCircleIcon,
   ToggleOffIcon,
   ToggleOnIcon,
 } from '@hugeicons/core-free-icons'
@@ -17,12 +19,25 @@ import type { MenuActions } from './menu-items'
 export function RoutineMenuItems({
   routine,
   onOpen,
+  onViewRun,
+  onStopRun,
   onRunNow,
+  onDuplicate,
   onToggle,
   onDelete,
 }: { routine: RoutineView } & MenuActions) {
   const { t } = useTranslation('routines')
-  const actions = !!(onOpen || onRunNow || onToggle)
+  const hasRunningView = !!(routine.activeRun?.sessionId && onViewRun)
+  const hasRunningStop = !!(routine.activeRun && onStopRun)
+  const hasRunNow = !!(!routine.activeRun && onRunNow)
+  const actions = !!(
+    onOpen ||
+    hasRunningView ||
+    hasRunningStop ||
+    hasRunNow ||
+    onDuplicate ||
+    onToggle
+  )
   return (
     <>
       {onOpen && (
@@ -31,10 +46,28 @@ export function RoutineMenuItems({
           {t('menu.open')}
         </DropdownMenuItem>
       )}
-      {onRunNow && (
-        <DropdownMenuItem disabled={!!routine.activeRun} onClick={onRunNow}>
+      {hasRunningView && (
+        <DropdownMenuItem onClick={onViewRun}>
+          <Icon icon={ArrowUpRight01Icon} size={15} />
+          {t('routine.viewRunningSession')}
+        </DropdownMenuItem>
+      )}
+      {hasRunningStop && (
+        <DropdownMenuItem variant="destructive" onClick={onStopRun}>
+          <Icon icon={StopCircleIcon} size={15} />
+          {t('routine.stopRun')}
+        </DropdownMenuItem>
+      )}
+      {hasRunNow && (
+        <DropdownMenuItem onClick={onRunNow}>
           <Icon icon={PlayIcon} size={15} />
           {t('routine.runNow')}
+        </DropdownMenuItem>
+      )}
+      {onDuplicate && (
+        <DropdownMenuItem onClick={onDuplicate}>
+          <Icon icon={Copy01Icon} size={15} />
+          {t('routine.duplicate')}
         </DropdownMenuItem>
       )}
       {onToggle && (

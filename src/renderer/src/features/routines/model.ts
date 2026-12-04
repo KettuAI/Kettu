@@ -4,7 +4,9 @@ import type { AgentOptions, Project } from '@shared/agent-host'
 import { markdownFirstLine } from '@shared/markdown-line'
 import {
   FAILED_RUN_STATUSES,
+  ROUTINE_NAME_CHARS,
   type Routine,
+  type RoutineDraft,
   type RoutineOption,
   type RoutineRun,
   type RoutineView,
@@ -154,12 +156,10 @@ export function untilTime(at: number, now = Date.now()): string {
   return i18n.t('routines:away.days', { count: Math.round((minutes * MINUTE) / DAY) })
 }
 
-/** How long a run has worked, in whole minutes or hours: "3 min", "2 h". */
+/** How long a run has worked, to the second under an hour: "18s", "1m 18s", "1h 5m". */
 export function runningFor(since: number, now = Date.now()): string {
-  const minutes = Math.max(1, Math.floor((now - since) / MINUTE))
-  return minutes < 60
-    ? i18n.t('time.minutesShort', { count: minutes })
-    : i18n.t('time.hoursShort', { count: Math.floor(minutes / 60) })
+  const seconds = Math.max(0, Math.floor((now - since) / 1000))
+  return shortDuration(seconds * 1000)
 }
 
 /** A run's time: when it was due, or when it started for Run now. */
@@ -549,6 +549,60 @@ export function routineProject(
   return routine.projectPath === null
     ? null
     : (projects.find((project) => project.path === routine.projectPath) ?? null)
+}
+
+/** Snapshot passed to New routine when duplicating an existing routine. */
+export interface RoutineDuplicateDraft {
+  sourceId: string
+  hostId: string | null
+  draft: RoutineDraft
+}
+
+/** Deep-copies a schedule so editing a duplicated draft never mutates the source routine. */
+export function cloneSchedule(schedule: Schedule): Schedule {
+  switch (schedule.kind) {
+    case 'once':
+      return { kind: 'once', at: schedule.at }
+    case 'every':
+      return { kind: 'every', minutes: schedule.minutes, from: schedule.from }
+    case 'weekly':
+      return { kind: 'weekly', days: [...schedule.days], time: schedule.time }
+    case 'cron':
+      return { kind: 'cron', expression: schedule.expression }
+  }
+}
+
+/** Default name for a duplicated routine with a localized copy suffix, clamped to the max length. */
+export function duplicateRoutineName(name: string): string {
+  const trimmed = name.trim()
+  if (!trimmed) return ''
+  const templated = i18n.t('routines:routine.duplicateName', { name: trimmed })
+  if (templated.length <= ROUTINE_NAME_CHARS) return templated
+  const suffixOnly = i18n.t('routines:routine.duplicateName', { name: '' })
+  const budget = Math.max(0, ROUTINE_NAME_CHARS - suffixOnly.length)
+  return i18n
+    .t('routines:routine.duplicateName', { name: trimmed.slice(0, budget).trimEnd() })
+    .slice(0, ROUTINE_NAME_CHARS)
+}
+
+/** Builds a full prefilled draft from an existing routine so users can duplicate without refilling. */
+export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
+  return {
+    name: duplicateRoutineName(routine.name),
+    prompt: routine.prompt,
+    agentId: routine.agentId,
+    projectPath: routine.projectPath,
+    ...(routine.botId !== undefined ? { botId: routine.botId } : {}),
+    options: routine.options.map((option) => ({ id: option.id, value: option.value })),
+    trigger: { kind: 'schedule', schedule: cloneSchedule(routine.trigger.schedule) },
+    scope: { level: routine.scope.level, web: routine.scope.web },
+    ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
+    ...(routine.allowSubsessions !== undefined
+      ? { allowSubsessions: routine.allowSubsessions }
+      : {}),
+    timeLimitMinutes: routine.timeLimitMinutes,
+    keptRunSessions: routine.keptRunSessions,
+  }
 }
 
 /** What a run's row reads as: its mark's and its line's color. */
