@@ -28,6 +28,9 @@ import {
   type BotCheckFolderResult,
   type BotDraft,
   type BotGrant,
+  type BotMemoryProposal,
+  type BotSpaceList,
+  type BotWorkspaceEntry,
   type BotGrantLevel,
   type BotHostTarget,
   type BotPairingCode,
@@ -305,6 +308,23 @@ interface BotsStore {
   readWorkspaceFile(botId: string, path: string): Promise<BotWorkspaceFileContent>
   cleanWorkspace(botId: string, path?: string): Promise<{ removed: number }>
   revealWorkspace(botId: string, path?: string): Promise<{ ok: boolean }>
+  listSpace(botId: string): Promise<BotSpaceList>
+  addToSpace(botId: string, file: File): Promise<BotWorkspaceEntry>
+  /** When each host last sent its Bots' state, by host id ('' for this computer). */
+  syncedAt: Record<string, number>
+  /** Bot memories outside sessions proposed, by Bot, once read or pushed by its host. */
+  memoryProposals: Record<string, BotMemoryProposal[]>
+  loadMemoryProposals(botId: string): Promise<void>
+  answerMemoryProposal(
+    botId: string,
+    proposal: BotMemoryProposal,
+    decision: 'remember' | 'skip',
+  ): Promise<void>
+  receiveMemoryProposals(
+    botId: string,
+    proposals: BotMemoryProposal[],
+    hostId?: string | null,
+  ): void
 
   receiveBot(bot: BotView, hostId?: string | null): void
   receiveRemoved(botId: string, hostId?: string | null): void
@@ -515,6 +535,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
   homes: {},
   requestsById: {},
+  syncedAt: {},
+  memoryProposals: {},
   channels: [],
   remoteChannels: {},
   channelGrace: {},
@@ -556,9 +578,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           if ((state.homes[req.botId] ?? null) !== hostId) requestsById[id] = req
         }
         for (const req of requests) requestsById[req.id] = req
+        const syncedAt = { ...state.syncedAt, [hostId ?? '']: Date.now() }
         return hostId === null
-          ? { byId, homes, requestsById, loaded: true, error: null }
-          : { byId, homes, requestsById }
+          ? { byId, homes, requestsById, syncedAt, loaded: true, error: null }
+          : { byId, homes, requestsById, syncedAt }
       })
       const nextChannels = Array.isArray(list.channels) ? list.channels : []
       if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
@@ -999,6 +1022,39 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return host('bots.workspaceReveal', { botId, ...(path ? { path } : {}) })
   },
 
+  async listSpace(botId) {
+    return host('bots.spaceList', { botId })
+  },
+
+  async addToSpace(botId, file) {
+    return host('bots.spaceAdd', { botId, name: file.name, bytes: await file.arrayBuffer() })
+  },
+
+  async loadMemoryProposals(botId) {
+    const proposals = await host('bots.memoryProposals', { botId })
+    set((state) => ({ memoryProposals: { ...state.memoryProposals, [botId]: proposals } }))
+  },
+
+  async answerMemoryProposal(botId, proposal, decision) {
+    try {
+      await host('bots.answerMemoryProposal', {
+        botId,
+        sessionId: proposal.sessionId,
+        entryId: proposal.entryId,
+        decision,
+      })
+    } finally {
+      await get()
+        .loadMemoryProposals(botId)
+        .catch(() => {})
+    }
+  },
+
+  receiveMemoryProposals(botId, proposals, hostId = botHost(botId)) {
+    if (botHost(botId) !== hostId) return
+    set((state) => ({ memoryProposals: { ...state.memoryProposals, [botId]: proposals } }))
+  },
+
   receiveBot(rawBot, hostId = botHost(rawBot.id)) {
     const bot = normalizeBotView(rawBot)
     if (!learnBotHost(bot.id, hostId)) return
@@ -1036,6 +1092,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const seen = seenFrom(hostId, request)
     set((state) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
+      syncedAt: { ...state.syncedAt, [hostId ?? '']: Date.now() },
     }))
   },
 

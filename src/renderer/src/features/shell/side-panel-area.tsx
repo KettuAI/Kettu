@@ -88,16 +88,6 @@ const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const ArtifactsListPane = lazy(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
-const BotWorkPane = lazy(() =>
-  import('@renderer/features/bots/bot-work-panel').then((module) => ({
-    default: module.BotWorkPane,
-  })),
-)
-const BotMemoryPane = lazy(() =>
-  import('@renderer/features/bots/bot-work-panel').then((module) => ({
-    default: module.BotMemoryPane,
-  })),
-)
 const BrowserPane = lazy(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
@@ -612,10 +602,6 @@ export function SidePanelArea({
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'plugin' ? (
                           <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'botWork' ? (
-                          <BotWorkPane panel={renderPanel} />
-                        ) : held === 'botMemory' ? (
-                          <BotMemoryPane key={renderPanel} panel={renderPanel} />
                         ) : (
                           artifactId && (
                             <ArtifactViewer

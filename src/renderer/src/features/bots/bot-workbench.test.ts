@@ -19,7 +19,8 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 describe('BotWorkbench native shell & design system alignment', () => {
   const workbench = readFileSync(join(import.meta.dirname, 'bot-workbench.tsx'), 'utf8')
   const pagesCss = readFileSync(join(import.meta.dirname, 'bot-pages.css'), 'utf8')
-  const panel = readFileSync(join(import.meta.dirname, 'bot-work-panel.tsx'), 'utf8')
+  const panel = readFileSync(join(import.meta.dirname, 'bot-panel.tsx'), 'utf8')
+  const panelViews = readFileSync(join(import.meta.dirname, 'bot-panel-views.tsx'), 'utf8')
   const composer = readFileSync(
     join(import.meta.dirname, '../session/composer/composer.tsx'),
     'utf8',
@@ -40,7 +41,7 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).toContain('<SessionView')
     expect(workbench).toContain('header={')
     expect(workbench).not.toContain('hideHeader')
-    expect(workbench).toContain('<SidePanelButton')
+    expect(workbench).toContain('<BotPanelOpenButton')
     expect(workbench).toContain('openBotManage(bot.id)')
   })
 
@@ -52,13 +53,14 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).not.toContain('BotProjectsChip')
   })
 
-  it('renders Work and Memory as side panel tabs', () => {
-    expect(panel).toContain('export function BotWorkPane')
-    expect(panel).toContain('export function BotMemoryPane')
-    expect(panel).toContain('<PaneContext')
-    expect(panel).toContain('<PaneEmpty')
-    expect(sidePanel).toContain("held === 'botWork'")
-    expect(sidePanel).toContain("held === 'botMemory'")
+  it('shows Tasks, Memory and Space in a Bot panel of its own beside the chat', () => {
+    expect(workbench).toContain('<BotPanel bot={bot}')
+    expect(panel).toContain('export function BotPanel')
+    expect(panel).toContain('<SegmentedControl')
+    expect(panelViews).toContain('export function BotMemoryView')
+    expect(panelViews).toContain('export function BotSpaceView')
+    expect(sidePanel).not.toContain("'botWork'")
+    expect(sidePanel).not.toContain("'botMemory'")
   })
 
   it('keeps sidebar Bot rows flat with native ui-as-side__item instead of elevated white cards', () => {
@@ -76,9 +78,8 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(collectKeys(zh)).toEqual(collectKeys(en))
   })
 
-  it('subscribes the Memory tab to memory.changed (#3306)', () => {
-    expect(panel).toContain('useMemoryChanges(home)')
-    expect(panel).toContain('[bot.id, home, memoryChanges]')
+  it('subscribes the Memory view to memory.changed (#3306)', () => {
+    expect(panelViews).toContain('useMemoryChanges(home)')
   })
 
   it('wires PromptBox, attachment pipeline, file drop overlay, and standard add menu in the Bot initial empty composer (#3221)', () => {
@@ -101,8 +102,7 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).not.toContain('max-w-(--thread-column)')
     expect(workbench).toContain('className="kbw-bar-actions"')
     expect(workbench).not.toContain('kp-bar-tools')
-    expect(workbench).toContain('autoOpen: hasWork && !isNarrowWindow() && !isPhoneWindow()')
-    expect(workbench).toContain('seedBotSidePanel(botId, panel,')
+    expect(workbench).toContain('seedBotSidePanel(botId, panel)')
 
     expect(pagesCss).toContain('max-width: var(--bot-empty-composer-w, 600px);')
     expect(pagesCss).toContain('.kbw-bar-actions')

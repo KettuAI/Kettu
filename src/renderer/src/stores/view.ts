@@ -183,8 +183,6 @@ export type SidePane =
   | 'plugin'
   | 'board'
   | 'sideChat'
-  | 'botWork'
-  | 'botMemory'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -245,6 +243,9 @@ export function docKey(tab: Pick<DocTab, 'kind' | 'id'>): string {
   return `${tab.kind}:${tab.id}`
 }
 
+/** Panes earlier versions kept that no longer exist; a save holding them drops them. */
+const RETIRED_PANES: ReadonlySet<string> = new Set(['botWork', 'botMemory'])
+
 const SINGLE_TABS: readonly SidePane[] = [
   'files',
   'git',
@@ -254,8 +255,6 @@ const SINGLE_TABS: readonly SidePane[] = [
   'requests',
   'artifacts',
   'computer',
-  'botWork',
-  'botMemory',
 ]
 
 export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTab {
@@ -629,11 +628,18 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const held = (panel: string, pane: SidePane) =>
     !isDocKind(pane) || sideDoc[panel]?.startsWith(`${pane}:`)
   const migratePane = (pane: SidePane): SidePane => (pane === 'file' ? 'files' : pane)
+  // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
+  const retired = (pane: string) => RETIRED_PANES.has(pane)
+  for (const [panel, order] of Object.entries(sideOrder)) {
+    if (Array.isArray(order) && order.some(retired)) {
+      sideOrder[panel] = order.filter((key) => !retired(key))
+    }
+  }
   const panes = (given: Record<string, SidePane> | undefined) =>
     Object.fromEntries(
       Object.entries(given ?? {})
         .map(([panel, pane]) => [panel, migratePane(pane)] as const)
-        .filter(([panel, pane]) => held(panel, pane)),
+        .filter(([panel, pane]) => !retired(pane) && held(panel, pane)),
     )
   const sidePane = panes(from.sidePanes)
   const sideLast = panes(from.sideLast)
@@ -2338,20 +2344,13 @@ function hasSidePanelState(
 }
 
 /**
- * Seeds a Bot page's side panel with Work and Memory tabs at most once per Bot/panel.
+ * Notes a Bot page's side panel once per Bot/panel. Its work and memory are the Bot panel's, so
+ * the side panel only holds what the chat opens.
  *
- * When the Bot transitions from its pre-session panel (`bot:<botId>`) to its newly created
- * `mainSessionId`, transfers the pre-session panel state (including closed/dismissed state and
- * any tabs the user kept or removed) instead of re-seeding or re-opening the side panel.
- * Auto-opens `botWork` only on the first unseeded visit for a Bot when `autoOpen` is true and
- * the panel has no prior state; later updates, message sends, remounts, or new topics never
- * re-open a panel the user closed.
+ * When the Bot moves from its pre-session panel (`bot:<botId>`) to its newly created
+ * `mainSessionId`, the pre-session panel's state (tabs and closed state) goes with it.
  */
-export function seedBotSidePanel(
-  botId: string,
-  panel: string,
-  { autoOpen }: { autoOpen: boolean },
-): void {
+export function seedBotSidePanel(botId: string, panel: string): void {
   useViewStore.setState((s) => {
     const draftPanel = botPanel(botId)
     // 清理旧版本遗留的 Bot 悬浮看板开启状态，避免无法关闭的悬浮卡片残留。
@@ -2371,11 +2370,10 @@ export function seedBotSidePanel(
     }
 
     const isMainSession = panel !== draftPanel
-    const panelHasState = hasSidePanelState(s, panel)
     const draftSeededOrUsed =
       s.seededBotPanels[draftPanel] === true || hasSidePanelState(s, draftPanel)
 
-    if (isMainSession && !panelHasState && draftSeededOrUsed) {
+    if (isMainSession && !hasSidePanelState(s, panel) && draftSeededOrUsed) {
       const handedPanels = handPanel(s, draftPanel, panel)
       return {
         ...handedPanels,
@@ -2385,28 +2383,8 @@ export function seedBotSidePanel(
       }
     }
 
-    if (panelHasState) {
-      return {
-        ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
-        seededBotPanels: withFlag(s.seededBotPanels, panel, true),
-        seededBots: withFlag(s.seededBots, botId, true),
-      }
-    }
-
-    const shouldAutoOpen = autoOpen && s.seededBots[botId] !== true
-    let sideTabs = withTab(s.sideTabs, panel, 'botWork')
-    sideTabs = withTab(sideTabs, panel, 'botMemory')
-
     return {
-      ...(shouldAutoOpen
-        ? {
-            sidePane: withPane(s.sidePane, panel, 'botWork'),
-            sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
-            ...clearedRetained(s, panel, true),
-          }
-        : {}),
       ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
-      sideTabs,
       seededBotPanels: withFlag(s.seededBotPanels, panel, true),
       seededBots: withFlag(s.seededBots, botId, true),
     }
@@ -3130,9 +3108,7 @@ export function isBotBoardPanel(
   if (!panel) return false
   if (botOfPanel(panel) !== null) return true
   if (state.botPagePanel?.panel === panel) return true
-  if (state.seededBotPanels?.[panel] === true) return true
-  const tabs = state.sideTabs?.[panel]
-  return !!tabs && (tabs.includes('botWork') || tabs.includes('botMemory'))
+  return state.seededBotPanels?.[panel] === true
 }
 
 /**

@@ -20,6 +20,8 @@ import {
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_SPACE_ADD_MAX_BYTES,
+  BOT_SPACE_FOLDERS,
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   authorizedHostsFromLegacy,
@@ -45,8 +47,10 @@ import {
   type BotAvatarMimeType,
   type BotGrant,
   type BotGrantLevel,
+  type BotMemoryProposal,
   type BotMoveFile,
   type BotRequest,
+  type BotSpaceList,
   type BotTemporaryGrant,
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
@@ -150,6 +154,8 @@ export interface BotRuntimeState {
   temporaryGrants: Record<string, BotTemporaryGrant[]>
   mainTurnQueues: Record<string, BotMainTurnSlot[]>
   mainTurnArmed: string[]
+  /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
+  memoryProposals: Record<string, BotMemoryProposal[]>
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -163,6 +169,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     temporaryGrants: {},
     mainTurnQueues: {},
     mainTurnArmed: [],
+    memoryProposals: {},
   }
 }
 
@@ -256,7 +263,21 @@ function parseRuntime(raw: unknown): BotRuntimeState {
   state.temporaryGrants = botKeyed(raw.temporaryGrants, list(parseTemporaryGrant))
   state.mainTurnQueues = botKeyed(raw.mainTurnQueues, list(parseSlot))
   state.mainTurnArmed = stringList(raw.mainTurnArmed)
+  state.memoryProposals = botKeyed(raw.memoryProposals, list(parseMemoryProposal))
   return state
+}
+
+function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.sessionId !== 'string' || typeof raw.entryId !== 'string') return null
+  if (typeof raw.title !== 'string') return null
+  return {
+    sessionId: raw.sessionId,
+    entryId: raw.entryId,
+    title: raw.title,
+    description: typeof raw.description === 'string' ? raw.description : '',
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
+  }
 }
 
 /** On-disk dispatch ledger envelope. */
@@ -359,6 +380,81 @@ function toPosixRelPath(segments: readonly string[]): string {
 }
 
 /** 按文件夹优先、同类型按名称不区分大小写排序。 */
+/** A directory's entries inside a workspace, links out of it left out, folders first. */
+async function listWorkspaceDir(
+  targetReal: string,
+  relPosix: string,
+  rootReal: string,
+  platform: Platform,
+): Promise<BotWorkspaceEntry[]> {
+  const dirents = await readdir(targetReal, { withFileTypes: true })
+  const entries: BotWorkspaceEntry[] = []
+  for (const dirent of dirents) {
+    const fullPath = path.join(targetReal, dirent.name)
+    const entryRelPath = relPosix ? `${relPosix}/${dirent.name}` : dirent.name
+    let resolvedPath = fullPath
+    if (dirent.isSymbolicLink()) {
+      try {
+        resolvedPath = await realpath(fullPath)
+      } catch {
+        continue
+      }
+      // Links out of the workspace would show what lies outside it.
+      if (!withinWorkspaceRoot(resolvedPath, rootReal, platform)) continue
+    }
+    let info
+    try {
+      info = await stat(resolvedPath)
+    } catch {
+      continue
+    }
+    if (info.isDirectory()) {
+      const itemCount = await countDirectWorkspaceItems(resolvedPath, rootReal, platform)
+      entries.push({
+        name: dirent.name,
+        path: entryRelPath,
+        kind: 'folder',
+        size: 0,
+        itemCount,
+        updatedAt: Math.round(info.mtimeMs),
+      })
+    } else if (info.isFile()) {
+      entries.push({
+        name: dirent.name,
+        path: entryRelPath,
+        kind: 'file',
+        size: info.size,
+        updatedAt: Math.round(info.mtimeMs),
+      })
+    }
+  }
+  return entries.sort(compareWorkspaceEntries)
+}
+
+/** A dropped file's name as the inbox keeps it: its base name, without separators or controls. */
+function spaceFileName(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? ''
+  const clean = base
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '_')
+    .trim()
+    .slice(0, 200)
+  if (!clean || clean === '.' || clean === '..' || clean.startsWith('.')) {
+    throw invalidParams('Invalid file name')
+  }
+  return clean
+}
+
+function spaceEntry(name: string, size: number, mtimeMs: number): BotWorkspaceEntry {
+  return {
+    name,
+    path: `${BOT_SPACE_FOLDERS.inbox}/${name}`,
+    kind: 'file',
+    size,
+    updatedAt: Math.round(mtimeMs),
+  }
+}
+
 function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): number {
   if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
   return (
@@ -611,6 +707,9 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { workedMs: o.workedMs }
       : {}),
     ...(isTime(o.waitingSince) ? { waitingSince: o.waitingSince } : {}),
+    ...(isTime(o.waitingUserSince) ? { waitingUserSince: o.waitingUserSince } : {}),
+    ...(isTime(o.askedAt) ? { askedAt: o.askedAt } : {}),
+    ...(isTime(o.releasedAt) ? { releasedAt: o.releasedAt } : {}),
     ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
     ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
     ...(typeof o.interruptions === 'number' &&
@@ -776,11 +875,112 @@ export class BotStorage {
     return path.join(this.botDir(botId), 'workspace')
   }
 
-  /** Ensures the Bot's isolated workspace exists. */
+  /** Ensures the Bot's isolated workspace exists, with a folder for each part of its space. */
   async ensureWorkspace(botId: string): Promise<string> {
     const dir = this.workspaceDir(botId)
     await mkdir(dir, { recursive: true })
+    await Promise.all(
+      Object.values(BOT_SPACE_FOLDERS).map((folder) =>
+        mkdir(path.join(dir, folder), { recursive: true }).catch(() => {}),
+      ),
+    )
     return dir
+  }
+
+  /** The three parts of a Bot's space, each with its top-level entries. */
+  async listSpace(botId: string, platform: Platform): Promise<BotSpaceList> {
+    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const part = async (folder: string): Promise<BotWorkspaceEntry[]> => {
+      const target = path.join(rootReal, folder)
+      let real: string
+      try {
+        real = await realpath(target)
+      } catch {
+        return []
+      }
+      // A part replaced by a link out of the space lists nothing.
+      if (!withinWorkspaceRoot(real, rootReal, platform)) return []
+      return listWorkspaceDir(real, folder, rootReal, platform)
+    }
+    const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
+    const [root, notes, inbox, temp, totalBytes] = await Promise.all([
+      listWorkspaceDir(rootReal, '', rootReal, platform),
+      part(BOT_SPACE_FOLDERS.notes),
+      part(BOT_SPACE_FOLDERS.inbox),
+      part(BOT_SPACE_FOLDERS.temp),
+      sumWorkspaceBytes(rootReal),
+    ])
+    const loose = root.filter((entry) => !folders.has(entry.name) && !entry.name.startsWith('.'))
+    return {
+      botId,
+      displayPath: rootReal,
+      totalBytes,
+      notes: [...notes, ...loose].sort(compareWorkspaceEntries),
+      inbox,
+      temp,
+    }
+  }
+
+  /**
+   * Saves a file the user handed the Bot into its inbox, under a name of its own when one is
+   * taken; the same name with the same size is the same file and is not saved twice.
+   */
+  async addToSpace(
+    botId: string,
+    name: string,
+    bytes: Uint8Array,
+    platform: Platform,
+  ): Promise<BotWorkspaceEntry> {
+    const clean = spaceFileName(name)
+    if (bytes.byteLength > BOT_SPACE_ADD_MAX_BYTES) {
+      throw invalidParams('File is too large for the Bot space')
+    }
+    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const inboxReal = await realpath(path.join(rootReal, BOT_SPACE_FOLDERS.inbox))
+    if (!withinWorkspaceRoot(inboxReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    const ext = path.extname(clean)
+    const stem = clean.slice(0, clean.length - ext.length)
+    for (let n = 1; n < 100; n++) {
+      const candidate = n === 1 ? clean : `${stem} (${n})${ext}`
+      const target = path.join(inboxReal, candidate)
+      const existing = await lstat(target).catch(() => null)
+      if (existing) {
+        if (existing.isFile() && existing.size === bytes.byteLength) {
+          return spaceEntry(candidate, existing.size, existing.mtimeMs)
+        }
+        continue
+      }
+      try {
+        await writeFile(target, bytes, { flag: 'wx' })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+        throw error
+      }
+      return spaceEntry(candidate, bytes.byteLength, Date.now())
+    }
+    throw new Error('Too many files of the same name in the Bot space')
+  }
+
+  /** Removes what lay in the temporary part longer than `keepMs`; returns how many went. */
+  async sweepTemp(botId: string, now: number, keepMs: number, platform: Platform): Promise<number> {
+    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const tempPath = path.join(rootReal, BOT_SPACE_FOLDERS.temp)
+    const tempInfo = await lstat(tempPath).catch(() => null)
+    // Never follow a part replaced by a link: what it points at is not the Bot's.
+    if (!tempInfo || tempInfo.isSymbolicLink() || !tempInfo.isDirectory()) return 0
+    const tempReal = await realpath(tempPath)
+    if (!withinWorkspaceRoot(tempReal, rootReal, platform)) return 0
+    let removed = 0
+    for (const item of await readdir(tempReal, { withFileTypes: true })) {
+      const full = path.join(tempReal, item.name)
+      const info = await lstat(full).catch(() => null)
+      if (!info || now - info.mtimeMs < keepMs) continue
+      await rm(full, { recursive: !info.isSymbolicLink(), force: true }).catch(() => {})
+      removed++
+    }
+    return removed
   }
 
   /**
@@ -832,54 +1032,10 @@ export class BotStorage {
     if (!targetStat.isDirectory()) {
       throw invalidParams('Workspace path is not a directory')
     }
-    const [dirents, totalBytes] = await Promise.all([
-      readdir(targetReal, { withFileTypes: true }),
+    const [entries, totalBytes] = await Promise.all([
+      listWorkspaceDir(targetReal, relPosix, rootReal, platform),
       sumWorkspaceBytes(rootReal),
     ])
-    const entries: BotWorkspaceEntry[] = []
-    for (const dirent of dirents) {
-      const fullPath = path.join(targetReal, dirent.name)
-      const entryRelPath = relPosix ? `${relPosix}/${dirent.name}` : dirent.name
-      let resolvedPath = fullPath
-      if (dirent.isSymbolicLink()) {
-        try {
-          resolvedPath = await realpath(fullPath)
-        } catch {
-          // 忽略悬空软链接
-          continue
-        }
-        if (!withinWorkspaceRoot(resolvedPath, rootReal, platform)) {
-          // 忽略指向工作域外部的软链接，避免暴露外部文件信息
-          continue
-        }
-      }
-      let info
-      try {
-        info = await stat(resolvedPath)
-      } catch {
-        continue
-      }
-      if (info.isDirectory()) {
-        const itemCount = await countDirectWorkspaceItems(resolvedPath, rootReal, platform)
-        entries.push({
-          name: dirent.name,
-          path: entryRelPath,
-          kind: 'folder',
-          size: 0,
-          itemCount,
-          updatedAt: Math.round(info.mtimeMs),
-        })
-      } else if (info.isFile()) {
-        entries.push({
-          name: dirent.name,
-          path: entryRelPath,
-          kind: 'file',
-          size: info.size,
-          updatedAt: Math.round(info.mtimeMs),
-        })
-      }
-    }
-    entries.sort(compareWorkspaceEntries)
     return {
       botId,
       displayPath: rootReal,
@@ -1140,6 +1296,7 @@ export class BotStorage {
         r.status === 'waiting_host' ||
         r.status === 'running' ||
         r.status === 'waiting_user' ||
+        r.status === 'approval_timeout' ||
         pinnedIds?.has(r.id) === true,
     )
     const activeSet = new Set(active)

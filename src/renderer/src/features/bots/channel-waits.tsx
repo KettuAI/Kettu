@@ -15,30 +15,11 @@ import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { closeBotManage } from '@renderer/stores/view'
 import { ChannelMark } from './channel-mark'
-import type { ChannelWaits } from './channel-view'
 
 const DOT = 'size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]'
 
-/** The rows of what a Bot's channels wait on the owner for. */
-export function ChannelWaitRows({ bot, waits }: { bot: BotView; waits: ChannelWaits }) {
-  return (
-    <>
-      {waits.replies.map(({ reply, channel }) => (
-        <ReplyRow key={reply.id} bot={bot} reply={reply} channel={channel} />
-      ))}
-      {waits.asking.map(({ channel, group }) => (
-        <GroupRow
-          key={`${channel.channelKey}:${group.chatId}`}
-          bot={bot}
-          channel={channel}
-          group={group}
-        />
-      ))}
-    </>
-  )
-}
-
-function ReplyRow({
+/** A group reply kept for the owner to send first; opens its chat. */
+export function ReplyRow({
   bot,
   reply,
   channel,
@@ -78,7 +59,8 @@ function ReplyRow({
   )
 }
 
-function GroupRow({
+/** A group asking to let the Bot in, answered in place. */
+export function GroupRow({
   bot,
   channel,
   group,

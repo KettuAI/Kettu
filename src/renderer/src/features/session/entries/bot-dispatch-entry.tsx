@@ -56,7 +56,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
       ? 'bg-(--attention-dot)/15 text-(--attention)'
       : entry.status === 'running'
         ? 'bg-(--info-tint) text-(--info)'
-        : entry.status === 'waiting_host'
+        : entry.status === 'waiting_host' || entry.status === 'approval_timeout'
           ? 'bg-(--warning-tint) text-(--warning)'
           : entry.status === 'delivered'
             ? 'bg-(--success-tint) text-(--success)'
@@ -213,7 +213,20 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             {t('work.dispatchNow')}
           </Button>
         )}
+        {entry.status === 'approval_timeout' && (
+          <Button
+            type="button"
+            variant="default"
+            size="xs"
+            disabled={busy}
+            onClick={() => void handleRetry()}
+          >
+            <Glyph icon={PlayIcon} size={12} />
+            {t('tasks.restart')}
+          </Button>
+        )}
         {(entry.status === 'waiting_host' ||
+          entry.status === 'approval_timeout' ||
           entry.status === 'queued' ||
           entry.status === 'running' ||
           entry.status === 'waiting_user') && (

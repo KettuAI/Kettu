@@ -59,6 +59,9 @@ import type {
   BotTargetAccessDecision,
   BotView,
   BotWebhookInput,
+  BotMemoryProposal,
+  BotSpaceList,
+  BotWorkspaceEntry,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from './bots'
@@ -2199,6 +2202,20 @@ export interface HostContract {
     params: { botId: string; path?: string }
     result: { ok: boolean }
   }
+  /** The three parts of a Bot's space: notes, what the user sent and temporary files. */
+  'bots.spaceList': { params: { botId: string }; result: BotSpaceList }
+  /** Hands a file the user dropped into the Bot's space, kept with what the user sent. */
+  'bots.spaceAdd': {
+    params: { botId: string; name: string; bytes: ArrayBuffer }
+    result: BotWorkspaceEntry
+  }
+  /** Bot memories outside sessions proposed, waiting for the user's answer. */
+  'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
+  /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
+  'bots.answerMemoryProposal': {
+    params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
+    result: void
+  }
   // Kettu's plugins: packages in the Agent Plugins format, installed on the host. See plugins.
   'plugins.list': { params: void; result: { plugins: InstalledKettuPlugin[] } }
   // Reads a package from its source and says what it holds and would run. Nothing is installed
@@ -3727,6 +3744,10 @@ export const HOST_METHODS = [
   'bots.workspaceRead',
   'bots.workspaceClean',
   'bots.workspaceReveal',
+  'bots.spaceList',
+  'bots.spaceAdd',
+  'bots.memoryProposals',
+  'bots.answerMemoryProposal',
   'plugins.list',
   'plugins.inspect',
   'plugins.install',
@@ -4035,6 +4056,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
+  | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
   // To the port of the desktop app that sent the turn: a call for its main to run on the session's

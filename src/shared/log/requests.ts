@@ -82,6 +82,8 @@ const READS = new Set([
   'watch',
   'workspaceList',
   'workspaceRead',
+  'spaceList',
+  'memoryProposals',
   'resize',
   'attach',
 ])

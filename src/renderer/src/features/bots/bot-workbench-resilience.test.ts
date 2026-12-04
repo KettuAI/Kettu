@@ -72,6 +72,7 @@ const {
     viewState: {
       botManage: null as { botId: string; page: string } | null,
       sideTabs: {} as Record<string, string[]>,
+      sidePane: {} as Record<string, string>,
       sidebarCollapsed: false,
     },
   }
@@ -249,7 +250,10 @@ vi.mock('@renderer/hooks/use-scrollbar-gutter', () => ({ useScrollbarGutter: () 
 vi.mock('@renderer/features/shell/narrow', () => ({
   isNarrowWindow: () => false,
   isPhoneWindow: () => false,
+  useNarrowWindow: () => false,
+  usePhoneWindow: () => false,
 }))
+vi.mock('./bot-panel', () => ({ BotPanel: () => null, BotPanelOpenButton: () => null }))
 vi.mock('@renderer/features/shell/project-icon', () => ({ ProjectMark: () => null }))
 vi.mock('@renderer/lib/use-now', () => ({ useNow: () => 1_700_000_000_000 }))
 vi.mock('./agent-model-picker', () => ({ AgentModelPicker: () => null }))

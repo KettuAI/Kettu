@@ -25,6 +25,9 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  BOT_APPROVAL_EXPIRE_MS,
+  BOT_APPROVAL_RELEASE_MS,
+  BOT_SPACE_TEMP_KEEP_MS,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WORKING_STATUSES,
@@ -91,6 +94,9 @@ import {
   type BotRemoteCall,
   type BotRemoteEvent,
   type BotRequest,
+  type BotMemoryProposal,
+  type BotSpaceList,
+  type BotWorkspaceEntry,
   type BotRequestSource,
   type BotSessionRef,
   type BotSshGrantLevel,
@@ -209,6 +215,17 @@ const RUNTIME_SAVE_MS = 200
 
 /** How long work waits for its computer to come online before it expires. */
 const WAIT_HOST_MS = 24 * 60 * 60_000
+
+/** How often the Bots' temporary folders are swept. */
+const TEMP_SWEEP_EVERY_MS = 6 * 60 * 60_000
+
+/** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
+function isReleased(request: BotRequest): boolean {
+  return (
+    request.status === 'approval_timeout' ||
+    (request.status === 'queued' && request.releasedAt !== undefined)
+  )
+}
 
 /** A turn failing this soon after its computer came back failed because of the cut. */
 const CUT_GRACE_MS = 2 * 60_000
@@ -497,6 +514,10 @@ export interface BotManagerDeps {
   minuteMs?: number
   /** How long work waits for an offline computer before it expires; tests shorten it. */
   waitHostMs?: number
+  /** How long work waits for the user's answer before it gives its slot up; tests shorten it. */
+  approvalReleaseMs?: number
+  /** How long a card of work that gave its slot up stays open; tests shorten it. */
+  approvalExpireMs?: number
   /** Maximum wait for remote target discovery while building a Bot main-session preamble; tests shorten it. */
   preambleRemoteTimeoutMs?: number
   /** The folder of a Bot's own memory layer, which moves with it. */
@@ -972,6 +993,19 @@ export class BotManager {
   private readonly folderReported = new Set<string>()
   /** Fires when the soonest work waiting for a computer expires. */
   private waitTimer: ReturnType<typeof setTimeout> | null = null
+  /** Fires when the soonest work waiting for the user gives its slot up or expires. */
+  private approvalTimer: ReturnType<typeof setTimeout> | null = null
+  /** Clears what lay in the Bots' temporary folders too long. */
+  private tempSweepTimer: ReturnType<typeof setInterval> | null = null
+  /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
+  private readonly heldAnswers = new Map<
+    string,
+    { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
+  >()
+  /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
+  private readonly memoryProposals = new WatchedMap<string, BotMemoryProposal[]>(() =>
+    this.saveRuntimeSoon(),
+  )
   /** Working clocks of triggered work under a time limit, by request ID. */
   private readonly clocks = new Map<
     string,
@@ -1066,6 +1100,8 @@ export class BotManager {
     this.markCutAtStart()
     for (const request of this.requests.values()) this.syncClock(request)
     this.armWaitExpiry()
+    this.armApprovalTimer()
+    this.startTempSweep()
     for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
     for (const botId of this.bots.keys()) {
       void this.drainQueue(botId).catch((error: unknown) => {
@@ -1220,6 +1256,10 @@ export class BotManager {
     for (const botId of runtime.mainTurnArmed) {
       if (this.bots.has(botId)) this.mainTurnArmed.add(botId)
     }
+    this.memoryProposals.clear()
+    for (const [botId, proposals] of Object.entries(runtime.memoryProposals)) {
+      if (this.bots.has(botId) && proposals.length > 0) this.memoryProposals.set(botId, proposals)
+    }
   }
 
   private runtimeSnapshot(): BotRuntimeState {
@@ -1235,6 +1275,7 @@ export class BotManager {
       temporaryGrants: byBot(this.temporaryGrants, (items) => [...items]),
       mainTurnQueues: byBot(this.mainTurnQueues, (items) => [...items]),
       mainTurnArmed: [...this.mainTurnArmed],
+      memoryProposals: byBot(this.memoryProposals, (items) => [...items]),
     }
   }
 
@@ -1288,6 +1329,11 @@ export class BotManager {
     this.clocks.clear()
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
+    if (this.approvalTimer) clearTimeout(this.approvalTimer)
+    this.approvalTimer = null
+    if (this.tempSweepTimer) clearInterval(this.tempSweepTimer)
+    this.tempSweepTimer = null
+    this.heldAnswers.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
     for (const cancel of this.retryCancels) cancel()
@@ -1837,6 +1883,358 @@ export class BotManager {
     }
   }
 
+  /** The three parts of a Bot's space, for its panel. */
+  async listSpace(botId: string): Promise<BotSpaceList> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return this.storage.listSpace(bot.id, this.deps.platform)
+  }
+
+  /** Keeps a file the user handed the Bot in its inbox. */
+  async addToSpace(botId: string, name: string, bytes: Uint8Array): Promise<BotWorkspaceEntry> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return this.storage.addToSpace(bot.id, name, bytes, this.deps.platform)
+  }
+
+  /** Keeps a file the user sent in one of a Bot's chats; a failure only goes to the log. */
+  async keepSentFile(sessionId: string, name: string, bytes: Uint8Array): Promise<void> {
+    if (!this.loaded || this.disposed) return
+    const botId = this.botIdOfChat(sessionId)
+    if (!botId || !this.bots.has(botId)) return
+    try {
+      await this.storage.addToSpace(botId, name, bytes, this.deps.platform)
+    } catch (error) {
+      this.deps.log('warn', `Could not keep a sent file in Bot ${botId}'s space: ${String(error)}`)
+    }
+  }
+
+  /** Clears what lay in every Bot's temporary folder longer than a week. */
+  async sweepTempFolders(): Promise<void> {
+    if (!this.loaded || this.disposed) return
+    const now = this.now()
+    for (const botId of [...this.bots.keys()]) {
+      if (this.disposed) return
+      try {
+        const removed = await this.storage.sweepTemp(
+          botId,
+          now,
+          BOT_SPACE_TEMP_KEEP_MS,
+          this.deps.platform,
+        )
+        if (removed > 0) this.deps.log('info', `Cleared ${removed} old items from ${botId}/tmp`)
+      } catch (error) {
+        this.deps.log('warn', `Could not clear Bot ${botId}'s temporary folder: ${String(error)}`)
+      }
+    }
+  }
+
+  private startTempSweep(): void {
+    if (this.disposed || this.tempSweepTimer) return
+    void this.sweepTempFolders()
+    this.tempSweepTimer = setInterval(() => void this.sweepTempFolders(), TEMP_SWEEP_EVERY_MS)
+    this.tempSweepTimer.unref?.()
+  }
+
+  /** Records a Bot memory an outside session proposed, for the Bot's panel to list. */
+  noteMemoryProposal(
+    sessionId: string,
+    entryId: string,
+    proposal: { title: string; description: string },
+  ): void {
+    if (!this.loaded || this.disposed) return
+    const botId = this.deps.sessions.botRefOf?.(sessionId)?.botId ?? this.botIdOfChat(sessionId)
+    if (!botId || !this.bots.has(botId)) return
+    const list = this.memoryProposals.get(botId) ?? []
+    if (list.some((item) => item.sessionId === sessionId && item.entryId === entryId)) return
+    this.memoryProposals.set(botId, [
+      ...list,
+      {
+        sessionId,
+        entryId,
+        title: proposal.title,
+        description: proposal.description,
+        createdAt: this.now(),
+      },
+    ])
+    this.emitMemoryProposals(botId)
+  }
+
+  /** Forgets a proposal once it was answered, wherever that happened. */
+  dropMemoryProposal(sessionId: string, entryId: string): void {
+    for (const [botId, list] of [...this.memoryProposals.entries()]) {
+      const kept = list.filter((item) => item.sessionId !== sessionId || item.entryId !== entryId)
+      if (kept.length === list.length) continue
+      if (kept.length > 0) this.memoryProposals.set(botId, kept)
+      else this.memoryProposals.delete(botId)
+      this.emitMemoryProposals(botId)
+    }
+  }
+
+  /**
+   * Answers a proposal listed for `botId` with `answer`, which writes or declines it in its
+   * session, then forgets it; one its session no longer holds is forgotten too.
+   */
+  async answerMemoryProposal(
+    botId: string,
+    sessionId: string,
+    entryId: string,
+    answer: () => Promise<void>,
+  ): Promise<void> {
+    await this.load()
+    const listed = this.memoryProposals.get(botId) ?? []
+    if (!listed.some((item) => item.sessionId === sessionId && item.entryId === entryId)) {
+      throw notFound(t('session.waiting.memoryProposal.gone'))
+    }
+    try {
+      await answer()
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') {
+        this.dropMemoryProposal(sessionId, entryId)
+      }
+      throw error
+    }
+    this.dropMemoryProposal(sessionId, entryId)
+  }
+
+  /** The Bot memories waiting for the user's answer, oldest first. */
+  async listMemoryProposals(botId: string): Promise<BotMemoryProposal[]> {
+    await this.load()
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    return [...(this.memoryProposals.get(botId) ?? [])]
+  }
+
+  private emitMemoryProposals(botId: string): void {
+    this.deps.emit({
+      type: 'bot.memoryProposals',
+      botId,
+      proposals: [...(this.memoryProposals.get(botId) ?? [])],
+    })
+  }
+
+  /** Stamps when work started waiting on a card, and forgets it once it no longer waits. */
+  private syncApprovalWait(request: BotRequest): void {
+    const asking = request.status === 'waiting_user' && Boolean(request.escalatedEntryId)
+    if (asking) {
+      request.waitingUserSince ??= this.now()
+      request.askedAt ??= request.waitingUserSince
+    } else {
+      delete request.waitingUserSince
+    }
+    const released = isReleased(request)
+    if (!released) delete request.releasedAt
+    if (!asking && !released) delete request.askedAt
+  }
+
+  private approvalReleaseMs(): number {
+    return this.deps.approvalReleaseMs ?? BOT_APPROVAL_RELEASE_MS
+  }
+
+  private approvalExpireMs(): number {
+    return this.deps.approvalExpireMs ?? BOT_APPROVAL_EXPIRE_MS
+  }
+
+  /** When work gives its slot up or its card expires, whichever is next; null when neither. */
+  private approvalDue(request: BotRequest): number | null {
+    if (request.archivedAt !== null) return null
+    let due: number | null = null
+    const waiting = request.status === 'waiting_user' && Boolean(request.escalatedEntryId)
+    if ((waiting || isReleased(request)) && request.askedAt !== undefined) {
+      if (!this.heldAnswers.has(request.id)) due = request.askedAt + this.approvalExpireMs()
+    }
+    if (waiting && request.waitingUserSince !== undefined) {
+      const release = request.waitingUserSince + this.approvalReleaseMs()
+      if (due === null || release < due) due = release
+    }
+    return due
+  }
+
+  /** Arms one timer for the soonest work waiting on the user to give its slot up or expire. */
+  private armApprovalTimer(): void {
+    if (this.disposed) return
+    let soonest: number | null = null
+    for (const request of this.requests.values()) {
+      const due = this.approvalDue(request)
+      if (due !== null && (soonest === null || due < soonest)) soonest = due
+    }
+    if (this.approvalTimer) clearTimeout(this.approvalTimer)
+    this.approvalTimer = null
+    if (soonest === null) return
+    this.approvalTimer = setTimeout(
+      () => {
+        this.approvalTimer = null
+        void this.settleApprovalWaits().catch((error: unknown) => {
+          this.deps.log('warn', `Could not settle Bot work waiting on the user: ${String(error)}`)
+        })
+      },
+      Math.max(0, soonest - this.now()),
+    )
+    this.approvalTimer.unref?.()
+  }
+
+  /**
+   * Work that waited 30 minutes for the user's answer gives its slot up, its card left open; a
+   * day after the card was raised with no answer, the work expires.
+   */
+  private async settleApprovalWaits(): Promise<void> {
+    if (this.disposed) return
+    const now = this.now()
+    for (const request of [...this.requests.values()]) {
+      if (this.disposed) return
+      const bot = this.bots.get(request.botId)
+      if (!bot || request.archivedAt !== null) continue
+      const waiting = request.status === 'waiting_user' && Boolean(request.escalatedEntryId)
+      if (!waiting && !isReleased(request)) continue
+      if (
+        request.askedAt !== undefined &&
+        !this.heldAnswers.has(request.id) &&
+        now - request.askedAt >= this.approvalExpireMs()
+      ) {
+        await this.expireApproval(bot, request)
+        continue
+      }
+      if (
+        waiting &&
+        request.waitingUserSince !== undefined &&
+        now - request.waitingUserSince >= this.approvalReleaseMs()
+      ) {
+        await this.releaseSlot(bot, request)
+      }
+    }
+    this.armApprovalTimer()
+  }
+
+  /** Stops work where it waits for the user and gives its slot to the next in line. */
+  private async releaseSlot(bot: Bot, request: BotRequest): Promise<void> {
+    request.status = 'approval_timeout'
+    request.releasedAt = this.now()
+    request.updatedAt = this.now()
+    this.deps.log('info', `Bot work ${request.id} waited too long for the user; its slot is free`)
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    void this.drainQueue(bot.id)
+  }
+
+  /** Nobody answered the card for a day: the work expires and its session stops. */
+  private async expireApproval(bot: Bot, request: BotRequest): Promise<void> {
+    const prevStatus = request.status
+    const now = this.now()
+    request.status = 'expired'
+    request.error = 'No one answered within 24 hours.'
+    request.summary = null
+    request.waitingTitle = null
+    request.escalatedEntryId = null
+    request.escalatedSessionId = null
+    request.endedAt = now
+    request.updatedAt = now
+    this.heldAnswers.delete(request.id)
+    delete request.releasedAt
+    if (request.sessionId) {
+      await this.settleAllWorkPermissions(request.sessionId, 'cancelled')
+      if (request.targetHostId === null) {
+        if (this.deps.sessions.stopSession) {
+          await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
+        }
+      } else {
+        await this.callRemote({
+          kind: 'stop_session',
+          hostId: request.targetHostId,
+          sessionId: request.sessionId,
+        }).catch(() => {})
+      }
+    }
+    this.notifyBot(
+      bot,
+      t('bot.work.expiredTitle', { bot: bot.name }),
+      t('bot.work.approvalExpiredBody', { title: request.title }),
+      this.chatSessionOfRequest(bot, request),
+    )
+    await this.finishRequest(bot, request, prevStatus)
+  }
+
+  /**
+   * Work that gave its slot up carries on where it stopped: with the answer held for it, back on
+   * its card while that still waits, or else from a short prompt.
+   */
+  private async resumeReleased(bot: Bot, request: BotRequest): Promise<void> {
+    delete request.releasedAt
+    const held = this.heldAnswers.get(request.id)
+    this.heldAnswers.delete(request.id)
+    const escalated = [...this.workPermissions.values()].filter(
+      (item) => item.workSessionId === request.sessionId && item.state === 'escalated',
+    )
+    const tracked =
+      (held && escalated.find((item) => item.snapshot.requestId === held.requestId)) ??
+      (held ? undefined : escalated[0])
+    request.updatedAt = this.now()
+    if (tracked && held) {
+      request.status = 'running'
+      await this.persistRequests()
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+      try {
+        const result = await this.forwardWorkPermissionAnswer(tracked, held.answer, held.device)
+        await this.onWorkPermissionSettled(tracked.workSessionId, held.requestId, result)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not hand a held answer to Bot work ${request.id}: ${String(error)}`,
+        )
+        await this.failResumed(bot, request, error)
+      }
+      return
+    }
+    if (tracked) {
+      request.status = 'waiting_user'
+      request.waitingUserSince = this.now()
+      await this.persistRequests()
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+      return
+    }
+    request.status = 'running'
+    try {
+      if (!request.sessionId) throw new Error('Work session no longer exists.')
+      if (request.targetHostId === null) {
+        await this.deps.sessions.sendMessage(request.sessionId, [
+          { type: 'text', text: RESUME_PROMPT },
+        ])
+      } else {
+        const res = await this.callRemote({
+          kind: 'send_session',
+          hostId: request.targetHostId,
+          sessionId: request.sessionId,
+          text: RESUME_PROMPT,
+        })
+        if (!res.ok) throw new Error(res.message)
+      }
+    } catch (error) {
+      await this.failResumed(bot, request, error)
+      return
+    }
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+  }
+
+  private async failResumed(bot: Bot, request: BotRequest, error: unknown): Promise<void> {
+    const prevStatus = request.status
+    request.status = 'failed'
+    request.error = error instanceof Error ? error.message : String(error)
+    request.summary = null
+    request.endedAt = this.now()
+    request.updatedAt = this.now()
+    await this.finishRequest(bot, request, prevStatus)
+  }
+
   /** Builds a client-facing BotView with live counts and channel states. */
   private async toView(bot: Bot): Promise<BotView> {
     const now = this.now()
@@ -1851,7 +2249,13 @@ export class BotManager {
       if (sameLocalDay(req.createdAt, now)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
-      if (req.status === 'waiting_user' || req.status === 'failed') needsYouCount++
+      if (
+        req.status === 'waiting_user' ||
+        req.status === 'approval_timeout' ||
+        req.status === 'failed'
+      ) {
+        needsYouCount++
+      }
       if (req.status === 'waiting_host') pendingHostCount++
       if (BOT_WORKING_STATUSES.has(req.status)) activeCount++
     }
@@ -2014,8 +2418,12 @@ export class BotManager {
   private persistRequests(): Promise<void> {
     if (this.disposed) return this.requestsWrite.catch(() => {})
     this.syncRemoteEventsNeeded()
-    for (const request of this.requests.values()) this.syncClock(request)
+    for (const request of this.requests.values()) {
+      this.syncClock(request)
+      this.syncApprovalWait(request)
+    }
     this.armWaitExpiry()
+    this.armApprovalTimer()
     const run = async () => {
       const pinnedIds = new Set<string>()
       for (const handoff of this.handoffs.values()) {
@@ -2327,6 +2735,7 @@ export class BotManager {
     this.unattendedLimitNoticed.delete(botId)
     this.mainTurnQueues.delete(botId)
     this.mainTurnArmed.delete(botId)
+    this.memoryProposals.delete(botId)
     this.invalidateMainSessionOpening(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
     for (const handoff of botHandoffs) {
@@ -2839,6 +3248,31 @@ export class BotManager {
     const bot = tracked ? this.bots.get(tracked.botId) : undefined
     if (!tracked || !bot || tracked.escalatedSessionId !== chatSessionId) {
       throw notFound(t('session.waiting.permission.gone'))
+    }
+    const req = this.requests.get(tracked.botRequestId)
+    if (req && isReleased(req)) {
+      if (this.heldAnswers.has(req.id)) throw notFound(t('session.waiting.permission.gone'))
+      // An approval waits for a slot like any queued work; a question's answer carries on at
+      // once, since only the session can say what it answered.
+      if ('optionId' in answer && (bot.paused || !this.hasConcurrencySlot(bot))) {
+        const opt = tracked.snapshot.permission.options.find((o) => o.id === answer.optionId)
+        const result: NonNullable<ToolEntry['permissionResult']> = {
+          optionId: answer.optionId,
+          kind: opt?.kind ?? 'allow_once',
+          ...(answer.note ? { note: answer.note } : {}),
+          ...(device ? { device } : {}),
+        }
+        this.heldAnswers.set(req.id, { requestId, answer, ...(device ? { device } : {}) })
+        this.deps.sessions.settleBotWorkRequestEntry?.(chatSessionId, requestId, result)
+        if (req.status !== 'queued') await this.queueAgain(bot, req)
+        return result
+      }
+      delete req.releasedAt
+      req.status = 'waiting_user'
+      req.waitingUserSince = this.now()
+      req.updatedAt = this.now()
+      await this.persistRequests()
+      this.emitRequest(req)
     }
     const result = await this.forwardWorkPermissionAnswer(tracked, answer, device)
     await this.onWorkPermissionSettled(tracked.workSessionId, requestId, result)
@@ -4392,7 +4826,7 @@ export class BotManager {
         ? `This is one of your chats beside the main one${chat.title ? ` ("${chat.title}")` : ''}: it has its own context but shares your role, memory, folder, grants and work. Work you hand out from here reports back here.`
         : 'This is your main chat. The user may open other chats beside it; they share your role, memory, folder, grants and work.',
       chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
-      `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; use it for notes, drafts, scripts and downloads.`,
+      `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/, which is cleared after 7 days.`,
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
       'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session there with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
       isBotOutsideChat(chat)
@@ -5241,12 +5675,23 @@ export class BotManager {
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const bot = this.bots.get(request.botId)
     if (!bot) throw notFound(`Bot ${request.botId} not found`)
+    if (request.status === 'approval_timeout') {
+      if (bot.paused) throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
+      if (!this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
+      await this.resumeReleased(bot, request)
+      return request
+    }
     if (
       request.status !== 'waiting_host' &&
       request.status !== 'queued' &&
       request.status !== 'failed'
     ) {
       throw new HostError('conflict', `Request ${requestId} is in status ${request.status}.`)
+    }
+    if (isReleased(request)) {
+      if (!this.hasConcurrencySlot(bot)) return request
+      await this.resumeReleased(bot, request)
+      return request
     }
     return this.restartPending(bot, request, { keepWaiting: false })
   }
@@ -5337,6 +5782,7 @@ export class BotManager {
     request.escalatedSessionId = null
     request.summary = null
     request.error = null
+    this.heldAnswers.delete(request.id)
     delete request.cutAt
     delete request.reconnectedAt
     request.endedAt = now
@@ -7316,14 +7762,18 @@ export class BotManager {
     const waiting = [...this.requests.values()].filter(
       (r) =>
         r.targetHostId === null &&
-        r.status === 'waiting_user' &&
+        (r.status === 'waiting_user' || isReleased(r)) &&
         r.archivedAt === null &&
         r.sessionId !== null &&
         !this.hasOpenFolderWork(r.id),
     )
     for (const request of waiting) {
       if (this.disposed) return
-      if (request.status !== 'waiting_user' || request.archivedAt !== null || !request.sessionId) {
+      if (
+        (request.status !== 'waiting_user' && !isReleased(request)) ||
+        request.archivedAt !== null ||
+        !request.sessionId
+      ) {
         continue
       }
       const state = this.deps.sessions.workState(request.sessionId)
@@ -7710,6 +8160,27 @@ export class BotManager {
       (await this.settleCut(request, update))
     ) {
       return
+    }
+    if (!wasTerminalOrArchived && isReleased(request)) {
+      // Work that gave its slot up stays put while its session still waits on the card.
+      const stillWaiting =
+        update.status === 'awaiting_permission' ||
+        update.status === 'running' ||
+        update.status === 'starting' ||
+        update.permissionCount > 0 ||
+        update.workPending === true
+      if (stillWaiting) {
+        if (request.branch !== prevBranch || request.archivedAt !== prevArchivedAt) {
+          request.updatedAt = this.now()
+          await this.persistRequests()
+          this.emitRequest(request)
+        }
+        return
+      }
+      // Its turn ended without the card: settled as running work would be.
+      delete request.releasedAt
+      this.heldAnswers.delete(request.id)
+      request.status = 'running'
     }
     // Re-read after any await above so concurrent updates never finish the same request twice.
     const prevStatus = request.status
@@ -8208,6 +8679,10 @@ export class BotManager {
     for (const next of queued) {
       if (this.disposed) return
       if (!this.hasConcurrencySlot(freshBot)) break
+      if (isReleased(next)) {
+        await this.resumeReleased(freshBot, next)
+        continue
+      }
       if (next.workspace) {
         await this.launchRequest(bot, next)
         continue

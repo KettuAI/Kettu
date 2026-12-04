@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest'
+import { BOT_APPROVAL_EXPIRE_MS, BOT_APPROVAL_RELEASE_MS, type BotRequest } from '@shared/bots'
+import {
+  approvalMinutesLeft,
+  botDoneWeek,
+  botTaskLists,
+  expiryHoursLeft,
+  isReleasedRequest,
+} from './bot-tasks'
+
+const DAY_MS = 24 * 60 * 60_000
+// Noon, so "today" has room on both sides.
+const NOW = new Date(2026, 11, 4, 12, 0, 0).getTime()
+
+let seq = 0
+function req(overrides: Partial<BotRequest> = {}): BotRequest {
+  seq++
+  return {
+    id: `req-${seq}`,
+    botId: 'bot-dev',
+    title: `Task ${seq}`,
+    prompt: '',
+    source: { kind: 'main' },
+    targetHostId: null,
+    targetHostName: 'MacBook Pro',
+    targetPlatform: 'darwin',
+    projectPath: '/Users/dev/app',
+    projectName: 'app',
+    agentId: 'claude-code',
+    model: null,
+    scope: { level: 'commands', web: true },
+    worktree: false,
+    branch: null,
+    sessionId: `work-${seq}`,
+    status: 'running',
+    summary: null,
+    error: null,
+    dedupKey: null,
+    createdAt: NOW - 60_000,
+    updatedAt: NOW - 60_000,
+    startedAt: NOW - 60_000,
+    endedAt: null,
+    archivedAt: null,
+    ...overrides,
+  }
+}
+
+describe('botTaskLists', () => {
+  it('sorts requests into the groups by their state', () => {
+    const you = req({ status: 'waiting_user', waitingUserSince: NOW - 5 * 60_000 })
+    const running = req({ status: 'running' })
+    const received = req({ status: 'received' })
+    const queued = req({ status: 'queued', startedAt: null })
+    const host = req({ status: 'waiting_host', waitingSince: NOW - 60_000 })
+    const timedOut = req({ status: 'approval_timeout', releasedAt: NOW - 60_000 })
+    const failedToday = req({ status: 'failed', endedAt: NOW - 60_000 })
+    const failedYesterday = req({ status: 'failed', endedAt: NOW - DAY_MS })
+    const deliveredToday = req({ status: 'delivered', endedAt: NOW - 30_000 })
+    const deliveredYesterday = req({ status: 'delivered', endedAt: NOW - DAY_MS })
+    const cancelled = req({ status: 'cancelled', endedAt: NOW - 60_000 })
+
+    const lists = botTaskLists(
+      [
+        you,
+        running,
+        received,
+        queued,
+        host,
+        timedOut,
+        failedToday,
+        failedYesterday,
+        deliveredToday,
+        deliveredYesterday,
+        cancelled,
+      ],
+      NOW,
+    )
+    expect(lists.you).toEqual([you])
+    expect(lists.running.map((r) => r.id).sort()).toEqual([running.id, received.id].sort())
+    expect(lists.queued).toEqual([queued])
+    expect(lists.host).toEqual([host])
+    expect(lists.notDone.map((r) => r.id).sort()).toEqual([timedOut.id, failedToday.id].sort())
+    expect(lists.today).toEqual([deliveredToday])
+    // Everything that ended in the last week counts, cancelled and timed out included.
+    expect(lists.weekCount).toBe(6)
+  })
+
+  it('keeps queued work first in line first, and released work queued again with it', () => {
+    const later = req({ status: 'queued', createdAt: NOW - 1_000 })
+    const earlier = req({ status: 'queued', createdAt: NOW - 9_000 })
+    const released = req({ status: 'queued', createdAt: NOW - 5_000, releasedAt: NOW - 2_000 })
+    const lists = botTaskLists([later, earlier, released], NOW)
+    expect(lists.queued.map((r) => r.id)).toEqual([earlier.id, released.id, later.id])
+  })
+
+  it('counts only the latest attempt of a task', () => {
+    const first = req({ status: 'failed', endedAt: NOW - 60_000, taskId: 'task-a', attempt: 1 })
+    const retry = req({ status: 'running', taskId: 'task-a', attempt: 2 })
+    first.supersededBy = retry.id
+    const lists = botTaskLists([first, retry], NOW)
+    expect(lists.running).toEqual([retry])
+    expect(lists.notDone).toEqual([])
+  })
+
+  it('leaves archived requests out of the live groups but counts them for the week', () => {
+    const archived = req({ status: 'delivered', endedAt: NOW - 60_000, archivedAt: NOW })
+    const archivedRunning = req({ status: 'running', archivedAt: NOW })
+    const lists = botTaskLists([archived, archivedRunning], NOW)
+    expect(lists.today).toEqual([])
+    expect(lists.running).toEqual([])
+    expect(lists.weekCount).toBe(1)
+  })
+})
+
+describe('botDoneWeek', () => {
+  it('lists what did not get done first, then deliveries day by day, for the last week', () => {
+    const today = req({ status: 'delivered', endedAt: NOW - 60_000 })
+    const todayLater = req({ status: 'delivered', endedAt: NOW - 1_000 })
+    const twoDays = req({ status: 'delivered', endedAt: NOW - 2 * DAY_MS })
+    const tooOld = req({ status: 'delivered', endedAt: NOW - 8 * DAY_MS })
+    const expired = req({ status: 'expired', endedAt: NOW - 3 * DAY_MS })
+    const timedOut = req({ status: 'approval_timeout', updatedAt: NOW - 10_000 })
+    const running = req({ status: 'running' })
+
+    const week = botDoneWeek([today, todayLater, twoDays, tooOld, expired, timedOut, running], NOW)
+    expect(week.notDone.map((r) => r.id)).toEqual([timedOut.id, expired.id])
+    expect(week.days.map((d) => d.requests.map((r) => r.id))).toEqual([
+      [todayLater.id, today.id],
+      [twoDays.id],
+    ])
+    expect(week.total).toBe(5)
+  })
+})
+
+describe('waiting on the user', () => {
+  it('counts down to the slot being given up', () => {
+    const waiting = req({ status: 'waiting_user', waitingUserSince: NOW - 10 * 60_000 })
+    expect(approvalMinutesLeft(waiting, NOW)).toBe(BOT_APPROVAL_RELEASE_MS / 60_000 - 10)
+    expect(approvalMinutesLeft(waiting, NOW + BOT_APPROVAL_RELEASE_MS)).toBe(0)
+    expect(approvalMinutesLeft(req({ status: 'running' }), NOW)).toBeNull()
+  })
+
+  it('counts the day released work may wait from when it first asked', () => {
+    const released = req({
+      status: 'approval_timeout',
+      askedAt: NOW - 2 * 60 * 60_000,
+      releasedAt: NOW - 90 * 60_000,
+    })
+    expect(isReleasedRequest(released)).toBe(true)
+    expect(expiryHoursLeft(released, NOW)).toBe(BOT_APPROVAL_EXPIRE_MS / 3_600_000 - 2)
+
+    const queuedAgain = req({ status: 'queued', askedAt: NOW, releasedAt: NOW })
+    expect(isReleasedRequest(queuedAgain)).toBe(true)
+    expect(isReleasedRequest(req({ status: 'queued' }))).toBe(false)
+
+    const host = req({ status: 'waiting_host', waitingSince: NOW - 23 * 60 * 60_000 })
+    expect(expiryHoursLeft(host, NOW)).toBe(1)
+    expect(expiryHoursLeft(req({ status: 'running' }), NOW)).toBeNull()
+  })
+})

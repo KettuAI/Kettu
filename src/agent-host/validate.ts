@@ -60,6 +60,7 @@ import {
   parseBotChannelProject,
   normalizeBotCreatedBy,
   normalizeBotLimits,
+  BOT_SPACE_ADD_MAX_BYTES,
   type BotAvatarMimeType,
   type BotChannelBindingPatch,
   type BotChannelConfig,
@@ -1829,6 +1830,13 @@ function thumbnail(o: Fields): string | null {
 
 /** Bytes a renderer hands over, not empty and not too large. */
 /** Bytes up to `max`; empty only when `empty`, as an uploaded file may be. */
+function memoryDecision(o: Fields): 'remember' | 'skip' {
+  if (o.decision !== 'remember' && o.decision !== 'skip') {
+    throw invalidParams('decision must be remember or skip')
+  }
+  return o.decision
+}
+
 function bytes(o: Fields, key: string, max: number, empty = false): ArrayBuffer {
   const value = o[key]
   if (!(value instanceof ArrayBuffer)) throw invalidParams(`${key} must be an ArrayBuffer`)
@@ -4192,6 +4200,25 @@ export function createValidators(platform: Platform): Validators {
         ...(rel === undefined ? {} : { path: rel }),
       }
     },
+    'bots.spaceList': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.spaceAdd': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        name: string(o, 'name', TEXT_CHARS),
+        bytes: bytes(o, 'bytes', BOT_SPACE_ADD_MAX_BYTES),
+      }
+    },
+    'bots.memoryProposals': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.answerMemoryProposal': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: memoryDecision(o),
+      }
+    },
     'plugins.list': none,
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
     'plugins.install': pluginToken,
@@ -5208,13 +5235,10 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.answerMemory': (params) => {
       const o = fields(params)
-      if (o.decision !== 'remember' && o.decision !== 'skip') {
-        throw invalidParams('decision must be remember or skip')
-      }
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
-        decision: o.decision,
+        decision: memoryDecision(o),
       }
     },
     'sessions.answerBotTargetAccess': (params) => {
