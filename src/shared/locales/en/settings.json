@@ -3372,6 +3372,7 @@
     },
     "fields": {
       "alias": "Alias",
+      "aliasPlaceholder": "A-Z/0-9 start; . _ - (max {{max}})",
       "host": "Host / IP",
       "port": "Port",
       "username": "Username",
@@ -3384,6 +3385,15 @@
       "unboundCredential": "None (bind later)",
       "note": "Purpose note",
       "notePlaceholder": "e.g. Nginx reverse proxy"
+    },
+    "aliasError": {
+      "empty": "Enter a server alias. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
+      "nonAscii": "Server alias supports ASCII characters only (letters, digits, \".\", \"_\", \"-\"; no spaces or non-ASCII text, max {{max}} characters).",
+      "whitespace": "Server alias cannot contain spaces. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
+      "invalidChars": "Server alias contains unsupported characters. Use only ASCII letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
+      "invalidStart": "Server alias must start with an ASCII letter or digit (not \".\", \"_\", or \"-\").",
+      "tooLong": "Server alias cannot exceed {{max}} characters.",
+      "duplicate": "A server named “{{alias}}” already exists."
     },
     "dialog": {
       "addTitle": "Add SSH servers",
