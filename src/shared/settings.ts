@@ -4,6 +4,12 @@ import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
+import {
+  DEFAULT_NOTIFICATION_SOUND_TIMING,
+  DEFAULT_NOTIFICATION_SOUNDS,
+  type NotificationSoundMap,
+  type NotificationSoundTiming,
+} from './notification-sounds'
 import type { DirectAddress } from './remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
@@ -134,6 +140,8 @@ export interface SettingsFile {
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
     sound: boolean
+    soundTiming: NotificationSoundTiming // play only in background or always
+    sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
     badge: boolean // the Dock icon on macOS, the taskbar button on Windows
     // macOS: the notch island shows what needs the user, in place of the notifications of the
     // kinds it shows, while it runs
@@ -503,6 +511,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     updates: true,
     planLimits: true,
     sound: false,
+    soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
+    sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },
     badge: true,
     island: true,
   },
@@ -585,7 +595,9 @@ export interface SettingsPatch {
   general?: Partial<SettingsFile['general']>
   thread?: Partial<SettingsFile['thread']>
   appearance?: Partial<SettingsFile['appearance']>
-  notifications?: Partial<SettingsFile['notifications']>
+  notifications?: Omit<Partial<SettingsFile['notifications']>, 'sounds'> & {
+    sounds?: Partial<NotificationSoundMap>
+  }
   agents?: Partial<
     Record<
       HarnessId,

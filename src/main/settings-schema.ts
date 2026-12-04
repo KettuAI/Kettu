@@ -4,6 +4,13 @@ import type { McpConfigSource } from '@shared/mcp-discovery'
 import { isStartMode, START_MODE_CHARS, takesStartMode } from '@shared/agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import {
+  isNotificationSoundPreset,
+  isNotificationSoundScenario,
+  normalizeNotificationSounds,
+  NOTIFICATION_SOUND_PRESETS,
+  NOTIFICATION_SOUND_TIMINGS,
+} from '@shared/notification-sounds'
+import {
   AGENT_NAME_CHARS,
   APP_ICONS,
   AUTO_EXPAND_DEPTHS,
@@ -264,6 +271,25 @@ const isUserFonts: Check = (value, path) => {
   return null
 }
 
+const SOUND_PRESET_LIST = NOTIFICATION_SOUND_PRESETS.map((preset) => JSON.stringify(preset)).join(
+  ', ',
+)
+
+const isNotificationSoundMap: Check = (value, path) => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return `"${path}" must be an object`
+  }
+  for (const [scenario, preset] of Object.entries(value)) {
+    if (!isNotificationSoundScenario(scenario)) {
+      return `"${path}" names an unknown scenario "${scenario}"`
+    }
+    if (!isNotificationSoundPreset(preset)) {
+      return `"${path}.${scenario}" must be one of ${SOUND_PRESET_LIST}`
+    }
+  }
+  return null
+}
+
 const PAGES_LIST = SIDEBAR_PAGES.map((page) => JSON.stringify(page)).join(', ')
 
 /** Pages of the sidebar, each at most once. */
@@ -361,6 +387,8 @@ const SECTION_FIELDS = {
     updates: isBoolean,
     planLimits: isBoolean,
     sound: isBoolean,
+    soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
+    sounds: isNotificationSoundMap,
     badge: isBoolean,
     island: isBoolean,
   },
@@ -1560,6 +1588,12 @@ export function mergeSettings(
     const changes = patch[section]
     if (changes) Object.assign(next[section], changes)
   }
+  if (patch.notifications?.sounds) {
+    next.notifications.sounds = {
+      ...current.notifications.sounds,
+      ...patch.notifications.sounds,
+    }
+  }
   const normalizedAppIcon = normalizeAppIcon(next.appearance.appIcon)
   if (normalizedAppIcon) next.appearance.appIcon = normalizedAppIcon
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
@@ -1914,6 +1948,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   }
   const normalizedAppIcon = normalizeAppIcon(settings.appearance.appIcon)
   if (normalizedAppIcon) settings.appearance.appIcon = normalizedAppIcon
+  settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
     else {

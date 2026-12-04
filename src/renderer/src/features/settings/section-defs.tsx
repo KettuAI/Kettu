@@ -72,6 +72,7 @@ import {
 import { AppIconTiles } from './app-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandSwitch } from './island-row'
+import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
 import { useStartedSessionRows } from './started-sessions'
@@ -613,7 +614,8 @@ export function useNotificationsSection(): SectionDef {
       id: 'sound',
       setting: 'notifications.sound',
       group: how,
-      render: () => <NotificationSwitch field="sound" label={t('notifications.sound.name')} />,
+      layout: 'block',
+      render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
   // The notch island is the macOS app's own; a browser has none.

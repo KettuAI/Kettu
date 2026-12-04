@@ -22,6 +22,7 @@ import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vau
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { MediaGrantRecord } from './media'
+import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
@@ -472,6 +473,8 @@ export type HostToMain =
       agentId?: AgentId
       /** 回合完成时改动的文件总数，供移动端通知副标题精炼呈现。 */
       changedFiles?: number
+      /** Optional sound scenario override (for example, Bot or subtask turn completion). */
+      soundScenario?: NotificationSoundScenario
       title: string
       body: string
       // A request the notification may allow once itself, without opening the session.
@@ -512,6 +515,8 @@ export type HostToMain =
       sessionId?: string
       front?: AttentionFront
     }
+  /** Sound-only notification cue (such as a background subagent finishing without a banner). */
+  | { type: 'host:sound'; scenario: NotificationSoundScenario }
   | { type: 'host:badge'; count: number } // pending permission requests across sessions
   // What waits for the user, by session: the ids of the requests, new sites, apps and setups.
   | { type: 'host:waiting'; sessions: Record<string, string[]> }

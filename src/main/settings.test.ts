@@ -2736,3 +2736,87 @@ describe('custom computer name propagation to HostSettings', () => {
     expect(reachesHost(new Set(['remote']))).toBe(true)
   })
 })
+
+describe('notification sound settings validation, merging, and legacy persistence', () => {
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-settings-sound-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('merges partial scenario updates without clobbering other scenarios and persists cleanly', async () => {
+    const patch = validateSettingsPatch({
+      notifications: {
+        sound: true,
+        soundTiming: 'always',
+        sounds: { approval: 'chime', subtask: 'pop' },
+      },
+    })
+    const merged = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(merged.notifications.sound).toBe(true)
+    expect(merged.notifications.soundTiming).toBe('always')
+    expect(merged.notifications.sounds).toEqual({
+      approval: 'chime',
+      turnEnded: 'pop',
+      bot: 'tink',
+      subtask: 'pop',
+      error: 'basso',
+    })
+
+    // Updating a second scenario keeps earlier edits intact.
+    const next = mergeSettings(
+      merged,
+      validateSettingsPatch({ notifications: { sounds: { bot: 'none' } } }),
+    )
+    expect(next.notifications.sounds.approval).toBe('chime')
+    expect(next.notifications.sounds.bot).toBe('none')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get().notifications
+    expect(reloaded.sound).toBe(true)
+    expect(reloaded.soundTiming).toBe('always')
+    expect(reloaded.sounds).toEqual(merged.notifications.sounds)
+  })
+
+  it('fills default soundTiming and sounds when loading legacy settings files', async () => {
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({ version: 1, notifications: { sound: true } }),
+    )
+    const loaded = (await SettingsStore.load(dir)).get().notifications
+    expect(loaded.sound).toBe(true)
+    expect(loaded.soundTiming).toBe('background')
+    expect(loaded.sounds).toEqual(DEFAULT_SETTINGS.notifications.sounds)
+
+    // Partial stored sounds keep valid entries and backfill missing scenarios.
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        version: 1,
+        notifications: { sound: true, sounds: { approval: 'tink' } },
+      }),
+    )
+    const partial = (await SettingsStore.load(dir)).get().notifications
+    expect(partial.sounds).toEqual({
+      ...DEFAULT_SETTINGS.notifications.sounds,
+      approval: 'tink',
+    })
+  })
+
+  it('rejects unknown scenarios, invalid presets, and invalid soundTiming values', () => {
+    expect(() => validateSettingsPatch({ notifications: { soundTiming: 'foreground' } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ notifications: { sounds: { approval: 'custom' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ notifications: { sounds: { unknownScenario: 'glass' } } }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ notifications: { sounds: 'glass' } })).toThrow()
+  })
+})

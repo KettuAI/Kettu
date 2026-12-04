@@ -6,9 +6,11 @@
 import {
   ATTENTION_SETTING,
   attentionNotice,
+  attentionSoundScenario,
   pushedAttention,
   type AttentionNotice,
 } from '@shared/attention'
+import { resolveNotificationSound } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
@@ -43,6 +45,7 @@ import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
 import { relayUrl } from './hosted/config'
 import { downloadFile, mediaRequest, saveMedia, type SaveProgress } from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
+import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
@@ -305,21 +308,31 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     void syncWebDiagnostics(status)
   })
   adminEvent('attention', ({ attention }) => {
-    noteTabAttention(attention, { settings: () => settings.current(), inFront })
+    const currentSettings = settings.current()
+    const isPushed =
+      document.visibilityState === 'hidden' &&
+      context.push?.active === true &&
+      pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
+    noteTabAttention(attention, { settings: () => currentSettings, inFront })
     notifyAttention(attention, {
       notifications: browserNotifications(),
-      settings: () => settings.current(),
+      settings: () => currentSettings,
       inFront,
       open,
       // The host pushes a page out of view what it pushes any device.
-      pushed: (attention) =>
-        document.visibilityState === 'hidden' &&
-        context.push?.active === true &&
-        pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null,
+      pushed: () => isPushed,
     })
+    if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
+      const preset = resolveNotificationSound(
+        currentSettings.notifications,
+        attentionSoundScenario(attention),
+        { focused: inFront() },
+      )
+      if (preset) void playWebNotificationSound(preset)
+    }
     // In front, a session's turn shows in the page in place of the browser's notification.
     const notice = inFront() ? attentionNotice(attention) : null
-    if (notice && settings.current().notifications[ATTENTION_SETTING[notice.kind]]) {
+    if (notice && currentSettings.notifications[ATTENTION_SETTING[notice.kind]]) {
       for (const listener of notices) listener(notice)
     }
   })
@@ -676,6 +689,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (shown) void context.push?.sync()
         return shown
       },
+      previewSound: (sound) => playWebNotificationSound(sound),
     },
     // A browser has no notch island: its switch shows only in the macOS app.
     island: {

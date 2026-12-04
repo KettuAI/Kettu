@@ -10,6 +10,7 @@ import type {
   GenUiUpdateResult,
 } from './genui/tools'
 import type { PublishVisibility } from '@shared/market-publish'
+import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { RemoteSessionInspect, RemoteStarterRef } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { createHash, randomUUID } from 'node:crypto'
@@ -679,8 +680,10 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-    meta?: { changedFiles?: number },
+    meta?: { changedFiles?: number; soundScenario?: NotificationSoundScenario },
   ): void
+  /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
+  subagentEnded?(sessionId: string): void
   badge(count: number): void
   /** What waits for the user now, by session, each change of it. */
   waiting(sessions: Record<string, string[]>): void
@@ -8410,6 +8413,9 @@ export class SessionManager {
               },
             },
           ])
+        }
+        if (startedAt !== null && !child.replaying) {
+          this.deps.events.subagentEnded?.(child.id)
         }
         if (!child.replaying && !this.inFront(child.id)) child.unread = true
         if (!child.replaying && harnessOf(child.record.agentId) === 'antigravity') {
@@ -16561,6 +16567,21 @@ export class SessionManager {
           if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
         }
         const text = reply ?? turnEndText(stopReason)
+        const soundScenario: NotificationSoundScenario | undefined =
+          live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
+            ? 'bot'
+            : live.record.origin === 'subagent' ||
+                live.record.origin === 'task' ||
+                live.record.startedBy !== undefined
+              ? 'subtask'
+              : undefined
+        const attentionMeta =
+          changed > 0 || soundScenario
+            ? {
+                ...(changed > 0 ? { changedFiles: changed } : {}),
+                ...(soundScenario ? { soundScenario } : {}),
+              }
+            : undefined
         this.deps.events.attention(
           live.id,
           'turn-ended',
@@ -16570,7 +16591,7 @@ export class SessionManager {
           changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
           undefined,
           undefined,
-          changed > 0 ? { changedFiles: changed } : undefined,
+          attentionMeta,
         )
       }
     }

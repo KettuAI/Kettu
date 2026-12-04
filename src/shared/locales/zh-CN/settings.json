@@ -585,7 +585,42 @@
     },
     "sound": {
       "name": "播放提示音",
-      "description": "系统的通知提示音。"
+      "description": "为审批弹窗、回合完成、Bot、子任务与报错分别配置克制的短提示音，支持点击试听。",
+      "keywords": "提示音 声音 音效 试听 静音 后台 审批 弹窗 bot 子任务 定时任务 报错 audio sound chime",
+      "timing": {
+        "name": "提示音触发时机",
+        "description": "默认仅在后台时播放，也可设为始终播放。",
+        "background": "仅后台时触发",
+        "backgroundHint": "仅在没有 Kettu 窗口位于前台时播放。",
+        "always": "始终播放",
+        "alwaysHint": "Kettu 位于前台时也播放提示音。"
+      },
+      "scenarios": {
+        "approval": "需要审批 / 弹窗确认",
+        "turnEnded": "回合完成",
+        "bot": "Bot 消息与汇总",
+        "subtask": "子任务 / 定时任务完成",
+        "error": "报错或中断"
+      },
+      "scenarioDescriptions": {
+        "approval": "需要审批或弹窗确认时播放的提示音。",
+        "turnEnded": "普通会话回合完成时播放的提示音。",
+        "bot": "Bot 发送消息或任务汇总时播放的提示音。",
+        "subtask": "子任务或定时任务完成时播放的提示音。",
+        "error": "会话报错或意外中断时播放的提示音。"
+      },
+      "presets": {
+        "glass": "玻璃清音（Glass）",
+        "pop": "轻柔水滴（Pop）",
+        "tink": "短促双音（Tink）",
+        "chime": "柔和风铃（Chime）",
+        "basso": "低沉提示（Basso）",
+        "none": "静音（None）"
+      },
+      "selectAria": "{{scenario}} 的提示音",
+      "preview": "试听",
+      "previewAria": "试听「{{scenario}}」提示音",
+      "muted": "已静音"
     },
     "badge": {
       "nameDock": "在程序坞图标上显示数字角标",

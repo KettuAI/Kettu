@@ -117,8 +117,11 @@ import {
   notifyDiscovery,
   notifyJoined,
   notifyNotice,
+  playAttentionSound,
+  playScenarioSound,
   RepeatedNotices,
 } from './notifications'
+import { notificationSoundPlayer } from './notification-sound'
 import { IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
@@ -739,7 +742,9 @@ async function start(): Promise<void> {
       // While the island runs, it shows what needs the user in place of a notification.
       if (!repeatedNotices.repeated(message)) {
         island.attention(message)
-        if (!island.shows(message)) {
+        if (island.shows(message)) {
+          playAttentionSound(message, settings.get())
+        } else {
           notifyAttention(message, settings.get(), (sessionId, requestId, optionId) => {
             agentHost.answerPermission(sessionId, requestId, optionId)
             return true
@@ -749,6 +754,7 @@ async function start(): Promise<void> {
       hostAdmin?.attention(message)
       remoteHost.attention(message)
     },
+    onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
     onLiveActivity: (activity) => remoteHost.setLiveActivity(activity),
     onSeen: (sessionId) => remoteHost.seen(sessionId),
@@ -1055,7 +1061,10 @@ async function start(): Promise<void> {
       if (repeatedNotices.repeated(attention as HostAttention)) return
       // While the island runs, it shows another host's too in place of a notification.
       island.remoteAttention(hostId, attention)
-      if (island.shows(attention as HostAttention)) return
+      if (island.shows(attention as HostAttention)) {
+        playAttentionSound(attention as HostAttention, settings.get())
+        return
+      }
       notifyAttention(
         attention as HostAttention,
         settings.get(),
@@ -1509,7 +1518,10 @@ async function start(): Promise<void> {
       title: islandT(ready ? 'pop.appReady' : 'pop.appAvailable', { version }),
       body: islandT(ready ? 'pop.appReadyBody' : 'pop.appAvailableBody'),
     }
-    if (island.updatePopped(ready, words)) return
+    if (island.updatePopped(ready, words)) {
+      if (settings.get().notifications.updates) playScenarioSound('turnEnded', settings.get())
+      return
+    }
     if (!settings.get().notifications.updates) return
     notifyNotice(`update:${version}`, words, settings.get(), () =>
       sendCommand({ kind: 'open-updates' }),
@@ -1530,6 +1542,7 @@ async function start(): Promise<void> {
     },
     clearUpdateResume: () => clearUpdateResume(userDataPath),
     shutDown: async () => {
+      notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
       account.stop()
