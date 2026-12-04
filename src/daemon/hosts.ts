@@ -988,7 +988,8 @@ export class Hosts {
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     const settings = this.settings()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
-    // `general.thinkingTranslationModel` and the language, which `reachesHost` leaves.
+    // `general.localizeUpstreamTitles`, `general.thinkingTranslationModel` and the language,
+    // which `reachesHost` leaves.
     if (reachesHost(changed) || changed.has('general')) {
       this.agent.post({
         type: 'host:settings',

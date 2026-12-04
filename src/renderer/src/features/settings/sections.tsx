@@ -217,6 +217,7 @@ export function GeneralSwitch({
     | 'restoreLastSession'
     | 'confirmQuitWhileRunning'
     | 'sessionTitles'
+    | 'localizeUpstreamTitles'
     | 'continueAfterLimit'
     | 'promptSuggestions'
     | 'agentPasswords'

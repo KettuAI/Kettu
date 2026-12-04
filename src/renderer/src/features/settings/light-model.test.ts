@@ -877,3 +877,44 @@ describe('general.thinkingTranslationModel catalog, search keywords, and selecto
     expect(disabledTrigger.hasAttribute('disabled')).toBe(true)
   })
 })
+
+describe('general.localizeUpstreamTitles catalog and search keywords (#3630)', () => {
+  const localizeRow: RowDef = {
+    id: 'localize-upstream-titles',
+    setting: 'general.localize-upstream-titles',
+    render: () => null,
+  }
+
+  afterEach(async () => {
+    await i18n.changeLanguage('en')
+  })
+
+  it('registers in settings-catalog and matches English and Simplified Chinese search queries', async () => {
+    expect(CATALOG['general.localize-upstream-titles']).toMatchObject({
+      section: 'agents',
+      row: 'localize-upstream-titles',
+      group: 'agents.groups.sessions',
+      name: 'general.localizeUpstreamTitles.name',
+      description: 'general.localizeUpstreamTitles.description',
+      keywords: 'general.localizeUpstreamTitles.keywords',
+      part: 'host',
+      access: 'change',
+      kind: 'switch',
+    })
+
+    await i18n.changeLanguage('en')
+    for (const query of [
+      'Auto-localize upstream English titles',
+      'upstream',
+      'Antigravity',
+      'OpenCode',
+    ]) {
+      expect(matches(localizeRow, query), `en query "${query}"`).toBe(true)
+    }
+
+    await i18n.changeLanguage('zh-CN')
+    for (const query of ['自动本地化上游英文标题', '本地化 标题', '上游 英文', 'Antigravity']) {
+      expect(matches(localizeRow, query), `zh-CN query "${query}"`).toBe(true)
+    }
+  })
+})

@@ -414,6 +414,41 @@ describe('the dedicated model for thinking translations (#3485)', () => {
   })
 })
 
+describe('upstream English title localization setting (#3630)', () => {
+  it('defaults to true, persists valid booleans, and rejects invalid values', async () => {
+    expect(DEFAULT_SETTINGS.general.localizeUpstreamTitles).toBe(true)
+    expect((await SettingsStore.load(dir)).get().general.localizeUpstreamTitles).toBe(true)
+
+    await save({ version: 1, general: { localizeUpstreamTitles: false } })
+    expect((await SettingsStore.load(dir)).get().general.localizeUpstreamTitles).toBe(false)
+
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, general: { localizeUpstreamTitles: bad } })
+      expect((await SettingsStore.load(dir)).get().general.localizeUpstreamTitles).toBe(true)
+      expect(() => validateSettingsPatch({ general: { localizeUpstreamTitles: bad } })).toThrow()
+    }
+  })
+
+  it('syncs as a host setting and falls back cleanly for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { localizeUpstreamTitles: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.localizeUpstreamTitles).toBe(false)
+    expect(splitSettingsPatch({ general: { localizeUpstreamTitles: false } })).toEqual({
+      host: { general: { localizeUpstreamTitles: false } },
+      client: null,
+    })
+    expect(hostSettings(next, 'zh-CN').localizeUpstreamTitles).toBe(false)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.localizeUpstreamTitles).toBe(false)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.localizeUpstreamTitles).toBe(false)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.localizeUpstreamTitles
+    expect(withHostSettings(next, olderPart).general.localizeUpstreamTitles).toBe(true)
+  })
+})
+
 describe('workflow default step agent (#3466)', () => {
   const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5' } as const
   const pinnedAdded = {

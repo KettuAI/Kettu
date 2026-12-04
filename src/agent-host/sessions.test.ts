@@ -92,6 +92,7 @@ function manager(
     ...(extra.hostId ? { hostId: extra.hostId } : {}),
     agents: {
       has: () => true,
+      isDisabled: () => false,
       assertEnabled: () => {},
       runningConfig: () => null,
       sessionsChanged: () => {},
@@ -1832,6 +1833,7 @@ describe('preserving prepared session options when creating a worktree session',
 describe('agent-given session titles', () => {
   function titleAgent(opts: {
     ownTitles: OwnTitles | null
+    hiddenSessions?: boolean
     listedTitle?: string | null
     writtenTitle?: string
     onPrompt?: (acpId: string, target: SessionTarget) => void | Promise<void>
@@ -1848,6 +1850,14 @@ describe('agent-given session titles', () => {
         type: 'select' as const,
         value: 'default',
         choices: [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'magpie/GPT-6-Luna',
+        choices: [{ value: 'magpie/GPT-6-Luna', name: 'GPT-6-Luna' }],
       },
     ]
     const newSession = vi.fn(async (_cwd: string, options?: SessionOptions) => ({
@@ -1875,7 +1885,7 @@ describe('agent-given session titles', () => {
     const connection = {
       closed: new Promise<void>(() => {}),
       isClosed: false,
-      hiddenSessions: true,
+      hiddenSessions: opts.hiddenSessions ?? true,
       close: () => {},
       register: (id: string, target: SessionTarget) => {
         targets.set(id, target)
@@ -2309,6 +2319,358 @@ describe('agent-given session titles', () => {
     await reloaded.sessions.open(startedId)
     expect(reloaded.sessions.summary(startedId).title).toBe('Persisted title')
     await reloaded.sessions.flush()
+  })
+
+  it('localizes Antigravity English upstream titles via pinned lightweight model and protects against late patches, replay, and user renames (#3630)', async () => {
+    const antigravity = titleAgent({
+      ownTitles: 'sent',
+      hiddenSessions: false,
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+        // Duplicate update before localization finishes must not trigger a second light-model call.
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+      },
+    })
+    let releaseLocalization!: (title: string) => void
+    const pi = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      holdWrite: () => new Promise<string>((resolve) => (releaseLocalization = resolve)),
+    })
+    const agents = {
+      ...antigravity.agents,
+      has: (id: AgentId) => id === 'antigravity' || id === 'pi',
+      isDisabled: () => false,
+      name: (id: AgentId) => (id === 'pi' ? 'Pi' : 'Antigravity'),
+      runtime: (id: AgentId) => (id === 'pi' ? pi.agents.runtime() : antigravity.agents.runtime()),
+      ensureReady: async (id: AgentId) =>
+        id === 'pi' ? await pi.agents.ensureReady() : await antigravity.agents.ensureReady(),
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: {
+          sessionTitles: true,
+          localizeUpstreamTitles: true,
+          locale: 'en',
+          lightModel: { mode: 'pinned', agentId: 'pi', model: 'magpie/GPT-6-Luna' },
+        },
+      },
+    )
+    await sessions.load()
+
+    // Chinese client on an English host keeps client UI language for upstream title localization.
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '你好呀，今天过得怎么样？' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(pi.collect).toHaveBeenCalledTimes(1))
+    // Immediately displays upstream English title while localization is still in flight.
+    expect(sessions.summary(created.id).title).toBe('Friendly Casual Greeting')
+    // Lightweight prompt carries only the upstream title, not the user's raw message.
+    const lightPrompt = pi.collect.mock.calls[0]![1] as string
+    expect(lightPrompt).toContain('Friendly Casual Greeting')
+    expect(lightPrompt).toContain('Simplified Chinese (BCP 47 tag zh-CN)')
+    expect(lightPrompt).not.toContain('今天过得怎么样')
+
+    releaseLocalization('友好日常问候')
+    await vi.waitFor(() => expect(sessions.summary(created.id).title).toBe('友好日常问候'))
+    expect(antigravity.collect).not.toHaveBeenCalled()
+    expect(pi.collect).toHaveBeenCalledTimes(1)
+
+    // Late session_info_update from upstream must not overwrite the localized Chinese title.
+    const target = antigravity.targets.get('acp-1')!
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: { title: 'Friendly Casual Greeting', updatedAt: 888_888 },
+        },
+      ],
+      effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+    })
+    expect(sessions.summary(created.id).title).toBe('友好日常问候')
+    expect(sessions.summary(created.id).updatedAt).toBe(888_888)
+
+    await sessions.flush()
+    const saved = (await index())?.sessions.find((record) => record.id === created.id)
+    expect(saved?.title).toBe('友好日常问候')
+    expect(saved?.titleSource).toBe('written')
+
+    // Reopening and replaying English session_info_update keeps the localized title without re-calling.
+    const replayAgent = titleAgent({
+      ownTitles: 'sent',
+      hiddenSessions: false,
+      onLoad: (_id, replayTarget) => {
+        replayTarget.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+      },
+    })
+    const replayPi = titleAgent({ ownTitles: null, writtenTitle: '不应再次调用' })
+    const reloaded = manager(
+      {},
+      {
+        agents: {
+          ...replayAgent.agents,
+          has: (id: AgentId) => id === 'antigravity' || id === 'pi',
+          isDisabled: () => false,
+          name: (id: AgentId) => (id === 'pi' ? 'Pi' : 'Antigravity'),
+          runtime: (id: AgentId) =>
+            id === 'pi' ? replayPi.agents.runtime() : replayAgent.agents.runtime(),
+          ensureReady: async (id: AgentId) =>
+            id === 'pi'
+              ? await replayPi.agents.ensureReady()
+              : await replayAgent.agents.ensureReady(),
+        },
+        settings: {
+          sessionTitles: true,
+          localizeUpstreamTitles: true,
+          locale: 'zh-CN',
+          lightModel: { mode: 'pinned', agentId: 'pi', model: 'magpie/GPT-6-Luna' },
+        },
+      },
+    )
+    await reloaded.sessions.load()
+    await reloaded.sessions.open(created.id)
+    expect(reloaded.sessions.summary(created.id).title).toBe('友好日常问候')
+    expect(replayPi.collect).not.toHaveBeenCalled()
+
+    // Manual rename always wins, and clearing customTitle reveals the preserved localized title.
+    reloaded.sessions.rename(created.id, '我的自定义标题')
+    expect(reloaded.sessions.summary(created.id).title).toBe('我的自定义标题')
+    reloaded.sessions.rename(created.id, null)
+    expect(reloaded.sessions.summary(created.id).title).toBe('友好日常问候')
+    await reloaded.sessions.flush()
+  })
+
+  it('localizes OpenCode listed titles and respects skip boundaries, setting toggles, manual renames, and graceful fallback (#3630)', async () => {
+    // 1. OpenCode listed-title path (`ownTitles: 'listed'`) localizes English title in zh-CN.
+    const listed = titleAgent({
+      ownTitles: 'listed',
+      listedTitle: 'Debug port isolation',
+      writtenTitle: '排查端口隔离问题',
+    })
+    const { sessions: listedSessions } = manager(
+      {},
+      {
+        agents: listed.agents,
+        settings: { ...titleSettings, localizeUpstreamTitles: true, locale: 'zh-CN' },
+      },
+    )
+    await listedSessions.load()
+    const listedCreated = await listedSessions.create({
+      agentId: 'opencode',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '帮忙排查端口隔离问题' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() =>
+      expect(listedSessions.summary(listedCreated.id).title).toBe('排查端口隔离问题'),
+    )
+    expect(listed.collect).toHaveBeenCalledTimes(1)
+    await listedSessions.flush()
+
+    // 2. Zero extra calls for Chinese upstream titles and short technical identifiers.
+    for (const upstream of ['排查 React 登录报错', 'PR #3486', 'ESLint CI', 'v0.1.44']) {
+      const skipAgent = titleAgent({
+        ownTitles: 'sent',
+        onPrompt: (_id, target) => {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { title: upstream } }],
+            effects: [{ kind: 'title', title: upstream }],
+          })
+        },
+      })
+      const { sessions: skipSessions } = manager(
+        {},
+        {
+          agents: skipAgent.agents,
+          settings: { ...titleSettings, localizeUpstreamTitles: true, locale: 'zh-CN' },
+        },
+      )
+      await skipSessions.load()
+      const created = await skipSessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: '帮我看看这个问题' }],
+        language: 'zh-CN',
+      })
+      await vi.waitFor(() => expect(skipSessions.summary(created.id).title).toBe(upstream))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(skipAgent.collect, upstream).not.toHaveBeenCalled()
+      await skipSessions.flush()
+    }
+
+    // 3. Turning off localizeUpstreamTitles or sessionTitles skips localization.
+    for (const flags of [
+      { sessionTitles: true, localizeUpstreamTitles: false },
+      { sessionTitles: false, localizeUpstreamTitles: true },
+    ]) {
+      const offAgent = titleAgent({
+        ownTitles: 'sent',
+        onPrompt: (_id, target) => {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+            effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+          })
+        },
+      })
+      const { sessions: offSessions } = manager(
+        {},
+        {
+          agents: offAgent.agents,
+          settings: { ...titleSettings, ...flags, locale: 'zh-CN' },
+        },
+      )
+      await offSessions.load()
+      const created = await offSessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: '你好' }],
+        language: 'zh-CN',
+      })
+      await vi.waitFor(() =>
+        expect(offSessions.summary(created.id).title).toBe('Friendly Casual Greeting'),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(offAgent.collect).not.toHaveBeenCalled()
+      await offSessions.flush()
+    }
+
+    // 4. Manual rename mid-flight wins over the late localized result.
+    let releaseMidFlight!: (title: string) => void
+    const midFlightAgent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+      },
+      holdWrite: () => new Promise<string>((resolve) => (releaseMidFlight = resolve)),
+    })
+    const { sessions: midSessions } = manager(
+      {},
+      {
+        agents: midFlightAgent.agents,
+        settings: { ...titleSettings, localizeUpstreamTitles: true, locale: 'zh-CN' },
+      },
+    )
+    await midSessions.load()
+    const midCreated = await midSessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '你好' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(midFlightAgent.collect).toHaveBeenCalledTimes(1))
+    midSessions.rename(midCreated.id, '手动标题')
+    releaseMidFlight('友好日常问候')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(midSessions.summary(midCreated.id).title).toBe('手动标题')
+    await midSessions.flush()
+
+    // 5. Graceful fallback when no hidden-capable lightweight agent is configured or when request fails.
+    const noHiddenAgent = titleAgent({
+      ownTitles: 'sent',
+      hiddenSessions: false,
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+      },
+    })
+    const { sessions: noHiddenSessions } = manager(
+      {},
+      {
+        agents: noHiddenAgent.agents,
+        settings: { ...titleSettings, localizeUpstreamTitles: true, locale: 'zh-CN' },
+      },
+    )
+    await noHiddenSessions.load()
+    const noHiddenCreated = await noHiddenSessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '你好' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() =>
+      expect(noHiddenSessions.summary(noHiddenCreated.id).title).toBe('Friendly Casual Greeting'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(noHiddenAgent.collect).not.toHaveBeenCalled()
+    await noHiddenSessions.flush()
+
+    const failingAgent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+      },
+      holdWrite: () => Promise.reject(new Error('timeout')),
+    })
+    const { sessions: failingSessions } = manager(
+      {},
+      {
+        agents: failingAgent.agents,
+        settings: { ...titleSettings, localizeUpstreamTitles: true, locale: 'zh-CN' },
+      },
+    )
+    await failingSessions.load()
+    const failingCreated = await failingSessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '你好' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(failingAgent.collect).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(failingSessions.summary(failingCreated.id).title).toBe('Friendly Casual Greeting')
+    await failingSessions.flush()
+
+    // 6. If the model ignores the Chinese instruction and replies in English, keep the original title.
+    const unchangedEnglishAgent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Friendly Casual Greeting' } }],
+          effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
+        })
+      },
+      writtenTitle: 'Casual English Greeting',
+    })
+    const { sessions: unchangedSessions } = manager(
+      {},
+      {
+        agents: unchangedEnglishAgent.agents,
+        settings: { ...titleSettings, localizeUpstreamTitles: true, locale: 'zh-CN' },
+      },
+    )
+    await unchangedSessions.load()
+    const unchangedCreated = await unchangedSessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '你好' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(unchangedEnglishAgent.collect).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(unchangedSessions.summary(unchangedCreated.id).title).toBe('Friendly Casual Greeting')
+    await unchangedSessions.flush()
   })
 
   it('keeps an explicit start_session title on a real Claude Code connection', async () => {
