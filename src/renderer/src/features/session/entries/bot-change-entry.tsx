@@ -88,8 +88,8 @@ function BotChangeCard({
         sessionId,
         entryId: entry.id,
         decision,
-        // Pass keepSessions: false so older remote hosts also remove owned sessions on delete.
-        ...(entry.action === 'delete' ? { keepSessions: false } : {}),
+        // The work sessions a deleted Bot opened in projects stay with the user.
+        ...(entry.action === 'delete' ? { keepSessions: true } : {}),
       }),
     )
     if (sent && decision === 'confirm') setDoing(true)
