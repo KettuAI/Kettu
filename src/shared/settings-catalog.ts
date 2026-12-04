@@ -512,6 +512,17 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'general.localize-upstream-titles': {
+    section: 'agents',
+    row: 'localize-upstream-titles',
+    group: 'agents.groups.sessions',
+    name: 'general.localizeUpstreamTitles.name',
+    description: 'general.localizeUpstreamTitles.description',
+    keywords: 'general.localizeUpstreamTitles.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'localizeUpstreamTitles', (file) => file.general.localizeUpstreamTitles),
+  },
   'general.thinking-translation-model': {
     section: 'agents',
     row: 'thinking-translation-model',

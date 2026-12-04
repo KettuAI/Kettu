@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentConnection } from './connection'
 import {
+  expectsNonLatinScript,
   listedTitle,
+  localizeSessionTitle,
+  localizeSessionTitleInstruction,
   sessionTitleInstruction,
+  shouldLocalizeUpstreamTitle,
   writeBranchSlug,
   writeSessionTitle,
 } from './session-titles'
@@ -122,5 +126,89 @@ describe('sessionTitleInstruction & writeSessionTitle', () => {
     expect(prompt).toContain("in two to five English words whatever the message's language")
     expect(prompt).not.toContain('Simplified Chinese')
     expect(prompt).not.toContain('BCP 47')
+  })
+})
+
+describe('shouldLocalizeUpstreamTitle & localizeSessionTitle (#3630)', () => {
+  it('triggers only for obvious English natural-language phrases in non-English UI', () => {
+    const localize = [
+      'Friendly Casual Greeting',
+      'Casual greeting',
+      'Debug port isolation',
+      'Fix login API timeout',
+      'Fix PR #3486 regression',
+      'Explain ESLint CI failure',
+      'Summary of note.txt',
+      "User's login flow",
+      'Real-time chat sync',
+      '🔥 Fix login timeout',
+    ]
+    for (const title of localize) {
+      expect(shouldLocalizeUpstreamTitle(title, 'zh-CN'), title).toBe(true)
+      expect(shouldLocalizeUpstreamTitle(title, 'zh-TW'), title).toBe(true)
+      expect(shouldLocalizeUpstreamTitle(title, 'ja'), title).toBe(true)
+      expect(shouldLocalizeUpstreamTitle(title, 'en'), `${title} in en`).toBe(false)
+      expect(shouldLocalizeUpstreamTitle(title, 'en-US'), `${title} in en-US`).toBe(false)
+      expect(shouldLocalizeUpstreamTitle(title, undefined), `${title} without lang`).toBe(false)
+    }
+  })
+
+  it('skips titles already localized or consisting of short technical identifiers', () => {
+    const keepAsIs = [
+      '',
+      '   ',
+      '友好日常问候',
+      '排查 React API 超时',
+      '修复 PR #3486 问题',
+      'ログイン修正',
+      'Déboguer la connexion',
+      'PR #3486',
+      'ESLint CI',
+      'v0.1.44',
+      '#3630',
+      'README.md',
+      'src/agent-host/sessions.ts',
+      'https://github.com/KettuAI/Kettu/pull/3486',
+      'ETIMEDOUT',
+      'TypeScript 6.0',
+      'OAuth2 PKCE',
+      'SQLite FTS5',
+      'GitHub Actions',
+      'Node.js API',
+      'fix-login-api-timeout',
+      'foo_bar',
+      'React',
+      'Greeting',
+    ]
+    for (const title of keepAsIs) {
+      expect(shouldLocalizeUpstreamTitle(title, 'zh-CN'), title).toBe(false)
+    }
+  })
+
+  it('identifies non-Latin target languages for localized output validation', () => {
+    expect(expectsNonLatinScript('zh-CN')).toBe(true)
+    expect(expectsNonLatinScript('ja')).toBe(true)
+    expect(expectsNonLatinScript('ko-KR')).toBe(true)
+    expect(expectsNonLatinScript('fr')).toBe(false)
+    expect(expectsNonLatinScript('en')).toBe(false)
+  })
+
+  it('passes only the upstream title with target language rules and removes the hidden session', async () => {
+    const { runtime, collect, removeHidden } = makeRuntime('{"0":"友好日常问候"}')
+    const localized = await localizeSessionTitle(runtime, {
+      dir: '/tmp/reports',
+      model: { small: false, model: 'gpt-5-mini', pinned: true },
+      title: 'Friendly Casual Greeting',
+      language: 'zh-CN',
+      log: vi.fn(),
+    })
+
+    expect(localized).toBe('友好日常问候')
+    const prompt = collect.mock.calls[0]![1] as string
+    expect(prompt).toContain('Simplified Chinese (BCP 47 tag zh-CN)')
+    expect(prompt).toContain('Friendly Casual Greeting')
+    expect(prompt).toContain('PR #3486')
+    expect(localizeSessionTitleInstruction('ja')).toContain('Japanese (BCP 47 tag ja)')
+    expect(removeHidden).toHaveBeenCalledWith('hidden-1', expect.any(Function))
   })
 })

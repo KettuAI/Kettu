@@ -118,6 +118,11 @@
       "hiddenAgentsNote": "仅显示能清理临时会话、不留历史记录的智能体。",
       "hiddenAgentsList": "未显示：{{agents}}"
     },
+    "localizeUpstreamTitles": {
+      "name": "自动本地化上游英文标题",
+      "description": "中文界面下，对 Antigravity / Claude Code / OpenCode 等推送的英文会话标题按需调用轻量模型本地化，不覆盖用户手动重命名。",
+      "keywords": "标题 本地化 翻译 英文 上游 会话 轻量模型 Antigravity Claude Code OpenCode title localize translate upstream English session"
+    },
     "thinkingTranslationModel": {
       "name": "思考翻译模型",
       "description": "用于翻译思考摘要的模型。默认跟随轻量任务模型。",

@@ -14,10 +14,52 @@ export const TITLE_PROMPT_CHARS = 2_000
 // OpenCode's title for a session no model has titled yet.
 const UNTITLED = /^(New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
+const TITLE_STYLE_RULE =
+  'Keep it short (about 3 to 6 words in English, or a comparably brief phrase in languages ' +
+  'without spaces), and preserve conventional technical terms such as PR, API, or React.'
+
 const BRANCH_INSTRUCTION =
   'Name a Git branch for the work each message below asks for, in two to five English words ' +
   "whatever the message's language, such as fix-rss-feed-timezones. Answer with only a JSON " +
   'object that maps each id to its branch name.'
+
+const NON_LATIN_LANGUAGES: ReadonlySet<string> = new Set([
+  'zh',
+  'ja',
+  'ko',
+  'ru',
+  'uk',
+  'bg',
+  'sr',
+  'mk',
+  'be',
+  'el',
+  'ar',
+  'fa',
+  'ur',
+  'he',
+  'yi',
+  'hi',
+  'bn',
+  'ta',
+  'te',
+  'ml',
+  'kn',
+  'mr',
+  'gu',
+  'pa',
+  'th',
+  'lo',
+  'my',
+  'km',
+  'ka',
+  'hy',
+])
+
+const UNICODE_LETTER = /\p{L}/u
+const EDGE_PUNCTUATION = /^[\s"'`“”‘’()[\]{}<>:;,!?—–-]+|[\s"'`“”‘’()[\]{}<>:;,!?—–.-]+$/g
+const PLAIN_ENGLISH_WORD = /^[A-Za-z](?:[a-z]+(?:['’][a-z]+)?|['’][a-z]+)$/
+const HYPHENATED_ENGLISH_WORD = /^[A-Za-z][a-z]+-[A-Za-z][a-z]+$/
 
 export interface SessionTitleRequest {
   /** The empty folder hidden sessions run in. */
@@ -30,7 +72,63 @@ export interface SessionTitleRequest {
   timeoutMs?: number
 }
 
+export interface LocalizeSessionTitleRequest {
+  /** The empty folder hidden sessions run in. */
+  dir: string
+  model: ModelPick
+  /** Upstream auto-generated session title to localize. */
+  title: string
+  /** Target UI language as a validated BCP 47 tag. */
+  language: string
+  log(message: string): void
+  timeoutMs?: number
+}
+
 export type BranchSlugRequest = Omit<SessionTitleRequest, 'language'>
+
+function primaryLanguageSubtag(language?: string): string {
+  const trimmed = language?.trim().toLowerCase() ?? ''
+  return trimmed === '' ? '' : (trimmed.split(/[-_]/)[0] ?? '')
+}
+
+/** Whether `language` normally writes in a non-Latin script (Chinese, Japanese, Korean, etc.). */
+export function expectsNonLatinScript(language?: string): boolean {
+  return NON_LATIN_LANGUAGES.has(primaryLanguageSubtag(language))
+}
+
+function hasNonAsciiLetter(text: string): boolean {
+  for (const ch of text) {
+    if (UNICODE_LETTER.test(ch) && (ch.codePointAt(0) ?? 0) > 0x7f) return true
+  }
+  return false
+}
+
+function isPlainEnglishWord(token: string): boolean {
+  const cleaned = token.replace(EDGE_PUNCTUATION, '')
+  if (cleaned === '') return false
+  return PLAIN_ENGLISH_WORD.test(cleaned) || HYPHENATED_ENGLISH_WORD.test(cleaned)
+}
+
+/**
+ * Returns true when an upstream auto-generated title is clearly an English natural-language phrase
+ * that disagrees with a non-English target UI language. Returns false for English UI, titles that
+ * already contain non-ASCII letters (such as Chinese), and short technical identifiers like
+ * `PR #3486`, `ESLint CI`, or `v0.1.44`.
+ */
+export function shouldLocalizeUpstreamTitle(title: string, language?: string): boolean {
+  const primary = primaryLanguageSubtag(language)
+  if (!primary || primary === 'en') return false
+  const trimmed = title.trim()
+  if (trimmed === '' || hasNonAsciiLetter(trimmed)) return false
+  let plainWords = 0
+  for (const token of trimmed.split(/\s+/)) {
+    if (isPlainEnglishWord(token)) {
+      plainWords++
+      if (plainWords >= 2) return true
+    }
+  }
+  return false
+}
 
 /** Builds the lightweight-model instruction for writing a session title in the target UI language. */
 export function sessionTitleInstruction(language?: string): string {
@@ -42,9 +140,20 @@ export function sessionTitleInstruction(language?: string): string {
   return (
     'Write one concise, natural session title summarizing the task for each message below. ' +
     `${languageRule} ` +
-    'Keep it short (about 3 to 6 words in English, or a comparably brief phrase in languages ' +
-    'without spaces), and preserve conventional technical terms such as PR, API, or React. ' +
+    `${TITLE_STYLE_RULE} ` +
     'Answer with only a JSON object that maps each id to its title.'
+  )
+}
+
+/** Builds the lightweight-model instruction for localizing an upstream English session title. */
+export function localizeSessionTitleInstruction(language: string): string {
+  const target = targetLanguageLabel(language.trim())
+  return (
+    `Rewrite each session title below into natural, concise ${target}. ` +
+    'Preserve the original meaning and keep conventional technical terms, product names, ' +
+    'identifiers, version numbers, and issue or PR numbers (such as PR #3486, API, ESLint, or React) intact. ' +
+    `${TITLE_STYLE_RULE} ` +
+    'Answer with only a JSON object that maps each id to its localized title.'
   )
 }
 
@@ -64,10 +173,25 @@ export function writeSessionTitle(
   runtime: HiddenRuntime,
   request: SessionTitleRequest,
 ): Promise<string> {
-  return writeOne(runtime, request, {
+  return writeOneText(runtime, request, titleMessageText(request.message), {
     name: 'the session title',
     what: 'title',
     instruction: sessionTitleInstruction(request.language),
+  })
+}
+
+/**
+ * Asks a lightweight model in a hidden session to localize an upstream English session title into
+ * `request.language`, passing only the upstream title itself, then removes the hidden session.
+ */
+export function localizeSessionTitle(
+  runtime: HiddenRuntime,
+  request: LocalizeSessionTitleRequest,
+): Promise<string> {
+  return writeOneText(runtime, request, request.title.trim(), {
+    name: 'the localized session title',
+    what: 'localized title',
+    instruction: localizeSessionTitleInstruction(request.language),
   })
 }
 
@@ -79,22 +203,23 @@ export function writeBranchSlug(
   runtime: HiddenRuntime,
   request: BranchSlugRequest,
 ): Promise<string> {
-  return writeOne(runtime, request, {
+  return writeOneText(runtime, request, titleMessageText(request.message), {
     name: 'the branch name',
     what: 'branch name',
     instruction: BRANCH_INSTRUCTION,
   })
 }
 
-async function writeOne(
+async function writeOneText(
   runtime: HiddenRuntime,
-  request: BranchSlugRequest,
+  request: Pick<SessionTitleRequest, 'dir' | 'model' | 'log' | 'timeoutMs'>,
+  text: string,
   { name, what, instruction }: { name: string; what: string; instruction?: string },
 ): Promise<string> {
   const titles = await writeTitles(runtime, {
     dir: request.dir,
     model: request.model,
-    messages: [{ pos: 0, text: titleMessageText(request.message) }],
+    messages: [{ pos: 0, text }],
     cut: TITLE_PROMPT_CHARS,
     name,
     ...(instruction === undefined ? {} : { instruction }),
