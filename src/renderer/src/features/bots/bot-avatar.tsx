@@ -40,7 +40,9 @@ const PAPER: Record<BotAvatarPalette, string> = {
 }
 
 function figureStyle(palette: BotAvatarPalette): CSSProperties {
-  return { ...PALETTE_STYLE[palette], '--c': PAPER[palette] } as CSSProperties
+  const style = PALETTE_STYLE[palette] ?? PALETTE_STYLE.fox
+  const paper = PAPER[palette] ?? PAPER.fox
+  return { ...style, '--c': paper } as CSSProperties
 }
 
 /** A preset's animal, resting, for the picker's grid. */
@@ -87,7 +89,7 @@ function useFigureState(status: BotStatus | undefined): FigureState {
     const timer = window.setTimeout(() => setDone(false), DONE_MS)
     return () => window.clearTimeout(timer)
   }, [done])
-  return done ? 'done' : FIGURE_STATE[status ?? 'idle']
+  return done ? 'done' : (FIGURE_STATE[status ?? 'idle'] ?? 'idle')
 }
 
 /** Computes squircle radius (26%) and monogram font size for any standard avatar size. */
@@ -114,10 +116,12 @@ export interface BotAvatarProps {
   className?: string
 }
 
+const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'fox', palette: 'fox' }
+
 /** Squircle Bot avatar; a preset's animal acts `status`, other kinds show it in a badge. */
 export function BotAvatar({
-  avatar,
-  name,
+  avatar: rawAvatar,
+  name: rawName,
   botId,
   imageDataUrl,
   size = 32,
@@ -125,12 +129,23 @@ export function BotAvatar({
   surface = 'app',
   className,
 }: BotAvatarProps) {
-  const imageKey = botId && avatar.kind === 'image' ? `${botId}:${avatar.file}` : null
+  const avatar = rawAvatar ?? DEFAULT_AVATAR
+  const name = typeof rawName === 'string' ? rawName : ''
+  const imageKey =
+    botId && avatar.kind === 'image' && typeof avatar.file === 'string'
+      ? `${botId}:${avatar.file}`
+      : null
   const cachedUrl = useBotsStore((s) => (imageKey ? s.avatars[imageKey] : undefined))
   const ensureAvatarLoaded = useBotsStore((s) => s.ensureAvatarLoaded)
 
   useEffect(() => {
-    if (botId && avatar.kind === 'image' && !imageDataUrl && !cachedUrl) {
+    if (
+      botId &&
+      avatar.kind === 'image' &&
+      typeof avatar.file === 'string' &&
+      !imageDataUrl &&
+      !cachedUrl
+    ) {
       void ensureAvatarLoaded(botId, avatar.file)
     }
   }, [botId, avatar, imageDataUrl, cachedUrl, ensureAvatarLoaded])
@@ -145,7 +160,7 @@ export function BotAvatar({
       ? PALETTE_STYLE.slate
       : preset
         ? figureStyle(avatar.palette)
-        : PALETTE_STYLE[avatar.palette]
+        : (PALETTE_STYLE[avatar.palette] ?? PALETTE_STYLE.fox)
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
@@ -200,7 +215,9 @@ export function BotAvatar({
           </span>
         ) : (
           <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
-            {avatar.kind === 'monogram' ? avatar.text.trim().slice(0, 2) : fallbackInitial}
+            {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
+              ? avatar.text.trim().slice(0, 2)
+              : fallbackInitial}
           </span>
         )}
       </span>

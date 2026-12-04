@@ -269,6 +269,11 @@ export interface BotSessionBridge {
   countBotMainSessions?(botId: string): number
   /** Returns whether a local Bot main session already holds conversation content. */
   isBotMainNonEmpty?(sessionId: string): boolean
+  /**
+   * Returns whether `sessionId` currently exists as an active (non-archived) `bot_main`
+   * session owned by `botId`.
+   */
+  hasActiveMainSession?(sessionId: string, botId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
   /** A local work session's state as the Bot sees it; null when it is gone. */
@@ -700,6 +705,8 @@ export class BotManager {
   /** Deduplicates concurrent `ensureMainSession` calls per Bot and tracks reset/delete generations. */
   private readonly mainSessionOpening = new Map<string, Promise<string>>()
   private readonly mainSessionGen = new Map<string, number>()
+  /** Main sessions currently being retired or deleted by BotManager itself. */
+  private readonly retiringMainSessions = new Set<string>()
   private remoteEventsNeeded = false
   private loaded = false
   /** Serializes atomic writes to bots-requests.json and bots-handoffs.json to prevent .tmp races. */
@@ -780,6 +787,8 @@ export class BotManager {
     }
     this.restoreRuntime(runtime)
     this.loaded = true
+    await this.reconcileMainSessions()
+    if (this.disposed) return
     await this.reconcileLoadedHandoffs()
     if (this.disposed) return
     this.syncRemoteEventsNeeded()
@@ -798,6 +807,23 @@ export class BotManager {
       this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
     })
     this.deps.webhooks?.changed()
+  }
+
+  /** Clears stale mainSessionId pointers whose sessions were deleted, archived, or detached. */
+  private async reconcileMainSessions(): Promise<void> {
+    const hasActive = this.deps.sessions.hasActiveMainSession
+    if (!hasActive) return
+    const staleIds: string[] = []
+    for (const bot of this.bots.values()) {
+      if (!bot.mainSessionId) continue
+      if (hasActive(bot.mainSessionId, bot.id)) continue
+      this.deps.log('warn', `Cleared dangling main session ${bot.mainSessionId} for bot ${bot.id}`)
+      this.bots.set(bot.id, { ...bot, mainSessionId: null, updatedAt: this.now() })
+      staleIds.push(bot.id)
+    }
+    if (staleIds.length > 0) {
+      await Promise.all(staleIds.map((id) => this.persistBot(id)))
+    }
   }
 
   /**
@@ -1629,31 +1655,37 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
 
-    if (keepSessions) {
-      await this.deps.sessions.detachBotSessions(botId)
-    } else {
-      const deletedLocal = new Set<string>(
-        (await this.deps.sessions.deleteBotSessions?.(botId).catch(() => [])) ?? [],
-      )
-      if (bot.mainSessionId && !deletedLocal.has(bot.mainSessionId)) {
-        await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
-        deletedLocal.add(bot.mainSessionId)
-      }
-      for (const req of this.requests.values()) {
-        if (req.botId !== botId || !req.sessionId) continue
-        if (req.targetHostId === null) {
-          if (!deletedLocal.has(req.sessionId)) {
-            await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
-            deletedLocal.add(req.sessionId)
+    const retiringMain = bot.mainSessionId
+    if (retiringMain) this.retiringMainSessions.add(retiringMain)
+    try {
+      if (keepSessions) {
+        await this.deps.sessions.detachBotSessions(botId)
+      } else {
+        const deletedLocal = new Set<string>(
+          (await this.deps.sessions.deleteBotSessions?.(botId).catch(() => [])) ?? [],
+        )
+        if (bot.mainSessionId && !deletedLocal.has(bot.mainSessionId)) {
+          await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
+          deletedLocal.add(bot.mainSessionId)
+        }
+        for (const req of this.requests.values()) {
+          if (req.botId !== botId || !req.sessionId) continue
+          if (req.targetHostId === null) {
+            if (!deletedLocal.has(req.sessionId)) {
+              await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
+              deletedLocal.add(req.sessionId)
+            }
+          } else {
+            await this.callRemote({
+              kind: 'archive_session',
+              hostId: req.targetHostId,
+              sessionId: req.sessionId,
+            }).catch(() => {})
           }
-        } else {
-          await this.callRemote({
-            kind: 'archive_session',
-            hostId: req.targetHostId,
-            sessionId: req.sessionId,
-          }).catch(() => {})
         }
       }
+    } finally {
+      if (retiringMain) this.retiringMainSessions.delete(retiringMain)
     }
     const timer = this.reportTimers.get(botId)
     if (timer) {
@@ -2567,10 +2599,15 @@ export class BotManager {
 
   /** Archives a non-empty main session for history review, or deletes an empty untouched shell. */
   private async retireMainSession(sessionId: string): Promise<void> {
-    if (this.deps.sessions.isBotMainNonEmpty?.(sessionId) === false) {
-      await this.deps.sessions.deleteSession(sessionId).catch(() => {})
-    } else {
-      await this.deps.sessions.archiveSession(sessionId).catch(() => {})
+    this.retiringMainSessions.add(sessionId)
+    try {
+      if (this.deps.sessions.isBotMainNonEmpty?.(sessionId) === false) {
+        await this.deps.sessions.deleteSession(sessionId).catch(() => {})
+      } else {
+        await this.deps.sessions.archiveSession(sessionId).catch(() => {})
+      }
+    } finally {
+      this.retiringMainSessions.delete(sessionId)
     }
   }
 
@@ -2588,7 +2625,18 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    if (bot.mainSessionId) return bot.mainSessionId
+    if (bot.mainSessionId) {
+      if (this.deps.sessions.hasActiveMainSession?.(bot.mainSessionId, bot.id) !== false) {
+        return bot.mainSessionId
+      }
+      this.deps.log(
+        'warn',
+        `Bot ${bot.id} main session ${bot.mainSessionId} is no longer active; creating a fresh one`,
+      )
+      const cleared: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
+      this.bots.set(botId, cleared)
+      await this.persistBot(botId)
+    }
     const existing = this.mainSessionOpening.get(botId)
     if (existing) return existing
 
@@ -4599,6 +4647,22 @@ export class BotManager {
     }
   }
 
+  /** Clears a Bot's mainSessionId when its main conversation is deleted, archived, or detached externally. */
+  async onMainSessionRemoved(sessionId: string): Promise<void> {
+    if (!this.loaded || this.disposed || this.retiringMainSessions.has(sessionId)) return
+    const botId = this.botIdOfMainSession(sessionId)
+    if (!botId) return
+    const bot = this.bots.get(botId)
+    if (!bot || bot.mainSessionId !== sessionId) return
+    this.clearTemporaryGrantsForSession(sessionId)
+    const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
+    this.bots.set(botId, updated)
+    this.deps.sessions.shownChanged?.(sessionId)
+    await this.persistBot(botId)
+    await this.handleMainSessionResetForHandoffs(botId)
+    await this.emitBotChanged(updated)
+  }
+
   /** Handles local session status changes emitted by SessionManager. */
   async onLocalSessionUpdate(update: {
     sessionId: string
@@ -4607,6 +4671,7 @@ export class BotManager {
     error?: string | null
     branch?: string | null
     archivedAt?: number | null
+    origin?: string
     workPending?: boolean
     lastTurnEndedAt?: number | null
     interrupted?: SessionInterrupted | null
@@ -4614,6 +4679,14 @@ export class BotManager {
     if (!this.loaded) return
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     if (mainBotId) {
+      if (
+        !this.retiringMainSessions.has(update.sessionId) &&
+        ((update.archivedAt !== undefined && update.archivedAt !== null) ||
+          (update.origin !== undefined && update.origin !== 'bot_main'))
+      ) {
+        await this.onMainSessionRemoved(update.sessionId)
+        return
+      }
       const bot = this.bots.get(mainBotId)
       if (bot) {
         if (

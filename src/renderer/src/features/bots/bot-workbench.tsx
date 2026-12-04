@@ -19,6 +19,7 @@ import type { BotView } from '@shared/bots'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
+import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,7 +44,12 @@ import { BotLevelLink } from '@renderer/features/session/composer/session-place'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
-import { FirstMessage, StartingComposer } from '@renderer/features/session/session-states'
+import {
+  ColumnScroller,
+  FirstMessage,
+  StartingComposer,
+  ThreadSkeleton,
+} from '@renderer/features/session/session-states'
 import { SessionView } from '@renderer/features/session/session-view'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -55,7 +61,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage, hostAt } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -96,6 +102,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const mainSummary = useSessionsStore((s) =>
     bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
   )
+  const sessionsLoaded = useSessionsStore((s) => s.loaded)
   const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId)
   const home = useOtherHost(homeHostId)
   const offline = !!home && isAway(home.connection)
@@ -104,8 +111,41 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
   const hostName = home?.name ?? selfName ?? webHostName ?? localName
   const [viewing, setViewing] = useState<string | null>(null)
+  const viewingSummary = useSessionsStore((s) => (viewing ? s.byId[viewing] : undefined))
+  const activeViewing = viewing && viewingSummary ? viewing : null
   const settingsPage = useViewStore((s) => (s.botManage?.botId === botId ? s.botManage.page : null))
   const [folder, setFolder] = useState<{ botId: string; path: string } | null>(null)
+  const [syncedMainKey, setSyncedMainKey] = useState<string | null>(null)
+
+  // If a Bot points to a mainSessionId absent from the local session cache (e.g. startup/first-message
+  // race or an earlier remote sessions.list failure), trigger one refresh before falling back.
+  const missingMainKey =
+    bot?.mainSessionId && !mainSummary ? `${homeHostId ?? ''}\0${bot.mainSessionId}` : null
+  const waitingInitialLocalSessions = homeHostId === null && !sessionsLoaded
+  const needsMainSync =
+    missingMainKey !== null &&
+    !offline &&
+    !waitingInitialLocalSessions &&
+    syncedMainKey !== missingMainKey
+
+  useEffect(() => {
+    if (!needsMainSync || !missingMainKey) return
+    let stale = false
+    const sync =
+      homeHostId === null
+        ? useSessionsStore.getState().refresh()
+        : hostAt(homeHostId, 'sessions.list', {}).then((sessions) => {
+            useSessionsStore.getState().setAll(sessions, homeHostId)
+          })
+    void sync
+      .catch(() => {})
+      .finally(() => {
+        if (!stale) setSyncedMainKey(missingMainKey)
+      })
+    return () => {
+      stale = true
+    }
+  }, [homeHostId, missingMainKey, needsMainSync])
 
   useEffect(() => {
     void refreshTargets(homeHostId)
@@ -183,7 +223,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       hostName={hostName}
       panel={panel}
       projectPath={projectPath}
-      viewing={viewing}
+      viewing={activeViewing}
       onView={setViewing}
       settingsShown={settingsPage !== null}
     />
@@ -213,21 +253,21 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         </Suspense>
       </div>
     )
-  } else if (viewing) {
+  } else if (activeViewing) {
     content = (
       <SessionView
-        key={viewing}
-        sessionId={viewing}
+        key={activeViewing}
+        sessionId={activeViewing}
         archivedBar={null}
         header={
           <>
             {topBar}
-            <HistoryStrip sessionId={viewing} onBack={() => setViewing(null)} />
+            <HistoryStrip sessionId={activeViewing} onBack={() => setViewing(null)} />
           </>
         }
       />
     )
-  } else if (bot.mainSessionId) {
+  } else if (bot.mainSessionId && mainSummary) {
     content = (
       <SessionView
         key={bot.mainSessionId}
@@ -240,6 +280,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           </>
         }
       />
+    )
+  } else if (bot.mainSessionId && (waitingInitialLocalSessions || needsMainSync)) {
+    content = (
+      <div className="ks-session relative flex h-full min-h-0 flex-col">
+        {topBar}
+        <PausedStrip bot={bot} />
+        <ColumnScroller className="ks-thread">
+          <ThreadSkeleton />
+        </ColumnScroller>
+      </div>
     )
   } else {
     content = (
@@ -258,6 +308,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }
 
   // Offline, the page keeps its last records, greyed.
+  const bodyResetKey = `${bot.id}:${settingsPage ?? ''}:${activeViewing ?? ''}:${bot.mainSessionId ?? ''}`
   const page = (
     <div
       className={cn(
@@ -267,7 +318,19 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           '[&_.ks-thread]:opacity-60 [&_.ks-thread]:grayscale [&_.ks-thread]:transition-[opacity,filter]',
       )}
     >
-      {content}
+      <ErrorBoundary
+        label="bot-workbench"
+        resetKey={bodyResetKey}
+        fallback={({ error, reset }) => (
+          <div className="ks-session relative flex h-full min-h-0 flex-col">
+            {topBar}
+            <PausedStrip bot={bot} />
+            <ErrorBoundaryFallback error={error} onRetry={reset} />
+          </div>
+        )}
+      >
+        {content}
+      </ErrorBoundary>
     </div>
   )
   return projectPath ? (
@@ -606,16 +669,17 @@ export function BotEmptyComposer({
   }
 
   const placeholder = t('page.placeholder', { name: bot.name })
-  const description = bot.description.trim()
-  const grantCount = bot.grants.length
-  const onlyProjects = grantCount > 0 && bot.grants.every((grant) => grant.kind === 'project')
+  const description = (bot.description ?? '').trim()
+  const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const grantCount = grants.length
+  const onlyProjects = grantCount > 0 && grants.every((grant) => grant.kind === 'project')
   const grantsLabel =
     grantCount === 0
       ? t('manage.noGrants')
       : onlyProjects
         ? t('workbench.authorizedProjectCount', { count: grantCount })
         : t('workbench.grantsCount', { count: grantCount })
-  const highestGrant = highestGrantLevel(bot.grants)
+  const highestGrant = highestGrantLevel(grants)
   const starters = [
     { text: t('workbench.starter1'), icon: SparklesIcon },
     { text: t('workbench.starter2'), icon: Task01Icon },

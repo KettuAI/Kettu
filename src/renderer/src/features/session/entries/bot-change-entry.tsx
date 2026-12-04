@@ -11,6 +11,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -87,8 +88,9 @@ function BotChangeCard({
   const agentLabel = [agentName(entry.bot.agentId, hostId), entry.bot.model, entry.bot.effort]
     .filter(Boolean)
     .join(' · ')
-  const scopeLabel = t(`bots:editor.scope.${entry.bot.scope.level}`)
-  const limitsLabel = `${entry.bot.limits.maxConcurrent} / ${entry.bot.limits.maxDaily} / ${entry.bot.limits.timeLimitMinutes}m`
+  const scopeLabel = t(`bots:editor.scope.${entry.bot.scope?.level ?? 'read'}`)
+  const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
+  const limitsLabel = `${limits.maxConcurrent} / ${limits.maxDaily} / ${limits.timeLimitMinutes}m`
   const formatTargets = (fields: Entry['bot']) => {
     if (Array.isArray(fields.authorizedHosts)) {
       if (fields.authorizedHosts.length === 0) return t('bots:changeCard.targetsNone')
@@ -104,7 +106,10 @@ function BotChangeCard({
       ) {
         return t('bots:changeCard.targetsLocal')
       }
-      const projects = fields.authorizedHosts.reduce((sum, h) => sum + h.projects.length, 0)
+      const projects = fields.authorizedHosts.reduce(
+        (sum, h) => sum + (Array.isArray(h.projects) ? h.projects.length : 0),
+        0,
+      )
       if (extraFolders > 0) {
         return t('bots:changeCard.targetsHostsFoldersCount', {
           hosts: fields.authorizedHosts.length,
@@ -117,11 +122,12 @@ function BotChangeCard({
         projects,
       })
     }
-    const mode = fields.targetMode ?? (fields.targets.length > 0 ? 'selected' : 'local')
+    const targets = Array.isArray(fields.targets) ? fields.targets : []
+    const mode = fields.targetMode ?? (targets.length > 0 ? 'selected' : 'local')
     if (mode === 'local') return t('bots:changeCard.targetsLocal')
     if (mode === 'all') return t('bots:changeCard.targetsAll')
-    return fields.targets.length > 0
-      ? t('bots:changeCard.targetsCount', { count: fields.targets.length })
+    return targets.length > 0
+      ? t('bots:changeCard.targetsCount', { count: targets.length })
       : t('bots:changeCard.targetsNone')
   }
   const targetsLabel = formatTargets(entry.bot)
