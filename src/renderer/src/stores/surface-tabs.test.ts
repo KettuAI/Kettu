@@ -21,9 +21,12 @@ function storageMock() {
 
 let useSettingsStore: typeof import('./settings-store').useSettingsStore
 let useViewStore: typeof import('./view').useViewStore
+let botPanel: typeof import('./view').botPanel
+let closeSidePanel: typeof import('./view').closeSidePanel
 let openSession: typeof import('./view').openSession
 let openDoc: typeof import('./view').openDoc
 let closeDoc: typeof import('./view').closeDoc
+let seedBotSidePanel: typeof import('./view').seedBotSidePanel
 let toggleSidePane: typeof import('./view').toggleSidePane
 let removeSideTab: typeof import('./view').removeSideTab
 let leaveEmptySidePanel: typeof import('./view').leaveEmptySidePanel
@@ -58,6 +61,9 @@ function resetStores(closeSidePanelWithLastTab = false): void {
     sideOrder: {},
     sideDocs: {},
     sideDoc: {},
+    sideFile: {},
+    seededBotPanels: {},
+    seededBots: {},
     sidePaneMaximized: false,
   })
   useTerminalsStore.setState({
@@ -99,9 +105,12 @@ beforeAll(async () => {
   ;({ useSettingsStore } = await import('./settings-store'))
   ;({
     useViewStore,
+    botPanel,
+    closeSidePanel,
     openSession,
     openDoc,
     closeDoc,
+    seedBotSidePanel,
     toggleSidePane,
     removeSideTab,
     leaveEmptySidePanel,
@@ -303,6 +312,67 @@ describe('closeDoc', () => {
 
     closeDoc(PANEL, 'file:src/a.ts')
     expect(useViewStore.getState().sidePane[PANEL]).toBe('files')
+  })
+})
+
+describe('seedBotSidePanel', () => {
+  it('respects closed tabs before botPanel -> mainSessionId handoff and keeps manual reopen working', () => {
+    setCloseSetting(true)
+    const draft = botPanel('bot-a')
+
+    seedBotSidePanel('bot-a', draft, { autoOpen: true })
+    expect(useViewStore.getState().sidePane[draft]).toBe('botWork')
+
+    // User closes both tabs so every per-panel record is cleared, then sends first message.
+    removeSideTab(draft, 'botWork')
+    removeSideTab(draft, 'botMemory')
+    leaveEmptySidePanel(draft)
+    expect(useViewStore.getState().sidePane[draft]).toBeUndefined()
+    expect(useViewStore.getState().sideTabs[draft]).toBeUndefined()
+
+    seedBotSidePanel('bot-a', 'sess-a1', { autoOpen: true })
+    expect(useViewStore.getState().sidePane['sess-a1']).toBeUndefined()
+    expect(useViewStore.getState().sideTabs['sess-a1']).toBeUndefined()
+    expect(useViewStore.getState().seededBotPanels['sess-a1']).toBe(true)
+
+    // User can still explicitly reopen the side panel via the top-bar button.
+    expect(reopenSidePanel('sess-a1', PROJECT)).toBe(true)
+    expect(useViewStore.getState().sidePane['sess-a1']).toBe('surfaces')
+  })
+
+  it('does not auto-open or overwrite panels that already hold legacy persisted state', () => {
+    // Simulates upgrading from a version prior to seededBotPanels/seededBots where the user had
+    // already closed botWork and collapsed the side panel.
+    useViewStore.setState({
+      sideLast: { 'sess-legacy': 'botMemory' },
+      sideTabs: { 'sess-legacy': ['botMemory'] },
+    })
+
+    seedBotSidePanel('bot-legacy', 'sess-legacy', { autoOpen: true })
+    const state = useViewStore.getState()
+    expect(state.sidePane['sess-legacy']).toBeUndefined()
+    expect(state.sideTabs['sess-legacy']).toEqual(['botMemory'])
+    expect(state.seededBotPanels['sess-legacy']).toBe(true)
+    expect(state.seededBots['bot-legacy']).toBe(true)
+  })
+
+  it('persists seededBotPanels and seededBots so closed panels stay closed across restarts', () => {
+    seedBotSidePanel('bot-persist', 'sess-persist', { autoOpen: true })
+    closeSidePanel('sess-persist')
+    removeSideTab('sess-persist', 'botWork')
+
+    // Advance debounce timer (300ms) so useViewStore flushes view:v1 to localStorage.
+    vi.advanceTimersByTime(350)
+    const raw = localStorage.getItem('view:v1')
+    expect(raw).toBeTruthy()
+    const saved = JSON.parse(raw!) as {
+      seededBotPanels?: Record<string, true>
+      seededBots?: Record<string, true>
+      sidePanes?: Record<string, string>
+    }
+    expect(saved.seededBotPanels?.['sess-persist']).toBe(true)
+    expect(saved.seededBots?.['bot-persist']).toBe(true)
+    expect(saved.sidePanes?.['sess-persist']).toBeUndefined()
   })
 })
 

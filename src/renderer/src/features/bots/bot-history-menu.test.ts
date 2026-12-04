@@ -159,8 +159,7 @@ vi.mock('@renderer/stores/view', () => ({
   openBotManage: vi.fn(),
   closeBotManage: vi.fn(),
   botPanel: (botId: string) => `bot:${botId}`,
-  addSideTab: vi.fn(),
-  toggleSidePane: vi.fn(),
+  seedBotSidePanel: vi.fn(),
 }))
 
 vi.mock('@renderer/features/shell/header-tools', () => ({

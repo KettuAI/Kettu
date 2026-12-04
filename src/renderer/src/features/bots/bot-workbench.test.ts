@@ -101,7 +101,8 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).not.toContain('max-w-(--thread-column)')
     expect(workbench).toContain('className="kbw-bar-actions"')
     expect(workbench).not.toContain('kp-bar-tools')
-    expect(workbench).toContain('if (hasWork && !isNarrowWindow() && !isPhoneWindow())')
+    expect(workbench).toContain('autoOpen: hasWork && !isNarrowWindow() && !isPhoneWindow()')
+    expect(workbench).toContain('seedBotSidePanel(botId, panel,')
 
     expect(pagesCss).toContain('max-width: var(--bot-empty-composer-w, 600px);')
     expect(pagesCss).toContain('.kbw-bar-actions')

@@ -73,12 +73,11 @@ import { archivedBotMainSessions, sessionTitle, useSessionsStore } from '@render
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
-  addSideTab,
   botPanel,
   closeBotManage,
   openBotEditor,
   openBotManage,
-  toggleSidePane,
+  seedBotSidePanel,
   useViewStore,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
@@ -172,15 +171,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     useViewStore.setState({ botPagePanel: { botId, panel } })
   }, [botId, panel])
 
-  // Register Work and Memory tabs the first time this panel opens; keep the side panel collapsed
-  // when the Bot has no work records yet (or on narrow windows) so the empty composer stays centered.
+  const hasBot = Boolean(bot)
+  // Seed Work and Memory tabs at most once per Bot/panel; keep the side panel collapsed when
+  // the Bot has no work records yet (or on narrow windows) so the empty composer stays centered,
+  // and never re-open it after the user manually closes the panel or its Work tab.
   useEffect(() => {
-    if (!bot) return
-    if (useViewStore.getState().sideTabs[panel]?.includes('botWork')) return
-    if (hasWork && !isNarrowWindow() && !isPhoneWindow()) toggleSidePane(panel, 'botWork', true)
-    else addSideTab(panel, 'botWork')
-    addSideTab(panel, 'botMemory')
-  }, [bot, hasWork, panel])
+    if (!hasBot) return
+    seedBotSidePanel(botId, panel, {
+      autoOpen: hasWork && !isNarrowWindow() && !isPhoneWindow(),
+    })
+  }, [botId, hasBot, hasWork, panel])
 
   // Before the main chat exists, the side panel works in the Bot's own folder.
   const needsFolder = !!bot && !mainSummary
