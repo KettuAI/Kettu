@@ -11,6 +11,7 @@ import {
   grantsFromAuthorizedHosts,
 } from '@shared/bot-grants'
 import {
+  botChats,
   channelModeOf,
   effectiveAuthorizedHosts,
   isBotAvatarPalette,
@@ -23,6 +24,7 @@ import {
   type BotChannelConfig,
   type BotChannelView,
   type BotChanges,
+  type BotChatStart,
   type BotCheckFolderResult,
   type BotDraft,
   type BotGrant,
@@ -171,6 +173,10 @@ interface BotsStore {
   avatars: Record<string, string>
   /** First main-chat prompt currently being sent for a Bot whose main session has not opened yet. */
   pendingMain: Record<string, { content: UserContent[]; startedAt: number }>
+  /** First prompt being sent into another chat whose session has not opened yet, by chat ID. */
+  pendingChat: Record<string, { content: UserContent[]; startedAt: number }>
+  /** The chat each Bot's page shows, by Bot ID; the main chat when absent. */
+  chatShown: Record<string, string>
   /** This computer's read, as the rest of the window waits for it. */
   loaded: boolean
   error: string | null
@@ -194,6 +200,20 @@ interface BotsStore {
   dismissIdle(botIds: readonly string[]): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
   resetMain(botId: string): Promise<BotView>
+  /** Shows one of a Bot's chats on its page. */
+  showChat(botId: string, chatId: string): void
+  /** Opens a new chat (or the empty one already open) and shows it. */
+  newChat(botId: string): Promise<string>
+  /** Sends into a chat other than the main one; its first message can pick its agent. */
+  sendChat(
+    botId: string,
+    chatId: string,
+    text: string,
+    options?: { content?: UserContent[]; start?: BotChatStart },
+  ): Promise<{ sessionId: string; bot: BotView }>
+  archiveChat(botId: string, chatId: string): Promise<BotView>
+  restoreChat(botId: string, chatId: string): Promise<BotView>
+  setChatLevel(botId: string, chatId: string, level: BotGrantLevel): Promise<BotView>
   sendMain(
     botId: string,
     text: string,
@@ -201,6 +221,7 @@ interface BotsStore {
       content?: UserContent[]
       sourceSessionId?: string
       sourceHostId?: string | null
+      start?: BotChatStart
     },
   ): Promise<{ sessionId: string; bot: BotView }>
   dispatch(params: {
@@ -383,6 +404,15 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
  * fields (such as `grants` from pre-grant daemons, legacy avatar presets, or partial `limits`)
  * never crash the renderer. Returns `raw` unchanged when already well-formed.
  */
+/** The session of the chat a Bot's page shows: the picked one while open, else the main chat's. */
+export function shownBotChatSession(botId: string): string | null {
+  const state = useBotsStore.getState()
+  const bot = state.byId[botId]
+  if (!bot) return null
+  const chat = botChats(bot).find((item) => !item.archived && item.id === state.chatShown?.[botId])
+  return (chat ? chat.sessionId : bot.mainSessionId) ?? null
+}
+
 export function normalizeBotView(raw: BotView): BotView {
   const avatarNormalized = normalizeBotAvatar(raw.avatar)
   const avatarChanged =
@@ -478,6 +508,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   targetsHome: null,
   avatars: {},
   pendingMain: {},
+  pendingChat: {},
+  chatShown: {},
   loaded: false,
   error: null,
 
@@ -618,6 +650,85 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
+  showChat(botId, chatId) {
+    set((state) =>
+      state.chatShown[botId] === chatId
+        ? state
+        : { chatShown: { ...state.chatShown, [botId]: chatId } },
+    )
+  },
+
+  async newChat(botId) {
+    const res = await host('bots.newChat', { botId })
+    get().receiveBot(res.bot)
+    get().showChat(botId, res.chatId)
+    return res.chatId
+  },
+
+  async sendChat(botId, chatId, text, options) {
+    const bot = get().byId[botId]
+    const chat = bot ? botChats(bot).find((item) => item.id === chatId) : undefined
+    if (chat?.kind === 'main') {
+      return get().sendMain(botId, text, {
+        ...(options?.content ? { content: options.content } : {}),
+        ...(options?.start ? { start: options.start } : {}),
+      })
+    }
+    const startingFirst = !chat?.sessionId
+    if (startingFirst) {
+      const content: UserContent[] =
+        options?.content && options.content.length > 0
+          ? options.content
+          : text.trim()
+            ? [{ type: 'text', text }]
+            : []
+      if (content.length > 0) {
+        set((state) => ({
+          pendingChat: { ...state.pendingChat, [chatId]: { content, startedAt: Date.now() } },
+        }))
+      }
+    }
+    try {
+      const res = await host('bots.sendChat', {
+        botId,
+        chatId,
+        text,
+        ...(options?.content ? { content: options.content } : {}),
+        ...(options?.start ? { start: options.start } : {}),
+      })
+      get().receiveBot(res.bot)
+      return res
+    } finally {
+      if (chatId in get().pendingChat) {
+        set((state) => {
+          const pendingChat = { ...state.pendingChat }
+          delete pendingChat[chatId]
+          return { pendingChat }
+        })
+      }
+    }
+  },
+
+  async archiveChat(botId, chatId) {
+    const bot = await host('bots.archiveChat', { botId, chatId })
+    get().receiveBot(bot)
+    if (get().chatShown[botId] === chatId) get().showChat(botId, botChats(bot)[0]!.id)
+    return bot
+  },
+
+  async restoreChat(botId, chatId) {
+    const bot = await host('bots.restoreChat', { botId, chatId })
+    get().receiveBot(bot)
+    get().showChat(botId, chatId)
+    return bot
+  },
+
+  async setChatLevel(botId, chatId, level) {
+    const bot = await host('bots.setChatLevel', { botId, chatId, level })
+    get().receiveBot(bot)
+    return bot
+  },
+
   async sendMain(botId, text, options) {
     const existing = get().byId[botId]
     const startingFirst = !existing?.mainSessionId
@@ -638,13 +749,26 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     }
     try {
-      const res = await host('bots.sendMain', {
-        botId,
-        text,
-        ...(options?.content ? { content: options.content } : {}),
-        ...(options?.sourceSessionId ? { sourceSessionId: options.sourceSessionId } : {}),
-        ...(options?.sourceHostId !== undefined ? { sourceHostId: options.sourceHostId } : {}),
-      })
+      // The main chat's first message picks its agent through the chat call.
+      const mainChat = options?.start && existing ? botChats(existing)[0] : undefined
+      const res =
+        mainChat && options?.start
+          ? await host('bots.sendChat', {
+              botId,
+              chatId: mainChat.id,
+              text,
+              ...(options.content ? { content: options.content } : {}),
+              start: options.start,
+            })
+          : await host('bots.sendMain', {
+              botId,
+              text,
+              ...(options?.content ? { content: options.content } : {}),
+              ...(options?.sourceSessionId ? { sourceSessionId: options.sourceSessionId } : {}),
+              ...(options?.sourceHostId !== undefined
+                ? { sourceHostId: options.sourceHostId }
+                : {}),
+            })
       get().receiveBot(res.bot)
       return res
     } finally {

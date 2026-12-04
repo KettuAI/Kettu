@@ -38,6 +38,8 @@ import {
   normalizeBotCreatedBy,
   normalizeBotLimits,
   normalizeBotWebhooks,
+  botChats,
+  normalizeBotChats,
   type Bot,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
@@ -84,6 +86,8 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
 export interface StoredBot {
   bot: Bot
   roleMarkdown: string
+  /** Saved before chats existed: its earlier topics are still to become chats. */
+  legacyTopics?: true
 }
 
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
@@ -463,6 +467,8 @@ function parseBotJson(raw: unknown): Bot | null {
   const createdBy = normalizeBotCreatedBy(o.createdBy, createdAt)
   const lastWorkAt = isTime(o.lastWorkAt) ? o.lastWorkAt : undefined
   const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
+  const mainSessionId =
+    typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   return {
     id: o.id,
     name: o.name,
@@ -477,7 +483,9 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
     paused: o.paused === true,
-    mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
+    mainSessionId,
+    chats: normalizeBotChats(o.chats, { mainSessionId, createdAt }),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),
     ...(lastWorkAt !== undefined ? { lastWorkAt } : {}),
@@ -497,10 +505,11 @@ const LEGACY_BOT_KEYS = [
   'ownerPermissionMode',
 ] as const
 
-/** A Bot as written to bot.json, without the fields grants replaced. */
+/** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
 function storedBot(bot: Bot): Bot {
   const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
+  copy.chats = botChats(bot)
   return copy
 }
 
@@ -997,13 +1006,20 @@ export class BotStorage {
       const jsonText = await readText(path.join(dir, 'bot.json'))
       if (!jsonText) continue
       try {
-        const parsed = parseBotJson(JSON.parse(jsonText))
+        const raw: unknown = JSON.parse(jsonText)
+        const parsed = parseBotJson(raw)
         if (!parsed) {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
           continue
         }
         const roleText = (await readText(path.join(dir, 'ROLE.md'))) ?? ''
-        result.push({ bot: parsed, roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS) })
+        result.push({
+          bot: parsed,
+          roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS),
+          ...(Array.isArray((raw as { chats?: unknown }).chats)
+            ? {}
+            : { legacyTopics: true as const }),
+        })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
       }

@@ -3,7 +3,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
-import { emitAppEvent } from '@renderer/app/events'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
@@ -14,7 +14,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openBot, openSession, openTask } from '@renderer/stores/view'
+import { openSession, openTask } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import {
   frontStep,
@@ -143,14 +143,11 @@ export function useRowFacts(row: OverviewRow): RowFacts {
           const botsState = useBotsStore.getState()
           const bot = botsState.byId[botId]
           const req = Object.values(botsState.requestsById).find((r) => r.sessionId === summary.id)
-          openBot(botId)
-          const mainId = bot?.mainSessionId ?? null
-          const cardEntryId = req?.escalatedEntryId ?? null
-          if (mainId && cardEntryId) {
-            requestAnimationFrame(() =>
-              emitAppEvent({ kind: 'reveal-entry', sessionId: mainId, entryId: cardEntryId }),
-            )
-          }
+          openBotChat(
+            botId,
+            req?.escalatedSessionId ?? bot?.mainSessionId ?? null,
+            req?.escalatedEntryId ?? null,
+          )
           return
         }
         openSession(summary.id, summary.projectPath)

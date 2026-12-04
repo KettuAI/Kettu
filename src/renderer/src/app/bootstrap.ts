@@ -1,5 +1,6 @@
 import { isActivelyRunning, type HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
+import { botChats } from '@shared/bots'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   closeUnlistedPanes,
@@ -505,6 +506,8 @@ function finishLaunch(): void {
 
 let shownSessions = ''
 let shownBot: string | null | undefined = undefined
+/** The chat session told last as the shown Bot's, null being its main chat. */
+let shownBotChat: string | null = null
 /** The host told last which of its Bots is shown, null being this computer. */
 let shownBotHost: string | null = null
 // macOS hid the window on close, keeping the page: it shows no session until it comes back.
@@ -527,7 +530,13 @@ function showFront(again = false): void {
   const activeBotId = windowHidden ? null : shownBotId(state)
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
-  const botMainSessionId = activeBot?.mainSessionId ?? null
+  // The Bot's page shows one of its chats, the main one unless another was picked.
+  const shownChat = activeBot
+    ? botChats(activeBot).find(
+        (chat) => !chat.archived && chat.id === botsState.chatShown?.[activeBot.id],
+      )
+    : undefined
+  const botMainSessionId = (shownChat ? shownChat.sessionId : activeBot?.mainSessionId) ?? null
   const botHome =
     activeBotId === null ? shownBotHost : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
   if (
@@ -556,8 +565,15 @@ function showFront(again = false): void {
     void host('sessions.show', { sessionIds }).catch(() => {})
   }
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
-  if (activeBotId !== shownBot || botHome !== shownBotHost || botUnreadWhileShown || again) {
+  if (
+    activeBotId !== shownBot ||
+    botHome !== shownBotHost ||
+    botMainSessionId !== shownBotChat ||
+    botUnreadWhileShown ||
+    again
+  ) {
     shownBot = activeBotId
+    shownBotChat = botMainSessionId
     if (activeBotId !== null) {
       botsState.clearUnreadLocal(activeBotId)
     }
@@ -566,7 +582,13 @@ function showFront(again = false): void {
       void hostAt(shownBotHost, 'bots.show', { botId: null }).catch(() => {})
     }
     shownBotHost = botHome
-    void hostAt(botHome, 'bots.show', { botId: activeBotId }).catch(() => {})
+    void hostAt(
+      botHome,
+      'bots.show',
+      activeBotId !== null && botMainSessionId !== null
+        ? { botId: activeBotId, chatSessionId: botMainSessionId }
+        : { botId: activeBotId },
+    ).catch(() => {})
   }
 }
 
@@ -625,6 +647,8 @@ export function bootstrap(): Promise<unknown> {
     const prevBot = prev.byId[activeBotId]
     if (
       nextBot?.mainSessionId !== prevBot?.mainSessionId ||
+      nextBot?.chats !== prevBot?.chats ||
+      state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {

@@ -47,8 +47,8 @@ describe('BotWorkbench native shell & design system alignment', () => {
   it('puts the Bot folder and level on the bot_main tray, with no projects chip', () => {
     expect(composer).not.toContain('BotProjectsChip')
     expect(composer).toContain('const hideTrayPlace = floatingBoardVisible')
-    expect(composer).toContain('<BotLevelLink />')
-    expect(workbench).toContain('<BotLevelLink />')
+    expect(composer).toContain('<BotSessionLevelMenu sessionId={sessionId} />')
+    expect(workbench).toContain('<BotChatLevelMenu')
     expect(workbench).not.toContain('BotProjectsChip')
   })
 

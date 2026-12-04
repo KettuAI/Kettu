@@ -51,8 +51,9 @@ vi.mock('@renderer/stores/sessions', () => ({
 
 vi.mock('@renderer/stores/bots', () => ({
   useBotsStore: {
-    getState: () => ({ byId: mockState.botsById }),
+    getState: () => ({ byId: mockState.botsById, showChat: () => {} }),
   },
+  shownBotChatSession: (botId: string) => mockState.botsById[botId]?.mainSessionId ?? null,
 }))
 
 vi.mock('@renderer/stores/view', () => ({

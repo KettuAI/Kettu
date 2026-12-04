@@ -15,10 +15,12 @@ import {
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
+  DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
+  type BotGrantLevel,
   type BotHostTarget,
   type BotView,
 } from '@shared/bots'
@@ -68,7 +70,7 @@ import {
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
-import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
+import { AddGrantRow, GrantRow, GrantsCard, LevelMenu } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
 import { WebhookRows } from './webhook-entries'
@@ -160,6 +162,8 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     </div>
   )
 }
+
+const CHAT_LEVELS: readonly BotGrantLevel[] = ['read', 'write', 'commands', 'full']
 
 /** Applies a change to the Bot, telling the user when it fails. */
 function useSave(botId: string) {
@@ -674,14 +678,11 @@ function AdvancedPage({
     <>
       <Lede>{t('manage.advancedSub')}</Lede>
       <div className="k-groups">
-        <Group label={t('manage.mainChat')}>
+        <Group label={t('manage.chatsGroup')}>
           <RowGroup>
             <RowFrame
               text={
-                <RowText
-                  name={t('manage.agentAndModel')}
-                  description={t('manage.agentHint', { name: bot.name })}
-                />
+                <RowText name={t('manage.agentAndModel')} description={t('manage.chatAgentHint')} />
               }
             >
               <AgentModelPicker
@@ -692,6 +693,19 @@ function AdvancedPage({
                 side="bottom"
                 align="end"
                 className="kbs-agent-field"
+              />
+            </RowFrame>
+            <RowFrame
+              text={
+                <RowText name={t('manage.chatLevel')} description={t('manage.chatLevelHint')} />
+              }
+            >
+              <LevelMenu
+                label={t('manage.chatLevel')}
+                value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
+                levels={CHAT_LEVELS}
+                words={(level) => t(`grants.levels.${level}`)}
+                onChange={(chatLevel) => void save({ chatLevel })}
               />
             </RowFrame>
           </RowGroup>

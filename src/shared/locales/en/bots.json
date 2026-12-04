@@ -12,7 +12,6 @@
   "paused": "Paused",
   "pause": "Pause",
   "resume": "Resume",
-  "resetMain": "New topic",
   "homeHost": "Home · {{name}}",
   "thisComputer": "This computer",
   "onlineHosts": "{{online}}/{{total}} computers online",
@@ -614,7 +613,6 @@
     }
   },
   "page": {
-    "livesOn": "Lives on {{host}}",
     "placeholder": "Give {{name}} a job, or ask about its work…",
     "offline": "{{host}}, where {{name}} lives, is offline",
     "back": "Back to {{name}}",
@@ -636,12 +634,6 @@
     "quickDispatchNoTargets": "No authorized projects available for this Bot. Edit target settings first.",
     "isolatedWorkspace": "Isolated Bot workspace",
     "space": "{{name}}'s space",
-    "levelHint": "What this chat may do in its own folder; work in projects follows their grants.",
-    "mainHistory": "Earlier topics",
-    "currentMainThread": "Current topic",
-    "newMainThreadState": "Ready for a new topic",
-    "viewingArchivedMain": "Earlier topic · read-only",
-    "backToCurrentMain": "Back to current",
     "moreActions": "More actions",
     "openPanel": "Open Bot panel",
     "closePanel": "Close Bot panel",
@@ -944,8 +936,6 @@
     "noChannelsHint": "Install one to reach {{name}} from a chat app or GitHub.",
     "browsePlugins": "Browse plugins",
     "advancedSub": "The defaults rarely need changing.",
-    "mainChat": "Main chat",
-    "agentHint": "The main chat works in {{name}}'s storage and on granted SSH servers; to change a project's code it opens a session in that project",
     "home": "Home computer",
     "livesOn": "Lives on",
     "homeState": "{{host}} · {{state}}",
@@ -983,7 +973,11 @@
     "moveConfirm": "Move",
     "movedToast": "{{name}} now lives on {{host}}.",
     "backToChat": "Back to chat",
-    "agentAndModel": "Agent and model"
+    "agentAndModel": "Agent and model",
+    "chatsGroup": "Chats",
+    "chatAgentHint": "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its tray",
+    "chatLevel": "Level",
+    "chatLevelHint": "New chats start on it; in a project it never goes beyond what the resources give"
   },
   "picker": {
     "label": "Agent and model: {{agent}}, {{model}}",
@@ -992,5 +986,41 @@
     "switchTo": "Pick a model to switch {{name}} to {{agent}}",
     "reading": "Reading {{agent}}'s models…",
     "readFailed": "Couldn't read {{agent}}'s models"
+  },
+  "newChat": "New chat",
+  "chats": {
+    "strip": "Chats",
+    "main": "Main chat",
+    "untitled": "New chat",
+    "all": "All {{count}}",
+    "menuTitle": "{{name}}'s chats",
+    "sharedMemory": "One shared memory",
+    "mainHint": "@{{handle}} from other composers lands here too",
+    "working": "Working",
+    "workingQueued": "Working · {{count}} queued",
+    "queued": "{{count}} queued",
+    "waiting": "Waiting for you: {{title}}",
+    "waitingAny": "Waiting for you",
+    "idle": "Nothing in progress",
+    "archive": "Archive this chat",
+    "archived": "Archived chats",
+    "restore": "Restore to carry on",
+    "archiveNote": "Archiving a chat doesn't stop the work it handed out; finished results go to the main chat instead.",
+    "emptyTitle": "New chat",
+    "emptyBody": "Like the main chat, it uses {{name}}'s memory, space and grants, only from a clean context. Progress and approvals of the work you hand out here come back to this chat.",
+    "starterWork": "See what's on its plate",
+    "starterWeek": "Summarize this week's changes",
+    "placeholderNew": "Say what this chat is for…",
+    "placeholderIn": "Carry on in “{{title}}”…",
+    "levelTitle": "This chat's level",
+    "levelHints": {
+      "read": "Read files, run read-only commands",
+      "write": "Change files, no commands",
+      "commands": "Change files and run commands; asks you before risky ones",
+      "full": "Never asks you; only for work you give it yourself"
+    },
+    "levelNote": "In a project it never goes beyond the level its resources give. New chats start on the one in",
+    "levelNoteLink": "Settings › Advanced",
+    "levelNoteEnd": "."
   }
 }

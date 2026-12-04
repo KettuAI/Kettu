@@ -194,12 +194,16 @@ describe('BotManager mainSessionId reconciliation', () => {
     })
     expect((await manager.list()).bots.find((b) => b.id === bot.id)?.mainSessionId).toBeNull()
 
-    // 4. BotManager.resetMain emits bot.changed once even if retiring fires callbacks.
+    // 4. BotManager.resetMain emits bot.changed once; the conversation stays a chat to carry on.
     const main4 = await manager.ensureMainSession(bot.id)
     events = []
     const reset = await manager.resetMain(bot.id)
     expect(reset.mainSessionId).toBeNull()
-    expect(retired).toContain(main4)
+    expect(retired).not.toContain(main4)
+    expect(reset.chats?.find((chat) => chat.sessionId === main4)).toMatchObject({
+      kind: 'user',
+      archived: false,
+    })
     const changedAfterReset = events.filter((e) => e.type === 'bot.changed' && e.bot.id === bot.id)
     expect(changedAfterReset).toHaveLength(1)
 

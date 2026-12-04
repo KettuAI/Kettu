@@ -60,7 +60,7 @@ function sameResource(grant: BotGrant, other: BotGrant, platform: Platform): boo
 }
 
 /** A quiet level picker; with `onRemove`, the menu ends with Remove. */
-function LevelMenu<T extends string>({
+export function LevelMenu<T extends string>({
   label,
   value,
   levels,

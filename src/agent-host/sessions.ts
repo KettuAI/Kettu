@@ -955,12 +955,14 @@ export interface SessionManagerDeps {
   settings: () => HostSettings
   /** What a routine's run hears of its session; set once the routines manager exists. */
   routine?: RoutineSessionHooksRef
-  /** Returns the workspace-scoped permission boundary restored for a Bot main session. */
-  botMainScope?(botId: string, agentId: AgentId): PermissionScope | null
+  /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
+  botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
   /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
   botReadRoots?(botId: string, sessionId: string): string[]
-  /** Returns the hidden `<kettu-bot-context>` system block for a Bot main session. */
-  botMainContext?(botId: string): Promise<string | null>
+  /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
+  restoreBotChat?(sessionId: string): Promise<boolean>
+  /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
+  botMainContext?(botId: string, sessionId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
@@ -5456,12 +5458,13 @@ export class SessionManager {
     resolve?.(answer)
   }
 
-  /** Creates a Bot main session bound to its workspace directory. */
+  /** Creates one of a Bot's chats, bound to its workspace directory. */
   async createBotMainSession(params: {
     bot: Bot
     workspaceDir: string
     workspaceScoped: boolean
     title: string
+    level?: BotGrantLevel
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
     if (!agents.has(params.bot.agentId)) {
@@ -5495,8 +5498,8 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    // The Bot's own folder runs at read-write + commands.
-    this.configureBotLevel(live, params.bot.agentId, BOT_WORKSPACE_LEVEL, null)
+    // A chat runs in the Bot's own folder at its level, read-write + commands unless chosen.
+    this.configureBotLevel(live, params.bot.agentId, params.level ?? BOT_WORKSPACE_LEVEL, null)
     this.touch(live.id)
     try {
       const built = this.buildBotStartOptions(
@@ -5788,6 +5791,76 @@ export class SessionManager {
   refreshSessionRelease(sessionId: string): void {
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
+  }
+
+  /** Every local chat session of a Bot, archived ones included. */
+  botMainSessions(botId: string): {
+    id: string
+    title: string
+    archivedAt: number | null
+    createdAt: number
+    updatedAt: number
+    nonEmpty: boolean
+  }[] {
+    return this.botRecords(botId)
+      .filter((record) => record.origin === 'bot_main')
+      .map((record) => ({
+        id: record.id,
+        title: record.customTitle ?? record.title ?? '',
+        archivedAt: record.archivedAt ?? null,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        nonEmpty: this.isNonEmptyBotMain(record),
+      }))
+  }
+
+  /** Whether a Bot's chat session is open, archived, or no longer one of its chats. */
+  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record || record.origin !== 'bot_main' || record.bot?.botId !== botId) return 'missing'
+    return record.archivedAt !== undefined ? 'archived' : 'active'
+  }
+
+  /** Takes a Bot's chat out of the archive and keeps it the Bot's, unlike `unarchive`. */
+  async restoreBotChat(sessionId: string): Promise<void> {
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'bot_main') throw invalidParams(t('session.botWork.notBotWork'))
+    if (record.archivedAt === undefined) return
+    delete record.archivedAt
+    this.saveRecord(record.id)
+  }
+
+  /**
+   * Puts one of a Bot's chats at another level while it lives: Kettu answers inside the new scope
+   * from the next request on, and the agent's mode follows, so a closed chat never comes back in
+   * a wider mode than its level.
+   */
+  async setBotChatLevel(sessionId: string, level: BotGrantLevel): Promise<void> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record || record.origin !== 'bot_main') return
+    const { agentId } = record
+    const scope =
+      level !== 'full' && BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(level) : null
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.routineScope = scope
+      live.startedMode = null
+    }
+    const wanted =
+      level === 'full'
+        ? (resolveWorkflowStepPermission({
+            policy: { source: 'explicit', level: 'full-access' },
+            targetAgentId: agentId,
+            allowFullAccess: this.allowsAgentFullAccess(agentId),
+          }).mode?.value ?? null)
+        : askingModeForScope(agentId, scopeLevelOf(level))
+    if (wanted === null) return
+    const option = (live ?? (await this.revive(sessionId))).thread.session.config.find(
+      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
+    )
+    if (!option || option.value === wanted) return
+    if (!option.choices?.some((choice) => choice.value === wanted)) return
+    await this.setConfigOptionInternal(sessionId, option.id, wanted, { remember: false })
   }
 
   /** Returns whether a live session already holds conversation content. */
@@ -7907,7 +7980,7 @@ export class SessionManager {
       routineMode: null,
       routineScope:
         record.origin === 'bot_main' && record.bot?.botId
-          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId) ?? null)
+          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
           : null,
       routineTurnStarted: false,
       routineTurnEnded: false,
@@ -8476,7 +8549,7 @@ export class SessionManager {
       return null
     }
     try {
-      const text = await this.deps.botMainContext(record.bot.botId)
+      const text = await this.deps.botMainContext(record.bot.botId, sessionId)
       return text && text.trim() ? text : null
     } catch (error) {
       this.deps.diagnostics.log(
@@ -23873,9 +23946,10 @@ export class SessionManager {
       }
       if (record.archivedAt === undefined) return
     }
-    // Restoring an archived Bot main thread detaches it into a standalone scratch user session so
-    // it never registers the Bot's internal workspace as a project or collides with active main.
+    // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
+    // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
+      if (await this.deps.restoreBotChat?.(record.id)) return
       await this.detachBotMainRecordToScratch(record, { unarchive: true })
       return
     }

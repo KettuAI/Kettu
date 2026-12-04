@@ -513,6 +513,201 @@ export interface BotProposerInfo {
   createdBy?: BotCreatedBy
 }
 
+/**
+ * A Bot conversation: its main chat, one the user opened, or one a channel conversation (a bound
+ * private chat or a group) holds. Every chat is its own `bot_main` session with its own context;
+ * the Bot's persona, memory, folder, grants and task list are shared.
+ */
+export type BotChatKind = 'main' | 'user' | 'channel'
+
+/** Where a channel chat lives on its platform, so replies go back there. */
+export interface BotChatChannel {
+  /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`). */
+  channelKey: string
+  /** The Bot's own connection on that channel, when it has one. */
+  connectionId?: string
+  /** The platform's chat id. */
+  chatId: string
+  /** The forum topic a group chat runs in, when the group has topics. */
+  topicId?: string | null
+  /** The chat's name on the platform, such as the group's title. */
+  chatTitle?: string | null
+}
+
+export interface BotChat {
+  id: string
+  kind: BotChatKind
+  /**
+   * The chat's session, null until its first message. For the main chat this mirrors
+   * `Bot.mainSessionId`, which stays the field older clients read.
+   */
+  sessionId: string | null
+  /** Set from the first message; empty until then. */
+  title: string
+  archived: boolean
+  createdAt: number
+  updatedAt: number
+  /** The level this chat runs at; absent uses the Bot's `chatLevel`. */
+  level?: BotGrantLevel
+  channel?: BotChatChannel
+}
+
+export const BOT_CHAT_TITLE_CHARS = 120
+/** The most chats a Bot keeps, archived ones included. */
+export const BOT_MAX_CHATS = 500
+/** The level a new chat runs at unless the Bot sets another. */
+/** What a chat's first message picks for its session instead of the Bot's defaults. */
+export interface BotChatStart {
+  agentId?: AgentId
+  model?: string | null
+  effort?: string | null
+}
+
+export const DEFAULT_BOT_CHAT_LEVEL: BotGrantLevel = 'commands'
+
+export function isBotChatKind(value: unknown): value is BotChatKind {
+  return value === 'main' || value === 'user' || value === 'channel'
+}
+
+/** A Bot's chats with the main chat first, its session mirrored from `mainSessionId`. */
+export function botChats(bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>): BotChat[] {
+  const chats = bot.chats ?? []
+  const main = chats.find((chat) => chat.kind === 'main')
+  const rest = chats.filter((chat) => chat.kind !== 'main')
+  const head: BotChat = main
+    ? { ...main, sessionId: bot.mainSessionId, archived: false }
+    : {
+        id: 'main',
+        kind: 'main',
+        sessionId: bot.mainSessionId,
+        title: '',
+        archived: false,
+        createdAt: bot.createdAt,
+        updatedAt: bot.createdAt,
+      }
+  return [head, ...rest]
+}
+
+/** The chat whose session is `sessionId`, archived ones included. */
+export function botChatOfSession(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
+  sessionId: string | null | undefined,
+): BotChat | null {
+  if (!sessionId) return null
+  return botChats(bot).find((chat) => chat.sessionId === sessionId) ?? null
+}
+
+/**
+ * The chat session a request reports back to, asks in and delivers to: the open chat that handed
+ * it out, or else the main chat (work from elsewhere, and work of a chat since archived).
+ */
+export function botRequestChatSession(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
+  request: Pick<BotRequest, 'source'>,
+): string | null {
+  const from = request.source.kind === 'main' ? request.source.sessionId : undefined
+  const chat = botChatOfSession(bot, from)
+  return chat && !chat.archived ? chat.sessionId : bot.mainSessionId
+}
+
+/** The level a chat runs at. */
+export function botChatLevel(
+  bot: Pick<Bot, 'chatLevel'>,
+  chat: Pick<BotChat, 'level'> | null | undefined,
+): BotGrantLevel {
+  return chat?.level ?? bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL
+}
+
+function cleanChatText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+}
+
+function parseBotChatChannel(raw: unknown): BotChatChannel | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const channelKey = cleanChatText(o.channelKey, 200)
+  const chatId = cleanChatText(o.chatId, 200)
+  if (!channelKey || !chatId) return null
+  const connectionId = cleanChatText(o.connectionId, 200)
+  const topicId = cleanChatText(o.topicId, 200)
+  const chatTitle = cleanChatText(o.chatTitle, BOT_CHAT_TITLE_CHARS)
+  return {
+    channelKey,
+    chatId,
+    ...(connectionId ? { connectionId } : {}),
+    ...(topicId ? { topicId } : {}),
+    ...(chatTitle ? { chatTitle } : {}),
+  }
+}
+
+/** One stored chat, checked; null when it cannot be read. */
+export function parseBotChat(raw: unknown): BotChat | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.id !== 'string' || o.id.length === 0 || o.id.length > 64) return null
+  if (!isBotChatKind(o.kind)) return null
+  const time = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+  const channel = o.kind === 'channel' ? parseBotChatChannel(o.channel) : null
+  if (o.kind === 'channel' && !channel) return null
+  const createdAt = time(o.createdAt)
+  return {
+    id: o.id,
+    kind: o.kind,
+    sessionId: typeof o.sessionId === 'string' && o.sessionId.length > 0 ? o.sessionId : null,
+    title: cleanChatText(o.title, BOT_CHAT_TITLE_CHARS),
+    archived: o.kind !== 'main' && o.archived === true,
+    createdAt,
+    updatedAt: Math.max(createdAt, time(o.updatedAt)),
+    ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    ...(channel ? { channel } : {}),
+  }
+}
+
+/**
+ * A Bot's stored chats, checked: exactly one main chat, first, holding `mainSessionId`; no two
+ * chats on one session or one id. A Bot saved before chats existed gets its main chat.
+ */
+export function normalizeBotChats(
+  raw: unknown,
+  bot: Pick<Bot, 'mainSessionId' | 'createdAt'>,
+): BotChat[] {
+  const parsed = Array.isArray(raw)
+    ? raw.slice(0, BOT_MAX_CHATS).map(parseBotChat)
+    : ([] as (BotChat | null)[])
+  const seenIds = new Set<string>()
+  const seenSessions = new Set<string>()
+  let main: BotChat | null = null
+  const rest: BotChat[] = []
+  for (const chat of parsed) {
+    if (!chat || seenIds.has(chat.id)) continue
+    if (chat.kind === 'main') {
+      if (main) continue
+      main = chat
+      seenIds.add(chat.id)
+      continue
+    }
+    if (chat.sessionId) {
+      if (chat.sessionId === bot.mainSessionId || seenSessions.has(chat.sessionId)) continue
+      seenSessions.add(chat.sessionId)
+    }
+    seenIds.add(chat.id)
+    rest.push(chat)
+  }
+  const head: BotChat = main
+    ? { ...main, sessionId: bot.mainSessionId, archived: false }
+    : {
+        id: seenIds.has('main') ? `main-${seenIds.size}` : 'main',
+        kind: 'main',
+        sessionId: bot.mainSessionId,
+        title: '',
+        archived: false,
+        createdAt: bot.createdAt,
+        updatedAt: bot.createdAt,
+      }
+  return [head, ...rest]
+}
+
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
 export interface Bot {
   id: string
@@ -533,8 +728,15 @@ export interface Bot {
   /** Webhook entries; their secrets stay in the key store. */
   webhooks?: BotWebhook[]
   paused: boolean
-  /** Bound main conversation session ID; created lazily on first message. */
+  /** The main chat's session ID; created lazily on first message. */
   mainSessionId: string | null
+  /**
+   * Every chat of the Bot, the main chat first. Absent only on a Bot saved before chats existed,
+   * which the host reads as its main chat alone and then moves its earlier topics into.
+   */
+  chats?: BotChat[]
+  /** The level new chats start at; absent means `DEFAULT_BOT_CHAT_LEVEL`. */
+  chatLevel?: BotGrantLevel
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
   unread?: boolean
   /** Provenance record of which Bot or session created this Bot, when, and at which request. */
@@ -605,6 +807,8 @@ export interface BotDraft {
   channels?: BotChannelsConfig
   roleMarkdown?: string
   createdBy?: BotCreatedBy
+  /** The level new chats start at. */
+  chatLevel?: BotGrantLevel
 }
 
 /** Partial update payload for an existing Bot. */
@@ -628,6 +832,8 @@ export interface BotChanges {
   channels?: BotChannelsConfig
   roleMarkdown?: string
   paused?: boolean
+  /** The level new chats start at; chats already open keep theirs. */
+  chatLevel?: BotGrantLevel
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */
@@ -766,8 +972,10 @@ export interface BotRequest {
   supersededBy?: string
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
-  /** Entry id of the escalated `bot_work_request` card in the Bot's main chat, while waiting. */
+  /** Entry id of the escalated `bot_work_request` card, while waiting. */
   escalatedEntryId?: string | null
+  /** The chat session that card is in: the chat the work came from, or else the main chat. */
+  escalatedSessionId?: string | null
 }
 
 /** Whether a session is a Bot-owned work session (read-only to the user). */

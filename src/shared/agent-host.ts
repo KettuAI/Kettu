@@ -45,6 +45,7 @@ import type {
   BotChannelConfig,
   BotChannelView,
   BotChanges,
+  BotChatStart,
   BotCheckFolderResult,
   BotDraft,
   BotGrantLevel,
@@ -1983,8 +1984,11 @@ export interface HostContract {
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
   'bots.get': { params: { botId: string }; result: BotView }
-  /** Reports which Bot workbench this port currently shows (null when viewing another page). */
-  'bots.show': { params: { botId: string | null }; result: void }
+  /**
+   * Reports which Bot workbench this port currently shows (null when viewing another page), and
+   * which of its chats by session ID (the main chat when absent).
+   */
+  'bots.show': { params: { botId: string | null; chatSessionId?: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
   /** Deletes a Bot along with all of its main and work sessions (`keepSessions` is accepted for legacy clients and ignored). */
@@ -2001,6 +2005,27 @@ export interface HostContract {
     result: { sessionId: string; bot: BotView }
   }
   'bots.resetMain': { params: { botId: string }; result: BotView }
+  /** Opens a new chat beside the main one, or the empty one already open. */
+  'bots.newChat': { params: { botId: string }; result: { chatId: string; bot: BotView } }
+  /** Sends the user's message into one of a Bot's chats; the first one can pick its agent. */
+  'bots.sendChat': {
+    params: {
+      botId: string
+      chatId: string
+      text: string
+      content?: UserContent[]
+      start?: BotChatStart
+    }
+    result: { sessionId: string; bot: BotView }
+  }
+  /** Archives a chat other than the main one; the work it handed out reports to the main chat. */
+  'bots.archiveChat': { params: { botId: string; chatId: string }; result: BotView }
+  'bots.restoreChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** Sets one chat's level; the Bot's default for new chats stays as it is. */
+  'bots.setChatLevel': {
+    params: { botId: string; chatId: string; level: BotGrantLevel }
+    result: BotView
+  }
   'bots.dispatch': {
     params: {
       botId: string
@@ -3638,6 +3663,11 @@ export const HOST_METHODS = [
   'bots.setPaused',
   'bots.sendMain',
   'bots.resetMain',
+  'bots.newChat',
+  'bots.sendChat',
+  'bots.archiveChat',
+  'bots.restoreChat',
+  'bots.setChatLevel',
   'bots.dispatch',
   'bots.retryPending',
   'bots.cancelRequest',

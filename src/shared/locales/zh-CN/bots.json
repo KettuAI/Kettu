@@ -12,7 +12,6 @@
   "paused": "已暂停",
   "pause": "暂停",
   "resume": "恢复",
-  "resetMain": "新话题",
   "homeHost": "主控 · {{name}}",
   "thisComputer": "本机",
   "onlineHosts": "{{online}}/{{total}} 台电脑在线",
@@ -614,7 +613,6 @@
     }
   },
   "page": {
-    "livesOn": "住在 {{host}}",
     "placeholder": "给 {{name}} 交代一件事，或问它手上的活…",
     "offline": "{{name}} 住的 {{host}} 不在线",
     "back": "回到 {{name}}",
@@ -636,12 +634,6 @@
     "quickDispatchNoTargets": "该 Bot 暂无已授权的目标项目，请先在编辑页配置授权范围。",
     "isolatedWorkspace": "Bot 隔离工作空间",
     "space": "{{name}} 的空间",
-    "levelHint": "这段对话在自己文件夹里能做的；到项目里干活按各自的授权。",
-    "mainHistory": "以前的话题",
-    "currentMainThread": "当前话题",
-    "newMainThreadState": "等待开始新话题",
-    "viewingArchivedMain": "以前的话题 · 只读",
-    "backToCurrentMain": "返回当前对话",
     "moreActions": "更多操作",
     "openPanel": "打开 Bot 面板",
     "closePanel": "收起 Bot 面板",
@@ -944,8 +936,6 @@
     "noChannelsHint": "装一个，就能从聊天软件或 GitHub 叫 {{name}}。",
     "browsePlugins": "去看插件",
     "advancedSub": "默认值一般不用动。",
-    "mainChat": "主对话",
-    "agentHint": "主对话在 {{name}} 的存储空间里干活，也能上授权的 SSH 服务器；要改项目代码时在那个项目里开会话",
     "home": "主电脑",
     "livesOn": "住在",
     "homeState": "{{host}} · {{state}}",
@@ -983,7 +973,11 @@
     "moveConfirm": "搬过去",
     "movedToast": "{{name}} 现在住在 {{host}}。",
     "backToChat": "返回对话",
-    "agentAndModel": "智能体和模型"
+    "agentAndModel": "智能体和模型",
+    "chatsGroup": "对话",
+    "chatAgentHint": "新对话和入口没另选的渠道对话用它；每个对话能在托盘里单独换",
+    "chatLevel": "级别",
+    "chatLevelHint": "新对话默认用它；到了项目里不超过资源给的级别"
   },
   "picker": {
     "label": "智能体和模型：{{agent}}，{{model}}",
@@ -992,5 +986,41 @@
     "switchTo": "选一个模型，把 {{name}} 换成 {{agent}}",
     "reading": "正在读取 {{agent}} 的模型…",
     "readFailed": "没能读取 {{agent}} 的模型"
+  },
+  "newChat": "新对话",
+  "chats": {
+    "strip": "对话",
+    "main": "主对话",
+    "untitled": "新对话",
+    "all": "全部 {{count}}",
+    "menuTitle": "{{name}} 的对话",
+    "sharedMemory": "共用一份记忆",
+    "mainHint": "别的输入框里 @{{handle}} 也进这里",
+    "working": "在做",
+    "workingQueued": "在做 · {{count}} 件排队",
+    "queued": "{{count}} 件排队",
+    "waiting": "等你{{title}}",
+    "waitingAny": "等你",
+    "idle": "没有在做的活",
+    "archive": "归档这个对话",
+    "archived": "已归档的对话",
+    "restore": "恢复后接着说",
+    "archiveNote": "归档一个对话不会停掉它派出去的活；做完的结果改回主对话。",
+    "emptyTitle": "新对话",
+    "emptyBody": "和主对话一样，用 {{name}} 的记忆、空间和授权，只是从干净的上下文开始。这里交代的活，进度和审批都回到这个对话。",
+    "starterWork": "看看手上在做什么",
+    "starterWeek": "总结这周的改动",
+    "placeholderNew": "说说这个对话要做什么…",
+    "placeholderIn": "在「{{title}}」里接着说…",
+    "levelTitle": "这个对话的级别",
+    "levelHints": {
+      "read": "看文件、跑只读的命令",
+      "write": "能改文件，不跑命令",
+      "commands": "改文件、跑命令，危险的先问你",
+      "full": "不再问你；只有你当面交代的活能用"
+    },
+    "levelNote": "到了项目里，不超过资源给它的级别。新对话默认用",
+    "levelNoteLink": "设置 › 高级",
+    "levelNoteEnd": "里的。"
   }
 }
