@@ -54,7 +54,6 @@ export type CapabilityNoteKey =
   | 'limitsVendorDisallows'
   | 'noSilentSessionDelete'
   | 'piExtensionRequired'
-  | 'routinesOnlyNoWorkflows'
   | 'sideChatHiddenCopyOnly'
 
 export interface HarnessCapabilityEntry {
@@ -181,7 +180,7 @@ function acpProfile(
     usageHistory: UNAVAILABLE,
     planLimits,
     sideChat: UNAVAILABLE,
-    workflowsAndRoutines: UNAVAILABLE,
+    workflowsAndRoutines: SUPPORTED,
     ...overrides,
   }
 }
@@ -239,11 +238,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     usageHistory: SUPPORTED,
     planLimits: SUPPORTED,
     sideChat: SUPPORTED,
-    workflowsAndRoutines: {
-      status: 'partial',
-      gapReason: 'kettu',
-      note: 'routinesOnlyNoWorkflows',
-    },
+    workflowsAndRoutines: SUPPORTED,
   },
   pi: {
     steering: SUPPORTED,
@@ -286,7 +281,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     },
     planLimits: SUPPORTED,
     sideChat: NO_SILENT_DELETE,
-    workflowsAndRoutines: UNAVAILABLE,
+    workflowsAndRoutines: SUPPORTED,
   },
   deepseek: {
     steering: UPSTREAM_UNAVAILABLE,
@@ -304,7 +299,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
       note: 'deepseekBalanceOnly',
     },
     sideChat: NO_SILENT_DELETE,
-    workflowsAndRoutines: UNAVAILABLE,
+    workflowsAndRoutines: SUPPORTED,
   },
   antigravity: acpProfile(SUPPORTED, {
     steering: SUPPORTED,

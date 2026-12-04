@@ -3,6 +3,7 @@
 import { FlowIcon } from '@hugeicons/core-free-icons'
 import type { AgentOptions } from '@shared/agent-host'
 import {
+  canRunWorkflowSteps,
   stepName,
   usableWorkflow,
   type Workflow,
@@ -10,18 +11,16 @@ import {
   type WorkflowStep,
   type StepPick,
 } from '@shared/workflow'
-import type { ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import { shownChoice } from '@renderer/features/session/composer/model-list'
 import { i18n } from '@renderer/lib/i18n'
 
 /** The mark of a workflow wherever one is chosen or named. */
 export const WORKFLOW_ICON = FlowIcon
 
-/** Only Claude Code, Codex and Pi agents work on a workflow's steps. */
-const STEP_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
-
-export function runsSteps(status: { harnessId: string }): boolean {
-  return STEP_HARNESSES.has(status.harnessId)
+/** Every harness Kettu supports can run a workflow's steps. */
+export function runsSteps(status: { id?: AgentId; harnessId: string }): boolean {
+  return canRunWorkflowSteps((status.id ?? status.harnessId) as AgentId)
 }
 
 const isSelect = (option: ConfigOption | undefined): option is ConfigOption =>

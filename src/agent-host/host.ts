@@ -3011,6 +3011,7 @@ export class AgentHost {
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
       },
       titleTask: (sessionId, text, language) => this.sessions.titleTask(sessionId, text, language),
       worktrees: {
@@ -3449,11 +3450,16 @@ export class AgentHost {
     this.hub.broadcast(event)
   }
 
-  /** The workflow settings: suggestions, and which Claude Code and Codex agents Auto may pick. */
+  /** The workflow settings: suggestions, and which installed agents Auto may pick. */
   private workflowSettings(): WorkflowSettings {
     const agents = this.agents
       .statuses()
-      .filter((status) => STEP_HARNESSES.has(status.harnessId) && status.registered !== false)
+      .filter(
+        (status) =>
+          status.harnessId !== 'fake-agent' &&
+          STEP_HARNESSES.has(status.harnessId) &&
+          status.registered !== false,
+      )
       .filter((status) => status.disabled !== true && status.uninstalled !== true)
       .map((status) => {
         const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true

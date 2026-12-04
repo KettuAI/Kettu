@@ -10,7 +10,13 @@ import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
 import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
-import { CORE_TOOLS, declared, GATEWAY_TOOL, type ToolListing } from '../tool-gateway'
+import {
+  CORE_TOOLS,
+  declared,
+  GATEWAY_TOOL,
+  STEP_CORE_TOOLS,
+  type ToolListing,
+} from '../tool-gateway'
 import {
   ArtifactService,
   type AgentProcess,
@@ -542,6 +548,39 @@ describe('an agent that drops tools past a budget of its own', () => {
     const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
     const tools = result!.tools
     expect(tools.map((tool) => tool.name).sort()).toEqual([...CORE_TOOLS, GATEWAY_TOOL].sort())
+    const size = (tool: Tool) => JSON.stringify(declared(tool)).length
+    expect(tools.reduce((sum, tool) => sum + size(tool), 0)).toBeLessThanOrEqual(16800)
+    const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!
+    for (const tool of tools) {
+      if (tool !== gateway) expect(size(gateway)).toBeLessThan(size(tool))
+    }
+  })
+
+  it('declares workflow step tools directly for step sessions on gateway agents within 16800 bytes', async () => {
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {
+        info: (id: string) => ({ id, origin: 'task', startedBy: null, agentId: 'antigravity' }),
+      },
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => true },
+      genui: {},
+      skills: { of: () => [] },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, false)
+    const tools = result!.tools
+    const names = tools.map((tool) => tool.name)
+    for (const name of STEP_CORE_TOOLS) expect(names).toContain(name)
+    expect(names).toContain(GATEWAY_TOOL)
+    expect(names).not.toContain('list_workflows')
+    expect(names).not.toContain('suggest_workflow')
     const size = (tool: Tool) => JSON.stringify(declared(tool)).length
     expect(tools.reduce((sum, tool) => sum + size(tool), 0)).toBeLessThanOrEqual(16800)
     const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!

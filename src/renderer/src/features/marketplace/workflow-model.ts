@@ -2,8 +2,8 @@
 // the directory lists it under, and a step's pin as the agent menu's option values.
 
 import type { AgentOptions } from '@shared/agent-host'
-import { harnessOf } from '@shared/agents'
 import {
+  canRunWorkflowSteps,
   LEGACY_OFFICIAL,
   WORKFLOW_FILE_BYTES,
   isBackArrow,
@@ -209,11 +209,9 @@ export function isWorkflowFileUrl(text: string): boolean {
 
 export const WORKFLOW_FILE_KB = WORKFLOW_FILE_BYTES / 1024
 
-// Only these harnesses run steps; the host refuses a pin of any other when the step starts.
-const STEP_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
-
+// Every harness Kettu supports can run workflow steps.
 export function runsSteps(agentId: AgentId): boolean {
-  return STEP_HARNESSES.has(harnessOf(agentId))
+  return canRunWorkflowSteps(agentId)
 }
 
 function modelOption(entry: AgentOptions): ConfigOption | undefined {

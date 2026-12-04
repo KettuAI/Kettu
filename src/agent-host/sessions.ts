@@ -1277,6 +1277,10 @@ interface Live {
   startedMode: StartedModeHold | null
   /** Task-level permission policy handed to a workflow step session, if any. */
   taskPermission: TaskPermissionPolicy | null
+  /** True when this task step session lacks Kettu MCP and reports via a fenced JSON block. */
+  stepStructuredReport: boolean
+  /** Fallback first-turn prompt used if a task step session attaches without Kettu MCP. */
+  stepFallbackPrompt: string | null
   /** Session-scoped in-memory auto-allow for Kettu-gated Pi workflow step sessions. */
   sessionAlwaysAllow: boolean
   /** Since when nothing has needed its agent, and since when no port has shown it in front. */
@@ -7260,6 +7264,8 @@ export class SessionManager {
       botTurn: false,
       startedMode: null,
       taskPermission: null,
+      stepStructuredReport: false,
+      stepFallbackPrompt: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
       idleSince: null,
       hiddenSince: this.inFront(record.id) ? null : this.now(),
@@ -7336,6 +7342,26 @@ export class SessionManager {
     const projectHooks = this.projectHooksGate(sessionId)
     const own = this.kettuServers(sessionId, record, runtime)
     const reached = own.length > 0
+    if (record.origin === 'task') {
+      const live = this.live.get(sessionId)
+      const structured = Boolean(
+        this.deps.mcp && runtime && (!runtime.init.capabilities.mcpHttp || !runtime.kettu),
+      )
+      if (live) {
+        live.stepStructuredReport = structured
+        if (structured && live.stepFallbackPrompt !== null && live.first) {
+          const fallbackContent: UserContent[] = [{ type: 'text', text: live.stepFallbackPrompt }]
+          live.first = { ...live.first, content: fallbackContent }
+          const existing = live.thread.byId[live.first.entryId]
+          if (existing?.kind === 'user') {
+            this.emit(live, [
+              { op: 'entry.update', id: live.first.entryId, changes: { content: fallbackContent } },
+            ])
+          }
+        }
+        live.stepFallbackPrompt = null
+      }
+    }
     const skills = (await this.deps.skills?.(record, reached)) ?? {}
     const memory = await this.memoryFor(sessionId, record, reached)
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
@@ -9148,6 +9174,7 @@ export class SessionManager {
     live.used = true
     const permission = params.permission ?? null
     live.taskPermission = permission ? { ...permission } : null
+    live.stepFallbackPrompt = params.fallbackPrompt ?? null
     if (permission) live.record.permissionPolicy = { ...permission }
     if (permission) {
       const harness = harnessOf(params.agentId)
@@ -9197,6 +9224,16 @@ export class SessionManager {
       throw error
     }
     return this.summary(live.id)
+  }
+
+  /** Whether a workflow step session lacks Kettu MCP and reports via structured text. */
+  usesStructuredReport(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (live) return live.stepStructuredReport
+    const record = this.records.get(sessionId)
+    if (!record || !this.deps.mcp) return false
+    const status = this.deps.agents.status(record.agentId)
+    return status.kettuServer?.runs === false || status.capabilities?.mcpHttp === false
   }
 
   /**
@@ -15757,7 +15794,7 @@ export class SessionManager {
           error: { message: overflowTitle },
           usage: null,
           turn,
-        }) || this.reportStep(live)
+        }) || this.reportStep(live, turn)
       this.resolveAutoFixTurn(live.id, { ok: false, error: overflowTitle })
       if (!routineTurn) {
         this.deps.events.attention(live.id, 'error', this.titleOf(live), overflowTitle)
@@ -16549,7 +16586,7 @@ export class SessionManager {
           error: null,
           usage: turnTokens ?? null,
           turn,
-        }) || this.reportStep(live)
+        }) || this.reportStep(live, turn)
       this.resolveAutoFixTurn(live.id, {
         ok: stopReason === 'end_turn',
         error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
@@ -16980,11 +17017,14 @@ export class SessionManager {
   }
 
   /** Tells the task engine a step's turn ended; true for a step's session, which stays quiet. */
-  private reportStep(live: Live): boolean {
+  private reportStep(live: Live, turn?: Turn | null): boolean {
     if (live.record.origin !== 'task') return false
+    const output = turn ? this.turnAnswer(live, turn) : null
     this.deps.task?.current?.turnEnded(live.id, {
       byUser: live.userTurn,
       limit: stepLimit(live.record),
+      ...(output !== null ? { output } : {}),
+      ...(live.stepStructuredReport ? { structuredReport: true } : {}),
     })
     return true
   }
@@ -17244,7 +17284,7 @@ export class SessionManager {
         error: runError,
         usage: null,
         turn,
-      }) || this.reportStep(live)
+      }) || this.reportStep(live, turn)
     this.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
     if (!routineTurn) {
       this.deps.events.attention(

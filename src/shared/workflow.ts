@@ -2,7 +2,7 @@
 // requirement through it, each agent step in a session of its own. Shared by the agent host and
 // its clients.
 
-import { harnessOf, isAgentId } from './agents'
+import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
 import type { TaskPermissionPolicy, WorkflowPermissionMode } from './permission-modes'
 import type { AgentId, HarnessId } from './thread'
@@ -21,16 +21,12 @@ export const WORKING_STEP_LIMITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as co
 export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
 export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
 
-/** Harnesses whose permissions Kettu holds, so they can run workflow steps. */
-export const WORKFLOW_STEP_HARNESSES = [
-  'claude-code',
-  'codex',
-  'pi',
-] as const satisfies readonly HarnessId[]
+/** Every harness Kettu supports can run workflow steps. */
+export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS
 
 /** Whether an agent's harness can execute workflow steps. */
 export function canRunWorkflowSteps(agentId: AgentId): boolean {
-  return (WORKFLOW_STEP_HARNESSES as readonly HarnessId[]).includes(harnessOf(agentId))
+  return WORKFLOW_STEP_HARNESSES.includes(harnessOf(agentId))
 }
 
 /**
@@ -255,7 +251,7 @@ export function usableWorkflow(
 export interface WorkflowSettings {
   /** Agents of ordinary sessions see list_workflows and suggest_workflow. */
   suggest: boolean
-  /** The Claude Code and Codex agents and whether Auto may pick them; disabled ones are left out. */
+  /** Enabled agents and whether Auto may pick them; disabled ones are left out. */
   agents: { agentId: AgentId; allowed: boolean; byDefault: boolean }[]
 }
 

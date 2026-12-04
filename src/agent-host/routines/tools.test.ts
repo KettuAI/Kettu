@@ -36,6 +36,7 @@ const AGENTS = [
   agent('claude-code', 'Claude Code'),
   agent('codex', 'Codex'),
   agent('pi', 'Pi'),
+  agent('antigravity', 'Antigravity'),
   agent('opencode', 'OpenCode'),
   agent('cline', 'Cline'),
   agent('codex~off', 'Codex (work)', { disabled: true }),
@@ -227,31 +228,43 @@ describe('the Routine tools that change something', () => {
 })
 
 describe('what a Routine may run', () => {
-  it('takes only Claude Code, Codex and Pi agents on this computer that are turned on', async () => {
-    for (const args of [
-      { agent: 'opencode' },
-      { agent: 'cline' },
-      { agent: 'claude-code~gone' },
-      { agent: 'codex~off' },
-    ]) {
+  it('accepts every enabled harness on this computer and rejects missing or disabled agents', async () => {
+    for (const args of [{ agent: 'claude-code~gone' }, { agent: 'codex~off' }]) {
       const h = harness()
       const result = await create(h.tools, args)
       expect(result.isError).toBe(true)
       expect(h.asked).toEqual([])
     }
-    const own = harness({ sessionAgent: 'opencode' })
-    const result = await create(own.tools)
+
+    for (const agentId of ['pi', 'antigravity', 'opencode', 'cline'] as const) {
+      const h = harness()
+      const pending = create(h.tools, { agent: agentId })
+      await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+      expect(h.asked[0]!.routine.agentId).toBe(agentId)
+      h.answer({ decision: 'decline' })
+      await pending
+    }
+
+    // Omitting `agent` inherits any enabled harness from the calling session.
+    for (const ownAgent of ['antigravity', 'opencode'] as const) {
+      const own = harness({ sessionAgent: ownAgent })
+      const pending = create(own.tools)
+      await vi.waitFor(() => expect(own.asked).toHaveLength(1))
+      expect(own.asked[0]!.routine.agentId).toBe(ownAgent)
+      own.answer({ decision: 'decline' })
+      await pending
+    }
+
+    // Omitting `agent` from a disabled calling agent refuses and lists all eligible agents.
+    const disabledOwn = harness({ sessionAgent: 'codex~off' })
+    const result = await create(disabledOwn.tools)
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('codex (Codex)')
     expect(text(result)).toContain('pi (Pi)')
-    expect(own.asked).toEqual([])
-
-    const forPi = harness()
-    const pending = create(forPi.tools, { agent: 'pi' })
-    await vi.waitFor(() => expect(forPi.asked).toHaveLength(1))
-    expect(forPi.asked[0]!.routine.agentId).toBe('pi')
-    forPi.answer({ decision: 'decline' })
-    await pending
+    expect(text(result)).toContain('antigravity (Antigravity)')
+    expect(text(result)).toContain('opencode (OpenCode)')
+    expect(text(result)).toContain('cline (Cline)')
+    expect(disabledOwn.asked).toEqual([])
   })
 
   it('rejects Pi builds older than 1.0.0 that cannot run Kettu permission enforcement', async () => {

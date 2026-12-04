@@ -244,6 +244,8 @@ async function harness(
     sourcePermission?: TaskEngineDeps['sourcePermission']
     /** Host-level default agent strategy for unpinned steps. */
     defaultStepAgent?: TaskEngineDeps['defaultStepAgent']
+    /** Marks step sessions that report via structured fenced JSON instead of MCP tools. */
+    usesStructuredReport?: (sessionId: string) => boolean
     optionsOf?: TaskEngineDeps['optionsOf']
     pickOf?: TaskEngineDeps['pickOf']
   } = {},
@@ -283,6 +285,7 @@ async function harness(
   const merges: { cwd: string; branch: string }[] = []
   const uncommitted = new Map<string, string[]>()
   const documents = new Set<string>()
+  const createdDocuments: { id: string; title: string; content: string }[] = []
   const events: {
     changed: TaskView[]
     attention: string[]
@@ -340,6 +343,9 @@ async function harness(
         sessions.delete(sessionId)
       },
       has: (sessionId) => sessions.has(sessionId),
+      ...(options.usesStructuredReport
+        ? { usesStructuredReport: options.usesStructuredReport }
+        : {}),
     },
     worktrees: {
       create:
@@ -360,6 +366,12 @@ async function harness(
           ? { ok: true, version: 1, title: 'Design' }
           : { ok: false, why: 'not_written' },
       openComments: async () => options.comments ?? ['Say how it is undone'],
+      createFromRemote: async (input) => {
+        const id = `doc-${createdDocuments.length + 1}`
+        documents.add(id)
+        createdDocuments.push({ id, title: input.title, content: input.content })
+        return { artifactId: id, version: 1, title: input.title }
+      },
     },
     resolveProject: async (value) => value,
     agents: () =>
@@ -2538,13 +2550,75 @@ steps:
     expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
   })
 
-  it('falls back safely to Auto in session mode when the originating session agent cannot run steps', async () => {
+  it('runs Antigravity and OpenCode directly in session mode when the originating session uses them', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('antigravity', ['gemini-2.5-pro'], { harness: 'antigravity' }),
+        agent('opencode', ['deepseek-r1'], { harness: 'opencode' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'session' }),
+      sourceAgent: (id) => (id === 'agy-chat' ? 'antigravity' : 'opencode'),
+      sourceOptions: (_id, agentId): Record<string, string | boolean> =>
+        agentId === 'antigravity'
+          ? { model: 'gemini-2.5-pro' }
+          : agentId === 'opencode'
+            ? { model: 'deepseek-r1' }
+            : {},
+    })
+    const [wf] = await h.library.list()
+
+    const agyTask = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: wf!.id,
+        text: 'From Antigravity session',
+        pace: 'balanced',
+        agentId: 'antigravity',
+        options: { model: 'gemini-2.5-pro' },
+      },
+      { sessionId: 'agy-chat' },
+    )
+    await h.settle()
+    expect(h.created[0]).toMatchObject({
+      agentId: 'antigravity',
+      options: { model: 'gemini-2.5-pro' },
+    })
+    expect(h.engine.get(agyTask.id).rounds[0]?.pickedBy).toEqual({ kind: 'default_session' })
+    const agyReported = await h.engine.report(h.sessionOf(agyTask.id, 'split'), done)
+    expect(agyReported.accepted).toBe(true)
+    expect(agyReported.next).toEqual({ kind: 'start', steps: ['front', 'back'] })
+    await h.settle()
+    expect(h.created.filter((c) => c.task.taskId === agyTask.id).map((c) => c.agentId)).toEqual([
+      'antigravity',
+      'antigravity',
+      'antigravity',
+    ])
+
+    const openCodeTask = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: wf!.id,
+        text: 'From OpenCode session',
+        pace: 'balanced',
+        agentId: 'opencode',
+        options: { model: 'deepseek-r1' },
+      },
+      { sessionId: 'opencode-chat' },
+    )
+    await h.settle()
+    const firstOpenCode = h.created.find((c) => c.task.taskId === openCodeTask.id)
+    expect(firstOpenCode).toMatchObject({ agentId: 'opencode', options: { model: 'deepseek-r1' } })
+  })
+
+  it('falls back safely to Auto in session mode when the originating session agent is disabled', async () => {
     const h = await harness({
       workflows: { parallel: PARALLEL },
       agents: [
         agent('claude-code', ['opus', 'sonnet']),
         agent('codex', ['gpt']),
-        agent('opencode', ['deepseek-r1'], { harness: 'opencode' }),
+        agent('opencode', ['deepseek-r1'], { harness: 'opencode', disabled: true }),
       ],
       defaultStepAgent: () => ({ mode: 'session' }),
       sourceAgent: () => 'opencode',
@@ -2552,12 +2626,12 @@ steps:
         agentId === 'opencode' ? { model: 'deepseek-r1' } : {},
     })
     const [wf] = await h.library.list()
-    // Starting from an OpenCode session falls back to an allowed step-capable agent on step 0.
+    // Starting from a disabled agent falls back to an available enabled agent on step 0.
     const task = await h.engine.start(
       {
         projectPath: '/repo',
         workflowId: wf!.id,
-        text: 'From non-step agent',
+        text: 'From disabled agent',
         pace: 'balanced',
         agentId: 'opencode',
         options: { model: 'deepseek-r1' },
@@ -2764,6 +2838,133 @@ steps:
     expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'run')).toMatchObject({
       state: 'working',
       pickedBy: { kind: 'default_pinned' },
+    })
+  })
+})
+
+describe('local structured-report fallback for harnesses without Kettu MCP', () => {
+  const DOC_TO_BUILD = `format: 1
+name: Doc to Build
+steps:
+  - id: design
+    name: Design
+    hand_in: document
+    prompt: Design it.
+    outcomes:
+      - name: Ready
+        to: build
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        end: done
+`
+
+  it('settles a local non-MCP step via kettu-step-report, creates a document artifact, and auto-picks downstream steps', async () => {
+    const h = await harness({
+      workflows: { linear: DOC_TO_BUILD },
+      agents: [
+        agent('gemini', ['gemini-2.5-pro'], { harness: 'gemini', kettu: false }),
+        agent('antigravity', ['gemini-2.5-pro'], { harness: 'antigravity', kettu: true }),
+      ],
+      usesStructuredReport: (sessionId) => sessionId === 's1',
+    })
+    const [wf] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Design and build with Gemini CLI',
+      pace: 'balanced',
+      agentId: 'gemini',
+      options: { model: 'gemini-2.5-pro' },
+    })
+    await h.settle()
+
+    expect(h.created[0]).toMatchObject({ agentId: 'gemini' })
+    expect(h.created[0]?.fallbackPrompt).toContain('```kettu-step-report')
+    expect(h.store.get(task.id)?.rounds[0]?.structuredReport).toBe(true)
+
+    const sessionId = h.sessionOf(task.id, 'design')
+
+    // Missing report on first turn sends one structured reminder rather than sticking immediately.
+    h.engine.turnEnded(sessionId, {
+      byUser: false,
+      output: 'I drafted the design in prose without JSON.',
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.sent.at(-1)?.sessionId).toBe(sessionId)
+    expect(h.sent.at(-1)?.text).toContain('```kettu-step-report')
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('working')
+
+    // Returning a fenced kettu-step-report with document content creates a local document artifact
+    // and auto-picks the downstream Auto step without waiting for pick_step_agents.
+    const reportOutput = [
+      'Done.',
+      '```kettu-step-report',
+      JSON.stringify({
+        outcome: 'Ready',
+        note: 'Design written for review',
+        document: { title: 'Export Design', content: '# Export\n\nAdd button.' },
+      }),
+      '```',
+    ].join('\n')
+    h.engine.turnEnded(sessionId, {
+      byUser: false,
+      output: reportOutput,
+      structuredReport: true,
+    })
+    await h.settle()
+
+    const updated = h.engine.get(task.id)
+    expect(updated.rounds[0]).toMatchObject({
+      state: 'done',
+      outcome: 'Ready',
+      document: { artifactId: 'doc-1', version: 1, title: 'Export Design' },
+    })
+    expect(updated.rounds.find((r) => r.stepId === 'build')).toMatchObject({
+      state: 'working',
+      pickedBy: { kind: 'agent' },
+    })
+    expect(h.created).toHaveLength(2)
+  })
+
+  it('sticks no_report if a local non-MCP step omits kettu-step-report after the reminder', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [agent('gemini', ['gemini-2.5-pro'], { harness: 'gemini', kettu: false })],
+      usesStructuredReport: () => true,
+    })
+    const [wf] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Forget to report',
+      pace: 'balanced',
+      agentId: 'gemini',
+      options: { model: 'gemini-2.5-pro' },
+    })
+    await h.settle()
+
+    const sessionId = h.sessionOf(task.id, 'split')
+    h.engine.turnEnded(sessionId, {
+      byUser: false,
+      output: 'Still prose only.',
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('working')
+
+    h.engine.turnEnded(sessionId, {
+      byUser: false,
+      output: 'Still no JSON block.',
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
     })
   })
 })

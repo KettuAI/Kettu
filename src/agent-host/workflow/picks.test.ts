@@ -1,8 +1,8 @@
-// Tests workflow step harness eligibility: Claude Code, Codex, and Pi pass strict enforcement;
-// OpenCode and Cline remain excluded.
+// Tests workflow step harness eligibility across all harnesses, including Antigravity,
+// OpenCode, Cline, and harnesses without Kettu HTTP MCP (which use structured-report fallback).
 
 import { describe, expect, it } from 'vitest'
-import type { AgentId, HarnessId } from '@shared/thread'
+import { HARNESS_IDS, type AgentId, type HarnessId } from '@shared/thread'
 import type { WorkflowStep } from '@shared/workflow'
 import type { TaskRecord } from './model'
 import {
@@ -61,58 +61,65 @@ function makeAgent(
 }
 
 describe('STEP_HARNESSES and workflow pick checks', () => {
-  it('allows Claude Code, Codex, and Pi while rejecting OpenCode and Cline', () => {
-    expect([...STEP_HARNESSES].sort()).toEqual(['claude-code', 'codex', 'pi'])
+  it('allows every harness including Antigravity, OpenCode, Cline, and non-MCP agents while blocking disabled or missing ones', () => {
+    expect([...STEP_HARNESSES].sort()).toEqual([...HARNESS_IDS].sort())
 
     const agents = [
       makeAgent('claude-code', 'claude-code'),
       makeAgent('codex', 'codex'),
       makeAgent('pi', 'pi'),
       makeAgent('pi~old', 'pi', { kettu: false }),
+      makeAgent('antigravity', 'antigravity'),
       makeAgent('opencode', 'opencode'),
       makeAgent('cline', 'cline'),
+      makeAgent('gemini', 'gemini', { kettu: false }),
+      makeAgent('codex~off', 'codex', { disabled: true }),
+      makeAgent('antigravity~gone', 'antigravity', { missing: true }),
     ]
 
-    expect(
-      blockedFor(agents[2], { agentId: 'pi', model: 'default', effort: null }, STEP, 0),
-    ).toBeNull()
-    expect(
-      blockedFor(agents[3], { agentId: 'pi~old', model: 'default', effort: null }, STEP, 0),
-    ).toEqual({ kind: 'unusable', agentId: 'pi~old', why: 'no_kettu' })
-    expect(
-      blockedFor(agents[4], { agentId: 'opencode', model: 'default', effort: null }, STEP, 0),
-    ).toEqual({ kind: 'unusable', agentId: 'opencode', why: 'harness' })
-    expect(
-      blockedFor(agents[5], { agentId: 'cline', model: 'default', effort: null }, STEP, 0),
-    ).toEqual({ kind: 'unusable', agentId: 'cline', why: 'harness' })
-
-    const piPick = checkPick(
-      { step: 'build', agent: 'pi', model: 'default', effort: null, reason: 'good fit' },
-      STEP,
-      TASK,
-      agents,
-      () => true,
-      0,
-    )
-    expect(piPick.lines.every((l) => l.ok)).toBe(true)
-
-    for (const excluded of ['opencode', 'cline']) {
-      const result = checkPick(
-        { step: 'build', agent: excluded, model: 'default', effort: null, reason: 'try' },
+    for (const allowed of [
+      agents[2]!,
+      agents[3]!,
+      agents[4]!,
+      agents[5]!,
+      agents[6]!,
+      agents[7]!,
+    ]) {
+      expect(
+        blockedFor(allowed, { agentId: allowed.id, model: 'default', effort: null }, STEP, 0),
+      ).toBeNull()
+      const pick = checkPick(
+        { step: 'build', agent: allowed.id, model: 'default', effort: null, reason: 'good fit' },
         STEP,
         TASK,
         agents,
         () => true,
         0,
       )
-      expect(result.lines).toEqual([
-        {
-          check: 'agent',
-          ok: false,
-          detail: `${excluded} cannot do workflow steps; only Claude Code, Codex and Pi agents can.`,
-        },
-      ])
+      expect(pick.lines.every((l) => l.ok)).toBe(true)
     }
+
+    expect(
+      blockedFor(agents[8], { agentId: 'codex~off', model: 'default', effort: null }, STEP, 0),
+    ).toEqual({ kind: 'unusable', agentId: 'codex~off', why: 'disabled' })
+    expect(
+      blockedFor(
+        agents[9],
+        { agentId: 'antigravity~gone', model: 'default', effort: null },
+        STEP,
+        0,
+      ),
+    ).toEqual({ kind: 'unusable', agentId: 'antigravity~gone', why: 'removed' })
+
+    const disabledPick = checkPick(
+      { step: 'build', agent: 'codex~off', model: 'default', effort: null, reason: 'try' },
+      STEP,
+      TASK,
+      agents,
+      () => true,
+      0,
+    )
+    expect(disabledPick.lines[0]?.ok).toBe(false)
 
     const facts = factsFor(
       TASK,
@@ -121,7 +128,16 @@ describe('STEP_HARNESSES and workflow pick checks', () => {
       () => true,
       () => [],
     )
-    expect(facts.agents.map((a) => a.id)).toEqual(['claude-code', 'codex', 'pi', 'pi~old'])
+    expect(facts.agents.map((a) => a.id)).toEqual([
+      'claude-code',
+      'codex',
+      'pi',
+      'pi~old',
+      'antigravity',
+      'opencode',
+      'cline',
+      'gemini',
+    ])
   })
 
   it('resolves inherited model and effort on same agent, falls back safely cross-agent, and preserves explicit overrides', () => {

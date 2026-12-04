@@ -4,6 +4,7 @@
 import { useId } from 'react'
 import { Alert02Icon, ArrowDown01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { harnessOf, type HarnessId } from '@shared/agents'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { PermissionScope } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
@@ -22,12 +23,15 @@ const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 const CAPTIONS = {
   'claude-code': true,
   codex: true,
+  antigravity: true,
+  deepseek: true,
   opencode: true,
   pi: true,
-} satisfies Partial<Record<AgentId, true>>
+} satisfies Partial<Record<HarnessId, true>>
 
-function hasCaption(agentId: AgentId): agentId is keyof typeof CAPTIONS {
-  return agentId in CAPTIONS
+function captionKeyOf(agentId: AgentId): keyof typeof CAPTIONS | 'other' {
+  const harness = harnessOf(agentId)
+  return harness in CAPTIONS ? (harness as keyof typeof CAPTIONS) : 'other'
 }
 
 export function PermissionField({
@@ -51,8 +55,7 @@ export function PermissionField({
 }) {
   const { t } = useTranslation('routines')
   const name = useId()
-  const caption =
-    agentId !== null && hasCaption(agentId) ? t(`permission.caption.${agentId}`) : null
+  const caption = agentId !== null ? t(`permission.caption.${captionKeyOf(agentId)}`) : null
 
   const modeOptions: readonly {
     value: WorkflowPermissionMode

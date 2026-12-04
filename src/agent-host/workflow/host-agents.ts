@@ -20,6 +20,7 @@ export function fallbackOptionIds(agentId: AgentId): { model: string; level: str
     case 'codex':
       return { model: 'model', level: 'reasoning_effort' }
     case 'pi':
+    case 'antigravity':
       return { model: 'model', level: 'thought_level' }
     default:
       return { model: 'model', level: null }
@@ -105,7 +106,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
             }
           : null,
         apiKey,
-        kettu: status.kettuServer?.runs !== false,
+        kettu: status.kettuServer?.runs !== false && status.capabilities?.mcpHttp !== false,
         models,
         efforts: choicesOf(genericLevelOption(options)),
         limits: (value: string | null) => {

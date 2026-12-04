@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentOptions } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import type { ConfigOption } from '@shared/thread'
 import {
   mergeWorkflowOptions,
   optionsOfPick,
   pickOfOptions,
+  workflowAgents,
   workflowOptionsFromConfig,
 } from './host-agents'
 
@@ -118,6 +119,23 @@ describe('workflow host-agents option conversion', () => {
         reasoning_effort: 'high',
       },
     )
+
+    expect(
+      optionsOfPick(null, { agentId: 'antigravity', model: 'gemini-2.5-pro', effort: 'high' }),
+    ).toEqual({
+      model: 'gemini-2.5-pro',
+      thought_level: 'high',
+    })
+    expect(
+      pickOfOptions(null, 'antigravity~work', {
+        model: 'gemini-2.5-pro',
+        thought_level: 'medium',
+      }),
+    ).toEqual({
+      agentId: 'antigravity~work',
+      model: 'gemini-2.5-pro',
+      effort: 'medium',
+    })
   })
 
   it('does not attach the default model effort when a different model has no cached levels', () => {
@@ -255,5 +273,36 @@ describe('workflow host-agents option conversion', () => {
     expect(
       workflowOptionsFromConfig('claude-code', defaultClaude, null, 'pi', piWithDefault),
     ).toEqual({})
+  })
+
+  it('marks kettu false in workflowAgents when mcpHttp is false or kettuServer is off', () => {
+    const base = (id: AgentStatus['id'], more: Partial<AgentStatus> = {}): AgentStatus =>
+      ({
+        id,
+        name: id,
+        harnessId: id,
+        disabled: false,
+        registered: true,
+        uninstalled: false,
+        limits: [],
+        ...more,
+      }) as AgentStatus
+
+    const list = workflowAgents({
+      statuses: [
+        base('antigravity', { capabilities: { mcpHttp: true } as AgentStatus['capabilities'] }),
+        base('gemini', { capabilities: { mcpHttp: false } as AgentStatus['capabilities'] }),
+        base('pi', { kettuServer: { runs: false, active: false } }),
+      ],
+      options: () => null,
+      catalog: [],
+      marketplace: { mcp: [], skills: [] },
+    })
+
+    expect(list.map((a) => [a.id, a.kettu])).toEqual([
+      ['antigravity', true],
+      ['gemini', false],
+      ['pi', false],
+    ])
   })
 })
