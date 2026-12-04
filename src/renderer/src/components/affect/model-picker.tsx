@@ -189,6 +189,8 @@ export type ModelPickerProps = {
   moreNote?: ReactNode;
   /** Kettu: something before the glyph on the trigger, such as a warning dot */
   triggerLead?: ReactNode;
+  /** Kettu: omit the chosen model's glyph on the trigger while keeping glyphs inside the menu */
+  hideTriggerGlyph?: boolean;
   /** Kettu: the trigger's accessible name in place of "Model: …" */
   triggerLabel?: string;
   /** Kettu: what the trigger shows in place of the chosen model's glyph, name and details */
@@ -590,6 +592,7 @@ export function ModelPicker({
   selects,
   actions,
   triggerLead,
+  hideTriggerGlyph = false,
   triggerLabel,
   trigger,
   rail,
@@ -1053,7 +1056,7 @@ export function ModelPicker({
         {triggerLead}
         {trigger ?? (
           <>
-            {chosen && <Glyph model={chosen} />}
+            {!hideTriggerGlyph && chosen && <Glyph model={chosen} />}
             <span className="ui-mdpc__name" title={chosen?.name}>
               <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
             </span>

@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import type { ModelPickerProps } from '@renderer/components/affect/model-picker'
 
 let capturedPickerProps: ModelPickerProps | null = null
@@ -298,4 +298,93 @@ describe('ModelMenu provider grouping for Pi and Codex', () => {
       ['provider2', 'provider2/gpt-6.2-sol'],
     ])
   })
+})
+
+describe('ModelMenu trigger glyph visibility by agent vendor scope', () => {
+  const multiVendorAgents: AgentId[] = [
+    'pi',
+    'opencode',
+    'cline',
+    'copilot',
+    'cursor',
+    'omp',
+    'codebuddy~work',
+  ]
+
+  const singleVendorAgents: AgentId[] = [
+    'claude-code',
+    'claude-code~work',
+    'codex',
+    'codex~work',
+    'antigravity',
+    'antigravity~work',
+    'gemini',
+    'deepseek',
+    'fake-agent',
+  ]
+
+  it.each(multiVendorAgents)(
+    'hides the trigger glyph for multi-vendor agent %s while keeping dropdown row icons',
+    async (agentId) => {
+      const { ModelMenu } = await import('./model-menu')
+
+      renderToStaticMarkup(
+        createElement(ModelMenu, {
+          agentId,
+          hostId: null,
+          harness: agentId,
+          config: PI_MULTI_CONFIG,
+          onSelect: vi.fn().mockResolvedValue(true),
+          source: null,
+        }),
+      )
+
+      expect(capturedPickerProps).not.toBeNull()
+      expect(capturedPickerProps!.hideTriggerGlyph).toBe(true)
+      expect(capturedPickerProps!.models.every((model) => model.icon !== undefined)).toBe(true)
+      expect(capturedPickerProps!.more!.every((model) => model.icon !== undefined)).toBe(true)
+    },
+  )
+
+  it('hides the trigger glyph for Pi even when only a single provider is configured', async () => {
+    const { ModelMenu } = await import('./model-menu')
+
+    renderToStaticMarkup(
+      createElement(ModelMenu, {
+        agentId: 'pi',
+        hostId: null,
+        harness: 'Pi',
+        config: PI_SINGLE_NESTED_CONFIG,
+        onSelect: vi.fn().mockResolvedValue(true),
+        source: 'Pi 1.5.2',
+      }),
+    )
+
+    expect(capturedPickerProps).not.toBeNull()
+    expect(capturedPickerProps!.hideTriggerGlyph).toBe(true)
+    expect(capturedPickerProps!.models.every((model) => model.icon !== undefined)).toBe(true)
+  })
+
+  it.each(singleVendorAgents)(
+    'keeps the trigger glyph for single-vendor agent %s',
+    async (agentId) => {
+      const { ModelMenu } = await import('./model-menu')
+
+      renderToStaticMarkup(
+        createElement(ModelMenu, {
+          agentId,
+          hostId: null,
+          harness: agentId,
+          config: CODEX_SINGLE_CONFIG,
+          onSelect: vi.fn().mockResolvedValue(true),
+          source: null,
+        }),
+      )
+
+      expect(capturedPickerProps).not.toBeNull()
+      expect(capturedPickerProps!.hideTriggerGlyph).toBe(false)
+      expect(capturedPickerProps!.models.every((model) => model.icon !== undefined)).toBe(true)
+      expect(capturedPickerProps!.more!.every((model) => model.icon !== undefined)).toBe(true)
+    },
+  )
 })
