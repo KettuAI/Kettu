@@ -2675,6 +2675,107 @@ describe('agent-given session titles', () => {
     await unchangedSessions.flush()
   })
 
+  it('applies custom session title constraints to new-session naming, task naming, and upstream title localization (#3815)', async () => {
+    const constraint = '始终使用简体中文，12 字以内，保留英文技术词'
+
+    // 1. New session auto-titling and titleTask include the custom constraints.
+    const autoAgent = titleAgent({ ownTitles: null, writtenTitle: '排查 React 超时' })
+    const { sessions: autoSessions } = manager(
+      {},
+      {
+        agents: autoAgent.agents,
+        settings: {
+          ...titleSettings,
+          locale: 'zh-CN',
+          sessionTitleConstraints: constraint,
+        },
+      },
+    )
+    await autoSessions.load()
+    const created = await autoSessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Investigate React API timeout in login' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(autoSessions.summary(created.id).title).toBe('排查 React 超时'))
+    const autoPrompt = autoAgent.collect.mock.calls[0]![1] as string
+    expect(autoPrompt).toContain(JSON.stringify(constraint))
+
+    const taskTitle = await autoSessions.titleTask(
+      created.id,
+      'Fix Docker Compose healthcheck failure',
+      'zh-CN',
+    )
+    expect(taskTitle).toBe('排查 React 超时')
+    const taskPrompt = autoAgent.collect.mock.calls[1]![1] as string
+    expect(taskPrompt).toContain(JSON.stringify(constraint))
+    await autoSessions.flush()
+
+    // 2. Upstream English title localization (#3630) also includes the custom constraints.
+    const upstreamAgent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Weekly Work Summary Review' } }],
+          effects: [{ kind: 'title', title: 'Weekly Work Summary Review' }],
+        })
+      },
+      writtenTitle: '周报工作复盘',
+    })
+    const { sessions: locSessions } = manager(
+      {},
+      {
+        agents: upstreamAgent.agents,
+        settings: {
+          ...titleSettings,
+          localizeUpstreamTitles: true,
+          locale: 'zh-CN',
+          sessionTitleConstraints: constraint,
+        },
+      },
+    )
+    await locSessions.load()
+    const locCreated = await locSessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '帮我复盘本周工作总结' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(locSessions.summary(locCreated.id).title).toBe('周报工作复盘'))
+    const locPrompt = upstreamAgent.collect.mock.calls[0]![1] as string
+    expect(locPrompt).toContain('Weekly Work Summary Review')
+    expect(locPrompt).toContain(JSON.stringify(constraint))
+    await locSessions.flush()
+
+    // 3. Leaving sessionTitleConstraints empty keeps prompts free of the custom constraints clause.
+    const defaultAgent = titleAgent({ ownTitles: null, writtenTitle: '默认中文标题' })
+    const { sessions: defaultSessions } = manager(
+      {},
+      {
+        agents: defaultAgent.agents,
+        settings: {
+          ...titleSettings,
+          locale: 'zh-CN',
+          sessionTitleConstraints: '',
+        },
+      },
+    )
+    await defaultSessions.load()
+    const defaultCreated = await defaultSessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '帮我写一个脚本' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() =>
+      expect(defaultSessions.summary(defaultCreated.id).title).toBe('默认中文标题'),
+    )
+    const defaultPrompt = defaultAgent.collect.mock.calls[0]![1] as string
+    expect(defaultPrompt).not.toContain('Additional user naming constraints')
+    await defaultSessions.flush()
+  })
+
   it('keeps an explicit start_session title on a real Claude Code connection', async () => {
     const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-'))
     const entry = path.join(sdkDir, 'sdk.mjs')

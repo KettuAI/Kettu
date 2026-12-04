@@ -2,6 +2,7 @@
 // small model of its agent in a hidden session, removed afterwards as the reports' are. A new
 // worktree's branch is named the same way.
 
+import { normalizeSessionTitleConstraints } from '@shared/settings'
 import { stripLegacyBotContextFromContent, type UserContent } from '@shared/thread'
 import { targetLanguageLabel } from './language-label'
 import { writeTitles, type ModelPick } from './outline-titles'
@@ -68,6 +69,8 @@ export interface SessionTitleRequest {
   message: readonly UserContent[]
   /** Target UI language as a validated BCP 47 tag for session titles. */
   language?: string
+  /** Optional user-configured naming constraints appended to the title prompt. */
+  constraints?: string
   log(message: string): void
   timeoutMs?: number
 }
@@ -80,11 +83,13 @@ export interface LocalizeSessionTitleRequest {
   title: string
   /** Target UI language as a validated BCP 47 tag. */
   language: string
+  /** Optional user-configured naming constraints appended to the localization prompt. */
+  constraints?: string
   log(message: string): void
   timeoutMs?: number
 }
 
-export type BranchSlugRequest = Omit<SessionTitleRequest, 'language'>
+export type BranchSlugRequest = Omit<SessionTitleRequest, 'language' | 'constraints'>
 
 function primaryLanguageSubtag(language?: string): string {
   const trimmed = language?.trim().toLowerCase() ?? ''
@@ -130,29 +135,56 @@ export function shouldLocalizeUpstreamTitle(title: string, language?: string): b
   return false
 }
 
+/**
+ * Sanitizes optional user-configured session title constraints before embedding them into a
+ * lightweight-model prompt. Returns an empty string when blank.
+ */
+export function sanitizeSessionTitleConstraints(constraints?: string): string {
+  if (!constraints) return ''
+  return normalizeSessionTitleConstraints(constraints)
+}
+
+/**
+ * Formats sanitized user naming constraints as a delimited clause appended before the final JSON
+ * output rule, or returns an empty string when no constraints are configured.
+ */
+export function formatSessionTitleConstraintsClause(constraints?: string): string {
+  const clean = sanitizeSessionTitleConstraints(constraints)
+  if (!clean) return ''
+  return (
+    'Additional user naming constraints (apply these for language, length, and style, ' +
+    'overriding default language or length preferences if they conflict, while still ' +
+    `returning only the required JSON object): ${JSON.stringify(clean)}. `
+  )
+}
+
 /** Builds the lightweight-model instruction for writing a session title in the target UI language. */
-export function sessionTitleInstruction(language?: string): string {
+export function sessionTitleInstruction(language?: string, constraints?: string): string {
   const target = language?.trim()
   const languageRule = target
     ? `Write the title in ${targetLanguageLabel(target)}, even when the message is in another ` +
       'language or contains URLs, stack traces, file paths, logs, or code.'
     : "Write the title in the message's own language."
+  const customRule = formatSessionTitleConstraintsClause(constraints)
   return (
     'Write one concise, natural session title summarizing the task for each message below. ' +
     `${languageRule} ` +
     `${TITLE_STYLE_RULE} ` +
+    customRule +
     'Answer with only a JSON object that maps each id to its title.'
   )
 }
 
 /** Builds the lightweight-model instruction for localizing an upstream English session title. */
-export function localizeSessionTitleInstruction(language: string): string {
+export function localizeSessionTitleInstruction(language: string, constraints?: string): string {
   const target = targetLanguageLabel(language.trim())
+  const customRule = formatSessionTitleConstraintsClause(constraints)
   return (
     `Rewrite each session title below into natural, concise ${target}. ` +
     'Preserve the original meaning and keep conventional technical terms, product names, ' +
     'identifiers, version numbers, and issue or PR numbers (such as PR #3486, API, ESLint, or React) intact. ' +
     `${TITLE_STYLE_RULE} ` +
+    customRule +
     'Answer with only a JSON object that maps each id to its localized title.'
   )
 }
@@ -176,7 +208,7 @@ export function writeSessionTitle(
   return writeOneText(runtime, request, titleMessageText(request.message), {
     name: 'the session title',
     what: 'title',
-    instruction: sessionTitleInstruction(request.language),
+    instruction: sessionTitleInstruction(request.language, request.constraints),
   })
 }
 
@@ -191,7 +223,7 @@ export function localizeSessionTitle(
   return writeOneText(runtime, request, request.title.trim(), {
     name: 'the localized session title',
     what: 'localized title',
-    instruction: localizeSessionTitleInstruction(request.language),
+    instruction: localizeSessionTitleInstruction(request.language, request.constraints),
   })
 }
 

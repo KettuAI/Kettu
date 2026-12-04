@@ -164,6 +164,7 @@ import {
   GeneralSwitch,
   GuidedQuestions,
   LightModelChoice,
+  SessionTitleConstraintsField,
   ThinkingTranslationModelChoice,
   GhTool,
   GitTool,
@@ -843,6 +844,18 @@ export function useAgentsSection(): SectionDef {
         <GeneralSwitch
           field="localizeUpstreamTitles"
           label={t('general.localizeUpstreamTitles.name')}
+        />
+      ),
+    },
+    {
+      id: 'session-title-constraints',
+      setting: 'general.session-title-constraints',
+      group: sessions,
+      layout: 'block',
+      render: (text) => (
+        <SessionTitleConstraintsField
+          text={text}
+          label={t('general.sessionTitleConstraints.name')}
         />
       ),
     },
