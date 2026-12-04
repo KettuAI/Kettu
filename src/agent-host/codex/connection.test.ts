@@ -2,7 +2,7 @@
 // each turn carries, streaming into the thread, approvals, steering, forks, hidden sessions,
 // limits and sign-in.
 
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -3934,6 +3934,97 @@ describe('inter-session notifications', () => {
       const expectedAfterTool = 302_000 + 1338 + Math.ceil((120_000 + 'call_1'.length) / 4)
       await until(() => t.thread().session.usage?.used === expectedAfterTool)
       expect(t.thread().session.usage).toMatchObject({ used: expectedAfterTool, size: 475_000 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('hydrates fileId-only imageGeneration replays only from the thread folder under CODEX_HOME', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-img-replay-'))
+    try {
+      const codexHome = path.join(dir, '.codex')
+      const threadDir = path.join(codexHome, 'generated_images', 'thread-img')
+      await mkdir(threadDir, { recursive: true })
+      const pngBytes = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      ])
+      const ownedFile = path.join(threadDir, 'exec-1.png')
+      const outsideFile = path.join(dir, 'outside.png')
+      const escapeLink = path.join(threadDir, 'escape.png')
+      await writeFile(ownedFile, pngBytes)
+      await writeFile(outsideFile, pngBytes)
+      await symlink(outsideFile, escapeLink)
+
+      const server = new FakeAppServer()
+      server.on('initialize', () => ({
+        userAgent: 'Kettu/0.173.0 (Mac OS 27.0.1; arm64) unknown (Kettu; 0.0.0-test)',
+        codexHome,
+        platformFamily: 'unix',
+        platformOs: 'macos',
+      }))
+      const h = hooks()
+      const connection = new CodexConnection(server.transport, h.value, {
+        spec: SPEC,
+        env: { HOME: dir },
+        platform: process.platform,
+      })
+      await connection.initialize('1.2.3')
+      server.history.set('thread-img', [
+        {
+          turnId: 'turn-1',
+          item: {
+            type: 'imageGeneration',
+            id: 'ig-owned',
+            status: 'completed',
+            revisedPrompt: 'Owned image',
+            fileId: 'file_owned',
+            savedPath: ownedFile,
+          },
+        },
+        {
+          turnId: 'turn-1',
+          item: {
+            type: 'imageGeneration',
+            id: 'ig-escape',
+            status: 'completed',
+            revisedPrompt: 'Escaped symlink',
+            fileId: 'file_escape',
+            savedPath: escapeLink,
+          },
+        },
+      ])
+
+      const t = threadTarget()
+      t.state.replaying = true
+      connection.register('thread-img', t.target)
+      await connection.loadSession('thread-img', '/project')
+
+      expect(t.entries()).toMatchObject([
+        {
+          kind: 'tool',
+          id: 't:ig-owned',
+          status: 'completed',
+          content: [
+            {
+              type: 'ref',
+              ref: { kind: 'image', mimeType: 'image/png', data: pngBytes.toString('base64') },
+            },
+          ],
+          locations: [{ path: ownedFile }],
+        },
+        {
+          kind: 'tool',
+          id: 't:ig-escape',
+          status: 'completed',
+          content: [
+            {
+              type: 'ref',
+              ref: { kind: 'unsupported', label: 'Generated image is unavailable' },
+            },
+          ],
+          locations: [{ path: escapeLink }],
+        },
+      ])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

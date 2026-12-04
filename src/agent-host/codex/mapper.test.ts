@@ -1,7 +1,10 @@
 // What the Codex mapper makes of app-server items, against the same thread model ACP fills.
 
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import {
   applyPatches,
@@ -11,7 +14,17 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { newTurnScope, type MapperContext, type MapperEffect } from '../session-updates'
-import { commandFacts, diffHunks, fenced, stripShellPrefix, ThreadMapper } from './mapper'
+import { ThreadDb } from '../threads/db'
+import { INLINE_MEDIA_LIMIT } from '../threads/model'
+import {
+  commandFacts,
+  diffHunks,
+  fenced,
+  IMAGE_GENERATION_MAX_BYTES,
+  parseImageGenerationResult,
+  stripShellPrefix,
+  ThreadMapper,
+} from './mapper'
 
 function run(
   notifications: [string, unknown, number?][],
@@ -1093,5 +1106,356 @@ describe('replayed user messages and titles with Kettu preambles', () => {
       { replaying: true },
     )
     expect(renamed.thread.session.title).toBe('Kettu: worker finished')
+  })
+})
+
+describe('imageGeneration', () => {
+  const PNG_HEAD = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+  ])
+  const JPEG_HEAD = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46])
+  const WEBP_HEAD = Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 ', 'latin1')
+
+  it('maps raw Base64 PNG, JPEG, and WebP results into image refs with sniffed MIME types', () => {
+    const pngBase64 = PNG_HEAD.toString('base64')
+    const jpegUnpadded = JPEG_HEAD.toString('base64').replace(/=+$/, '')
+    const webpWrapped = `${WEBP_HEAD.toString('base64').slice(0, 8)}\r\n${WEBP_HEAD.toString('base64').slice(8)}`
+    const savedPath = '/Users/dev/.codex/generated_images/thread-1/exec-1.png'
+
+    const { entries } = run([
+      started({
+        type: 'imageGeneration',
+        id: 'ig-png',
+        status: 'inProgress',
+        revisedPrompt: null,
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-png',
+        status: 'completed',
+        revisedPrompt: 'Natural light\nportrait',
+        failure: null,
+        result: pngBase64,
+        savedPath,
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-jpeg',
+        status: 'completed',
+        revisedPrompt: null,
+        result: jpegUnpadded,
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-webp',
+        status: 'completed',
+        revisedPrompt: null,
+        result: webpWrapped,
+      }),
+    ])
+
+    expect(entries).toEqual([
+      {
+        kind: 'tool',
+        id: 't:ig-png',
+        title: 'Generate image',
+        toolKind: 'other',
+        status: 'completed',
+        description: 'Natural light portrait',
+        content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: pngBase64 } }],
+        locations: [{ path: savedPath }],
+        permission: null,
+        permissionResult: null,
+      },
+      {
+        kind: 'tool',
+        id: 't:ig-jpeg',
+        title: 'Generate image',
+        toolKind: 'other',
+        status: 'completed',
+        content: [
+          {
+            type: 'ref',
+            ref: { kind: 'image', mimeType: 'image/jpeg', data: JPEG_HEAD.toString('base64') },
+          },
+        ],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+      {
+        kind: 'tool',
+        id: 't:ig-webp',
+        title: 'Generate image',
+        toolKind: 'other',
+        status: 'completed',
+        content: [
+          {
+            type: 'ref',
+            ref: { kind: 'image', mimeType: 'image/webp', data: WEBP_HEAD.toString('base64') },
+          },
+        ],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+    ])
+  })
+
+  it('accepts data:image/*;base64 URLs, trusts sniffed bytes over declared MIME, and rejects SVG or non-image URLs', () => {
+    const pngBase64 = PNG_HEAD.toString('base64')
+    const svgBase64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString(
+      'base64',
+    )
+
+    const { entries } = run([
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-data-url',
+        status: 'completed',
+        revisedPrompt: null,
+        // Claimed JPEG header with actual PNG magic bytes -> sniffed MIME wins.
+        result: `data:image/jpeg;base64,${pngBase64}`,
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-svg',
+        status: 'completed',
+        revisedPrompt: null,
+        result: `data:image/svg+xml;base64,${svgBase64}`,
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-text-url',
+        status: 'completed',
+        revisedPrompt: null,
+        result: `data:text/plain;base64,${pngBase64}`,
+      }),
+    ])
+
+    expect(entries[0]).toMatchObject({
+      status: 'completed',
+      content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: pngBase64 } }],
+    })
+    expect(entries[1]).toMatchObject({
+      status: 'completed',
+      content: [
+        { type: 'ref', ref: { kind: 'unsupported', label: 'Generated image data is invalid' } },
+      ],
+    })
+    expect(entries[2]).toMatchObject({
+      status: 'completed',
+      content: [
+        { type: 'ref', ref: { kind: 'unsupported', label: 'Generated image data is invalid' } },
+      ],
+    })
+  })
+
+  it('surfaces non-silent notices for malformed, non-image, oversized, or missing results', () => {
+    const oversized = Buffer.concat([
+      PNG_HEAD,
+      Buffer.alloc(IMAGE_GENERATION_MAX_BYTES - PNG_HEAD.length + 1),
+    ]).toString('base64')
+    const atBoundary = Buffer.concat([
+      PNG_HEAD,
+      Buffer.alloc(IMAGE_GENERATION_MAX_BYTES - PNG_HEAD.length),
+    ]).toString('base64')
+
+    expect(parseImageGenerationResult(atBoundary)).toEqual({
+      ok: true,
+      mimeType: 'image/png',
+      data: atBoundary,
+    })
+
+    const { entries } = run([
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-bad-b64',
+        status: 'completed',
+        revisedPrompt: null,
+        result: 'not-valid-base64!!!',
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-not-image',
+        status: 'completed',
+        revisedPrompt: null,
+        result: Buffer.from('plain text payload').toString('base64'),
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-too-large',
+        status: 'completed',
+        revisedPrompt: null,
+        result: oversized,
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-fileid-only',
+        status: 'completed',
+        revisedPrompt: null,
+        fileId: 'file_123',
+        savedPath: '/Users/dev/.codex/generated_images/thread-1/exec-2.png',
+      }),
+    ])
+
+    expect(entries[0]).toMatchObject({
+      status: 'completed',
+      content: [
+        { type: 'ref', ref: { kind: 'unsupported', label: 'Generated image data is invalid' } },
+      ],
+    })
+    expect(entries[1]).toMatchObject({
+      status: 'completed',
+      content: [
+        { type: 'ref', ref: { kind: 'unsupported', label: 'Generated image data is invalid' } },
+      ],
+    })
+    expect(entries[2]).toMatchObject({
+      status: 'completed',
+      content: [
+        { type: 'ref', ref: { kind: 'unsupported', label: 'Image, 21 MB, too large to show' } },
+      ],
+    })
+    expect(entries[3]).toMatchObject({
+      status: 'completed',
+      locations: [{ path: '/Users/dev/.codex/generated_images/thread-1/exec-2.png' }],
+      content: [
+        { type: 'ref', ref: { kind: 'unsupported', label: 'Generated image is unavailable' } },
+      ],
+    })
+  })
+
+  it('preserves failure details as readable markdown and leaves cancelled items empty', () => {
+    const { entries } = run([
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-limit-reset',
+        status: 'failed',
+        revisedPrompt: null,
+        failure: { type: 'usageLimitExceeded', limitId: 'image_gen', resetsAt: 1_800_000_000 },
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-limit-plain',
+        status: 'failed',
+        revisedPrompt: null,
+        failure: { type: 'usageLimitExceeded', limitId: 'image_gen', resetsAt: null },
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-message',
+        status: 'failed',
+        revisedPrompt: null,
+        failure: { message: 'Safety system rejected the prompt' },
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-string-failure',
+        status: 'completed',
+        revisedPrompt: null,
+        failure: 'Upstream image backend timed out',
+      }),
+      completed({
+        type: 'imageGeneration',
+        id: 'ig-cancelled',
+        status: 'interrupted',
+        revisedPrompt: null,
+        failure: null,
+      }),
+    ])
+
+    expect(entries[0]).toMatchObject({ status: 'failed' })
+    const resetMd =
+      entries[0]?.kind === 'tool' && entries[0].content[0]?.type === 'markdown'
+        ? entries[0].content[0].markdown
+        : ''
+    expect(resetMd).toMatch(/^Image generation usage limit reached · resets .+/)
+
+    expect(entries[1]).toMatchObject({
+      status: 'failed',
+      content: [{ type: 'markdown', markdown: 'Image generation usage limit reached' }],
+    })
+    expect(entries[2]).toMatchObject({
+      status: 'failed',
+      content: [{ type: 'markdown', markdown: 'Safety system rejected the prompt' }],
+    })
+    expect(entries[3]).toMatchObject({
+      status: 'failed',
+      content: [{ type: 'markdown', markdown: 'Upstream image backend timed out' }],
+    })
+    expect(entries[4]).toMatchObject({
+      status: 'cancelled',
+      content: [],
+    })
+  })
+
+  it('splits large generated images over INLINE_MEDIA_LIMIT into session blobs and reloads cleanly', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-codex-img-'))
+    try {
+      const pngBytes = Buffer.concat([PNG_HEAD, Buffer.alloc(INLINE_MEDIA_LIMIT + 1_024, 0x42)])
+      const base64 = pngBytes.toString('base64')
+      const hash = createHash('sha256').update(pngBytes).digest('hex')
+      const savedPath = '/Users/dev/.codex/generated_images/thread-1/exec-large.png'
+
+      const { entries } = run([
+        completed({
+          type: 'imageGeneration',
+          id: 'ig-large',
+          status: 'completed',
+          revisedPrompt: 'Large generated PNG',
+          failure: null,
+          result: base64,
+          savedPath,
+        }),
+      ])
+      const entry = entries[0]!
+      expect(entry).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: base64 } }],
+      })
+
+      const dbFile = path.join(dir, 'threads.db')
+      const head = { agentId: 'codex' as const, acpSessionId: 'thread-1' }
+      const db = ThreadDb.open(
+        dbFile,
+        () => {},
+        () => 0,
+      )
+      db.write('s-img', { head, entries: [{ pos: 0, entry }] })
+      db.close()
+
+      // Verify raw SQLite stores bytes in blobs instead of inlining base64 in entries.json.
+      const raw = new DatabaseSync(dbFile)
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+      const storedJson = String(
+        raw.prepare("SELECT json FROM entries WHERE entry_id = 't:ig-large'").get()!.json,
+      )
+      raw.close()
+      expect(storedJson).not.toContain(base64.slice(0, 64))
+      expect(storedJson).toContain(`"blob":"${hash}"`)
+
+      // Reopen and verify refs mode, inline mode, blob bytes, and intact mentions boundary.
+      const reopened = ThreadDb.open(
+        dbFile,
+        () => {},
+        () => 0,
+      )
+      expect(reopened.page('s-img', null)!.entries[0]).toMatchObject({
+        id: 't:ig-large',
+        content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: hash } }],
+      })
+      expect(reopened.page('s-img', null, null, 'inline')!.entries[0]).toEqual(entry)
+      expect(reopened.blob('s-img', hash)).toEqual({
+        hash,
+        mime: 'image/png',
+        data: new Uint8Array(pngBytes),
+      })
+      expect(reopened.mentions('s-img', savedPath)).toBe(false)
+      reopened.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

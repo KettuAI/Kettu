@@ -764,6 +764,7 @@
   "content": {
     "audioTooLarge": "音频，{{size}}，太大，无法显示",
     "videoTooLarge": "视频，{{size}}，太大，无法显示",
+    "imageTooLarge": "图片，{{size}}，太大，无法显示",
     "image": "图片 {{number}}",
     "resource": "嵌入资源 {{uri}}",
     "text": "文本",
@@ -1001,6 +1002,10 @@
       "findInPage": "在 {{url}} 里查找",
       "viewImage": "查看图片 '{{path}}'",
       "generateImage": "生成图片",
+      "imageUnavailable": "生成的图片暂不可用",
+      "imageInvalid": "生成的图片数据无效",
+      "imageGenerationUsageLimit": "图片生成额度已用完",
+      "imageGenerationUsageLimitReset": "图片生成额度已用完 · {{time}} 重置",
       "agent": {
         "spawnAgent": "启动子智能体",
         "sendInput": "给子智能体发消息",
