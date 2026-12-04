@@ -27,7 +27,9 @@ import {
   AUTO_EXPAND_TOOLS,
   CODE_SIZES,
   DEFAULT_SETTINGS,
+  MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
+  normalizeSessionTitleConstraints,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
   ZOOM_LEVELS,
@@ -470,6 +472,59 @@ export function LightModelChoice({ label }: { label: string }) {
           />
         </DropdownMenuContent>
       </DropdownMenu>
+    </>
+  )
+}
+
+/** Optional custom naming constraints appended to lightweight session title prompts. */
+export function SessionTitleConstraintsField({ text, label }: { text: ReactNode; label: string }) {
+  const { t } = useTranslation('settings')
+  // A host older than the setting leaves it out, and works as its default.
+  const stored =
+    useSettings().general.sessionTitleConstraints ??
+    DEFAULT_SETTINGS.general.sessionTitleConstraints
+  const [draft, setDraft] = useState<string | null>(null)
+  const cancelled = useRef(false)
+  const [apply, error] = useApply()
+  const commit = (): void => {
+    if (cancelled.current) {
+      cancelled.current = false
+      setDraft(null)
+      return
+    }
+    if (draft === null) return
+    const next = normalizeSessionTitleConstraints(draft)
+    setDraft(null)
+    if (next !== stored) apply({ general: { sessionTitleConstraints: next } })
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (isComposing(event)) return
+    if (event.key === 'Enter') event.currentTarget.blur()
+    else if (event.key === 'Escape') {
+      event.stopPropagation()
+      cancelled.current = true
+      setDraft(null)
+      event.currentTarget.blur()
+    }
+  }
+  return (
+    <>
+      <BlockLine text={text}>{error && <ControlError error={error} />}</BlockLine>
+      <SetInput
+        aria-label={label}
+        value={draft ?? stored}
+        placeholder={t('general.sessionTitleConstraints.placeholder')}
+        maxLength={MAX_SESSION_TITLE_CONSTRAINTS_CHARS}
+        autoComplete="off"
+        className="k-input--full"
+        onFocus={() => {
+          cancelled.current = false
+          setDraft(stored)
+        }}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={onKeyDown}
+      />
     </>
   )
 }

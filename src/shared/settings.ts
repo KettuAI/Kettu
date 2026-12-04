@@ -76,6 +76,39 @@ export type ThinkingTranslationModel =
 /** A pinned model's id at most, in characters. */
 export const LIGHT_MODEL_CHARS = 200
 
+/** Max characters for optional custom session title naming constraints. */
+export const MAX_SESSION_TITLE_CONSTRAINTS_CHARS = 500
+
+/**
+ * Normalizes custom session title naming constraints for storage and prompt building: converts
+ * line breaks and tabs to spaces, strips control characters, collapses repeated whitespace, trims,
+ * and caps length at `MAX_SESSION_TITLE_CONSTRAINTS_CHARS` on Unicode code-point boundaries.
+ */
+export function normalizeSessionTitleConstraints(value: string): string {
+  const singleLine = value
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    .replace(/\p{Cc}+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (singleLine.length <= MAX_SESSION_TITLE_CONSTRAINTS_CHARS) return singleLine
+  let out = ''
+  for (const ch of singleLine) {
+    if (out.length + ch.length > MAX_SESSION_TITLE_CONSTRAINTS_CHARS) break
+    out += ch
+  }
+  return out.trim()
+}
+
+/** Whether `value` is a valid stored session title constraint string (empty or clean single line). */
+export function isSessionTitleConstraints(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_SESSION_TITLE_CONSTRAINTS_CHARS &&
+    value === value.trim() &&
+    !/[\p{Cc}\u2028\u2029]/u.test(value)
+  )
+}
+
 export interface SettingsFile {
   version: 1
   agentRegistrationVersion?: 1
@@ -99,6 +132,7 @@ export interface SettingsFile {
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
+    sessionTitleConstraints: string // optional custom naming constraints appended to session title prompts
     thinkingTranslationModel: ThinkingTranslationModel // replaced whole
   }
   thread: {
@@ -471,6 +505,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
     localizeUpstreamTitles: true,
+    sessionTitleConstraints: '',
     thinkingTranslationModel: { mode: 'follow' },
   },
   thread: {
@@ -687,6 +722,7 @@ export interface HostSettings {
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI
+  sessionTitleConstraints?: string // optional custom naming constraints appended to session title prompts
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
   computerUse: ComputerUseSettings

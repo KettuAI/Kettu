@@ -515,6 +515,7 @@ import {
   expectsNonLatinScript,
   listedTitle,
   localizeSessionTitle,
+  sanitizeSessionTitleConstraints,
   shouldLocalizeUpstreamTitle,
   titleMessageText,
   writeBranchSlug,
@@ -14955,6 +14956,10 @@ export class SessionManager {
     return this.deps.settings().locale ?? 'en'
   }
 
+  private sessionTitleConstraints(): string {
+    return sanitizeSessionTitleConstraints(this.deps.settings().sessionTitleConstraints)
+  }
+
   private async askTitle(
     writer: Parameters<typeof writeSessionTitle>[0],
     model: LightTarget['model'],
@@ -14962,11 +14967,13 @@ export class SessionManager {
     language?: string | null,
   ): Promise<string> {
     await mkdir(this.deps.reportsDir, { recursive: true })
+    const constraints = this.sessionTitleConstraints()
     return writeSessionTitle(writer, {
       dir: this.deps.reportsDir,
       model,
       message,
       language: language ?? this.hostTitleLanguage(),
+      ...(constraints ? { constraints } : {}),
       log: (line) => this.deps.diagnostics.log('warn', line),
     })
   }
@@ -15026,11 +15033,13 @@ export class SessionManager {
       const writer = existingRuntime ?? (await this.deps.agents.ensureReady(target.agentId))
       if (this.stopped || !writer.connection.hiddenSessions) return
       await mkdir(this.deps.reportsDir, { recursive: true })
+      const constraints = this.sessionTitleConstraints()
       const localized = await localizeSessionTitle(writer, {
         dir: this.deps.reportsDir,
         model: target.model,
         title: upstreamTitle,
         language,
+        ...(constraints ? { constraints } : {}),
         log: (line) => this.deps.diagnostics.log('warn', line),
       })
       if (this.stopped) return

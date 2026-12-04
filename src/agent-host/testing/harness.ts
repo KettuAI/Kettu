@@ -396,6 +396,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       agentPasswords: false,
       lightModel: { mode: 'small' },
       localizeUpstreamTitles: true,
+      sessionTitleConstraints: '',
       thinkingTranslationModel: { mode: 'follow' },
       initialSetupDone: true,
       defaultAgent: null,

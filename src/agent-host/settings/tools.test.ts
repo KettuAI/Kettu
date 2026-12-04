@@ -275,6 +275,37 @@ describe('find_settings', () => {
     expect(file().general.localizeUpstreamTitles).toBe(false)
   })
 
+  it('finds and updates general.session-title-constraints in English and Chinese (#3815)', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, {
+      query: 'session title naming constraints',
+    })
+    expect(text(en)).toContain('general.session-title-constraints')
+    expect(text(en)).toContain(enSettings.general.sessionTitleConstraints.name)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '会话标题命名约束' })
+    expect(text(zh)).toContain('general.session-title-constraints')
+    expect(text(zh)).toContain(zhSettings.general.sessionTitleConstraints.name)
+
+    const sample = '始终使用简体中文，12 字以内，保留英文技术词'
+    const updated = await change(tools, [
+      { id: 'general.session-title-constraints', value: `  ${sample}  ` },
+    ])
+    expect(updated.isError).toBeUndefined()
+    expect(file().general.sessionTitleConstraints).toBe(sample)
+
+    const rejected = await change(tools, [
+      { id: 'general.session-title-constraints', value: 'line1\nline2' },
+    ])
+    expect(rejected.isError).toBe(true)
+    expect(file().general.sessionTitleConstraints).toBe(sample)
+
+    const cleared = await change(tools, [{ id: 'general.session-title-constraints', value: '' }])
+    expect(cleared.isError).toBeUndefined()
+    expect(file().general.sessionTitleConstraints).toBe('')
+  })
+
   it('finds and toggles general.web-link-previews in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })

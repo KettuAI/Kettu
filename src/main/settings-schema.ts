@@ -26,11 +26,13 @@ import {
   normalizeAppIcon,
   isFontFamilyName,
   isLinkSite,
+  isSessionTitleConstraints,
   isSidebarPage,
   readSidebarOrder,
   readSidebarPages,
   LIGHT_MODEL_CHARS,
   MAX_LINK_SITES,
+  MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
@@ -149,6 +151,11 @@ const isVerboseUntil: Check = (value, path) =>
 
 const isAgentChoice: Check = (value, path) =>
   value === null || isAgentId(value) ? null : `"${path}" must be an agent id or null`
+
+const isSessionTitleConstraintsValue: Check = (value, path) =>
+  isSessionTitleConstraints(value)
+    ? null
+    : `"${path}" must be a single-line trimmed string of at most ${MAX_SESSION_TITLE_CONSTRAINTS_CHARS} characters without control characters`
 
 /** One of the three choices, a pinned one with an agent id and a model id and nothing else. */
 const isLightModel: Check = (value, path) => {
@@ -347,6 +354,7 @@ const SECTION_FIELDS = {
     documentProjectFiles: isBoolean,
     lightModel: isLightModel,
     localizeUpstreamTitles: isBoolean,
+    sessionTitleConstraints: isSessionTitleConstraintsValue,
     thinkingTranslationModel: isThinkingTranslationModel,
   },
   thread: {
@@ -2301,6 +2309,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     documentProjectFiles: settings.general.documentProjectFiles,
     lightModel: structuredClone(settings.general.lightModel),
     localizeUpstreamTitles: settings.general.localizeUpstreamTitles,
+    sessionTitleConstraints: settings.general.sessionTitleConstraints,
     thinkingTranslationModel: structuredClone(settings.general.thinkingTranslationModel),
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
