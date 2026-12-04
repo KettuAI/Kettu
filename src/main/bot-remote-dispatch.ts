@@ -17,6 +17,7 @@ import {
   type BotRemoteCall,
   type BotWorkSessionState,
 } from '@shared/bots'
+import { botWorktreeForLevel, grantLevelOfScope } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import { isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
@@ -127,6 +128,8 @@ export async function dispatchRemoteBotSession(params: {
   if (call.effort) options.thought_level = call.effort
   if (call.bot.sourceKind === 'main' && call.mode) options.mode = call.mode
   if (call.serviceTier) options.service_tier = call.serviceTier
+  const effectiveLevel = ownerTier !== null ? 'full' : grantLevelOfScope(call.scope.level)
+  const useWorktree = botWorktreeForLevel(effectiveLevel, { extraFolder: call.extraFolder })
 
   try {
     const created = (await callHost(call.hostId, 'sessions.create', {
@@ -139,7 +142,7 @@ export async function dispatchRemoteBotSession(params: {
       bot: call.bot,
       ...(call.extraFolder ? { registerProject: false } : {}),
       ...(Object.keys(options).length > 0 ? { options } : {}),
-      ...(call.worktree ? { worktree: { base: 'HEAD' } } : {}),
+      ...(useWorktree ? { worktree: { base: 'HEAD' } } : {}),
     })) as SessionSummary
     return { ok: true, data: { sessionId: created.id, branch: created.branch } }
   } catch (error) {

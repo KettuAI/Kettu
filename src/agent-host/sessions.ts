@@ -127,6 +127,8 @@ import {
 import {
   BOT_WORKSPACE_LEVEL,
   botTurnLevel,
+  botWorktreeForLevel,
+  grantLevelOfScope,
   isOwnerBotSource,
   minGrantLevel,
   scopeLevelOf,
@@ -5456,7 +5458,8 @@ export class SessionManager {
     effort?: string | null
     /** Optional extra config options (e.g. resolved speed tier). */
     options?: Record<string, string | boolean>
-    worktree: boolean
+    /** Legacy hint; worktree allocation is decided from `level` and target folder. */
+    worktree?: boolean
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
@@ -5470,14 +5473,16 @@ export class SessionManager {
     if (!scratch.contains(projectPath) && params.registerProject !== false) {
       await projects.add(projectPath)
     }
+    // Someone else's text never reaches full access, whatever the caller passed.
+    const level =
+      params.bot.sourceKind === undefined || isOwnerBotSource(params.bot.sourceKind)
+        ? params.level
+        : minGrantLevel(params.level, 'commands')
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
-    if (params.worktree && !scratch.contains(projectPath) && this.deps.worktrees) {
-      worktree = await this.deps.worktrees.create(projectPath, {
-        base: 'HEAD',
-        text: params.title,
-      })
-      newWorktree = true
+    if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
+      worktree = await this.createBotWorktree(projectPath, params.title)
+      newWorktree = worktree !== undefined
     }
     const now = this.now()
     const projectOwner = this.projectOwnerOf(projectPath)
@@ -5506,11 +5511,6 @@ export class SessionManager {
     live.used = true
     const requestedMode = params.bot.sourceKind === 'main' ? (params.mode ?? null) : null
     const extraOptions = params.options ?? {}
-    // Someone else's text never reaches full access, whatever the caller passed.
-    const level =
-      params.bot.sourceKind === undefined || isOwnerBotSource(params.bot.sourceKind)
-        ? params.level
-        : minGrantLevel(params.level, 'commands')
     this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.addPrompt(live, content, now) }
@@ -5543,6 +5543,11 @@ export class SessionManager {
       if (this.live.get(live.id) === live) {
         this.dropLive(live)
         this.forget(live.id)
+      }
+      if (newWorktree && worktree) {
+        this.deps.worktrees?.stop(worktree.path)
+        this.dropBranchName(worktree.path)
+        void this.discardWorktree(projectPath, worktree)
       }
       throw error
     }
@@ -9028,11 +9033,24 @@ export class SessionManager {
       params.parentId !== undefined
         ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
         : this.projectOwnerOf(projectPath)
+    const ownerBotTier = params.bot?.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (params.parentId !== undefined) {
       const inherited = this.recordOf(params.parentId).worktree
       if (inherited) worktree = cloneWorktreeRecord(inherited)
+    } else if (params.bot !== undefined) {
+      const botLevel: BotGrantLevel =
+        ownerBotTier !== null
+          ? 'full'
+          : params.scope
+            ? grantLevelOfScope(params.scope.level)
+            : 'read'
+      if (botWorktreeForLevel(botLevel, { extraFolder: params.registerProject === false })) {
+        const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
+        worktree = await this.createBotWorktree(projectPath, text)
+        newWorktree = worktree !== undefined
+      }
     } else if (params.worktree !== undefined) {
       if (scratch.contains(projectPath)) {
         throw invalidParams(t('session.worktreeNeedsRepo'))
@@ -9087,7 +9105,6 @@ export class SessionManager {
     live.unread = false
     live.used = true
     if (params.language !== undefined) live.titleLanguage = params.language
-    const ownerBotTier = params.bot?.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     const rawRequestedMode =
       params.bot?.sourceKind === 'main' && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
@@ -9447,12 +9464,28 @@ export class SessionManager {
     agents.assertEnabled(params.agentId)
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (!scratch.contains(projectPath)) await projects.add(projectPath)
+    let worktree: WorktreeRecord | undefined
+    let newWorktree = false
+    const shouldBotWorktree =
+      params.bot !== undefined &&
+      params.worktree !== false &&
+      botWorktreeForLevel(grantLevelOfScope(params.scope.level))
+    if (shouldBotWorktree) {
+      worktree = await this.createBotWorktree(
+        projectPath,
+        params.worktreeText ?? params.routine.routineId,
+      )
+      newWorktree = worktree !== undefined
+    }
     const now = this.now()
+    const projectOwner = this.projectOwnerOf(projectPath)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(projectOwner ? { projectOwner } : {}),
+      ...(worktree ? { worktree } : {}),
       title: null,
       createdAt: now,
       updatedAt: now,
@@ -9463,7 +9496,7 @@ export class SessionManager {
       ...(params.bot ? { bot: params.bot } : {}),
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
       description: null,
-      branch: null,
+      branch: worktree?.branch ?? null,
     }
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -9482,6 +9515,7 @@ export class SessionManager {
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.addPrompt(live, content, now) }
     this.touch(live.id)
+    if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     // The run knows its session before anything goes out, so a permission request has somewhere
     // to go from its first moment.
     this.deps.routine?.current?.sessionCreated(live.id, params.routine)
@@ -9492,6 +9526,11 @@ export class SessionManager {
       if (this.live.get(live.id) === live) {
         this.dropLive(live)
         this.forget(live.id)
+      }
+      if (newWorktree && worktree) {
+        this.deps.worktrees?.stop(worktree.path)
+        this.dropBranchName(worktree.path)
+        void this.discardWorktree(projectPath, worktree)
       }
       throw error
     }
@@ -22584,6 +22623,24 @@ export class SessionManager {
       this.preparing.set(key, next)
       for (const record of this.worktreeUsers(worktree.path)) this.touch(record.id)
     })
+  }
+
+  /**
+   * Allocates an isolated worktree cut from the repository's default branch for a write-capable
+   * Bot work session or Bot routine run; returns undefined when worktrees are unavailable or the
+   * folder has no committed Git repository.
+   */
+  private async createBotWorktree(
+    projectPath: string,
+    text: string,
+  ): Promise<WorktreeRecord | undefined> {
+    const manager = this.deps.worktrees
+    if (!manager || this.deps.scratch.contains(projectPath)) return undefined
+    const worktree =
+      typeof manager.createDefault === 'function'
+        ? await manager.createDefault(projectPath, { text })
+        : await manager.create(projectPath, { text })
+    return worktree ?? undefined
   }
 
   /** Creates a worktree and starts writing its branch name while the caller gets it ready. */

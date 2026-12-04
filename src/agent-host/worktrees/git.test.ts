@@ -8,6 +8,7 @@ import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit } from './api'
 import { createWorktreeGit } from './git'
+import { WorktreeManager } from './manager'
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -313,4 +314,203 @@ describe('createWorktreeGit', () => {
       }
     },
   )
+
+  describe('default branch resolution and WorktreeManager.createDefault (#3902)', () => {
+    it('cuts from origin/HEAD default branch instead of checked-out feature HEAD, preferring fresher remote or ahead local', async () => {
+      const repoDir = path.join(dir, 'default-branch-dev')
+      const remoteDir = path.join(dir, 'default-branch-dev-origin.git')
+      const peerDir = path.join(dir, 'default-branch-dev-peer')
+      await mkdir(repoDir, { recursive: true })
+      git(repoDir, 'init', '-q', '-b', 'dev')
+      await commit(repoDir, 'base.txt', 'v1\n')
+      const devV1 = git(repoDir, 'rev-parse', 'dev').trim()
+
+      git(dir, 'init', '-q', '--bare', remoteDir)
+      git(repoDir, 'remote', 'add', 'origin', remoteDir)
+      git(repoDir, 'push', '-q', '-u', 'origin', 'dev')
+      git(repoDir, 'remote', 'set-head', 'origin', 'dev')
+
+      // Switch checkout to a feature branch with its own commit so HEAD != dev.
+      git(repoDir, 'switch', '-q', '-c', 'feat/user-wip')
+      await commit(repoDir, 'wip.txt', 'wip\n')
+      const wipOid = git(repoDir, 'rev-parse', 'HEAD').trim()
+      expect(wipOid).not.toBe(devV1)
+
+      // 1. Local dev == origin/dev: cuts from dev (not feat/user-wip).
+      expect(await worktrees.defaultBase(repoDir)).toBe('dev')
+      const fromDev = await worktrees.create({
+        projectPath: repoDir,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'from dev equal',
+      })
+      expect(fromDev.base).toBe('dev')
+      expect(fromDev.baseOid).toBe(devV1)
+      expect(git(fromDev.path, 'rev-parse', 'HEAD').trim()).toBe(devV1)
+
+      // 2. Remote origin/dev moves ahead while local dev stays stale: cuts from origin/dev.
+      git(dir, 'clone', '-q', '-b', 'dev', remoteDir, peerDir)
+      await commit(peerDir, 'base.txt', 'v2-from-remote\n')
+      git(peerDir, 'push', '-q', 'origin', 'dev')
+      git(repoDir, 'fetch', '-q', 'origin')
+      const originDevV2 = git(repoDir, 'rev-parse', 'refs/remotes/origin/dev').trim()
+      expect(originDevV2).not.toBe(devV1)
+
+      expect(await worktrees.defaultBase(repoDir)).toBe('origin/dev')
+      const fromRemote = await worktrees.create({
+        projectPath: repoDir,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'from remote dev',
+      })
+      expect(fromRemote.base).toBe('origin/dev')
+      expect(fromRemote.baseOid).toBe(originDevV2)
+      expect(git(fromRemote.path, 'rev-parse', 'HEAD').trim()).toBe(originDevV2)
+
+      // 3. Local dev advances ahead of origin/dev (unpushed commit): cuts from local dev.
+      git(repoDir, 'switch', '-q', 'dev')
+      git(repoDir, 'merge', '-q', '--ff-only', 'origin/dev')
+      await commit(repoDir, 'local.txt', 'v3-local\n')
+      const localDevV3 = git(repoDir, 'rev-parse', 'dev').trim()
+      git(repoDir, 'switch', '-q', 'feat/user-wip')
+
+      expect(await worktrees.defaultBase(repoDir)).toBe('dev')
+      const fromAheadLocal = await worktrees.create({
+        projectPath: repoDir,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'from ahead local dev',
+      })
+      expect(fromAheadLocal.base).toBe('dev')
+      expect(fromAheadLocal.baseOid).toBe(localDevV3)
+    })
+
+    it('falls back to main, master, sole remote HEAD, or current branch, and returns null outside committed repos', async () => {
+      // Local-only repo with main while checked out to feature branch.
+      const localMain = path.join(dir, 'local-main-only')
+      await mkdir(localMain, { recursive: true })
+      git(localMain, 'init', '-q', '-b', 'main')
+      await commit(localMain, 'a.txt', 'main\n')
+      const mainOid = git(localMain, 'rev-parse', 'main').trim()
+      git(localMain, 'switch', '-q', '-c', 'feat/branch')
+      await commit(localMain, 'b.txt', 'feat\n')
+      expect(await worktrees.defaultBase(localMain)).toBe('main')
+      const mainWt = await worktrees.create({
+        projectPath: localMain,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'local main wt',
+      })
+      expect(mainWt.base).toBe('main')
+      expect(mainWt.baseOid).toBe(mainOid)
+
+      // Local-only repo with master while checked out to feature branch.
+      const localMaster = path.join(dir, 'local-master-only')
+      await mkdir(localMaster, { recursive: true })
+      git(localMaster, 'init', '-q', '-b', 'master')
+      await commit(localMaster, 'a.txt', 'master\n')
+      git(localMaster, 'switch', '-q', '-c', 'feat/branch')
+      await commit(localMaster, 'b.txt', 'feat\n')
+      expect(await worktrees.defaultBase(localMaster)).toBe('master')
+
+      // Sole non-origin remote with upstream/HEAD -> upstream/trunk.
+      const soleRemote = path.join(dir, 'sole-remote-repo')
+      const upstreamBare = path.join(dir, 'sole-remote-upstream.git')
+      await mkdir(soleRemote, { recursive: true })
+      git(soleRemote, 'init', '-q', '-b', 'trunk')
+      await commit(soleRemote, 'a.txt', 'trunk\n')
+      git(dir, 'init', '-q', '--bare', upstreamBare)
+      git(soleRemote, 'remote', 'add', 'upstream', upstreamBare)
+      git(soleRemote, 'push', '-q', '-u', 'upstream', 'trunk')
+      git(soleRemote, 'remote', 'set-head', 'upstream', 'trunk')
+      git(soleRemote, 'switch', '-q', '-c', 'feat/wip')
+      await commit(soleRemote, 'b.txt', 'wip\n')
+      expect(await worktrees.defaultBase(soleRemote)).toBe('trunk')
+
+      // Local-only repo with a custom sole branch (no main/master).
+      const customOnly = path.join(dir, 'custom-branch-only')
+      await mkdir(customOnly, { recursive: true })
+      git(customOnly, 'init', '-q', '-b', 'develop')
+      await commit(customOnly, 'a.txt', 'dev\n')
+      expect(await worktrees.defaultBase(customOnly)).toBe('develop')
+
+      // Unborn repository (no commits) and plain non-Git directory both return null.
+      const unborn = path.join(dir, 'unborn-repo')
+      await mkdir(unborn, { recursive: true })
+      git(unborn, 'init', '-q', '-b', 'main')
+      expect(await worktrees.defaultBase(unborn)).toBeNull()
+
+      const plain = path.join(dir, 'plain-dir')
+      await mkdir(plain, { recursive: true })
+      expect(await worktrees.defaultBase(plain)).toBeNull()
+    })
+
+    it('WorktreeManager.createDefault returns null for plain/unborn folders and cuts multi-repo projects from each repo default branch', async () => {
+      const plain = path.join(dir, 'mgr-plain')
+      const unborn = path.join(dir, 'mgr-unborn')
+      const ws = path.join(dir, 'mgr-multi')
+      const repoA = path.join(ws, 'api')
+      const repoB = path.join(ws, 'web')
+      await mkdir(plain, { recursive: true })
+      await mkdir(unborn, { recursive: true })
+      await mkdir(repoA, { recursive: true })
+      await mkdir(repoB, { recursive: true })
+      git(unborn, 'init', '-q', '-b', 'main')
+
+      git(repoA, 'init', '-q', '-b', 'main')
+      await commit(repoA, 'a.txt', 'main\n')
+      const oidA = git(repoA, 'rev-parse', 'main').trim()
+      git(repoA, 'switch', '-q', '-c', 'feat/a')
+      await commit(repoA, 'wip-a.txt', 'wip\n')
+
+      git(repoB, 'init', '-q', '-b', 'dev')
+      await commit(repoB, 'b.txt', 'dev\n')
+      const oidB = git(repoB, 'rev-parse', 'dev').trim()
+      const bareB = path.join(dir, 'mgr-multi-web.git')
+      git(dir, 'init', '-q', '--bare', bareB)
+      git(repoB, 'remote', 'add', 'origin', bareB)
+      git(repoB, 'push', '-q', '-u', 'origin', 'dev')
+      git(repoB, 'remote', 'set-head', 'origin', 'dev')
+      git(repoB, 'switch', '-q', '-c', 'feat/b')
+      await commit(repoB, 'wip-b.txt', 'wip\n')
+
+      const wsReal = await realpath(ws)
+      const repoAReal = await realpath(repoA)
+      const repoBReal = await realpath(repoB)
+      const manager = new WorktreeManager({
+        git: worktrees,
+        platform: PLATFORM,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: null,
+          waitForSetup: false,
+        }),
+        root: () => null,
+        projectRepositories: async (target) => {
+          if (target === plain) return { projectRoot: plain, repositories: [] }
+          if (target === unborn) return { projectRoot: unborn, repositories: [unborn] }
+          if (target === wsReal) {
+            return { projectRoot: wsReal, repositories: [repoAReal, repoBReal] }
+          }
+          return null
+        },
+        env: async () => ({ ...process.env, ...ENV }),
+        log: () => {},
+      })
+
+      expect(await manager.createDefault(plain, { text: 'plain' })).toBeNull()
+      expect(await manager.createDefault(unborn, { text: 'unborn' })).toBeNull()
+
+      const multi = await manager.createDefault(wsReal, { text: 'bot multi fix' })
+      expect(multi).not.toBeNull()
+      expect(multi!.repositories).toHaveLength(2)
+      const entryA = multi!.repositories!.find((r) => r.repo === repoAReal)
+      const entryB = multi!.repositories!.find((r) => r.repo === repoBReal)
+      expect(entryA?.base).toBe('main')
+      expect(entryA?.baseOid).toBe(oidA)
+      expect(entryB?.base).toBe('dev')
+      expect(entryB?.baseOid).toBe(oidB)
+    })
+  })
 })

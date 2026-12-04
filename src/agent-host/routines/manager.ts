@@ -92,7 +92,14 @@ export interface RoutineBotBridge {
     routine: Routine,
     run: RoutineRun,
   ): Promise<
-    | { ok: true; scope: PermissionScope; prompt: string; agentId?: AgentId; bot: BotSessionRef }
+    | {
+        ok: true
+        scope: PermissionScope
+        prompt: string
+        agentId?: AgentId
+        worktree?: boolean
+        bot: BotSessionRef
+      }
     | { ok: false; reason: string }
   >
   /** Records the started routine session inside the Bot's ledger so it appears under the Bot subtree. */
@@ -104,6 +111,8 @@ export interface RoutineBotBridge {
     projectPath: string
     scope: PermissionScope
     agentId: AgentId
+    worktree?: boolean
+    branch?: string | null
     bot: BotSessionRef
   }): Promise<void>
   /** Updates Bot ledger on completion and alerts owner's paired IM on failure or timeout. */
@@ -828,6 +837,7 @@ export class RoutinesManager {
     let effectivePrompt = routine.prompt
     let effectiveAgent = routine.agentId
     let botRef: BotSessionRef | null = null
+    let botWorktree = false
     let folder: string
     try {
       if (routine.botId && this.deps.bots) {
@@ -840,6 +850,8 @@ export class RoutinesManager {
         effectiveScope = prepared.scope
         effectivePrompt = prepared.prompt
         botRef = prepared.bot
+        botWorktree =
+          prepared.worktree ?? (routine.projectPath !== null && effectiveScope.level !== 'read')
         if (prepared.agentId) effectiveAgent = prepared.agentId
       }
       folder = routine.projectPath ?? (await this.routineFolder(routine.id))
@@ -865,7 +877,13 @@ export class RoutinesManager {
         mode: askingModeForScope(effectiveAgent, effectiveScope.level),
         ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
         ...(routine.allowSubsessions === true ? { allowSubsessions: true } : {}),
-        ...(botRef ? { bot: botRef } : {}),
+        ...(botRef
+          ? {
+              bot: botRef,
+              worktree: botWorktree,
+              worktreeText: routine.name,
+            }
+          : {}),
       })
       if (routine.botId && this.deps.bots && botRef) {
         void this.deps.bots
@@ -877,6 +895,8 @@ export class RoutinesManager {
             projectPath: folder,
             scope: effectiveScope,
             agentId: effectiveAgent,
+            worktree: summary.worktree !== undefined,
+            branch: summary.branch,
             bot: botRef,
           })
           .catch(() => {})

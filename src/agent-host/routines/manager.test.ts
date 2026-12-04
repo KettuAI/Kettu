@@ -9,7 +9,7 @@ import { routinesFile, type JsonFile, type RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessions, RunTurnResult } from './hooks'
-import { RoutinesManager } from './manager'
+import { RoutinesManager, type RoutineBotBridge } from './manager'
 
 const ID = 'r-0123456789ab'
 const NOW = Date.UTC(2026, 10, 25, 12)
@@ -134,7 +134,15 @@ class FakeRuns {
   }
 }
 
-function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Routine[] }) {
+function setup(overrides?: {
+  file?: JsonFile<RoutinesFile>
+  initialRoutines?: Routine[]
+  bots?: RoutineBotBridge
+  sessionSummary?: (
+    params: Parameters<RoutineSessions['createRun']>[0],
+    id: string,
+  ) => SessionSummary
+}) {
   const store = new FakeRuns()
   const saved: RoutinesFile[] = []
   const file =
@@ -167,7 +175,9 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
       const id = `s-${live.size + 1}`
       live.add(id)
       manager.hooks.sessionCreated(id, params.routine)
-      return { id } as SessionSummary
+      return overrides?.sessionSummary
+        ? overrides.sessionSummary(params, id)
+        : ({ id, branch: null } as SessionSummary)
     },
     cancel: async () => {},
     // A deleted session leaves the index before the delete settles.
@@ -189,6 +199,7 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
       readLimits: async () => {},
       name: () => 'Claude Code',
     },
+    ...(overrides?.bots ? { bots: overrides.bots } : {}),
     log: () => {},
     events: {
       changed: (view) => {
@@ -580,5 +591,88 @@ describe('RoutinesManager', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('forwards Bot routine worktree decision to createRun and records worktree branch in Bot ledger (#3902)', async () => {
+    const recorded: Parameters<RoutineBotBridge['recordRun']>[0][] = []
+    const writeRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-write',
+      name: 'Nightly lint fix',
+      botId: 'bot-1',
+      scope: { level: 'edit', web: false },
+    }
+    const readRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-read',
+      name: 'Morning audit',
+      botId: 'bot-1',
+      scope: { level: 'read', web: false },
+    }
+    const bots: RoutineBotBridge = {
+      prepareRun: async (_botId, routine) => ({
+        ok: true,
+        scope: routine.scope,
+        prompt: routine.prompt,
+        agentId: routine.agentId,
+        worktree: routine.scope.level !== 'read',
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: `req-${routine.id}`,
+          homeHostId: null,
+          botName: 'Dev',
+          botHandle: 'dev',
+          sourceKind: 'routine',
+        },
+      }),
+      recordRun: async (params) => {
+        recorded.push(params)
+      },
+      notifyRunEnded: async () => {},
+    }
+    const h = setup({
+      initialRoutines: [writeRoutine, readRoutine],
+      bots,
+      sessionSummary: (params, id) =>
+        ({
+          id,
+          branch: params.worktree ? 'kettu/nightly-lint-fix' : null,
+          ...(params.worktree
+            ? {
+                worktree: {
+                  path: '/p-worktrees/kettu-nightly-lint-fix',
+                  branch: 'kettu/nightly-lint-fix',
+                  base: 'main',
+                  baseOid: 'a'.repeat(40),
+                  state: 'ready',
+                },
+              }
+            : {}),
+        }) as SessionSummary,
+    })
+    await h.manager.load()
+
+    await h.manager.runNow(writeRoutine.id)
+    await settle()
+    expect(h.createdRuns[0]).toMatchObject({
+      worktree: true,
+      worktreeText: 'Nightly lint fix',
+    })
+    expect(recorded[0]).toMatchObject({
+      worktree: true,
+      branch: 'kettu/nightly-lint-fix',
+    })
+
+    await h.manager.runNow(readRoutine.id)
+    await settle()
+    expect(h.createdRuns[1]).toMatchObject({
+      worktree: false,
+      worktreeText: 'Morning audit',
+    })
+    expect(recorded[1]).toMatchObject({
+      worktree: false,
+      branch: null,
+    })
   })
 })

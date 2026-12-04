@@ -81,6 +81,7 @@ import {
 import {
   BOT_WORKSPACE_LEVEL,
   authorizedHostsFromGrants,
+  botWorktreeForLevel,
   callerLevelOfRank,
   entryCeiling,
   grantLevelForTarget,
@@ -3193,7 +3194,7 @@ export class BotManager {
       ...(params.once ? { once: true as const } : {}),
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
-      worktree: params.worktree === true,
+      worktree: botWorktreeForLevel(level, { extraFolder: isExtraFolder }),
       branch: null,
       sessionId: null,
       status: 'received',
@@ -3396,6 +3397,10 @@ export class BotManager {
     const level = minGrantLevel(request.level ?? grantLevelOfScope(request.scope.level), granted)
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
+    request.worktree = botWorktreeForLevel(level, {
+      workspace: request.workspace,
+      extraFolder: target.source === 'extra_folder',
+    })
   }
 
   private hasConcurrencySlot(bot: Bot): boolean {
@@ -3428,6 +3433,11 @@ export class BotManager {
     }
     const level = request.level ?? grantLevelOfScope(request.scope.level)
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
+    const useWorktree = botWorktreeForLevel(level, {
+      workspace: request.workspace,
+      extraFolder: request.extraFolder,
+    })
+    request.worktree = useWorktree
     const launchRequestedMode =
       request.source.kind === 'main' ? (request.requestedMode ?? null) : null
     try {
@@ -3455,7 +3465,7 @@ export class BotManager {
           level,
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
-          worktree: request.worktree,
+          worktree: useWorktree,
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           bot: botRef,
         })
@@ -3480,7 +3490,7 @@ export class BotManager {
           ...(level === 'full' ? { permissionMode: 'full-access' as const } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
-          worktree: request.worktree,
+          worktree: useWorktree,
           ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
         })
@@ -3798,6 +3808,7 @@ export class BotManager {
         scope: PermissionScope
         prompt: string
         agentId?: AgentId
+        worktree: boolean
         bot: BotSessionRef
       }
     | { ok: false; reason: string }
@@ -3809,6 +3820,7 @@ export class BotManager {
 
     // A run in the routine's own scratch folder touches nothing granted; a project needs a grant.
     let granted: BotGrantLevel = BOT_WORKSPACE_LEVEL
+    let isExtraFolder = false
     if (routine.projectPath !== null) {
       const level = grantLevelForTarget(
         bot.grants,
@@ -3835,12 +3847,17 @@ export class BotManager {
         }
       }
       granted = best
+      isExtraFolder = level === null
     }
     const capped = minGrantLevel(granted, grantLevelOfScope(routine.scope.level))
     const scope: PermissionScope = {
       level: scopeLevelOf(capped === 'full' ? 'commands' : capped),
       web: routine.scope.web,
     }
+    const worktree = botWorktreeForLevel(capped, {
+      workspace: routine.projectPath === null,
+      extraFolder: isExtraFolder,
+    })
     const role = (this.roles.get(bot.id) ?? '').trim()
     // The run's session gets the Bot's memory index with its memory, as a work session does.
     const header = [
@@ -3856,6 +3873,7 @@ export class BotManager {
       scope,
       prompt: `${header}\n\n${routine.prompt}`,
       agentId: routine.agentId,
+      worktree,
       bot: {
         botId: bot.id,
         role: 'work',
@@ -3877,6 +3895,8 @@ export class BotManager {
     projectPath: string
     scope: PermissionScope
     agentId: AgentId
+    worktree?: boolean
+    branch?: string | null
     /** The Bot reference the run's session carries; its request ID names the ledger row. */
     bot?: BotSessionRef
   }): Promise<void> {
@@ -3906,8 +3926,8 @@ export class BotManager {
       model: typeof modelValue === 'string' ? modelValue : null,
       scope: params.scope,
       level: grantLevelOfScope(params.scope.level),
-      worktree: false,
-      branch: null,
+      worktree: params.worktree ?? false,
+      branch: params.branch ?? null,
       sessionId: params.sessionId,
       status: 'running',
       summary: null,
@@ -4498,7 +4518,6 @@ export class BotManager {
         projectPath: resolved?.projectPath ?? '',
         title,
         prompt,
-        worktree: resolved !== null && !resolved.extraFolder,
         ...(resolved ? {} : { workspace: true as const }),
         dedupKey: message.dedupId,
         source: {

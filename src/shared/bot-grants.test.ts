@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   botTurnLevel,
+  botWorktreeForLevel,
   callerLevelOfRank,
   entryCeiling,
   grantLevelForTarget,
@@ -143,6 +144,16 @@ describe('Bot grant levels', () => {
       { serverId: 'a', level: 'read' },
       { serverId: 'b', level: 'read' },
     ])
+  })
+  it('decides Bot worktree isolation from permission level and target kind', () => {
+    expect(botWorktreeForLevel('read')).toBe(false)
+    expect(botWorktreeForLevel('write')).toBe(true)
+    expect(botWorktreeForLevel('commands')).toBe(true)
+    expect(botWorktreeForLevel('full')).toBe(true)
+
+    expect(botWorktreeForLevel('commands', { workspace: true })).toBe(false)
+    expect(botWorktreeForLevel('full', { extraFolder: true })).toBe(false)
+    expect(botWorktreeForLevel('write', { workspace: false, extraFolder: false })).toBe(true)
   })
 })
 
