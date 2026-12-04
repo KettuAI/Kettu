@@ -157,12 +157,11 @@ vi.mock('@renderer/stores/view', () => ({
     getState: () => viewState,
     setState: () => {},
   }),
-  addSideTab: vi.fn(),
   botPanel: (botId: string) => `bot:${botId}`,
   closeBotManage: vi.fn(),
   openBotEditor: vi.fn(),
   openBotManage: vi.fn(),
-  toggleSidePane: vi.fn(),
+  seedBotSidePanel: vi.fn(),
 }))
 
 vi.mock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
