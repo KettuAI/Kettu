@@ -56,6 +56,7 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
+import { useChoosableAgents } from './hooks'
 import { homeShort } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
 import { ReportDialog } from './report-dialog'
@@ -651,6 +652,7 @@ function Problems({ entry }: { entry: WireWorkflowEntry }) {
 
 function Facts({ entry }: { entry: WireWorkflowEntry }) {
   const { t } = useTranslation('marketplace')
+  const agents = useChoosableAgents()
   const workflow = entry.workflow
   const origin = entry.origin
   const yours = workflow ? workflow.steps.filter(waitsForYou).length : 0
@@ -667,15 +669,16 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
               ? t('workflow.from.agent', { agent: agentName(origin.agentId) })
               : t('workflow.from.you')
   const backs = workflow ? workflow.steps.flatMap((step) => backArrowsOf(workflow, step)) : []
+  const marks = agents.slice(0, 6).map((agent) => agent.id)
   return (
     <div className="k-mkt-facts k-workflow-facts">
       <span>
         <small>{t('workflow.facts.runBy')}</small>
         <b className="k-mkt-facts__agents">
-          <AgentMark agent="claude-code" size={15} />
-          <AgentMark agent="codex" size={15} />
-          <AgentMark agent="pi" size={15} />
-          <span className="k-mkt-facts__text">{t('workflow.facts.stepAgents')}</span>
+          {marks.map((agent) => (
+            <AgentMark key={agent} agent={agent} size={15} />
+          ))}
+          <span className="k-mkt-facts__text">{t('listing.everyAgent')}</span>
         </b>
       </span>
       <span>

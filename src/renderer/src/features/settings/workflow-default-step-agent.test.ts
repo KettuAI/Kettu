@@ -549,15 +549,54 @@ describe('agents.workflow.defaultStepAgent catalog, search and selector (#3466)'
     }
   })
 
-  it('defaults to Auto, filters to step-capable agents, and switches between auto, session and pinned', async () => {
+  it('defaults to Auto, lists every enabled harness including Antigravity/OpenCode/non-MCP Pi, and switches between auto, session and pinned', async () => {
+    const AGY_OPTIONS: AgentOptions = {
+      agentId: 'antigravity',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gemini-2.5-pro',
+          choices: [{ value: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' }],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    const OPENCODE_OPTIONS: AgentOptions = {
+      agentId: 'opencode',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'deepseek-r1',
+          choices: [{ value: 'deepseek-r1', name: 'DeepSeek R1' }],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
     useAgentOptionsStore.setState({
-      byId: { 'claude-code': CLAUDE_OPTIONS, codex: CODEX_OPTIONS },
+      byId: {
+        'claude-code': CLAUDE_OPTIONS,
+        codex: CODEX_OPTIONS,
+        antigravity: AGY_OPTIONS,
+        opencode: OPENCODE_OPTIONS,
+      },
     })
     const scope = makeScope([
       makeAgent('claude-code', 'Claude Code'),
       makeAgent('codex', 'Codex'),
+      makeAgent('antigravity', 'Antigravity'),
       makeAgent('opencode', 'OpenCode'),
       makeAgent('pi', 'Pi', { kettuServer: { runs: false, active: false } }),
+      makeAgent('cline', 'Cline', { disabled: true }),
     ])
 
     await act(async () => {
@@ -573,18 +612,24 @@ describe('agents.workflow.defaultStepAgent catalog, search and selector (#3466)'
     const trigger = findAll(container, (node) => node.tagName === 'BUTTON')[0]!
     expect(trigger.textContent).toContain(enSettings.agents.workflow.defaultStepAgent.auto)
 
-    // Only step-capable enabled agents with Kettu MCP enabled appear in the pinned submenu list.
+    // Every enabled harness with cached models appears as a pinned submenu; disabled agents are hidden.
     const subTriggers = findAll(container, (node) =>
       node.hasAttribute('data-dropdown-sub-trigger'),
     ).map((node) => node.textContent)
-    expect(subTriggers).toEqual(['Claude Code', 'Codex'])
+    expect(subTriggers).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Antigravity'])
+    expect(container.textContent).toContain('Pi')
+    expect(container.textContent).not.toContain('Cline')
 
-    // Opening the menu triggers readFirstOptions for each step-capable agent.
+    // Opening the menu triggers readFirstOptions for every enabled agent (including Pi without Kettu MCP).
     await act(async () => {
       openChangeHandlers.at(-1)?.(true)
     })
     expect(readFirstOptionsMock).toHaveBeenCalledWith(null, 'claude-code')
     expect(readFirstOptionsMock).toHaveBeenCalledWith(null, 'codex')
+    expect(readFirstOptionsMock).toHaveBeenCalledWith(null, 'antigravity')
+    expect(readFirstOptionsMock).toHaveBeenCalledWith(null, 'opencode')
+    expect(readFirstOptionsMock).toHaveBeenCalledWith(null, 'pi')
+    expect(readFirstOptionsMock).not.toHaveBeenCalledWith(null, 'cline')
 
     // Switch to Follow starting session via top-level radio group.
     const groups = findAll(container, (node) => node.hasAttribute('data-dropdown-radio-group'))

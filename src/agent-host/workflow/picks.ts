@@ -19,7 +19,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import type { ModelNote } from '../catalog'
 import type { TaskRecord } from './model'
 
-/** The harnesses whose permissions Kettu holds, as for routines: only they do steps. */
+/** Every harness Kettu supports can run workflow steps. */
 export const STEP_HARNESSES: ReadonlySet<HarnessId> = new Set(WORKFLOW_STEP_HARNESSES)
 
 export interface WorkflowModel {
@@ -213,7 +213,6 @@ export function blockedFor(
   if (!agent || agent.missing) return unusable('removed')
   if (agent.disabled) return unusable('disabled')
   if (!STEP_HARNESSES.has(agent.harness)) return unusable('harness')
-  if (!agent.kettu) return unusable('no_kettu')
   const missing = missingTools(agent, step.tools)
   if (missing.length > 0) return { kind: 'tools', missing }
   if (agent.models !== null && pick.model !== null) {
@@ -278,11 +277,7 @@ export function checkPick(
     return { lines, reviewShared: false, resolved: raw }
   }
   if (!STEP_HARNESSES.has(agent.harness)) {
-    line(
-      'agent',
-      false,
-      `${agent.name} cannot do workflow steps; only Claude Code, Codex and Pi agents can.`,
-    )
+    line('agent', false, `${agent.name} cannot do workflow steps.`)
     return { lines, reviewShared: false, resolved: raw }
   }
   line('agent', true)
@@ -321,12 +316,8 @@ export function checkPick(
       `The efforts offered here are: ${efforts.join(', ')}; or leave effort out.`,
     )
   }
-  // A tool the host lacks holds the step for the user once picked; no other pick would have it.
-  line(
-    'tools',
-    agent.kettu,
-    `Kettu's MCP server is off for ${agent.name}, so it could not report the step.`,
-  )
+  // Steps without Kettu MCP fall back to structured text reporting, so no agent is blocked on MCP.
+  line('tools', true)
   const reached = reachedLimit(agent.limits(resolved.model), now)
   line(
     'limit',
@@ -348,7 +339,6 @@ export function checkPick(
         !candidate.disabled &&
         !candidate.missing &&
         STEP_HARNESSES.has(candidate.harness) &&
-        candidate.kettu &&
         (candidate.models ?? [{ value: null as string | null }]).some(
           (model) =>
             !reviewed(task, step).some(

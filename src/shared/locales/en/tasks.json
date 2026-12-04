@@ -135,7 +135,7 @@
     "limitAtHeld": "{{agent}} has reached its plan limit. The step carries on at {{time}} unless you pin someone else.",
     "disabled": "{{agent}} is turned off.",
     "removed": "{{agent}} was removed.",
-    "harness": "{{agent}} can’t do steps; only Claude Code, Codex and Pi can.",
+    "harness": "{{agent}} can’t run workflow steps.",
     "model": "{{agent}} no longer lists the model it was pinned with.",
     "effort": "{{agent}} no longer offers the effort it was pinned with.",
     "no_kettu": "{{agent}} doesn’t have Kettu’s tools, which a step reports with.",
@@ -172,7 +172,7 @@
     "change": "Change the pin…",
     "confirm": "Pin for this task",
     "auto": "Back to Auto",
-    "onlySteps": "Only Claude Code, Codex and Pi agents can do steps.",
+    "onlySteps": "This agent can’t run workflow steps.",
     "notYet": "Pinned, but {{agent}} can’t take the step yet.",
     "host": "Host",
     "thisComputer": "This computer"

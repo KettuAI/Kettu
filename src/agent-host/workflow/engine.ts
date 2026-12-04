@@ -85,6 +85,8 @@ import {
 import {
   againPrompt,
   carryOnPrompt,
+  localStructuredAgainPrompt,
+  localStructuredStepPrompt,
   notePrompt,
   parseRemoteStepReport,
   reminderPrompt,
@@ -93,6 +95,8 @@ import {
   remoteStepPrompt,
   resumePrompt,
   stepPrompt,
+  structuredCarryOnPrompt,
+  structuredResumePrompt,
 } from './prompts'
 import {
   findRemoteTarget,
@@ -119,6 +123,8 @@ export interface TaskStepStart {
   /** Task-level permission policy resolved at task start, applied safely to this step's harness. */
   permission?: TaskPermissionPolicy | null
   prompt: string
+  /** Fallback first prompt when the session attaches without Kettu's MCP server. */
+  fallbackPrompt?: string
   title: string
   task: SessionTaskRef
   /** The step's role, by its reference; its session is given the role's instructions. */
@@ -158,6 +164,8 @@ export interface TaskSessions {
   withdrawPending(sessionId: string): void
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** Whether a step session lacks Kettu MCP and reports via a fenced JSON block. */
+  usesStructuredReport?(sessionId: string): boolean
 }
 
 export interface TaskWorktrees {
@@ -322,9 +330,17 @@ export interface TaskSessionHooks {
   turnStarted(sessionId: string, turn: { byUser: boolean }): void
   /**
    * A turn of the session ended; `byUser` when the user's own message started it, `limit` when a
-   * used-up plan limit stopped it.
+   * used-up plan limit stopped it, `output` carries the turn reply text for structured reports.
    */
-  turnEnded(sessionId: string, turn: { byUser: boolean; limit?: StepLimit | null }): void
+  turnEnded(
+    sessionId: string,
+    turn: {
+      byUser: boolean
+      limit?: StepLimit | null
+      output?: string | null
+      structuredReport?: boolean
+    },
+  ): void
   /**
    * What the session's last turn ended on changed after it ended: a plan limit turned out to stop
    * it, its carry-on moved or was dropped, or, with null, another turn started.
@@ -494,7 +510,12 @@ export class TaskEngine implements TaskSessionHooks {
                 round.state === 'picking' && round.picks
                   ? round.picks.needed.filter((id) => !round.picks!.made.includes(id))
                   : null
-              void this.resumeLocalRound(task.id, round.id, round.sessionId, resumePrompt(owed))
+              void this.resumeLocalRound(
+                task.id,
+                round.id,
+                round.sessionId,
+                round.structuredReport ? structuredResumePrompt() : resumePrompt(owed),
+              )
             }
           }
         }
@@ -715,7 +736,6 @@ export class TaskEngine implements TaskSessionHooks {
             !a.disabled &&
             !a.missing &&
             STEP_HARNESSES.has(a.harness) &&
-            a.kettu &&
             this.deps.library.autoPick(a.id, a.apiKey).allowed &&
             blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now) === null,
         )
@@ -910,13 +930,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (setting.mode === 'session') {
       if (!hasFrom || !origin) return null
       const agent = agents.find((a) => a.id === origin.agentId)
-      if (
-        !agent ||
-        agent.missing ||
-        agent.disabled ||
-        !STEP_HARNESSES.has(agent.harness) ||
-        !agent.kettu
-      ) {
+      if (!agent || agent.missing || agent.disabled || !STEP_HARNESSES.has(agent.harness)) {
         return null
       }
       if (
@@ -940,13 +954,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     const agent = agents.find((a) => a.id === setting.agentId)
-    if (
-      !agent ||
-      agent.missing ||
-      agent.disabled ||
-      !STEP_HARNESSES.has(agent.harness) ||
-      !agent.kettu
-    ) {
+    if (!agent || agent.missing || agent.disabled || !STEP_HARNESSES.has(agent.harness)) {
       return null
     }
     if (agent.models !== null && !agent.models.some((m) => m.value === setting.model)) {
@@ -1037,17 +1045,17 @@ export class TaskEngine implements TaskSessionHooks {
     const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
     if (defaultPick) return defaultPick
     if (waiting.picker) return { blocked: { kind: 'picking', roundId: waiting.picker } }
-    // 若该本机 Auto 步骤由已完成的远端步骤交棒而来（远端会话无法调用本机 pick_step_agents），
-    // 自动按允许 Auto 的本机就绪 Agent 选人，避免流程卡死在 no_picker。
-    const remotePrev = this.latestRemotePredecessor(task, step)
-    if (remotePrev) {
-      return this.autoPickLocalAfterRemote(task, step, agents, remotePrev)
+    // When a local Auto step follows a remote or non-MCP structured-report predecessor (which
+    // cannot call local pick_step_agents), auto-pick from ready local agents so flow never stalls.
+    const autoPickPrev = this.latestAutoPickPredecessor(task, step)
+    if (autoPickPrev) {
+      return this.autoPickLocal(task, step, agents, autoPickPrev)
     }
     return { blocked: { kind: 'no_picker' } }
   }
 
-  /** 查找刚刚向 `step` 交棒的已完成远端步骤轮次（包括跨过中间人工步骤的前驱）。 */
-  private latestRemotePredecessor(task: TaskRecord, step: WorkflowStep): RoundRecord | null {
+  /** Finds the latest completed remote or structured-report predecessor that handed off to `step`. */
+  private latestAutoPickPredecessor(task: TaskRecord, step: WorkflowStep): RoundRecord | null {
     const visited = new Set<string>()
     const incoming = (stepId: string): WorkflowStep[] =>
       task.workflow.steps.filter(
@@ -1070,17 +1078,20 @@ export class TaskEngine implements TaskSessionHooks {
     }
     return (
       task.rounds.findLast(
-        (r) => r.state === 'done' && Boolean(r.hostId) && predecessorIds.has(r.stepId),
+        (r) =>
+          r.state === 'done' &&
+          Boolean(r.hostId || r.structuredReport) &&
+          predecessorIds.has(r.stepId),
       ) ?? null
     )
   }
 
-  /** 远端步骤交棒回本机 Auto 步骤时的自动选人（严格遵守 Auto 开关、限额与审查回避规则）。 */
-  private autoPickLocalAfterRemote(
+  /** Engine-side local auto-pick after a predecessor that cannot call pick_step_agents. */
+  private autoPickLocal(
     task: TaskRecord,
     step: WorkflowStep,
     agents: readonly WorkflowAgent[],
-    remotePrev: RoundRecord,
+    prev: RoundRecord,
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
     const now = this.now()
     const inherited = this.inheritedPick(task)
@@ -1089,7 +1100,6 @@ export class TaskEngine implements TaskSessionHooks {
         !agent.disabled &&
         !agent.missing &&
         STEP_HARNESSES.has(agent.harness) &&
-        agent.kettu &&
         this.deps.library.autoPick(agent.id, agent.apiKey).allowed,
     )
     if (candidates.length === 0) return { blocked: { kind: 'no_agent' } }
@@ -1113,12 +1123,12 @@ export class TaskEngine implements TaskSessionHooks {
       const firstBlocked = blockedFor(preferOrder[0], buildPick(preferOrder[0]!), step, now)
       return { blocked: firstBlocked ?? { kind: 'no_agent' } }
     }
-    const pickedBy: PickedBy = remotePrev.by
+    const pickedBy: PickedBy = prev.by
       ? {
           kind: 'agent',
-          stepId: remotePrev.stepId,
-          roundId: remotePrev.id,
-          agentId: remotePrev.by.agentId,
+          stepId: prev.stepId,
+          roundId: prev.id,
+          agentId: prev.by.agentId,
         }
       : { kind: 'first' }
     return { by: chosen.pick, pickedBy, reason: null }
@@ -1486,12 +1496,22 @@ export class TaskEngine implements TaskSessionHooks {
             this.pump()
           })
         }
-        const result = await this.deps.sessions.send(
-          reusedId,
-          own ? stepPrompt(task, round, where) : againPrompt(task, round, where),
-          due,
-          { wakeInterruptible: true, onDelivered, onDropped },
-        )
+        const structured =
+          round.structuredReport === true ||
+          this.deps.sessions.usesStructuredReport?.(reusedId) === true
+        if (structured) round.structuredReport = true
+        const text = structured
+          ? own
+            ? localStructuredStepPrompt(task, round, where)
+            : localStructuredAgainPrompt(task, round, where)
+          : own
+            ? stepPrompt(task, round, where)
+            : againPrompt(task, round, where)
+        const result = await this.deps.sessions.send(reusedId, text, due, {
+          wakeInterruptible: true,
+          onDelivered,
+          onDropped,
+        })
         delivery = result ?? 'sent'
       } else {
         const step = stepOf(task.workflow, round.stepId)!
@@ -1507,12 +1527,16 @@ export class TaskEngine implements TaskSessionHooks {
           options,
           ...(task.permission ? { permission: { ...task.permission } } : {}),
           prompt: stepPrompt(task, round, where),
+          fallbackPrompt: localStructuredStepPrompt(task, round, where),
           title: `${task.title} · ${step.name}`,
           task: { taskId, stepId: round.stepId, roundId },
           ...(step.role === undefined ? {} : { role: step.role }),
         })
         sessionId = summary.id
         round.sessionId = summary.id
+        if (this.deps.sessions.usesStructuredReport?.(summary.id) === true) {
+          round.structuredReport = true
+        }
         this.bySession.set(summary.id, { taskId, roundId })
       }
       await this.locked(() => {
@@ -1710,7 +1734,15 @@ export class TaskEngine implements TaskSessionHooks {
     return false
   }
 
-  turnEnded(sessionId: string, turn: { byUser: boolean; limit?: StepLimit | null }): void {
+  turnEnded(
+    sessionId: string,
+    turn: {
+      byUser: boolean
+      limit?: StepLimit | null
+      output?: string | null
+      structuredReport?: boolean
+    },
+  ): void {
     const limit = turn.limit
     if (limit) {
       // The step did not stop by itself: it waits for the limit, as a step that cannot start does.
@@ -1760,7 +1792,99 @@ export class TaskEngine implements TaskSessionHooks {
         return
       }
       this.pausedByQuestion.delete(round.id)
+      const structured = round.structuredReport === true || turn.structuredReport === true
+      if (structured && round.state === 'working') {
+        round.structuredReport = true
+        void this.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
+        return
+      }
       this.finishUnreportedTurn(task, round, sessionId)
+    })
+  }
+
+  /** Parses and validates a fenced `kettu-step-report` reply for a local step without Kettu MCP. */
+  private async settleLocalStructuredTurn(
+    taskId: string,
+    roundId: string,
+    sessionId: string,
+    output: string,
+  ): Promise<void> {
+    const initial = await this.locked(() => {
+      const found = this.roundOf(taskId, roundId)
+      if (!found || found.task.status !== 'running' || found.round.state !== 'working') return null
+      const step = stepOf(found.task.workflow, found.round.stepId)
+      if (!step) return null
+      return { projectPath: found.task.projectPath, step }
+    })
+    if (!initial) return
+
+    const parsed = parseRemoteStepReport(output)
+    let prebuiltDocument: RoundRecord['document'] = null
+    let documentError: string | null = null
+    if (parsed.ok && initial.step.handIn === 'document' && parsed.document) {
+      if (this.deps.documents.createFromRemote) {
+        try {
+          prebuiltDocument = await this.deps.documents.createFromRemote({
+            projectPath: initial.projectPath,
+            sessionId,
+            title: parsed.document.title,
+            content: parsed.document.content,
+            note: parsed.note ?? undefined,
+          })
+        } catch (error) {
+          documentError = `Could not save document artifact: ${(error as Error).message}`
+        }
+      } else {
+        documentError = 'This host cannot store a structured document artifact.'
+      }
+    }
+
+    await this.locked(async () => {
+      const found = this.roundOf(taskId, roundId)
+      if (!found || found.task.status !== 'running' || found.round.state !== 'working') return
+      const { task, round } = found
+      const step = stepOf(task.workflow, round.stepId)!
+
+      const sendStructuredReminder = (failures: readonly string[], detail: string | null) => {
+        if (!round.reminded) {
+          round.reminded = true
+          this.save(task)
+          const due = () =>
+            task.status === 'running' &&
+            round.state === 'working' &&
+            round.reminded &&
+            !round.asking &&
+            this.roundOfSession(sessionId)?.round === round
+          void this.message(sessionId, remoteReminderPrompt(step, failures), due)
+        } else {
+          this.stick(round, 'no_report', detail)
+          this.save(task)
+          this.pump()
+        }
+      }
+
+      if (!parsed.ok || documentError) {
+        const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
+        sendStructuredReminder(failureText ? [failureText] : [], failureText || null)
+        return
+      }
+
+      const reportResult = await this.applyReport(
+        task,
+        round,
+        sessionId,
+        {
+          outcome: parsed.outcome,
+          note: parsed.note,
+          artifactId: prebuiltDocument?.artifactId ?? null,
+          deliverables: parsed.deliverables,
+        },
+        { remote: false, structured: true, prebuiltDocument },
+      )
+      if (!reportResult.accepted) {
+        const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
+        sendStructuredReminder(failures, failures.join('; ') || null)
+      }
     })
   }
 
@@ -2626,13 +2750,13 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  /** 本机 MCP `report_step` 与远端结构化回报共享的统一校验与流程推进逻辑。 */
+  /** Unified report validation and advancement shared by MCP `report_step` and structured reports. */
   private async applyReport(
     task: TaskRecord,
     round: RoundRecord,
     sessionId: string,
     input: ReportInput,
-    mode: { remote: boolean; prebuiltDocument?: RoundRecord['document'] },
+    mode: { remote: boolean; structured?: boolean; prebuiltDocument?: RoundRecord['document'] },
   ): Promise<ReportResult> {
     const step = stepOf(task.workflow, round.stepId)!
     const checks: CheckLine<ReportCheck>[] = []
@@ -2689,7 +2813,7 @@ export class TaskEngine implements TaskSessionHooks {
     )
     let document: RoundRecord['document'] = null
     if (step.handIn === 'document') {
-      if (mode.remote) {
+      if (mode.remote || mode.structured) {
         if (mode.prebuiltDocument) {
           document = mode.prebuiltDocument
           line('document', true)
@@ -2941,8 +3065,8 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** The steps the reporting round must pick for: Auto steps its arrow makes ready now. */
   private picksNeeded(task: TaskRecord, round: RoundRecord, outcome: WorkflowOutcome): string[] {
-    // 远端步骤无法调用本机 pick_step_agents；由引擎在推进下一步时按目标主机自动选人。
-    if (round.hostId) return []
+    // Remote and structured-report rounds cannot call local pick_step_agents; the engine auto-picks.
+    if (round.hostId || round.structuredReport) return []
     if (outcome.end !== null || isBackArrow(task.workflow, round.stepId, outcome)) return []
     const candidates: string[] = []
     for (const id of outcome.to) {
@@ -3286,7 +3410,14 @@ export class TaskEngine implements TaskSessionHooks {
         held.retryNote = text
         this.pausedByQuestion.delete(held.id)
         this.resumedFromStuck.delete(held.id)
-        const message = [text, carryOnPrompt(held.state === 'picking')].filter(Boolean).join('\n\n')
+        const message = [
+          text,
+          held.structuredReport
+            ? structuredCarryOnPrompt()
+            : carryOnPrompt(held.state === 'picking'),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
         if (held.sessionId) void this.message(held.sessionId, message)
       } else if (round?.stuck) {
         const reason = round.stuck.reason
@@ -3319,6 +3450,10 @@ export class TaskEngine implements TaskSessionHooks {
               inspecting: false,
             })
             void this.sendRemoteMessage(round.hostId, round.sessionId, message)
+          } else if (round.structuredReport) {
+            const step = stepOf(task.workflow, stepId)!
+            const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
+            if (round.sessionId) void this.message(round.sessionId, message)
           } else {
             const message = [text, reminderPrompt(round.state === 'picking')]
               .filter(Boolean)

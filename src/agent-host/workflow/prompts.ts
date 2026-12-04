@@ -309,12 +309,103 @@ export function remoteAgainPrompt(
   return parts.filter(Boolean).join('\n\n')
 }
 
-/** 远端步骤首轮未按格式回报或未通过校验时发送的一次纠错提醒。 */
+/** Shared fenced JSON report instructions for local sessions running without Kettu MCP. */
+function localStructuredHowText(step: WorkflowStep): string {
+  const outcomes = step.outcomes.map((o) => `"${o.name}"`).join(', ')
+  const docField =
+    step.handIn === 'document'
+      ? `,\n  "document": { "title": "Short document title", "content": "Full markdown document" }`
+      : ''
+  return (
+    `Kettu moves the task along the workflow; you never start, skip or end steps yourself. ` +
+    `Kettu's MCP server is not attached to this session, so do not call \`${REPORT_TOOL}\`. ` +
+    `When your step is done, end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block ` +
+    `so Kettu can verify and advance the workflow:\n\n` +
+    '```' +
+    REMOTE_REPORT_FENCE +
+    '\n{\n' +
+    `  "outcome": ${outcomes.length > 0 ? `<one of ${outcomes}>` : '"done"'},\n` +
+    `  "note": "What you did and how you verified it"${docField}\n` +
+    '}\n```\n\n' +
+    `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
+    `(or \`"url": "https://..."\`) for files or links you produced beyond the document.`
+  )
+}
+
+/** First message of a local step session that reports via fenced JSON instead of MCP tools. */
+export function localStructuredStepPrompt(
+  task: TaskRecord,
+  round: RoundRecord,
+  where: { folder: string; branch: string | null },
+): string {
+  const step = stepOf(task.workflow, round.stepId)!
+  const n = stepIndex(task.workflow, step.id) + 1
+  const sections: string[] = [
+    `You are doing one step of a task that Kettu runs through the workflow "${task.workflow.name}".`,
+    localStructuredHowText(step),
+    `## The task\n\n${task.text}`,
+    `## Your step: ${step.name} (step ${n} of ${task.workflow.steps.length})\n\n${step.prompt.trim()}`,
+    `## What you hand in\n\n${remoteHandInText(step)}`,
+    '## Outcomes\n\n' +
+      step.outcomes.map((o) => `- "${o.name}" ${arrowText(task, step, o)}.`).join('\n') +
+      (step.youReview
+        ? '\n\nThe user reviews what you hand in before the task goes on, and may send it back.'
+        : ''),
+  ]
+  const before = earlierText(task, round)
+  if (before) sections.push(`## Earlier steps\n\n${before}`)
+  if (step.reviewOf.length > 0) {
+    const names = step.reviewOf.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(', ')
+    sections.push(`## What you review\n\nThe work of ${names}. Do not change it yourself.`)
+  }
+  if (task.notes.length > 0) {
+    sections.push(
+      '## Notes from the user\n\n' + task.notes.map((note) => `- ${note.text}`).join('\n'),
+    )
+  }
+  const back = sentBackText(task, round)
+  if (back) sections.push(`## Sent back\n\n${back}`)
+  if (round.retryNote) sections.push(`## From the user\n\n${round.retryNote}`)
+  sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
+  return sections.join('\n\n')
+}
+
+/** Follow-up message when reusing a local structured-report session for another round. */
+export function localStructuredAgainPrompt(
+  task: TaskRecord,
+  round: RoundRecord,
+  where: { folder: string; branch: string | null },
+): string {
+  const step = stepOf(task.workflow, round.stepId)!
+  const parts = [
+    `The step "${step.name}" starts again (round ${round.n}).`,
+    localStructuredHowText(step),
+    sentBackText(task, round) ?? '',
+    round.retryNote ? `From the user:\n\n${round.retryNote}` : '',
+    whereText(round, where.folder, where.branch),
+  ]
+  return parts.filter(Boolean).join('\n\n')
+}
+
+/** Carry-on prompt after a plan-limit pause for a local structured-report step session. */
+export function structuredCarryOnPrompt(): string {
+  return `Carry on with the step from where you stopped, then end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block.`
+}
+
+/** Resume prompt after a host restart for a local structured-report step session. */
+export function structuredResumePrompt(): string {
+  return (
+    `Kettu restarted while you worked on this step. Check where you stopped, finish the step ` +
+    `and end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block.`
+  )
+}
+
+/** Reminder sent once when a structured-report step turn ended without a valid fenced report. */
 export function remoteReminderPrompt(step: WorkflowStep, failures: readonly string[]): string {
   const outcomes = step.outcomes.map((o) => `"${o.name}"`).join(', ')
   const reasons =
     failures.length > 0
-      ? `The coordinator could not accept your report:\n${failures.map((f) => `- ${f}`).join('\n')}\n\n`
+      ? `Kettu could not accept your report:\n${failures.map((f) => `- ${f}`).join('\n')}\n\n`
       : `Your step is not reported yet.\n\n`
   const docHint =
     step.handIn === 'document'

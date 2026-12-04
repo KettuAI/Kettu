@@ -79,16 +79,11 @@ describe('harness capability matrix vs agent-host registries', () => {
   it('matches workflowsAndRoutines against STEP_HARNESSES and ROUTINE_HARNESSES', () => {
     const routineSet = new Set<HarnessId>(ROUTINE_HARNESSES)
     for (const harness of HARNESS_IDS) {
+      expect(STEP_HARNESSES.has(harness)).toBe(true)
+      expect(routineSet.has(harness)).toBe(true)
       const entry = HARNESS_CAPABILITIES[harness].workflowsAndRoutines
-      if (STEP_HARNESSES.has(harness) && routineSet.has(harness)) {
-        expect(entry.status).toBe('supported')
-        expect(entry.gapReason).toBeUndefined()
-      } else if (harness === 'opencode') {
-        expect(entry.status).toBe('partial')
-        expect(entry.gapReason).toBe('kettu')
-      } else {
-        expect(entry.status).toBe('unavailable')
-      }
+      expect(entry.status).toBe('supported')
+      expect(entry.gapReason).toBeUndefined()
     }
   })
 

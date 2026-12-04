@@ -81,6 +81,7 @@ function manager(
     settingsTargets?: SessionManagerDeps['settingsTargets']
     botMainContext?: SessionManagerDeps['botMainContext']
     mcp?: SessionManagerDeps['mcp']
+    task?: SessionManagerDeps['task']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -132,6 +133,7 @@ function manager(
     ...(extra.settingsTargets ? { settingsTargets: extra.settingsTargets } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
+    ...(extra.task ? { task: extra.task } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
@@ -9951,6 +9953,151 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     const second = await sessions.create({ agentId: 'gemini', projectPath: repo })
     expect((await sessions.toolMode(second.id))?.id).toBe('auto')
     expect(setModeMock).toHaveBeenCalledWith('syn-2', 'auto')
+    await sessions.flush()
+    await optionsStore.flush()
+  })
+
+  it('switches workflow step prompt to structured-report fallback and passes turn output when mcpHttp is false', async () => {
+    const repo = path.join(dir, 'repo-step-structured')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    const sentPrompts: string[] = []
+    const targets = new Map<string, { apply(output: unknown): void }>()
+    const turnEnded = vi.fn()
+    const reply = 'Finished.\n```kettu-step-report\n{"outcome":"Done","note":"Shipped"}\n```'
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: (acpId: string, target: { apply(output: unknown): void }) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: vi.fn(async () => ({ sessionId: 'gem-step-1', config: [] })),
+      setMode: vi.fn(async () => {}),
+      setConfigOption: vi.fn(async () => []),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async (acpId: string, content: { type: string; text?: string }[]) => {
+        sentPrompts.push(content.map((part) => part.text ?? '').join('\n'))
+        targets.get(acpId)?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'a-1',
+                markdown: reply,
+                streaming: false,
+                createdAt: Date.now(),
+              },
+            },
+          ],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+    }
+    const runtime = {
+      agentId: 'gemini' as const,
+      kettu: false,
+      init: {
+        name: 'gemini',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: false,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'Gemini',
+      assertEnabled: () => {},
+      isDisabled: () => false,
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      toolListing: () => 'all',
+    }
+    const mcp = {
+      servers: () => [],
+      library: () => [],
+      detached: () => {},
+      turnEnded: () => {},
+      guide: () => '',
+    }
+    const task = {
+      current: {
+        sessionCreated: vi.fn(),
+        sessionClosed: vi.fn(),
+        sessionGone: vi.fn(),
+        turnStarted: vi.fn(),
+        turnEnded,
+        turnLimit: vi.fn(),
+        asking: vi.fn(),
+        waiting: () => false,
+        working: () => false,
+      },
+    }
+    const { sessions } = manager({}, { agents, options: optionsStore, mcp, task })
+    await sessions.load()
+
+    const summary = await sessions.createStep({
+      agentId: 'gemini',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      prompt: 'MCP prompt calling report_step',
+      fallbackPrompt: 'Structured fallback prompt with kettu-step-report',
+      title: 'Design',
+      task: { taskId: 't-1', stepId: 'design', roundId: 'r-1' },
+    })
+
+    await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(1))
+    expect(sessions.usesStructuredReport(summary.id)).toBe(true)
+    expect(sentPrompts).toEqual(['Structured fallback prompt with kettu-step-report'])
+    expect(turnEnded).toHaveBeenCalledWith(
+      summary.id,
+      expect.objectContaining({
+        byUser: false,
+        output: reply,
+        structuredReport: true,
+      }),
+    )
+
     await sessions.flush()
     await optionsStore.flush()
   })
