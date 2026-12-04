@@ -66,8 +66,7 @@ import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { SidePanelButton } from '@renderer/features/shell/header-tools'
-import { isNarrowWindow, isPhoneWindow } from '@renderer/features/shell/narrow'
+import { isPhoneWindow, useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
@@ -79,6 +78,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useHostsStore, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -96,6 +96,7 @@ import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { useBotChannels } from './bot-page-model'
+import { BotPanel, BotPanelOpenButton } from './bot-panel'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
@@ -170,37 +171,22 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     void refreshTargets(homeHostId)
   }, [homeHostId, refreshTargets])
 
-  const hasWork = useBotsStore((s) => {
-    const current = s.byId[botId]
-    if (
-      current &&
-      (current.activeCount > 0 ||
-        current.needsYouCount > 0 ||
-        current.pendingHostCount > 0 ||
-        current.todayCount > 0)
-    ) {
-      return true
-    }
-    return Object.values(s.requestsById).some(
-      (request) => request.botId === botId && request.archivedAt === null,
-    )
-  })
-
   const panel = bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
     useViewStore.setState({ botPagePanel: { botId, panel } })
   }, [botId, panel])
 
   const hasBot = Boolean(bot)
-  // Seed Work and Memory tabs at most once per Bot/panel; keep the side panel collapsed when
-  // the Bot has no work records yet (or on narrow windows) so the empty composer stays centered,
-  // and never re-open it after the user manually closes the panel or its Work tab.
   useEffect(() => {
     if (!hasBot) return
-    seedBotSidePanel(botId, panel, {
-      autoOpen: hasWork && !isNarrowWindow() && !isPhoneWindow(),
-    })
-  }, [botId, hasBot, hasWork, panel])
+    seedBotSidePanel(botId, panel)
+  }, [botId, hasBot, panel])
+  // The Bot panel gives way to the side panel while that shows what the chat opened.
+  const sideOpen = useViewStore((s) => !!s.sidePane[panel])
+  const panelClosed = useBotPanelStore((s) => s.closed[botId] === true)
+  const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
+  const narrow = useNarrowWindow()
+  const phone = usePhoneWindow()
 
   // Before any chat has a session, the side panel works in the Bot's own folder.
   const placeSummary = mainSummary ?? chatSummary
@@ -238,11 +224,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
+  const panelShown = !panelClosed && !sideOpen && settingsPage === null && !(narrow || phone)
   const topBar = (
     <BotTopBar
       bot={bot}
-      panel={panel}
-      projectPath={projectPath}
+      panelButton={
+        !sideOpen && settingsPage === null && (narrow || phone ? !overlayOpen : panelClosed)
+      }
+      overlay={narrow || phone}
       settingsShown={settingsPage !== null}
     />
   )
@@ -316,10 +305,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   // Offline, the page keeps its last records, greyed.
   const bodyResetKey = `${bot.id}:${settingsPage ?? ''}:${chat.id}:${chatSessionId ?? ''}`
-  const page = (
+  const chatSheet = (
     <div
       className={cn(
-        'h-full',
+        'h-full min-w-0 flex-1',
         SHEET,
         offline &&
           '[&_.ks-thread]:opacity-60 [&_.ks-thread]:grayscale [&_.ks-thread]:transition-[opacity,filter]',
@@ -340,6 +329,26 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       </ErrorBoundary>
     </div>
   )
+  // Narrow windows have no room for both, so the panel lies over the chat once opened there.
+  const overlayShown = (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null
+  const page = (
+    <div className="relative flex h-full min-w-0">
+      {chatSheet}
+      {panelShown && (
+        <>
+          <span aria-hidden className="w-(--sheet-gap) shrink-0" />
+          <div className="kbp-col">
+            <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
+          </div>
+        </>
+      )}
+      {overlayShown && (
+        <div className="kbp-col kbp-col--overlay">
+          <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay />
+        </div>
+      )}
+    </div>
+  )
   return projectPath ? (
     <SidePanelArea projectPath={projectPath} panel={panel}>
       {page}
@@ -355,13 +364,15 @@ export default function BotWorkbench({ botId }: { botId: string }) {
  */
 export function BotTopBar({
   bot,
-  panel,
-  projectPath,
+  panelButton,
+  overlay = false,
   settingsShown = false,
 }: {
   bot: BotView
-  panel: string
-  projectPath: string | null
+  /** Whether the Bot panel is closed here, so the bar offers to open it. */
+  panelButton: boolean
+  /** The window is too narrow for the panel beside the chat: it opens over it. */
+  overlay?: boolean
   settingsShown?: boolean
 }) {
   const { t } = useTranslation('bots')
@@ -411,10 +422,10 @@ export function BotTopBar({
           </TooltipTrigger>
           <TooltipContent>{t('page.settings')}</TooltipContent>
         </Tooltip>
-        {projectPath && (
+        {panelButton && (
           <>
             <span aria-hidden className="kbw-bar-sep" />
-            <SidePanelButton panel={panel} projectPath={projectPath} />
+            <BotPanelOpenButton botId={bot.id} overlay={overlay} />
           </>
         )}
       </NoDrag>

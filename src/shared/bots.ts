@@ -952,10 +952,21 @@ export type BotRequestStatus =
   | 'waiting_host'
   | 'running'
   | 'waiting_user'
+  /** Waited too long for the user's answer: its slot was given up, its card is still open. */
+  | 'approval_timeout'
   | 'delivered'
   | 'failed'
   | 'cancelled'
   | 'expired'
+
+/** How long work may wait for the user's answer before it gives its slot up. */
+export const BOT_APPROVAL_RELEASE_MS = 30 * 60_000
+
+/** How long the card of work that gave its slot up stays open before the work expires. */
+export const BOT_APPROVAL_EXPIRE_MS = 24 * 60 * 60_000
+
+/** How long files stay in the temporary part of a Bot's space. */
+export const BOT_SPACE_TEMP_KEEP_MS = 7 * 24 * 60 * 60_000
 
 export const BOT_WORKING_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
   'received',
@@ -1067,6 +1078,12 @@ export interface BotRequest {
   workedMs?: number
   /** When it started waiting for its computer to come online; it expires a day later. */
   waitingSince?: number
+  /** When it last started waiting for the user's answer; it gives its slot up 30 minutes later. */
+  waitingUserSince?: number
+  /** When the card it waits on was raised; the work expires a day later if nobody answers. */
+  askedAt?: number
+  /** When it gave its slot up waiting for an answer; set until it carries on. */
+  releasedAt?: number
   /** When its computer went away while it worked, until that is settled on reconnect. */
   cutAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
@@ -1262,6 +1279,42 @@ export interface BotWorkspaceList {
   totalBytes: number
   /** 目录条目列表：文件夹优先，再按名称排序。 */
   entries: BotWorkspaceEntry[]
+}
+
+/** The three parts of a Bot's space, each a folder at its root. */
+export type BotSpacePart = 'notes' | 'inbox' | 'temp'
+
+/** The folder of each part, relative to the space's root. */
+export const BOT_SPACE_FOLDERS: Readonly<Record<BotSpacePart, string>> = {
+  notes: 'notes',
+  inbox: 'inbox',
+  temp: 'tmp',
+}
+
+/** The largest file the user can hand a Bot by dropping it into its space. */
+export const BOT_SPACE_ADD_MAX_BYTES = 25 * 1024 * 1024
+
+/** `bots.spaceList`: what each part of a Bot's space holds, its top level only. */
+export interface BotSpaceList {
+  botId: string
+  /** The space's real absolute path on the Bot's home computer. */
+  displayPath: string
+  totalBytes: number
+  /** The notes folder's entries, then anything else at the root the Bot wrote. */
+  notes: BotWorkspaceEntry[]
+  inbox: BotWorkspaceEntry[]
+  temp: BotWorkspaceEntry[]
+}
+
+/** A Bot memory an outside session proposed, waiting for the user's answer. */
+export interface BotMemoryProposal {
+  /** The session whose thread holds the card. */
+  sessionId: string
+  /** The card's entry id in that thread. */
+  entryId: string
+  title: string
+  description: string
+  createdAt: number
 }
 
 /** `bots.workspaceRead` 返回的文本文件预览结果。 */

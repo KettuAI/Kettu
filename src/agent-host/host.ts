@@ -1915,7 +1915,14 @@ export class AgentHost {
           this.sessions.botIdOfSession(caller.sessionId),
         requiresConfirmation: (caller) => this.sessions.isExternalBotSession(caller.sessionId),
         written: (sessionId, write) => this.sessions.memoryWritten(sessionId, write),
-        proposed: (sessionId, proposal) => this.sessions.memoryProposed(sessionId, proposal),
+        proposed: (sessionId, proposal) =>
+          this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
+            if (proposal.layer !== 'bot') return
+            this.bots.noteMemoryProposal(sessionId, entryId, {
+              title: proposal.draft?.title ?? proposal.title,
+              description: proposal.draft?.description ?? '',
+            })
+          }),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
       },
       wrote: (sessionId, write) => this.sessions.artifactWritten(sessionId, write),
@@ -2699,6 +2706,9 @@ export class AgentHost {
             `Failed to handle Bot work permission ${snapshot.requestId}: ${String(error)}`,
           )
         })
+      },
+      botChatFileSent: (sessionId, name, bytes) => {
+        void this.bots?.keepSentFile(sessionId, name, bytes)
       },
       botWorkPermissionSettled: (workSessionId, requestId, result) => {
         void this.bots
@@ -7464,6 +7474,16 @@ export class AgentHost {
       'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
       'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),
       'bots.workspaceReveal': ({ botId, path }) => this.bots.revealWorkspace(botId, path),
+      'bots.spaceList': ({ botId }) => this.bots.listSpace(botId),
+      'bots.spaceAdd': ({ botId, name, bytes }) =>
+        this.bots.addToSpace(botId, name, new Uint8Array(bytes)),
+      'bots.memoryProposals': ({ botId }) => this.bots.listMemoryProposals(botId),
+      'bots.answerMemoryProposal': ({ botId, sessionId, entryId, decision }, { device }) =>
+        this.bots.answerMemoryProposal(botId, sessionId, entryId, () =>
+          memoryCall(() =>
+            this.sessions.answerMemory(sessionId, entryId, decision, fromDevice(device)),
+          ),
+        ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source }) => this.plugins.inspect(source),
       'plugins.install': async ({ token }) => {
@@ -8140,8 +8160,12 @@ export class AgentHost {
       },
       'sessions.answerReport': ({ sessionId, entryId, outcome }, { device }) =>
         sessions.answerReport(sessionId, entryId, outcome, fromDevice(device)),
-      'sessions.answerMemory': ({ sessionId, entryId, decision }, { device }) =>
-        memoryCall(() => sessions.answerMemory(sessionId, entryId, decision, fromDevice(device))),
+      'sessions.answerMemory': async ({ sessionId, entryId, decision }, { device }) => {
+        await memoryCall(() =>
+          sessions.answerMemory(sessionId, entryId, decision, fromDevice(device)),
+        )
+        this.bots.dropMemoryProposal(sessionId, entryId)
+      },
       'sessions.answerBotTargetAccess': (
         { sessionId, entryId, decision, projectMode, projectPaths, level },
         { device },

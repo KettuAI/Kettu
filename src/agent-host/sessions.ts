@@ -113,6 +113,7 @@ import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/pl
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  BOT_SPACE_ADD_MAX_BYTES,
   botSessionTitle,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
@@ -305,6 +306,7 @@ import {
   resolvePath,
   sendAttachment,
   toArrayBuffer,
+  type AttachmentRecord,
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
@@ -978,6 +980,8 @@ export interface SessionManagerDeps {
     requestId: string,
     result: NonNullable<ToolEntry['permissionResult']>,
   ): void
+  /** A file the user sent in one of a Bot's chats, for the Bot's space to keep. */
+  botChatFileSent?(sessionId: string, name: string, bytes: Uint8Array): void
   /** Forwards a user's answer from an escalated `bot_work_request` card in Bot main chat back to its work session. */
   botWorkRequestAnswered?(
     mainSessionId: string,
@@ -3369,7 +3373,11 @@ export class SessionManager {
    * is not in memory or enough proposals wait already. It does not mark the session as waiting:
    * the agent carries on meanwhile.
    */
-  memoryProposed(sessionId: string, proposal: MemoryProposal): 'added' | 'closed' | 'full' {
+  memoryProposed(
+    sessionId: string,
+    proposal: MemoryProposal,
+    added?: (entryId: string) => void,
+  ): 'added' | 'closed' | 'full' {
     const live = this.live.get(sessionId)
     if (!live) return 'closed'
     let waiting = 0
@@ -3390,6 +3398,7 @@ export class SessionManager {
       after: agentEntryBefore(live.thread),
     }
     this.emit(live, [{ op: 'entry.add', entry }])
+    added?.(entry.id)
     return 'added'
   }
 
@@ -14931,6 +14940,23 @@ export class SessionManager {
     return out
   }
 
+  /** A file sent in a Bot's chat goes into the Bot's space too; it never holds the message up. */
+  private async keepInBotSpace(
+    sessionId: string,
+    store: Attachments,
+    record: AttachmentRecord,
+  ): Promise<void> {
+    const keep = this.deps.botChatFileSent
+    if (!keep || record.type === 'folder' || record.type === 'text') return
+    if (record.size !== null && record.size > BOT_SPACE_ADD_MAX_BYTES) return
+    try {
+      const data = await store.bytes(record)
+      if (data.byteLength <= BOT_SPACE_ADD_MAX_BYTES) keep(sessionId, record.name, data)
+    } catch {
+      // The message still goes; the space just misses this file.
+    }
+  }
+
   /**
    * What goes to the agent for this content, how the thread shows it once sent, and the bytes
    * the thread store keeps for it. Each attachment goes as the agent's prompt capabilities allow.
@@ -14988,6 +15014,7 @@ export class SessionManager {
       }
       if (!store) throw invalidParams(t('session.noAttachments'))
       const record = store.get(item.ref.attachment.id)
+      if (live.record.bot?.role === 'main') await this.keepInBotSpace(live.id, store, record)
       const sent = await sendAttachment(store, record, prompt)
       ids.push(record.id)
       if (sent.blob) blobs.push(sent.blob)

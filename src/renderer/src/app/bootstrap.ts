@@ -300,6 +300,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
+    case 'bot.memoryProposals':
+      useBotsStore.getState().receiveMemoryProposals(event.botId, event.proposals, hostId)
+      return
     case 'bot.channelsChanged':
       useBotsStore.getState().receiveChannels(event.channels, hostId)
       return

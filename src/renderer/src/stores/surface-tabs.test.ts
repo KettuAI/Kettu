@@ -316,50 +316,42 @@ describe('closeDoc', () => {
 })
 
 describe('seedBotSidePanel', () => {
-  it('respects closed tabs before botPanel -> mainSessionId handoff and keeps manual reopen working', () => {
-    setCloseSetting(true)
+  it('adds no tabs, hands the pre-session panel to the main session and keeps manual reopen working', () => {
     const draft = botPanel('bot-a')
 
-    seedBotSidePanel('bot-a', draft, { autoOpen: true })
-    expect(useViewStore.getState().sidePane[draft]).toBe('botWork')
-
-    // User closes both tabs so every per-panel record is cleared, then sends first message.
-    removeSideTab(draft, 'botWork')
-    removeSideTab(draft, 'botMemory')
-    leaveEmptySidePanel(draft)
+    seedBotSidePanel('bot-a', draft)
     expect(useViewStore.getState().sidePane[draft]).toBeUndefined()
     expect(useViewStore.getState().sideTabs[draft]).toBeUndefined()
 
-    seedBotSidePanel('bot-a', 'sess-a1', { autoOpen: true })
-    expect(useViewStore.getState().sidePane['sess-a1']).toBeUndefined()
-    expect(useViewStore.getState().sideTabs['sess-a1']).toBeUndefined()
-    expect(useViewStore.getState().seededBotPanels['sess-a1']).toBe(true)
+    toggleSidePane(draft, 'files', true)
+    seedBotSidePanel('bot-a', 'sess-a1')
+    const state = useViewStore.getState()
+    expect(state.sidePane['sess-a1']).toBe('files')
+    expect(state.sidePane[draft]).toBeUndefined()
+    expect(state.seededBotPanels['sess-a1']).toBe(true)
 
-    // User can still explicitly reopen the side panel via the top-bar button.
-    expect(reopenSidePanel('sess-a1', PROJECT)).toBe(true)
-    expect(useViewStore.getState().sidePane['sess-a1']).toBe('surfaces')
+    closeSidePanel('sess-a1')
+    // It opens on the tab it showed, not on the side panel's list.
+    expect(reopenSidePanel('sess-a1', PROJECT)).toBe(false)
+    expect(useViewStore.getState().sidePane['sess-a1']).toBe('files')
   })
 
-  it('does not auto-open or overwrite panels that already hold legacy persisted state', () => {
-    // Simulates upgrading from a version prior to seededBotPanels/seededBots where the user had
-    // already closed botWork and collapsed the side panel.
+  it('does not overwrite panels that already hold state', () => {
     useViewStore.setState({
-      sideLast: { 'sess-legacy': 'botMemory' },
-      sideTabs: { 'sess-legacy': ['botMemory'] },
+      sideLast: { 'sess-legacy': 'files' },
+      sideTabs: { 'sess-legacy': ['files'] },
     })
 
-    seedBotSidePanel('bot-legacy', 'sess-legacy', { autoOpen: true })
+    seedBotSidePanel('bot-legacy', 'sess-legacy')
     const state = useViewStore.getState()
     expect(state.sidePane['sess-legacy']).toBeUndefined()
-    expect(state.sideTabs['sess-legacy']).toEqual(['botMemory'])
+    expect(state.sideTabs['sess-legacy']).toEqual(['files'])
     expect(state.seededBotPanels['sess-legacy']).toBe(true)
     expect(state.seededBots['bot-legacy']).toBe(true)
   })
 
-  it('persists seededBotPanels and seededBots so closed panels stay closed across restarts', () => {
-    seedBotSidePanel('bot-persist', 'sess-persist', { autoOpen: true })
-    closeSidePanel('sess-persist')
-    removeSideTab('sess-persist', 'botWork')
+  it('persists seededBotPanels and seededBots across restarts', () => {
+    seedBotSidePanel('bot-persist', 'sess-persist')
 
     // Advance debounce timer (300ms) so useViewStore flushes view:v1 to localStorage.
     vi.advanceTimersByTime(350)

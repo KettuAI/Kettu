@@ -1180,8 +1180,11 @@ describe('BotManager & BotTools', () => {
     )
     expect(await manager.isWorkspaceDir(await realpath(outsideDir))).toBe(false)
     expect(rootList.currentPath).toBe('')
+    // The space's notes and temporary parts exist from the start, empty.
     expect(rootList.entries.map((e) => `${e.kind}:${e.name}`)).toEqual([
       'folder:inbox',
+      'folder:notes',
+      'folder:tmp',
       'file:large.log',
       'file:notes.md',
       'file:nul.dat',
@@ -1265,7 +1268,12 @@ describe('BotManager & BotTools', () => {
     expect(cleanedAll.removed).toBeGreaterThanOrEqual(4)
     expect((await stat(workspaceRoot)).isDirectory()).toBe(true)
     const afterClean = await manager.listWorkspace(bot.id)
-    expect(afterClean.entries).toEqual([])
+    // Only the space's three parts come back, empty.
+    expect(afterClean.entries.map((e) => `${e.kind}:${e.name}:${e.itemCount}`)).toEqual([
+      'folder:inbox:0',
+      'folder:notes:0',
+      'folder:tmp:0',
+    ])
     expect(afterClean.totalBytes).toBe(0)
   })
 

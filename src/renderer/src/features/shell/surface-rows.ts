@@ -2,7 +2,6 @@ import type { IconSvgElement } from '@hugeicons/react'
 import {
   BrowserIcon,
   BubbleChatQuestionIcon,
-  BulbIcon,
   ComputerIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
@@ -12,7 +11,6 @@ import {
   GitForkIcon,
   ShapesIcon,
   StackStarIcon,
-  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -62,8 +60,6 @@ export type SurfaceRowId =
   | 'sideChat'
   | 'requests'
   | 'computer'
-  | 'botWork'
-  | 'botMemory'
 
 /** The icon of each kind, on its tab, in the list and on the bar. */
 export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
@@ -78,8 +74,6 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
-  botWork: Task01Icon,
-  botMemory: BulbIcon,
 }
 
 /**
@@ -87,8 +81,6 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
  * it has one of. The side chat has a shortcut of its own instead of a letter.
  */
 const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
-  { id: 'botWork', key: 'W', group: 1 },
-  { id: 'botMemory', key: 'M', group: 1 },
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
@@ -156,7 +148,6 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   const subagent = summary?.origin === 'subagent'
   // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
   const botWork = isBotWorkSession(summary)
-  // A Bot's page lists its work and memory too: before its main chat, and in it.
   const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
   // Bot 主对话禁用悬浮看板，因此在侧边面板列表里始终允许作为标签打开。
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
@@ -182,12 +173,9 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         ? null
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
-    botWork: null,
-    botMemory: null,
   }
   return ROWS.filter(
     (row) =>
-      (bot || (row.id !== 'botWork' && row.id !== 'botMemory')) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
       (!botWork ||
         (row.id !== 'terminal' &&

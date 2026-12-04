@@ -21,6 +21,7 @@ function dispatchBadgeTone(status: BotRequestStatus): string {
     case 'running':
       return 'bg-(--info-tint) text-(--info)'
     case 'waiting_host':
+    case 'approval_timeout':
       return 'bg-(--warning-tint) text-(--warning)'
     case 'delivered':
       return 'bg-(--success-tint) text-(--success)'
