@@ -83,6 +83,7 @@ function makeDeps(
   const calls: RecordedCall[] = []
   const dir = overrides.dir ?? path.join(root, 'systemd-user')
   const runtimeRoot = overrides.runtimeRoot ?? path.join(root, 'run-user')
+  const lingerDir = overrides.lingerDir ?? path.join(root, 'linger')
   const deps: ServiceDeps = {
     platform: 'linux',
     home: path.join(root, 'home'),
@@ -91,6 +92,7 @@ function makeDeps(
     username: 'alice',
     dir,
     runtimeRoot,
+    lingerDir,
     run: async (command, args, options?: RunToolOptions) => {
       const call: RecordedCall = {
         command,
@@ -103,7 +105,7 @@ function makeDeps(
     },
     ...overrides,
   }
-  return { deps, calls, dir, runtimeRoot }
+  return { deps, calls, dir, runtimeRoot, lingerDir }
 }
 
 describeUnix('systemdUserEnv', () => {
@@ -439,6 +441,148 @@ describeUnix('Linux systemd service operations', () => {
     )
     expect((signalErr as Error).message).not.toContain('127')
     expect(signaled.calls).toHaveLength(1)
+  })
+
+  it('installService skips loginctl enable-linger when loginctl show-user reports linger is enabled', async () => {
+    const { deps, calls } = makeDeps({}, ({ command, args }) => {
+      if (
+        command === 'loginctl' &&
+        args[0] === 'show-user' &&
+        args[1] === 'alice' &&
+        args[2] === '-p' &&
+        args[3] === 'Linger' &&
+        args[4] === '--value'
+      ) {
+        return { code: 0, stdout: 'yes\n', stderr: '' }
+      }
+      if (command === 'loginctl' && args[0] === 'enable-linger') {
+        return { code: 1, stdout: '', stderr: 'Should not have been called\n' }
+      }
+      return OK
+    })
+
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.warning).toBeNull()
+    expect(calls.filter((call) => call.command === 'loginctl').map((call) => call.args)).toEqual([
+      ['show-user', 'alice', '-p', 'Linger', '--value'],
+    ])
+  })
+
+  it('installService skips loginctl enable-linger when the linger marker file exists and show-user fails', async () => {
+    const { deps, calls, lingerDir } = makeDeps({}, ({ command, args }) => {
+      if (command === 'loginctl' && args[0] === 'show-user') {
+        return { code: 1, stdout: '', stderr: 'User alice not logged in or lingering\n' }
+      }
+      if (command === 'loginctl' && args[0] === 'enable-linger') {
+        return {
+          code: 1,
+          stdout: '',
+          stderr: 'Could not enable linger: No such device or address\n',
+        }
+      }
+      return OK
+    })
+    await mkdir(lingerDir, { recursive: true })
+    await writeFile(path.join(lingerDir, 'alice'), '')
+
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.warning).toBeNull()
+    expect(calls.filter((call) => call.command === 'loginctl').map((call) => call.args)).toEqual([
+      ['show-user', 'alice', '-p', 'Linger', '--value'],
+    ])
+  })
+
+  it('installService passes the resolved username to loginctl enable-linger in non-systemd cgroups', async () => {
+    const { deps, calls } = makeDeps({}, ({ command, args }) => {
+      if (command === 'loginctl' && args[0] === 'show-user') {
+        return { code: 1, stdout: '', stderr: 'User alice not logged in or lingering\n' }
+      }
+      // Simulate WSL2 / non-systemd cgroup: argumentless enable-linger fails while explicit user succeeds.
+      if (command === 'loginctl' && args.length === 1 && args[0] === 'enable-linger') {
+        return {
+          code: 1,
+          stdout: '',
+          stderr: 'Could not enable linger: No such device or address\n',
+        }
+      }
+      return OK
+    })
+
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.warning).toBeNull()
+    expect(calls.filter((call) => call.command === 'loginctl').map((call) => call.args)).toEqual([
+      ['show-user', 'alice', '-p', 'Linger', '--value'],
+      ['enable-linger', 'alice'],
+    ])
+
+    // Also resolve username from env.LOGNAME when username and env.USER are unset or blank.
+    const fromEnv = makeDeps(
+      { username: undefined, env: { USER: '  ', LOGNAME: ' bob ' } },
+      ({ command, args }) => {
+        if (command === 'loginctl' && args[0] === 'show-user') {
+          return { code: 0, stdout: 'no\n', stderr: '' }
+        }
+        return OK
+      },
+    )
+    const installedFromEnv = await installService(fromEnv.deps, COMMAND, path.join(root, 'data'))
+    expect(installedFromEnv.warning).toBeNull()
+    expect(
+      fromEnv.calls.filter((call) => call.command === 'loginctl').map((call) => call.args),
+    ).toEqual([
+      ['show-user', 'bob', '-p', 'Linger', '--value'],
+      ['enable-linger', 'bob'],
+    ])
+  })
+
+  it('installService falls back to argumentless loginctl enable-linger when no username is known', async () => {
+    const okCase = makeDeps({ username: undefined, env: { USER: '  ', LOGNAME: '' } })
+    const installedOk = await installService(okCase.deps, COMMAND, path.join(root, 'data'))
+    expect(installedOk.warning).toBeNull()
+    expect(
+      okCase.calls.filter((call) => call.command === 'loginctl').map((call) => call.args),
+    ).toEqual([['enable-linger']])
+
+    const failCase = makeDeps({ username: undefined, env: {} }, ({ command, args }) => {
+      if (command === 'loginctl' && args[0] === 'enable-linger') {
+        return {
+          code: 1,
+          stdout: '',
+          stderr: 'Could not enable linger: No such device or address\n',
+        }
+      }
+      return OK
+    })
+    const installedFail = await installService(failCase.deps, COMMAND, path.join(root, 'data'))
+    expect(installedFail.warning).toContain(
+      'loginctl enable-linger failed with 1: Could not enable linger: No such device or address',
+    )
+    expect(installedFail.warning).toContain('sudo loginctl enable-linger $USER')
+    expect(
+      failCase.calls.filter((call) => call.command === 'loginctl').map((call) => call.args),
+    ).toEqual([['enable-linger']])
+  })
+
+  it('installService returns a clear warning when loginctl enable-linger <user> fails', async () => {
+    const { deps, calls } = makeDeps({}, ({ command, args }) => {
+      if (command === 'loginctl' && args[0] === 'show-user') {
+        return { code: 0, stdout: 'no\n', stderr: '' }
+      }
+      if (command === 'loginctl' && args[0] === 'enable-linger') {
+        return { code: 1, stdout: '', stderr: 'Could not enable linger: Access denied\n' }
+      }
+      return OK
+    })
+
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.warning).toBe(
+      'loginctl enable-linger alice failed with 1: Could not enable linger: Access denied\n' +
+        'The service stops when you log out until linger is on: sudo loginctl enable-linger alice',
+    )
+    expect(calls.filter((call) => call.command === 'loginctl').map((call) => call.args)).toEqual([
+      ['show-user', 'alice', '-p', 'Linger', '--value'],
+      ['enable-linger', 'alice'],
+    ])
   })
 })
 
