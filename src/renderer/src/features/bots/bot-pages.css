@@ -2123,3 +2123,145 @@
   background: var(--bg-hover);
   color: var(--text-secondary);
 }
+
+/* ---------- Settings tabs: Role, Resources, Entries ---------- */
+
+.kbs-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* The role as a document on its card */
+.kbs-doc {
+  padding: 12px 16px 14px;
+}
+.kbs-doc .markdown > :first-child {
+  margin-top: 0;
+}
+.kbs-doc .ui-ss-badge {
+  vertical-align: 1px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+/* A production server's tag after its name */
+.kbg-row .ui-sg-label b .ui-ss-badge {
+  margin-left: 6px;
+  vertical-align: 1px;
+  font-size: 11px;
+}
+.kbg-pop__note {
+  padding: 6px 8px 4px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+
+/* ---------- A webhook's pages ---------- */
+
+.kbh-name {
+  width: 100%;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  background: none;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) ease;
+}
+.kbh-name:hover {
+  background: var(--bg-selected);
+}
+.kbh-name:focus {
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    0 0 0 3px var(--accent-soft);
+}
+.kbh-mono {
+  font-family: var(--code-face);
+  font-size: 12px;
+  word-break: break-all;
+}
+.kbh-instr .kbn-role__text {
+  min-height: 64px;
+}
+.kbh-callback.ui-sg-input {
+  flex: 1;
+  min-width: 0;
+}
+/* The HTTP status a caller got, before what came of its call */
+.kbh-code {
+  display: inline-grid;
+  place-items: center;
+  min-width: 34px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-family: var(--code-face);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.kbh-code[data-tone='warn'] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.kbh-code[data-tone='bad'] {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.kbh-example.ui-as-popover {
+  width: 480px;
+  padding: 10px;
+}
+.kbh-example__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.kbh-example__code {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font-family: var(--code-face);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--text-primary);
+  white-space: pre;
+}
+.kbh-example__note {
+  margin: 8px 2px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.kbh-form {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  padding: 16px;
+}
+.kbh-form__control {
+  display: flex;
+}
+.kbh-foot .kbn__note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

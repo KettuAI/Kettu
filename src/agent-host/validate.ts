@@ -1312,6 +1312,16 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
     out.callbackUrl =
       o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
   }
+  if (o.enabled !== undefined) out.enabled = flag(o, 'enabled')
+  if (o.project !== undefined) {
+    if (o.project === null) {
+      out.project = null
+    } else {
+      const project = parseBotChannelProject(o.project)
+      if (!project) throw invalidParams('project must name a project with its path')
+      out.project = project
+    }
+  }
   return out
 }
 
@@ -1454,6 +1464,7 @@ function botChanges(value: unknown): BotChanges {
     'paused',
     'roleMarkdown',
     'chatLevel',
+    'notify',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -1537,6 +1548,19 @@ function botChanges(value: unknown): BotChanges {
   if (o.paused !== undefined) changes.paused = flag(o, 'paused')
   if (o.roleMarkdown !== undefined) {
     changes.roleMarkdown = boundedText(o, 'roleMarkdown', BOT_ROLE_CHARS)
+  }
+  if (o.notify !== undefined) {
+    const notify = fields(o.notify)
+    const moments = ['waiting', 'done', 'failed'] as const
+    for (const key of Object.keys(notify)) {
+      if (!(moments as readonly string[]).includes(key)) {
+        throw invalidParams(`Unknown notification "${key}"`)
+      }
+    }
+    changes.notify = {}
+    for (const key of moments) {
+      if (notify[key] !== undefined) changes.notify[key] = flag(notify, key)
+    }
   }
   return changes
 }

@@ -23,7 +23,6 @@ import {
   formatChannelHowToAsk,
   type BotChannelBindingPatch,
   type BotChannelConnectionView,
-  type BotChannelProject,
   type BotChat,
   type BotChannelView,
   type BotGrantLevel,
@@ -76,16 +75,11 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openMarketplace } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
+import { grantedProjects, isPrivateEntry, projectKey, usesChannel } from './channel-view'
 
 const LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
 type Level = (typeof LEVELS)[number]
 type T = TFunction<'bots'>
-
-/** Whether a Bot uses a channel: it has its own bot there, or the channel is on for it. */
-function usesChannel(bot: BotView, channel: BotChannelView): boolean {
-  if (bot.channels?.[channel.channelKey]?.enabled) return true
-  return channelModeOf(channel) === 'connections' && !!botChannelConnection(channel, bot.id)
-}
 
 function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -173,15 +167,17 @@ function LeadRow({
   )
 }
 
-/** A group on a channel's page: its head, its card and the line under it. */
-function Section({
+/** A group on a Bot's settings: its head, its card and the line under it. */
+export function Section({
   label,
+  count,
   description,
   actions,
   foot,
   children,
 }: {
   label: string
+  count?: number
   description?: ReactNode
   actions?: ReactNode
   foot?: ReactNode
@@ -189,21 +185,26 @@ function Section({
 }) {
   return (
     <section aria-label={label} className="k-group">
-      <GroupLabel group={{ id: label, label, description, actions }} />
+      <GroupLabel group={{ id: label, label, count, description, actions }} />
       <RowGroup>{children}</RowGroup>
       {foot && <GroupNote>{foot}</GroupNote>}
     </section>
   )
 }
 
-/** The rows of the channels a Bot uses, then the row that connects another. */
+/**
+ * The rows of the channels a Bot uses. `private`: only the owner's private chats, as rows of the
+ * You group; `external`: the rest on a card of their own, then the row that connects another.
+ */
 export function ChannelEntryRows({
   bot,
   homeName,
+  part,
   onOpen,
 }: {
   bot: BotView
   homeName: string
+  part: 'private' | 'external'
   onOpen: (channelKey: string) => void
 }) {
   const { t, title, shown } = useWords()
@@ -211,101 +212,135 @@ export function ChannelEntryRows({
   const bindChannel = useBotsStore((s) => s.bindChannel)
   const bind = (channel: BotChannelView, binding: BotChannelBindingPatch) =>
     void bindChannel(bot.id, channel.channelKey, binding).catch(warn)
+  const chev = (channel: BotChannelView, name: string) => (
+    <button
+      type="button"
+      className="kbc-chev"
+      aria-label={t('channel.open', { name })}
+      onClick={() => onOpen(channel.channelKey)}
+    >
+      <Icon icon={ArrowRight01Icon} size={14} />
+    </button>
+  )
+
+  const used = channels.filter(
+    (channel) => usesChannel(bot, channel) && isPrivateEntry(bot, channel) === (part === 'private'),
+  )
+  if (part === 'private') {
+    return used.map((channel) => {
+      const name = title(channel)
+      const conn = botChannelConnection(channel, bot.id)!
+      const parts = [
+        shown(conn),
+        ...(channel.capabilities.pairing !== false
+          ? [conn.owners.length > 0 ? t('channel.paired') : t('channel.notPaired')]
+          : []),
+        trouble(conn, t) ?? t('channel.chatsPrivate'),
+      ]
+      return (
+        <LeadRow
+          key={channel.channelKey}
+          lead={<ChannelIcon channel={channel} size={16} />}
+          name={t('manage.privateChat', { name })}
+          line={parts.join(' · ')}
+        >
+          <span className="kbm-pair">
+            <SettingSwitch
+              label={t('manage.channelEnabled', { name })}
+              checked={bot.channels?.[channel.channelKey]?.enabled === true}
+              onChange={(enabled) => bind(channel, { enabled })}
+            />
+            {chev(channel, name)}
+          </span>
+        </LeadRow>
+      )
+    })
+  }
 
   return (
     <RowGroup>
-      {channels
-        .filter((channel) => usesChannel(bot, channel))
-        .map((channel) => {
-          const name = title(channel)
-          const mode = channelModeOf(channel)
-          const binding = bot.channels?.[channel.channelKey]
-          const conn = botChannelConnection(channel, bot.id)
-          const lead = <ChannelIcon channel={channel} size={16} />
-          if (mode === 'legacy') {
-            return (
-              <LeadRow
-                key={channel.channelKey}
-                lead={lead}
-                name={name}
-                line={t('channel.needsUpdate')}
-              >
-                <SetButton onClick={() => openPluginPage(channel.pluginId)}>
-                  {t('channel.update')}
-                </SetButton>
-              </LeadRow>
-            )
-          }
-          if (mode === 'shared' && channel.missingRequiredSettings.length > 0) {
-            return (
-              <LeadRow
-                key={channel.channelKey}
-                lead={lead}
-                name={name}
-                line={t('manage.channelState.setup')}
-              >
-                <SetButton onClick={() => openPluginPage(channel.pluginId)}>
-                  {t('manage.channelSetup')}
-                </SetButton>
-              </LeadRow>
-            )
-          }
-          if (mode === 'connections' && !conn) {
-            return (
-              <LeadRow
-                key={channel.channelKey}
-                lead={lead}
-                name={name}
-                line={t('channel.connectOwn')}
-              >
-                <SetButton onClick={() => onOpen(channel.channelKey)}>
-                  {t('channel.connect')}
-                </SetButton>
-              </LeadRow>
-            )
-          }
-          const parts = conn
-            ? [
-                shown(conn),
-                ...(channel.capabilities.pairing !== false
-                  ? [conn.owners.length > 0 ? t('channel.paired') : t('channel.notPaired')]
-                  : []),
-                trouble(conn, t) ?? chatsLine(channel, t),
-              ]
-            : [formatChannelHowToAsk(channel.howToAsk, bot.handle), t('channel.perThing')]
-          const level: Level = binding?.maxLevel ?? 'read'
+      {used.map((channel) => {
+        const name = title(channel)
+        const mode = channelModeOf(channel)
+        const binding = bot.channels?.[channel.channelKey]
+        const conn = botChannelConnection(channel, bot.id)
+        const lead = <ChannelIcon channel={channel} size={16} />
+        if (mode === 'legacy') {
           return (
-            <LeadRow key={channel.channelKey} lead={lead} name={name} line={parts.join(' · ')}>
-              <span className="kbm-pair">
-                <SettingSelect
-                  label={t('manage.channelLevel', { name })}
-                  value={level}
-                  className="kbm-select"
-                  options={LEVELS.map((value) => ({
-                    value,
-                    label: t(`manage.channelMax.${value}`),
-                  }))}
-                  onChange={(maxLevel) => bind(channel, { maxLevel })}
-                />
-                <SettingSwitch
-                  label={t('manage.channelEnabled', { name })}
-                  checked={binding?.enabled === true}
-                  onChange={(enabled) => bind(channel, { enabled })}
-                />
-                {conn && (
-                  <button
-                    type="button"
-                    className="kbc-chev"
-                    aria-label={t('channel.open', { name })}
-                    onClick={() => onOpen(channel.channelKey)}
-                  >
-                    <Icon icon={ArrowRight01Icon} size={14} />
-                  </button>
-                )}
-              </span>
+            <LeadRow
+              key={channel.channelKey}
+              lead={lead}
+              name={name}
+              line={t('channel.needsUpdate')}
+            >
+              <SetButton onClick={() => openPluginPage(channel.pluginId)}>
+                {t('channel.update')}
+              </SetButton>
             </LeadRow>
           )
-        })}
+        }
+        if (mode === 'shared' && channel.missingRequiredSettings.length > 0) {
+          return (
+            <LeadRow
+              key={channel.channelKey}
+              lead={lead}
+              name={name}
+              line={t('manage.channelState.setup')}
+            >
+              <SetButton onClick={() => openPluginPage(channel.pluginId)}>
+                {t('manage.channelSetup')}
+              </SetButton>
+            </LeadRow>
+          )
+        }
+        if (mode === 'connections' && !conn) {
+          return (
+            <LeadRow
+              key={channel.channelKey}
+              lead={lead}
+              name={name}
+              line={t('channel.connectOwn')}
+            >
+              <SetButton onClick={() => onOpen(channel.channelKey)}>
+                {t('channel.connect')}
+              </SetButton>
+            </LeadRow>
+          )
+        }
+        const joined = (conn?.groups ?? [])
+          .filter((group) => group.state === 'joined')
+          .map((group) => group.title)
+        const parts = conn
+          ? [
+              shown(conn),
+              ...(joined.length > 0 ? [joined.join(t('manage.listSep'))] : []),
+              trouble(conn, t) ?? chatsLine(channel, t),
+            ]
+          : [formatChannelHowToAsk(channel.howToAsk, bot.handle), t('channel.perThing')]
+        const level: Level = binding?.maxLevel ?? 'read'
+        return (
+          <LeadRow key={channel.channelKey} lead={lead} name={name} line={parts.join(' · ')}>
+            <span className="kbm-pair">
+              <SettingSelect
+                label={t('manage.channelLevel', { name })}
+                value={level}
+                className="kbm-select"
+                options={LEVELS.map((value) => ({
+                  value,
+                  label: t(`manage.channelMax.${value}`),
+                }))}
+                onChange={(maxLevel) => bind(channel, { maxLevel })}
+              />
+              <SettingSwitch
+                label={t('manage.channelEnabled', { name })}
+                checked={binding?.enabled === true}
+                onChange={(enabled) => bind(channel, { enabled })}
+              />
+              {conn && chev(channel, name)}
+            </span>
+          </LeadRow>
+        )
+      })}
       <ChannelPicker bot={bot} homeName={homeName} channels={channels} onOpen={onOpen} />
     </RowGroup>
   )
@@ -680,7 +715,15 @@ export function ChannelEntryPage({
   )
 }
 
-function Crumb({ label, here, onBack }: { label: string; here?: string; onBack: () => void }) {
+export function Crumb({
+  label,
+  here,
+  onBack,
+}: {
+  label: string
+  here?: string
+  onBack: () => void
+}) {
   return (
     <nav className="kbc-crumb" aria-label={label}>
       <button type="button" onClick={onBack}>
@@ -1043,8 +1086,8 @@ function CredentialsDialog({
   )
 }
 
-/** A row of words and a control, without a leading icon. */
-function PlainRow({
+/** A row of words and a control, with an icon before its words when given one. */
+export function PlainRow({
   name,
   line,
   lead,
@@ -1073,7 +1116,7 @@ function PlainRow({
   )
 }
 
-function Fact({ children }: { children: ReactNode }) {
+export function Fact({ children }: { children: ReactNode }) {
   return <span className="text-control text-secondary">{children}</span>
 }
 
@@ -1253,28 +1296,6 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
       )}
     </>
   )
-}
-
-function projectKey(project: BotChannelProject): string {
-  return `${project.hostId ?? ''}\n${project.path}`
-}
-
-/** The projects the Bot is granted, the entry's own first even when its grant is gone. */
-function grantedProjects(
-  bot: BotView,
-  current: BotChannelProject | undefined,
-): BotChannelProject[] {
-  const out: BotChannelProject[] = current ? [current] : []
-  for (const grant of bot.grants) {
-    if (grant.kind !== 'project') continue
-    const project: BotChannelProject = {
-      hostId: grant.hostId,
-      path: grant.path,
-      name: grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path,
-    }
-    if (!out.some((item) => projectKey(item) === projectKey(project))) out.push(project)
-  }
-  return out
 }
 
 /**

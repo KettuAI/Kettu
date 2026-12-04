@@ -1,5 +1,6 @@
 // Webhook entries on a Bot: the secret kept apart from the Bot's files, one session per call or the
-// open one of the same key, the entry's level ceiling, and the answers the connector gets.
+// open one of the same key, the entry's level ceiling, the answers the connector gets and the list
+// of calls kept for the entry's page; and the other settings the Bot's page keeps on the host.
 
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -7,7 +8,11 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { entryCeiling } from '@shared/bot-grants'
-import { normalizeBotWebhooks } from '@shared/bots'
+import {
+  BOT_WEBHOOK_DELIVERIES_KEPT,
+  normalizeBotWebhookDeliveries,
+  normalizeBotWebhooks,
+} from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BotManager, type BotSessionBridge } from './manager'
 import { signWebhookBody, type WebhookCall } from './webhooks'
@@ -95,13 +100,13 @@ function claudeCode(): AgentStatus {
 
 function sessionBridge() {
   let seq = 1
-  const created: { sessionId: string; prompt: string; level: string }[] = []
+  const created: { sessionId: string; prompt: string; level: string; projectPath: string }[] = []
   const sent: { sessionId: string; text: string }[] = []
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
-    createWorkSession: vi.fn(async ({ prompt, level }) => {
+    createWorkSession: vi.fn(async ({ prompt, level, projectPath }) => {
       const sessionId = `work-${seq++}`
-      created.push({ sessionId, prompt, level })
+      created.push({ sessionId, prompt, level, projectPath })
       return { sessionId, branch: null }
     }),
     sendMessage: vi.fn(async (sessionId, content) => {
@@ -154,6 +159,8 @@ describe('Bot webhook entries', () => {
   let base: string | null
   let changed: ReturnType<typeof vi.fn<() => void>>
   let posted: { url: string; init: RequestInit }[]
+  let callbackStatus: number
+  let makeManager: () => BotManager
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-webhooks-'))
@@ -162,32 +169,35 @@ describe('Bot webhook entries', () => {
     base = BASE
     changed = vi.fn()
     posted = []
-    manager = new BotManager({
-      userDataPath: dir,
-      platform: 'darwin',
-      hostName: () => 'MacBook Pro',
-      settings: hostSettings,
-      projects: () => [],
-      agents: () => [claudeCode()],
-      sessions: sessions.bridge,
-      emit: () => {},
-      log: () => {},
-      reportDebounceMs: 10,
-      webhooks: {
-        secret: (id) => secrets.get(id) ?? null,
-        setSecret: async (id, secret) => {
-          if (secret === null) secrets.delete(id)
-          else secrets.set(id, secret)
+    callbackStatus = 204
+    makeManager = () =>
+      new BotManager({
+        userDataPath: dir,
+        platform: 'darwin',
+        hostName: () => 'MacBook Pro',
+        settings: hostSettings,
+        projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+        agents: () => [claudeCode()],
+        sessions: sessions.bridge,
+        emit: () => {},
+        log: () => {},
+        reportDebounceMs: 10,
+        webhooks: {
+          secret: (id) => secrets.get(id) ?? null,
+          setSecret: async (id, secret) => {
+            if (secret === null) secrets.delete(id)
+            else secrets.set(id, secret)
+          },
+          baseUrl: () => base,
+          changed,
+          fetch: (async (url: string, init: RequestInit) => {
+            posted.push({ url, init })
+            return new Response(null, { status: callbackStatus })
+          }) as typeof fetch,
+          retryMs: [0, 0],
         },
-        baseUrl: () => base,
-        changed,
-        fetch: (async (url: string, init: RequestInit) => {
-          posted.push({ url, init })
-          return new Response(null, { status: 204 })
-        }) as typeof fetch,
-        retryMs: [0, 0],
-      },
-    })
+      })
+    manager = makeManager()
     await manager.load()
   })
 
@@ -374,5 +384,166 @@ describe('Bot webhook entries', () => {
     expect(manager.webhookIds()).toEqual([])
     expect(changed).toHaveBeenCalled()
     await vi.waitFor(() => expect(secrets.has(webhookId)).toBe(false))
+  })
+  it('lists each call with what its caller got and the work it led to, across a restart', async () => {
+    const { bot, webhookId, secret } = await botWithEntry({
+      callbackUrl: 'https://ci.example.test/kettu',
+    })
+    const key = { 'x-kettu-key': 'deploy-1' }
+    const first = signedCall(webhookId, secret, { step: 1 }, key)
+    await manager.handleWebhookCall(first)
+    const joined = signedCall(webhookId, secret, { step: 2 }, key)
+    await manager.handleWebhookCall(joined)
+    const forged = signedCall(webhookId, 'whsec_wrong', { step: 3 })
+    await manager.handleWebhookCall(forged)
+
+    const requestId = (await manager.workOf(bot.id))[0]!.id
+    await vi.waitFor(async () => {
+      const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+      expect(view.webhookDeliveries?.map((d) => [d.id, d.status, d.outcome])).toEqual([
+        [forged.deliveryId, 'invalid_signature', undefined],
+        [joined.deliveryId, 'accepted', 'joined'],
+        [first.deliveryId, 'accepted', 'opened'],
+      ])
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: sessions.created[0]!.sessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+      const opened = view.webhookDeliveries?.find((d) => d.id === first.deliveryId)
+      expect(opened).toMatchObject({ requestId, callback: 'sent' })
+    })
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    const reloaded = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(reloaded.webhookDeliveries?.map((d) => d.id)).toEqual([
+      forged.deliveryId,
+      joined.deliveryId,
+      first.deliveryId,
+    ])
+
+    await manager.removeWebhook(bot.id, webhookId)
+    const removed = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(removed.webhookDeliveries).toEqual([])
+  })
+
+  it('turns every call down while an entry is off, and lists it', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const view = await manager.updateWebhook(bot.id, webhookId, { enabled: false })
+    expect(view.webhooks?.[0]?.enabled).toBe(false)
+    const call = signedCall(webhookId, secret, { run: 1 })
+    expect(await manager.handleWebhookCall(call)).toEqual({
+      status: 'rejected',
+      reason: 'CI failures is off.',
+    })
+    expect(sessions.created).toHaveLength(0)
+    await vi.waitFor(async () => {
+      const shown = (await manager.list()).bots.find((b) => b.id === bot.id)!
+      expect(shown.webhookDeliveries?.[0]).toMatchObject({
+        id: call.deliveryId,
+        status: 'rejected',
+        reason: 'CI failures is off.',
+      })
+    })
+
+    await manager.updateWebhook(bot.id, webhookId, { enabled: true })
+    expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 2 }))).toEqual({
+      status: 'accepted',
+    })
+  })
+
+  it("runs a call's work in the entry's project, and in the Bot's folder once it is cleared", async () => {
+    const { bot, webhookId, secret } = await botWithEntry({ maxLevel: 'commands' })
+    const project = { hostId: null, path: '/Users/dev/app', name: 'app' }
+    const view = await manager.updateWebhook(bot.id, webhookId, { project })
+    expect(view.webhooks?.[0]?.project).toEqual(project)
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
+    expect(sessions.created[0]?.projectPath).toBe('/Users/dev/app')
+    expect(sessions.created[0]?.level).toBe('commands')
+
+    const cleared = await manager.updateWebhook(bot.id, webhookId, { project: null })
+    expect(cleared.webhooks?.[0]?.project).toBeUndefined()
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 2 }))
+    expect(sessions.created[1]?.projectPath).not.toBe('/Users/dev/app')
+  })
+
+  it('reads stored calls of untrusted shape, keeping the newest few of each entry', () => {
+    const entry = 'A'.repeat(24)
+    const other = 'B'.repeat(24)
+    const calls = Array.from({ length: BOT_WEBHOOK_DELIVERIES_KEPT + 5 }, (_, i) => ({
+      id: `wh_${i}`,
+      webhookId: entry,
+      at: i,
+      status: 'accepted',
+      outcome: 'opened',
+    }))
+    const kept = normalizeBotWebhookDeliveries(
+      [
+        ...calls,
+        { id: 'wh_x', webhookId: other, at: 3, status: 'rejected', reason: ' paused ' },
+        { id: 'wh_bad', webhookId: entry, at: 1, status: 'teapot' },
+        { id: 'wh_0', webhookId: entry, at: 0, status: 'accepted' },
+        { id: 'wh_gone', webhookId: 'C'.repeat(24), at: 9, status: 'accepted' },
+        'nonsense',
+      ],
+      new Set([entry, other]),
+    )
+    expect(kept.filter((d) => d.webhookId === entry)).toHaveLength(BOT_WEBHOOK_DELIVERIES_KEPT)
+    expect(kept[0]).toMatchObject({ id: `wh_${BOT_WEBHOOK_DELIVERIES_KEPT + 4}` })
+    expect(kept.find((d) => d.webhookId === other)).toEqual({
+      id: 'wh_x',
+      webhookId: other,
+      at: 3,
+      status: 'rejected',
+      reason: 'paused',
+    })
+    expect(kept.some((d) => d.id === 'wh_bad' || d.id === 'wh_gone')).toBe(false)
+  })
+
+  it('reads an entry saved before it could be turned off or given a project as on, in the folder', () => {
+    const [entry] = normalizeBotWebhooks([
+      { id: 'A'.repeat(24), name: 'CI', instruction: 'Check it.', maxLevel: 'read' },
+    ])
+    expect(entry?.enabled).toBe(true)
+    expect(entry?.project).toBeUndefined()
+  })
+
+  it('keeps notification switches and when the role last changed', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      roleMarkdown: 'You review code.',
+    })
+    const createdAt = bot.roleChangedAt
+    expect(createdAt).toBeTypeOf('number')
+    expect(bot.notify).toBeUndefined()
+    expect(manager.notifies(bot.id, 'done')).toBe(true)
+
+    const quiet = await manager.update(bot.id, { notify: { done: false } })
+    expect(quiet.notify).toEqual({ waiting: true, done: false, failed: true })
+    expect(quiet.roleChangedAt).toBe(createdAt)
+    expect(manager.notifies(bot.id, 'done')).toBe(false)
+    expect(manager.notifies(bot.id, 'waiting')).toBe(true)
+
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const edited = await manager.update(bot.id, { roleMarkdown: 'You review and test code.' })
+    expect(edited.roleChangedAt).toBeGreaterThan(createdAt!)
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    const reloaded = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(reloaded.notify).toEqual({ waiting: true, done: false, failed: true })
+    expect(reloaded.roleChangedAt).toBe(edited.roleChangedAt)
+
+    const loud = await manager.update(bot.id, { notify: { done: true } })
+    expect(loud.notify).toBeUndefined()
   })
 })

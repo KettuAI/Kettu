@@ -1664,10 +1664,10 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
 }
 
 /** The tabs of a Bot's settings. */
-export type BotManagePage = 'profile' | 'grants' | 'entries' | 'advanced'
+export type BotManagePage = 'role' | 'resources' | 'collab' | 'entries' | 'advanced'
 
-/** Shows a Bot's page with its settings on `page`, Profile unless given. */
-export function openBotManage(botId: string, page: BotManagePage = 'profile'): void {
+/** Shows a Bot's page with its settings on `page`, Role unless given. */
+export function openBotManage(botId: string, page: BotManagePage = 'role'): void {
   const { main, settings } = useViewStore.getState()
   if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
   useViewStore.setState({ botManage: { botId, page } })
