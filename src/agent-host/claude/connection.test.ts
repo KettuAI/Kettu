@@ -3701,6 +3701,38 @@ describe('sessions', () => {
     })
   })
 
+  it("runs hidden titles sessions signed in as the user's Claude Code is, without hooks or plugins", async () => {
+    const s = await setup()
+    s.sdk.settings = {
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      awsAuthRefresh: '/usr/local/bin/aws-refresh',
+      awsCredentialExport: '/usr/local/bin/aws-creds',
+      hooks: { Stop: [] },
+      permissions: { allow: ['Bash'] },
+      enabledPlugins: { tools: true },
+    }
+    await s.connection.newSession('/repo', { hidden: 'titles' })
+    const query = s.sdk.last
+    expect(query.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(query.flagSettings).toEqual({
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      awsAuthRefresh: '/usr/local/bin/aws-refresh',
+      awsCredentialExport: '/usr/local/bin/aws-creds',
+    })
+    const args = s.spawned.at(-1)!.args.join(' ')
+    expect(args).not.toContain('token')
+    expect(args).not.toContain('/usr/local/bin/key')
+    expect(
+      s.sdk.calls.filter((call) => call.method === 'resolveSettings').map((call) => call.args[0]),
+    ).toEqual([
+      { cwd: '/repo', settingSources: [] },
+      { cwd: '/repo', settingSources: ['user'] },
+    ])
+  })
+
   it('collects the text of a hidden turn', async () => {
     const s = await setup()
     const { sessionId } = await s.connection.newSession('/repo', { hidden: 'titles' })
