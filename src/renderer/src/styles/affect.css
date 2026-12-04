@@ -8,6 +8,20 @@
   --ui-btnc-solid-hover: var(--primary-hover-from);
   --ui-btnc-on-solid: var(--primary-foreground);
 }
+/* The button stops its motion under the system's reduced motion only; the app's own Reduce motion
+   setting stops it too. */
+:root[data-reduce-motion='always'] .ui-buttonc,
+:root[data-reduce-motion='always'] .ui-buttonc .ui-buttonc__icon {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .ui-buttonc .ui-buttonc__label,
+:root[data-reduce-motion='always'] .ui-buttonc .ui-buttonc__icon {
+  animation: none;
+}
+:root[data-reduce-motion='always'] .ui-buttonc[data-loading] .ui-buttonc__label::after {
+  animation: none;
+  opacity: 0;
+}
 
 /* The cards' main answers are the same primary button, without the card's own shadow. */
 .ui-prc.ui-prc {
