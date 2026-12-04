@@ -45,11 +45,10 @@ import { errorMessage } from '@renderer/lib/host'
 import { storageBytes } from '@renderer/lib/format'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
-import { countBotHistoricalSessions, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   closeBotManage,
   openBotManage,
@@ -63,6 +62,7 @@ import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
+import { DeleteBotDialog } from './delete-bot-dialog'
 import {
   mergeGrants,
   summaryOf,
@@ -602,17 +602,14 @@ function AdvancedPage({
   const setPaused = useBotsStore((s) => s.setPaused)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
-  const removeBot = useBotsStore((s) => s.remove)
   const moveHome = useBotsStore((s) => s.moveHome)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const targets = useBotsStore((s) => s.targets)
   const target = targets.find((h) => h.hostId === null)
   const homes = useMemo(() => targets.filter((h) => h.hostId !== null && h.online), [targets])
   const requestsById = useBotsStore((s) => s.requestsById)
-  const sessionsById = useSessionsStore((s) => s.byId)
   const [storage, setStorage] = useState<{ path: string; bytes: number } | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
 
@@ -631,23 +628,6 @@ function AdvancedPage({
       live = false
     }
   }, [bot.id, listWorkspace])
-
-  const sessionCount = countBotHistoricalSessions(bot.id, sessionsById, requestsById)
-
-  const remove = async () => {
-    if (deleting) return
-    setDeleting(true)
-    try {
-      await removeBot(bot.id)
-      setDeleteOpen(false)
-      closeBotManage()
-      openNewSession(null, null)
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setDeleting(false)
-    }
-  }
 
   const busyWork = Object.values(requestsById).some(
     (r) => r.botId === bot.id && !BOT_TERMINAL_STATUSES.has(r.status),
@@ -882,32 +862,15 @@ function AdvancedPage({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('deleteConfirmTitle', { name: bot.name })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('deleteConfirmBody')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          {sessionCount > 0 && (
-            <p className="text-small text-secondary">
-              {t('deleteSessionsNotice', { count: sessionCount })}
-            </p>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={(e) => {
-                e.preventDefault()
-                void remove()
-              }}
-            >
-              {t('deleteBot')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteBotDialog
+        bot={bot}
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        onDeleted={() => {
+          closeBotManage()
+          openNewSession(null, null)
+        }}
+      />
     </>
   )
 }

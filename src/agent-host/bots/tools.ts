@@ -534,8 +534,9 @@ export const BOT_TOOLS: Tool[] = [
     name: DELETE_BOT,
     title: 'Delete a Bot',
     description:
-      'Proposes permanently deleting a Bot and all of its main and work sessions on this Home Host ' +
-      `when the user asks. ${WAITS}`,
+      'Proposes permanently deleting a Bot with its chats, memory, space and entries when the ' +
+      'user asks; the work sessions it opened in projects stay as ordinary sessions. ' +
+      `${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {

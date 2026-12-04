@@ -23,7 +23,8 @@ export type BotLine =
     }
   | { kind: 'waiting-host'; host: BotLineHost }
   | { kind: 'done'; title: string }
-  | { kind: 'paused' }
+  /** Paused: it takes no new work and stops once the `finishing` it runs are done. */
+  | { kind: 'paused'; finishing: number }
   | { kind: 'idle' }
 
 const hostOf = (request: BotRequest): BotLineHost => ({
@@ -32,8 +33,8 @@ const hostOf = (request: BotRequest): BotLineHost => ({
 })
 
 /**
- * The loudest state first: waiting for the user, failed, working, waiting for a computer, done and
- * unseen, paused, idle. Retries count once, as their latest attempt.
+ * The loudest state first: waiting for the user, failed, paused, working, waiting for a computer,
+ * done and unseen, idle. Retries count once, as their latest attempt.
  */
 export function botRowLine(bot: BotView, requests: readonly BotRequest[]): BotLine {
   const open = requests.filter((r) => r.archivedAt === null)
@@ -50,6 +51,7 @@ export function botRowLine(bot: BotView, requests: readonly BotRequest[]): BotLi
   if (failed) return { kind: 'failed', title: failed.title }
 
   const working = rows.filter((r) => r.status === 'running' || r.status === 'received')
+  if (bot.paused) return { kind: 'paused', finishing: working.length }
   const queued = rows.filter((r) => r.status === 'queued')
   if (working.length > 0 || queued.length > 0 || bot.status === 'running') {
     // A computer is named only when all of the work runs on one other than the Bot's home.
@@ -73,5 +75,5 @@ export function botRowLine(bot: BotView, requests: readonly BotRequest[]): BotLi
       .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt))[0]
     if (done) return { kind: 'done', title: done.title }
   }
-  return bot.paused ? { kind: 'paused' } : { kind: 'idle' }
+  return { kind: 'idle' }
 }

@@ -1991,8 +1991,13 @@ export interface HostContract {
   'bots.show': { params: { botId: string | null; chatSessionId?: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
-  /** Deletes a Bot along with all of its main and work sessions (`keepSessions` is accepted for legacy clients and ignored). */
+  /**
+   * Deletes a Bot with its chats, memory, space, entries and work record. The work sessions it ran
+   * in projects stay as the user's own unless `keepSessions` is false; work in its space goes too.
+   */
   'bots.delete': { params: { botId: string; keepSessions?: boolean }; result: void }
+  /** A zip of the Bot's definition, ROLE.md, chats, memory and space, for keeping before a delete. */
+  'bots.export': { params: { botId: string }; result: { fileName: string; bytes: ArrayBuffer } }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
   'bots.sendMain': {
     params: {
@@ -3660,6 +3665,7 @@ export const HOST_METHODS = [
   'bots.create',
   'bots.update',
   'bots.delete',
+  'bots.export',
   'bots.setPaused',
   'bots.sendMain',
   'bots.resetMain',

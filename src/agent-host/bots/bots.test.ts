@@ -5,6 +5,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import {
@@ -135,6 +136,8 @@ function makeFakeSessionBridge() {
   }> = []
   const refreshReleases: string[] = []
   const deletedBots: string[] = []
+  const releasedBots: string[] = []
+  const detached: string[] = []
   const reboundHomes: Array<{ botId: string; hostId: string }> = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
@@ -218,6 +221,23 @@ function makeFakeSessionBridge() {
       }
       return removed
     }),
+    // Like the host: chats go, work sessions stay as the user's own.
+    releaseBotSessions: vi.fn(async (botId) => {
+      releasedBots.push(botId)
+      const removed: string[] = []
+      for (const [sid, meta] of [...mainSessions.entries()]) {
+        if (meta.botId === botId) {
+          mainSessions.delete(sid)
+          deleted.push(sid)
+          removed.push(sid)
+        }
+      }
+      return removed
+    }),
+    detachSession: vi.fn((sessionId) => {
+      detached.push(sessionId)
+      return true
+    }),
     rebindBotSessionsHome: vi.fn(async (botId, hostId) => {
       reboundHomes.push({ botId, hostId })
       const removed: string[] = []
@@ -277,6 +297,8 @@ function makeFakeSessionBridge() {
     notices,
     refreshReleases,
     deletedBots,
+    releasedBots,
+    detached,
     reboundHomes,
     createdMainTitles,
     handoffs,
@@ -517,20 +539,28 @@ describe('BotManager & BotTools', () => {
     const arch = await manager.archiveDone(bot.id)
     expect(arch.archived).toBe(2)
 
-    // 9. Deleting a Bot permanently removes all of its owned local and remote sessions instead of converting them.
+    // 9. Deleting a Bot stops the work it still runs and hands the work sessions it ran in
+    // projects, here and on other computers, to the user; nothing of them is deleted.
     const r2SessionId = work.find((w) => w.id === r2.id)!.sessionId!
     const remoteSessionId = (await manager.workOf(bot.id)).find(
       (w) => w.id === rOffline.id,
     )!.sessionId!
     await manager.delete(bot.id)
-    expect(sessions.deletedBots).toContain(bot.id)
-    expect(sessions.deleted).toContain(r1.sessionId)
-    expect(sessions.deleted).toContain(r2SessionId)
+    expect(sessions.releasedBots).toContain(bot.id)
+    expect(sessions.deletedBots).not.toContain(bot.id)
+    expect(sessions.deleted).not.toContain(r1.sessionId)
+    expect(sessions.deleted).not.toContain(r2SessionId)
     expect(remoteCalls).toContainEqual({
-      kind: 'delete_session',
+      kind: 'stop_session',
       hostId: 'host-linux',
       sessionId: remoteSessionId,
     })
+    expect(remoteCalls).toContainEqual({
+      kind: 'detach_session',
+      hostId: 'host-linux',
+      sessionId: remoteSessionId,
+    })
+    expect(remoteCalls.some((call) => call.kind === 'delete_session')).toBe(false)
   })
 
   it('受控 MCP 工具 create_bot / update_bot / delete_bot 强制弹出确认卡片且单次限提议 1 个', async () => {
@@ -661,7 +691,7 @@ describe('BotManager & BotTools', () => {
     expect(await memory.list(scope)).toHaveLength(0)
   })
 
-  it('tracks non-empty main threads across resetMain and countSessions, and removes all sessions on delete', async () => {
+  it('tracks non-empty main threads across resetMain and countSessions, and keeps work sessions on delete', async () => {
     const bot = await manager.create({
       name: 'Release Lead',
       handle: 'rel',
@@ -696,7 +726,7 @@ describe('BotManager & BotTools', () => {
 
     // Starting a second main thread + dispatching a local work session counts all 3.
     const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
-    // Deleting a Bot permanently removes active main, reset-archived main, and work sessions.
+    // Deleting a Bot removes its active and reset-archived chats; its work session stays.
     const workReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
@@ -707,12 +737,12 @@ describe('BotManager & BotTools', () => {
     expect(manager.countSessions(bot.id)).toBe(3)
 
     await manager.delete(bot.id)
-    expect(sessions.deletedBots).toContain(bot.id)
+    expect(sessions.releasedBots).toContain(bot.id)
     expect(sessions.deleted).toContain(first.sessionId)
     expect(sessions.deleted).toContain(second.sessionId)
-    expect(sessions.deleted).toContain(workReq.sessionId)
+    expect(sessions.deleted).not.toContain(workReq.sessionId)
 
-    // Deleting a Bot with remote work sessions sends delete_session to the remote host.
+    // Asked not to keep them, deleting a Bot also deletes its work, here and on other computers.
     remoteTargets[0]!.online = true
     const bot2 = await manager.create({
       name: 'Temp Bot',
@@ -730,7 +760,7 @@ describe('BotManager & BotTools', () => {
       title: 'Remote check',
       prompt: 'Inspect remote logs',
     })
-    await manager.delete(bot2.id)
+    await manager.delete(bot2.id, false)
     expect(sessions.deletedBots).toContain(bot2.id)
     expect(sessions.deleted).toContain(m1.sessionId)
     expect(sessions.deleted).toContain(m2.sessionId)
@@ -739,6 +769,83 @@ describe('BotManager & BotTools', () => {
       hostId: 'host-linux',
       sessionId: remoteReq.sessionId,
     })
+  })
+
+  it('exports a Bot with its chats, memory and space, then deletes its memory and turns off its Routines', async () => {
+    const isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-export-'))
+    const memoryRoot = path.join(isolatedDir, 'memory')
+    const isolatedSessions = makeFakeSessionBridge()
+    const offRoutines: string[] = []
+    const local = new BotManager({
+      userDataPath: isolatedDir,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        ...isolatedSessions.bridge,
+        botChatTurns: async () => [
+          {
+            title: 'Fix login',
+            createdAt: 1_700_000_000_000,
+            turns: [
+              {
+                number: 1,
+                user: 'Fix the login retry',
+                assistant: 'Done.',
+                agentId: 'claude-code',
+              },
+            ],
+          },
+        ],
+      },
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: null }),
+      memoryDir: (botId) => path.join(memoryRoot, botId),
+      disableRoutines: async (botId) => {
+        offRoutines.push(botId)
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await local.load()
+      const bot = await local.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        roleMarkdown: 'You run the app repository.',
+      })
+      const memoryDir = path.join(memoryRoot, bot.id)
+      await mkdir(memoryDir, { recursive: true })
+      await writeFile(path.join(memoryDir, 'release.md'), 'Ship on Fridays')
+      const space = path.join(isolatedDir, 'bots', bot.id, 'workspace')
+      await mkdir(space, { recursive: true })
+      await writeFile(path.join(space, 'notes.md'), 'todo')
+
+      const { fileName, bytes } = await local.export(bot.id)
+      expect(fileName).toMatch(/^Dev-\d{4}-\d{2}-\d{2}\.zip$/)
+      const zip = await JSZip.loadAsync(bytes)
+      const definition = JSON.parse(await zip.file('bot.json')!.async('string')) as Record<
+        string,
+        unknown
+      >
+      expect(definition.handle).toBe('dev')
+      expect(definition).not.toHaveProperty('mainSessionId')
+      expect(await zip.file('ROLE.md')!.async('string')).toContain('app repository')
+      expect(await zip.file('memory/release.md')!.async('string')).toBe('Ship on Fridays')
+      expect(await zip.file('space/notes.md')!.async('string')).toBe('todo')
+      const chat = await zip.file('chats/01 Fix login.md')!.async('string')
+      expect(chat).toContain('Fix the login retry')
+      expect(chat).toContain('Done.')
+
+      await local.delete(bot.id)
+      await expect(stat(memoryDir)).rejects.toThrow()
+      expect(offRoutines).toEqual([bot.id])
+    } finally {
+      await local.dispose()
+      await rm(isolatedDir, { recursive: true, force: true })
+    }
   })
 
   it('migrates legacy targets to grants and enforces grants on dispatch, preamble and external routing', async () => {

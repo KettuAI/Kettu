@@ -622,12 +622,13 @@ export function isSafeMovePath(relPath: string): boolean {
 }
 
 /**
- * Reads every regular file under `root` for a move, skipping links; refuses once the files
- * pass `budget.left` bytes, which it lowers.
+ * Reads every regular file under `root` for a move or an export, skipping links; refuses once the
+ * files pass `budget.left` bytes, which it lowers, naming `limit` as the most they may take.
  */
 export async function collectMoveFiles(
   root: string,
   budget: { left: number },
+  limit = BOT_MOVE_MAX_BYTES,
 ): Promise<BotMoveFile[]> {
   const files: BotMoveFile[] = []
   const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -646,9 +647,7 @@ export async function collectMoveFiles(
         const bytes = await readFile(full)
         budget.left -= bytes.byteLength
         if (budget.left < 0) {
-          throw new Error(
-            `The Bot's files are larger than ${Math.round(BOT_MOVE_MAX_BYTES / 1024 / 1024)} MB.`,
-          )
+          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
         }
         files.push({ path: rel, data: bytes.toString('base64') })
       }

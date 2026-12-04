@@ -197,6 +197,8 @@ interface BotsStore {
   create(draft: BotDraft, hostId?: string | null): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   remove(botId: string): Promise<void>
+  /** Saves a zip of the Bot's definition, chats, memory and space; false when the user cancelled. */
+  exportBot(botId: string): Promise<boolean>
   dismissIdle(botIds: readonly string[]): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
   resetMain(botId: string): Promise<BotView>
@@ -607,9 +609,15 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async remove(botId) {
     const home = botHost(botId)
-    // Pass keepSessions: false so older remote hosts also delete owned sessions instead of detaching them.
-    await host('bots.delete', { botId, keepSessions: false })
+    // The work sessions it opened in projects stay there as the user's own.
+    await host('bots.delete', { botId, keepSessions: true })
     get().receiveRemoved(botId, home)
+  },
+
+  async exportBot(botId) {
+    const { fileName, bytes } = await host('bots.export', { botId })
+    const saved = await window.kettu.dialogs.exportBot(fileName, bytes)
+    return saved !== false
   },
 
   async dismissIdle(botIds) {

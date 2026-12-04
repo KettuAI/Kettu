@@ -59,6 +59,8 @@ import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artif
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import {
+  BOT_EXPORT_MAX_BYTES,
+  BOT_MOVE_MAX_BYTES,
   lastTurnError,
   type BotGrantLevel,
   type BotRemoteAnswer,
@@ -2954,6 +2956,14 @@ export class AgentHost {
           }
           return deleted
         },
+        releaseBotSessions: async (botId, spaceDir) => {
+          const deleted = await this.sessions.releaseBotSessions(botId, spaceDir)
+          for (const sessionId of deleted) {
+            this.options.send({ type: 'host:media-revoke', sessionId })
+          }
+          return deleted
+        },
+        botChatTurns: (botId) => this.sessions.botChatTurns(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
@@ -3023,6 +3033,13 @@ export class AgentHost {
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
+      disableRoutines: async (botId) => {
+        for (const routine of (await this.routines.list()).routines) {
+          if (routine.botId === botId && routine.enabled) {
+            await this.routines.update(routine.id, { enabled: false })
+          }
+        }
+      },
       notify: ({ mainSessionId, title, body }) =>
         this.attend({
           type: 'host:attention',
@@ -7339,7 +7356,13 @@ export class AgentHost {
         this.bots.show(botId, portId, chatSessionId ?? null),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
-      'bots.delete': ({ botId }) => this.bots.delete(botId),
+      'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
+      // A paired device's answer crosses the encrypted channel, which caps one message.
+      'bots.export': async ({ botId }, { device }) => {
+        const limit = device ? BOT_MOVE_MAX_BYTES : BOT_EXPORT_MAX_BYTES
+        const { fileName, bytes } = await this.bots.export(botId, limit)
+        return { fileName, bytes: toArrayBuffer(bytes) }
+      },
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
       'bots.sendMain': (params) => this.bots.sendMain(params),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),

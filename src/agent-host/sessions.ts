@@ -5990,6 +5990,52 @@ export class SessionManager {
     return deleted
   }
 
+  /**
+   * Lets go of a deleted Bot's local sessions: its chats are removed, its work sessions in projects
+   * become the user's own with their worktrees, and work in the Bot's own folder, which goes with
+   * the Bot, is removed. Returns the removed ids.
+   */
+  async releaseBotSessions(botId: string, spaceDir: string): Promise<string[]> {
+    const deleted: string[] = []
+    const platform = this.deps.platform
+    for (const record of this.botRecords(botId)) {
+      const inSpace =
+        samePath(record.projectPath, spaceDir, platform) ||
+        isInside(record.projectPath, spaceDir, platform)
+      if (record.origin === 'bot_work' && !inSpace) {
+        this.detachSession(record.id)
+        continue
+      }
+      try {
+        await this.delete(record.id)
+        deleted.push(record.id)
+      } catch {
+        // Ignore sessions already gone during concurrent cleanup.
+      }
+    }
+    return deleted
+  }
+
+  /** A Bot's chats, oldest first, as turns, for an export of the Bot. */
+  async botChatTurns(
+    botId: string,
+  ): Promise<{ title: string; createdAt: number; turns: RenderedTurn[] }[]> {
+    const chats = this.botRecords(botId)
+      .filter((record) => record.origin === 'bot_main' && this.isNonEmptyBotMain(record))
+      .sort((a, b) => a.createdAt - b.createdAt)
+    const out: { title: string; createdAt: number; turns: RenderedTurn[] }[] = []
+    for (const record of chats) {
+      const turns = await this.historyTurns(record.id).catch(() => null)
+      if (!turns || turns.length === 0) continue
+      out.push({
+        title: record.customTitle ?? record.title ?? '',
+        createdAt: record.createdAt,
+        turns,
+      })
+    }
+    return out
+  }
+
   /** Permanently deletes a single local `bot_work` session when its owning Bot is deleted. */
   async deleteBotWorkSession(sessionId: string): Promise<void> {
     if (!this.has(sessionId)) return

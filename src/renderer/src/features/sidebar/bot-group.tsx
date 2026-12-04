@@ -2,12 +2,7 @@
 // the projects; with several, each host's Bots over its projects.
 
 import { useMemo, useState, type ReactNode } from 'react'
-import {
-  Add01Icon,
-  ArrowRight01Icon,
-  MoreHorizontalIcon,
-  PauseIcon,
-} from '@hugeicons/core-free-icons'
+import { Add01Icon, ArrowRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { BotView } from '@shared/bots'
@@ -28,6 +23,7 @@ import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
 import { openBot, openBotEditor, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { botRowLine, type BotLine, type BotLineHost } from './bot-row-line'
@@ -237,7 +233,7 @@ function BotRow({
         />
         <span className="kettu-bot-row__text">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
-          <BotRowSub bot={bot} line={line} />
+          <BotRowSub bot={bot} line={line} away={away} />
         </span>
         <RowEnd empty={!hasSessionIndicator(status, null)}>
           <SessionIndicator status={status} expiring={null} />
@@ -287,9 +283,10 @@ function BotRow({
 }
 
 /** The row's second line, its parts joined by dots; only the title of a piece of work shrinks. */
-function BotRowSub({ bot, line }: { bot: BotView; line: BotLine }) {
+function BotRowSub({ bot, line, away }: { bot: BotView; line: BotLine; away: boolean }) {
   const { t } = useTranslation('bots')
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const homeName = useOtherHost(home)?.name
   const model = useBotModelName(bot, home)
   const parts: ReactNode[] = []
   const word = (text: string, tone?: 'attention' | 'danger') => (
@@ -309,38 +306,48 @@ function BotRowSub({ bot, line }: { bot: BotView; line: BotLine }) {
     </span>
   )
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
-  switch (line.kind) {
-    case 'needs':
-      parts.push(word(t('sidebar.line.needsYou'), 'attention'))
-      if (line.title) parts.push(title(line.title))
-      break
-    case 'failed':
-      parts.push(word(t('sidebar.line.failed'), 'danger'), title(line.title))
-      break
-    case 'working':
-      if (line.title) parts.push(word(t('sidebar.line.working')), title(line.title))
-      else if (line.working === 0 && line.queued === 0) parts.push(word(t('sidebar.line.working')))
-      else {
-        if (line.working > 0)
-          parts.push(word(t('sidebar.line.workingCount', { count: line.working })))
-        if (line.queued > 0) parts.push(word(t('sidebar.line.queuedCount', { count: line.queued })))
-      }
-      if (line.host) parts.push(withMark(hostMark(line.host), line.host.name))
-      break
-    case 'waiting-host':
-      parts.push(
-        withMark(hostMark(line.host), t('sidebar.line.waitingFor', { host: line.host.name })),
-      )
-      break
-    case 'done':
-      parts.push(word(t('sidebar.line.done')), title(line.title))
-      break
-    case 'paused':
-      parts.push(withMark(<Glyph icon={PauseIcon} size={12} />, t('sidebar.line.paused')))
-      break
-    case 'idle':
-      parts.push(withMark(<AgentMark agent={bot.agentId} hostId={home} size={12} />, model))
-      break
+  // Seen from another computer, an offline home says only that: what it does there is unknown here.
+  if (away && homeName) {
+    parts.push(word(t('sidebar.line.offline', { host: homeName }), 'attention'))
+  } else {
+    switch (line.kind) {
+      case 'needs':
+        parts.push(word(t('sidebar.line.needsYou'), 'attention'))
+        if (line.title) parts.push(title(line.title))
+        break
+      case 'failed':
+        parts.push(word(t('sidebar.line.failed'), 'danger'), title(line.title))
+        break
+      case 'working':
+        if (line.title) parts.push(word(t('sidebar.line.working')), title(line.title))
+        else if (line.working === 0 && line.queued === 0)
+          parts.push(word(t('sidebar.line.working')))
+        else {
+          if (line.working > 0)
+            parts.push(word(t('sidebar.line.workingCount', { count: line.working })))
+          if (line.queued > 0)
+            parts.push(word(t('sidebar.line.queuedCount', { count: line.queued })))
+        }
+        if (line.host) parts.push(withMark(hostMark(line.host), line.host.name))
+        break
+      case 'waiting-host':
+        parts.push(
+          withMark(hostMark(line.host), t('sidebar.line.waitingFor', { host: line.host.name })),
+        )
+        break
+      case 'done':
+        parts.push(word(t('sidebar.line.done')), title(line.title))
+        break
+      case 'paused':
+        parts.push(word(t('sidebar.line.paused')))
+        if (line.finishing > 0) {
+          parts.push(title(t('sidebar.line.finishing', { count: line.finishing })))
+        }
+        break
+      case 'idle':
+        parts.push(withMark(<AgentMark agent={bot.agentId} hostId={home} size={12} />, model))
+        break
+    }
   }
   return (
     <span className="kettu-bot-row__sub">
@@ -403,7 +410,8 @@ function botStatus(
   return {
     waiting: Math.max(work?.waiting ?? 0, bot.needsYouCount),
     failed: work?.failed ?? false,
-    running: (work?.running ?? false) || bot.status === 'running',
+    // A paused Bot's row says what it finishes; its avatar shows the pause.
+    running: !bot.paused && ((work?.running ?? false) || bot.status === 'running'),
     interrupted: work?.interrupted ?? false,
     background: null,
     starting: work?.starting ?? false,

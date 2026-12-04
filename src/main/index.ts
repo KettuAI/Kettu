@@ -64,6 +64,7 @@ import {
   checkRemoteBotFolder,
   copyRemoteBotWorkSession,
   deleteRemoteBotSession,
+  detachRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
   readRemoteBotSessionState,
@@ -1255,6 +1256,12 @@ async function start(): Promise<void> {
       }
       if (call.kind === 'delete_session') {
         return await deleteRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'detach_session') {
+        return await detachRemoteBotSession({
           call,
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })

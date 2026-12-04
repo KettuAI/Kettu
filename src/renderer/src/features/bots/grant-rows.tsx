@@ -5,6 +5,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
+  Cancel01Icon,
   ComputerIcon,
   Folder01Icon,
   FolderAddIcon,
@@ -115,7 +116,8 @@ export function LevelMenu<T extends string>({
 
 /**
  * One grant: its kind's icon, its name, a line of where it is and the level at its end.
- * `detail` shows paths and server addresses, as Manage does; New Bot shows the kind instead.
+ * `detail` shows paths, as Manage does, and keeps Remove in the level menu; New Bot shows the
+ * computer alone and a remove button beside the level.
  */
 export function GrantRow({
   grant,
@@ -143,8 +145,8 @@ export function GrantRow({
     name = server?.alias ?? grant.name ?? grant.serverId
     const parts: string[] = []
     if (server?.tier === 'production') parts.push(t('grants.production'))
-    if (detail && server) parts.push(`${server.username}@${server.host}`)
-    if (!detail) parts.unshift(t('grants.sshKind'))
+    if (server) parts.push(`${server.username}@${server.host}`)
+    else parts.push(t('grants.sshKind'))
     if (detail && server?.tier === 'production') parts.push(t('grants.highRisk'))
     line = parts.join(' · ')
   } else {
@@ -158,8 +160,11 @@ export function GrantRow({
     } else {
       const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
       name = grant.name ?? botProjectBasename(grant.path, platform)
-      const kind = grant.kind === 'project' ? t('grants.projectKind') : t('grants.folderKind')
-      line = `${host} · ${detail ? grant.path : kind}`
+      line = detail
+        ? `${host} · ${grant.path}`
+        : grant.kind === 'project'
+          ? host
+          : `${host} · ${t('grants.folderKind')}`
     }
   }
   return (
@@ -180,7 +185,7 @@ export function GrantRow({
               levels={BOT_SSH_GRANT_LEVELS}
               words={words.ssh}
               onChange={(level) => onChange({ ...grant, level })}
-              onRemove={onRemove}
+              onRemove={detail ? onRemove : undefined}
             />
           ) : (
             <LevelMenu
@@ -189,7 +194,18 @@ export function GrantRow({
               levels={BOT_GRANT_LEVELS}
               words={words.level}
               onChange={(level) => onChange({ ...grant, level })}
-              onRemove={onRemove}
+              onRemove={detail ? onRemove : undefined}
+            />
+          )}
+          {!detail && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              icon={<Icon icon={Cancel01Icon} size={14} />}
+              aria-label={t('grants.removeNamed', { name })}
+              title={t('grants.remove')}
+              onClick={onRemove}
             />
           )}
         </span>
@@ -202,7 +218,7 @@ type Tab = 'projects' | 'ssh'
 
 /**
  * The last row of a grants card, which opens a popover upward to add projects, whole computers,
- * a folder or SSH servers. `tabs` limits what it offers.
+ * a folder or SSH servers. `tabs` limits what it offers; `level` is what a project starts at.
  */
 export function AddGrantRow({
   home,
@@ -210,6 +226,7 @@ export function AddGrantRow({
   targets,
   servers,
   tabs = ['projects', 'ssh'],
+  level = 'commands',
   label,
   onAdd,
 }: {
@@ -218,6 +235,7 @@ export function AddGrantRow({
   targets: readonly BotHostTarget[]
   servers: readonly ManagedSshServer[]
   tabs?: readonly Tab[]
+  level?: BotGrantLevel
   label: string
   onAdd: (grants: BotGrant[]) => void
 }) {
@@ -251,6 +269,7 @@ export function AddGrantRow({
               targets={targets}
               servers={servers}
               tabs={tabs}
+              level={level}
               onAdd={(added) => {
                 onAdd(added)
                 setOpen(false)
@@ -282,6 +301,7 @@ function AddGrantPanel({
   targets,
   servers,
   tabs,
+  level: startLevel,
   onAdd,
 }: {
   home: string | null
@@ -289,6 +309,7 @@ function AddGrantPanel({
   targets: readonly BotHostTarget[]
   servers: readonly ManagedSshServer[]
   tabs: readonly Tab[]
+  level: BotGrantLevel
   onAdd: (grants: BotGrant[]) => void
 }) {
   const { t } = useTranslation('bots')
@@ -296,7 +317,7 @@ function AddGrantPanel({
   const [tab, setTab] = useState<Tab>(tabs[0] ?? 'projects')
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<Map<string, Pick>>(() => new Map())
-  const [level, setLevel] = useState<BotGrantLevel>('commands')
+  const [level, setLevel] = useState<BotGrantLevel>(startLevel)
   const [sshLevel, setSshLevel] = useState<BotSshGrantLevel>('read')
   const [folderOpen, setFolderOpen] = useState(false)
   const needle = query.trim().toLowerCase()

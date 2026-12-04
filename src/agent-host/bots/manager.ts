@@ -20,6 +20,7 @@ import {
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
   BOT_MAX_WEBHOOKS,
+  BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -76,6 +77,7 @@ import {
   type BotHostTarget,
   type BotList,
   type BotMoveBundle,
+  type BotMoveFile,
   type BotPairingCode,
   type BotProposerInfo,
   type BotRemoteAnswer,
@@ -141,6 +143,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
+import type { RenderedTurn } from '../carried-context'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
@@ -155,6 +158,7 @@ import {
   type LegacyChannelSettings,
 } from './channels/manager'
 import type { ChannelInboundMessage } from './channels/types'
+import { botExportName, botExportZip } from './export'
 import {
   BotStorage,
   collectMoveFiles,
@@ -324,6 +328,15 @@ export interface BotSessionBridge {
   /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
   deleteBotSessions?(botId: string): Promise<string[]>
   /**
+   * Lets go of a deleted Bot's local sessions: removes its chats and its work in `spaceDir`, and
+   * turns its work sessions in projects into the user's own; returns the removed ids.
+   */
+  releaseBotSessions?(botId: string, spaceDir: string): Promise<string[]>
+  /** A Bot's non-empty chats, oldest first, as turns, for an export. */
+  botChatTurns?(
+    botId: string,
+  ): Promise<{ title: string; createdAt: number; turns: RenderedTurn[] }[]>
+  /**
    * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
    * Bot moves to another home computer, without turning any Bot session into a regular session.
    */
@@ -459,6 +472,8 @@ export interface BotManagerDeps {
   preambleRemoteTimeoutMs?: number
   /** The folder of a Bot's own memory layer, which moves with it. */
   memoryDir?(botId: string): string
+  /** Turns off the Routines that name a deleted Bot; they stay until the user picks another. */
+  disableRoutines?(botId: string): Promise<void>
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
   webhooks?: BotWebhookDeps
@@ -575,6 +590,10 @@ function attemptNote(request: BotRequest): string {
 function cleanText(text: string | null | undefined): string | null {
   const trimmed = (text ?? '').trim()
   return trimmed.length > 0 ? trimmed : null
+}
+
+function mebibytes(bytes: number): number {
+  return Math.round(bytes / 1024 / 1024)
 }
 
 function sameLocalDay(a: number, b: number): boolean {
@@ -2144,14 +2163,18 @@ export class BotManager {
     return view
   }
 
-  /** Deletes a Bot along with all of its main and work sessions (never converts them to user sessions). */
-  async delete(botId: string): Promise<void> {
-    await this.removeBotRecord(botId, { kind: 'delete' })
+  /**
+   * Deletes a Bot with its chats, memory, space, entries and work record, stopping the work it
+   * still runs. The work sessions it ran in projects stay as the user's own, with their worktrees,
+   * unless `keepSessions` is false; work in its own space goes with it.
+   */
+  async delete(botId: string, keepSessions = true): Promise<void> {
+    await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
   }
 
   private async removeBotRecord(
     botId: string,
-    mode: { kind: 'delete' } | { kind: 'moved'; hostId: string },
+    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
   ): Promise<void> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -2167,6 +2190,9 @@ export class BotManager {
         } else if (bot.mainSessionId) {
           await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
         }
+      } else if (mode.keepSessions) {
+        await this.stopOpenWork(botId)
+        await this.releaseSessions(bot)
       } else {
         const deletedLocal = new Set<string>(
           (await this.deps.sessions.deleteBotSessions?.(botId).catch(() => [])) ?? [],
@@ -2237,15 +2263,137 @@ export class BotManager {
     }
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
+    const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     await Promise.all([
       this.storage.deleteBotDir(botId),
+      memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
     ])
+    if (mode.kind === 'delete') {
+      await this.deps.disableRoutines?.(botId).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not turn off the Routines of deleted Bot ${botId}: ${(error as Error).message}`,
+        )
+      })
+    }
     this.deps.emit({ type: 'bot.removed', botId })
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
+  }
+
+  /**
+   * Stops the work a Bot being deleted still runs, here and on other computers. Its requests end
+   * as cancelled first, so the updates the stops send report nothing.
+   */
+  private async stopOpenWork(botId: string): Promise<void> {
+    const now = this.now()
+    const open = [...this.requests.values()].filter(
+      (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
+    )
+    for (const request of open) {
+      request.status = 'cancelled'
+      request.endedAt = now
+      request.updatedAt = now
+      this.dropPendingReport(botId, request.id)
+    }
+    for (const request of open) {
+      if (!request.sessionId) continue
+      if (request.targetHostId === null) {
+        await this.deps.sessions.stopSession?.(request.sessionId).catch(() => {})
+      } else {
+        await this.callRemote({
+          kind: 'stop_session',
+          hostId: request.targetHostId,
+          sessionId: request.sessionId,
+        }).catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * Removes a deleted Bot's chats and its work in its own space, and hands the work sessions it
+   * ran in projects, here and on other computers, to the user.
+   */
+  private async releaseSessions(bot: Bot): Promise<void> {
+    const sessions = this.deps.sessions
+    const spaceDir = this.storage.workspaceDir(bot.id)
+    const removed = new Set<string>(
+      (await sessions.releaseBotSessions?.(bot.id, spaceDir).catch(() => [])) ?? [],
+    )
+    if (bot.mainSessionId && !removed.has(bot.mainSessionId)) {
+      await sessions.deleteSession(bot.mainSessionId).catch(() => {})
+    }
+    for (const request of this.requests.values()) {
+      if (request.botId !== bot.id || !request.sessionId) continue
+      if (request.targetHostId !== null) {
+        await this.callRemote({
+          kind: 'detach_session',
+          hostId: request.targetHostId,
+          sessionId: request.sessionId,
+        }).catch(() => {})
+      } else if (!sessions.releaseBotSessions && !removed.has(request.sessionId)) {
+        if (request.workspace) await sessions.deleteSession(request.sessionId).catch(() => {})
+        else await Promise.resolve(sessions.detachSession?.(request.sessionId)).catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * A zip of the Bot's definition, ROLE.md, chats, memory and space, for the user to keep before
+   * deleting it. Refused once its files or the zip pass `limit`.
+   */
+  async export(
+    botId: string,
+    limit = BOT_EXPORT_MAX_BYTES,
+  ): Promise<{ fileName: string; bytes: Uint8Array }> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    let avatar: BotMoveFile | null = null
+    if (bot.avatar.kind === 'image' && isSafeMovePath(bot.avatar.file)) {
+      const bytes = await readFile(path.join(this.storage.botDir(bot.id), bot.avatar.file)).catch(
+        () => null,
+      )
+      if (bytes) avatar = { path: bot.avatar.file, data: bytes.toString('base64') }
+    }
+    const budget = { left: limit }
+    const memoryDir = this.deps.memoryDir?.(bot.id) ?? null
+    let memory: BotMoveFile[]
+    let space: BotMoveFile[]
+    try {
+      memory = memoryDir ? await collectMoveFiles(memoryDir, budget, limit) : []
+      space = await collectMoveFiles(this.storage.workspaceDir(bot.id), budget, limit)
+    } catch {
+      throw new HostError(
+        'conflict',
+        t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
+          mb: mebibytes(limit),
+        }),
+      )
+    }
+    const chats = (await this.deps.sessions.botChatTurns?.(bot.id)) ?? []
+    const names = new Map(this.deps.agents().map((agent) => [agent.id, agent.name]))
+    const bytes = await botExportZip({
+      bot,
+      roleMarkdown: this.roles.get(bot.id) ?? '',
+      avatar,
+      chats,
+      memory,
+      space,
+      agentName: (agentId) => names.get(agentId) ?? agentId,
+    })
+    if (bytes.byteLength > limit) {
+      throw new HostError(
+        'conflict',
+        t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
+          mb: mebibytes(limit),
+        }),
+      )
+    }
+    return { fileName: botExportName(bot, this.now()), bytes }
   }
 
   /**
