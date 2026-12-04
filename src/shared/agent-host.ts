@@ -2082,15 +2082,36 @@ export interface HostContract {
     params: { botId: string; channelKey: string; binding: Partial<BotChannelBinding> }
     result: BotView
   }
-  /** Runs the channel plugin's `botChannel.test` hook to verify its configured credentials. */
+  /**
+   * Runs the channel plugin's `botChannel.test` hook: on that Bot's own connection when `botId` is
+   * given, else on a shared app's settings.
+   */
   'bots.channelTest': {
-    params: { channelKey: string }
-    result: { ok: boolean; label?: string; error?: string }
+    params: { channelKey: string; botId?: string }
+    result: { ok: boolean; label?: string; error?: string; conflict?: boolean }
   }
-  /** Generates a 6-digit `/pair <code>` token shared across all Bots using this channel plugin. */
+  /** Makes a 6-digit `/pair <code>` code for that Bot's own connection, or for a shared app. */
   'bots.channelPairStart': {
-    params: { channelKey: string }
+    params: { channelKey: string; botId?: string }
     result: BotPairingCode
+  }
+  /**
+   * Connects a Bot's own bot or app to a chat channel with its credentials, which go to the key
+   * store; credentials left out keep what is kept. Refused for a bot another Bot uses.
+   */
+  'bots.channelConnect': {
+    params: { botId: string; channelKey: string; credentials: Record<string, string> }
+    result: BotView
+  }
+  /** Disconnects a Bot's own bot or app and forgets its credentials. */
+  'bots.channelDisconnect': {
+    params: { botId: string; channelKey: string }
+    result: BotView
+  }
+  /** Unbinds an owner account from a Bot's own connection. */
+  'bots.channelOwnerUnbind': {
+    params: { botId: string; channelKey: string; ownerId: string }
+    result: { ok: true }
   }
   /** Adds a webhook entry; the result holds its secret, which nothing shows again. */
   'bots.webhookCreate': {
@@ -3638,6 +3659,9 @@ export const HOST_METHODS = [
   'bots.channelBind',
   'bots.channelTest',
   'bots.channelPairStart',
+  'bots.channelConnect',
+  'bots.channelDisconnect',
+  'bots.channelOwnerUnbind',
   'bots.webhookCreate',
   'bots.webhookUpdate',
   'bots.webhookRotate',

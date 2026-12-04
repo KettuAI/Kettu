@@ -734,6 +734,11 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    botChannelSecret: (connectionId, values) =>
+      marketKeys.setBotChannelSecrets(connectionId, values).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
       void themes.refresh().catch((error: unknown) => {

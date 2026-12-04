@@ -134,6 +134,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.pluginSecrets,
             message.backupKey,
             message.botWebhookSecrets,
+            message.botChannelSecrets,
           ),
         )
         break
@@ -210,6 +211,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           (message.error === null || typeof message.error === 'string')
         ) {
           withCreatedHost((h) => h.botWebhookSecretResult(message.callId, message.error))
+        }
+        break
+      case 'bot-channel-secret-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.error === null || typeof message.error === 'string')
+        ) {
+          withCreatedHost((h) => h.botChannelSecretResult(message.callId, message.error))
         }
         break
       case 'trash-result':

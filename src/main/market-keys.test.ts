@@ -520,6 +520,47 @@ describe('the secrets of webhook entries in the key store', () => {
   })
 })
 
+describe('the credentials of Bot channel connections in the key store', () => {
+  const CONNECTION = 'bcc_0123456789abcdefABCD'
+  const TOKEN = '123456:SECRET-token'
+
+  it('keeps credentials encrypted by connection, gives them to the agent host alone, and clears them', async () => {
+    const keys = await load()
+    await keys.setBotChannelSecrets(CONNECTION, { botToken: TOKEN, empty: '' })
+    expect(pushed.at(-1)?.botChannelSecrets).toEqual({ [CONNECTION]: { botToken: TOKEN } })
+    expect(await fileText()).not.toContain('SECRET')
+    expect((await load()).contentsForHost().botChannelSecrets).toEqual({
+      [CONNECTION]: { botToken: TOKEN },
+    })
+    await keys.setBotChannelSecrets(CONNECTION, { appId: 'cli_1' })
+    expect(pushed.at(-1)?.botChannelSecrets).toEqual({ [CONNECTION]: { appId: 'cli_1' } })
+    await keys.setBotChannelSecrets(CONNECTION, null)
+    expect(pushed.at(-1)?.botChannelSecrets).toBeUndefined()
+    await expect(stat(marketKeysFile(dir))).rejects.toThrow()
+  })
+
+  it.each([
+    ['an id that is no connection', 'Wh0123456789abcdefABCD', { botToken: TOKEN }],
+    ['values that are no record', CONNECTION, 'token'],
+    ['a value that is no string', CONNECTION, { botToken: 5 }],
+    ['a value past 8 KB', CONNECTION, { botToken: 'x'.repeat(8193) }],
+  ])('refuses %s and keeps nothing', async (_, id, values) => {
+    const keys = await load()
+    await expect(keys.setBotChannelSecrets(id, values)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(keys.contentsForHost().botChannelSecrets).toBeUndefined()
+  })
+
+  it('refuses to keep them where the system cannot encrypt them', async () => {
+    const keys = await load({ cipher: cipher(false) })
+    await expect(keys.setBotChannelSecrets(CONNECTION, { botToken: TOKEN })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(keys.contentsForHost().botChannelSecrets).toBeUndefined()
+  })
+})
+
 describe('importing a discovered MCP server', () => {
   it('stores only the selected source in the key store and keeps values out of the library', async () => {
     const { McpDiscoveryService } = await import('../agent-host/marketplace/mcp-discovery')

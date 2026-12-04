@@ -2,11 +2,19 @@
 
 import type { BotChannelReplyMode, PluginBotChannelCapabilities } from '@shared/plugin-bot-channels'
 
+/** A message the sender replied to, carried as data marked with its author, never as instructions. */
+export interface ChannelQuotedMessage {
+  authorLabel: string
+  text: string
+}
+
 /** Normalized inbound message routed from a Bot channel plugin to a resolved local Bot. */
 export interface ChannelInboundMessage {
   botId: string
   /** Global plugin channel key: `plugin:<pluginId>:<channelId>`. */
   channelKey: string
+  /** The Bot's own connection that received it; null on a shared app such as GitHub. */
+  connectionId: string | null
   /** Localized display title of the originating channel plugin. */
   channelTitle: string
   /** Short badge label (e.g. TG, FS, GH, WS). */
@@ -29,8 +37,12 @@ export interface ChannelInboundMessage {
   senderLabel: string
   /** True for private owner DM; false for group mentions or webhook events. */
   isDirect: boolean
-  /** Cleaned user text with leading `@handle` / `/handle` stripped when routed. */
+  /** The user's text; on a shared app, with the leading `@handle` / `/handle` stripped. */
   text: string
+  /** The group's name, for a group message. */
+  chatTitle?: string | null
+  /** The message this one replied to, when someone else wrote it. */
+  quoted?: ChannelQuotedMessage | null
   /** Optional external URL linking back to the issue, PR, or chat thread. */
   externalUrl?: string | null
   /** Optional platform scope identifier (such as `owner/repo`) for project matching. */

@@ -820,6 +820,11 @@ export class AgentHost {
   private botWebhookSecrets: Record<string, string> = {}
   private readonly botWebhookSecretCalls = new Map<number, (error: string | null) => void>()
   private nextBotWebhookSecretCall = 1
+  /** Each Bot channel connection's credentials, by connection id, as main's key store holds them. */
+  private botChannelSecrets: Record<string, Record<string, string>> = {}
+  private botChannelSecretsLoaded = false
+  private readonly botChannelSecretCalls = new Map<number, (error: string | null) => void>()
+  private nextBotChannelSecretCall = 1
   /** The Kettu account signed in on this host, null for none; webhook entries need one. */
   private accountId: string | null = null
   /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
@@ -952,7 +957,12 @@ export class AgentHost {
           this.pluginChannels.answer(pluginId, request, decision, from),
       },
       transport: (request) => this.pluginTransport(request),
-      customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
+      customOrigins: (pluginId) => [
+        ...new Set([
+          ...this.plugins.customOrigins(pluginId),
+          ...this.bots.channels.connectionOrigins(pluginId),
+        ]),
+      ],
       customTransport: (request) => this.pluginCustomTransport(request),
       ws: new Proxy({} as PluginWebSockets, {
         get: (_, prop) => {
@@ -966,6 +976,8 @@ export class AgentHost {
         inbound: (pluginId, message) => this.bots.channels.handlePluginInbound(pluginId, message),
         channelStatus: (pluginId, options) =>
           this.bots.channels.handlePluginStatus(pluginId, options),
+        credentials: (pluginId, options) =>
+          this.bots.channels.handlePluginCredentials(pluginId, options),
       },
       connector: {
         session: async () => {
@@ -3011,6 +3023,33 @@ export class AgentHost {
           body,
           front: this.front(mainSessionId),
         }),
+      channelCredentials: {
+        loaded: () => this.botChannelSecretsLoaded,
+        get: (connectionId) =>
+          Object.hasOwn(this.botChannelSecrets, connectionId)
+            ? this.botChannelSecrets[connectionId]!
+            : null,
+        set: (connectionId, values) => this.askBotChannelSecret(connectionId, values),
+      },
+      legacyChannelSettings: {
+        read: (pluginId, fields) => {
+          if (!this.pluginSecretsLoaded) return null
+          const secrets = this.pluginSecrets[pluginId] ?? {}
+          const plain = this.plugins.storedValues(pluginId)
+          const out: Record<string, string> = {}
+          for (const field of fields) {
+            const value = field.type === 'secret' ? secrets[field.key] : plain[field.key]
+            if (typeof value === 'string' && value.trim() !== '') out[field.key] = value.trim()
+          }
+          return out
+        },
+        clear: async (pluginId, fields) => {
+          for (const field of fields) {
+            if (field.type !== 'secret' || !this.pluginSecrets[pluginId]?.[field.key]) continue
+            await this.askPluginSecret(pluginId, field.key, null)
+          }
+        },
+      },
       webhooks: {
         secret: (entryId) =>
           Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null,
@@ -4630,6 +4669,7 @@ export class AgentHost {
     pluginSecrets?: unknown,
     sealKey?: unknown,
     webhookSecrets?: unknown,
+    channelSecrets?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     // Left out when there are none.
@@ -4643,6 +4683,7 @@ export class AgentHost {
             ),
           )
         : {}
+    this.channelSecretsPushed(channelSecrets)
     const keys = parseMarketKeys(values)
     const signIns = oauth === undefined ? undefined : parseSignIns(oauth)
     if (!keys || signIns === null) {
@@ -5180,6 +5221,57 @@ export class AgentHost {
       this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value })
     })
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
+  }
+
+  /** Main's copy of the Bot channel credentials; left out when there are none. */
+  private channelSecretsPushed(raw: unknown): void {
+    const held: Record<string, Record<string, string>> = {}
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      for (const [id, values] of Object.entries(raw)) {
+        if (typeof values !== 'object' || values === null || Array.isArray(values)) continue
+        held[id] = Object.fromEntries(
+          Object.entries(values).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        )
+      }
+    }
+    const firstLoad = !this.botChannelSecretsLoaded
+    const changed = JSON.stringify(held) !== JSON.stringify(this.botChannelSecrets)
+    this.botChannelSecrets = held
+    this.botChannelSecretsLoaded = true
+    if (firstLoad || changed) void this.bots.syncChannels()
+  }
+
+  /** Keeps a Bot channel connection's credentials in main's or the daemon's key store, or clears them. */
+  private async askBotChannelSecret(
+    connectionId: string,
+    values: Readonly<Record<string, string>> | null,
+  ): Promise<void> {
+    const callId = this.nextBotChannelSecretCall++
+    const error = await new Promise<string | null>((resolve) => {
+      this.botChannelSecretCalls.set(callId, resolve)
+      this.options.send({
+        type: 'host:bot-channel-secret',
+        callId,
+        connectionId,
+        values: values ? { ...values } : null,
+      })
+    })
+    if (error !== null) throw new HostError('unavailable', error)
+    // The store pushes its whole contents after a change; until then the host uses what it asked for.
+    const next = { ...this.botChannelSecrets }
+    if (values) next[connectionId] = { ...values }
+    else delete next[connectionId]
+    this.botChannelSecrets = next
+  }
+
+  /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */
+  botChannelSecretResult(callId: number, error: string | null): void {
+    const resolve = this.botChannelSecretCalls.get(callId)
+    if (!resolve) return
+    this.botChannelSecretCalls.delete(callId)
+    resolve(error)
   }
 
   /** Keeps a webhook entry's secret in main's or the daemon's key store, or clears it. */
@@ -6187,6 +6279,9 @@ export class AgentHost {
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()
+    for (const resolve of this.botChannelSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.botChannelSecretCalls.clear()
     for (const resolve of this.botWebhookSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.botWebhookSecretCalls.clear()
@@ -7286,8 +7381,17 @@ export class AgentHost {
         this.bots.configureChannel(channelKey, config),
       'bots.channelBind': ({ botId, channelKey, binding }) =>
         this.bots.bindChannel(botId, channelKey, binding),
-      'bots.channelTest': ({ channelKey }) => this.bots.testChannel(channelKey),
-      'bots.channelPairStart': ({ channelKey }) => this.bots.startChannelPairing(channelKey),
+      'bots.channelTest': ({ channelKey, botId }) => this.bots.testChannel(channelKey, botId),
+      'bots.channelPairStart': ({ channelKey, botId }) =>
+        this.bots.startChannelPairing(channelKey, botId),
+      'bots.channelConnect': ({ botId, channelKey, credentials }) =>
+        this.bots.connectChannel(botId, channelKey, credentials),
+      'bots.channelDisconnect': ({ botId, channelKey }) =>
+        this.bots.disconnectChannel(botId, channelKey),
+      'bots.channelOwnerUnbind': async ({ botId, channelKey, ownerId }) => {
+        await this.bots.unbindChannelOwner(botId, channelKey, ownerId)
+        return { ok: true as const }
+      },
       'bots.webhookCreate': ({ botId, webhook }) => this.bots.createWebhook(botId, webhook),
       'bots.webhookUpdate': ({ botId, webhookId, changes }) =>
         this.bots.updateWebhook(botId, webhookId, changes),

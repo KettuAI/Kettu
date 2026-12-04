@@ -2,6 +2,7 @@
 // Advanced, each change applied as it is made.
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -16,14 +17,11 @@ import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
   type BotAvatar as BotAvatarSpec,
-  type BotChannelView,
   type BotChanges,
   type BotGrant,
-  type BotGrantLevel,
   type BotHostTarget,
   type BotView,
 } from '@shared/bots'
-import { pluginText } from '@shared/plugins'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
@@ -38,14 +36,8 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { toast } from '@renderer/components/ui/toast'
-import { openPlugin } from '@renderer/features/marketplace/plugin-hooks'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
-import {
-  DangerButton,
-  SetButton,
-  SettingSelect,
-  SettingSwitch,
-} from '@renderer/features/settings/controls'
+import { DangerButton, SetButton, SettingSelect } from '@renderer/features/settings/controls'
 import { EmptyRow, RowFrame, RowGroup, RowText } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
 import { storageBytes } from '@renderer/lib/format'
@@ -69,9 +61,16 @@ import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
-import { mergeGrants, summaryOf, useBotTargets, useSshServers } from './bot-page-model'
+import {
+  mergeGrants,
+  summaryOf,
+  useBotChannels,
+  useBotTargets,
+  useSshServers,
+} from './bot-page-model'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
+import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
 import { WebhookRows } from './webhook-entries'
 import './bot-pages.css'
 
@@ -152,7 +151,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
             <TabsContent value={page} key={page}>
               {page === 'profile' && <ProfilePage bot={bot} />}
               {page === 'grants' && <GrantsPage bot={bot} home={home} targets={targets} />}
-              {page === 'entries' && <EntriesPage bot={bot} home={home} />}
+              {page === 'entries' && <EntriesPage bot={bot} home={home} homeName={homeName} />}
               {page === 'advanced' && <AdvancedPage bot={bot} home={home} homeName={homeName} />}
             </TabsContent>
           </Tabs>
@@ -452,11 +451,16 @@ function GrantsPage({
 
 // ---------- Entries ----------
 
-const CHANNEL_LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
-type ChannelLevel = (typeof CHANNEL_LEVELS)[number]
-
-function EntriesPage({ bot, home }: { bot: BotView; home: string | null }) {
-  const { t, i18n } = useTranslation('bots')
+function EntriesPage({
+  bot,
+  home,
+  homeName,
+}: {
+  bot: BotView
+  home: string | null
+  homeName: string
+}) {
+  const { t } = useTranslation('bots')
   const scope = home === null ? LOCAL_SCOPE : hostScope(home)
   const handoffOn = scope.useSettingsStore((s) => s.settings.bots.allowAgentHandoff)
   const routinesById = useRoutinesStore((s) => s.byId)
@@ -464,14 +468,13 @@ function EntriesPage({ bot, home }: { bot: BotView; home: string | null }) {
     () => Object.values(routinesById).filter((r) => r.botId === bot.id),
     [routinesById, bot.id],
   )
-  const channels = useBotsStore((s) => s.channels)
-  const bindChannel = useBotsStore((s) => s.bindChannel)
+  const channels = useBotChannels(bot.id)
+  const [entry, setEntry] = useState<string | null>(null)
+  const back = useCallback(() => setEntry(null), [])
 
-  const bind = (channel: BotChannelView, binding: Parameters<typeof bindChannel>[2]) =>
-    bindChannel(bot.id, channel.channelKey, binding).catch((error: unknown) =>
-      toast(errorMessage(error), undefined, { tone: 'warning' }),
-    )
-
+  if (entry !== null) {
+    return <ChannelEntryPage bot={bot} channelKey={entry} homeName={homeName} onBack={back} />
+  }
   return (
     <>
       <Lede>{t('manage.entriesSub', { name: bot.name })}</Lede>
@@ -544,8 +547,8 @@ function EntriesPage({ bot, home }: { bot: BotView; home: string | null }) {
           <WebhookRows bot={bot} />
         </Group>
         <Group label={t('manage.channels')} note={t('manage.channelsNote')}>
-          <RowGroup>
-            {channels.length === 0 ? (
+          {channels.length === 0 ? (
+            <RowGroup>
               <div className="k-row">
                 <EmptyRow
                   title={t('manage.noChannels')}
@@ -562,58 +565,10 @@ function EntriesPage({ bot, home }: { bot: BotView; home: string | null }) {
                   }
                 />
               </div>
-            ) : (
-              channels.map((channel) => {
-                const name = pluginText(channel.title, channel.pluginTitle, i18n.language)
-                const binding = bot.channels?.[channel.channelKey]
-                const needsSetup = channel.missingRequiredSettings.length > 0
-                const state = needsSetup ? 'setup' : channel.state
-                const level: ChannelLevel = binding?.maxLevel ?? 'read'
-                return (
-                  <RowFrame
-                    key={channel.channelKey}
-                    text={
-                      <span className="kbm-channel">
-                        {channel.pluginIcon && (
-                          <img src={channel.pluginIcon} alt="" className="kbm-channel__icon" />
-                        )}
-                        <RowText name={name} description={t(`manage.channelState.${state}`)} />
-                      </span>
-                    }
-                  >
-                    {needsSetup ? (
-                      <SetButton
-                        onClick={() => {
-                          closeBotManage()
-                          openPlugin(channel.pluginId, 'plugins')
-                        }}
-                      >
-                        {t('manage.channelSetup')}
-                      </SetButton>
-                    ) : (
-                      <span className="kbm-pair">
-                        <SettingSelect
-                          label={t('manage.channelLevel', { name })}
-                          value={level}
-                          className="kbm-select"
-                          options={CHANNEL_LEVELS.map((value) => ({
-                            value,
-                            label: t(`manage.channelMax.${value}`),
-                          }))}
-                          onChange={(maxLevel) => void bind(channel, { maxLevel })}
-                        />
-                        <SettingSwitch
-                          label={t('manage.channelEnabled', { name })}
-                          checked={binding?.enabled === true}
-                          onChange={(enabled) => void bind(channel, { enabled })}
-                        />
-                      </span>
-                    )}
-                  </RowFrame>
-                )
-              })
-            )}
-          </RowGroup>
+            </RowGroup>
+          ) : (
+            <ChannelEntryRows bot={bot} homeName={homeName} onOpen={setEntry} />
+          )}
         </Group>
       </div>
     </>

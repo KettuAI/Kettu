@@ -2116,6 +2116,32 @@
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
       "expiredTitle": "{{bot}}’s work expired",
       "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired."
+    },
+    "channel": {
+      "notInstalled": "This channel plugin is not installed or is turned off.",
+      "needsUpdate": "This version of the plugin cannot give each Bot its own bot. Update the plugin, then connect.",
+      "sharedApp": "This channel is one app shared by every Bot; it takes no credentials of a Bot.",
+      "ownBotOnly": "Each Bot connects its own bot on this channel, in its Entries.",
+      "connectFirst": "Connect this Bot’s own bot first.",
+      "keysNotRead": "The key store has not been read yet. Try again in a moment.",
+      "testFailed": "The plugin could not connect with these credentials.",
+      "noTestResult": "The plugin did not return a test result.",
+      "noIdentity": "The plugin did not say which bot this is. Update the plugin.",
+      "duplicate": "This bot is already connected to {{name}}. One bot serves one Bot: make another bot for this one.",
+      "missingField": "{{field}} is required.",
+      "badField": "{{field}} is not valid.",
+      "reply": {
+        "pairInPrivate": "Send /pair in a private chat with me.",
+        "pair_none": "There is no pairing code right now. Make one in Kettu, in this Bot’s Entries.",
+        "pair_wrong": "That pairing code is not right. Check it in Kettu and try again.",
+        "pair_voided": "Too many wrong codes, so this pairing code no longer works. Make a new one in Kettu.",
+        "paired": "Paired. Messages from this account now count as yours for {{name}}.",
+        "pairedShared": "Paired. You can now talk to your Bots here.",
+        "notPaired": "This account is not paired yet. Get a 6-digit code in Kettu and send /pair <code>.",
+        "onlyOwner": "Only my owner can ask me.",
+        "newGone": "To start over, archive this chat in Kettu; the next message opens a new one.",
+        "whichBot": "Start your message with one of: {{handles}}"
+      }
     }
   }
 }

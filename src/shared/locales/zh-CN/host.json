@@ -2104,6 +2104,32 @@
       "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
       "expiredTitle": "{{bot}} 的活过期了",
       "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。"
+    },
+    "channel": {
+      "notInstalled": "这个渠道插件没装，或者关着。",
+      "needsUpdate": "这个版本的插件还不能给每个 Bot 连自己的机器人。更新插件后再连。",
+      "sharedApp": "这个渠道是所有 Bot 共用的一个应用，不用给 Bot 填凭据。",
+      "ownBotOnly": "这个渠道每个 Bot 连自己的机器人，在它的「入口」里连。",
+      "connectFirst": "先给这个 Bot 连上它自己的机器人。",
+      "keysNotRead": "还没读到钥匙串，稍后再试。",
+      "testFailed": "插件用这些凭据连不上。",
+      "noTestResult": "插件没有返回测试结果。",
+      "noIdentity": "插件没说这是哪个机器人，请更新插件。",
+      "duplicate": "这个机器人已经接在 {{name}} 上了。一个机器人只接一个 Bot，给这个 Bot 另建一个。",
+      "missingField": "要填 {{field}}。",
+      "badField": "{{field}} 不对。",
+      "reply": {
+        "pairInPrivate": "请在和我的私聊里发 /pair。",
+        "pair_none": "现在没有配对码。在 Kettu 里这个 Bot 的「入口」拿一个。",
+        "pair_wrong": "配对码不对。在 Kettu 里看一下再试。",
+        "pair_voided": "输错太多次，这个配对码已经作废。在 Kettu 里重新拿一个。",
+        "paired": "绑定好了。这个账号发的消息，{{name}} 都当作你说的。",
+        "pairedShared": "绑定好了，可以在这里叫你的 Bot 了。",
+        "notPaired": "这个账号还没绑定。在 Kettu 里拿一个 6 位码，发 /pair <码>。",
+        "onlyOwner": "只有主人能叫我。",
+        "newGone": "想从头开始，在 Kettu 里归档这段对话，下一条消息就开一段新的。",
+        "whichBot": "消息开头写上其中一个：{{handles}}"
+      }
     }
   }
 }

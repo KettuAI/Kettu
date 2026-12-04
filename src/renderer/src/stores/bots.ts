@@ -1,6 +1,7 @@
 // Renderer Zustand store for Kettu Bots: the Bots of this computer and of every host it connects
-// to, each kept with its home host, their work ledger, target host snapshots, this computer's
-// plugin Bot channels, custom avatar cache, and bots.* RPC wrappers.
+// to, each kept with its home host, their work ledger, target host snapshots, the plugin Bot
+// channels of this computer and of the hosts Bots live on, custom avatar cache, and bots.* RPC
+// wrappers.
 
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
@@ -10,6 +11,7 @@ import {
   grantsFromAuthorizedHosts,
 } from '@shared/bot-grants'
 import {
+  channelModeOf,
   effectiveAuthorizedHosts,
   isBotAvatarPalette,
   isBotLimits,
@@ -72,8 +74,8 @@ export function reconcileBotChannelGrace(
   const next: Record<string, BotChannelGraceEntry> = {}
   let changed = false
 
-  for (const ch of channels) {
-    const key = ch.channelKey
+  for (const ch of graceItems(channels)) {
+    const key = ch.key
     const existing = prev[key]
 
     if (ch.state === 'connected') {
@@ -87,9 +89,7 @@ export function reconcileBotChannelGrace(
     }
 
     const isTransientReconnect =
-      ch.config.enabled &&
-      ch.missingRequiredSettings.length === 0 &&
-      (ch.state === 'reconnecting' || ch.state === 'connecting')
+      ch.eligible && (ch.state === 'reconnecting' || ch.state === 'connecting')
 
     if (isTransientReconnect && existing) {
       if (existing.status === 'connected') {
@@ -116,6 +116,32 @@ export function reconcileBotChannelGrace(
   return next
 }
 
+/** The grace key of a Bot's own connection on a channel; a shared channel uses its own key. */
+export function botChannelGraceKey(channelKey: string, botId: string): string {
+  return `${channelKey}#${botId}`
+}
+
+/** What can be connected: each shared channel, and each Bot's own connection on the others. */
+function graceItems(
+  channels: readonly BotChannelView[],
+): { key: string; state: BotChannelView['state']; eligible: boolean }[] {
+  return channels.flatMap((ch) =>
+    channelModeOf(ch) === 'connections'
+      ? (ch.connections ?? []).map((conn) => ({
+          key: botChannelGraceKey(ch.channelKey, conn.botId),
+          state: conn.state,
+          eligible: conn.active,
+        }))
+      : [
+          {
+            key: ch.channelKey,
+            state: ch.state,
+            eligible: ch.config.enabled && ch.missingRequiredSettings.length === 0,
+          },
+        ],
+  )
+}
+
 /** Returns the earliest active grace deadline (ms), or null when no channel is in grace. */
 export function nextBotChannelGraceExpiry(grace: BotChannelGraceMap): number | null {
   let earliest: number | null = null
@@ -135,6 +161,8 @@ interface BotsStore {
   homes: Record<string, string | null>
   requestsById: Record<string, BotRequest>
   channels: BotChannelView[]
+  /** The channels of the other hosts Bots live on, by host id; this computer's are `channels`. */
+  remoteChannels: Record<string, BotChannelView[]>
   channelGrace: BotChannelGraceMap
   targets: BotHostTarget[]
   /** The home host `targets` was fetched from, null being this computer. */
@@ -198,8 +226,20 @@ interface BotsStore {
     channelKey: string,
     binding: Partial<BotChannelBinding>,
   ): Promise<BotView>
-  testChannel(channelKey: string): Promise<{ ok: boolean; label?: string; error?: string }>
-  startPairing(channelKey: string): Promise<BotPairingCode>
+  /** Tests a Bot's own connection on a channel, on the Bot's home host. */
+  testChannel(
+    channelKey: string,
+    botId?: string,
+  ): Promise<{ ok: boolean; label?: string; error?: string; conflict?: boolean }>
+  /** Makes a pairing code for a Bot's own connection, on the Bot's home host. */
+  startPairing(channelKey: string, botId?: string): Promise<BotPairingCode>
+  connectChannel(
+    botId: string,
+    channelKey: string,
+    credentials: Record<string, string>,
+  ): Promise<BotView>
+  disconnectChannel(botId: string, channelKey: string): Promise<BotView>
+  unbindChannelOwner(botId: string, channelKey: string, ownerId: string): Promise<void>
   /** Adds a webhook entry; its secret comes back only here. */
   createWebhook(
     botId: string,
@@ -234,7 +274,7 @@ interface BotsStore {
   receiveBot(bot: BotView, hostId?: string | null): void
   receiveRemoved(botId: string, hostId?: string | null): void
   receiveRequest(request: BotRequest, hostId?: string | null): void
-  receiveChannels(channels: BotChannelView[]): void
+  receiveChannels(channels: BotChannelView[], hostId?: string | null): void
   clearUnreadLocal(botId: string): void
 }
 
@@ -432,6 +472,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   homes: {},
   requestsById: {},
   channels: [],
+  remoteChannels: {},
   channelGrace: {},
   targets: [],
   targetsHome: null,
@@ -473,11 +514,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           ? { byId, homes, requestsById, loaded: true, error: null }
           : { byId, homes, requestsById }
       })
-      // Plugin channels are this computer's own settings.
-      if (hostId === null) {
-        const nextChannels = list.channels ?? []
-        applyChannelsUpdate(set, () => nextChannels)
-      }
+      const nextChannels = Array.isArray(list.channels) ? list.channels : []
+      if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
+      else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
     } catch (error) {
       if (hostId === null) set({ error: errorMessage(error), loaded: true })
     }
@@ -696,12 +735,32 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
-  async testChannel(channelKey) {
-    return host('bots.channelTest', { channelKey })
+  async testChannel(channelKey, botId) {
+    return botId
+      ? host('bots.channelTest', { channelKey, botId })
+      : host('bots.channelTest', { channelKey })
   },
 
-  async startPairing(channelKey) {
-    return host('bots.channelPairStart', { channelKey })
+  async startPairing(channelKey, botId) {
+    return botId
+      ? host('bots.channelPairStart', { channelKey, botId })
+      : host('bots.channelPairStart', { channelKey })
+  },
+
+  async connectChannel(botId, channelKey, credentials) {
+    const bot = await host('bots.channelConnect', { botId, channelKey, credentials })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async disconnectChannel(botId, channelKey) {
+    const bot = await host('bots.channelDisconnect', { botId, channelKey })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async unbindChannelOwner(botId, channelKey, ownerId) {
+    await host('bots.channelOwnerUnbind', { botId, channelKey, ownerId })
   },
 
   async createWebhook(botId, webhook) {
@@ -817,8 +876,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     }))
   },
 
-  receiveChannels(channels) {
-    applyChannelsUpdate(set, () => channels)
+  receiveChannels(channels, hostId = null) {
+    if (hostId === null) applyChannelsUpdate(set, () => channels)
+    else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: channels } }))
   },
 
   clearUnreadLocal(botId) {

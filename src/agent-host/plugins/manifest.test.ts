@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseManifest } from './manifest'
+import { botChannelMode } from '@shared/plugin-bot-channels'
+import { parseBotChannels, parseManifest } from './manifest'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const manifest = (fields: Record<string, unknown>): string =>
@@ -629,5 +630,57 @@ describe('mention sources and kinds of link', () => {
     ],
   ])('refuses %s', (_, text) => {
     expect(() => read(text)).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
+  })
+})
+
+describe('Bot channels with a connection per Bot', () => {
+  const channel = (connection: unknown) =>
+    parseBotChannels(
+      [
+        {
+          id: 'telegram',
+          title: { en: 'Telegram' },
+          capabilities: { direct: true, pairing: true },
+          connection,
+        },
+      ],
+      'botChannels',
+      [],
+    )[0]!
+
+  it('reads the credential fields and whose ids the owners are', () => {
+    const decl = channel({
+      noun: { en: 'bot', 'zh-CN': '机器人' },
+      fields: [{ key: 'botToken', type: 'secret', title: 'Bot token', required: true }],
+      ownerIdentity: 'platform',
+    })
+    expect(decl.connection).toEqual({
+      noun: { en: 'bot', 'zh-CN': '机器人' },
+      fields: [{ key: 'botToken', type: 'secret', title: 'Bot token', required: true }],
+      ownerIdentity: 'platform',
+    })
+    expect(botChannelMode(decl)).toBe('connections')
+  })
+
+  it.each([
+    ['no fields', { fields: [], ownerIdentity: 'platform' }],
+    [
+      'a switch as a credential',
+      { fields: [{ key: 'on', type: 'boolean', title: 'On' }], ownerIdentity: 'connection' },
+    ],
+    [
+      'an unknown owner identity',
+      { fields: [{ key: 'k', type: 'secret', title: 'K' }], ownerIdentity: 'everyone' },
+    ],
+  ])('refuses %s', (_, connection) => {
+    expect(() => channel(connection)).toThrow()
+  })
+
+  it('tells shared apps and older chat channels apart', () => {
+    const decl = (capabilities: Record<string, boolean>) =>
+      parseBotChannels([{ id: 'x', title: 'X', capabilities }], 'botChannels', [])[0]!
+    expect(botChannelMode(decl({ sharedApp: true, direct: true }))).toBe('shared')
+    expect(botChannelMode(decl({ direct: false, pairing: false, scopes: true }))).toBe('shared')
+    expect(botChannelMode(decl({ direct: true, pairing: true }))).toBe('legacy')
   })
 })
