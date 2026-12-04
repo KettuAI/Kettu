@@ -6230,11 +6230,6 @@ li[data-row-exit='dust'] > * {
   background: var(--control-on-tint);
   color: var(--control-on);
 }
-@media (prefers-reduced-motion: reduce) {
-  :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play) {
-    transition: none;
-  }
-}
 :is(.kettu-settings, .kettu-sd) .k-subrows {
   margin: 0 -12px -10px -16px;
 }
@@ -7989,6 +7984,7 @@ li[data-row-exit='dust'] > * {
   .kettu-settings-scrim,
   .kettu-settings.ui-as,
   :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+  :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play),
   .kettu-sd .kettu-sd__output-toggle > svg {
     transition: none;
   }
@@ -8006,6 +8002,9 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] .kettu-settings-scrim,
 :root[data-reduce-motion='always'] .kettu-settings.ui-as,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+:root[data-reduce-motion='always']
+  :is(.kettu-settings, .kettu-sd)
+  :is(.k-sound-timing, .k-sound-select, .k-sound-play),
 :root[data-reduce-motion='always'] .kettu-sd .kettu-sd__output-toggle > svg,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-ss-switch::after,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-provider__head > svg,
