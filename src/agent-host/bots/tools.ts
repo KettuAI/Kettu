@@ -534,16 +534,12 @@ export const BOT_TOOLS: Tool[] = [
     name: DELETE_BOT,
     title: 'Delete a Bot',
     description:
-      'Proposes deleting a Bot on this Home Host when the user asks. By default, historical ' +
-      `work sessions are preserved as regular sessions (keepSessions: true). ${WAITS}`,
+      'Proposes permanently deleting a Bot and all of its main and work sessions on this Home Host ' +
+      `when the user asks. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
         bot: { type: 'string', description: 'Bot id or @handle to delete.' },
-        keepSessions: {
-          type: 'boolean',
-          description: 'Keep historical work sessions as normal sessions (default true).',
-        },
       },
       required: ['bot'],
       additionalProperties: false,
@@ -594,7 +590,7 @@ export interface BotToolsDeps {
   findByHandle(handle: string): BotView | null
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
-  delete(botId: string, keepSessions: boolean): Promise<void>
+  delete(botId: string): Promise<void>
   inspectTargetAccess?(params: {
     botId: string
     sessionId: string
@@ -755,7 +751,7 @@ function legacyCardFields(
   }
 }
 
-function toCardFields(view: BotView, keepSessions?: boolean): BotCardFields {
+function toCardFields(view: BotView): BotCardFields {
   return {
     name: view.name,
     handle: view.handle,
@@ -767,7 +763,6 @@ function toCardFields(view: BotView, keepSessions?: boolean): BotCardFields {
     ...legacyCardFields(view.grants),
     limits: view.limits,
     roleMarkdown: view.roleMarkdown,
-    ...(keepSessions !== undefined ? { keepSessions } : {}),
   }
 }
 
@@ -1634,21 +1629,16 @@ export class BotTools {
 
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const existing = await this.resolveBot(o.bot)
-    if (o.keepSessions !== undefined && typeof o.keepSessions !== 'boolean') {
-      throw new Refusal('keepSessions must be a boolean (true or false).')
-    }
-    const keepSessions = o.keepSessions !== false
     const sessions = this.deps.countSessions(existing.id)
-    const fields = toCardFields(existing, keepSessions)
-    return this.runCard(caller, `delete:${existing.id}:${keepSessions}`, {
+    const fields = toCardFields(existing)
+    return this.runCard(caller, `delete:${existing.id}`, {
       ask: { action: 'delete', botId: existing.id, bot: fields, before: null, sessions },
-      apply: async (answer) => {
-        const finalKeep = answer.keepSessions ?? keepSessions
-        await this.deps.delete(existing.id, finalKeep)
+      apply: async () => {
+        await this.deps.delete(existing.id)
         return {
           botId: existing.id,
-          text: `Deleted Bot "${existing.name}" (@${existing.handle}). Historical sessions were ${finalKeep ? 'kept as regular sessions' : 'removed'}.`,
-          data: { botId: existing.id, keepSessions: finalKeep },
+          text: `Deleted Bot "${existing.name}" (@${existing.handle}) and removed its sessions.`,
+          data: { botId: existing.id },
         }
       },
     })

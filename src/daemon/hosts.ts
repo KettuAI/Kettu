@@ -73,6 +73,7 @@ import { processControl, stopTrees, type ProcessId } from '../agent-host/process
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import {
   checkRemoteBotFolder,
+  deleteRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
 } from '../main/bot-remote-dispatch'
@@ -1501,6 +1502,12 @@ export class Hosts {
           subSessions: true,
         })
         return { ok: true, data: null }
+      }
+      if (call.kind === 'delete_session') {
+        return await deleteRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'read_session_reply') {
         const snap = (await this.hostPool.call(call.hostId, 'sessions.snapshot', {

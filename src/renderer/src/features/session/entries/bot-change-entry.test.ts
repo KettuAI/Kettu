@@ -290,4 +290,27 @@ describe('BotChangeEntry create proposal card (#3905)', () => {
     expect(html).toContain('Created Docs Edited')
     expect(html).toContain('Open Bot')
   })
+
+  it('renders delete proposal without a keep-sessions checkbox and sends keepSessions=false on confirm', () => {
+    const html = renderEntry(
+      makeCreateEntry({
+        id: 'change-del-1',
+        action: 'delete',
+        botId: 'bot-docs-1',
+        proposer: undefined,
+        sessions: 2,
+      }),
+    )
+    expect(html).not.toContain('type="checkbox"')
+    expect(html).toContain(
+      '2 historical sessions owned by this Bot will also be permanently deleted.',
+    )
+    state.capturedOnDecision?.({ allow: true })
+    expect(state.hostRpc).toHaveBeenCalledWith('bots.answerChange', {
+      sessionId: 'main-dev',
+      entryId: 'change-del-1',
+      decision: 'confirm',
+      keepSessions: false,
+    })
+  })
 })

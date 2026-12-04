@@ -1987,6 +1987,7 @@ export interface HostContract {
   'bots.show': { params: { botId: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
+  /** Deletes a Bot along with all of its main and work sessions (`keepSessions` is accepted for legacy clients and ignored). */
   'bots.delete': { params: { botId: string; keepSessions?: boolean }; result: void }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
   'bots.sendMain': {
@@ -2623,6 +2624,11 @@ export interface HostContract {
   'sessions.copyBotWork': {
     params: { sessionId: string }
     result: { session: SessionSummary }
+  }
+  /** Permanently deletes a local Bot work session without bypassing user read-only guards for regular callers. */
+  'sessions.deleteBotWork': {
+    params: { sessionId: string }
+    result: void
   }
   // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
   'sessions.dispatchRemote': {
@@ -3563,6 +3569,7 @@ export const HOST_METHODS = [
   'sessions.toolRename',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
+  'sessions.deleteBotWork',
   'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',

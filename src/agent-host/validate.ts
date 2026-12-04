@@ -3554,6 +3554,7 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
     'sessions.copyBotWork': session,
+    'sessions.deleteBotWork': session,
     'sessions.dispatchRemote': (params) => {
       const o = fields(params)
       const originSessionId = string(o, 'originSessionId', ID_CHARS)

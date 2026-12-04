@@ -134,8 +134,8 @@ function makeFakeSessionBridge() {
     cause?: string
   }> = []
   const refreshReleases: string[] = []
-  const detachedBots: string[] = []
   const deletedBots: string[] = []
+  const reboundHomes: Array<{ botId: string; hostId: string }> = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
     sessionId: string
@@ -206,19 +206,20 @@ function makeFakeSessionBridge() {
       deleted.push(sessionId)
       mainSessions.delete(sessionId)
     }),
-    detachBotSessions: vi.fn(async (botId) => {
-      detachedBots.push(botId)
-      let mainKept = 0
-      for (const [sid, meta] of [...mainSessions.entries()]) {
-        if (meta.botId !== botId) continue
-        if (meta.nonEmpty) mainKept++
-        else deleted.push(sid)
-        mainSessions.delete(sid)
-      }
-      return (workCount.get(botId) ?? 0) + mainKept
-    }),
     deleteBotSessions: vi.fn(async (botId) => {
       deletedBots.push(botId)
+      const removed: string[] = []
+      for (const [sid, meta] of [...mainSessions.entries()]) {
+        if (meta.botId === botId) {
+          mainSessions.delete(sid)
+          deleted.push(sid)
+          removed.push(sid)
+        }
+      }
+      return removed
+    }),
+    rebindBotSessionsHome: vi.fn(async (botId, hostId) => {
+      reboundHomes.push({ botId, hostId })
       const removed: string[] = []
       for (const [sid, meta] of [...mainSessions.entries()]) {
         if (meta.botId === botId) {
@@ -275,8 +276,8 @@ function makeFakeSessionBridge() {
     dirtyMainSessions,
     notices,
     refreshReleases,
-    detachedBots,
     deletedBots,
+    reboundHomes,
     createdMainTitles,
     handoffs,
     repliesBySession,
@@ -516,10 +517,20 @@ describe('BotManager & BotTools', () => {
     const arch = await manager.archiveDone(bot.id)
     expect(arch.archived).toBe(2)
 
-    // 9. Deleting a Bot defaults to keeping historical work sessions as regular sessions.
-    await manager.delete(bot.id, true)
-    expect(sessions.detachedBots).toContain(bot.id)
-    expect(sessions.deleted).toHaveLength(0)
+    // 9. Deleting a Bot permanently removes all of its owned local and remote sessions instead of converting them.
+    const r2SessionId = work.find((w) => w.id === r2.id)!.sessionId!
+    const remoteSessionId = (await manager.workOf(bot.id)).find(
+      (w) => w.id === rOffline.id,
+    )!.sessionId!
+    await manager.delete(bot.id)
+    expect(sessions.deletedBots).toContain(bot.id)
+    expect(sessions.deleted).toContain(r1.sessionId)
+    expect(sessions.deleted).toContain(r2SessionId)
+    expect(remoteCalls).toContainEqual({
+      kind: 'delete_session',
+      hostId: 'host-linux',
+      sessionId: remoteSessionId,
+    })
   })
 
   it('受控 MCP 工具 create_bot / update_bot / delete_bot 强制弹出确认卡片且单次限提议 1 个', async () => {
@@ -550,7 +561,7 @@ describe('BotManager & BotTools', () => {
       },
       create: (d) => manager.create(d),
       update: (id, c) => manager.update(id, c),
-      delete: (id, keep) => manager.delete(id, keep),
+      delete: (id) => manager.delete(id),
       workOf: (id) => manager.workOf(id),
       handoff: (p) => manager.handoff(p),
       countSessions: (id) => manager.countSessions(id),
@@ -608,12 +619,12 @@ describe('BotManager & BotTools', () => {
     })
     expect(deniedHandoff.isError).toBe(true)
 
-    // delete_bot defaults keepSessions=true and removes the Bot upon confirmation.
+    // delete_bot proposes permanent deletion without a keepSessions toggle and removes the Bot upon confirmation.
     const delPromise = tools.call(caller, DELETE_BOT, { bot: 'reviewer' })
     await new Promise((r) => setTimeout(r, 0))
     expect(asks.at(-1)?.action).toBe('delete')
-    expect(asks.at(-1)?.bot.keepSessions).toBe(true)
-    pendingResolve!({ decision: 'confirm', keepSessions: true })
+    expect(asks.at(-1)?.bot.keepSessions).toBeUndefined()
+    pendingResolve!({ decision: 'confirm' })
     const delRes = await delPromise
     expect(delRes.isError).toBeUndefined()
     expect(manager.findByHandle('reviewer')).toBeNull()
@@ -650,7 +661,7 @@ describe('BotManager & BotTools', () => {
     expect(await memory.list(scope)).toHaveLength(0)
   })
 
-  it('tracks non-empty main threads across resetMain, delete(keepSessions=true/false), and countSessions (#3116)', async () => {
+  it('tracks non-empty main threads across resetMain and countSessions, and removes all sessions on delete', async () => {
     const bot = await manager.create({
       name: 'Release Lead',
       handle: 'rel',
@@ -685,7 +696,8 @@ describe('BotManager & BotTools', () => {
 
     // Starting a second main thread + dispatching a local work session counts all 3.
     const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
-    await manager.dispatch({
+    // Deleting a Bot permanently removes active main, reset-archived main, and work sessions.
+    const workReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
@@ -694,26 +706,39 @@ describe('BotManager & BotTools', () => {
     })
     expect(manager.countSessions(bot.id)).toBe(3)
 
-    // Deleting with keepSessions=true delegates detaching without force-archiving active main first.
-    const archivedBeforeDelete = [...sessions.archived]
-    await manager.delete(bot.id, true)
-    expect(sessions.archived).toEqual(archivedBeforeDelete)
-    expect(sessions.archived).not.toContain(second.sessionId)
-    expect(sessions.detachedBots).toContain(bot.id)
+    await manager.delete(bot.id)
+    expect(sessions.deletedBots).toContain(bot.id)
+    expect(sessions.deleted).toContain(first.sessionId)
+    expect(sessions.deleted).toContain(second.sessionId)
+    expect(sessions.deleted).toContain(workReq.sessionId)
 
-    // Deleting another Bot with keepSessions=false removes both current and reset-archived main sessions.
+    // Deleting a Bot with remote work sessions sends delete_session to the remote host.
+    remoteTargets[0]!.online = true
     const bot2 = await manager.create({
       name: 'Temp Bot',
       handle: 'temp',
       agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'write' }],
     })
     const m1 = await manager.sendMain({ botId: bot2.id, text: 'First main turn' })
     await manager.resetMain(bot2.id)
     const m2 = await manager.sendMain({ botId: bot2.id, text: 'Second main turn' })
-    await manager.delete(bot2.id, false)
+    const remoteReq = await manager.dispatch({
+      botId: bot2.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Remote check',
+      prompt: 'Inspect remote logs',
+    })
+    await manager.delete(bot2.id)
     expect(sessions.deletedBots).toContain(bot2.id)
     expect(sessions.deleted).toContain(m1.sessionId)
     expect(sessions.deleted).toContain(m2.sessionId)
+    expect(remoteCalls).toContainEqual({
+      kind: 'delete_session',
+      hostId: 'host-linux',
+      sessionId: remoteReq.sessionId,
+    })
   })
 
   it('migrates legacy targets to grants and enforces grants on dispatch, preamble and external routing', async () => {
@@ -2199,7 +2224,7 @@ describe('BotManager & BotTools', () => {
         },
         create: (d) => isolatedMgr.create(d),
         update: (id, c) => isolatedMgr.update(id, c),
-        delete: (id, keep) => isolatedMgr.delete(id, keep),
+        delete: (id) => isolatedMgr.delete(id),
         inspectTargetAccess: (p) => isolatedMgr.inspectTargetAccess(p),
         applyTargetAccessGrant: (p) => isolatedMgr.applyTargetAccessGrant(p),
         workOf: (id) => isolatedMgr.workOf(id),
@@ -2458,7 +2483,7 @@ describe('BotManager & BotTools', () => {
       findByHandle: () => null,
       create: (d) => manager.create(d),
       update: (id, c) => manager.update(id, c),
-      delete: (id, keep) => manager.delete(id, keep),
+      delete: (id) => manager.delete(id),
       workOf: (id) => manager.workOf(id),
       readWorkReply: (botId, requestId) => manager.readRequestReply(botId, requestId),
       handoff: (p) => manager.handoff(p),

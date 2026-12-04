@@ -925,6 +925,7 @@ export type BotRemoteCall =
   | { kind: 'check_folder'; hostId: string; path: string }
   | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
+  | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }

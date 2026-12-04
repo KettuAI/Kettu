@@ -1366,7 +1366,7 @@ export class AgentHost {
       },
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
-      delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
+      delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
@@ -2897,15 +2897,30 @@ export class AgentHost {
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
-        deleteSession: (sessionId) => this.sessions.delete(sessionId),
+        deleteSession: async (sessionId) => {
+          await this.sessions.delete(sessionId)
+          this.options.send({ type: 'host:media-revoke', sessionId })
+        },
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
         deliverReport: (sessionId, text, from) =>
           this.sessions.deliverBotReport(sessionId, text, from),
-        detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
-        deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
+        deleteBotSessions: async (botId) => {
+          const deleted = await this.sessions.deleteBotSessions(botId)
+          for (const sessionId of deleted) {
+            this.options.send({ type: 'host:media-revoke', sessionId })
+          }
+          return deleted
+        },
+        rebindBotSessionsHome: async (botId, hostId) => {
+          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
+          for (const sessionId of deleted) {
+            this.options.send({ type: 'host:media-revoke', sessionId })
+          }
+          return deleted
+        },
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
@@ -7053,6 +7068,10 @@ export class AgentHost {
       'sessions.copyBotWork': async ({ sessionId }) => ({
         session: await sessions.copyBotWorkSession(sessionId),
       }),
+      'sessions.deleteBotWork': async ({ sessionId }) => {
+        await sessions.deleteBotWorkSession(sessionId)
+        this.options.send({ type: 'host:media-revoke', sessionId })
+      },
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
@@ -7166,7 +7185,7 @@ export class AgentHost {
       'bots.show': ({ botId }, { portId }) => this.bots.show(botId, portId),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
-      'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
+      'bots.delete': ({ botId }) => this.bots.delete(botId),
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
       'bots.sendMain': (params) => this.bots.sendMain(params),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
