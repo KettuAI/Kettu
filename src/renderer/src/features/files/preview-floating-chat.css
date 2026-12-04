@@ -1,0 +1,670 @@
+/* Fullscreen preview floating chat overlay and code/diff selection toolbar.
+   Every color derives from tokens.css so light and dark themes remain native and accessible. */
+
+/* ===== Floating Selection Action Toolbar (Ask Agent / Quote to chat) ===== */
+.kfc-sel-pop {
+  position: absolute;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--toast);
+  color: var(--toast-foreground);
+  box-shadow: var(--elevation-toast);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.2;
+  animation: kfc-pop-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kfc-sel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--toast-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+
+.kfc-sel-btn:hover {
+  background: color-mix(in srgb, var(--toast-foreground) 12%, transparent);
+}
+
+.kfc-sel-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.kfc-sel-btn--primary {
+  background: var(--control-on);
+  color: var(--on-fill);
+}
+
+.kfc-sel-btn--primary:hover {
+  background: color-mix(in srgb, var(--control-on) 88%, var(--on-fill));
+}
+
+.kfc-sel-kbd {
+  font: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.72;
+}
+
+/* ===== Shared Frosted-Glass Floating Surface ===== */
+.kfc-capsule,
+.kfc-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  z-index: 40;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: var(--hairline) solid var(--border-default);
+  box-shadow: var(--elevation-dialog);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overflow: hidden;
+  animation: kfc-float-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ===== State 1: Collapsed Bottom-Center Capsule ===== */
+.kfc-capsule {
+  width: min(560px, calc(100% - 32px));
+  border-radius: 18px;
+}
+
+.kfc-capsule__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 14px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-subtle) 65%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.kfc-capsule__summary {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kfc-capsule__expand-link {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--control-on);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kfc-capsule__expand-link:hover {
+  background: var(--control-on-tint);
+}
+
+.kfc-capsule__expand-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.kfc-capsule__body {
+  padding: 7px 8px 7px 12px;
+}
+
+.kfc-capsule__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+/* ===== State 2: Expanded Compact Floating Chat Panel ===== */
+.kfc-panel {
+  width: min(620px, calc(100% - 32px));
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  max-height: min(640px, 76%);
+}
+
+.kfc-resize {
+  position: relative;
+  flex: none;
+  height: 10px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.kfc-resize::before {
+  content: '';
+  width: 34px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.45;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kfc-resize:hover::before,
+.kfc-resize[data-dragging]::before {
+  opacity: 0.9;
+}
+
+.kfc-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 10px 8px 12px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.kfc-head__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 0%;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.kfc-head__title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kfc-head__badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.kfc-head__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.kfc-head__minimize {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kfc-head__minimize:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kfc-head__minimize:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.kfc-icon-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kfc-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kfc-icon-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* ===== Expanded Panel Conversation Stream ===== */
+.kfc-msgs {
+  flex: 1 1 0%;
+  min-height: 84px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.kfc-empty {
+  margin: auto 0;
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.kfc-msg--user {
+  align-self: flex-end;
+  max-width: 84%;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: var(--hairline) solid var(--border-subtle);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.kfc-msg--agent {
+  align-self: stretch;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.kfc-msg--agent p:first-child {
+  margin-top: 0;
+}
+
+.kfc-msg--agent p:last-child {
+  margin-bottom: 0;
+}
+
+.kfc-msg--tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.kfc-msg--tool-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kfc-msg--notice {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kfc-msg--notice[data-severity='error'] {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kfc-running-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.kfc-attn-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--warning-tint);
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.kfc-attn-bar__btn {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-default);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.kfc-attn-bar__btn:hover {
+  background: var(--bg-hover);
+}
+
+/* ===== Composer Footer & Context Chips ===== */
+.kfc-input-box {
+  flex: none;
+  padding: 8px 10px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-app) 96%, transparent);
+}
+
+.kfc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.kfc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 5px 0 7px;
+  border-radius: 5px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.kfc-chip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kfc-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+
+.kfc-chip__remove:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+  opacity: 1;
+}
+
+.kfc-chip__remove:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.kfc-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.kfc-textarea {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 28px;
+  max-height: 108px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  resize: none;
+  outline: none;
+}
+
+.kfc-textarea::placeholder {
+  color: var(--text-placeholder);
+}
+
+.kfc-textarea:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.kfc-send,
+.kfc-stop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--text-primary);
+  color: var(--bg-surface);
+  cursor: pointer;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kfc-send:hover:not(:disabled),
+.kfc-stop:hover {
+  opacity: 0.88;
+}
+
+.kfc-send:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.kfc-send:focus-visible,
+.kfc-stop:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.kfc-stop__mark {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.kfc-feedback {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-tertiary);
+}
+
+.kfc-feedback[data-tone='error'] {
+  color: var(--danger);
+}
+
+/* ===== State 3: Minimized Bottom-Right Corner Button ===== */
+.kfc-corner {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: var(--hairline) solid var(--border-default);
+  box-shadow: var(--elevation-popover);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+  animation: kfc-float-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kfc-corner:hover {
+  background: var(--bg-surface);
+}
+
+.kfc-corner:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.kfc-corner__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== Anti-Occlusion Bottom Padding for Fullscreen Code & Diff Scrollers ===== */
+.kp-pane[data-floating-chat='collapsed'] [data-diff-scroller] {
+  padding-bottom: 116px;
+}
+
+.kp-pane[data-floating-chat='collapsed'] .cm-content,
+.kp-pane[data-floating-chat='collapsed'] .kd-prose {
+  padding-bottom: 116px;
+}
+
+.kp-pane[data-floating-chat='expanded'] [data-diff-scroller] {
+  padding-bottom: 420px;
+}
+
+.kp-pane[data-floating-chat='expanded'] .cm-content,
+.kp-pane[data-floating-chat='expanded'] .kd-prose {
+  padding-bottom: 420px;
+}
+
+.kp-pane[data-floating-chat='hidden'] [data-diff-scroller] {
+  padding-bottom: 64px;
+}
+
+.kp-pane[data-floating-chat='hidden'] .cm-content,
+.kp-pane[data-floating-chat='hidden'] .kd-prose {
+  padding-bottom: 64px;
+}
+
+/* ===== Compositor-Only Entrance Transitions ===== */
+@keyframes kfc-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kfc-float-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+.kfc-corner {
+  animation-name: kfc-corner-in;
+}
+
+@keyframes kfc-corner-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kfc-sel-pop,
+  .kfc-capsule,
+  .kfc-panel,
+  .kfc-corner {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion='on'] .kfc-sel-pop,
+:root[data-reduce-motion='on'] .kfc-capsule,
+:root[data-reduce-motion='on'] .kfc-panel,
+:root[data-reduce-motion='on'] .kfc-corner {
+  animation: none;
+}

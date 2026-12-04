@@ -12,10 +12,15 @@ const BESIDE = { preview: true, fromPanel: true }
 /** What the panel's selected file or diff tab shows. */
 export default function DocPane({ projectPath, panel }: { projectPath: string; panel: string }) {
   const tab = useViewStore((s) => shownDoc(s, panel))
-  const fileRoot = tab?.kind === 'file' && tab.root && tab.root !== projectPath ? tab.root : null
+  const extraRoot =
+    tab?.kind === 'file' && tab.root && tab.root !== projectPath
+      ? tab.root
+      : tab?.kind === 'diff' && tab.repoPath && tab.repoPath !== projectPath
+        ? tab.repoPath
+        : null
   // The shown file or change is read again after each change on disk, as the tree is.
   useEffect(() => watchFiles(projectPath), [projectPath])
-  useEffect(() => (fileRoot ? watchFiles(fileRoot) : undefined), [fileRoot])
+  useEffect(() => (extraRoot ? watchFiles(extraRoot) : undefined), [extraRoot])
   if (tab?.kind === 'file') {
     return <FileDoc key={tab.id} projectPath={projectPath} panel={panel} tab={tab} />
   }

@@ -1003,11 +1003,14 @@ export function refreshFiles(projectPath: string): void {
     if (fileTab)
       shown.set(`${projectPath}\0${docKey(fileTab)}`, { owner: projectPath, tab: fileTab })
   }
-  // Also refresh file tabs opened from this root inside another panel of a multi-folder project.
+  // Also refresh file and diff tabs opened from this root inside another panel of a multi-folder project.
   for (const [panel, owner] of panelProjects) {
     if (owner === projectPath) continue
     const tab = shownDoc(view, panel)
-    if (tab?.kind === 'file' && tab.root === projectPath) {
+    if (
+      (tab?.kind === 'file' && tab.root === projectPath) ||
+      (tab?.kind === 'diff' && tab.repoPath === projectPath)
+    ) {
       shown.set(`${owner}\0${docKey(tab)}`, { owner, tab })
     }
     const fileTab = shownFileTab(view, panel)

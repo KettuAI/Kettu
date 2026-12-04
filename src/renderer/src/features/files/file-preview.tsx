@@ -100,10 +100,12 @@ import {
   useFileReviewsStore,
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
+import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
+import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
@@ -112,6 +114,7 @@ import { resolveFilePath } from './file-location'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
 import { nameOf } from './paths'
+import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 import type { DocumentFailure } from './document-failure'
 
 const CodeEditor = lazy(() => import('./code-editor'))
@@ -169,9 +172,11 @@ export function FilePreview({
   const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
+  const floatingChat = usePreviewFloatingChat()
   const page =
     useHtmlPreview(sessionId, projectPath) && !file.agent && !file.root && isHtmlFile(relPath)
   const root = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const selected = useSelectedLines(root, projectPath, file, source)
   const allReviews = useFileReviews(panel)
   const hoveredReviewId = useFileReviewsStore((s) => s.hovered)
@@ -189,6 +194,112 @@ export function FilePreview({
     at: AnchorBox
   } | null>(null)
   const activeDraftPop = draftPop?.path === file.path ? draftPop : null
+  const isCodeSelectionTrackable =
+    floatingChat.active &&
+    !!floatingChat.sessionId &&
+    !file.agent &&
+    file.content?.kind === 'text' &&
+    !rendered(file, source) &&
+    !activeDraftPop
+  const [codeToolbar, setCodeToolbar] = useState<{
+    passage: FilePassage
+    rect: AnchorRect
+  } | null>(null)
+  const activeCodeToolbar = isCodeSelectionTrackable ? codeToolbar : null
+
+  // Track text selections in the code editor during fullscreen preview to float Ask Agent / Quote.
+  useEffect(() => {
+    if (!isCodeSelectionTrackable) return
+    const container = root.current
+    if (!container) return
+    let frame = 0
+    let dragging = false
+
+    const read = () => {
+      if (dragging || document.activeElement?.closest('.cm-panel')) {
+        setCodeToolbar(null)
+        return
+      }
+      const passage = passageIn(container, projectPath, file, source)
+      if (!passage) {
+        setCodeToolbar(null)
+        return
+      }
+      const rect = measureCodeSelectionRect(container)
+      setCodeToolbar(rect ? { passage, rect } : null)
+    }
+
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(read)
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null
+      if (target instanceof HTMLElement && target.closest('[data-preview-selection-toolbar]')) {
+        return
+      }
+      if (target && bodyRef.current?.contains(target)) {
+        dragging = true
+        setCodeToolbar(null)
+      }
+    }
+
+    const onPointerUp = () => {
+      if (!dragging) return
+      dragging = false
+      schedule()
+    }
+
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      setCodeToolbar((current) => {
+        if (!current) return null
+        event.preventDefault()
+        return null
+      })
+    }
+
+    const onSelectionChange = () => {
+      if (dragging) return
+      const passage = passageIn(container, projectPath, file, source)
+      if (!passage) setCodeToolbar(null)
+    }
+
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerUp)
+    container.addEventListener('keyup', schedule)
+    container.addEventListener('scroll', schedule, true)
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerUp)
+      container.removeEventListener('keyup', schedule)
+      container.removeEventListener('scroll', schedule, true)
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('selectionchange', onSelectionChange)
+    }
+  }, [isCodeSelectionTrackable, projectPath, file, source])
+
+  const attachPassageToFloatingChat = (passage: FilePassage | null, expand: boolean): void => {
+    if (!floatingChat.active || !floatingChat.sessionId) return
+    const { limitReached } = addPreviewChatContext(
+      floatingChat.sessionId,
+      {
+        path: displayPath,
+        name: nameOf(displayPath),
+        kind: 'file',
+        lines: passage?.lines ?? null,
+        text: passage?.text ?? '',
+        prose: passage?.prose,
+      },
+      { panel: floatingChat.panel, expand, focus: true },
+    )
+    if (limitReached) toast(t('floatingChat.contextLimit'))
+    setCodeToolbar(null)
+  }
   const largeHtmlKey = `${projectPath}\0${file.path}`
   const [dismissedLargeHtml, setDismissedLargeHtml] = useState<ReadonlySet<string>>(() => new Set())
   const showLargeHtmlBanner =
@@ -258,9 +369,16 @@ export function FilePreview({
     setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
   }
   // With a passage selected, only that passage goes, not the whole file.
+  const canReference =
+    (!!composerTarget || (floatingChat.active && !!floatingChat.sessionId)) && !file.agent
   const mention = (): void => {
-    if (!composerTarget) return
+    if (!canReference) return
     const passage = passageIn(root.current, projectPath, file, source)
+    if (floatingChat.active && floatingChat.sessionId) {
+      attachPassageToFloatingChat(passage, false)
+      return
+    }
+    if (!composerTarget) return
     const missed = passage
       ? quoteInComposer(composerTarget, fileQuote(displayPath, passage))
       : mentionPaths(composerTarget, fileRoot, [
@@ -290,7 +408,7 @@ export function FilePreview({
         if (key === 's') {
           event.preventDefault()
           void saveFile(projectPath, file.path)
-        } else if (key === 'l' && composerTarget && !file.agent) {
+        } else if (key === 'l' && canReference) {
           event.preventDefault()
           mention()
         }
@@ -359,7 +477,7 @@ export function FilePreview({
                 <PaneIcon icon={Comment01Icon} />
               </PanelButton>
             )}
-            {composerTarget && !file.agent && (
+            {canReference && (
               <PanelButton label={referenceLabel} onClick={mention}>
                 <PaneIcon icon={MessageAdd01Icon} />
               </PanelButton>
@@ -425,7 +543,7 @@ export function FilePreview({
       {showLargeHtmlBanner && file.content?.kind === 'text' && (
         <LargeHtmlBanner size={file.content.size} onDismiss={dismissLargeHtmlBanner} />
       )}
-      <div className="kp-doc__body">
+      <div ref={bodyRef} className="kp-doc__body">
         <Body
           projectPath={projectPath}
           panel={panel}
@@ -437,6 +555,14 @@ export function FilePreview({
           onGutterSelect={file.agent ? undefined : openGutterPop}
           onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
         />
+        {activeCodeToolbar && (
+          <PreviewSelectionToolbar
+            rect={activeCodeToolbar.rect}
+            containerRef={bodyRef}
+            onAskAgent={() => attachPassageToFloatingChat(activeCodeToolbar.passage, true)}
+            onQuoteToChat={() => attachPassageToFloatingChat(activeCodeToolbar.passage, false)}
+          />
+        )}
         {activeDraftPop && (
           <FileCommentPop
             key={`${activeDraftPop.path}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
@@ -499,6 +625,52 @@ function passageIn(
   if (read) return read
   const text = selection.toString().trim()
   return text ? { lines: null, text } : null
+}
+
+/** Measures the viewport rect of the active CodeMirror selection clamped to its scroll viewport. */
+function measureCodeSelectionRect(root: HTMLElement | null): AnchorRect | null {
+  if (!root) return null
+  const scroller =
+    root.querySelector<HTMLElement>('.cm-scroller') ??
+    root.querySelector<HTMLElement>('.kp-doc__body')
+  if (!scroller) return null
+  const bounds = scroller.getBoundingClientRect()
+  if (bounds.width <= 0 || bounds.height <= 0) return null
+
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0)
+    if (root.contains(range.commonAncestorContainer)) {
+      const rect = range.getBoundingClientRect()
+      if (
+        (rect.width > 0 || rect.height > 0) &&
+        rect.bottom > bounds.top &&
+        rect.top < bounds.bottom
+      ) {
+        return clampRectToBounds(
+          { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+          bounds,
+        )
+      }
+    }
+  }
+
+  const layers = root.querySelectorAll<HTMLElement>('.cm-selectionBackground')
+  if (layers.length === 0) return null
+  let left = Infinity
+  let top = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  for (const el of layers) {
+    const rect = el.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) continue
+    left = Math.min(left, rect.left)
+    top = Math.min(top, rect.top)
+    right = Math.max(right, rect.right)
+    bottom = Math.max(bottom, rect.bottom)
+  }
+  if (!Number.isFinite(top) || bottom <= bounds.top || top >= bounds.bottom) return null
+  return clampRectToBounds({ left, top, right, bottom }, bounds)
 }
 
 /**
@@ -920,16 +1092,17 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const path = displayPathOf(file)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
+  const floatingChat = usePreviewFloatingChat()
   const availability = useNoteSendAvailability(sessionId)
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const agent = useMemo(() => {
-    if (!summary || !composerTarget || file.agent) return null
+    if (!summary || (!composerTarget && !floatingChat.active) || file.agent) return null
     const hostId = hostOfPath(summary.projectPath)
     return {
       name: agentName(summary.agentId, hostId),
       mark: <AgentMark agent={summary.agentId} size={14} hostId={hostId} />,
     }
-  }, [summary, composerTarget, file.agent])
+  }, [summary, composerTarget, floatingChat.active, file.agent])
   const key = readerKey(projectPath, file.path)
   useEffect(() => () => void readerPassages.delete(key), [key])
   return {
@@ -953,6 +1126,22 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
         if (result.outcome === 'queued') toast(t('note.queuedToast'))
       },
       onAsk: (passage: FilePassage) => {
+        if (floatingChat.active && floatingChat.sessionId) {
+          const { limitReached } = addPreviewChatContext(
+            floatingChat.sessionId,
+            {
+              path,
+              name: nameOf(path),
+              kind: 'file',
+              lines: passage.lines,
+              text: passage.text,
+              prose: passage.prose ?? true,
+            },
+            { panel: floatingChat.panel, expand: true, focus: true },
+          )
+          if (limitReached) toast(t('floatingChat.contextLimit'))
+          return
+        }
         if (!composerTarget) return
         const missed = quoteInComposer(composerTarget, fileQuote(path, passage))
         if (missed === 'no-composer') toast(t('tree.noComposer'))
