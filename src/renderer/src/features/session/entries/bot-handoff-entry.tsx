@@ -1,5 +1,5 @@
-// Lightweight inline row inside a session for @Bot and Bot-to-Bot handoffs.
-// Inside a Bot's main chat, renders as a single-line event row ("→ Handed to [avatar] Bot · task").
+// A job handed to a Bot, in the session that handed it. Rows with a job title are drawn as the
+// ticket card; older rows keep their inline row (in a Bot's chat) or their card.
 
 import { memo } from 'react'
 import { ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
@@ -13,6 +13,7 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { HandoffSentCard } from './handoff-cards'
 
 function dispatchBadgeTone(status: BotRequestStatus): string {
   switch (status) {
@@ -48,6 +49,9 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
   )
 
   if (!entry) return null
+  if (entry.title) {
+    return <HandoffSentCard entry={{ ...entry, title: entry.title }} className={animation} />
+  }
 
   const avatar = bot?.avatar ?? {
     kind: 'monogram' as const,

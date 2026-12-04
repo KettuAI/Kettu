@@ -14,6 +14,7 @@ import {
   Add01Icon,
   ArrowLeft01Icon,
   BubbleChatIcon,
+  Cancel01Icon,
   Clock01Icon,
   Edit02Icon,
   FolderOpenIcon,
@@ -27,11 +28,13 @@ import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
+  normalizeBotCollab,
   normalizeBotNotify,
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
   type BotGrantLevel,
+  type BotHandoffView,
   type BotHostTarget,
   type BotNotify,
   type BotView,
@@ -170,7 +173,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
             <TabsContent value={page} key={page}>
               {page === 'role' && <RolePage bot={bot} />}
               {page === 'resources' && <ResourcesPage bot={bot} home={home} targets={targets} />}
-              {page === 'collab' && <CollabPage />}
+              {page === 'collab' && <CollabPage bot={bot} />}
               {page === 'entries' && <EntriesPage bot={bot} homeName={homeName} />}
               {page === 'advanced' && <AdvancedPage bot={bot} home={home} homeName={homeName} />}
             </TabsContent>
@@ -639,9 +642,193 @@ function ResourcesPage({
 
 // ---------- Collaboration ----------
 
-/** Who else works with the Bot; filled in by the collaboration settings. */
-function CollabPage() {
-  return <div className="k-groups" data-bot-collab="" />
+/** One pair of Bots that handed each other work, newest job first. */
+interface HandoffPair {
+  key: string
+  fromBotId: string
+  toBotId: string
+  count: number
+  last: BotHandoffView
+}
+
+/** The Bots that handed `bot` work, or that it handed work to, as pairs, the latest first. */
+function handoffPairs(bot: BotView): HandoffPair[] {
+  const pairs = new Map<string, HandoffPair>()
+  for (const handoff of bot.handoffs ?? []) {
+    const from = handoff.fromBotId
+    if (from === null || (from !== bot.id && handoff.toBotId !== bot.id)) continue
+    const key = `${from}>${handoff.toBotId}`
+    const pair = pairs.get(key)
+    if (!pair) {
+      pairs.set(key, { key, fromBotId: from, toBotId: handoff.toBotId, count: 1, last: handoff })
+      continue
+    }
+    pair.count += 1
+    if (handoff.createdAt > pair.last.createdAt) pair.last = handoff
+  }
+  return [...pairs.values()].sort((a, b) => b.last.createdAt - a.last.createdAt)
+}
+
+/**
+ * Who else works with the Bot: whether other Bots may hand it work, whether it is private and
+ * which Bots are its exceptions, and the Bots it recently worked with.
+ */
+function CollabPage({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  const botsById = useBotsStore((s) => s.byId)
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const homes = useBotsStore((s) => s.homes)
+  const collab = normalizeBotCollab(bot.collab)
+  // Only Bots on the same computer can hand it work.
+  const others = Object.values(botsById)
+    .filter((other) => other.id !== bot.id && (homes[other.id] ?? null) === home)
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const exceptions = collab.exceptions.flatMap((id) => {
+    const other = botsById[id]
+    return other ? [other] : []
+  })
+  const addable = others.filter((other) => !collab.exceptions.includes(other.id))
+  const pairs = handoffPairs(bot)
+  const nameOf = (id: string) => botsById[id]?.name ?? t('collab.goneBot')
+  const sample = others
+    .slice(0, 2)
+    .map((other) => other.name)
+    .join(t('manage.listSep'))
+
+  return (
+    <div className="k-groups" data-bot-collab="">
+      {!collab.private && (
+        <Section label={t('collab.fromOthers', { name: bot.name })} foot={t('collab.outsideFoot')}>
+          <PlainRow
+            name={t('collab.accept')}
+            line={
+              sample
+                ? t('collab.acceptHint', { name: bot.name, bots: sample })
+                : t('collab.acceptHintAny', { name: bot.name })
+            }
+          >
+            <SettingSwitch
+              label={t('collab.accept')}
+              checked={collab.acceptHandoffs}
+              onChange={(on) => void save({ collab: { acceptHandoffs: on } })}
+            />
+          </PlainRow>
+        </Section>
+      )}
+      <Section
+        label={t('collab.private')}
+        foot={collab.private ? t('collab.privateFoot', { name: bot.name }) : undefined}
+      >
+        <PlainRow
+          name={t('collab.privateSwitch')}
+          line={t('collab.privateHint', { name: bot.name })}
+        >
+          <SettingSwitch
+            label={t('collab.privateSwitch')}
+            checked={collab.private}
+            onChange={(on) => void save({ collab: { private: on } })}
+          />
+        </PlainRow>
+        {collab.private && (
+          <PlainRow
+            name={t('collab.exceptions')}
+            line={t('collab.exceptionsHint', { name: bot.name })}
+          >
+            <span className="kbm-chips">
+              {exceptions.map((other) => (
+                <span key={other.id} className="kbm-chip">
+                  <BotAvatar avatar={other.avatar} name={other.name} botId={other.id} size={16} />
+                  {other.name}
+                  <button
+                    type="button"
+                    className="kbm-chip__x"
+                    aria-label={t('collab.removeException', { name: other.name })}
+                    onClick={() =>
+                      void save({
+                        collab: {
+                          exceptions: collab.exceptions.filter((id) => id !== other.id),
+                        },
+                      })
+                    }
+                  >
+                    <Icon icon={Cancel01Icon} size={11} />
+                  </button>
+                </span>
+              ))}
+              <Dropdown
+                align="end"
+                title={t('collab.addException')}
+                items={
+                  addable.length > 0
+                    ? addable.map((other) => ({
+                        label: other.name,
+                        description: `@${other.handle}`,
+                        logo: (
+                          <BotAvatar
+                            avatar={other.avatar}
+                            name={other.name}
+                            botId={other.id}
+                            size={16}
+                          />
+                        ),
+                        onSelect: () =>
+                          void save({ collab: { exceptions: [...collab.exceptions, other.id] } }),
+                      }))
+                    : [{ label: t('collab.noOtherBots'), disabled: true }]
+                }
+                trigger={({ open, toggle }) => (
+                  <SetButton
+                    variant="ghost"
+                    icon={<Icon icon={Add01Icon} size={14} />}
+                    aria-label={t('collab.addException')}
+                    title={t('collab.addException')}
+                    aria-haspopup="menu"
+                    aria-expanded={open}
+                    onClick={toggle}
+                  />
+                )}
+              />
+            </span>
+          </PlainRow>
+        )}
+      </Section>
+      <Section label={t('collab.recent')}>
+        {pairs.length === 0 ? (
+          <div className="k-row">
+            <EmptyRow title={t('collab.noRecent')} hint={t('collab.noRecentHint')} />
+          </div>
+        ) : (
+          pairs.map((pair) => {
+            const other = pair.fromBotId === bot.id ? pair.toBotId : pair.fromBotId
+            const known = botsById[other]
+            return (
+              <PlainRow
+                key={pair.key}
+                lead={
+                  <BotAvatar
+                    avatar={known?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
+                    name={nameOf(other)}
+                    botId={other}
+                    size={20}
+                  />
+                }
+                name={t('collab.pair', { from: nameOf(pair.fromBotId), to: nameOf(pair.toBotId) })}
+                line={[
+                  t('collab.pairCount', { count: pair.count }),
+                  t('collab.pairLast', {
+                    when: mediumAgo(pair.last.createdAt),
+                    title: pair.last.title,
+                  }),
+                  t(`collab.outcome.${pair.last.status}`),
+                ].join(' · ')}
+              />
+            )
+          })
+        )}
+      </Section>
+    </div>
+  )
 }
 
 // ---------- Entries ----------

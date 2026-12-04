@@ -606,6 +606,92 @@ export function normalizeBotNotify(raw: unknown): BotNotify {
   return { waiting: o.waiting !== false, done: o.done !== false, failed: o.failed !== false }
 }
 
+/** Whether other Bots may hand a Bot work, and whether it is private to the user. */
+export interface BotCollab {
+  /** Other Bots may hand it work the user started, in person or in their own Routine. */
+  acceptHandoffs: boolean
+  /** Other Bots cannot find it, and its outside channels and webhooks stop. */
+  private: boolean
+  /** Bots that may still hand a private Bot work, only when the user asked them in person. */
+  exceptions: string[]
+}
+
+export const DEFAULT_BOT_COLLAB: Readonly<BotCollab> = {
+  acceptHandoffs: true,
+  private: false,
+  exceptions: [],
+}
+
+/** The most Bots a private Bot lists as exceptions. */
+export const BOT_MAX_PRIVATE_EXCEPTIONS = 50
+
+/** A Bot's collaboration switches, as stored or sent; anything unreadable is the default. */
+export function normalizeBotCollab(raw: unknown): BotCollab {
+  const o =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const exceptions = Array.isArray(o.exceptions)
+    ? [
+        ...new Set(
+          o.exceptions.filter(
+            (id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200,
+          ),
+        ),
+      ].slice(0, BOT_MAX_PRIVATE_EXCEPTIONS)
+    : []
+  return { acceptHandoffs: o.acceptHandoffs !== false, private: o.private === true, exceptions }
+}
+
+/** Whether a Bot's collaboration switches are all as a new Bot has them, so none is stored. */
+export function isDefaultBotCollab(collab: BotCollab): boolean {
+  return collab.acceptHandoffs && !collab.private && collab.exceptions.length === 0
+}
+
+/** Whether a Bot is private: hidden from other Bots and closed to outside entries. */
+export function isBotPrivate(bot: { collab?: Partial<BotCollab> | null }): boolean {
+  return bot.collab?.private === true
+}
+
+/** Where the work a Bot holds began: the user in person, the user's own Routine, or outside. */
+export type BotWorkOrigin = 'owner' | 'routine' | 'outside'
+
+/** How a job handed to a Bot stands. */
+export type BotHandoffStatus = 'running' | 'completed' | 'failed'
+
+/** One job handed to a Bot, as its Tasks and the Collaboration tab list it. */
+export interface BotHandoffView {
+  id: string
+  /** The Bot that handed it; null when one of the user's own sessions did. */
+  fromBotId: string | null
+  toBotId: string
+  /** The chat or session it was handed from, where its result goes back. */
+  fromSessionId: string
+  title: string
+  /** Every Bot the work passed through, the one it was handed to last. */
+  chain: string[]
+  status: BotHandoffStatus
+  createdAt: number
+  endedAt: number | null
+}
+
+/** The most characters of a hand-off's title. */
+export const BOT_HANDOFF_TITLE_CHARS = 80
+
+/** A hand-off's title: the one given, or else the first line of what was asked. */
+export function botHandoffTitle(title: string | null | undefined, text: string): string {
+  const given = title?.replace(/\s+/g, ' ').trim()
+  if (given) return given.slice(0, BOT_HANDOFF_TITLE_CHARS)
+  const line =
+    text
+      .split('\n')
+      .map((part) => part.trim())
+      .find(Boolean) ?? ''
+  return line.length > BOT_HANDOFF_TITLE_CHARS
+    ? `${line.slice(0, BOT_HANDOFF_TITLE_CHARS - 1)}…`
+    : line
+}
+
 export const DEFAULT_BOT_GLOBAL_SETTINGS: Readonly<BotGlobalSettings> = {
   maxConcurrent: 6,
   allowAgentHandoff: true,
@@ -942,6 +1028,8 @@ export interface Bot {
   chatLevel?: BotGrantLevel
   /** Which notifications it shows; absent means all of them. */
   notify?: BotNotify
+  /** Hand-offs from other Bots and privacy; absent means the defaults. */
+  collab?: BotCollab
   /** When ROLE.md was last changed; absent on a Bot saved before it was recorded. */
   roleChangedAt?: number
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
@@ -995,6 +1083,11 @@ export interface BotView extends Bot {
   webhookDeliveries?: BotWebhookDelivery[]
   /** Group replies kept for the owner to send; absent from hosts that predate them. */
   channelReplies?: BotChannelReplyWait[]
+  /**
+   * Jobs handed along a chain this Bot is on, still running or ended in the last week, the
+   * newest first; absent from hosts that predate them.
+   */
+  handoffs?: BotHandoffView[]
 }
 
 /** The most characters of a reply Kettu sends back to a chat channel. */
@@ -1063,6 +1156,8 @@ export interface BotChanges {
   chatLevel?: BotGrantLevel
   /** The switches given replace the kept ones. */
   notify?: Partial<BotNotify>
+  /** The collaboration switches given replace the kept ones. */
+  collab?: Partial<BotCollab>
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */
@@ -1162,8 +1257,12 @@ export interface BotRequest {
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
   parentRequestId?: string
-  /** True when this work was dispatched to fulfill a handoff (cannot be handed off again). */
+  /** True when this work was dispatched to fulfill a handoff. */
   handedOff?: true
+  /** The hand-off's chain when this work serves one: Bots already on it cannot be handed it. */
+  handoffChain?: string[]
+  /** Set when the handed work began with the user's own Routine rather than in person. */
+  handoffOrigin?: 'routine'
   agentId: AgentId
   model: string | null
   /** Reasoning effort the work session starts with; absent to keep the agent's own. */

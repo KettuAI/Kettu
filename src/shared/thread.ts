@@ -439,6 +439,83 @@ export interface FromSession {
   ended?: FromSessionEnded
   /** Set when a Bot wrote into one of the user's own sessions: who it is, and the level it had. */
   bot?: FromBot
+  /** Set on Kettu's report of a job handed to a Bot: what came back, drawn as a card. */
+  handoff?: FromHandoff
+}
+
+/** A file a Bot handed back with a job's result, in its own space. */
+export interface FromHandoffFile {
+  name: string
+  /** Its path in the Bot's space, relative to the space's root. */
+  path: string
+  bytes: number
+}
+
+/** The result of a job handed to a Bot, as its report carries it. */
+export interface FromHandoff {
+  id: string
+  botId: string
+  name: string
+  avatar?: BotAvatar
+  title: string
+  status: 'completed' | 'failed'
+  result: string | null
+  tookMs: number
+  files?: FromHandoffFile[]
+}
+
+/** The most files one hand-off brings back. */
+export const FROM_HANDOFF_MAX_FILES = 10
+
+function parseFromHandoffFile(value: unknown): FromHandoffFile | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (typeof raw.name !== 'string' || raw.name === '' || typeof raw.path !== 'string') {
+    return undefined
+  }
+  if (
+    raw.path === '' ||
+    raw.path.startsWith('/') ||
+    raw.path.includes('\\') ||
+    raw.path.split('/').includes('..')
+  ) {
+    return undefined
+  }
+  const bytes =
+    typeof raw.bytes === 'number' && Number.isFinite(raw.bytes) && raw.bytes >= 0 ? raw.bytes : 0
+  return { name: raw.name, path: raw.path, bytes }
+}
+
+function parseFromHandoff(value: unknown): FromHandoff | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (
+    typeof raw.id !== 'string' ||
+    typeof raw.botId !== 'string' ||
+    typeof raw.name !== 'string' ||
+    typeof raw.title !== 'string' ||
+    (raw.status !== 'completed' && raw.status !== 'failed')
+  ) {
+    return undefined
+  }
+  const avatar = normalizeBotAvatar(raw.avatar)
+  const files = Array.isArray(raw.files)
+    ? raw.files
+        .map(parseFromHandoffFile)
+        .filter((file): file is FromHandoffFile => file !== undefined)
+        .slice(0, FROM_HANDOFF_MAX_FILES)
+    : []
+  return {
+    id: raw.id,
+    botId: raw.botId,
+    name: raw.name,
+    ...(avatar ? { avatar } : {}),
+    title: raw.title,
+    status: raw.status,
+    result: typeof raw.result === 'string' ? raw.result : null,
+    tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
+    ...(files.length > 0 ? { files } : {}),
+  }
 }
 
 /** The Bot a message came from, and the level the turn it starts may run at, at most. */
@@ -521,6 +598,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
         : undefined
   const hostName =
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
+  const handoff = parseFromHandoff(raw.handoff)
   return {
     sessionId: raw.sessionId,
     title: raw.title,
@@ -529,6 +607,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(raw.report === false ? { report: false as const } : {}),
     ...(ended ? { ended } : {}),
     ...(bot ? { bot } : {}),
+    ...(handoff ? { handoff } : {}),
   }
 }
 
@@ -1762,6 +1841,10 @@ export interface BotHandoffEntry {
   dispatches?: BotHandoffDispatchRef[]
   /** True when handed off from another Bot's main chat (renders compact inline event row). */
   fromBot?: true
+  /** The job's short title; absent on rows written before titles. */
+  title?: string
+  /** When its result came back. */
+  endedAt?: number
   after: string | null
 }
 
@@ -3145,6 +3228,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
         (value.fromBot === undefined || value.fromBot === true) &&
+        (value.title === undefined || typeof value.title === 'string') &&
+        (value.endedAt === undefined || typeof value.endedAt === 'number') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_channel_reply':

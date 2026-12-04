@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { botChats, type BotView } from '@shared/bots'
 import { useChannelWaits } from './channel-view'
+import { handoffTaskRows } from './bot-handoff-tasks'
 import { GroupRow, ReplyRow } from './channel-waits'
 
 /** A group of the Tasks view another feature can add rows to. */
@@ -26,8 +27,10 @@ export interface BotTaskExtra {
  */
 export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
   const waits = useChannelWaits(bot)
+  const handoffs = handoffTaskRows(bot)
   const chats = botChats(bot)
   return [
+    ...handoffs,
     ...waits.replies.map(({ reply, channel }) => ({
       key: `channel-reply:${reply.id}`,
       group: 'you' as const,

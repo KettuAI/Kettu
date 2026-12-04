@@ -17,6 +17,7 @@ import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
+  BOT_HANDOFF_TITLE_CHARS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -25,6 +26,7 @@ import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   authorizedHostsFromLegacy,
+  botHandoffTitle,
   checkBotExtraFolderSafety,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
@@ -34,9 +36,11 @@ import {
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
+  isDefaultBotCollab,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotLimits,
   normalizeBotNotify,
@@ -50,6 +54,7 @@ import {
   type BotAvatarMimeType,
   type BotGrant,
   type BotGrantLevel,
+  type BotHandoffView,
   type BotMemoryProposal,
   type BotMoveFile,
   type BotRequest,
@@ -112,6 +117,13 @@ export interface BotHandoffRecord {
   requestIds: string[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
   callerLevel?: BotGrantLevel
+  /** The Bot that handed it; null when one of the user's own sessions did. */
+  fromBotId: string | null
+  title: string
+  /** Every Bot the work passed through, `botId` last; none may be handed it again. */
+  chain: string[]
+  /** Who the work began with: the user in person or the user's own Routine. */
+  origin: 'owner' | 'routine'
   createdAt: number
   updatedAt: number
 }
@@ -296,11 +308,16 @@ interface RequestsEnvelope {
   requests: BotRequest[]
 }
 
-/** On-disk active handoffs envelope. */
+/** On-disk active handoffs envelope, with the latest hand-offs that ended. */
 interface HandoffsEnvelope {
   version: 1
   handoffs: BotHandoffRecord[]
+  /** Absent from files written before hand-offs were kept once they ended. */
+  history?: BotHandoffView[]
 }
+
+/** How many ended hand-offs are kept, the newest. */
+export const MAX_HANDOFF_HISTORY = 300
 
 const MAX_STORED_REQUESTS = 500
 /** 工作域递归统计总字节数时的最大目录深度，防止异常深层嵌套或符号链接环。 */
@@ -602,6 +619,7 @@ function parseBotJson(raw: unknown): Bot | null {
   const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
   const roleChangedAt = isTime(o.roleChangedAt) ? o.roleChangedAt : undefined
   const notify = normalizeBotNotify(o.notify)
+  const collab = normalizeBotCollab(o.collab)
   const mainSessionId =
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   return {
@@ -623,6 +641,8 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
+    // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
+    ...(isDefaultBotCollab(collab) ? {} : { collab }),
     ...(roleChangedAt !== undefined ? { roleChangedAt } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),
@@ -694,6 +714,10 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { parentRequestId: o.parentRequestId }
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
+      ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
+      : {}),
+    ...(o.handoffOrigin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
@@ -847,18 +871,75 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
     typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : createdAt
+  const prompt = typeof o.prompt === 'string' ? o.prompt : ''
+  const fromBotId =
+    typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
   return {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
     entryId: o.entryId,
-    prompt: typeof o.prompt === 'string' ? o.prompt : '',
+    prompt,
     phase: o.phase,
     requestIds,
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
+    fromBotId,
+    title: botHandoffTitle(typeof o.title === 'string' ? o.title : null, prompt),
+    chain: parseChain(o.chain, fromBotId, o.botId),
+    origin: o.origin === 'routine' ? 'routine' : 'owner',
     createdAt,
     updatedAt,
+  }
+}
+
+/**
+ * A hand-off's chain as stored, ending with the Bot it went to; one saved before chains were kept
+ * holds the Bot that handed it, when known, and the Bot it went to.
+ */
+function parseChain(raw: unknown, fromBotId: string | null, botId: string): string[] {
+  const chain: string[] = []
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      if (typeof id === 'string' && BOT_ID_RE.test(id) && !chain.includes(id)) chain.push(id)
+    }
+  }
+  if (chain.length === 0 && fromBotId) chain.push(fromBotId)
+  const at = chain.indexOf(botId)
+  if (at >= 0) chain.splice(at, 1)
+  chain.push(botId)
+  return chain
+}
+
+function parseHandoffView(raw: unknown): BotHandoffView | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    o.id.length === 0 ||
+    typeof o.toBotId !== 'string' ||
+    !BOT_ID_RE.test(o.toBotId) ||
+    typeof o.fromSessionId !== 'string' ||
+    typeof o.title !== 'string' ||
+    (o.status !== 'running' && o.status !== 'completed' && o.status !== 'failed') ||
+    typeof o.createdAt !== 'number' ||
+    !Number.isFinite(o.createdAt)
+  ) {
+    return null
+  }
+  const fromBotId =
+    typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  return {
+    id: o.id,
+    fromBotId,
+    toBotId: o.toBotId,
+    fromSessionId: o.fromSessionId,
+    title: o.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    chain: parseChain(o.chain, fromBotId, o.toBotId),
+    // A hand-off kept only once it ended never stays running.
+    status: o.status === 'running' ? 'failed' : o.status,
+    createdAt: o.createdAt,
+    endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
   }
 }
 
@@ -900,6 +981,51 @@ export class BotStorage {
       ),
     )
     return dir
+  }
+
+  /** Where a Bot saves the files it hands back with a job: a folder of its notes for that job. */
+  handoffFilesDir(botId: string, handoffId: string): string {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(handoffId)) throw new Error(`Invalid hand-off: ${handoffId}`)
+    return path.join(this.workspaceDir(botId), BOT_SPACE_FOLDERS.notes, 'handoffs', handoffId)
+  }
+
+  /**
+   * The files a Bot saved for a job it was handed, at the top of that job's folder: plain files
+   * only, never a link, at most `max`, by name.
+   */
+  async listHandoffFiles(
+    botId: string,
+    handoffId: string,
+    platform: Platform,
+    max: number,
+  ): Promise<{ name: string; path: string; bytes: number; absolute: string }[]> {
+    const dir = this.handoffFilesDir(botId, handoffId)
+    let rootReal: string
+    let dirReal: string
+    try {
+      rootReal = await realpath(this.workspaceDir(botId))
+      dirReal = await realpath(dir)
+    } catch {
+      return []
+    }
+    // A folder replaced by a link out of the space hands nothing back.
+    if (!isInside(dirReal, rootReal, platform)) return []
+    let names: string[]
+    try {
+      names = (await readdir(dirReal)).filter((name) => !name.startsWith('.')).sort()
+    } catch {
+      return []
+    }
+    const rel = `${BOT_SPACE_FOLDERS.notes}/handoffs/${handoffId}`
+    const files: { name: string; path: string; bytes: number; absolute: string }[] = []
+    for (const name of names) {
+      if (files.length >= max) break
+      const absolute = path.join(dirReal, name)
+      const info = await lstat(absolute).catch(() => null)
+      if (!info?.isFile()) continue
+      files.push({ name, path: `${rel}/${name}`, bytes: info.size, absolute })
+    }
+    return files
   }
 
   /** The three parts of a Bot's space, each with its top-level entries. */
@@ -1326,24 +1452,47 @@ export class BotStorage {
 
   /** Loads in-flight @Bot handoffs persisted across host restarts. */
   async loadHandoffs(): Promise<BotHandoffRecord[]> {
+    return (await this.loadHandoffLedger()).handoffs
+  }
+
+  /** Loads in-flight hand-offs and the latest ones that ended, the newest of those first. */
+  async loadHandoffLedger(): Promise<{
+    handoffs: BotHandoffRecord[]
+    history: BotHandoffView[]
+  }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return []
+    if (!text) return { handoffs: [], history: [] }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
-      if (!Array.isArray(parsed.handoffs)) return []
-      return parsed.handoffs
-        .map(parseHandoff)
-        .filter((item): item is BotHandoffRecord => item !== null)
+      const handoffs = Array.isArray(parsed.handoffs)
+        ? parsed.handoffs
+            .map(parseHandoff)
+            .filter((item): item is BotHandoffRecord => item !== null)
+        : []
+      const history = Array.isArray(parsed.history)
+        ? parsed.history
+            .map(parseHandoffView)
+            .filter((item): item is BotHandoffView => item !== null)
+            .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+            .slice(0, MAX_HANDOFF_HISTORY)
+        : []
+      return { handoffs, history }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return []
+      return { handoffs: [], history: [] }
     }
   }
 
-  /** Atomically persists in-flight @Bot handoffs ordered by creation time. */
-  async saveHandoffs(handoffs: readonly BotHandoffRecord[]): Promise<void> {
+  /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
+  async saveHandoffs(
+    handoffs: readonly BotHandoffRecord[],
+    history: readonly BotHandoffView[] = [],
+  ): Promise<void> {
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
-    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered }
+    const ended = [...history]
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+      .slice(0, MAX_HANDOFF_HISTORY)
+    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered, history: ended }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload, null, 2)}\n`)
   }
 

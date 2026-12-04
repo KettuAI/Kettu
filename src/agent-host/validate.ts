@@ -40,6 +40,7 @@ import {
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_ID_RE,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
@@ -1465,6 +1466,7 @@ function botChanges(value: unknown): BotChanges {
     'roleMarkdown',
     'chatLevel',
     'notify',
+    'collab',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -1560,6 +1562,31 @@ function botChanges(value: unknown): BotChanges {
     changes.notify = {}
     for (const key of moments) {
       if (notify[key] !== undefined) changes.notify[key] = flag(notify, key)
+    }
+  }
+  if (o.collab !== undefined) {
+    const collab = fields(o.collab)
+    for (const key of Object.keys(collab)) {
+      if (key !== 'acceptHandoffs' && key !== 'private' && key !== 'exceptions') {
+        throw invalidParams(`Unknown collaboration setting "${key}"`)
+      }
+    }
+    changes.collab = {}
+    if (collab.acceptHandoffs !== undefined) {
+      changes.collab.acceptHandoffs = flag(collab, 'acceptHandoffs')
+    }
+    if (collab.private !== undefined) changes.collab.private = flag(collab, 'private')
+    if (collab.exceptions !== undefined) {
+      const list = collab.exceptions
+      if (!Array.isArray(list) || list.length > BOT_MAX_PRIVATE_EXCEPTIONS) {
+        throw invalidParams('exceptions must be a list of Bot ids.')
+      }
+      changes.collab.exceptions = list.map((id) => {
+        if (typeof id !== 'string' || id.length === 0 || id.length > ID_CHARS) {
+          throw invalidParams('exceptions must be a list of Bot ids.')
+        }
+        return id
+      })
     }
   }
   return changes

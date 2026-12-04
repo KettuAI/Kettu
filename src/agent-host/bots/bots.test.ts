@@ -6764,7 +6764,7 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
     if (tmpDir) await rm(tmpDir, { recursive: true, force: true })
   })
 
-  it('hands off peer-to-peer from Bot main chat with fromBot=true, enforces 1-hop limit, and reports back', async () => {
+  it('hands off peer-to-peer from Bot main chat with fromBot=true, refuses handing back, and reports back', async () => {
     const dev = await manager.create({
       name: 'Dev',
       handle: 'dev',
@@ -6804,10 +6804,11 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
     })
     expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(true)
 
-    // 2nd-hop handoff from Docs's main chat during the handoff turn is refused.
+    // Handing it back to Dev, already on the chain, is refused.
     await expect(
-      manager.handoff({ botId: qa.id, sessionId: handoff.botSessionId, text: 'Pass to QA' }),
-    ).rejects.toThrow('one hop only')
+      manager.handoff({ botId: dev.id, sessionId: handoff.botSessionId, text: 'Back to Dev' }),
+    ).rejects.toThrow("Dev is already on this job's chain (Dev → Docs)")
+    expect(qa.id).toBeTruthy()
 
     // Work dispatched by Docs during the handoff turn inherits Docs's own grant (write, not clamped to Ask)
     // and is marked handedOff=true so it cannot hand off a 2nd hop either.
@@ -6820,10 +6821,11 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
       source: { kind: 'main', sessionId: handoff.botSessionId, hostId: null },
     })
     expect(req.handedOff).toBe(true)
+    expect(req.handoffChain).toEqual([dev.id, docs.id])
     expect(req.level).toBe('write')
     await expect(
-      manager.handoff({ botId: qa.id, sessionId: req.sessionId!, text: 'Second hop from work' }),
-    ).rejects.toThrow('one hop only')
+      manager.handoff({ botId: dev.id, sessionId: req.sessionId!, text: 'Back from work' }),
+    ).rejects.toThrow("Dev is already on this job's chain")
 
     // Docs main ends dispatch turn -> work session finishes -> Docs main reports conclusion -> Dev main gets report.
     sessions.repliesBySession.set(handoff.botSessionId, 'Dispatched docs update.')
@@ -7500,5 +7502,381 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
         sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
       ).toHaveLength(1)
     })
+  })
+})
+
+describe('Bots hand work along a chain started by the user, and private Bots (#4061, #4062)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let settings: HostSettings
+  let manager: BotManager
+  let clock: number
+
+  function makeManager(): BotManager {
+    return new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => [
+        { path: '/Users/dev/KettuAI', name: 'KettuAI', missing: false, lastOpenedAt: 1000 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+    })
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-4061-'))
+    sessions = makeFakeSessionBridge()
+    settings = makeHostSettings({ bots: { maxConcurrent: 6, allowAgentHandoff: true } })
+    clock = Date.UTC(2026, 11, 4, 9, 0, 0)
+    manager = makeManager()
+    await manager.load()
+  })
+
+  afterEach(async () => {
+    await manager?.dispose()
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const grant = [{ kind: 'computer' as const, hostId: null, level: 'commands' as const }]
+  const make = (name: string, handle: string) =>
+    manager.create({ name, handle, agentId: 'claude-code', grants: grant })
+
+  async function endTurn(sessionId: string, reply: string) {
+    sessions.repliesBySession.set(sessionId, reply)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+  }
+
+  it('passes the user’s work on along a chain, never back to a Bot already on it', async () => {
+    const chief = await make('Chief', 'chief')
+    const x = await make('X Ops', 'x-ops')
+    const dev = await make('Dev', 'dev')
+    const chiefMain = await manager.ensureMainSession(chief.id)
+
+    const first = await manager.handoff({
+      botId: x.id,
+      sessionId: chiefMain,
+      text: 'Write this week’s report on the account.\nUse last week’s as the model.',
+      title: 'Write the weekly report',
+    })
+    expect(manager.handoffTrailOf(first.botSessionId)).toEqual({
+      origin: 'owner',
+      chain: [chief.id, x.id],
+      botId: x.id,
+    })
+    const forwarded = sessions.sent.find((m) => m.sessionId === first.botSessionId)?.text ?? ''
+    expect(forwarded).toContain('[Handed to you by Bot "Chief" (@chief)')
+    expect(forwarded).toContain('job: Write the weekly report]')
+    expect(forwarded).toContain(
+      "Bots already on this job's chain, which cannot be handed it again: Chief.",
+    )
+
+    // X Ops passes part of it on to Dev.
+    const second = await manager.handoff({
+      botId: dev.id,
+      sessionId: first.botSessionId,
+      text: 'Check the follower numbers',
+    })
+    expect(manager.handoffTrailOf(second.botSessionId).chain).toEqual([chief.id, x.id, dev.id])
+    expect(sessions.sent.find((m) => m.sessionId === second.botSessionId)?.text).toContain(
+      "Bots already on this job's chain, which cannot be handed it again: Chief, X Ops.",
+    )
+
+    // Neither Chief nor X Ops can be handed it back.
+    await expect(
+      manager.handoff({ botId: chief.id, sessionId: second.botSessionId, text: 'Back to you' }),
+    ).rejects.toThrow(
+      "Chief is already on this job's chain (Chief → X Ops → Dev), so it cannot be handed back " +
+        'to it. Finish it here, or hand it to a Bot not on the chain.',
+    )
+    await expect(
+      manager.handoff({ botId: x.id, sessionId: second.botSessionId, text: 'Back to you' }),
+    ).rejects.toThrow("X Ops is already on this job's chain")
+
+    // Work Dev starts for it keeps the chain.
+    const work = await manager.dispatch({
+      botId: dev.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/KettuAI',
+      title: 'Count followers',
+      prompt: 'Count followers',
+      source: { kind: 'main', sessionId: second.botSessionId, hostId: null },
+    })
+    expect(work.handoffChain).toEqual([chief.id, x.id, dev.id])
+    await expect(
+      manager.handoff({ botId: chief.id, sessionId: work.sessionId!, text: 'Back to Chief' }),
+    ).rejects.toThrow("Chief is already on this job's chain")
+
+    // Both jobs show in Chief's view, which started the chain, and the second in Dev's.
+    const chiefView = await manager.get(chief.id)
+    expect(chiefView.handoffs?.map((h) => [h.fromBotId, h.toBotId, h.status, h.title])).toEqual(
+      expect.arrayContaining([
+        [chief.id, x.id, 'running', 'Write the weekly report'],
+        [x.id, dev.id, 'running', 'Check the follower numbers'],
+      ]),
+    )
+    expect((await manager.get(dev.id)).handoffs?.map((h) => h.toBotId)).toEqual([dev.id])
+
+    // A fresh turn the user starts in a chat begins a new chain.
+    expect(manager.handoffTrailOf(chiefMain)).toEqual({
+      origin: 'owner',
+      chain: [chief.id],
+      botId: chief.id,
+    })
+  })
+
+  it('never hands on outside work, and lets the user’s own Routine pass its work on', async () => {
+    const dev = await make('Dev', 'dev')
+    const ops = await make('Ops', 'ops')
+    const fromComment = await manager.dispatch({
+      botId: dev.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/KettuAI',
+      title: 'Answer the review comment',
+      prompt: 'Answer the review comment',
+      source: { kind: 'channel', channelKey: 'plugin:p1:github', chatId: 'KettuAI/Kettu' },
+    })
+    expect(manager.handoffTrailOf(fromComment.sessionId!).origin).toBe('outside')
+    await expect(
+      manager.handoff({ botId: ops.id, sessionId: fromComment.sessionId!, text: 'Take this' }),
+    ).rejects.toThrow('This work came from outside')
+
+    const fromRoutine = await manager.dispatch({
+      botId: dev.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/KettuAI',
+      title: 'Nightly build',
+      prompt: 'Run the nightly build',
+      source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
+    })
+    expect(manager.handoffTrailOf(fromRoutine.sessionId!)).toEqual({
+      origin: 'routine',
+      chain: [dev.id],
+      botId: dev.id,
+    })
+    const passed = await manager.handoff({
+      botId: ops.id,
+      sessionId: fromRoutine.sessionId!,
+      text: 'Deploy the nightly build',
+    })
+    expect(manager.handoffTrailOf(passed.botSessionId)).toEqual({
+      origin: 'routine',
+      chain: [dev.id, ops.id],
+      botId: ops.id,
+    })
+  })
+
+  it('refuses work from other Bots when the Bot turns it off, but not the user’s own sessions', async () => {
+    const chief = await make('Chief', 'chief')
+    const dev = await make('Dev', 'dev')
+    await manager.update(dev.id, { collab: { acceptHandoffs: false } })
+    const chiefMain = await manager.ensureMainSession(chief.id)
+    await expect(
+      manager.handoff({ botId: dev.id, sessionId: chiefMain, text: 'Fix the build' }),
+    ).rejects.toThrow(
+      'Dev does not take work from other Bots; the user turned that off in its settings. Do it ' +
+        'here, or tell the user.',
+    )
+    await expect(
+      manager.handoff({ botId: dev.id, sessionId: 'user-sess-1', text: 'Fix the build' }),
+    ).resolves.toMatchObject({ entryId: expect.any(String) })
+  })
+
+  it('hides a private Bot from all but its exceptions, and only when the user asked in person', async () => {
+    const chief = await make('Chief', 'chief')
+    const dev = await make('Dev', 'dev')
+    const life = await make('Life', 'life')
+    await manager.update(life.id, { collab: { private: true, exceptions: [chief.id] } })
+    const chiefMain = await manager.ensureMainSession(chief.id)
+    const devMain = await manager.ensureMainSession(dev.id)
+    const lifeMain = await manager.ensureMainSession(life.id)
+
+    expect(manager.canSeeBot('user-sess-1', life.id)).toBe(false)
+    expect(manager.canSeeBot(devMain, life.id)).toBe(false)
+    expect(manager.canSeeBot(chiefMain, life.id)).toBe(true)
+    expect(manager.canSeeBot(lifeMain, life.id)).toBe(true)
+    expect(manager.canSeeBot('user-sess-1', dev.id)).toBe(true)
+
+    const notFound = `Bot ${life.id} not found`
+    await expect(
+      manager.handoff({ botId: life.id, sessionId: devMain, text: 'Book dinner' }),
+    ).rejects.toThrow(notFound)
+    await expect(
+      manager.handoff({ botId: life.id, sessionId: 'user-sess-1', text: 'Book dinner' }),
+    ).rejects.toThrow(notFound)
+
+    // Chief's Routine is not the user asking in person.
+    const routineWork = await manager.dispatch({
+      botId: chief.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/KettuAI',
+      title: 'Weekly accounts',
+      prompt: 'Weekly accounts',
+      source: { kind: 'routine', routineId: 'rt-2', runId: 'run-2' },
+    })
+    await expect(
+      manager.handoff({ botId: life.id, sessionId: routineWork.sessionId!, text: 'Accounts' }),
+    ).rejects.toThrow(notFound)
+
+    // Its exceptions get through even with the switch for other Bots off.
+    await manager.update(life.id, { collab: { acceptHandoffs: false } })
+    await expect(
+      manager.handoff({ botId: life.id, sessionId: chiefMain, text: 'Book dinner' }),
+    ).resolves.toMatchObject({ entryId: expect.any(String) })
+    // The user's own @handle in a composer reaches it.
+    await expect(
+      manager.handoff({ botId: life.id, sessionId: 'user-sess-2', text: 'Pay rent', byUser: true }),
+    ).resolves.toMatchObject({ entryId: expect.any(String) })
+
+    // Through the tools: not listed, and not found.
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: (id) => manager.workOf(id),
+      handoff: (p) => manager.handoff(p),
+      canSeeBot: (sid, id) => manager.canSeeBot(sid, id),
+      countSessions: (id) => manager.countSessions(id),
+      allowAgentHandoff: () => true,
+      botIdOfSession: (sid) => manager.botIdOfChat(sid),
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      ask: () => null,
+      settle: () => {},
+    })
+    const listed = await tools.call({ sessionId: devMain, project: '' }, LIST_BOTS, {})
+    const text = (listed.content[0] as { text: string }).text
+    expect(text).toContain('@chief')
+    expect(text).not.toContain('@life')
+    const refused = await tools.call({ sessionId: devMain, project: '' }, HANDOFF_TO_BOT, {
+      bot: life.id,
+      text: 'Book dinner',
+    })
+    expect(refused.isError).toBe(true)
+    expect((refused.content[0] as { text: string }).text).toBe(`Bot ${life.id} not found`)
+    const seen = await tools.call({ sessionId: chiefMain, project: '' }, LIST_BOTS, {})
+    expect((seen.content[0] as { text: string }).text).toContain('@life')
+  })
+
+  it('keeps the collaboration switches in the Bot’s definition, and old Bots load unchanged', async () => {
+    const chief = await make('Chief', 'chief')
+    const life = await make('Life', 'life')
+    const file = path.join(tmpDir, 'bots', life.id, 'bot.json')
+    expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('collab')
+    expect(life.collab).toBeUndefined()
+
+    await manager.update(life.id, {
+      collab: { private: true, exceptions: [chief.id, life.id, 'bot-gone-0000'] },
+    })
+    expect((await manager.get(life.id)).collab).toEqual({
+      acceptHandoffs: true,
+      private: true,
+      exceptions: [chief.id],
+    })
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    expect((await manager.get(life.id)).collab).toEqual({
+      acceptHandoffs: true,
+      private: true,
+      exceptions: [chief.id],
+    })
+
+    // Back to the defaults stores nothing again.
+    await manager.update(life.id, { collab: { private: false, exceptions: [] } })
+    expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('collab')
+  })
+
+  it('brings back only the job’s answer and the files saved for it, and keeps it once it ends', async () => {
+    const chief = await make('Chief', 'chief')
+    const x = await make('X Ops', 'x-ops')
+    const chiefMain = await manager.ensureMainSession(chief.id)
+    const job = await manager.handoff({
+      botId: x.id,
+      sessionId: chiefMain,
+      text: 'Write the weekly report',
+    })
+    const forwarded = sessions.sent.find((m) => m.sessionId === job.botSessionId)?.text ?? ''
+    const dir = /with the files you save in (.+?); they never see/.exec(forwarded)?.[1]
+    expect(dir).toBeTruthy()
+    await mkdir(dir!, { recursive: true })
+    await writeFile(path.join(dir!, 'report.md'), '# Week 49\n')
+    await symlink('/etc/hosts', path.join(dir!, 'linked.txt'))
+
+    clock += 6 * 60_000
+    await endTurn(job.botSessionId, '5 posts this week; the draft is attached.')
+
+    const report = sessions.reports.find((r) => r.sessionId === chiefMain)
+    expect(report?.from.handoff).toMatchObject({
+      botId: x.id,
+      name: 'X Ops',
+      title: 'Write the weekly report',
+      status: 'completed',
+      result: '5 posts this week; the draft is attached.',
+      tookMs: 6 * 60_000,
+    })
+    const id = report!.from.handoff!.id
+    expect(report?.from.handoff?.files).toEqual([
+      { name: 'report.md', path: `notes/handoffs/${id}/report.md`, bytes: 10 },
+    ])
+    expect(report?.text).toContain(path.join(await realpath(dir!), 'report.md'))
+    expect(report?.text).not.toContain('linked.txt')
+
+    // The ended hand-off stays in both Bots' views across a restart.
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    expect((await manager.get(chief.id)).handoffs).toEqual([
+      expect.objectContaining({ id, status: 'completed', fromBotId: chief.id, toBotId: x.id }),
+    ])
+    expect((await manager.get(x.id)).handoffs?.[0]).toMatchObject({ id, status: 'completed' })
+  })
+
+  it('reads a hand-off ledger written before chains and history', async () => {
+    const chief = await make('Chief', 'chief')
+    const x = await make('X Ops', 'x-ops')
+    await manager.dispose()
+    await mkdir(path.join(tmpDir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(tmpDir, 'state', 'bots-handoffs.json'),
+      JSON.stringify({
+        version: 1,
+        handoffs: [
+          {
+            id: 'ho_old1',
+            botId: x.id,
+            sourceSessionId: 'user-sess-9',
+            entryId: 'handoff-9',
+            prompt: 'Draft the launch post\nwith screenshots',
+            phase: 'waiting_requests',
+            requestIds: [],
+            callerLevel: 'commands',
+            createdAt: clock - 1000,
+            updatedAt: clock - 1000,
+          },
+        ],
+      }),
+    )
+    manager = makeManager()
+    await manager.load()
+    expect((await manager.get(x.id)).handoffs).toEqual([
+      expect.objectContaining({
+        id: 'ho_old1',
+        fromBotId: null,
+        chain: [x.id],
+        title: 'Draft the launch post',
+      }),
+    ])
+    expect((await manager.get(chief.id)).handoffs).toEqual([])
   })
 })

@@ -997,6 +997,18 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row__name {
   flex: 0 1 auto;
 }
+/* The name and, for a private Bot, the lock after it. */
+.kettu-bot-row__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.kettu-bot-row__lock {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
 .kettu-bot-row__sub {
   display: flex;
   align-items: center;

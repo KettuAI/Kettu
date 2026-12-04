@@ -10,6 +10,7 @@ import {
   Settings02Icon,
   Shield01Icon,
   SparklesIcon,
+  SquareLock01Icon,
   Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -21,6 +22,7 @@ import {
   botChatLevel,
   botChats,
   botRequestChatSession,
+  isBotPrivate,
   type BotChat,
   type BotView,
 } from '@shared/bots'
@@ -389,6 +391,11 @@ export function BotTopBar({
           status={bot.status}
         />
         <h1 className="kbw-ident__name">{bot.name}</h1>
+        {isBotPrivate(bot) && (
+          <span className="kbw-ident__lock" title={t('collab.privateMark')}>
+            <Glyph icon={SquareLock01Icon} size={13} />
+          </span>
+        )}
         <span className="kbw-ident__handle">@{bot.handle}</span>
       </NoDrag>
       <span className="flex-1" />

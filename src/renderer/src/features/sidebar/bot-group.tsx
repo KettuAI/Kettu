@@ -2,10 +2,15 @@
 // the projects; with several, each host's Bots over its projects.
 
 import { useMemo, useState, type ReactNode } from 'react'
-import { Add01Icon, ArrowRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  MoreHorizontalIcon,
+  SquareLock01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { BotView } from '@shared/bots'
+import { isBotPrivate, type BotView } from '@shared/bots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   DropdownMenu,
@@ -232,7 +237,14 @@ function BotRow({
           className={cn(away && !bot.paused && 'kettu-bot-row__avatar--dim')}
         />
         <span className="kettu-bot-row__text">
-          <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          <span className="kettu-bot-row__head">
+            <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+            {isBotPrivate(bot) && (
+              <span className="kettu-bot-row__lock" title={t('collab.privateMark')}>
+                <Glyph icon={SquareLock01Icon} size={12} />
+              </span>
+            )}
+          </span>
           <BotRowSub bot={bot} line={line} away={away} />
         </span>
         <RowEnd empty={!hasSessionIndicator(status, null)}>
@@ -345,7 +357,8 @@ function BotRowSub({ bot, line, away }: { bot: BotView; line: BotLine; away: boo
         }
         break
       case 'idle':
-        parts.push(withMark(<AgentMark agent={bot.agentId} hostId={home} size={12} />, model))
+        if (isBotPrivate(bot)) parts.push(word(t('sidebar.line.private')))
+        else parts.push(withMark(<AgentMark agent={bot.agentId} hostId={home} size={12} />, model))
         break
     }
   }
