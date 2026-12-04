@@ -13,9 +13,12 @@ import {
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
   BOT_TOOLS,
+  botToolsForRole,
   BotTools,
   CREATE_BOT,
   DELETE_BOT,
+  HANDOFF_TO_BOT,
+  isBotToolAllowedForRole,
   LIST_BOTS,
   REQUEST_BOT_TARGET_ACCESS,
   UPDATE_BOT,
@@ -644,5 +647,169 @@ describe('request_bot_target_access post-turn survival and late-answer handoff (
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
+  it('exposes handoff_to_bot in Bot main chat and hides create_bot from work, routine and subagent sessions', () => {
+    const mainNames = botToolsForRole({ origin: 'bot_main', isDerived: false }).map((t) => t.name)
+    expect(mainNames).toContain(HANDOFF_TO_BOT)
+    expect(mainNames).toContain(CREATE_BOT)
+
+    const workNames = botToolsForRole({ origin: 'bot_work', isDerived: false }).map((t) => t.name)
+    expect(workNames).not.toContain(CREATE_BOT)
+    expect(workNames).toContain(HANDOFF_TO_BOT)
+
+    expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'routine', isDerived: false })).toBe(false)
+    expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'subagent', isDerived: true })).toBe(false)
+    expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'user', isDerived: false })).toBe(true)
+    expect(isBotToolAllowedForRole(HANDOFF_TO_BOT, { origin: 'bot_main', isDerived: false })).toBe(
+      true,
+    )
+  })
+
+  it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
+    const handoffSpy = vi.fn()
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot], requests: [], channels: [] }),
+      get: async () => devBot,
+      findByHandle: (h) => (h === 'dev' ? devBot : null),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => devBot.id,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    }
+    const tools = new BotTools(deps)
+    const res = await tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+      bot: 'dev',
+      text: 'Do this for me',
+    })
+    expect(res.isError).toBe(true)
+    expect(resultText(res)).toContain('cannot hand off work to itself')
+    expect(handoffSpy).not.toHaveBeenCalled()
+  })
+
+  it('blocks create_bot when the turn was not started by the user', async () => {
+    const devBot = makeBotView()
+    const askSpy = vi.fn()
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot], requests: [], channels: [] }),
+      get: async () => devBot,
+      findByHandle: () => null,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => devBot.id,
+      canCreateBot: () => false,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: askSpy,
+      settle: () => {},
+    }
+    const tools = new BotTools(deps)
+    const res = await tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, CREATE_BOT, {
+      name: 'Docs',
+      handle: 'docs',
+      roleMarkdown: 'Keep docs updated.',
+    })
+    expect(res.isError).toBe(true)
+    expect(resultText(res)).toContain("user's own message")
+    expect(askSpy).not.toHaveBeenCalled()
+  })
+
+  it('attaches proposer info and widerGrantIndices on create_bot and settles Edit first without duplicate create', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', name: 'Dev', handle: 'dev' })
+    const editedBot = makeBotView({ id: 'bot-edited-99', name: 'Docs Edited', handle: 'docs' })
+    const asks: BotAsk[] = []
+    const settled: Array<{ entryId: string; outcome: unknown }> = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const createSpy = vi.fn()
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot], requests: [], channels: [] }),
+      get: async (id) => {
+        if (id === editedBot.id) return editedBot
+        return devBot
+      },
+      findByHandle: () => null,
+      create: createSpy,
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => devBot.id,
+      canCreateBot: () => true,
+      createProposer: async (_sessionId, grants) => ({
+        grants: grants.map((g) => ({ ...g, name: g.kind === 'project' ? 'website' : undefined })),
+        proposer: {
+          botId: devBot.id,
+          botName: devBot.name,
+          avatar: devBot.avatar,
+          widerGrantIndices: [0],
+          createdBy: {
+            kind: 'bot',
+            at: 1_700_000_000_000,
+            botId: devBot.id,
+            botName: devBot.name,
+            request: 'Make a Docs Bot',
+          },
+        },
+      }),
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: 'card-create-1',
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: (_sid, entryId, outcome) => {
+        settled.push({ entryId, outcome })
+      },
+    }
+
+    const tools = new BotTools(deps)
+    const pending = tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, CREATE_BOT, {
+      name: 'Docs',
+      handle: 'docs',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' }],
+      roleMarkdown: 'Keep docs accurate.',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]!.proposer).toMatchObject({
+      botId: devBot.id,
+      botName: 'Dev',
+      widerGrantIndices: [0],
+      createdBy: { kind: 'bot', botId: devBot.id, request: 'Make a Docs Bot' },
+    })
+
+    // User clicked "Edit first" and saved via New Bot page -> createdBotId passed back.
+    resolveCard!({ decision: 'confirm', createdBotId: editedBot.id })
+    const result = await pending
+    expect(result.isError).toBeUndefined()
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(settled).toEqual([
+      {
+        entryId: 'card-create-1',
+        outcome: { kind: 'done', botId: editedBot.id, botName: 'Docs Edited' },
+      },
+    ])
   })
 })

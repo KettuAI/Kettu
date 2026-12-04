@@ -1,7 +1,8 @@
-// Lightweight inline row inside a regular session for @Bot handoffs and Bot reply summaries.
+// Lightweight inline row inside a session for @Bot and Bot-to-Bot handoffs.
+// Inside a Bot's main chat, renders as a single-line event row ("→ Handed to [avatar] Bot · task").
 
 import { memo } from 'react'
-import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotRequestStatus } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
@@ -41,8 +42,45 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
   const entry = useEntry(sessionId, entryId, 'bot_handoff')
   const animation = useEntryAnimation(sessionId, entryId)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
+  const isBotMainSession = useBotsStore((s) =>
+    Object.values(s.byId).some((item) => item.mainSessionId === sessionId),
+  )
 
   if (!entry) return null
+
+  const avatar = bot?.avatar ?? {
+    kind: 'monogram' as const,
+    text: entry.botName.slice(0, 2),
+    palette: 'fox' as const,
+  }
+
+  // Bot-to-Bot peer handoffs in a Bot's main chat stay a quiet single-line event row.
+  if (entry.fromBot || isBotMainSession) {
+    return (
+      <div
+        data-entry-id={entry.id}
+        data-bot-handoff-inline=""
+        className={cn(
+          'flex min-h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground',
+          animation,
+        )}
+      >
+        <Glyph icon={ArrowRight02Icon} size={14} className="shrink-0" />
+        <span className="shrink-0">{t('handoff.handedTo')}</span>
+        <button
+          type="button"
+          onClick={() => openBot(entry.botId)}
+          className="kbh-gr focus-ring shrink-0 rounded-sm font-medium text-foreground outline-none hover:underline"
+        >
+          <BotAvatar avatar={avatar} name={entry.botName} botId={entry.botId} size={14} />
+          {entry.botName}
+        </button>
+        <span className="min-w-0 truncate" title={entry.prompt}>
+          · {entry.prompt}
+        </span>
+      </div>
+    )
+  }
 
   const dispatches = entry.dispatches ?? []
   const label =
@@ -66,9 +104,7 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
     >
       <div className="flex items-center gap-2">
         <BotAvatar
-          avatar={
-            bot?.avatar ?? { kind: 'monogram', text: entry.botName.slice(0, 2), palette: 'fox' }
-          }
+          avatar={avatar}
           name={entry.botName}
           botId={entry.botId}
           size={20}

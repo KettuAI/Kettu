@@ -35,6 +35,7 @@ import {
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotCreatedBy,
   normalizeBotLimits,
   normalizeBotWebhooks,
   type Bot,
@@ -459,6 +460,9 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
     typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : createdAt
+  const createdBy = normalizeBotCreatedBy(o.createdBy, createdAt)
+  const lastWorkAt = isTime(o.lastWorkAt) ? o.lastWorkAt : undefined
+  const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
   return {
     id: o.id,
     name: o.name,
@@ -475,6 +479,9 @@ function parseBotJson(raw: unknown): Bot | null {
     paused: o.paused === true,
     mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
     ...(o.unread === true ? { unread: true } : {}),
+    ...(createdBy ? { createdBy } : {}),
+    ...(lastWorkAt !== undefined ? { lastWorkAt } : {}),
+    ...(idleDismissedAt !== undefined ? { idleDismissedAt } : {}),
     createdAt,
     updatedAt,
   }
@@ -539,6 +546,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
       ? { parentRequestId: o.parentRequestId }
       : {}),
+    ...(o.handedOff === true ? { handedOff: true as const } : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),

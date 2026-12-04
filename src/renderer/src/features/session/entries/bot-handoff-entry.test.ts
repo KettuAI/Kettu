@@ -248,4 +248,20 @@ describe('BotHandoffEntry (#3214)', () => {
     expect(html).toContain('Task &quot;Fix auth lock race&quot; was cancelled.')
     expect(html).not.toContain('Send summary to current Agent')
   })
+
+  it('renders a compact single-line event row when handed off from a Bot main chat (#3905)', () => {
+    const html = renderCard(
+      makeEntry({
+        botName: 'Docs',
+        botHandle: 'docs',
+        prompt: 'Update the relay pairing docs after the port change',
+        fromBot: true,
+      }),
+    )
+    expect(html).toContain('data-bot-handoff-inline')
+    expect(html).toContain('Handed to')
+    expect(html).toContain('Docs')
+    expect(html).toContain('Update the relay pairing docs after the port change')
+    expect(html).not.toContain('Open Bot')
+  })
 })

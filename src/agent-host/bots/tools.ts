@@ -40,6 +40,7 @@ import {
   type BotHostTarget,
   type BotLimits,
   type BotList,
+  type BotProposerInfo,
   type BotRequest,
   type BotTargetAccessOutcome,
   type BotView,
@@ -97,10 +98,11 @@ const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   DELETE_BOT,
 ])
 
-/** Bot 主对话可见的 Bot 专属工具：派发与会话控制统一复用 SESSION_TOOLS，不再双轨混发。 */
+/** Bot main-chat MCP tools: session dispatch uses SESSION_TOOLS; peers hand work via handoff_to_bot. */
 const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   READ_BOT_WORK,
+  HANDOFF_TO_BOT,
   REQUEST_BOT_TARGET_ACCESS,
   CREATE_BOT,
   UPDATE_BOT,
@@ -375,8 +377,9 @@ export const BOT_TOOLS: Tool[] = [
     name: HANDOFF_TO_BOT,
     title: 'Hand off work to a Bot',
     description:
-      'Hands off a task from the current session to a Kettu Bot (by botId or @handle). ' +
-      'Requires Settings › Bots › allowAgentHandoff to be enabled.',
+      'Hands off a task from the current session or Bot main chat to another Kettu Bot ' +
+      '(by botId or @handle). One hop only: work that was already handed off to a Bot cannot ' +
+      'be handed off again. Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -402,10 +405,13 @@ export const BOT_TOOLS: Tool[] = [
     name: CREATE_BOT,
     title: 'Create a Bot',
     description:
-      'Proposes creating a new Kettu Bot on this Home Host when the user asks. ' +
-      'Pass what it may touch as grants, and limits as flat top-level arguments: maxConcurrent, ' +
-      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys and invalid field types ' +
-      `are refused. ${WAITS}`,
+      'Proposes creating a new Kettu Bot on this Home Host ONLY when the user explicitly asks ' +
+      'for one, for a recurring role (run one-off work in a work session instead). Works only ' +
+      "in a turn started by the user's own message in a Bot's main chat or a top-level user " +
+      'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
+      'call it. New Bots start with every entry off. Pass what it may touch as grants, and limits ' +
+      'as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (not nested ' +
+      `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -455,10 +461,14 @@ export const BOT_TOOLS: Tool[] = [
   },
 ]
 
-export type BotAsk = Pick<BotChangeEntry, 'action' | 'botId' | 'bot' | 'before' | 'sessions'>
+export type BotAsk = Pick<
+  BotChangeEntry,
+  'action' | 'botId' | 'bot' | 'before' | 'sessions' | 'proposer'
+>
 
 export type BotAnswer =
-  { decision: 'confirm'; keepSessions?: boolean } | { decision: 'decline' | 'expired' | 'ended' }
+  | { decision: 'confirm'; keepSessions?: boolean; createdBotId?: string }
+  | { decision: 'decline' | 'expired' | 'ended' }
 
 export type BotTargetAccessAsk = Pick<
   BotTargetAccessEntry,
@@ -537,6 +547,19 @@ export interface BotToolsDeps {
   }): Promise<{ botSessionId: string; entryId: string }>
   countSessions(botId: string): number
   allowAgentHandoff(): boolean
+  /**
+   * Whether `sessionId` is currently running a turn started by the user's own message in a
+   * Bot main chat or top-level user session (gates `create_bot`).
+   */
+  canCreateBot?(sessionId: string): boolean
+  /**
+   * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
+   * hold, and captures provenance (`createdBy`) for the create card and created Bot.
+   */
+  createProposer?(
+    sessionId: string,
+    grants: readonly BotGrant[],
+  ): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }>
   botIdOfSession(sessionId: string): string | null
   sessionAgent(sessionId: string): AgentId | null
   agents(): readonly AgentStatus[]
@@ -1197,6 +1220,10 @@ export class BotTools {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
     const target = await this.resolveBot(o.bot)
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    if (ownBotId && ownBotId === target.id) {
+      throw new Refusal('A Bot cannot hand off work to itself.')
+    }
     if (typeof o.text !== 'string' || !o.text.trim()) throw new Refusal('text is required.')
     if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
       throw new Refusal('contextSummary must be a string.')
@@ -1214,6 +1241,13 @@ export class BotTools {
   }
 
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    if (this.deps.canCreateBot && !this.deps.canCreateBot(caller.sessionId)) {
+      throw new Refusal(
+        "create_bot only works in a turn started by the user's own message in a Bot main chat " +
+          'or a top-level user session; routines, webhooks, external messages, handed-off work ' +
+          'and work sessions cannot call it.',
+      )
+    }
     const name = parseNameArg(o.name)
     const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
@@ -1227,10 +1261,15 @@ export class BotTools {
     const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
     const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
-    const grants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
+    const parsedGrants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
+    const enriched = this.deps.createProposer
+      ? await this.deps.createProposer(caller.sessionId, parsedGrants)
+      : null
+    const grants = enriched ? enriched.grants : parsedGrants
+    const proposer = enriched?.proposer
     const draft: BotDraft = {
       name,
       handle,
@@ -1242,6 +1281,7 @@ export class BotTools {
       grants,
       limits,
       roleMarkdown,
+      ...(proposer?.createdBy ? { createdBy: proposer.createdBy } : {}),
     }
     const cardFields: BotCardFields = {
       name: draft.name,
@@ -1256,11 +1296,28 @@ export class BotTools {
       roleMarkdown: draft.roleMarkdown,
     }
     return this.runCard(caller, `create:${JSON.stringify(cardFields)}`, {
-      ask: { action: 'create', botId: null, bot: cardFields, before: null, sessions: null },
-      apply: async () => {
+      ask: {
+        action: 'create',
+        botId: null,
+        bot: cardFields,
+        before: null,
+        sessions: null,
+        ...(proposer ? { proposer } : {}),
+      },
+      apply: async (answer) => {
+        if (answer.createdBotId) {
+          const created = await this.deps.get(answer.createdBotId)
+          return {
+            botId: created.id,
+            botName: created.name,
+            text: `Created Bot "${created.name}" (@${created.handle}, id=${created.id}).`,
+            data: { bot: created },
+          }
+        }
         const created = await this.deps.create(draft)
         return {
           botId: created.id,
+          botName: created.name,
           text: `Created Bot "${created.name}" (@${created.handle}, id=${created.id}).`,
           data: { bot: created },
         }
@@ -1390,8 +1447,9 @@ export class BotTools {
     key: string,
     plan: {
       ask: BotAsk
-      apply(answer: { keepSessions?: boolean }): Promise<{
+      apply(answer: { keepSessions?: boolean; createdBotId?: string }): Promise<{
         botId: string
+        botName?: string
         text: string
         data: Record<string, unknown>
       }>
@@ -1425,8 +1483,15 @@ export class BotTools {
           return okResult(reason, { outcome: answer.decision })
         }
         try {
-          const applied = await plan.apply({ keepSessions: answer.keepSessions })
-          this.deps.settle(caller.sessionId, asked.entryId, { kind: 'done', botId: applied.botId })
+          const applied = await plan.apply({
+            keepSessions: answer.keepSessions,
+            createdBotId: answer.createdBotId,
+          })
+          this.deps.settle(caller.sessionId, asked.entryId, {
+            kind: 'done',
+            botId: applied.botId,
+            ...(applied.botName ? { botName: applied.botName } : {}),
+          })
           return okResult(applied.text, { outcome: 'done', ...applied.data })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)

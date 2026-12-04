@@ -31,7 +31,7 @@ import { newSessionFolder, newSessionProject } from '@renderer/features/split/ne
 import { isFolderMissing } from '@renderer/stores/projects'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
-import type { BotExampleId } from '@shared/bots'
+import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
 import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -39,6 +39,22 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import type { SettingsSection } from '@shared/settings-catalog'
+
+/** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
+export interface BotPrefillDraft {
+  name: string
+  handle: string
+  avatar: BotAvatar
+  agentId: AgentId
+  model: string | null
+  effort: string | null
+  grants: BotGrant[]
+  limits: BotLimits
+  roleMarkdown: string
+  createdBy?: BotCreatedBy
+  /** Originating proposal card so Create on New Bot settles it and resumes the proposing turn. */
+  proposal?: { sessionId: string; entryId: string; hostId: string | null }
+}
 
 type PageView =
   // At launch, until the last session or New session replaces it.
@@ -73,6 +89,7 @@ type PageView =
       kind: 'bot-edit'
       botId: string | null
       example?: BotExampleId
+      prefill?: BotPrefillDraft
       /** The host a new Bot is made on, null being this computer. */
       hostId?: string | null
     }
@@ -1589,8 +1606,14 @@ export function openBotEditor(
   {
     replace = false,
     example,
+    prefill,
     hostId = null,
-  }: { replace?: boolean; example?: BotExampleId; hostId?: string | null } = {},
+  }: {
+    replace?: boolean
+    example?: BotExampleId
+    prefill?: BotPrefillDraft
+    hostId?: string | null
+  } = {},
 ): void {
   if (botId !== null) {
     openBotManage(botId)
@@ -1602,6 +1625,7 @@ export function openBotEditor(
         kind: 'bot-edit',
         botId,
         ...(example ? { example } : {}),
+        ...(prefill ? { prefill } : {}),
         ...(botId === null && hostId !== null ? { hostId } : {}),
       },
       settings: { ...s.settings, open: false },
