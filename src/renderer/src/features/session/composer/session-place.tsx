@@ -1,6 +1,6 @@
 import { Shield01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { botChatLevel, botChatOfSession, type BotGrantLevel } from '@shared/bots'
+import { botChatCeiling, botChatLevel, botChatOfSession, type BotGrantLevel } from '@shared/bots'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -104,11 +104,14 @@ export function BotChatLevelMenu({
   botId,
   chatId,
   level,
+  ceiling = 'full',
   disabled = false,
 }: {
   botId: string
   chatId: string
   level: BotGrantLevel
+  /** The highest level the chat may take: a group's entry cap. */
+  ceiling?: BotGrantLevel
   disabled?: boolean
 }) {
   const { t } = useTranslation('bots')
@@ -138,7 +141,11 @@ export function BotChatLevelMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('chats.levelTitle')}</DropdownMenuLabel>
           {CHAT_LEVELS.map((item) => (
-            <DropdownMenuItem key={item} onClick={() => pick(item)}>
+            <DropdownMenuItem
+              key={item}
+              disabled={CHAT_LEVELS.indexOf(item) > CHAT_LEVELS.indexOf(ceiling)}
+              onClick={() => pick(item)}
+            >
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-primary">{t(`grants.levels.${item}`)}</span>
                 <span className="text-[11.5px] text-tertiary">{t(`chats.levelHints.${item}`)}</span>
@@ -172,5 +179,12 @@ export function BotSessionLevelMenu({ sessionId }: { sessionId: string }) {
   const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
   const chat = bot ? botChatOfSession(bot, sessionId) : null
   if (!bot || !chat) return null
-  return <BotChatLevelMenu botId={bot.id} chatId={chat.id} level={botChatLevel(bot, chat)} />
+  return (
+    <BotChatLevelMenu
+      botId={bot.id}
+      chatId={chat.id}
+      level={botChatLevel(bot, chat)}
+      ceiling={botChatCeiling(bot, chat)}
+    />
+  )
 }

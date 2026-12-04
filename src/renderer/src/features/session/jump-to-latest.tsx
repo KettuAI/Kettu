@@ -40,6 +40,7 @@ const AFTER_END = new Set([
   'bot_target_access',
   'bot_dispatch',
   'bot_handoff',
+  'bot_channel_reply',
   'task_delivery',
   'plugin_denial',
   'remote_delegation',

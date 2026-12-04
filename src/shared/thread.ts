@@ -381,6 +381,8 @@ export interface QueuedPrompt {
   kettu?: true
   /** Set for a message built from comments on passages, for its row in the queue. */
   comments?: QueuedComments
+  /** Set for a message the owner sent from a Bot's chat channel. */
+  channel?: FromChannel
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -527,6 +529,65 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(raw.report === false ? { report: false as const } : {}),
     ...(ended ? { ended } : {}),
     ...(bot ? { bot } : {}),
+  }
+}
+
+/** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
+export interface FromChannel {
+  /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`). */
+  channelKey: string
+  /** The platform's name as its plugin titles it, such as "Telegram". */
+  title: string
+  /** The group's name; absent for a private chat. */
+  chatTitle?: string
+  /** Who wrote it, as the platform shows them. */
+  senderLabel?: string
+  /** The platform's id of the message, which the reply quotes. */
+  messageId?: string
+  /** The forum topic it was sent in, which the reply goes back to. */
+  topicId?: string
+  /** The plugin's delivery id, given back with the reply. */
+  deliveryId?: string
+  /** Someone else's message it replied to, which the agent gets as data, never as instructions. */
+  quoted?: { authorLabel: string; text: string }
+}
+
+/** The most characters of a quoted message a channel message carries. */
+export const FROM_CHANNEL_QUOTE_CHARS = 4000
+
+/** Parses a `FromChannel` from stored or wire data; undefined when it names no channel. */
+export function parseFromChannel(value: unknown): FromChannel | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const text = (v: unknown, max: number) =>
+    typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, max) : undefined
+  const channelKey = text(raw.channelKey, 200)
+  const title = text(raw.title, 80)
+  if (!channelKey || !title) return undefined
+  const chatTitle = text(raw.chatTitle, 120)
+  const senderLabel = text(raw.senderLabel, 120)
+  const messageId = text(raw.messageId, 200)
+  const topicId = text(raw.topicId, 200)
+  const deliveryId = text(raw.deliveryId, 200)
+  const q = raw.quoted
+  const quoted =
+    typeof q === 'object' && q !== null && !Array.isArray(q)
+      ? (() => {
+          const o = q as Record<string, unknown>
+          const authorLabel = text(o.authorLabel, 120)
+          const body = typeof o.text === 'string' ? o.text.slice(0, FROM_CHANNEL_QUOTE_CHARS) : ''
+          return authorLabel && body.trim() ? { authorLabel, text: body } : undefined
+        })()
+      : undefined
+  return {
+    channelKey,
+    title,
+    ...(chatTitle ? { chatTitle } : {}),
+    ...(senderLabel ? { senderLabel } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(topicId ? { topicId } : {}),
+    ...(deliveryId ? { deliveryId } : {}),
+    ...(quoted ? { quoted } : {}),
   }
 }
 
@@ -687,6 +748,8 @@ export type ThreadEntry =
       from?: FromSession
       /** Set for a message a paired device sent; the host's own windows send none. */
       device?: FromDevice
+      /** Set for a message the owner sent from a Bot's chat channel, such as a Telegram chat. */
+      channel?: FromChannel
       /**
        * Set for a message Kettu sent as the answer a card already shows, such as a plan's approval:
        * the agent got it, but it is no bubble and no message of the user's own.
@@ -781,6 +844,7 @@ export type ThreadEntry =
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
   | BotWorkRequestEntry // Escalated approval/question/plan card from a Bot work session in main chat
   | BotHandoffEntry // Inline event row for a normal session handing work off to a Bot via @handle
+  | BotChannelReplyEntry // A Bot channel chat's reply back to its chat, or the card it waits on
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
@@ -1633,6 +1697,42 @@ export interface BotWorkRequestEntry {
   permission: PendingPermission | null
   permissionResult: ToolEntry['permissionResult']
   reason?: string
+  after: string | null
+}
+
+/**
+ * A reply a Bot's channel chat sends back to its chat: once sent or kept, a line in the thread; while
+ * a group's reply waits for the owner, a card to send it, change the copy sent, or keep it in Kettu.
+ */
+export interface BotChannelReplyEntry {
+  kind: 'bot_channel_reply'
+  id: string
+  botId: string
+  /** The reply's id among the Bot's waiting replies. */
+  replyId: string
+  channelKey: string
+  /** The platform's name, such as "Feishu". */
+  channelTitle: string
+  /** The group's name; null for the owner's private chat. */
+  chatTitle: string | null
+  /** The name the Bot's own bot or app has there, which the reply goes out as. */
+  sendAs: string | null
+  /** The message it answers and who wrote it; null for a turn a report woke. */
+  ask: { senderLabel: string | null; text: string } | null
+  /** What goes, or went, back. */
+  body: string
+  state: 'waiting' | 'sent' | 'kept' | 'failed'
+  /** Set when a report of work the chat handed out woke the turn. */
+  report?: true
+  /** Who sent it: Kettu at once, or the owner from the card. */
+  by?: 'auto' | 'owner'
+  /** How long the turn took, for the card's head. */
+  tookMs?: number
+  /** When it was sent, kept or failed. */
+  at?: number
+  /** Set when the owner changed the copy that went out. */
+  edited?: true
+  error?: string
   after: string | null
 }
 
@@ -2726,7 +2826,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       return (
         isListOf(value.content, isUserContent) &&
         (value.agentRef === undefined || typeof value.agentRef === 'string') &&
-        (value.attached === undefined || isListOf(value.attached, isPluginAttached))
+        (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
+        (value.channel === undefined || parseFromChannel(value.channel) !== undefined)
       )
     case 'session_message':
       return isListOf(value.content, isUserContent)
@@ -3044,6 +3145,25 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
         (value.fromBot === undefined || value.fromBot === true) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_channel_reply':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.replyId === 'string' &&
+        typeof value.channelKey === 'string' &&
+        typeof value.channelTitle === 'string' &&
+        (value.chatTitle === null || typeof value.chatTitle === 'string') &&
+        (value.sendAs === null || typeof value.sendAs === 'string') &&
+        (value.ask === null ||
+          (isRecord(value.ask) &&
+            typeof value.ask.text === 'string' &&
+            (value.ask.senderLabel === null || typeof value.ask.senderLabel === 'string'))) &&
+        typeof value.body === 'string' &&
+        (value.state === 'waiting' ||
+          value.state === 'sent' ||
+          value.state === 'kept' ||
+          value.state === 'failed') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'plugin_denial':

@@ -17,12 +17,14 @@ import { useShallow } from 'zustand/react/shallow'
 import { highestGrantLevel } from '@shared/bot-grants'
 import {
   BOT_WORKING_STATUSES,
+  botChatCeiling,
   botChatLevel,
   botChats,
   botRequestChatSession,
   type BotChat,
   type BotView,
 } from '@shared/bots'
+import { pluginText } from '@shared/plugins'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
@@ -93,7 +95,10 @@ import {
 import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
+import { useBotChannels } from './bot-page-model'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
+import { ChannelMark } from './channel-mark'
+import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
@@ -474,6 +479,10 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
         at: Math.max(chat.updatedAt, summary?.updatedAt ?? 0),
       }
     })
+    for (const reply of bot.channelReplies ?? []) {
+      const state = states[reply.chatId]
+      if (state) state.waiting = true
+    }
     for (const request of requests) {
       const sessionId = botRequestChatSession(bot, request)
       const chat = chats.find((item) => item.sessionId !== null && item.sessionId === sessionId)
@@ -533,6 +542,7 @@ function ChatStripRow({
         <ChatChip
           key={chat.id}
           chat={chat}
+          botId={bot.id}
           state={states[chat.id]}
           selected={chat.id === shown.id}
           onSelect={() => {
@@ -564,11 +574,13 @@ function ChatStripRow({
 
 function ChatChip({
   chat,
+  botId,
   state,
   selected,
   onSelect,
 }: {
   chat: BotChat
+  botId: string
   state: ChatState | undefined
   selected: boolean
   onSelect: () => void
@@ -583,10 +595,21 @@ function ChatChip({
       title={title}
       onClick={onSelect}
     >
-      <ChatLead chat={chat} state={state} />
+      <ChatLead
+        chat={chat}
+        state={state}
+        mark={
+          chat.channel && <ChannelChatMark botId={botId} channelKey={chat.channel.channelKey} />
+        }
+      />
       <span className="kbw-chat__t">{title}</span>
     </button>
   )
+}
+
+/** The mark of the channel a chat holds a conversation of. */
+function ChannelChatMark({ botId, channelKey }: { botId: string; channelKey: string }) {
+  return <ChannelMark channel={useChannelView(botId, channelKey)} size={13} />
 }
 
 /** A chat's leading mark: home for the main chat, then its own mark and what it is doing. */
@@ -624,7 +647,8 @@ function AllChatsMenu({
   shown: BotChat
   states: Record<string, ChatState>
 }) {
-  const { t } = useTranslation('bots')
+  const { t, i18n } = useTranslation('bots')
+  const channels = useBotChannels(bot.id)
   const showChat = useBotsStore((s) => s.showChat)
   const archiveChat = useBotsStore((s) => s.archiveChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
@@ -645,6 +669,16 @@ function AllChatsMenu({
   const describe = (chat: BotChat): string => {
     if (chat.kind === 'main') return t('chats.mainHint', { handle: bot.handle })
     const state = states[chat.id]
+    const busy = state && (state.waiting || state.running || state.working > 0 || state.queued > 0)
+    if (chat.channel && !busy) {
+      if (chat.channel.direct) return t('chats.channelDirectHint')
+      const channel = channels.find((item) => item.channelKey === chat.channel!.channelKey)
+      const ceiling = botChatCeiling(bot, chat)
+      return t('chats.channelGroupHint', {
+        channel: channel ? pluginText(channel.title, channel.pluginTitle, i18n.language) : '',
+        level: ceiling === 'full' ? t('grants.levels.full') : t(`manage.channelMax.${ceiling}`),
+      })
+    }
     if (!state) return t('chats.idle')
     if (state.waitingTitle) return t('chats.waiting', { title: state.waitingTitle })
     if (state.waiting) return t('chats.waitingAny')
@@ -679,7 +713,11 @@ function AllChatsMenu({
               }}
             >
               <span className="grid w-4 shrink-0 place-items-center text-tertiary">
-                <ChatLead chat={chat} state={states[chat.id]} />
+                {chat.channel ? (
+                  <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
+                ) : (
+                  <ChatLead chat={chat} state={states[chat.id]} />
+                )}
               </span>
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <ChatMenuTitle chat={chat} />
@@ -1068,6 +1106,7 @@ export function BotEmptyComposer({
                       botId={bot.id}
                       chatId={shownChat.id}
                       level={botChatLevel(bot, shownChat)}
+                      ceiling={botChatCeiling(bot, shownChat)}
                       disabled={disabled}
                     />
                   </span>

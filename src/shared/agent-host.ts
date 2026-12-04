@@ -41,7 +41,7 @@ import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type {
   BotAvatarMimeType,
-  BotChannelBinding,
+  BotChannelBindingPatch,
   BotChannelConfig,
   BotChannelView,
   BotChanges,
@@ -2107,9 +2107,27 @@ export interface HostContract {
     params: { channelKey: string; config: Partial<BotChannelConfig> }
     result: BotChannelView
   }
-  /** Updates a single Bot's binding (enabled, replyMode, scope) for an installed channel plugin. */
+  /**
+   * Updates a single Bot's entry on an installed channel plugin: on or off, how group replies go
+   * back, its ceiling, scope, the agent its new chats start on and its project.
+   */
   'bots.channelBind': {
-    params: { botId: string; channelKey: string; binding: Partial<BotChannelBinding> }
+    params: { botId: string; channelKey: string; binding: BotChannelBindingPatch }
+    result: BotView
+  }
+  /** Joins, or declines, a group the Bot's own bot was mentioned in; joining takes that mention. */
+  'bots.channelGroupAnswer': {
+    params: { botId: string; channelKey: string; chatId: string; join: boolean }
+    result: { ok: true }
+  }
+  /** Takes a group off an entry's list; a later mention there asks the owner again. */
+  'bots.channelGroupRemove': {
+    params: { botId: string; channelKey: string; chatId: string }
+    result: { ok: true }
+  }
+  /** Sends a group reply kept for the owner, with the owner's copy when given, or keeps it in Kettu. */
+  'bots.channelReplyAnswer': {
+    params: { botId: string; replyId: string; action: 'send' | 'keep'; text?: string }
     result: BotView
   }
   /**
@@ -3698,6 +3716,9 @@ export const HOST_METHODS = [
   'bots.channelConnect',
   'bots.channelDisconnect',
   'bots.channelOwnerUnbind',
+  'bots.channelGroupAnswer',
+  'bots.channelGroupRemove',
+  'bots.channelReplyAnswer',
   'bots.webhookCreate',
   'bots.webhookUpdate',
   'bots.webhookRotate',

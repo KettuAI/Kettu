@@ -14,7 +14,12 @@ import {
 } from '@shared/plugin-bot-channels'
 import type { PluginSetting } from '@shared/plugins'
 import type { InstalledBotChannel } from '../../plugins/service'
-import { BotChannelManager, PAIRING_TRIES, PAIRING_TTL_MS } from './manager'
+import {
+  BotChannelManager,
+  PAIRING_TRIES,
+  PAIRING_TTL_MS,
+  type ChannelCommandPlace,
+} from './manager'
 import type { ChannelInboundMessage } from './types'
 
 const TG = 'p111111111111'
@@ -97,6 +102,7 @@ describe('Per-Bot channel connections', () => {
   let bots: Bot[]
   let delivered: Delivered[]
   let inbound: ChannelInboundMessage[]
+  let stops: ChannelCommandPlace[]
   let store: Map<string, Readonly<Record<string, string>>>
   let legacy: Record<string, Record<string, string>>
   let cleared: string[]
@@ -156,7 +162,10 @@ describe('Per-Bot channel connections', () => {
         return { accepted: true }
       },
       onStatusCommand: (botId) => `status:${botId}`,
-      onStopCommand: async (botId) => `stopped:${botId}`,
+      onStopCommand: async (botId, where) => {
+        stops.push(where)
+        return `stopped:${botId}`
+      },
       onChannelsChanged: () => {},
       log: () => {},
       now: () => now,
@@ -176,6 +185,7 @@ describe('Per-Bot channel connections', () => {
     ]
     delivered = []
     inbound = []
+    stops = []
     store = new Map()
     legacy = {}
     cleared = []
@@ -369,6 +379,94 @@ describe('Per-Bot channel connections', () => {
     ).toBe(true)
   })
 
+  it('asks the owner before a group takes work, then takes the mention that asked', async () => {
+    const id = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+    await pairOwner('bot-dev')
+    delivered = []
+    let n = 0
+    const mention = (text: string, chatId = 'group-1') =>
+      manager.handlePluginInbound(TG, {
+        ...message(id, {}),
+        dedupId: `g-${++n}`,
+        isDirect: false,
+        chatId,
+        chatTitle: 'Dev group',
+        messageId: `msg-${n}`,
+        text,
+      })
+    const replies = () =>
+      delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.reply).map((e) => e.payload)
+    const groupOf = (chatId = 'group-1') =>
+      connectionOf(TG_KEY, 'bot-dev')?.groups?.find((g) => g.chatId === chatId)
+
+    expect(await mention('look at staging')).toMatchObject({ accepted: false, action: 'ignored' })
+    expect(inbound).toHaveLength(0)
+    expect(groupOf()).toMatchObject({
+      title: 'Dev group',
+      state: 'asking',
+      ask: { senderLabel: 'Wang', text: 'look at staging' },
+    })
+    expect(manager.askingGroups('bot-dev')).toBe(1)
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0]).toMatchObject({
+      chatId: 'group-1',
+      payload: { status: 'waiting_user', body: 'Waiting for my owner to agree in Kettu.' },
+    })
+    // The group is told once; a later mention waits in place of the first.
+    await mention('and the logs')
+    expect(replies()).toHaveLength(1)
+    expect(groupOf()?.ask?.text).toBe('and the logs')
+
+    await manager.answerGroup('bot-dev', TG_KEY, 'group-1', true)
+    expect(inbound.map((m) => m.text)).toEqual(['and the logs'])
+    expect(inbound[0]).toMatchObject({
+      isDirect: false,
+      chatTitle: 'Dev group',
+      messageId: 'msg-2',
+    })
+    expect(groupOf()).toMatchObject({ state: 'joined', ask: null })
+    expect(manager.askingGroups('bot-dev')).toBe(0)
+    expect(await mention('thanks')).toMatchObject({ accepted: true, action: 'routed' })
+
+    // A declined group is ignored without a word; taking it off asks again.
+    await mention('hi', 'group-2')
+    await manager.answerGroup('bot-dev', TG_KEY, 'group-2', false)
+    const before = replies().length
+    expect(await mention('hello?', 'group-2')).toMatchObject({ accepted: false })
+    expect(replies()).toHaveLength(before)
+    expect(groupOf('group-2')?.state).toBe('declined')
+    await manager.removeGroup('bot-dev', TG_KEY, 'group-2')
+    expect(groupOf('group-2')).toBeUndefined()
+    await mention('again', 'group-2')
+    expect(groupOf('group-2')?.state).toBe('asking')
+
+    // Groups and their answers outlive a restart.
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    expect(groupOf()?.state).toBe('joined')
+    expect(groupOf('group-2')?.state).toBe('asking')
+  })
+
+  it('tells /stop which chat it came from', async () => {
+    const id = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+    await pairOwner('bot-dev')
+    const send = (dedupId: string, text: string, over: Record<string, unknown> = {}) =>
+      manager.handlePluginInbound(TG, { ...message(id, over), dedupId, text })
+    await send('dm-stop', '/stop')
+    const inGroup = { isDirect: false, chatId: 'group-1', threadId: 'topic-3' }
+    // A group not let in yet runs no command either.
+    await send('g-stop-1', '/stop', inGroup)
+    await manager.answerGroup('bot-dev', TG_KEY, 'group-1', true)
+    await send('g-stop-2', '/stop', inGroup)
+    expect(stops).toEqual([
+      { channelKey: TG_KEY, chatId: 'dm-1', threadId: null, isDirect: true },
+      // Joining takes the held /stop too.
+      { channelKey: TG_KEY, chatId: 'group-1', threadId: 'topic-3', isDirect: false },
+      { channelKey: TG_KEY, chatId: 'group-1', threadId: 'topic-3', isDirect: false },
+    ])
+  })
+
   it('does not start a legacy chat plugin and asks for an update', async () => {
     const old = channel('p444444444444', {
       id: 'telegram',
@@ -446,6 +544,10 @@ describe('Per-Bot channel connections', () => {
 
       // The paired account counts as the owner on the moved bot, and on the next bot connected.
       expect(moved.owners.map((o) => o.id)).toEqual(['tg-user-7'])
+      // The groups it was allowed in are joined; any other group asks the owner first.
+      expect(moved.groups).toEqual([
+        expect.objectContaining({ chatId: 'group-1', state: 'joined', ask: null }),
+      ])
       const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
       expect(
         await manager.handlePluginInbound(TG, {

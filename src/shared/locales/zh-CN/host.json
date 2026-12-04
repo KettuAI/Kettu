@@ -2135,7 +2135,38 @@
         "notPaired": "这个账号还没绑定。在 Kettu 里拿一个 6 位码，发 /pair <码>。",
         "onlyOwner": "只有主人能叫我。",
         "newGone": "想从头开始，在 Kettu 里归档这段对话，下一条消息就开一段新的。",
-        "whichBot": "消息开头写上其中一个：{{handles}}"
+        "whichBot": "消息开头写上其中一个：{{handles}}",
+        "groupAsking": "等主人在 Kettu 里同意",
+        "received": "收到",
+        "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
+        "waitingOwner": "在等主人在 Kettu 里决定",
+        "more": "放不下的部分在 Kettu 里看全文。",
+        "failed": "没做完，到 Kettu 里看看。",
+        "done": "做完了。",
+        "notSent": "没发出去。",
+        "answered": "这条回帖已经处理过了。",
+        "waitingTitle": "回帖等你发出 · {{chat}}",
+        "statusTitle": "{{name}} 的状态",
+        "stoppedTitle": "{{name}} 停下了",
+        "stopped": "停下了这段对话正在做的事。",
+        "stoppedWork": "停下了「{{title}}」。",
+        "nothingRunning": "现在没有在做的事。",
+        "status": {
+          "gone": "这个 Bot 已经没了。",
+          "paused": "暂停中",
+          "waiting": "在 Kettu 里等你",
+          "running": "在做",
+          "idle": "空闲",
+          "work": "在做：{{active}} 件活、{{chats}} 段对话 · 等你：{{waiting}} 件",
+          "today": "今天：{{count}}/{{max}} 件"
+        }
+      },
+      "groupGone": "这个群已经不在名单上了。",
+      "levelAboveCeiling": "群的对话不能高过入口给的级别上限。",
+      "noHandoffFromGroup": "群里来的活不能交给别的 Bot。",
+      "chat": {
+        "direct": "{{channel}} 私聊",
+        "group": "{{channel}} 群聊"
       }
     }
   }

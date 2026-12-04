@@ -16,6 +16,8 @@ import {
   type BotChannelConfig,
   type BotChannelConnectionState,
   type BotChannelConnectionView,
+  type BotChannelGroupState,
+  type BotChannelGroupView,
   type BotChannelIdentity,
   type BotChannelOwner,
   type BotChannelView,
@@ -48,6 +50,8 @@ export const PAIRING_TTL_MS = 5 * 60_000
 /** Wrong codes a pairing code takes before it stops working. */
 export const PAIRING_TRIES = 5
 const DEDUP_TTL_MS = 24 * 60 * 60_000
+/** The most groups one connection keeps; the oldest declined or asking ones go first. */
+export const MAX_CHANNEL_GROUPS = 200
 const MAX_CREDENTIAL_CHARS = 4096
 const VALID_STATES = new Set<BotChannelConnectionState>([
   'off',
@@ -68,6 +72,17 @@ interface PairingState extends BotPairingCode {
   wrong: number
 }
 
+/** A group a Bot's own bot was mentioned in, and the mention that waits while the owner is asked. */
+export interface StoredGroup {
+  title: string
+  state: BotChannelGroupState
+  /** When it was joined, declined or asked about. */
+  at: number
+  lastAt: number | null
+  /** The mention that asked, which joining takes; set while asking only. */
+  ask: InboundFields | null
+}
+
 /** One Bot's own bot or app on a chat channel, as kept on disk; its credentials are in the key store. */
 export interface StoredConnection {
   id: string
@@ -76,8 +91,8 @@ export interface StoredConnection {
   identity: BotChannelIdentity | null
   /** Owners of a channel whose ids are per bot or app; a `platform` channel keeps them shared. */
   owners: BotChannelOwner[]
-  allowGroupMention: boolean
-  allowedChatIds: string[]
+  /** Groups it was mentioned in, by the platform's chat id. */
+  groups: Record<string, StoredGroup>
   createdAt: number
   updatedAt: number
 }
@@ -147,14 +162,16 @@ export interface BotChannelManagerDeps {
    * channels, since it is called while they sync.
    */
   enableChannel?: (botId: string, channelKey: string) => Promise<void>
-  /** Handles an authorized inbound DM (main chat) or isolated external thread message. */
+  /** Handles a paired owner's message: into the chat its conversation holds, or a shared app's thread. */
   onAuthorizedMessage: (
     message: ChannelInboundMessage,
   ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
   /** Returns a concise live status string for `/status`. */
   onStatusCommand: (botId: string) => string
-  /** Stops running work on this thread/Bot for `/stop`. */
-  onStopCommand: (botId: string, threadId: string | null) => Promise<string>
+  /** Stops the running turn of the chat a `/stop` came from. */
+  onStopCommand: (botId: string, where: ChannelCommandPlace) => Promise<string>
+  /** A group started or stopped asking the owner to let it in, which the Bot's needs-you count shows. */
+  onGroupsChanged?: (botId: string) => void
   onChannelsChanged: (channels: BotChannelView[]) => void
   log: LogFn
   now?: () => number
@@ -233,22 +250,98 @@ function parseStringList(raw: unknown, max: number): string[] {
     .slice(0, max)
 }
 
+function parseQuotedMessage(raw: unknown): ChannelQuotedMessage | null {
+  if (!isRecord(raw)) return null
+  const authorLabel = shortString(raw.authorLabel, 120)
+  const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, 4000) : ''
+  return authorLabel && text ? { authorLabel, text } : null
+}
+
+/** A group mention kept while the owner is asked; null when it cannot be read. */
+function parseAsk(raw: unknown): InboundFields | null {
+  if (!isRecord(raw)) return null
+  const dedupId = shortString(raw.dedupId, 200)
+  const chatId = shortString(raw.chatId, 200)
+  const senderId = shortString(raw.senderId, 200)
+  const senderLabel = shortString(raw.senderLabel, 120)
+  if (!dedupId || !chatId || !senderId || !senderLabel || typeof raw.text !== 'string') return null
+  return {
+    dedupId,
+    chatId,
+    senderId,
+    senderLabel,
+    text: raw.text.slice(0, 16_000),
+    isDirect: false,
+    threadId: shortString(raw.threadId, 200),
+    messageId: shortString(raw.messageId, 200),
+    deliveryId: shortString(raw.deliveryId, 200),
+    externalUrl: shortString(raw.externalUrl, 500),
+    scope: shortString(raw.scope, 200),
+    chatTitle: shortString(raw.chatTitle, 200),
+    quoted: parseQuotedMessage(raw.quoted),
+  }
+}
+
+const GROUP_STATES = new Set<BotChannelGroupState>(['joined', 'declined', 'asking'])
+
+function parseGroups(
+  raw: unknown,
+  legacyAllowed: unknown,
+  at: number,
+): Record<string, StoredGroup> {
+  const out: Record<string, StoredGroup> = {}
+  if (isRecord(raw)) {
+    for (const [chatId, item] of Object.entries(raw).slice(0, MAX_CHANNEL_GROUPS)) {
+      if (!isRecord(item) || !chatId || chatId.length > 200) continue
+      const state = item.state as BotChannelGroupState
+      if (!GROUP_STATES.has(state)) continue
+      const ask = state === 'asking' ? parseAsk(item.ask) : null
+      // An ask whose mention is lost has nothing to take: the next mention asks again.
+      if (state === 'asking' && !ask) continue
+      out[chatId] = {
+        title: shortString(item.title, 200) ?? chatId,
+        state,
+        at: typeof item.at === 'number' ? item.at : 0,
+        lastAt: typeof item.lastAt === 'number' ? item.lastAt : null,
+        ask,
+      }
+    }
+    return out
+  }
+  // Before groups were asked about one by one, an allowlist named the groups a bot took.
+  for (const chatId of parseStringList(legacyAllowed, MAX_CHANNEL_GROUPS)) {
+    out[chatId] = { title: chatId, state: 'joined', at, lastAt: null, ask: null }
+  }
+  return out
+}
+
 function parseConnection(id: string, raw: unknown): StoredConnection | null {
   if (!isRecord(raw)) return null
   const botId = shortString(raw.botId, 128)
   const channelKey = shortString(raw.channelKey, 300)
   if (!botId || !channelKey) return null
+  const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : 0
   return {
     id,
     botId,
     channelKey,
     identity: parseIdentity(raw.identity),
     owners: parseOwners(raw.owners),
-    allowGroupMention: raw.allowGroupMention === true,
-    allowedChatIds: parseStringList(raw.allowedChatIds, 200),
-    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
+    groups: parseGroups(raw.groups, raw.allowedChatIds, createdAt),
+    createdAt,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
   }
+}
+
+/** Keeps at most `MAX_CHANNEL_GROUPS`, dropping declined, then asking, then joined, oldest first. */
+function capGroups(groups: Record<string, StoredGroup>): Record<string, StoredGroup> {
+  const entries = Object.entries(groups)
+  if (entries.length <= MAX_CHANNEL_GROUPS) return groups
+  const order: Record<BotChannelGroupState, number> = { declined: 0, asking: 1, joined: 2 }
+  const keep = entries
+    .sort(([, a], [, b]) => order[b.state] - order[a.state] || b.at - a.at)
+    .slice(0, MAX_CHANNEL_GROUPS)
+  return Object.fromEntries(keep)
 }
 
 function upsertOwner(
@@ -588,8 +681,7 @@ export class BotChannelManager {
         channelKey,
         identity,
         owners: [],
-        allowGroupMention: false,
-        allowedChatIds: [],
+        groups: {},
         createdAt: at,
         updatedAt: at,
       }
@@ -795,8 +887,7 @@ export class BotChannelManager {
         channelKey: key,
         identity: null,
         owners: spec.ownerIdentity === 'connection' ? legacyOwners : [],
-        allowGroupMention: cfg?.allowGroupMention === true,
-        allowedChatIds: cfg?.allowedChatIds ?? [],
+        groups: parseGroups(undefined, cfg?.allowedChatIds ?? [], at),
         createdAt: at,
         updatedAt: at,
       })
@@ -873,9 +964,10 @@ export class BotChannelManager {
       connection = conn.id
     }
     const bot = this.deps.botById(target.botId)
+    // Kettu already cut the text to length; the plugin is told which, as plugins have been.
     const replyMode =
       target.replyMode ??
-      bot?.channels?.[target.channelKey]?.replyMode ??
+      bot?.channels?.[target.channelKey]?.replyLength ??
       defaultReplyMode(installed)
     try {
       await this.deps.plugins.deliver(
@@ -1100,7 +1192,7 @@ export class BotChannelManager {
     const externalUrl = shortString(rawMessage.externalUrl, 500)
     const scope = shortString(rawMessage.scope, 200)
     const chatTitle = isDirect ? null : shortString(rawMessage.chatTitle, 200)
-    const quoted = this.parseQuoted(rawMessage.quoted)
+    const quoted = parseQuotedMessage(rawMessage.quoted)
     const fields = {
       dedupId,
       chatId,
@@ -1142,18 +1234,7 @@ export class BotChannelManager {
     }
     this.markDedup(`${conn.id}:${m.dedupId}`)
 
-    const reply = (body: string, status: ChannelReplyPayload['status'], title?: string) =>
-      this.sendReply(
-        {
-          botId: bot.id,
-          channelKey: key,
-          chatId: m.chatId,
-          threadId: m.threadId,
-          messageId: m.messageId,
-          deliveryId: m.deliveryId,
-        },
-        { ...(title ? { title } : {}), body, status },
-      )
+    const reply = this.replyOn(bot.id, key, m)
 
     const usesPairing = installed.channel.capabilities?.pairing !== false
     const cmd = parseChannelCommand(m.text)
@@ -1202,35 +1283,173 @@ export class BotChannelManager {
       }
     }
 
-    if (!m.isDirect && installed.channel.capabilities?.group) {
-      if (!conn.allowGroupMention) {
-        return {
-          accepted: false,
-          action: 'ignored',
-          botId: bot.id,
-          reason: 'Group mentions are disabled',
-        }
-      }
-      if (conn.allowedChatIds.length > 0 && !conn.allowedChatIds.includes(m.chatId)) {
-        return {
-          accepted: false,
-          action: 'ignored',
-          botId: bot.id,
-          reason: 'Chat is not in allowlist',
-        }
-      }
-    }
-
-    const command = await this.runCommand(bot, cmd, m, reply)
-    if (command) return command
-
-    const body = m.text.trim()
-    if (!body) return { accepted: false, action: 'ignored', reason: 'Empty message body' }
-    if (m.isDirect) {
+    if (!m.isDirect) {
+      const held = await this.admitGroup(conn.id, bot, m, reply)
+      if (held) return held
+    } else {
       this.ownerDmChats.set(conn.id, { channelKey: key, chatId: m.chatId })
       void this.persist()
     }
-    return this.route(installed, bot, conn.id, { ...m, text: body }, reply)
+    return this.deliver(installed, bot, conn.id, cmd, m, reply)
+  }
+
+  /** A command, else the message for the Bot. */
+  private async deliver(
+    installed: InstalledBotChannel,
+    bot: Bot,
+    connectionId: string | null,
+    cmd: ReturnType<typeof parseChannelCommand>,
+    m: InboundFields,
+    reply: ReplyFn,
+  ): Promise<InboundResult> {
+    const command = await this.runCommand(bot, installed.channelKey, cmd, m, reply)
+    if (command) return command
+    const body = m.text.trim()
+    if (!body) return { accepted: false, action: 'ignored', reason: 'Empty message body' }
+    return this.route(installed, bot, connectionId, { ...m, text: body }, reply)
+  }
+
+  /**
+   * Lets a group's mention through once the owner let the group in. The first mention in a group not
+   * on the list asks the owner in Kettu and tells the group so once; until the owner answers, the
+   * latest mention waits to be taken, and in a declined group mentions are ignored.
+   */
+  private async admitGroup(
+    connectionId: string,
+    bot: Bot,
+    m: InboundFields,
+    reply: ReplyFn,
+  ): Promise<InboundResult | null> {
+    const conn = this.connections.get(connectionId)
+    if (!conn) return { accepted: false, action: 'ignored', reason: 'Unknown connection' }
+    const group = conn.groups[m.chatId]
+    const now = this.now()
+    const title = m.chatTitle ?? group?.title ?? m.chatId
+    if (group?.state === 'joined') {
+      this.setGroup(connectionId, m.chatId, { ...group, title, lastAt: now })
+      void this.persist()
+      this.emitChanged()
+      return null
+    }
+    if (group?.state === 'declined') {
+      return {
+        accepted: false,
+        action: 'ignored',
+        botId: bot.id,
+        reason: 'The owner declined this group',
+      }
+    }
+    const held: InboundResult = {
+      accepted: false,
+      action: 'ignored',
+      botId: bot.id,
+      reason: 'Waiting for the owner to let this group in',
+    }
+    if (group?.state === 'asking') {
+      this.setGroup(connectionId, m.chatId, { ...group, title, lastAt: now, ask: m })
+      await this.persist()
+      this.emitChanged()
+      return held
+    }
+    this.setGroup(connectionId, m.chatId, { title, state: 'asking', at: now, lastAt: now, ask: m })
+    await this.persist()
+    this.emitChanged()
+    this.deps.onGroupsChanged?.(bot.id)
+    await reply(t('bot.channel.reply.groupAsking'), 'waiting_user')
+    return held
+  }
+
+  private setGroup(connectionId: string, chatId: string, group: StoredGroup | null): void {
+    const conn = this.connections.get(connectionId)
+    if (!conn) return
+    const groups = { ...conn.groups }
+    if (group) groups[chatId] = group
+    else delete groups[chatId]
+    this.connections.set(connectionId, {
+      ...conn,
+      groups: capGroups(groups),
+      updatedAt: this.now(),
+    })
+  }
+
+  /** What people see a Bot's own bot or app as on a channel, such as `@dev_kettu_bot`. */
+  connectionLabel(botId: string, channelKey: string): string | null {
+    return this.connectionOf(botId, channelKey)?.identity?.label ?? null
+  }
+
+  /** How many groups wait for the owner to let them in to one of a Bot's connections. */
+  askingGroups(botId: string): number {
+    let count = 0
+    for (const conn of this.connections.values()) {
+      if (conn.botId !== botId) continue
+      for (const group of Object.values(conn.groups)) if (group.state === 'asking') count++
+    }
+    return count
+  }
+
+  /**
+   * Answers a group that asked to be let in: joining takes the mention that asked, as if it came
+   * now; declining keeps later mentions there from asking again.
+   */
+  async answerGroup(
+    botId: string,
+    channelKey: string,
+    chatId: string,
+    join: boolean,
+  ): Promise<void> {
+    const installed = this.findInstalled(channelKey)
+    const conn = this.connectionOf(botId, channelKey)
+    if (!installed || !conn) throw new BotChannelError('invalid', t('bot.channel.connectFirst'))
+    const group = conn.groups[chatId]
+    if (!group) throw new BotChannelError('invalid', t('bot.channel.groupGone'))
+    const ask = group.state === 'asking' ? group.ask : null
+    this.setGroup(conn.id, chatId, {
+      ...group,
+      state: join ? 'joined' : 'declined',
+      at: this.now(),
+      ask: null,
+    })
+    await this.persist()
+    this.emitChanged()
+    this.deps.onGroupsChanged?.(botId)
+    if (!join || !ask) return
+    const bot = this.deps.botById(botId)
+    if (!bot || !this.runningConnections.has(conn.id)) return
+    await this.deliver(
+      installed,
+      bot,
+      conn.id,
+      parseChannelCommand(ask.text),
+      ask,
+      this.replyOn(bot.id, channelKey, ask),
+    )
+  }
+
+  /** Takes a group off a connection's list; a later mention there asks the owner again. */
+  async removeGroup(botId: string, channelKey: string, chatId: string): Promise<void> {
+    const conn = this.connectionOf(botId, channelKey)
+    if (!conn) throw new BotChannelError('invalid', t('bot.channel.connectFirst'))
+    if (!conn.groups[chatId]) return
+    this.setGroup(conn.id, chatId, null)
+    await this.persist()
+    this.emitChanged()
+    this.deps.onGroupsChanged?.(botId)
+  }
+
+  /** A reply to the message `m` on the channel, quoting it and in its forum topic. */
+  private replyOn(botId: string, channelKey: string, m: InboundFields): ReplyFn {
+    return (body, status, title) =>
+      this.sendReply(
+        {
+          botId,
+          channelKey,
+          chatId: m.chatId,
+          threadId: m.threadId,
+          messageId: m.messageId,
+          deliveryId: m.deliveryId,
+        },
+        { ...(title ? { title } : {}), body, status },
+      )
   }
 
   private async inboundOnSharedApp(
@@ -1334,6 +1553,7 @@ export class BotChannelManager {
     const reply = replyAs(targetBot.id)
     const command = await this.runCommand(
       targetBot,
+      key,
       cmd ?? parseChannelCommand(cleanedText),
       m,
       reply,
@@ -1350,17 +1570,27 @@ export class BotChannelManager {
   /** `/status`, `/stop` and the retired `/new`; null when the text is no command. */
   private async runCommand(
     bot: Bot,
+    channelKey: string,
     cmd: ReturnType<typeof parseChannelCommand>,
     m: InboundFields,
     reply: ReplyFn,
   ): Promise<InboundResult | null> {
     if (cmd?.kind === 'status') {
-      await reply(this.deps.onStatusCommand(bot.id), 'done', `${bot.name} · Status`)
+      await reply(
+        this.deps.onStatusCommand(bot.id),
+        'done',
+        t('bot.channel.reply.statusTitle', { name: bot.name }),
+      )
       return { accepted: true, action: 'command', botId: bot.id }
     }
     if (cmd?.kind === 'stop') {
-      const stopText = await this.deps.onStopCommand(bot.id, m.isDirect ? null : m.threadId)
-      await reply(stopText, 'done', `${bot.name} · Stopped`)
+      const stopText = await this.deps.onStopCommand(bot.id, {
+        channelKey,
+        chatId: m.chatId,
+        threadId: m.threadId,
+        isDirect: m.isDirect,
+      })
+      await reply(stopText, 'done', t('bot.channel.reply.stoppedTitle', { name: bot.name }))
       return { accepted: true, action: 'command', botId: bot.id }
     }
     if (cmd?.kind === 'new') {
@@ -1611,13 +1841,6 @@ export class BotChannelManager {
     return out
   }
 
-  private parseQuoted(raw: unknown): ChannelQuotedMessage | null {
-    if (!isRecord(raw)) return null
-    const authorLabel = shortString(raw.authorLabel, 120)
-    const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, 4000) : ''
-    return authorLabel && text ? { authorLabel, text } : null
-  }
-
   /** Checks a `/pair` code against the one made for `key`: a code goes after one use or 5 misses. */
   private checkPairing(key: string, code: string): 'ok' | 'none' | 'wrong' | 'voided' {
     const pair = this.freshPairing(key)
@@ -1692,6 +1915,16 @@ export class BotChannelManager {
       connectedAt: rt?.connectedAt ?? null,
       owners: this.ownersOf(conn, spec),
       pairingCode: this.publicPairing(conn.id),
+      groups: Object.entries(conn.groups).map(([chatId, group]): BotChannelGroupView => ({
+        chatId,
+        title: group.title,
+        state: group.state,
+        at: group.at,
+        lastAt: group.lastAt,
+        ask: group.ask
+          ? { senderLabel: group.ask.senderLabel, text: group.ask.text, at: group.at }
+          : null,
+      })),
     }
   }
 
@@ -1830,7 +2063,15 @@ type InboundResult = {
   reason?: string
 }
 
-interface InboundFields {
+/** Where a `/stop` came from: the chat on a Bot's own connection, or a shared app's thread. */
+export interface ChannelCommandPlace {
+  channelKey: string
+  chatId: string
+  threadId: string | null
+  isDirect: boolean
+}
+
+export interface InboundFields {
   dedupId: string
   chatId: string
   senderId: string

@@ -22,6 +22,25 @@ export function isBotChannelReplyMode(value: unknown): value is BotChannelReplyM
   return (BOT_CHANNEL_REPLY_MODES as readonly unknown[]).includes(value)
 }
 
+/**
+ * How a group chat's reply goes back: kept for the owner to send, sent at once, or kept in Kettu.
+ * A private chat's reply is always sent, since only the owner sees it.
+ */
+export const BOT_CHANNEL_REPLY_SENDS = ['review_first', 'auto', 'kettu_only'] as const
+export type BotChannelReplySend = (typeof BOT_CHANNEL_REPLY_SENDS)[number]
+
+export function isBotChannelReplySend(value: unknown): value is BotChannelReplySend {
+  return (BOT_CHANNEL_REPLY_SENDS as readonly unknown[]).includes(value)
+}
+
+/** How much of a reply goes back: a short summary or the whole of it. */
+export const BOT_CHANNEL_REPLY_LENGTHS = ['summary', 'full'] as const
+export type BotChannelReplyLength = (typeof BOT_CHANNEL_REPLY_LENGTHS)[number]
+
+export function isBotChannelReplyLength(value: unknown): value is BotChannelReplyLength {
+  return (BOT_CHANNEL_REPLY_LENGTHS as readonly unknown[]).includes(value)
+}
+
 /** Valid channel ID inside a plugin manifest (`botChannels[].id`). */
 export const PLUGIN_BOT_CHANNEL_ID = /^[a-z][a-z0-9-]{0,39}$/
 
@@ -63,9 +82,9 @@ export const PLUGIN_BOT_CHANNEL_LIMITS = {
 
 /** Capability flags declared by a plugin Bot channel. */
 export interface PluginBotChannelCapabilities {
-  /** Supports private 1:1 owner DMs routed to the Bot's main chat. */
+  /** Supports the owner's private chat with the bot, held in one of the Bot's chats. */
   direct?: boolean
-  /** Supports group/topic mentions routed to isolated external threads. */
+  /** Supports mentions in groups, each group held in one of the Bot's chats. */
   group?: boolean
   /** Uses Kettu's built-in 6-digit `/pair` owner binding flow. */
   pairing?: boolean

@@ -55,11 +55,13 @@ import {
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
   normalizeBotChannelConfig,
+  BOT_CHANNEL_REPLY_CHARS,
   normalizeBotChannels,
+  parseBotChannelProject,
   normalizeBotCreatedBy,
   normalizeBotLimits,
   type BotAvatarMimeType,
-  type BotChannelBinding,
+  type BotChannelBindingPatch,
   type BotChannelConfig,
   type BotChanges,
   type BotChatStart,
@@ -78,7 +80,11 @@ import {
   type BrowserOriginAnswer,
   type BrowserOriginDecision,
 } from '@shared/browser'
-import { isBotChannelReplyMode, parseBotChannelKey } from '@shared/plugin-bot-channels'
+import {
+  isBotChannelReplyLength,
+  isBotChannelReplySend,
+  parseBotChannelKey,
+} from '@shared/plugin-bot-channels'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import { isComputerAppDecision } from '@shared/computer-use'
 import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
@@ -4018,13 +4024,40 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('channelKey must be a plugin Bot channel key')
       }
       const raw = fields(o.binding)
-      const binding: Partial<BotChannelBinding> = {}
+      const binding: BotChannelBindingPatch = {}
       if ('enabled' in raw) binding.enabled = raw.enabled === true
       if ('replyMode' in raw) {
-        if (!isBotChannelReplyMode(raw.replyMode)) {
-          throw invalidParams('Invalid replyMode')
+        // Clients from before group replies could wait sent `summary` or `full`: sent at that length.
+        if (isBotChannelReplyLength(raw.replyMode)) {
+          binding.replyMode = 'auto'
+          binding.replyLength = raw.replyMode
+        } else if (isBotChannelReplySend(raw.replyMode)) {
+          binding.replyMode = raw.replyMode
+        } else {
+          throw invalidParams('replyMode must be review_first, auto or kettu_only')
         }
-        binding.replyMode = raw.replyMode
+      }
+      if ('replyLength' in raw) {
+        if (!isBotChannelReplyLength(raw.replyLength)) {
+          throw invalidParams('replyLength must be summary or full')
+        }
+        binding.replyLength = raw.replyLength
+      }
+      if ('start' in raw) {
+        if (raw.start === null) binding.start = null
+        else {
+          const start = botChatStart(raw.start)
+          if (!start.agentId) throw invalidParams('start must name an agent')
+          binding.start = start
+        }
+      }
+      if ('project' in raw) {
+        if (raw.project === null) binding.project = null
+        else {
+          const project = parseBotChannelProject(raw.project)
+          if (!project) throw invalidParams('project must name a host and a path')
+          binding.project = project
+        }
       }
       if ('scope' in raw) {
         const normalized = normalizeBotChannels({
@@ -4074,6 +4107,35 @@ export function createValidators(platform: Platform): Validators {
         botId: string(o, 'botId', ID_CHARS),
         channelKey: botChannelKeyField(o),
         ownerId: string(o, 'ownerId', 200),
+      }
+    },
+    'bots.channelGroupAnswer': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        chatId: string(o, 'chatId', 200),
+        join: flag(o, 'join'),
+      }
+    },
+    'bots.channelGroupRemove': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        chatId: string(o, 'chatId', 200),
+      }
+    },
+    'bots.channelReplyAnswer': (params) => {
+      const o = fields(params)
+      if (o.action !== 'send' && o.action !== 'keep') {
+        throw invalidParams('action must be send or keep')
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        replyId: string(o, 'replyId', ID_CHARS),
+        action: o.action,
+        ...(o.text === undefined ? {} : { text: string(o, 'text', BOT_CHANNEL_REPLY_CHARS) }),
       }
     },
     'bots.webhookCreate': (params) => {

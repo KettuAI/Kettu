@@ -1291,7 +1291,7 @@ export class AgentHost {
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
       botGrants: (sessionId) => {
         const ref = this.sessions.botRefOf(sessionId)
-        return ref ? this.bots.sshGrantsFor(ref) : null
+        return ref ? this.bots.sshGrantsFor(ref, sessionId) : null
       },
     })
     this.routineTools = new RoutineTools({
@@ -2929,6 +2929,11 @@ export class AgentHost {
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
+        chatTurn: (sessionId) => this.sessions.chatTurn(sessionId),
+        addChannelReplyEntry: (sessionId, draft) =>
+          this.sessions.addBotChannelReplyEntry(sessionId, draft),
+        updateChannelReplyEntry: (sessionId, entryId, changes) =>
+          this.sessions.updateBotChannelReplyEntry(sessionId, entryId, changes),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: async (sessionId) => {
           await this.sessions.delete(sessionId)
@@ -7439,6 +7444,16 @@ export class AgentHost {
         await this.bots.unbindChannelOwner(botId, channelKey, ownerId)
         return { ok: true as const }
       },
+      'bots.channelGroupAnswer': async ({ botId, channelKey, chatId, join }) => {
+        await this.bots.answerChannelGroup(botId, channelKey, chatId, join)
+        return { ok: true as const }
+      },
+      'bots.channelGroupRemove': async ({ botId, channelKey, chatId }) => {
+        await this.bots.removeChannelGroup(botId, channelKey, chatId)
+        return { ok: true as const }
+      },
+      'bots.channelReplyAnswer': ({ botId, replyId, action, text }) =>
+        this.bots.answerChannelReply(botId, replyId, action, text),
       'bots.webhookCreate': ({ botId, webhook }) => this.bots.createWebhook(botId, webhook),
       'bots.webhookUpdate': ({ botId, webhookId, changes }) =>
         this.bots.updateWebhook(botId, webhookId, changes),

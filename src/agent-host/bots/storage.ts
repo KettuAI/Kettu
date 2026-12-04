@@ -58,7 +58,7 @@ import {
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { isAgentId } from '@shared/agents'
-import { isBotChannelReplyMode, type BotChannelReplyMode } from '@shared/plugin-bot-channels'
+import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
@@ -115,16 +115,23 @@ export type BotMainTurnSlot =
   | { kind: 'handoff_summary'; handoffId: string }
   | { kind: 'other' }
 
-/** An owner's direct message waiting for the main conversation's turn to end. */
-export interface BotPendingMainReply {
-  channelKey: string
+/** A group chat's reply kept for the owner to send, with where it goes once sent. */
+export interface BotStoredChannelReply {
+  id: string
+  /** The Bot chat it waits in, its session and its card there. */
   chatId: string
-  threadId: string | null
+  sessionId: string
+  entryId: string
+  channelKey: string
+  chatTitle: string
+  /** Where on the platform it goes: the chat, its forum topic, and the message it quotes. */
+  platformChatId: string
+  topicId: string | null
   messageId: string | null
   deliveryId: string | null
-  replyMode: BotChannelReplyMode
-  at: number
-  notifiedWaiting?: boolean
+  length: BotChannelReplyLength
+  body: string
+  createdAt: number
 }
 
 /** What the coordinator holds between turns, kept so a restart loses none of it. */
@@ -133,7 +140,12 @@ export interface BotRuntimeState {
   pendingReports: Record<string, string[]>
   unattendedRounds: Record<string, number>
   unattendedLimitNoticed: string[]
-  pendingMainReplies: Record<string, BotPendingMainReply[]>
+  /** Group replies kept for the owner, by Bot. */
+  channelReplies: Record<string, BotStoredChannelReply[]>
+  /** Chat sessions other than the main one with a turn started and not yet ended. */
+  chatTurnArmed: string[]
+  /** Chat sessions whose channel was told this turn that it waits for the owner. */
+  chatWaitNoticed: string[]
   /** One-time grants keyed by `${botId}::${sessionId}`. */
   temporaryGrants: Record<string, BotTemporaryGrant[]>
   mainTurnQueues: Record<string, BotMainTurnSlot[]>
@@ -145,7 +157,9 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     pendingReports: {},
     unattendedRounds: {},
     unattendedLimitNoticed: [],
-    pendingMainReplies: {},
+    channelReplies: {},
+    chatTurnArmed: [],
+    chatWaitNoticed: [],
     temporaryGrants: {},
     mainTurnQueues: {},
     mainTurnArmed: [],
@@ -183,20 +197,31 @@ function parseSlot(raw: unknown): BotMainTurnSlot | null {
   return null
 }
 
-function parsePendingReply(raw: unknown): BotPendingMainReply | null {
+function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   if (!isRecord(raw)) return null
-  if (typeof raw.channelKey !== 'string' || typeof raw.chatId !== 'string') return null
-  if (!isBotChannelReplyMode(raw.replyMode)) return null
-  const nullable = (v: unknown) => (typeof v === 'string' ? v : null)
+  const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null)
+  const id = text(raw.id)
+  const chatId = text(raw.chatId)
+  const sessionId = text(raw.sessionId)
+  const entryId = text(raw.entryId)
+  const channelKey = text(raw.channelKey)
+  const platformChatId = text(raw.platformChatId)
+  if (!id || !chatId || !sessionId || !entryId || !channelKey || !platformChatId) return null
+  if (typeof raw.body !== 'string') return null
   return {
-    channelKey: raw.channelKey,
-    chatId: raw.chatId,
-    threadId: nullable(raw.threadId),
-    messageId: nullable(raw.messageId),
-    deliveryId: nullable(raw.deliveryId),
-    replyMode: raw.replyMode,
-    at: typeof raw.at === 'number' ? raw.at : 0,
-    ...(raw.notifiedWaiting === true ? { notifiedWaiting: true } : {}),
+    id,
+    chatId,
+    sessionId,
+    entryId,
+    channelKey,
+    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle : '',
+    platformChatId,
+    topicId: text(raw.topicId),
+    messageId: text(raw.messageId),
+    deliveryId: text(raw.deliveryId),
+    length: isBotChannelReplyLength(raw.length) ? raw.length : 'summary',
+    body: raw.body,
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
   }
 }
 
@@ -225,7 +250,9 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null,
   )
   state.unattendedLimitNoticed = stringList(raw.unattendedLimitNoticed)
-  state.pendingMainReplies = botKeyed(raw.pendingMainReplies, list(parsePendingReply))
+  state.channelReplies = botKeyed(raw.channelReplies, list(parseChannelReply))
+  state.chatTurnArmed = stringList(raw.chatTurnArmed)
+  state.chatWaitNoticed = stringList(raw.chatWaitNoticed)
   state.temporaryGrants = botKeyed(raw.temporaryGrants, list(parseTemporaryGrant))
   state.mainTurnQueues = botKeyed(raw.mainTurnQueues, list(parseSlot))
   state.mainTurnArmed = stringList(raw.mainTurnArmed)
