@@ -316,6 +316,7 @@ const api: KettuApi = {
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
+    exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
   },
   debug: {
     get: () => invoke('debug:get'),

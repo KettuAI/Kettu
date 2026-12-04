@@ -109,6 +109,7 @@ export function SessionView({
   header,
   archivedBar,
   awayBar,
+  lockedBar,
 }: {
   sessionId: string
   /** A top bar of the page that holds the session, such as a Bot's, in place of its own. */
@@ -117,11 +118,19 @@ export function SessionView({
   archivedBar?: ReactNode
   /** What the composer's place says while the session's host is offline, in place of the default. */
   awayBar?: ReactNode
+  /** The composer's place while the page holding the session takes no messages, such as a paused Bot's. */
+  lockedBar?: ReactNode
 }) {
   const summary = useSessionsStore((s) => s.byId[sessionId])
   if (!summary) return null
   return (
-    <SessionBody summary={summary} header={header} archivedBar={archivedBar} awayBar={awayBar} />
+    <SessionBody
+      summary={summary}
+      header={header}
+      archivedBar={archivedBar}
+      awayBar={awayBar}
+      lockedBar={lockedBar}
+    />
   )
 }
 
@@ -130,11 +139,13 @@ function SessionBody({
   header,
   archivedBar,
   awayBar,
+  lockedBar,
 }: {
   summary: SessionSummary
   header?: ReactNode
   archivedBar?: ReactNode
   awayBar?: ReactNode
+  lockedBar?: ReactNode
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
@@ -736,6 +747,8 @@ function SessionBody({
                   <div className="flex flex-col">
                     {away ? (
                       (awayBar ?? (session && <HostAway host={away} inline />))
+                    ) : lockedBar ? (
+                      lockedBar
                     ) : summary.origin === 'subagent' ? (
                       <SubagentBar summary={summary} session={session} />
                     ) : isBotWork ? (

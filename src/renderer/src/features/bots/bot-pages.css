@@ -179,6 +179,21 @@
   color: var(--shell-faint);
 }
 
+/* The role's file name after its heading */
+.kbn-file {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* The resources' heading over its three groups */
+.kbn .kbn-res-head {
+  margin: 26px 0 -6px;
+}
+.kbn .kbn-res-head h2 {
+  font-size: 15px;
+}
+
 /* The role's text, on a card with its purpose along the foot */
 .kbn-role {
   overflow: hidden;
@@ -1304,4 +1319,89 @@
 .kbw-chats__end[data-popup-open] {
   background: var(--bg-selected);
   color: var(--text-primary);
+}
+
+/* ---------- Delete ---------- */
+
+.kbd__label {
+  margin-bottom: -6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.kbd__list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  list-style: none;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.kbd__list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.kbd__list svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--icon-default);
+}
+.kbd__list b {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.kbd__export {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: default;
+}
+
+/* ---------- Paused and offline ---------- */
+
+.kbb-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  margin: 0 16px 4px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+.kbb-banner > svg {
+  flex: none;
+  color: var(--icon-default);
+}
+.kbb-banner b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.kbb-banner__text {
+  flex: 1;
+  min-width: 0;
+  text-wrap: pretty;
+}
+.kbb-banner[data-tone='warn'] {
+  background: var(--warning-tint);
+  box-shadow: none;
+}
+.kbb-banner[data-tone='warn'] > svg {
+  color: var(--warning);
+}
+.kbb-locked,
+.kbw-composer[data-locked] {
+  opacity: 0.55;
+  pointer-events: none;
 }

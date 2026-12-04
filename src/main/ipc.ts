@@ -135,6 +135,7 @@ import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
+import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
 import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
@@ -775,6 +776,8 @@ export function registerIpcHandlers({
   handle('dialog:export-usage', 3, ({ window }, name, format, content) =>
     exportUsageFile(window, name, format, content),
   )
+
+  handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
 
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')

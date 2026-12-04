@@ -1200,6 +1200,7 @@ export type BotRemoteCall =
   | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
+  | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
@@ -1265,6 +1266,9 @@ export interface BotMoveFile {
 
 /** Most bytes of files a Bot takes when it moves, which fit one message to the other computer. */
 export const BOT_MOVE_MAX_BYTES = 20 * 1024 * 1024
+
+/** Most bytes of memory and space files an export of a Bot takes before a delete. */
+export const BOT_EXPORT_MAX_BYTES = 200 * 1024 * 1024
 
 /** Everything a Bot takes to its new home computer. */
 export interface BotMoveBundle {

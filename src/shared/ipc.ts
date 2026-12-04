@@ -363,6 +363,8 @@ export interface IpcInvokeContract {
     args: [name: string, format: 'csv' | 'json', content: string]
     result: string | false
   }
+  // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
+  'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -1223,6 +1225,11 @@ export interface KettuApi {
      * downloaded it, or false when the user cancelled.
      */
     exportUsage(name: string, format: 'csv' | 'json', content: string): Promise<string | boolean>
+    /**
+     * Asks where to save a Bot's export, a zip its host made. The path written, true where a
+     * browser downloaded it, or false when the user cancelled.
+     */
+    exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {

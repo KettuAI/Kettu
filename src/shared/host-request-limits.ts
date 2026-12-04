@@ -262,6 +262,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.create': HOST_MS,
   'bots.update': HOST_MS,
   'bots.delete': AGENT_MS,
+  'bots.export': AGENT_MS,
   'bots.setPaused': HOST_MS,
   'bots.sendMain': AGENT_MS,
   'bots.resetMain': HOST_MS,

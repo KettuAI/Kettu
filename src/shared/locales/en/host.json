@@ -2111,6 +2111,13 @@
     "setupCommand": "setup must be null or a command of at most {{max}} characters"
   },
   "bot": {
+    "export": {
+      "chat": "Chat",
+      "you": "You",
+      "noReply": "(No reply)",
+      "tooLarge": "This Bot’s chats, memory and space come to more than {{mb}} MB, more than one export can hold.",
+      "tooLargeHere": "This Bot’s chats, memory and space come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
+    },
     "work": {
       "startedTitle": "{{bot}} started waiting work",
       "startedBody": "{{host}} is back online, so “{{title}}” started.",

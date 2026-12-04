@@ -630,6 +630,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([content], { type: mime }), `${safeName(name, 'usage')}.${format}`)
         return true
       },
+      exportBot: async (name, zip) => {
+        downloadFile(new Blob([zip], { type: 'application/zip' }), name)
+        return true
+      },
     },
     // Paired devices can see debug mode and restart normally, but never turn debug mode on.
     debug: {

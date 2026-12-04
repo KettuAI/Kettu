@@ -3802,6 +3802,7 @@ export function createValidators(platform: Platform): Validators {
         ...(o.keepSessions === undefined ? {} : { keepSessions: flag(o, 'keepSessions') }),
       }
     },
+    'bots.export': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.setPaused': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), paused: flag(o, 'paused') }

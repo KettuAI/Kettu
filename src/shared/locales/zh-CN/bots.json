@@ -5,10 +5,40 @@
   "createBot": "创建 Bot",
   "saveChanges": "保存修改",
   "deleteBot": "删除 Bot",
-  "deleteConfirmTitle": "删除「{{name}}」？",
-  "deleteConfirmBody": "这将永久移除本主控电脑上的 Bot 配置、职责文档、外部渠道凭据、Bot 专属记忆，以及该 Bot 的全部主对话与工作会话。",
-  "deleteSessionsNotice_one": "同时将永久删除该 Bot 的 {{count}} 个历史会话。",
-  "deleteSessionsNotice_other": "同时将永久删除该 Bot 的 {{count}} 个历史会话。",
+  "deleteSessionsNotice_one": "它的对话会删掉；它在项目里开的工作会话留下，变成普通会话。",
+  "deleteSessionsNotice_other": "它的对话会删掉；它在项目里开的工作会话留下，变成普通会话。",
+  "delete": {
+    "title": "删除 {{name}}？",
+    "lede": "删了找不回来。",
+    "ledeActive_one": "删了找不回来。在做的 {{count}} 件活会先停掉。",
+    "ledeActive_other": "删了找不回来。在做的 {{count}} 件活会先停掉。",
+    "goes": "会删掉",
+    "stays": "会留下",
+    "chats_one": "<b>{{count}} 个对话</b>和它们的记录",
+    "chats_other": "<b>{{count}} 个对话</b>和它们的记录",
+    "memory_one": "<b>{{count}} 条记忆</b>、ROLE.md 和它的空间",
+    "memory_other": "<b>{{count}} 条记忆</b>、ROLE.md 和它的空间",
+    "memorySize_one": "<b>{{count}} 条记忆</b>、ROLE.md 和空间里的 {{size}}",
+    "memorySize_other": "<b>{{count}} 条记忆</b>、ROLE.md 和空间里的 {{size}}",
+    "entries_one": "<b>{{count}} 个入口</b>：{{names}}",
+    "entries_other": "<b>{{count}} 个入口</b>：{{names}}",
+    "entriesWebhook_one": "<b>{{count}} 个入口</b>：{{names}}（地址立刻失效）",
+    "entriesWebhook_other": "<b>{{count}} 个入口</b>：{{names}}（地址立刻失效）",
+    "webhook": "Webhook「{{name}}」",
+    "sep": "、",
+    "work_one": "它开的 <b>{{count}} 段工作会话</b>，留在 {{projects}} 里",
+    "work_other": "它开的 <b>{{count}} 段工作会话</b>，留在 {{projects}} 里",
+    "workNoProject_one": "它开的 <b>{{count}} 段工作会话</b>，留在项目里",
+    "workNoProject_other": "它开的 <b>{{count}} 段工作会话</b>，留在项目里",
+    "moreProjects_one": "另外 {{count}} 个项目",
+    "moreProjects_other": "另外 {{count}} 个项目",
+    "routine": "定时任务「{{name}}」留着但停用，等你换一个 Bot 或智能体",
+    "routines_one": "<b>{{count}} 个定时任务</b>留着但停用，等你换一个 Bot 或智能体",
+    "routines_other": "<b>{{count}} 个定时任务</b>留着但停用，等你换一个 Bot 或智能体",
+    "export": "先导出对话、记忆和空间（.zip）",
+    "confirm": "删除",
+    "confirmExport": "导出并删除"
+  },
   "paused": "已暂停",
   "pause": "暂停",
   "resume": "恢复",
@@ -43,7 +73,10 @@
       "queuedCount": "{{count}} 件排队",
       "waitingFor": "等 {{host}} 上线",
       "done": "做完",
-      "paused": "已暂停"
+      "paused": "已暂停",
+      "finishing_one": "{{count}} 件做完就停",
+      "finishing_other": "{{count}} 件做完就停",
+      "offline": "{{host}} 离线"
     }
   },
   "status": {
@@ -592,21 +625,21 @@
   "examples": {
     "dev-manager": {
       "name": "研发管家",
-      "description": "跨本机与多台电脑拆解需求、调度编码与测试会话，并承接 Telegram/飞书私聊指挥。",
+      "description": "拆需求、派写代码和测试的会话，接 Telegram 私聊",
       "badge1": "读写 + 命令",
       "badge2": "并发 4",
       "role": "你是我的研发管家。\n\n- 把需求拆解为边界清晰的工作会话，自动派发到对应项目所在的电脑。\n- 重大改动后优先安排另一个模型做只读 Code Review。\n- 汇报简明扼要，遇到需要我拍板的风险或阻塞第一时间突出提示。"
     },
     "pr-reviewer": {
       "name": "PR 审查官",
-      "description": "承接 GitHub @kettu-bots reviewer 召唤，在本地隔离分支执行只读代码与架构审查。",
+      "description": "GitHub 评论里叫它，只读审代码和架构",
       "badge1": "仅只读",
       "badge2": "审查清单",
       "role": "你是严格的只读 PR 审查官。\n\n- 始终以只读（read）权限派发审阅会话。\n- 重点检查逻辑正确性、并发竞态、安全隐患与测试覆盖。\n- 按严重程度分组汇报，并给出精确文件路径。"
     },
     "ci-oncall": {
       "name": "CI 值班员",
-      "description": "承接定时巡检与失败告警，定位构建/测试根因并提出最小化修复方案。",
+      "description": "接定时巡检和失败告警，找根因、提最小修复",
       "badge1": "30m 超时",
       "badge2": "值班排障",
       "role": "你是我的 CI 值班员。\n\n- 到对应仓库所在的电脑上复现并定位构建或测试失败原因。\n- 坚持先复现再修补，提交最小改动并附带回归测试。"
@@ -614,7 +647,6 @@
   },
   "page": {
     "placeholder": "给 {{name}} 交代一件事，或问它手上的活…",
-    "offline": "{{name}} 住的 {{host}} 不在线",
     "back": "回到 {{name}}",
     "settings": "设置"
   },
@@ -623,7 +655,6 @@
     "emptyBody": "统筹跨项目工作会话，并自动响应已接入的外部渠道与定时任务。",
     "placeholder": "给 {{name}}（@{{handle}}）发消息…",
     "send": "发送",
-    "pausedBanner": "当前 Bot 已暂停，已同步暂停外部渠道接收。恢复后才能继续派发新的工作会话。",
     "quickDispatch": "快速派发",
     "quickDispatchTitle": "手动派发一条工作会话",
     "quickDispatchTask": "任务标题",
@@ -761,7 +792,7 @@
     "dialogDesc": "一直没干活，也没有打开任何入口。勾选要删掉的。",
     "lastWork": "上次干活 {{date}}",
     "neverWorked": "没干过活",
-    "dialogNote": "它们的会话、记忆和存储空间都会一并永久删掉；需要的话先去 Bot 设置里导出。留下来的不会再提醒，直到下次干完活又闲满 30 天。",
+    "dialogNote": "它们的对话、记忆和空间会删掉；它们开的工作会话留在项目里。需要的先在 Bot 的设置里导出。留下来的不会再提醒，直到下次干完活又闲满 30 天。",
     "keepAll": "全部保留",
     "deleteSelected_one": "删除 {{count}} 个 Bot",
     "deleteSelected_other": "删除 {{count}} 个 Bot",
@@ -816,7 +847,8 @@
     "newLevel": "新加的给",
     "addCount_one": "添加 {{count}} 个",
     "addCount_other": "添加 {{count}} 个",
-    "loading": "正在读取电脑…"
+    "loading": "正在读取电脑…",
+    "removeNamed": "移除 {{name}}"
   },
   "create": {
     "eyebrow": "新建 Bot",
@@ -832,9 +864,17 @@
     "rolePlaceholder": "写给智能体看：它管什么、不管什么、做完怎么交付。",
     "roleSummary": "第一句会当作简介",
     "roleEvery": "它开的每段会话开头都会带上",
-    "grants": "授权",
-    "grantsNote": "只有这里列出的项目和服务器，{{name}} 才能动；缺了会先来问你。",
-    "footNote": "入口和 Webhook 建好后在它的「设置」里加",
+    "resources": "资源",
+    "resourcesNote": "只有这里列出的，它才能动；缺了会先在对话里问你。",
+    "space": "个人空间",
+    "spaceOwn": "它自己的空间",
+    "spaceNamed": "{{name}}的空间",
+    "spaceAuto": "建好后在 {{host}} 上自动建，不用授权",
+    "auto": "自动",
+    "places": "项目和电脑",
+    "ssh": "SSH 服务器",
+    "sshNote": "只列 Kettu 保管的服务器。",
+    "footNote": "入口和 Webhook 建好后在它的「设置 › 入口」里加",
     "cancel": "取消",
     "create": "创建",
     "missingName": "先起个名字",
@@ -962,7 +1002,7 @@
     "resumeTitle": "{{name}} 暂停了",
     "resumeHint": "恢复之前不接新活",
     "deleteTitle": "删除 {{name}}",
-    "deleteHint": "永久移除这个 Bot 及其所有会话、记忆和存储空间",
+    "deleteHint": "删掉它和它的对话、记忆、空间和入口；它开的工作会话留在项目里",
     "delete": "删除…",
     "moveHome": "换一台",
     "moveHomeHint": "职责、记忆、存储空间、授权和工作记录一起搬过去，渠道要在那台重新连。",
@@ -986,6 +1026,16 @@
     "switchTo": "选一个模型，把 {{name}} 换成 {{agent}}",
     "reading": "正在读取 {{agent}} 的模型…",
     "readFailed": "没能读取 {{agent}} 的模型"
+  },
+  "state": {
+    "pausedTitle": "{{name}} 暂停了",
+    "pausedBody": "不再收新活，继续以后才能交代。",
+    "pausedBodyActive_one": "不再收新活；手上的 {{count}} 件照常做完。",
+    "pausedBodyActive_other": "不再收新活；手上的 {{count}} 件照常做完。",
+    "pausedComposer": "{{name}} 暂停了，继续以后才能交代新活",
+    "offlineTitle": "{{host}} 离线",
+    "offlineBody": "{{name}} 住在那台上。连回来之前只能看最后同步的内容，交代不了新活；它手上的活在 {{host}} 上照常做。",
+    "offlineComposer": "{{host}} 离线，连上以后才能交代"
   },
   "newChat": "新对话",
   "chats": {

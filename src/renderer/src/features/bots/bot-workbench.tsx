@@ -11,9 +11,7 @@ import {
   Shield01Icon,
   SparklesIcon,
   Task01Icon,
-  WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { highestGrantLevel } from '@shared/bot-grants'
@@ -67,7 +65,6 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SidePanelButton } from '@renderer/features/shell/header-tools'
-import { HostAwayAction } from '@renderer/features/shell/host-away-action'
 import { isNarrowWindow, isPhoneWindow } from '@renderer/features/shell/narrow'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -96,6 +93,7 @@ import {
 import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
+import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
@@ -244,20 +242,17 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     />
   )
   const strip = <ChatStrip bot={bot} chats={openChats} shown={chat} />
+  const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} />
   const awayBar = offline ? (
-    <div role="status" className="ks-bar">
-      <HugeiconsIcon
-        icon={WifiDisconnected01Icon}
-        strokeWidth={1.9}
-        aria-hidden
-        className="ks-bar__icon size-4 shrink-0"
-      />
-      <span className="min-w-0 flex-1 text-pretty">
-        {t('page.offline', { name: bot.name, host: hostName })}
-      </span>
-      {home && <HostAwayAction connection={home.connection} className="ks-btn" />}
-    </div>
+    <BotLockedComposer placeholder={t('state.offlineComposer', { host: hostName })} />
   ) : undefined
+  // A turn still running in the chat keeps its composer, so it can be answered or stopped.
+  const chatIdle =
+    chatSummary?.status !== 'running' && chatSummary?.status !== 'awaiting_permission'
+  const lockedBar =
+    bot.paused && chatIdle ? (
+      <BotLockedComposer placeholder={t('state.pausedComposer', { name: bot.name })} />
+    ) : undefined
 
   let content: ReactNode
   if (settingsPage) {
@@ -275,11 +270,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         key={chatSessionId}
         sessionId={chatSessionId}
         awayBar={awayBar}
+        lockedBar={lockedBar}
         header={
           <>
             {topBar}
             {strip}
-            <PausedStrip bot={bot} />
+            {banner}
           </>
         }
       />
@@ -289,7 +285,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
         {strip}
-        <PausedStrip bot={bot} />
+        {banner}
         <ColumnScroller className="ks-thread">
           <ThreadSkeleton />
         </ColumnScroller>
@@ -300,13 +296,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
         {strip}
-        <PausedStrip bot={bot} />
+        {banner}
         <BotEmptyComposer
           key={`${bot.id}:${chat.id}`}
           bot={bot}
           chat={chat}
           offline={offline}
-          awayBar={awayBar}
+          homeName={hostName}
           hostId={homeHostId}
         />
       </div>
@@ -330,7 +326,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         fallback={({ error, reset }) => (
           <div className="ks-session relative flex h-full min-h-0 flex-col">
             {topBar}
-            <PausedStrip bot={bot} />
+            {banner}
             <ErrorBoundaryFallback error={error} onRetry={reset} />
           </div>
         )}
@@ -751,25 +747,6 @@ function ChatMenuTitle({ chat }: { chat: BotChat }) {
   return <span className="truncate text-primary">{title}</span>
 }
 
-function PausedStrip({ bot }: { bot: BotView }) {
-  const { t } = useTranslation('bots')
-  const setPaused = useBotsStore((s) => s.setPaused)
-  if (!bot.paused) return null
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-y border-(--border-subtle) bg-(--warning-tint) px-5 py-1.5 text-caption text-(--warning)">
-      <span>{t('workbench.pausedBanner')}</span>
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        onClick={() => void setPaused(bot.id, false)}
-      >
-        {t('resume')}
-      </Button>
-    </div>
-  )
-}
-
 /**
  * The composer before a chat's first message creates its session, on the same Chat Composer,
  * prompt box, attachments and `+` menu as New session, with the chat's place and level on its
@@ -780,13 +757,14 @@ export function BotEmptyComposer({
   bot,
   chat,
   offline = false,
-  awayBar,
+  homeName = '',
   hostId = null,
 }: {
   bot: BotView
   chat?: BotChat
   offline?: boolean
-  awayBar?: ReactNode
+  /** The home computer's name, for what the box says while it is offline. */
+  homeName?: string
   hostId?: string | null
 }) {
   const { t } = useTranslation('bots')
@@ -903,7 +881,13 @@ export function BotEmptyComposer({
     requestAnimationFrame(() => box.focus())
   }
 
-  const placeholder = isMain ? t('page.placeholder', { name: bot.name }) : t('chats.placeholderNew')
+  const placeholder = offline
+    ? t('state.offlineComposer', { host: homeName })
+    : bot.paused
+      ? t('state.pausedComposer', { name: bot.name })
+      : isMain
+        ? t('page.placeholder', { name: bot.name })
+        : t('chats.placeholderNew')
   const description = (bot.description ?? '').trim()
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const grantCount = grants.length
@@ -1002,102 +986,99 @@ export function BotEmptyComposer({
             data-composer=""
             data-composer-session={draft}
             data-variant="new"
+            data-locked={bot.paused || offline || undefined}
           >
-            {offline && awayBar ? (
-              awayBar
-            ) : (
-              <ChatComposer
-                field={
-                  <PromptBox
-                    box={box}
-                    agentId={start.agentId}
-                    hostId={hostId}
-                    agentName={botAgentName}
-                    commands={commands}
-                    placeholder={placeholder}
-                    label={placeholder}
-                    size={{
-                      minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                      padding: '0',
-                      lineHeight: 'calc(var(--prose-size) + 7px)',
-                    }}
-                    onKeyDown={onKeyDown}
+            <ChatComposer
+              field={
+                <PromptBox
+                  box={box}
+                  agentId={start.agentId}
+                  hostId={hostId}
+                  agentName={botAgentName}
+                  commands={commands}
+                  placeholder={placeholder}
+                  label={placeholder}
+                  size={{
+                    minHeight: 'calc(2 * var(--prose-size) + 14px)',
+                    padding: '0',
+                    lineHeight: 'calc(var(--prose-size) + 7px)',
+                  }}
+                  onKeyDown={onKeyDown}
+                />
+              }
+              onFieldFocus={box.focus}
+              addSections={add.sections.map((section) => ({
+                ...section,
+                rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
+              }))}
+              onAttach={(id) => {
+                if (!disabled) add.onAttach(id)
+              }}
+              addRequest={box.addRequest}
+              approvalModes={[]}
+              models={[]}
+              modelSlot={
+                <AgentModelPicker
+                  hostId={hostId}
+                  owner={bot.name}
+                  value={start}
+                  onChange={(next) => setStart((current) => ({ ...current, ...next }))}
+                />
+              }
+              voice={false}
+              send={
+                blocked && holdsMessage ? (
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                      <SendButton disabled label={t('workbench.send')} />
+                    </TooltipTrigger>
+                    <TooltipContent>{blocked}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <SendButton
+                    disabled={!canSend}
+                    busy={sending}
+                    label={t('workbench.send')}
+                    onClick={() => void submitFirstPrompt()}
                   />
-                }
-                onFieldFocus={box.focus}
-                addSections={add.sections.map((section) => ({
-                  ...section,
-                  rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
-                }))}
-                onAttach={(id) => {
-                  if (!disabled) add.onAttach(id)
-                }}
-                addRequest={box.addRequest}
-                approvalModes={[]}
-                models={[]}
-                modelSlot={
-                  <AgentModelPicker
-                    hostId={hostId}
-                    owner={bot.name}
-                    value={start}
-                    onChange={(next) => setStart((current) => ({ ...current, ...next }))}
-                  />
-                }
-                voice={false}
-                send={
-                  blocked && holdsMessage ? (
-                    <Tooltip>
-                      <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                        <SendButton disabled label={t('workbench.send')} />
-                      </TooltipTrigger>
-                      <TooltipContent>{blocked}</TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    <SendButton
-                      disabled={!canSend}
-                      busy={sending}
-                      label={t('workbench.send')}
-                      onClick={() => void submitFirstPrompt()}
-                    />
-                  )
-                }
-                labels={{
-                  composer: placeholder,
-                  add: tc('attachments.add'),
-                  addMenu: tc('attachments.add'),
-                  approvalMenu: tc('controls.permissionMode'),
-                  selected: (label) => tc('controls.selected', { label }),
-                  voiceInput: tc('controls.voiceInput'),
-                  discardRecording: tc('controls.discardRecording'),
-                  useRecording: tc('controls.useRecording'),
-                }}
-                foot={
-                  <div className="ui-as-composer__tray kettu-tray">
-                    <TrayStyles />
-                    <span className="kettu-tray__group">
-                      <HostChip hostId={hostId} />
-                      <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                        <ProjectMark open />
-                        <span className="kettu-tray-link__text">
-                          {t('workbench.space', { name: bot.name })}
-                        </span>
+                )
+              }
+              labels={{
+                composer: placeholder,
+                add: tc('attachments.add'),
+                addMenu: tc('attachments.add'),
+                approvalMenu: tc('controls.permissionMode'),
+                selected: (label) => tc('controls.selected', { label }),
+                voiceInput: tc('controls.voiceInput'),
+                discardRecording: tc('controls.discardRecording'),
+                useRecording: tc('controls.useRecording'),
+              }}
+              foot={
+                <div className="ui-as-composer__tray kettu-tray">
+                  <TrayStyles />
+                  <span className="kettu-tray__group">
+                    <HostChip hostId={hostId} />
+                    <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+                      <ProjectMark open />
+                      <span className="kettu-tray-link__text">
+                        {t('workbench.space', { name: bot.name })}
                       </span>
-                      <BotChatLevelMenu
-                        botId={bot.id}
-                        chatId={shownChat.id}
-                        level={botChatLevel(bot, shownChat)}
-                        disabled={disabled}
-                      />
                     </span>
-                    {shownError && (
-                      <p className="kettu-tray__error" role="alert" title={shownError}>
-                        {shownError}
-                      </p>
-                    )}
-                  </div>
-                }
-              />
-            )}
+                    <BotChatLevelMenu
+                      botId={bot.id}
+                      chatId={shownChat.id}
+                      level={botChatLevel(bot, shownChat)}
+                      disabled={disabled}
+                    />
+                  </span>
+                  {shownError && (
+                    <p className="kettu-tray__error" role="alert" title={shownError}>
+                      {shownError}
+                    </p>
+                  )}
+                </div>
+              }
+            />
           </div>
 
           {!offline && (
