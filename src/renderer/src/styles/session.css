@@ -845,8 +845,7 @@
   font-size: 12px;
 }
 
-/* The run's line: its icon tiles sit side by side without overlapping, its words a step lighter
-   than a reply. */
+/* The run's line: its stacked tiles stay, its words a step lighter than a reply. */
 .ks-thread .ui-tcc-group {
   grid-template-columns: minmax(0, 1fr);
   /* The rail runs under the run's chevron, and a step's tile starts under the run's first tile. */
@@ -859,13 +858,6 @@
 }
 .ks-thread .ui-tcc-group__head:hover {
   color: var(--ui-tcc-ink);
-}
-.ks-thread .ui-tcc-group__stack {
-  align-items: center;
-  gap: 4px;
-}
-.ks-thread .ui-tcc-group__stack .ui-tcc__icon + .ui-tcc__icon {
-  margin-left: 0;
 }
 .ks-thread .ui-tcc-group__label {
   max-width: 36em;
