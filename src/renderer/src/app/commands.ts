@@ -8,9 +8,12 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { askUpdateList, checkForUpdates } from '@renderer/stores/updates'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
+  openArtifacts,
+  openMarketplace,
   openRoutines,
   openSession,
   openSettings,
+  openSettingsRow,
   openTask,
   openUsage,
   toggleSidebar,
@@ -41,7 +44,11 @@ export function useAppCommands(): void {
             newSession()
             break
           case 'open-settings':
-            openSettings((command.section as SettingsSection | undefined) ?? null)
+            if (command.section && command.row) {
+              openSettingsRow(command.section as SettingsSection, null, command.row)
+            } else {
+              openSettings((command.section as SettingsSection | undefined) ?? null)
+            }
             if (command.section === 'about') void checkForUpdates()
             break
           case 'remove-device':
@@ -60,6 +67,12 @@ export function useAppCommands(): void {
             break
           case 'open-usage':
             openUsage()
+            break
+          case 'open-artifacts':
+            openArtifacts()
+            break
+          case 'open-marketplace':
+            openMarketplace()
             break
           case 'open-updates':
             askUpdateList()

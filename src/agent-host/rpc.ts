@@ -212,14 +212,24 @@ export class PortHub {
   private readonly devices = new Map<string, PortDevice>()
   /** What each device's port has running and waiting. */
   private readonly loads = new Map<string, DeviceLoad>()
+  /** The ports that take only some events, by port: the menu bar panel's takes its few. */
+  private readonly takes = new Map<string, ReadonlySet<string>>()
   private counter = 0
 
   constructor(private readonly deps: PortHubDeps) {}
 
-  /** Serves a window's port, or a paired device's when `device` names it. */
-  add(channel: PortChannel<FromPort<HostEvent>>, device: PortDevice | null = null): string {
+  /**
+   * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
+   * takes only those events.
+   */
+  add(
+    channel: PortChannel<FromPort<HostEvent>>,
+    device: PortDevice | null = null,
+    events: readonly string[] | null = null,
+  ): string {
     const portId = `port-${++this.counter}`
     this.ports.set(portId, channel)
+    if (events) this.takes.set(portId, new Set(events))
     if (device) {
       this.devices.set(portId, device)
       this.loads.set(portId, {
@@ -233,6 +243,7 @@ export class PortHub {
     channel.onClose(() => {
       if (!this.ports.delete(portId)) return
       this.devices.delete(portId)
+      this.takes.delete(portId)
       this.forgetLoad(portId)
       this.deps.closed(portId)
     })
@@ -260,6 +271,7 @@ export class PortHub {
   broadcast(event: HostEvent): void {
     let bytesOnly: HostEvent | null = null
     for (const [portId, channel] of this.ports) {
+      if (!this.takesEvent(portId, event)) continue
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
       channel.send({ type: 'event', event: sent })
     }
@@ -268,9 +280,14 @@ export class PortHub {
   send(portIds: Iterable<string>, event: HostEvent): void {
     let bytesOnly: HostEvent | null = null
     for (const portId of portIds) {
+      if (!this.takesEvent(portId, event)) continue
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
       this.ports.get(portId)?.send({ type: 'event', event: sent })
     }
+  }
+
+  private takesEvent(portId: string, event: HostEvent): boolean {
+    return this.takes.get(portId)?.has(event.type) ?? true
   }
 
   private forgetLoad(portId: string): void {
@@ -312,6 +329,7 @@ export class PortHub {
     for (const [portId, channel] of [...this.ports]) {
       this.ports.delete(portId)
       this.devices.delete(portId)
+      this.takes.delete(portId)
       this.forgetLoad(portId)
       channel.close()
       this.deps.closed(portId)

@@ -1,4 +1,4 @@
-import { cjkFontKey, isFontFamilyName, type UserFontRole, type UserFonts } from './settings'
+import { cjkFontKey, isFontFamilyName, type UserFontRole, type UserFonts } from './user-fonts'
 
 /**
  * Quotes a single font family name for a CSS font-family list, escaping backslashes and double

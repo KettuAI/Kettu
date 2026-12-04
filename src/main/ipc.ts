@@ -75,7 +75,7 @@ import type {
 import type { ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
-import { isTrayTarget } from '@shared/tray'
+import { isTraySwitch, isTraySwitchAction, isTrayTarget } from '@shared/tray'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -111,6 +111,7 @@ import type { HostPairingListener, RemoteHost } from './remote-host'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
+import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
@@ -217,11 +218,15 @@ const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
   'remote:status',
+  'island:status',
   'agent-host:connect',
+  'agent-host:restart',
   'tray:open',
   'tray:quit',
   'tray:hide',
   'tray:resize',
+  'tray:switch',
+  'tray:limits-due',
   'tray:host-agents',
 ])
 
@@ -1468,6 +1473,23 @@ export function registerTrayIpc(panel: TrayPanel, hostAgents: TrayHostAgentsFeed
   })
   on('tray:resize', (event, height) => {
     if (panel.owns(event.sender)) panel.resize(height)
+  })
+  handle('tray:switch', 2, ({ event }, which, action) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:switch" call from untrusted sender')
+    }
+    if (!isTraySwitch(which) || !isTraySwitchAction(action)) {
+      throw new Error('"tray:switch" takes a switch and an action')
+    }
+    return panel.switchTile(which, action)
+  })
+  handle('tray:limits-due', 1, ({ event }, keys) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:limits-due" call from untrusted sender')
+    }
+    const parsed = limitKeys(keys)
+    if (!parsed) throw new Error('"tray:limits-due" takes a list of account keys')
+    return panel.limitsDue(parsed)
   })
   handle('tray:host-agents', 0, ({ event }) => {
     if (!panel.owns(event.sender)) {

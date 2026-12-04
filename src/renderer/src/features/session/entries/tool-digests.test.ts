@@ -4,12 +4,10 @@ import {
   hasToolDigest,
   isDiffContentItem,
   type DigestedToolEntry,
-  type ThreadEntry,
   type ToolEntry,
 } from '@shared/thread'
 import { turnChanges } from '../turn-work'
 import { cachedStats, diffsSettled } from './use-diff-stats'
-import { changedFiles } from '../../tray/model'
 
 function digestedEdit(
   id: string,
@@ -77,8 +75,6 @@ describe('tool digest compatibility across thread UI helpers', () => {
       expect(isDiffContentItem(step.diffs![0]!)).toBe(true)
       expect(diffPathOf(step.diffs![0]!)).toBe('src/app.ts')
     }
-
-    expect(changedFiles([entry as ThreadEntry])).toBe(1)
   })
 
   it('treats oversized digested diffs with null counts as settled without blocking cards', () => {

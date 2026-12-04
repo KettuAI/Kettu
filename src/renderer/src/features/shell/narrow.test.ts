@@ -141,7 +141,10 @@ describe('narrow window breakpoint and phone client scoping (#3357)', () => {
       'utf8',
     )
     const affectCss = readFileSync(path.join(RENDERER_SRC, 'styles/affect.css'), 'utf8')
-    const globalsCss = readFileSync(path.join(RENDERER_SRC, 'styles/globals.css'), 'utf8')
+    // The window's stylesheet with the theme it imports, which holds the phone variant.
+    const globalsCss =
+      readFileSync(path.join(RENDERER_SRC, 'styles/globals.css'), 'utf8') +
+      readFileSync(path.join(RENDERER_SRC, 'styles/theme.css'), 'utf8')
     const appTsx = readFileSync(path.join(RENDERER_SRC, 'app/app.tsx'), 'utf8')
 
     expect(appShell).toContain('const NARROW = 759;')

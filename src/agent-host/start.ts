@@ -22,9 +22,13 @@ import { nodeUsageWorker } from './usage/store'
 export interface StartedAgentHost {
   /**
    * A window's port, or a paired device's when `device` names it; it is served once the host has
-   * started, and closed if it never was.
+   * started, and closed if it never was. With `events`, the port takes only those events.
    */
-  connect(port: PortChannel<FromPort<HostEvent>>, device: PortDevice | null): void
+  connect(
+    port: PortChannel<FromPort<HostEvent>>,
+    device: PortDevice | null,
+    events?: readonly string[] | null,
+  ): void
   /** The plugin host's port, once that process is ready. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void
 }
@@ -457,8 +461,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   })
 
   return {
-    connect: (port, device) => {
-      if (!withHost((h) => h.connect(port, device))) port.close()
+    connect: (port, device, events = null) => {
+      if (!withHost((h) => h.connect(port, device, events))) port.close()
     },
     connectPluginHost: (port) => {
       if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()

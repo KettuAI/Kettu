@@ -146,7 +146,9 @@ export type MainToHost =
       // 当前宿主主进程是否自带内置浏览器（桌面应用为 true，无头 daemon 为 false），用于远端桌面端断线后回退本机浏览器
       hasMainBrowser?: boolean
     }
-  | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
+  // The port travels in the transfer list. `events` names the only events the port takes, as the
+  // menu bar panel's takes its agents and routines alone; without it the port takes every event.
+  | { type: 'host:connect'; windowId: number; events?: readonly string[] }
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }

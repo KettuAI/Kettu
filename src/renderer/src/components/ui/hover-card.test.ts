@@ -137,9 +137,17 @@ describe('HoverCardContent motion and reduced-motion attributes', () => {
   })
 })
 
+/** The window's stylesheet with the theme it imports, which holds the root variables. */
+function windowCss(): string {
+  return (
+    readFileSync(`${RENDERER_SRC}/styles/globals.css`, 'utf8') +
+    readFileSync(`${RENDERER_SRC}/styles/theme.css`, 'utf8')
+  )
+}
+
 describe('Portal CSS tokens for hover-card artifact tiles (#3065)', () => {
   it('defines --ease on :root so portal transitions never become IACVT', () => {
-    const globals = readFileSync(`${RENDERER_SRC}/styles/globals.css`, 'utf8')
+    const globals = windowCss()
     expect(globals).toMatch(/:root\s*\{[\s\S]*?--ease:\s*var\(--ease-out-quint\);/)
     expect(globals).toContain('@keyframes card-outputs-in')
   })
@@ -147,7 +155,7 @@ describe('Portal CSS tokens for hover-card artifact tiles (#3065)', () => {
   it('resolves every CSS custom property in artifact-card.css safely outside .ui-as portals', () => {
     const css = readFileSync(`${RENDERER_SRC}/features/artifacts/artifact-card.css`, 'utf8')
     const tokens = readFileSync(`${RENDERER_SRC}/styles/tokens.css`, 'utf8')
-    const globals = readFileSync(`${RENDERER_SRC}/styles/globals.css`, 'utf8')
+    const globals = windowCss()
     const rootTokens = new Set(
       [...(tokens + '\n' + globals).matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]!),
     )
