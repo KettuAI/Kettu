@@ -4111,14 +4111,23 @@ li[data-row-exit='dust'] > * {
   gap: 6px;
 }
 
-/* Unified Files workspace: left file tabs + editable stage + review dock, right explorer rail. */
+/* Unified Files workspace: full-width file tab bar above editable stage + review dock and right explorer rail. */
 .kp-files-ws {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  /* Use clip instead of hidden so descendant scrollIntoView calls cannot scroll the workspace. */
+  overflow: clip;
+}
+.kp-files-ws__body {
   position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  /* Use clip instead of hidden so descendant scrollIntoView calls cannot scroll the workspace. */
   overflow: clip;
 }
 .kp-files-ws__stage {
@@ -4283,6 +4292,10 @@ li[data-row-exit='dust'] > * {
   width: 24px;
   height: 24px;
   border-radius: 6px;
+}
+.kp-ftabs__tools .kp-tool[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
 }
 .kp-ftab {
   position: relative;

@@ -9,7 +9,7 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
-import { AtIcon, Cancel01Icon, Link01Icon, SidebarRightIcon } from '@hugeicons/core-free-icons'
+import { AtIcon, Cancel01Icon, FolderOpenIcon, Link01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -71,6 +71,7 @@ interface FileTabBarProps {
   activePath: string | null
   railOpen: boolean
   onToggleRail: () => void
+  onSelectTab?: () => void
 }
 
 /**
@@ -84,6 +85,7 @@ export function FileTabBar({
   activePath,
   railOpen,
   onToggleRail,
+  onSelectTab,
 }: FileTabBarProps) {
   const { t } = useTranslation(['files', 'composer', 'browser'])
   const hostId = hostOfPath(projectPath)
@@ -118,8 +120,9 @@ export function FileTabBar({
         void autoSaveFile(projectPath, activePath)
       }
       selectFileTab(panel, docKey(tab))
+      onSelectTab?.()
     },
-    [activePath, panel, projectPath],
+    [activePath, onSelectTab, panel, projectPath],
   )
 
   const requestClose = useCallback(
@@ -300,7 +303,7 @@ export function FileTabBar({
           pressed={railOpen}
           onClick={onToggleRail}
         >
-          <PaneIcon icon={SidebarRightIcon} size={15} />
+          <PaneIcon icon={FolderOpenIcon} size={15} />
         </PanelButton>
       </div>
     </div>

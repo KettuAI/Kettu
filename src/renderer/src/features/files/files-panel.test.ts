@@ -23,6 +23,7 @@ const { localeRef, workspaceWidthRef, filesStateRef, railCallbacks } = vi.hoiste
   workspaceWidthRef: { current: 800 },
   railCallbacks: {
     onToggleRail: null as (() => void) | null,
+    onSelectTab: null as (() => void) | null,
     onOpenFile: null as (() => void) | null,
   },
   filesStateRef: {
@@ -223,8 +224,17 @@ vi.mock('./file-review-dock', () => ({
 }))
 
 vi.mock('./file-tabbar', () => ({
-  FileTabBar: ({ railOpen, onToggleRail }: { railOpen: boolean; onToggleRail: () => void }) => {
+  FileTabBar: ({
+    railOpen,
+    onToggleRail,
+    onSelectTab,
+  }: {
+    railOpen: boolean
+    onToggleRail: () => void
+    onSelectTab?: () => void
+  }) => {
     railCallbacks.onToggleRail = onToggleRail
+    railCallbacks.onSelectTab = onSelectTab ?? null
     return createElement(
       'div',
       { 'data-mock-tabbar': '', 'data-rail-open': String(railOpen) },
@@ -558,6 +568,7 @@ interface MountedWorkspace {
   dispatchKey(event: FakeKeyboardEvent): Promise<FakeKeyboardEvent>
   resizeTo(width: number): Promise<void>
   toggleRail(): Promise<void>
+  selectTab(): Promise<void>
   openFileFromTree(file: OpenFile): Promise<void>
   remount(width?: number): Promise<void>
   useViewStore: typeof import('@renderer/stores/view').useViewStore
@@ -577,6 +588,7 @@ async function mountFilesWorkspace(options: {
   localeRef.current = options.locale ?? 'en'
   workspaceWidthRef.current = options.width ?? 800
   railCallbacks.onToggleRail = null
+  railCallbacks.onSelectTab = null
   railCallbacks.onOpenFile = null
   filesStateRef.open = options.openFile ? { '/workspace': [options.openFile] } : {}
 
@@ -750,6 +762,12 @@ async function mountFilesWorkspace(options: {
     })
   }
 
+  const selectTab = async (): Promise<void> => {
+    await act(async () => {
+      railCallbacks.onSelectTab?.()
+    })
+  }
+
   const openFileFromTree = async (file: OpenFile): Promise<void> => {
     filesStateRef.open = { '/workspace': [file] }
     await act(async () => {
@@ -778,6 +796,7 @@ async function mountFilesWorkspace(options: {
     dispatchKey,
     resizeTo,
     toggleRail,
+    selectTab,
     openFileFromTree,
     remount,
     useViewStore,
@@ -988,30 +1007,40 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
       const workspace = mounted.container.find((node) => classTokens(node).includes('kp-files-ws'))
       expect(workspace).not.toBeNull()
 
+      const tabBar = workspace!.find((node) => node.hasAttribute('data-mock-tabbar'))
+      expect(tabBar).not.toBeNull()
+      expect(tabBar!.parentNode).toBe(workspace)
+
       const stage = workspace!.find((node) => classTokens(node).includes('kp-files-ws__stage'))
       expect(stage).not.toBeNull()
+      expect(stage!.find((node) => node.hasAttribute('data-mock-tabbar'))).toBeNull()
 
-      // The direct wrapper around {stage} inside .kp-files-ws must allow shrinking below min-content.
-      const narrowWrapper = stage!.parentNode
-      expect(narrowWrapper).not.toBeNull()
-      expect(narrowWrapper!.parentNode).toBe(workspace)
-      expect(classTokens(narrowWrapper)).toEqual(
-        expect.arrayContaining(['relative', 'flex', 'min-h-0', 'min-w-0', 'flex-1']),
+      // FileTabBar sits full-width at the top of .kp-files-ws; stage and drawer share .kp-files-ws__body below it.
+      const body = stage!.parentNode
+      expect(body).not.toBeNull()
+      expect(body!.parentNode).toBe(workspace)
+      expect(classTokens(body)).toContain('kp-files-ws__body')
+      expect(workspace!.childNodes.indexOf(tabBar!)).toBeLessThan(
+        workspace!.childNodes.indexOf(body!),
       )
 
-      // Opening the narrow drawer keeps min-w-0 on both the stage wrapper and the rail browser box.
+      // Opening the narrow drawer mounts it inside .kp-files-ws__body so it never covers FileTabBar.
       const ctrlP = await mounted.dispatchKey(makeKeyEvent({ key: 'p', ctrlKey: true }))
       expect(ctrlP.defaultPrevented).toBe(true)
 
       const drawer = workspace!.find((node) => classTokens(node).includes('kp-rail--drawer'))
       expect(drawer).not.toBeNull()
-      expect(drawer!.parentNode).toBe(narrowWrapper)
+      expect(drawer!.parentNode).toBe(body)
 
       const treeNode = drawer!.find((node) => node.hasAttribute('data-mock-file-tree'))
       expect(treeNode).not.toBeNull()
       expect(classTokens(treeNode!.parentNode)).toEqual(
         expect.arrayContaining(['flex', 'min-h-0', 'min-w-0', 'flex-1', 'flex-col']),
       )
+
+      // Selecting a file tab in the full-width top bar dismisses the narrow drawer.
+      await mounted.selectTab()
+      expect(workspace!.find((node) => classTokens(node).includes('kp-rail--drawer'))).toBeNull()
     },
   )
 
@@ -1022,8 +1051,15 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
       railOpen: true,
     })
 
+    const workspace = mounted.container.find((node) => classTokens(node).includes('kp-files-ws'))
+    const tabBar = workspace!.find((node) => node.hasAttribute('data-mock-tabbar'))
+    const body = workspace!.find((node) => classTokens(node).includes('kp-files-ws__body'))
+    expect(tabBar!.parentNode).toBe(workspace)
+    expect(body!.parentNode).toBe(workspace)
+
     const group = mounted.container.find((node) => node.hasAttribute('data-resizable-group'))
     expect(group).not.toBeNull()
+    expect(group!.parentNode).toBe(body)
     expect(classTokens(group)).toEqual(
       expect.arrayContaining(['h-full', 'min-h-0', 'min-w-0', 'flex-1']),
     )
@@ -1034,22 +1070,45 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
     const railPanel = mounted.container.find(
       (node) => node.getAttribute('data-resizable-panel') === 'files-rail',
     )
+    expect(stagePanel!.find((node) => node.hasAttribute('data-mock-tabbar'))).toBeNull()
     expect(classTokens(stagePanel)).toContain('min-w-0')
     expect(classTokens(railPanel)).toContain('min-w-0')
+
+    // Selecting a tab in wide mode must not collapse the docked rail, and FileTabBar stays full-width
+    // at the top of .kp-files-ws whether the rail is expanded or collapsed.
+    await mounted.selectTab()
+    expect(
+      mounted.container.find((node) => node.getAttribute('data-resizable-panel') === 'files-rail'),
+    ).not.toBeNull()
+    await mounted.toggleRail()
+    expect(
+      mounted.container.find((node) => node.getAttribute('data-resizable-panel') === 'files-rail'),
+    ).toBeNull()
+    expect(workspace!.find((node) => node.hasAttribute('data-mock-tabbar'))!.parentNode).toBe(
+      workspace,
+    )
   })
 
   it('keeps workspace overflow clipped and header/tab containers shrinkable in affect.css', () => {
     const cssPath = resolve(process.cwd(), 'src/renderer/src/styles/affect.css')
     const css = readFileSync(cssPath, 'utf8')
 
-    // .kp-files-ws must use overflow: clip so scrollIntoView on file tabs cannot scroll the pane.
+    // .kp-files-ws stacks FileTabBar above .kp-files-ws__body and uses overflow: clip so
+    // scrollIntoView on file tabs cannot scroll the pane.
     const wsRule = cssRuleBody(css, '.kp-files-ws')
+    expect(wsRule).toMatch(/\bflex-direction:\s*column\b/)
     expect(wsRule).toMatch(/\bmin-width:\s*0\b/)
     expect(wsRule).toMatch(/\boverflow:\s*clip\b/)
     expect(wsRule).not.toMatch(/\boverflow:\s*hidden\b/)
 
-    // Every flex ancestor along the stage, tab bar, file header, and document body must shrink.
+    const wsBodyRule = cssRuleBody(css, '.kp-files-ws__body')
+    expect(wsBodyRule).toMatch(/\bposition:\s*relative\b/)
+    expect(wsBodyRule).toMatch(/\bmin-width:\s*0\b/)
+    expect(wsBodyRule).toMatch(/\boverflow:\s*clip\b/)
+
+    // Every flex ancestor along the body, stage, tab bar, file header, and document body must shrink.
     for (const selector of [
+      '.kp-files-ws__body',
       '.kp-files-ws__stage',
       '.kp-files-ws__doc',
       '.kp-ftabs',
@@ -1069,6 +1128,20 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
     expect(cssRuleBody(css, '.kp-ftabs__strip')).toMatch(/\boverflow-x:\s*auto\b/)
     expect(cssRuleBody(css, '.kp-ftabs__tools')).toMatch(/\bflex:\s*none\b/)
     expect(cssRuleBody(css, '.kp-ctx__tools')).toMatch(/\bflex:\s*none\b/)
+
+    // Narrow drawer docks flush below FileTabBar inside .kp-files-ws__body, left/right .kp-ctx bars
+    // align at 32px with matching hairline borders, and the pressed rail toggle uses theme tokens.
+    const drawerRule = cssRuleBody(css, '.kp-rail--drawer')
+    expect(drawerRule).toMatch(/\bposition:\s*absolute\b/)
+    expect(drawerRule).toMatch(/\btop:\s*0\b/)
+
+    const ctxRule = cssRuleBody(css, '.kp-ctx')
+    expect(ctxRule).toMatch(/\bheight:\s*32px\b/)
+    expect(ctxRule).toMatch(/\bborder-bottom:\s*var\(--hairline\)\s+solid\s+var\(--border-subtle\)/)
+
+    const pressedToolRule = cssRuleBody(css, ".kp-ftabs__tools .kp-tool[aria-pressed='true']")
+    expect(pressedToolRule).toMatch(/\bbackground:\s*var\(--bg-selected\)/)
+    expect(pressedToolRule).toMatch(/\bcolor:\s*var\(--text-primary\)/)
   })
 })
 
