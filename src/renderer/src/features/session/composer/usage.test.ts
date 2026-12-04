@@ -18,6 +18,14 @@ import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { limitsForModel } from '@shared/plan-limits'
 import type { ContextEstimates, ContextReport } from '@shared/context'
 import type { McpToolChanges, SessionMcpServer } from '@shared/mcp-insight'
+import type { LastRequest } from '@shared/model-requests'
+import {
+  cacheExpiry,
+  cachePhase,
+  endingWindow,
+  type CacheExpiry,
+  type KnownExpiry,
+} from '@shared/prompt-cache'
 import enCommon from '@shared/locales/en/common.json'
 import enComposer from '@shared/locales/en/composer.json'
 import type { SessionUsage } from '@shared/thread'
@@ -289,8 +297,10 @@ vi.mock('@renderer/features/requests/support', () => ({
 }))
 
 vi.mock('@renderer/features/prompt-cache/cache-phase', () => ({
-  useCacheLeft: () => null,
-  useCachePhase: () => null,
+  useCacheLeft: <T>(expiresAt: number | null, select: (left: number) => T): T | null =>
+    expiresAt === null ? null : select(Math.max(0, expiresAt - mockNow)),
+  useCachePhase: (expiry: KnownExpiry | null) =>
+    expiry === null ? null : cachePhase(expiry.expiresAt, endingWindow(expiry.ttl), mockNow),
 }))
 
 vi.mock('@renderer/features/session/use-thread', () => ({
@@ -2120,5 +2130,225 @@ describe('ContextButton popover', () => {
         css,
       )?.[0] ?? ''
     expect(reducedAttr).toContain('transition: none;')
+  })
+})
+
+describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
+  const MINUTE = 60_000
+  const SAMPLE_REQUEST: LastRequest = {
+    at: 1_699_999_952_000,
+    input: 2_400,
+    cacheRead: 34_400,
+    cacheWrite: 3_200,
+    output: 420,
+    ms: 3_200,
+  }
+
+  beforeEach(() => {
+    mockNow = 1_700_000_000_000
+  })
+
+  function renderCache(props: {
+    cache: CacheExpiry | null
+    lastRequest?: LastRequest | null
+    running?: boolean
+    used?: number
+  }): string {
+    return renderToStaticMarkup(
+      createElement(CacheButton, {
+        cache: props.cache,
+        lastRequest: props.lastRequest ?? null,
+        running: props.running ?? false,
+        used: props.used ?? 40_000,
+      }),
+    )
+  }
+
+  it('renders hit rate alongside active, nearing-expiry warning, and expired TTL states', () => {
+    const baseCache: CacheExpiry = {
+      lastRequestAt: mockNow - 48_000,
+      ttl: 5 * MINUTE,
+      expiresAt: mockNow + 252_000, // 4m 12s remaining
+      estimate: false,
+    }
+
+    // Active TTL (warm): muted countdown alongside hit rate + combined popover breakdown.
+    const activeHtml = renderCache({ cache: baseCache, lastRequest: SAMPLE_REQUEST })
+    expect(activeHtml).toContain('data-combined=""')
+    expect(activeHtml).toContain('data-phase="warm"')
+    expect(activeHtml).not.toContain('data-tone="warn"')
+    expect(activeHtml).not.toContain('data-expired=""')
+    expect(activeHtml).toContain('86%')
+    expect(activeHtml).toContain('kettu-tray-cache__sep')
+    expect(activeHtml).toContain('kettu-tray-cache__icon')
+    expect(activeHtml).toContain('data-state="ok"')
+    expect(activeHtml).toContain('4m 12s')
+    expect(activeHtml).toContain('aria-label="Prompt cache: 86% hit, 4m 12s"')
+    expect(activeHtml).toContain('Last hit')
+    expect(activeHtml).toContain('Cache read')
+    expect(activeHtml).toContain('Cache write')
+    expect(activeHtml).toContain('Uncached input')
+
+    // Nearing expiry (ending) while idle: TTL segment switches to warning highlight while hit stays calm.
+    const warnCache: CacheExpiry = {
+      lastRequestAt: mockNow - (5 * MINUTE - 42_000),
+      ttl: 5 * MINUTE,
+      expiresAt: mockNow + 42_000, // 0m 42s remaining
+      estimate: false,
+    }
+    const warnHtml = renderCache({ cache: warnCache, lastRequest: SAMPLE_REQUEST, running: false })
+    expect(warnHtml).toContain('data-combined=""')
+    expect(warnHtml).toContain('data-phase="ending"')
+    expect(warnHtml).toContain('data-tone="warn"')
+    expect(warnHtml).toContain('kettu-tray-cache__hit')
+    expect(warnHtml).toContain('data-state="warn"')
+    expect(warnHtml).toContain('0m 42s')
+    expect(warnHtml).toContain('86%')
+
+    // While a turn runs, nearing-expiry suppresses the warning highlight.
+    const runningHtml = renderCache({
+      cache: warnCache,
+      lastRequest: SAMPLE_REQUEST,
+      running: true,
+    })
+    expect(runningHtml).toContain('data-phase="ending"')
+    expect(runningHtml).not.toContain('data-tone="warn"')
+    expect(runningHtml).toContain('data-state="ok"')
+    expect(runningHtml).toContain('0m 42s')
+
+    // Expired: retains last hit rate alongside Expired label (no isolated "Expired", no timer icon).
+    const expiredCache: CacheExpiry = {
+      lastRequestAt: mockNow - 6 * MINUTE,
+      ttl: 5 * MINUTE,
+      expiresAt: mockNow - MINUTE,
+      estimate: false,
+    }
+    const expiredHtml = renderCache({ cache: expiredCache, lastRequest: SAMPLE_REQUEST })
+    expect(expiredHtml).toContain('data-combined=""')
+    expect(expiredHtml).toContain('data-phase="expired"')
+    expect(expiredHtml).toContain('data-expired=""')
+    expect(expiredHtml).toContain('data-state="expired"')
+    expect(expiredHtml).toContain('86%')
+    expect(expiredHtml).toContain('Expired')
+    expect(expiredHtml).not.toContain('kettu-tray-cache__icon')
+    expect(expiredHtml).toContain('aria-label="Prompt cache: 86% hit, Expired"')
+    expect(expiredHtml).toContain('Last hit')
+  })
+
+  it('shows hit rate + TTL for Pi and all TTL models, and hit-only for dynamic cache models', () => {
+    const usageWithCache: SessionUsage = {
+      used: 40_000,
+      size: 200_000,
+      cost: null,
+      tokens: null,
+      cache: { lastRequestAt: mockNow - 48_000, ttl: null },
+    }
+    const modelConfig = (value: string) => [
+      { id: 'model', name: 'Model', category: 'model' as const, type: 'select' as const, value },
+    ]
+
+    // Pi Anthropic (5m estimated TTL) -> combined hit + compact estimated countdown.
+    const piAnthropic = cacheExpiry(
+      { agentId: 'pi', config: modelConfig('anthropic/claude-sonnet-4-6'), usage: usageWithCache },
+      null,
+    )
+    const piAnthropicHtml = renderCache({ cache: piAnthropic, lastRequest: SAMPLE_REQUEST })
+    expect(piAnthropicHtml).toContain('data-combined=""')
+    expect(piAnthropicHtml).toContain('86%')
+    expect(piAnthropicHtml).toContain('~4m 12s')
+    expect(piAnthropicHtml).toContain('aria-label="Prompt cache: 86% hit, about 4m 12s"')
+
+    // Pi OpenAI Codex GPT-5.5 (30m estimated TTL) -> combined hit + ~29m 12s countdown.
+    const piCodex = cacheExpiry(
+      { agentId: 'pi', config: modelConfig('openai-codex/gpt-5.5'), usage: usageWithCache },
+      null,
+    )
+    const piCodexHtml = renderCache({ cache: piCodex, lastRequest: SAMPLE_REQUEST })
+    expect(piCodexHtml).toContain('data-combined=""')
+    expect(piCodexHtml).toContain('86%')
+    expect(piCodexHtml).toContain('~29m 12s')
+
+    // Expired estimated TTL retains hit rate with compact "Expired" on tray and "Probably expired" in popover/aria.
+    const expiredEstimated = cacheExpiry(
+      {
+        agentId: 'codex',
+        config: modelConfig('gpt-5.4'),
+        usage: { ...usageWithCache, cache: { lastRequestAt: mockNow - 10 * MINUTE, ttl: null } },
+      },
+      { kind: 'account', label: 'account', email: null },
+    )
+    const expiredEstimatedHtml = renderCache({
+      cache: expiredEstimated,
+      lastRequest: SAMPLE_REQUEST,
+    })
+    expect(expiredEstimatedHtml).toContain('data-combined=""')
+    expect(expiredEstimatedHtml).toContain('86%')
+    expect(expiredEstimatedHtml).toContain('kettu-tray-cache__label">Expired<')
+    expect(expiredEstimatedHtml).toContain('aria-label="Prompt cache: 86% hit, Probably expired"')
+    expect(expiredEstimatedHtml).toContain('Probably expired')
+
+    // Antigravity Claude & OpenCode OpenAI both render combined hit + TTL.
+    const agyClaude = cacheExpiry(
+      { agentId: 'antigravity', config: modelConfig('claude-sonnet-5-5'), usage: usageWithCache },
+      null,
+    )
+    expect(renderCache({ cache: agyClaude, lastRequest: SAMPLE_REQUEST })).toContain('~4m 12s')
+
+    const opencodeOpenAi = cacheExpiry(
+      { agentId: 'opencode', config: modelConfig('openai/gpt-5.4'), usage: usageWithCache },
+      null,
+    )
+    expect(renderCache({ cache: opencodeOpenAi, lastRequest: SAMPLE_REQUEST })).toContain('~4m 12s')
+
+    // Pi non-TTL provider (Google Gemini) falls back cleanly to hit-only dynamic cache display.
+    const piGemini = cacheExpiry(
+      { agentId: 'pi', config: modelConfig('google/gemini-2.5-pro'), usage: usageWithCache },
+      null,
+    )
+    const piGeminiHtml = renderCache({ cache: piGemini, lastRequest: SAMPLE_REQUEST })
+    expect(piGeminiHtml).not.toContain('data-combined=""')
+    expect(piGeminiHtml).toContain('86%')
+    expect(piGeminiHtml).toContain('Dynamic lifetime')
+    expect(piGeminiHtml).toContain('aria-label="Prompt cache: 86% hit"')
+  })
+
+  it('falls back cleanly to TTL-only while a request is in flight without completed hit counts', () => {
+    const inFlight: LastRequest = {
+      at: mockNow,
+      input: 1_000,
+      cacheRead: 9_000,
+      cacheWrite: null,
+      output: null,
+      ms: null,
+    }
+    const cache: CacheExpiry = {
+      lastRequestAt: mockNow - 48_000,
+      ttl: 5 * MINUTE,
+      expiresAt: mockNow + 252_000,
+      estimate: false,
+    }
+    const html = renderCache({ cache, lastRequest: inFlight })
+    expect(html).not.toContain('data-combined=""')
+    expect(html).toContain('kettu-tray-cache__icon')
+    expect(html).toContain('4m 12s')
+    expect(html).not.toContain('Last hit')
+  })
+
+  it('defines light/dark token colors, warning highlight, and narrow-window non-wrapping rules in affect.css', () => {
+    const css = readFileSync(
+      path.resolve(import.meta.dirname, '../../../styles/affect.css'),
+      'utf8',
+    )
+    expect(css).toContain('.ui-as-tray-link.kettu-tray-link--meter')
+    expect(css).toContain('white-space: nowrap;')
+    expect(css).toContain(".kettu-tray-cache__ttl[data-state='warn']")
+    expect(css).toContain('color: var(--warning);')
+    expect(css).toContain(".kettu-tray-cache__ttl[data-state='expired']")
+    expect(css).toContain(
+      '.kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__sep',
+    )
+    expect(css).toContain(
+      ".kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__hit",
+    )
   })
 })

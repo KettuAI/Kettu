@@ -20,6 +20,7 @@ import type { Caller } from './artifacts/tools'
 import { threadTurns, type RenderedTurn } from './carried-context'
 import {
   canStop,
+  reportText,
   SESSION_TOOLS,
   SessionTools,
   sessionToolsForRole,
@@ -1655,6 +1656,109 @@ describe('stop_session', () => {
     expect(canStop(a, 'b', (id) => map.get(id) ?? null)).toBe(false)
     // 与环无关的普通会话可正常安全终止遍历并放行。
     expect(canStop(a, 'starter', (id) => map.get(id) ?? null)).toBe(true)
+  })
+
+  it('invokes stop lifecycle hooks and drops queued reports on stop_session, rolling back on failure (#3953)', async () => {
+    const order: string[] = []
+    const sessions = [
+      session('starter', null),
+      { ...session('child-1', 'starter'), title: 'Worker', status: 'running' as const },
+    ]
+    const byId = new Map(sessions.map((s) => [s.id, s]))
+    const beginStop = vi.fn(() => {
+      order.push('beginStop')
+      return 'stop-token-1'
+    })
+    const finishStop = vi.fn(async () => {
+      order.push('finishStop')
+    })
+    const cancelStop = vi.fn(() => {
+      order.push('cancelStop')
+    })
+    const dropPendingReports = vi.fn(() => {
+      order.push('dropPendingReports')
+      return 1
+    })
+    const stop = vi.fn(async () => {
+      order.push('stop')
+      return {
+        stoppedTurn: true,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [{ id: 'grandchild-1', title: 'Nested' }],
+        stoppedTasks: [],
+        alreadyIdle: false,
+      }
+    })
+    const t = new SessionTools({
+      info: (id) => byId.get(id) ?? null,
+      list: () => sessions,
+      lastReply: async () => null,
+      rename: async () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      start: async () => 'x',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop,
+      beginStop,
+      finishStop,
+      cancelStop,
+      dropPendingReports,
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: (id) => byId.get(id)?.title ?? id,
+      agentName: () => 'Claude Code',
+      agentLabel: () => 'Claude Code',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      history: async () => [],
+      mode: async () => null,
+      starterRank: () => null,
+      startMode: () => undefined,
+    })
+
+    const ok = await t.call(caller, 'stop_session', { id: 'child-1' })
+    expect(ok.isError).toBeUndefined()
+    expect(order).toEqual(['beginStop', 'stop', 'finishStop', 'dropPendingReports'])
+    expect(beginStop).toHaveBeenCalledWith({
+      callerSessionId: 'starter',
+      targetHostId: null,
+      sessionId: 'child-1',
+      cascade: true,
+    })
+    expect(finishStop).toHaveBeenCalledWith({
+      stopId: 'stop-token-1',
+      callerSessionId: 'starter',
+      targetHostId: null,
+      sessionIds: ['child-1', 'grandchild-1'],
+      cascade: true,
+    })
+    expect(dropPendingReports).toHaveBeenCalledWith('starter', ['child-1', 'grandchild-1'], null)
+    expect(cancelStop).not.toHaveBeenCalled()
+
+    // If stop throws, cancelStop rolls back the guard and finishStop does not run.
+    order.length = 0
+    stop.mockImplementationOnce(async () => {
+      order.push('stop')
+      throw new Error('stop failed')
+    })
+    await expect(t.call(caller, 'stop_session', { id: 'child-1' })).rejects.toThrow('stop failed')
+    expect(order).toEqual(['beginStop', 'stop', 'cancelStop'])
+    expect(cancelStop).toHaveBeenCalledWith('stop-token-1')
+  })
+
+  it('marks cancelled reportText explicitly as stopped/partial and non-actionable (#3953)', () => {
+    const cancelled = reportText('Claude Code', 'child-1', 'cancelled', 2)
+    expect(cancelled).toContain('was stopped (cancelled; partial/incomplete)')
+    expect(cancelled).toContain('Do not treat it as completed')
+    expect(cancelled).not.toContain('has ended')
   })
 })
 

@@ -27,10 +27,11 @@ async function readySession() {
 
 const ONE_SUBAGENT = { commands: 0, subagents: 1, reportsBack: false }
 
-it('says a subagent runs on after the turn, until it ends', async () => {
+it('says a subagent runs on during and after the turn, until it ends', async () => {
   const { window, id, prompt } = await readySession()
   await prompt('/subagent --then 1500')
   await window.until(() => window.entries(id).some((entry) => entry.kind === 'turn_end'))
+  await window.untilStatus(id, 'ready')
   await window.until(() => window.summary(id)?.stillRunning != null)
   expect(window.summary(id)).toMatchObject({ status: 'ready', stillRunning: ONE_SUBAGENT })
 
@@ -38,9 +39,11 @@ it('says a subagent runs on after the turn, until it ends', async () => {
   expect(window.summary(id)?.status).toBe('ready')
 })
 
-it('says nothing runs on while the next turn runs, and again once it ends', async () => {
+it('keeps reporting running background work while the next turn runs and after it ends', async () => {
   const { window, id, prompt } = await readySession()
   await prompt('/subagent --then 20000')
+  await window.until(() => window.entries(id).some((entry) => entry.kind === 'turn_end'))
+  await window.untilStatus(id, 'ready')
   await window.until(() => window.summary(id)?.stillRunning != null)
 
   const before = window.events.length
@@ -57,7 +60,8 @@ it('says nothing runs on while the next turn runs, and again once it ends', asyn
     )
     .filter((summary) => summary.status === 'running')
   expect(during.length).toBeGreaterThan(0)
-  expect(during.every((summary) => summary.stillRunning === null)).toBe(true)
+  expect(during.every((summary) => summary.stillRunning?.subagents === 1)).toBe(true)
+  expect(during.every((summary) => summary.stillRunning?.reportsBack === false)).toBe(true)
 
   await window.untilStatus(id, 'ready')
   await window.until(() => window.summary(id)?.stillRunning != null)

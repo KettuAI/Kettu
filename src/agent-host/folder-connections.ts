@@ -52,7 +52,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   readContext?: Optional<'readContext'>
   readContextEstimates?: Optional<'readContextEstimates'>
   protected readonly held: C
-  private open: C | null = null
+  protected open: C | null = null
   private opening: Promise<C> | null = null
   private appVersion = ''
   /** Which connection runs each session the host opened through this one. */

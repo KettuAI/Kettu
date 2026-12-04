@@ -11,7 +11,7 @@ import type { Routine } from '@shared/routines'
 
 const state = vi.hoisted(() => ({
   botsById: {} as Record<string, BotView>,
-  remove: vi.fn<(botId: string, keepSessions?: boolean) => Promise<void>>(),
+  remove: vi.fn<(botId: string) => Promise<void>>(),
   dismissIdle: vi.fn<(botIds: string[]) => Promise<void>>(),
 }))
 
@@ -281,6 +281,6 @@ describe('IdleBotsCard, IdleBotsReviewDialog and provenance formatting (#3905)',
     expect(dialogHtml).toContain('Release notes')
     expect(dialogHtml).toContain('Keep all')
     expect(dialogHtml).toContain('Delete 2 Bots')
-    expect(dialogHtml).toContain('Their sessions stay in their projects.')
+    expect(dialogHtml).toContain('Their sessions, memory, and storage are permanently deleted;')
   })
 })

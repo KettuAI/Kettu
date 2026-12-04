@@ -195,6 +195,75 @@ describe('prompt cache expiry', () => {
       expiresAt: null,
       estimate: false,
     })
+    expect(
+      expiryOf('pi~work', { lastRequestAt: AT, ttl: null }, 'anthropic/claude-sonnet-5-5', null),
+    ).toEqual({
+      lastRequestAt: AT,
+      ttl: 5 * MINUTE,
+      expiresAt: AT + 5 * MINUTE,
+      estimate: true,
+    })
+    expect(
+      expiryOf('pi~work', { lastRequestAt: AT, ttl: null }, 'openai-codex/gpt-5.6-sol', null),
+    ).toEqual({
+      lastRequestAt: AT,
+      ttl: 30 * MINUTE,
+      expiresAt: AT + 30 * MINUTE,
+      estimate: true,
+    })
+  })
+
+  it('estimates documented TTLs for Pi Anthropic, OpenAI, and OpenAI Codex models and skips non-TTL providers', () => {
+    expect(
+      expiryOf('pi', { lastRequestAt: AT, ttl: null }, 'anthropic/claude-sonnet-4-6', null),
+    ).toEqual({
+      lastRequestAt: AT,
+      ttl: 5 * MINUTE,
+      expiresAt: AT + 5 * MINUTE,
+      estimate: true,
+    })
+    expect(expiryOf('pi', { lastRequestAt: AT, ttl: null }, 'openai/gpt-5.4', null)).toEqual({
+      lastRequestAt: AT,
+      ttl: 5 * MINUTE,
+      expiresAt: AT + 5 * MINUTE,
+      estimate: true,
+    })
+    expect(expiryOf('pi', { lastRequestAt: AT, ttl: null }, 'openai/gpt-5.5', null)).toEqual({
+      lastRequestAt: AT,
+      ttl: 30 * MINUTE,
+      expiresAt: AT + 30 * MINUTE,
+      estimate: true,
+    })
+    expect(expiryOf('pi', { lastRequestAt: AT, ttl: null }, 'openai-codex/gpt-5.4', null)).toEqual({
+      lastRequestAt: AT,
+      ttl: 5 * MINUTE,
+      expiresAt: AT + 5 * MINUTE,
+      estimate: true,
+    })
+    expect(
+      expiryOf('pi', { lastRequestAt: AT, ttl: null }, 'openai-codex/gpt-5.6-sol', null),
+    ).toEqual({
+      lastRequestAt: AT,
+      ttl: 30 * MINUTE,
+      expiresAt: AT + 30 * MINUTE,
+      estimate: true,
+    })
+    for (const model of [
+      null,
+      'google/gemini-2.5-pro',
+      'deepseek/deepseek-v4',
+      'openrouter/anthropic/claude-opus-4-8',
+      'claude-sonnet-4-6',
+    ]) {
+      const expiry = expiryOf('pi', { lastRequestAt: AT, ttl: null }, model, null)
+      expect(expiry).toEqual({
+        lastRequestAt: AT,
+        ttl: null,
+        expiresAt: null,
+        estimate: false,
+      })
+      expect(knownExpiry(expiry)).toBeNull()
+    }
   })
 
   it('reads the model option from a session view in cacheExpiry', () => {
@@ -224,6 +293,35 @@ describe('prompt cache expiry', () => {
       lastRequestAt: AT,
       ttl: 5 * MINUTE,
       expiresAt: AT + 5 * MINUTE,
+      estimate: true,
+    })
+
+    const piExpiry = cacheExpiry(
+      {
+        agentId: 'pi',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'openai/gpt-5.5',
+          },
+        ],
+        usage: {
+          used: 40_000,
+          size: 200_000,
+          cost: null,
+          tokens: null,
+          cache: { lastRequestAt: AT, ttl: null },
+        },
+      },
+      null,
+    )
+    expect(piExpiry).toEqual({
+      lastRequestAt: AT,
+      ttl: 30 * MINUTE,
+      expiresAt: AT + 30 * MINUTE,
       estimate: true,
     })
   })

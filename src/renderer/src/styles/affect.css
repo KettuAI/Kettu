@@ -8415,20 +8415,22 @@ body[data-composer-menu-open] .kettu-toasts {
   }
 }
 /* Narrower still, the right side gives way and the host, project and branch stay: the branch's
-   name, the context's word, the speed, then the links tighten, the countdown loses its icon, the
-   context its percent and last the countdown itself. */
+   name, the meter words, the expired TTL suffix, the speed, then the links tighten, the cache
+   icon and secondary metric, the context's percent and last the cache chip itself. */
 @container kettu-tray (inline-size < 480px) {
   .kettu-branch__name {
     display: none;
   }
 }
-@container kettu-tray (inline-size < 440px) {
+@container kettu-tray (inline-size < 460px) {
   .kettu-tray-meter__word {
     display: none;
   }
 }
 @container kettu-tray (inline-size < 420px) {
-  .kettu-tray-link--cache[data-expired] > .kettu-tray-cache__label {
+  .kettu-tray-link--cache:not([data-combined])[data-expired] .kettu-tray-cache__label,
+  .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__sep,
+  .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__ttl {
     display: none;
   }
 }
@@ -8438,15 +8440,25 @@ body[data-composer-menu-open] .kettu-toasts {
   }
 }
 @container kettu-tray (inline-size < 340px) {
-  .kettu-tray .ui-as-tray-link {
+  .kettu-tray .ui-as-tray-link,
+  .kettu-tray .ui-as-tray-link.kettu-tray-link--cache[data-combined] {
     padding-inline: 5px;
   }
   .kettu-tray .kettu-tray__group {
     gap: 0;
   }
+  .kettu-tray-link--cache[data-combined] .kettu-tray-cache__icon {
+    display: none;
+  }
 }
 @container kettu-tray (inline-size < 300px) {
-  .kettu-tray-link--cache:not([data-expired]) > .kettu-tray-cache__icon {
+  .kettu-tray-link--cache:not([data-expired]) .kettu-tray-cache__icon {
+    display: none;
+  }
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__sep,
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__ttl,
+  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__hit,
+  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__sep {
     display: none;
   }
 }
@@ -8466,6 +8478,8 @@ body[data-composer-menu-open] .kettu-toasts {
 /* Keeps the right end, whole, when there is no branch before it. */
 .kettu-tray__group--end {
   flex: none;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   margin-left: auto;
 }
 .kettu-tray__error {
@@ -8485,6 +8499,51 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 .ui-as-tray-link:is(.kettu-tray-link--meter, .kettu-tray-link--agent) {
   gap: 6px;
+}
+.ui-as-tray-link.kettu-tray-link--meter {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.ui-as-tray-link.kettu-tray-link--cache[data-combined] {
+  gap: 5px;
+  padding-inline: 8px;
+}
+.kettu-tray-cache__hit {
+  color: var(--text-secondary);
+}
+.kettu-tray-cache__sep {
+  color: var(--text-tertiary);
+  opacity: 0.45;
+  user-select: none;
+}
+.kettu-tray-cache__ttl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-tertiary);
+}
+.kettu-tray-cache__ttl[data-state='warn'] {
+  color: var(--warning);
+  font-weight: 500;
+}
+.kettu-tray-cache__ttl[data-state='expired'] {
+  color: var(--text-tertiary);
+  opacity: 0.72;
+}
+.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
+  .kettu-tray-cache__hit,
+.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
+  .kettu-tray-cache__ttl[data-state='ok'] {
+  color: var(--ink);
+}
+.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
+  .kettu-tray-cache__ttl[data-state='expired'] {
+  color: var(--ink);
+  opacity: 0.85;
+}
+.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
+  .kettu-tray-cache__ttl[data-state='warn'] {
+  color: var(--warning);
 }
 .ui-as-tray-link[data-static] {
   cursor: default;

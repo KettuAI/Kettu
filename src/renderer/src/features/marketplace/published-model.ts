@@ -11,13 +11,9 @@ import type {
   PublishKind,
 } from '@shared/market-publish'
 import type { HarnessId } from '@shared/thread'
+import { currentNewSessionDraft } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
-import {
-  flushDraft,
-  NEW_SESSION_DRAFT,
-  readDraft,
-  writeDraft,
-} from '@renderer/features/session/composer/drafts'
+import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { AGENT_NAMES } from '@renderer/stores/agents'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -174,9 +170,10 @@ export function chartScale(top: number): { step: number; max: number } {
 
 /** New session with a message asking the agent to publish, in the project given or the selected one. */
 export function askAgent(text: string, projectPath: string | null): void {
-  const draft = readDraft(NEW_SESSION_DRAFT)
-  writeDraft(NEW_SESSION_DRAFT, draft.trim() ? `${draft}\n\n${text}` : text)
-  flushDraft(NEW_SESSION_DRAFT)
   openNewSession(projectPath, null)
-  emitAppEvent({ kind: 'draft-written', draft: NEW_SESSION_DRAFT })
+  const draftKey = currentNewSessionDraft()
+  const draft = readDraft(draftKey)
+  writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
+  flushDraft(draftKey)
+  emitAppEvent({ kind: 'draft-written', draft: draftKey })
 }

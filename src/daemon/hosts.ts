@@ -5,7 +5,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
-import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
@@ -73,6 +73,7 @@ import { processControl, stopTrees, type ProcessId } from '../agent-host/process
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import {
   checkRemoteBotFolder,
+  deleteRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
 } from '../main/bot-remote-dispatch'
@@ -501,9 +502,14 @@ export class Hosts {
                 sessionId: summary.id,
                 status: summary.status,
                 permissionCount: summary.permissionCount,
+                error: lastTurnError(summary.lastTurn),
                 title: summary.title,
                 branch: summary.branch,
                 archivedAt: summary.archivedAt,
+                workPending: summary.workPending === true,
+                lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+                lastTurnReason: summary.lastTurn?.reason ?? null,
+                ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
               },
             })
           }
@@ -1501,6 +1507,12 @@ export class Hosts {
           subSessions: true,
         })
         return { ok: true, data: null }
+      }
+      if (call.kind === 'delete_session') {
+        return await deleteRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'read_session_reply') {
         const snap = (await this.hostPool.call(call.hostId, 'sessions.snapshot', {

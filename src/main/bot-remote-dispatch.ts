@@ -289,6 +289,7 @@ export async function checkRemoteBotFolder(params: {
 export type BotStopRemoteCall = Extract<BotRemoteCall, { kind: 'stop_session' }>
 export type BotSendRemoteCall = Extract<BotRemoteCall, { kind: 'send_session' }>
 export type BotArchiveRemoteCall = Extract<BotRemoteCall, { kind: 'archive_session' }>
+export type BotDeleteRemoteCall = Extract<BotRemoteCall, { kind: 'delete_session' }>
 export type BotSessionStateRemoteCall = Extract<BotRemoteCall, { kind: 'session_state' }>
 export type BotReadWorkRequestsRemoteCall = Extract<BotRemoteCall, { kind: 'read_work_requests' }>
 export type BotRespondPermissionRemoteCall = Extract<BotRemoteCall, { kind: 'respond_permission' }>
@@ -332,6 +333,26 @@ export async function archiveRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.archive', {
       sessionId: call.sessionId,
       subSessions: true,
+    })
+  }
+  return { ok: true, data: null }
+}
+
+/** Permanently deletes a remote Bot work session, falling back to archiving on older hosts. */
+export async function deleteRemoteBotSession(params: {
+  call: BotDeleteRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  try {
+    await callHost(call.hostId, 'sessions.deleteBotWork', {
+      sessionId: call.sessionId,
+    })
+  } catch (error) {
+    if (!isUnknownRemoteMethod(error)) throw error
+    return archiveRemoteBotSession({
+      call: { kind: 'archive_session', hostId: call.hostId, sessionId: call.sessionId },
+      callHost,
     })
   }
   return { ok: true, data: null }
@@ -416,6 +437,7 @@ export async function readRemoteBotSessionState(params: {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn),
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),

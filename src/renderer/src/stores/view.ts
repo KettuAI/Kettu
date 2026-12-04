@@ -387,6 +387,16 @@ interface ViewStore {
   sideDoc: Record<string, string>
   /** Per panel, the key of the active file tab inside the unified Files workspace. */
   sideFile: Record<string, string>
+  /**
+   * Bot panel keys (`bot:<botId>` or a Bot's main session id) whose initial Work/Memory tabs have
+   * already been seeded, so closing the side panel or its Work tab never re-opens it.
+   */
+  seededBotPanels: Record<string, true>
+  /**
+   * Bot ids that have already had their one-time initial side-panel seeding applied, so later
+   * main-session transitions or new topics never auto-open the side panel again.
+   */
+  seededBots: Record<string, true>
   /** A canvas page asked to be shown in a panel's artifact pane, until it is. Not persisted. */
   sideArtifactPage: Record<string, ArtifactPageRequest>
   sidePaneMaximized: boolean
@@ -434,6 +444,8 @@ interface Persisted {
   sideDocs?: Record<string, DocTab[]>
   sideDoc?: Record<string, string>
   sideFile?: Record<string, string>
+  seededBotPanels?: Record<string, true>
+  seededBots?: Record<string, true>
   /** Earlier versions had one artifact tab per panel, which showed this artifact. */
   sideArtifact?: Record<string, string>
   terminalPlacement?: TerminalPlacement
@@ -484,6 +496,8 @@ export const useViewStore = create<ViewStore>()(() => ({
   showFinishedSubagents: saved.showFinishedSubagents === true,
   renamingIn: null,
   ...savedPanels(saved),
+  seededBotPanels: readFlagMap(saved.seededBotPanels),
+  seededBots: readFlagMap(saved.seededBots),
   newSessionBoardMode: readNewSessionBoardMode(saved.newSessionBoardMode),
   boardLastOpen: saved.boardLastOpen === true,
   boardDraftChoice: {},
@@ -709,6 +723,15 @@ function savedBotOrder(value: unknown): Record<string, string[]> {
   )
 }
 
+function readFlagMap(value: unknown): Record<string, true> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const next: Record<string, true> = {}
+  for (const [key, flag] of Object.entries(value)) {
+    if (flag === true) next[key] = true
+  }
+  return next
+}
+
 function remembered<T>(panels: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(panels).slice(-REMEMBERED_PANELS))
 }
@@ -734,6 +757,8 @@ useViewStore.subscribe((state) => {
       sideDocs: remembered(state.sideDocs),
       sideDoc: remembered(state.sideDoc),
       sideFile: remembered(state.sideFile),
+      seededBotPanels: remembered(state.seededBotPanels),
+      seededBots: remembered(state.seededBots),
       terminalPlacement: state.terminalPlacement,
       bottomTerminals: remembered(state.bottomTerminalOpen),
       boardPlacement: state.boardPlacement,
@@ -2226,6 +2251,103 @@ export function addSideTab(panel: string, tab: SingleTab): void {
   useViewStore.setState((s) => {
     const sideTabs = withTab(s.sideTabs, panel, tab)
     return sideTabs === s.sideTabs ? s : { sideTabs }
+  })
+}
+
+/** Updates a boolean flag map so the most recently touched entry comes last for persistence caps. */
+function withFlag(flags: Record<string, true>, key: string, value: boolean): Record<string, true> {
+  const next = { ...flags }
+  delete next[key]
+  if (value) next[key] = true
+  return next
+}
+
+/** Whether `panel` already holds any open, collapsed, tab, doc, or dock side-panel state. */
+function hasSidePanelState(
+  s: Pick<
+    ViewStore,
+    | 'sidePane'
+    | 'sideLast'
+    | 'sideTabs'
+    | 'sideOrder'
+    | 'sideDocs'
+    | 'sideDoc'
+    | 'sideFile'
+    | 'bottomTerminalOpen'
+    | 'floatingBoardOpen'
+  >,
+  panel: string,
+): boolean {
+  return (
+    panel in s.sidePane ||
+    panel in s.sideLast ||
+    (s.sideTabs[panel]?.length ?? 0) > 0 ||
+    (s.sideOrder[panel]?.length ?? 0) > 0 ||
+    (s.sideDocs[panel]?.length ?? 0) > 0 ||
+    panel in s.sideDoc ||
+    panel in s.sideFile ||
+    s.bottomTerminalOpen[panel] === true ||
+    s.floatingBoardOpen[panel] === true
+  )
+}
+
+/**
+ * Seeds a Bot page's side panel with Work and Memory tabs at most once per Bot/panel.
+ *
+ * When the Bot transitions from its pre-session panel (`bot:<botId>`) to its newly created
+ * `mainSessionId`, transfers the pre-session panel state (including closed/dismissed state and
+ * any tabs the user kept or removed) instead of re-seeding or re-opening the side panel.
+ * Auto-opens `botWork` only on the first unseeded visit for a Bot when `autoOpen` is true and
+ * the panel has no prior state; later updates, message sends, remounts, or new topics never
+ * re-open a panel the user closed.
+ */
+export function seedBotSidePanel(
+  botId: string,
+  panel: string,
+  { autoOpen }: { autoOpen: boolean },
+): void {
+  useViewStore.setState((s) => {
+    if (s.seededBotPanels[panel] === true) {
+      return s.seededBots[botId] === true ? s : { seededBots: withFlag(s.seededBots, botId, true) }
+    }
+
+    const draftPanel = botPanel(botId)
+    const isMainSession = panel !== draftPanel
+    const panelHasState = hasSidePanelState(s, panel)
+    const draftSeededOrUsed =
+      s.seededBotPanels[draftPanel] === true || hasSidePanelState(s, draftPanel)
+
+    if (isMainSession && !panelHasState && draftSeededOrUsed) {
+      return {
+        ...handPanel(s, draftPanel, panel),
+        seededBotPanels: withFlag(withFlag(s.seededBotPanels, draftPanel, false), panel, true),
+        seededBots: withFlag(s.seededBots, botId, true),
+      }
+    }
+
+    if (panelHasState) {
+      return {
+        seededBotPanels: withFlag(s.seededBotPanels, panel, true),
+        seededBots: withFlag(s.seededBots, botId, true),
+      }
+    }
+
+    const shouldAutoOpen = autoOpen && s.seededBots[botId] !== true
+    let sideTabs = withTab(s.sideTabs, panel, 'botWork')
+    sideTabs = withTab(sideTabs, panel, 'botMemory')
+
+    return {
+      ...(shouldAutoOpen
+        ? {
+            sidePane: withPane(s.sidePane, panel, 'botWork'),
+            sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+            ...clearedRetained(s, panel, true),
+          }
+        : {}),
+      sideTabs,
+      seededBotPanels: withFlag(s.seededBotPanels, panel, true),
+      seededBots: withFlag(s.seededBots, botId, true),
+    }
   })
 }
 

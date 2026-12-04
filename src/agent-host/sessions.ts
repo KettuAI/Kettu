@@ -2149,6 +2149,8 @@ export class SessionManager {
   private readonly lastSummaries = new Map<string, string>()
   /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
   private readonly reportsOwed = new Map<string, number>()
+  /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
+  private readonly reportStopEpoch = new Map<string, number>()
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
@@ -2271,9 +2273,21 @@ export class SessionManager {
       signedIn: (agentId) => this.agentSignedIn(agentId),
       accountChanged: (agentId) => this.accountChanged(agentId),
       optionsKnown: (agentId) => !deps.options || deps.options.known(agentId),
+      optionsMeta: (agentId) => {
+        const entry = deps.options?.get(agentId)
+        if (!entry) return null
+        return {
+          observedAt: entry.observedAt,
+          configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
+        }
+      },
+      optionsFingerprintSeen: (agentId, fingerprint) => {
+        deps.options?.setConfigFingerprint(agentId, fingerprint)
+      },
       optionsSeen: (agentId, config, folder) => {
         deps.options?.started(agentId, config, pathKey(folder, deps.platform))
       },
+      dropPrepared: (agentId) => this.dropPreparedFor(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
     }
     const watchFile = (file: { onWrite?: JsonFile<unknown>['onWrite'] } | undefined): void => {
@@ -5857,39 +5871,36 @@ export class SessionManager {
   }
 
   /**
-   * Detaches all historical sessions of a deleted Bot so they remain as normal user sessions:
-   * `bot_work` sessions keep their project path; non-empty `bot_main` sessions (current and
-   * previously archived) move into standalone scratch storage; empty `bot_main` shells are deleted.
+   * Cleans up local sessions after a Bot moves to another home computer: old `bot_main` sessions
+   * are permanently removed (never converted into regular sessions), while `bot_work` sessions
+   * remain owned by the Bot with their `homeHostId` pointed at the new home computer.
    */
-  async detachBotSessions(botId: string): Promise<number> {
-    let detached = 0
-    let workDetached = false
+  async rebindBotSessionsHome(botId: string, hostId: string): Promise<string[]> {
+    const deleted: string[] = []
+    let workUpdated = false
     for (const record of this.botRecords(botId)) {
-      if (record.origin === 'bot_work') {
-        record.origin = 'user'
-        delete record.bot
-        detached++
-        workDetached = true
+      if (record.origin === 'bot_work' && record.bot) {
+        const nextBot: BotSessionRef = { ...record.bot, homeHostId: hostId }
+        record.bot = nextBot
+        workUpdated = true
         const live = this.live.get(record.id)
         if (live) {
-          live.routineScope = null
-          live.routineMode = null
-          this.update(live, { origin: 'user', bot: null })
+          this.update(live, { bot: nextBot })
           this.touch(live.id)
         } else {
           this.touch(record.id)
         }
       } else if (record.origin === 'bot_main') {
-        if (this.isNonEmptyBotMain(record)) {
-          await this.detachBotMainRecordToScratch(record)
-          detached++
-        } else {
-          await this.delete(record.id).catch(() => {})
+        try {
+          await this.delete(record.id)
+          deleted.push(record.id)
+        } catch {
+          // Ignore sessions already gone during concurrent cleanup.
         }
       }
     }
-    if (workDetached) this.saveIndex()
-    return detached
+    if (workUpdated) this.saveIndex()
+    return deleted
   }
 
   /** Permanently deletes all local `bot_work` and `bot_main` sessions owned by a Bot. */
@@ -5904,6 +5915,16 @@ export class SessionManager {
       }
     }
     return deleted
+  }
+
+  /** Permanently deletes a single local `bot_work` session when its owning Bot is deleted. */
+  async deleteBotWorkSession(sessionId: string): Promise<void> {
+    if (!this.has(sessionId)) return
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'bot_work') {
+      throw invalidParams(t('session.botWork.notBotWork'))
+    }
+    await this.delete(sessionId)
   }
 
   /** True when `sessionId` is a Bot-owned work session (`origin: 'bot_work'`). */
@@ -8623,6 +8644,12 @@ export class SessionManager {
     if (patches.length > 0) this.emit(live, patches)
     if (hadUsagePatch) live.usageVersion++
     if (hadConfigPatch && live.saved) this.persist(live)
+    if (hadConfigPatch && live.record.origin !== 'subagent') {
+      const model = live.thread.session.config.find((option) => option.category === 'model')
+      if (model?.type === 'select' && model.choices && model.choices.length > 0) {
+        this.deps.options?.opened(live.record.agentId, live.thread.session.config)
+      }
+    }
     for (const tool of finished) {
       this.tellPlugins(
         live,
@@ -9582,6 +9609,7 @@ export class SessionManager {
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = params.options ?? {}
+    await agents.syncExternalConfig?.(params.agentId, projectPath)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
@@ -10058,6 +10086,13 @@ export class SessionManager {
     const key = preparedKey(params)
     const slot = this.slotOf(portId)
     slot.refused = null
+    const configFolder =
+      params.projectPath === null
+        ? undefined
+        : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => undefined)
+    if (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) {
+      slot.stale = true
+    }
     const held = slot.next ?? (slot.stale ? null : slot.current)
     if (!params.replace && held?.prepared?.key === key) {
       await held.prepared.opening
@@ -10283,6 +10318,8 @@ export class SessionManager {
         own,
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
+    if (own.length > 0)
+      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
       acpSessionId: setup.sessionId,
       config: setup.config,
@@ -10353,6 +10390,17 @@ export class SessionManager {
       this.timings.settingsDelayMs,
       (message) => this.deps.diagnostics.log('warn', message),
     )
+  }
+
+  /** Drops every un-adopted prepared draft session for `agentId`. */
+  private async dropPreparedFor(agentId: AgentId): Promise<void> {
+    const waits: Promise<void>[] = []
+    for (const live of [...this.live.values()]) {
+      if (live.record.agentId === agentId && live.prepared && !live.prepared.adopting) {
+        waits.push(this.dropPrepared(live).catch(() => {}))
+      }
+    }
+    if (waits.length > 0) await Promise.all(waits)
   }
 
   /** Takes the prepared session off its window and removes it from its agent, leaving no trace. */
@@ -10739,6 +10787,8 @@ export class SessionManager {
         own,
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
+    if (own.length > 0)
+      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
     // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
     // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
@@ -12639,15 +12689,15 @@ export class SessionManager {
   }
 
   /**
-   * What a top-level session runs on between turns (or while idle-waiting on background work with
-   * an open prompt), by its agent's reports, for its row and the end of its thread; null while a
-   * turn is actively running or nothing runs in the background.
+   * What a top-level session currently runs in the background (both between turns and while a turn
+   * is active), by its agent's reports, for the composer live dock and idle sidebar rows; null
+   * when the session is inactive or nothing runs in the background.
    */
   private stillRunning(live: Live): StillRunning | null {
     const { status, waitingBackground } = live.thread.session
     if (live.record.origin === 'subagent') return null
     const idleWaiting = status === 'running' && waitingBackground === true
-    if (!idleWaiting && (status !== 'ready' || live.turn || live.agentTurn)) {
+    if (status !== 'ready' && status !== 'running' && status !== 'awaiting_permission') {
       return null
     }
     let commands = 0
@@ -12673,7 +12723,7 @@ export class SessionManager {
     }
   }
 
-  /** Sends the session's summary again once what it runs on between turns changed. */
+  /** Sends the session's summary again once its running background work changed. */
   private showStillRunning(live: Live): void {
     if (JSON.stringify(this.stillRunning(live)) !== live.stillShown) this.touch(live.id)
   }
@@ -13320,6 +13370,9 @@ export class SessionManager {
         config,
         pathKey(record.projectPath, this.deps.platform),
       )
+      if (config.length > 0) {
+        void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+      }
     } else if (caps.resumeSession) {
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
@@ -13344,6 +13397,9 @@ export class SessionManager {
               config,
               pathKey(record.projectPath, this.deps.platform),
             )
+            if (config.length > 0) {
+              void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+            }
           }
         } else if (error instanceof AgentRequestError && unknownSession(error)) {
           const checked = this.otherConfig(live, error)
@@ -17266,6 +17322,9 @@ export class SessionManager {
     tokens: TokenTotals | null,
     models: ModelTokens[] = [],
   ): void {
+    // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
+    // if the agent's prompt response raced and resolved with `end_turn`.
+    if (turn.suppressReport) stopReason = 'cancelled'
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
@@ -21538,38 +21597,59 @@ export class SessionManager {
     const starterId = this.recordOf(sessionId).startedBy
     await this.archiveByAgent(sessionId, byAgent)
     if (!starterId) return
-    const starter = this.live.get(starterId)
-    const dropFrom = (items: readonly QueuedPrompt[]) =>
-      items.filter((item) => !item.from?.ended || item.from.sessionId !== sessionId)
-    if (!starter) {
-      const starterRecord = this.records.get(starterId)
-      if (!starterRecord?.pendingInterSession?.length) return
-      const rest = dropFrom(starterRecord.pendingInterSession)
-      if (rest.length === starterRecord.pendingInterSession.length) return
-      if (rest.length > 0) starterRecord.pendingInterSession = rest
-      else delete starterRecord.pendingInterSession
+    this.dropPendingReports(starterId, new Set([sessionId]), null)
+  }
+
+  /**
+   * Removes pending completion reports originating from `stoppedSessionIds` (scoped to `hostId`,
+   * or local reports when null) waiting in `targetSessionId`'s inter-session channel or queue.
+   */
+  dropPendingReports(
+    targetSessionId: string,
+    stoppedSessionIds: ReadonlySet<string>,
+    hostId: string | null = null,
+  ): number {
+    if (stoppedSessionIds.size === 0) return 0
+    const shouldDrop = (item: QueuedPrompt): boolean => {
+      const from = item.from
+      if (!from?.ended) return false
+      if (!stoppedSessionIds.has(from.sessionId)) return false
+      if (hostId !== null) return from.hostId === hostId
+      return from.hostId === undefined || from.hostId === null
+    }
+    const target = this.live.get(targetSessionId)
+    if (!target) {
+      const record = this.records.get(targetSessionId)
+      if (!record?.pendingInterSession?.length) return 0
+      const rest = record.pendingInterSession.filter((item) => !shouldDrop(item))
+      const dropped = record.pendingInterSession.length - rest.length
+      if (dropped === 0) return 0
+      if (rest.length > 0) record.pendingInterSession = rest
+      else delete record.pendingInterSession
       this.saveIndex()
-      return
+      return dropped
     }
-    let changed = false
-    const nextPending = dropFrom(starter.pendingInterSession)
-    if (nextPending.length !== starter.pendingInterSession.length) {
-      starter.pendingInterSession = nextPending
-      if (nextPending.length === 0 && starter.interSessionTimer) {
-        clearTimeout(starter.interSessionTimer)
-        starter.interSessionTimer = null
+    let dropped = 0
+    const nextPending = target.pendingInterSession.filter((item) => !shouldDrop(item))
+    if (nextPending.length !== target.pendingInterSession.length) {
+      dropped += target.pendingInterSession.length - nextPending.length
+      target.pendingInterSession = nextPending
+      if (nextPending.length === 0 && target.interSessionTimer) {
+        clearTimeout(target.interSessionTimer)
+        target.interSessionTimer = null
       }
-      changed = true
     }
-    const { queue } = starter.thread.session
-    const rest = dropFrom(queue)
+    const { queue } = target.thread.session
+    const rest = queue.filter((item) => !shouldDrop(item))
     if (rest.length !== queue.length) {
-      this.update(starter, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
-      changed = true
+      dropped += queue.length - rest.length
+      this.update(target, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
     }
-    if (!changed) return
-    this.persist(starter)
-    this.touch(starter.id)
+    if (dropped > 0) {
+      this.persist(target)
+      this.touch(target.id)
+    }
+    return dropped
   }
 
   /**
@@ -22643,6 +22723,23 @@ export class SessionManager {
     const descendants = cascade ? this.cascadeDescendants(sessionId) : []
     const subagentRecords = descendants.filter((item) => item.origin === 'subagent')
     const childSessionRecords = descendants.filter((item) => item.origin !== 'subagent')
+    const stoppedSessionIds = new Set<string>([
+      sessionId,
+      ...childSessionRecords.map((item) => item.id),
+    ])
+
+    // Invalidate any in-flight report microtasks and drop already-queued completion reports for
+    // stopped sessions so a late report cannot wake the caller after `stop_session`.
+    for (const id of stoppedSessionIds) {
+      this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+    }
+    const starterIds = new Set<string>()
+    for (const item of [...childSessionRecords, record]) {
+      if (item.startedBy) starterIds.add(item.startedBy)
+    }
+    for (const starterId of starterIds) {
+      this.dropPendingReports(starterId, stoppedSessionIds, null)
+    }
 
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
@@ -22946,6 +23043,12 @@ export class SessionManager {
       }
       live.agentTurn = false
       if (WORKING_STATUSES.has(live.thread.session.status)) {
+        const now = this.now()
+        const workedMs =
+          live.thread.session.turnStartedAt !== null
+            ? Math.max(0, now - live.thread.session.turnStartedAt)
+            : 0
+        live.record.lastTurn = { reason: 'cancelled', endedAt: now, workedMs }
         this.update(live, {
           status: 'ready',
           turnStartedAt: null,
@@ -23046,8 +23149,17 @@ export class SessionManager {
         ...(pos !== undefined ? { pos } : {}),
       },
     }
+    const stopEpoch = this.reportStopEpoch.get(live.id) ?? 0
+    const isStillValid = (): boolean => (this.reportStopEpoch.get(live.id) ?? 0) === stopEpoch
     queueMicrotask(() => {
-      void this.deliverReport(starterId, text, from)
+      if (!isStillValid()) {
+        const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
+        if (owed > 0) this.reportsOwed.set(starterId, owed)
+        else this.reportsOwed.delete(starterId)
+        this.touch(starterId)
+        return
+      }
+      void this.deliverReport(starterId, text, from, isStillValid)
         .catch((error: unknown) => {
           this.deps.diagnostics.log(
             'warn',
@@ -23063,7 +23175,7 @@ export class SessionManager {
     })
   }
 
-  /** 向本机源会话投递跨主机目标会话的完成/失败结构化回报，复用同一套 10 次上限与唤醒通道。 */
+  /** Delivers a structured cross-host completion or failure report to the local origin session. */
   async deliverCrossHostReport(params: {
     originSessionId: string
     targetHostId: string
@@ -23074,21 +23186,23 @@ export class SessionManager {
     stopReason: StopReason | null
     round: number
   }): Promise<void> {
-    const how =
-      params.stopReason === 'end_turn'
-        ? 'has ended'
-        : params.stopReason === 'cancelled'
-          ? 'was stopped'
-          : params.stopReason === 'refusal'
-            ? 'ended in a refusal'
-            : params.stopReason === null
-              ? 'failed'
-              : 'ended at a limit'
     const turnLabel = params.round >= 1 ? `the turn (round ${params.round})` : 'the turn'
     const text =
-      `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
-      `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}. ` +
-      `Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
+      params.stopReason === 'cancelled'
+        ? `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+          `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
+          `Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ` +
+          `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
+        : `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+          `on host "${params.targetHostName}" (${params.targetHostId}) for ${
+            params.stopReason === 'end_turn'
+              ? 'has ended'
+              : params.stopReason === 'refusal'
+                ? 'ended in a refusal'
+                : params.stopReason === null
+                  ? 'failed'
+                  : 'ended at a limit'
+          }. Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
     const from: FromSession = {
       sessionId: params.targetSessionId,
       title: params.targetTitle,
@@ -23127,14 +23241,24 @@ export class SessionManager {
     sessionId: string,
     text: string,
     from: FromSession,
+    isStillValid?: () => boolean,
   ): Promise<boolean> {
+    if (isStillValid && !isStillValid()) return false
     if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return false
     const sent = this.reportsSent.get(sessionId) ?? 0
     if (sent === PAUSED) return false
     // A limit lowered below what already went pauses at the next report.
     const paused = sent >= this.deps.settings().startedSessions.reports
-    this.reportsSent.set(sessionId, paused ? PAUSED : sent + 1)
+    const nextSent = paused ? PAUSED : sent + 1
+    this.reportsSent.set(sessionId, nextSent)
     const live = await this.revive(sessionId)
+    if (isStillValid && !isStillValid()) {
+      if (this.reportsSent.get(sessionId) === nextSent) {
+        if (sent === 0) this.reportsSent.delete(sessionId)
+        else this.reportsSent.set(sessionId, sent)
+      }
+      return false
+    }
     if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) {
       return false
     }

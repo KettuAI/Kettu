@@ -47,8 +47,14 @@ vi.mock('@renderer/features/session/composer/drafts', () => ({
   clearDraft: (...args: unknown[]) => clearDraftMock(...args),
   draftedSessions: () => [],
   flushDraft: vi.fn(),
+  newSessionDraftId: (target?: { projectPath?: string | null }) =>
+    target?.projectPath ? `new:project:${target.projectPath}` : '__new__',
   readDraft: () => '',
+  readDraftDelegateTarget: () => null,
+  readDraftMentions: () => [],
   writeDraft: vi.fn(),
+  writeDraftDelegateTarget: vi.fn(),
+  writeDraftMentions: vi.fn(),
 }))
 
 vi.mock('@renderer/features/session/composer/artifact-attachments', () => ({
@@ -69,6 +75,7 @@ vi.mock('@renderer/features/session/composer/browser-annotations', () => ({
 
 vi.mock('@renderer/features/session/composer/draft-quotes', () => ({
   draftQuotes: () => [],
+  restoreDraftQuotes: vi.fn(),
   serializeComposerQuotes: (text: string) => text,
   setDraftQuotes: (...args: unknown[]) => setDraftQuotesMock(...args),
 }))

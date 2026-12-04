@@ -321,10 +321,10 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
 
     const badDelete = await h.tools.call(h.caller, DELETE_BOT, {
       bot: '@dev',
-      keepSessions: 'no',
+      keepSessions: true,
     })
     expect(badDelete.isError).toBe(true)
-    expect(resultText(badDelete)).toContain('keepSessions must be a boolean')
+    expect(resultText(badDelete)).toContain('Unknown argument(s) for delete_bot')
 
     expect(h.asks).toHaveLength(0)
     expect(h.updateSpy).not.toHaveBeenCalled()

@@ -521,7 +521,6 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       stopSession: vi.fn(async (sessionId) => {
         stoppedCalls.push(sessionId)
       }),
-      detachBotSessions: vi.fn(async () => 0),
       countBotWorkSessions: () => 0,
       countBotMainSessions: () => 1,
       isBotMainNonEmpty: () => true,

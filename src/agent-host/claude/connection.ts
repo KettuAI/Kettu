@@ -170,10 +170,22 @@ const INVALID_PARAMS = -32602
 const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
 /** The settings by which Claude Code signs in: an endpoint and key, or a helper that gives one. */
 const SIGN_IN_SETTINGS = ['env', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const
+/** The user settings that define which models Claude Code offers and how it calls them. */
+const MODEL_CATALOG_SETTINGS = [
+  'modelPicker',
+  'modelSettings',
+  'availableModels',
+  'modelOverrides',
+  'model',
+] as const
+/** User settings forwarded to isolated hidden sessions (`titles`, `limits`, `sample`). */
+const HIDDEN_USER_SETTINGS = [...SIGN_IN_SETTINGS, ...MODEL_CATALOG_SETTINGS] as const
 
-function signInSettings(settings: Record<string, unknown>): Record<string, unknown> {
+function hiddenUserSettings(settings: Record<string, unknown>): Record<string, unknown> {
   const picked: Record<string, unknown> = {}
-  for (const key of SIGN_IN_SETTINGS) if (settings[key] !== undefined) picked[key] = settings[key]
+  for (const key of HIDDEN_USER_SETTINGS) {
+    if (settings[key] !== undefined) picked[key] = settings[key]
+  }
   return picked
 }
 
@@ -1181,10 +1193,21 @@ export class ClaudeConnection implements AgentConnection {
         )
       }
     }
-    // A page's question and a limits read take none of the user's settings but how they sign in,
-    // which may be there: without it a gateway's token goes unseen and its limits read as a plan's.
-    if (bare || hidden === 'limits') {
-      Object.assign(flags, signInSettings((await this.settings(cwd, ['user'])).values))
+    // A page's question, a limits read, and hidden title/translation sessions take none of the
+    // user's settings except how they sign in and which models they offer: without sign-in a
+    // gateway's token goes unseen, limits read as a plan's, and titles or translations fail to
+    // sign in; without model catalog settings (`modelPicker`, `modelSettings`, `availableModels`,
+    // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
+    // or fallback lightweight model picks fail.
+    if (bare || hidden === 'limits' || hidden === 'titles') {
+      const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
+      Object.assign(flags, forwarded)
+      if (forwarded.modelSettings !== undefined) {
+        session.inheritedEffort = {
+          ...session.inheritedEffort,
+          modelSettings: forwarded.modelSettings,
+        }
+      }
     }
     const servers = bare ? [] : (options.mcpServers ?? [])
     const provided = new Set(servers.map((server) => server.name))
@@ -1403,7 +1426,9 @@ export class ClaudeConnection implements AgentConnection {
     const model =
       typeof settings.values.model === 'string'
         ? settings.values.model
-        : (this.env.ANTHROPIC_MODEL ?? null)
+        : typeof flags.model === 'string'
+          ? flags.model
+          : (this.env.ANTHROPIC_MODEL ?? null)
     session.choices.model = settingsModel(session.models, model)
     if (typeof settings.values.effortLevel === 'string') {
       session.choices.effort = settings.values.effortLevel

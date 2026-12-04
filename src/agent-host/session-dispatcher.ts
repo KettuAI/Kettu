@@ -158,14 +158,31 @@ export class SessionDispatcher {
   private readonly now: () => number
   private readonly ledgerFile: string
   private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
-  /** 短时缓存刚刚到达的远端摘要，消除 create/send RPC 返回晚于首批 session_update 事件的竞态。 */
+  /** Short-lived cache of recent remote summaries to avoid create/send vs session_update races. */
   private readonly recentSummaries = new Map<string, { summary: SessionSummary; at: number }>()
+  /** In-flight `stopRemoteSession` guards keyed by `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`. */
+  private readonly stoppingRemote = new Map<string, number>()
   private loaded = false
   private eventsNeeded = false
   private saveChain: Promise<void> = Promise.resolve()
 
   private summaryCacheKey(hostId: string, sessionId: string): string {
     return `${hostId}\0${sessionId}`
+  }
+
+  private stoppingRemoteKey(
+    originSessionId: string | null,
+    hostId: string,
+    sessionId: string,
+  ): string {
+    return `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`
+  }
+
+  private isStoppingRemote(originSessionId: string, hostId: string, sessionId: string): boolean {
+    return (
+      (this.stoppingRemote.get(this.stoppingRemoteKey(originSessionId, hostId, sessionId)) ?? 0) >
+        0 || (this.stoppingRemote.get(this.stoppingRemoteKey(null, hostId, sessionId)) ?? 0) > 0
+    )
   }
 
   private replayCachedSummary(hostId: string, sessionId: string): void {
@@ -605,13 +622,45 @@ export class SessionDispatcher {
     hostId: string,
     sessionId: string,
     cascade: boolean,
+    originSessionId?: string,
   ): Promise<RemoteToolStopResult> {
-    return this.callBridge<RemoteToolStopResult>({
-      kind: 'stop_session',
-      hostId,
-      sessionId,
-      cascade,
-    })
+    await this.load()
+    const stopKey = this.stoppingRemoteKey(originSessionId ?? null, hostId, sessionId)
+    this.stoppingRemote.set(stopKey, (this.stoppingRemote.get(stopKey) ?? 0) + 1)
+    try {
+      const outcome = await this.callBridge<RemoteToolStopResult>({
+        kind: 'stop_session',
+        hostId,
+        sessionId,
+        cascade,
+      })
+      const stoppedIds = new Set<string>([
+        sessionId,
+        ...outcome.stoppedSessions.map((item) => item.id),
+      ])
+      for (const id of stoppedIds) {
+        this.recentSummaries.delete(this.summaryCacheKey(hostId, id))
+      }
+      // Settle matching unsettled dispatches as stopped without waking the caller that initiated
+      // `stop_session`, preventing late or racing remote completion reports.
+      const matching = [...this.dispatches.values()].filter(
+        (item) =>
+          !item.settled &&
+          item.targetHostId === hostId &&
+          stoppedIds.has(item.targetSessionId) &&
+          (originSessionId === undefined || item.originSessionId === originSessionId),
+      )
+      for (const item of matching) {
+        await this.settleDispatch(item, 'stopped', 'cancelled', 'The remote turn was stopped.', {
+          deliverReport: false,
+        })
+      }
+      return outcome
+    } finally {
+      const next = (this.stoppingRemote.get(stopKey) ?? 1) - 1
+      if (next > 0) this.stoppingRemote.set(stopKey, next)
+      else this.stoppingRemote.delete(stopKey)
+    }
   }
 
   async archiveRemoteSession(
@@ -859,6 +908,9 @@ export class SessionDispatcher {
 
     let dirty = false
     for (const item of matched) {
+      if (this.isStoppingRemote(item.originSessionId, hostId, summary.id)) {
+        continue
+      }
       if (summary.title && summary.title !== item.targetTitle) {
         item.targetTitle = summary.title
         dirty = true
@@ -913,6 +965,7 @@ export class SessionDispatcher {
     outcome: 'completed' | 'failed' | 'stopped',
     stopReason: StopReason | null,
     errorText: string | null,
+    options?: { deliverReport?: boolean },
   ): Promise<void> {
     if (item.settled) return
     item.settled = true
@@ -958,8 +1011,8 @@ export class SessionDispatcher {
         })
     }
 
-    // 2. 若由 Agent 发起且要求回报，自动向源会话发送结构化完成回报唤醒模型。
-    if (item.kind === 'agent' && item.report) {
+    // 2. Wake the originating agent session with a structured report unless suppressed by stop_session.
+    if (options?.deliverReport !== false && item.kind === 'agent' && item.report) {
       await this.deps
         .deliverRemoteReport({
           originSessionId: item.originSessionId,

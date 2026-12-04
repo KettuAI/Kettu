@@ -64,6 +64,7 @@ import {
   archiveRemoteBotSession,
   checkRemoteBotFolder,
   copyRemoteBotWorkSession,
+  deleteRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
   readRemoteBotSessionState,
@@ -1128,6 +1129,7 @@ async function start(): Promise<void> {
             archivedAt: s.archivedAt,
             workPending: s.workPending === true,
             lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
+            lastTurnReason: s.lastTurn?.reason ?? null,
             ...(s.interrupted ? { interrupted: s.interrupted } : {}),
           })
         }
@@ -1249,6 +1251,12 @@ async function start(): Promise<void> {
       }
       if (call.kind === 'archive_session') {
         return await archiveRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'delete_session') {
+        return await deleteRemoteBotSession({
           call,
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })

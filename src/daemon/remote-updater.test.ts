@@ -155,10 +155,11 @@ describe('DaemonUpdater', () => {
     expect(cancelled.state).toEqual({ kind: 'ready', version: '0.2.0' })
     expect(cancelled.outcome?.code).toBe('user_cancelled')
 
-    // Calling restart reuses the already verified release without re-downloading.
+    // Calling restart reuses the already verified release without re-downloading, with a fresh requestId.
     t.updater.restart(REMOTE_INITIATOR)
     await waitFor(() => t.updater.getStatus().phase === 'awaiting_confirmation')
     const req2 = t.updater.getStatus().confirmation!.requestId
+    expect(req2).not.toBe(req1)
     t.updater.confirm(req2, 'now', REMOTE_INITIATOR)
     await waitFor(() => t.installs.length === 1)
     expect(t.updater.getStatus().phase).toBe('restarting')

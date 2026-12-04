@@ -75,7 +75,6 @@ function BotChangeCard({
   )
   const card = useRef<HTMLDivElement>(null)
   const [doing, setDoing] = useState(false)
-  const [keepSessions, setKeepSessions] = useState(entry.bot.keepSessions !== false)
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -89,7 +88,8 @@ function BotChangeCard({
         sessionId,
         entryId: entry.id,
         decision,
-        ...(entry.action === 'delete' ? { keepSessions } : {}),
+        // Pass keepSessions: false so older remote hosts also remove owned sessions on delete.
+        ...(entry.action === 'delete' ? { keepSessions: false } : {}),
       }),
     )
     if (sent && decision === 'confirm') setDoing(true)
@@ -412,16 +412,10 @@ function BotChangeCard({
               </div>
             )}
 
-          {entry.action === 'delete' && (
-            <label className="mt-2 flex cursor-pointer items-center gap-2 text-small text-primary">
-              <input
-                type="checkbox"
-                checked={keepSessions}
-                onChange={(e) => setKeepSessions(e.target.checked)}
-                className="size-3.5 accent-(--control-on)"
-              />
-              <span>{t('bots:keepSessionsLabel', { count: entry.sessions ?? 0 })}</span>
-            </label>
+          {entry.action === 'delete' && (entry.sessions ?? 0) > 0 && (
+            <p className="mt-2 text-small text-secondary">
+              {t('bots:deleteSessionsNotice', { count: entry.sessions ?? 0 })}
+            </p>
           )}
 
           {error && <p className="mt-1.5 text-caption text-danger">{error}</p>}

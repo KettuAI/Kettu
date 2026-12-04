@@ -522,7 +522,6 @@ describe('Bot model and effort selection (#3587)', () => {
         readLatestReply: vi.fn(async () => null),
         archiveSession: vi.fn(async () => {}),
         deleteSession: vi.fn(async () => {}),
-        detachBotSessions: vi.fn(async () => 0),
         countBotWorkSessions: () => 0,
         isSessionRunning: () => false,
         upsertDispatchEntry: () => {},
