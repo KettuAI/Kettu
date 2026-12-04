@@ -251,6 +251,12 @@ import {
   type UserContent,
 } from '@shared/thread'
 import {
+  attachSessionToPlanItems,
+  latestPlanInThread,
+  latestPlanWithLinks,
+  mergePlanStepSessions,
+} from '@shared/plan-subagents'
+import {
   agentEntryBefore,
   gitPatch,
   ReplayKeeper,
@@ -1194,6 +1200,8 @@ interface Live {
   blobs: Map<string, StoredBlob>
   /** The entries the host keeps while a replay rebuilds the thread, which the agent does not send. */
   keeper: ReplayKeeper | null
+  /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
+  replayPlanItems: PlanItem[] | null
   checkpointTimer: ReturnType<typeof setTimeout> | null
   /** Something was sent or set since it went live; one only opened to read is let go sooner. */
   used: boolean
@@ -3004,18 +3012,26 @@ export class SessionManager {
       if (patch.op === 'thread.reset') {
         const keeper = new ReplayKeeper(live.thread)
         live.keeper = keeper.empty ? null : keeper
+        live.replayPlanItems = latestPlanWithLinks(live.thread)
       }
       const { keeper } = live
       if (keeper && patch.op === 'entry.add') {
-        for (const entry of keeper.before(patch.entry)) this.apply(live, { op: 'entry.add', entry })
+        for (const entry of keeper.before(patch.entry)) {
+          const kept = this.applyWithPlanLinks(live, { op: 'entry.add', entry })
+          plan ||= kept.changedPlan
+        }
       }
       const hadMessages = live.record.hasMessages === true
-      if (!this.apply(live, patch)) continue
+      const applied = this.applyWithPlanLinks(live, patch)
+      if (!applied.applied) continue
       if (!hadMessages && live.record.hasMessages === true) becameNonEmpty = true
-      plan ||= changesPlan(live.thread, patch)
+      plan ||= applied.changedPlan
       activity = live.activity.follow(live.thread, patch, this.now()) || activity
       if (keeper && patch.op === 'entry.add') {
-        for (const entry of keeper.after(patch.entry)) this.apply(live, { op: 'entry.add', entry })
+        for (const entry of keeper.after(patch.entry)) {
+          const kept = this.applyWithPlanLinks(live, { op: 'entry.add', entry })
+          plan ||= kept.changedPlan
+        }
       }
     }
     if (becameNonEmpty && live.saved) this.persist(live)
@@ -3049,6 +3065,130 @@ export class SessionManager {
     this.track(live, patch)
     live.queue.push(patch)
     return true
+  }
+
+  /** Applies `patch` while maintaining step-to-child session links on plan entries. */
+  private applyWithPlanLinks(live: Live, patch: Patch): { applied: boolean; changedPlan: boolean } {
+    const normalized = this.enrichPlanPatch(live, patch)
+    if (!this.apply(live, normalized)) return { applied: false, changedPlan: false }
+    let changedPlan = changesPlan(live.thread, normalized)
+    if (
+      normalized.op === 'entry.add' &&
+      (normalized.entry.kind === 'subagent' || normalized.entry.kind === 'session_started')
+    ) {
+      if (this.linkChildToActivePlan(live, normalized.entry.sessionId)) {
+        changedPlan = true
+      }
+    }
+    return { applied: true, changedPlan }
+  }
+
+  /** Preserves and attaches linked child session ids when a plan entry is added or updated. */
+  private enrichPlanPatch(live: Live, patch: Patch): Patch {
+    if (patch.op === 'entry.update') {
+      const existing = live.thread.byId[patch.id]
+      if (existing?.kind === 'plan') {
+        const incoming = (patch.changes as Partial<PlanEntry>).items
+        if (Array.isArray(incoming)) {
+          let merged = mergePlanStepSessions(existing.items, incoming, { mode: 'update' })
+          if (live.replayPlanItems) {
+            merged = mergePlanStepSessions(live.replayPlanItems, merged, {
+              mode: 'new_turn',
+              allowedSessionIds: this.knownPlanSessionIds(live.id, live.replayPlanItems),
+            })
+          }
+          return { ...patch, changes: { ...patch.changes, items: merged } }
+        }
+      }
+      return patch
+    }
+
+    if (patch.op === 'entry.add' && patch.entry.kind === 'plan') {
+      let merged = patch.entry.items
+      const previous = latestPlanInThread(live.thread)
+      if (previous) {
+        merged = mergePlanStepSessions(previous.entry.items, merged, { mode: 'new_turn' })
+      }
+      if (live.replayPlanItems) {
+        merged = mergePlanStepSessions(live.replayPlanItems, merged, {
+          mode: 'new_turn',
+          allowedSessionIds: this.knownPlanSessionIds(live.id, live.replayPlanItems),
+        })
+      }
+      if (!live.replaying && (!previous || !previous.ownTurn)) {
+        const order = live.thread.order
+        let turnStart = 0
+        for (let i = order.length - 1; i >= 0; i--) {
+          const entry = live.thread.byId[order[i]!]
+          if (entry?.kind === 'user' && !entry.steered && !entry.from && !entry.approval) {
+            turnStart = i + 1
+            break
+          }
+        }
+        for (let i = turnStart; i < order.length; i++) {
+          const entry = live.thread.byId[order[i]!]
+          if (!entry || (entry.kind !== 'subagent' && entry.kind !== 'session_started')) continue
+          if (!this.isSessionActiveInHost(entry.sessionId)) continue
+          const linked = attachSessionToPlanItems(merged, entry.sessionId, {
+            allowPendingFallback: false,
+            childText: this.childTextHint(entry.sessionId),
+          })
+          if (linked) merged = linked
+        }
+      }
+      return merged === patch.entry.items
+        ? patch
+        : { op: 'entry.add', entry: { ...patch.entry, items: merged } }
+    }
+
+    return patch
+  }
+
+  /** Attaches a newly spawned child/subagent session to the active step of the session's plan. */
+  private linkChildToActivePlan(live: Live, childId: string): boolean {
+    const latest = latestPlanInThread(live.thread)
+    if (!latest) return false
+    if (!latest.ownTurn && !latest.hasActiveStep) return false
+    const nextItems = attachSessionToPlanItems(latest.entry.items, childId, {
+      allowPendingFallback: latest.ownTurn,
+      childText: this.childTextHint(childId),
+    })
+    if (!nextItems) return false
+    return this.apply(live, {
+      op: 'entry.update',
+      id: latest.entry.id,
+      changes: { items: nextItems },
+    })
+  }
+
+  private childTextHint(childId: string): string | null {
+    const childLive = this.live.get(childId)
+    const record = childLive?.record ?? this.records.get(childId)
+    if (!record) return null
+    const title = childLive?.thread.session.title ?? record.title
+    const parts = [title, record.description].filter((part): part is string =>
+      Boolean(part?.trim()),
+    )
+    return parts.length > 0 ? parts.join(' ') : null
+  }
+
+  private isSessionActiveInHost(childId: string): boolean {
+    const childLive = this.live.get(childId)
+    if (!childLive) return false
+    const { status } = childLive.thread.session
+    return status === 'running' || status === 'starting' || status === 'awaiting_permission'
+  }
+
+  private knownPlanSessionIds(parentId: string, items: readonly PlanItem[]): ReadonlySet<string> {
+    const allowed = new Set<string>()
+    for (const item of items) {
+      for (const id of item.sessionIds ?? []) {
+        if (id !== parentId && (this.live.has(id) || this.records.has(id))) {
+          allowed.add(id)
+        }
+      }
+    }
+    return allowed
   }
 
   /**
@@ -6124,6 +6264,7 @@ export class SessionManager {
   /** A replay ended: the kept entries it never came back to go at its end. */
   private restoreKept(live: Live): void {
     const { keeper } = live
+    live.replayPlanItems = null
     if (!keeper) return
     live.keeper = null
     this.emit(
@@ -7227,6 +7368,7 @@ export class SessionManager {
       emptyReplay: false,
       blobs: new Map(),
       keeper: null,
+      replayPlanItems: null,
       checkpointTimer: null,
       used: false,
       typed: false,
@@ -17899,6 +18041,7 @@ export class SessionManager {
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
           live.keeper = null
+          live.replayPlanItems = null
           this.update(live, { lastRequest: null })
           this.prepareReplay(live, connection)
         },
