@@ -162,6 +162,7 @@ interface BotsStore {
   create(draft: BotDraft, hostId?: string | null): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   remove(botId: string, keepSessions?: boolean): Promise<void>
+  dismissIdle(botIds: readonly string[]): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
   resetMain(botId: string): Promise<BotView>
   sendMain(
@@ -535,6 +536,32 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const home = botHost(botId)
     await host('bots.delete', { botId, keepSessions })
     get().receiveRemoved(botId, home)
+  },
+
+  async dismissIdle(botIds) {
+    if (botIds.length === 0) return
+    const now = Date.now()
+    const { homes } = get()
+    const byHost = new Map<string | null, string[]>()
+    for (const botId of botIds) {
+      const home = homes[botId] ?? null
+      const list = byHost.get(home)
+      if (list) list.push(botId)
+      else byHost.set(home, [botId])
+    }
+    set((state) => {
+      const byId = { ...state.byId }
+      for (const botId of botIds) {
+        const existing = byId[botId]
+        if (existing) byId[botId] = { ...existing, idleDismissedAt: now }
+      }
+      return { byId }
+    })
+    await Promise.all(
+      [...byHost.entries()].map(([home, ids]) =>
+        hostAt(home, 'bots.dismissIdle', { botIds: ids }).catch(() => undefined),
+      ),
+    )
   },
 
   async setPaused(botId, paused) {

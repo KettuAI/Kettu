@@ -37,6 +37,7 @@ import {
   isHomeRelativeBotFolderPath,
   listUnassignedHosts,
   normalizeBotChannels,
+  normalizeBotCreatedBy,
   normalizeBotLimits,
   normalizeBotProjectPath,
   resolveAuthorizedTarget,
@@ -51,6 +52,7 @@ import {
   type BotChannelView,
   type BotChanges,
   type BotCheckFolderResult,
+  type BotCreatedBy,
   type BotDraft,
   type BotFolderAccess,
   type BotGrant,
@@ -60,6 +62,7 @@ import {
   type BotList,
   type BotMoveBundle,
   type BotPairingCode,
+  type BotProposerInfo,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
@@ -95,6 +98,7 @@ import {
   scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
+  widerGrantIndices,
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
@@ -241,6 +245,8 @@ export interface BotSessionBridge {
   markBotContextDirty?(sessionId: string): void
   /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
   starterRank?(sessionId: string): ModeRank | null
+  /** Bot ownership metadata for a local session, if it belongs to a Bot. */
+  botRefOf?(sessionId: string): BotSessionRef | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
   syncBotModelOptions?(
     sessionId: string,
@@ -294,7 +300,7 @@ export interface BotSessionBridge {
   countWorkingSessions?(): number
   /** Inserts or updates a dispatch card inside the Bot's main conversation. */
   upsertDispatchEntry(sessionId: string, entry: Omit<BotDispatchEntry, 'id' | 'after'>): void
-  /** Appends an @Bot handoff row inside a regular session. */
+  /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(
     sessionId: string,
     params: {
@@ -303,6 +309,7 @@ export interface BotSessionBridge {
       botHandle: string
       botSessionId: string | null
       prompt: string
+      fromBot?: true
     },
   ): string | null
   /** Updates an @Bot handoff row inside a regular session once progress or final outcome changes. */
@@ -1110,18 +1117,194 @@ export class BotManager {
     if (!botId) return
     this.unattendedRounds.set(botId, 0)
     this.unattendedLimitNoticed.delete(botId)
+    this.recordBotWork(botId)
   }
 
   /**
-   * Whether `sessionId` is a Bot's main conversation with active dispatched work or a pending
-   * completion report debounce, used by SessionManager to hold the main agent warm across idle
-   * release windows until in-flight work settles.
+   * Records that a Bot performed or received work at `at`: updates `lastWorkAt` and clears any
+   * earlier idle-reminder dismissal so the Bot can only be flagged again after another 30 idle days.
+   */
+  private recordBotWork(botId: string, at = this.now()): void {
+    const current = this.bots.get(botId)
+    if (!current || at <= 0) return
+    const prevWork = current.lastWorkAt
+    const hadDismiss = current.idleDismissedAt !== undefined && at > current.idleDismissedAt
+    const nextWork = prevWork !== undefined ? Math.max(prevWork, at) : at
+    if (!hadDismiss && nextWork === prevWork) return
+    const next: Bot = { ...current, lastWorkAt: nextWork }
+    if (hadDismiss) delete next.idleDismissedAt
+    this.bots.set(botId, next)
+    // Persist immediately when clearing a dismissal or on first/spaced work so disk stays current
+    // without hammering bot.json on back-to-back updates within the same minute.
+    if (hadDismiss || prevWork === undefined || nextWork - prevWork >= 60_000) {
+      void this.persistBot(botId).catch(() => {})
+    }
+  }
+
+  /**
+   * Dismisses the 30-day idle reminder for the named Bots; each stays quiet until it performs new
+   * work and goes idle for 30 days again.
+   */
+  async dismissIdle(botIds: readonly string[]): Promise<{ dismissed: number }> {
+    await this.load()
+    const now = this.now()
+    const seen = new Set<string>()
+    let dismissed = 0
+    for (const botId of botIds) {
+      if (seen.has(botId)) continue
+      seen.add(botId)
+      const current = this.bots.get(botId)
+      if (!current) continue
+      const next: Bot = { ...current, idleDismissedAt: now }
+      this.bots.set(botId, next)
+      await this.persistBot(botId)
+      await this.emitBotChanged(next)
+      dismissed++
+    }
+    return { dismissed }
+  }
+
+  /**
+   * Whether `sessionId` is a Bot's main chat currently answering a handed-off turn (never the
+   * user's own message).
+   */
+  isHandoffMainTurn(sessionId: string): boolean {
+    const botId = this.botIdOfMainSession(sessionId)
+    if (!botId) return false
+    const slot = this.activeMainTurn(botId)
+    return slot !== null && slot.kind !== 'other'
+  }
+
+  /** Finds a BotRequest owning a local work session, if any. */
+  private findRequestBySession(sessionId: string): BotRequest | undefined {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId === null && req.sessionId === sessionId) return req
+    }
+    const ref = this.deps.sessions.botRefOf?.(sessionId)
+    if (ref?.requestId) return this.requests.get(ref.requestId)
+    return undefined
+  }
+
+  /** Whether a BotRequest (or any ancestor via `parentRequestId`) belongs to handed-off work. */
+  private isRequestFromHandoff(request: BotRequest | undefined): boolean {
+    const seen = new Set<string>()
+    let cur = request
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      if (cur.handedOff || cur.source.kind === 'handoff') return true
+      for (const handoff of this.handoffs.values()) {
+        if (handoff.requestIds.includes(cur.id)) return true
+      }
+      cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
+    }
+    return false
+  }
+
+  /**
+   * Whether `sessionId` is executing work that arrived via `handoff_to_bot` (either a Bot's main
+   * chat during a handoff turn or a work session dispatched for a handoff). Used to enforce the
+   * one-hop-only peer handoff rule.
+   */
+  isSessionFromHandoff(sessionId: string): boolean {
+    if (this.isHandoffMainTurn(sessionId)) return true
+    const ref = this.deps.sessions.botRefOf?.(sessionId)
+    if (ref?.sourceKind === 'handoff') return true
+    const req = this.findRequestBySession(sessionId)
+    return this.isRequestFromHandoff(req)
+  }
+
+  /**
+   * Enriches proposed create_bot grants with human display names, marks grants the proposing Bot
+   * does not itself hold, and records creation provenance (`createdBy`).
+   */
+  async enrichCreateProposal(params: {
+    sessionId: string
+    grants: readonly BotGrant[]
+    sessionTitle?: string | null
+    requestSnippet?: string | null
+    sshServerName?: (serverId: string) => string | undefined
+  }): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }> {
+    await this.load()
+    const targets = await this.discoverAllTargets({ allowCached: true })
+    const hostById = new Map(targets.map((t) => [t.hostId, t]))
+    const localName = this.deps.hostName().trim() || os.hostname()
+    const platformOf = (hostId: string | null): Platform =>
+      hostById.get(hostId)?.platform ?? (hostId === null ? this.deps.platform : 'linux')
+
+    const grants: BotGrant[] = params.grants.map((grant) => {
+      if (grant.kind === 'ssh') {
+        const alias = grant.name ?? params.sshServerName?.(grant.serverId)
+        return alias ? { ...grant, name: alias } : { ...grant }
+      }
+      const host = hostById.get(grant.hostId)
+      const hostName =
+        grant.hostName ?? host?.name ?? (grant.hostId === null ? localName : undefined)
+      if (grant.kind === 'computer') {
+        return { ...grant, ...(hostName ? { hostName } : {}) }
+      }
+      const platform = platformOf(grant.hostId)
+      const want = normalizeBotProjectPath(grant.path, platform)
+      const matchedProject = host?.projects.find(
+        (p) => normalizeBotProjectPath(p.path, platform) === want,
+      )
+      const name = grant.name ?? matchedProject?.name ?? botProjectBasename(grant.path, platform)
+      return {
+        ...grant,
+        ...(hostName ? { hostName } : {}),
+        ...(name ? { name } : {}),
+      }
+    })
+
+    const now = this.now()
+    const request = params.requestSnippet?.trim().slice(0, BOT_DESCRIPTION_CHARS) || undefined
+    const proposerBotId = this.botIdOfMainSession(params.sessionId)
+    const proposerBot = proposerBotId ? this.bots.get(proposerBotId) : undefined
+    if (proposerBot) {
+      const wider = widerGrantIndices(grants, proposerBot.grants, platformOf)
+      const createdBy: BotCreatedBy = {
+        kind: 'bot',
+        at: now,
+        botId: proposerBot.id,
+        botName: proposerBot.name,
+        sessionId: params.sessionId,
+        ...(request ? { request } : {}),
+      }
+      return {
+        grants,
+        proposer: {
+          botId: proposerBot.id,
+          botName: proposerBot.name,
+          avatar: proposerBot.avatar,
+          ...(wider.length > 0 ? { widerGrantIndices: wider } : {}),
+          createdBy,
+        },
+      }
+    }
+
+    const sessionTitle = params.sessionTitle?.trim().slice(0, 160) || undefined
+    const createdBy: BotCreatedBy = {
+      kind: 'session',
+      at: now,
+      sessionId: params.sessionId,
+      ...(sessionTitle ? { sessionTitle } : {}),
+      ...(request ? { request } : {}),
+    }
+    return { grants, proposer: { createdBy } }
+  }
+
+  /**
+   * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
+   * or a pending completion report debounce, used by SessionManager to hold the main agent warm
+   * across idle release windows until in-flight work settles.
    */
   hasActiveWorkForMainSession(sessionId: string): boolean {
     const botId = this.botIdOfMainSession(sessionId)
     if (!botId) return false
     if ((this.pendingReports.get(botId)?.length ?? 0) > 0 || this.reportTimers.has(botId)) {
       return true
+    }
+    for (const handoff of this.handoffs.values()) {
+      if (handoff.sourceSessionId === sessionId) return true
     }
     for (const req of this.requests.values()) {
       if (req.botId !== botId || req.archivedAt !== null) continue
@@ -1242,7 +1425,8 @@ export class BotManager {
     let needsYouCount = 0
     let pendingHostCount = 0
     let todayCount = 0
-    let lastActivityAt: number | null = null
+    let lastActivityAt: number | null =
+      typeof bot.lastWorkAt === 'number' && bot.lastWorkAt > 0 ? bot.lastWorkAt : null
     for (const req of this.requests.values()) {
       if (req.botId !== bot.id) continue
       if (sameLocalDay(req.createdAt, now)) todayCount++
@@ -1523,6 +1707,10 @@ export class BotManager {
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
     const now = this.now()
+    const createdBy = normalizeBotCreatedBy(draft.createdBy, now) ?? {
+      kind: 'user' as const,
+      at: now,
+    }
     const bot: Bot = {
       id: makeId('bot'),
       name,
@@ -1537,6 +1725,7 @@ export class BotManager {
       ...(channels && Object.keys(channels).length > 0 ? { channels } : {}),
       paused: false,
       mainSessionId: null,
+      createdBy,
       createdAt: now,
       updatedAt: now,
     }
@@ -2764,6 +2953,7 @@ export class BotManager {
       'Your current working directory is this Bot’s own folder: read, write and run commands there freely for notes, drafts, scripts and downloads.',
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
       'Do NOT modify project code from this main conversation. To change a project, run long or parallel work, or use another agent, start a work session there with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      'Bots are peers: you may hand work belonging to another Bot’s role to it with list_bots and handoff_to_bot (one hop only; handed-off work cannot be handed off again). Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
       'When a target computer is offline, start_session saves the work on this computer and starts it once that computer is back.',
@@ -2831,6 +3021,7 @@ export class BotManager {
     const sessionId = await this.ensureMainSession(bot.id, openingText, { emit: false })
     this.unattendedRounds.set(bot.id, 0)
     this.unattendedLimitNoticed.delete(bot.id)
+    this.recordBotWork(bot.id)
 
     if (options.trackAsOther) {
       this.enqueueMainTurn(bot.id, sessionId, { kind: 'other' })
@@ -2849,7 +3040,7 @@ export class BotManager {
     return { sessionId, bot: view }
   }
 
-  /** Handles an @Bot handoff from a regular session: inserts handoff row and forwards to main. */
+  /** Handles an @Bot handoff from a regular session, Bot main chat, or Bot work session (one hop only). */
   async handoff(params: {
     botId: string
     sessionId: string
@@ -2859,6 +3050,29 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    const sourceMainBotId = this.botIdOfMainSession(params.sessionId)
+    const sourceWorkRequest = sourceMainBotId
+      ? undefined
+      : this.findRequestBySession(params.sessionId)
+    const sourceBotId =
+      sourceMainBotId ??
+      sourceWorkRequest?.botId ??
+      this.deps.sessions.botRefOf?.(params.sessionId)?.botId ??
+      null
+    if (sourceBotId === bot.id) {
+      throw new HostError('conflict', 'A Bot cannot hand off work to itself.')
+    }
+    if (this.isSessionFromHandoff(params.sessionId)) {
+      throw new HostError(
+        'forbidden',
+        'Handed-off work cannot be handed off to another Bot (one hop only).',
+      )
+    }
+    const callerLevel: BotGrantLevel = sourceMainBotId
+      ? 'full'
+      : sourceWorkRequest
+        ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
+        : callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null)
     const botSessionId = await this.ensureMainSession(bot.id, params.text)
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
@@ -2867,6 +3081,7 @@ export class BotManager {
         botHandle: bot.handle,
         botSessionId,
         prompt: params.text,
+        ...(sourceMainBotId ? { fromBot: true as const } : {}),
       }) ?? makeId('req')
     const now = this.now()
     const record: BotHandoffRecord = {
@@ -2877,7 +3092,7 @@ export class BotManager {
       prompt: params.text,
       phase: 'awaiting_main',
       requestIds: [],
-      callerLevel: callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null),
+      callerLevel,
       createdAt: now,
       updatedAt: now,
     }
@@ -3173,6 +3388,11 @@ export class BotManager {
         ? params.serviceTier.trim()
         : null
 
+    const activeSlot = fromMain ? this.activeMainTurn(bot.id) : null
+    const handedOff =
+      (activeSlot !== null && activeSlot.kind !== 'other') ||
+      this.isRequestFromHandoff(parent) ||
+      source?.kind === 'handoff'
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -3180,6 +3400,7 @@ export class BotManager {
       prompt,
       source: source ?? { kind: 'main' },
       ...(parent ? { parentRequestId: parent.id } : {}),
+      ...(handedOff ? { handedOff: true as const } : {}),
       targetHostId,
       targetHostName,
       targetPlatform,
@@ -3208,6 +3429,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     this.syncRemoteEventsNeeded()
     const linkedHandoff = fromMain ? this.attachRequestIdToActiveHandoff(bot.id, request.id) : null
@@ -3320,12 +3542,16 @@ export class BotManager {
       params.level,
     )
     const effort = this.effortFor(bot, agentId, params.effort)
+    const activeSlot = fromMain ? this.activeMainTurn(bot.id) : null
+    const handedOff =
+      (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
       title,
       prompt,
       source: params.source ?? { kind: 'main' },
+      ...(handedOff ? { handedOff: true as const } : {}),
       targetHostId: null,
       targetHostName: this.deps.hostName().trim() || os.hostname(),
       targetPlatform: this.deps.platform,
@@ -3351,16 +3577,27 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
+    const linkedHandoff = fromMain ? this.attachRequestIdToActiveHandoff(bot.id, request.id) : null
     if (!this.hasConcurrencySlot(bot)) {
       request.status = 'queued'
       await this.persistRequests()
+      if (linkedHandoff) {
+        await this.persistHandoffs()
+        await this.syncHandoffEntry(linkedHandoff)
+      }
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       await this.emitBotChanged(bot)
       return request
     }
-    return this.launchRequest(bot, request, { fromDispatch: true })
+    const launched = await this.launchRequest(bot, request, { fromDispatch: true })
+    if (linkedHandoff) {
+      await this.persistHandoffs()
+      await this.syncHandoffEntry(linkedHandoff)
+    }
+    return launched
   }
 
   /** The one-time grants a held request may still use when it starts later. */
@@ -5398,6 +5635,7 @@ export class BotManager {
     request: BotRequest,
     prevStatus: BotRequest['status'],
   ): Promise<void> {
+    this.recordBotWork(bot.id, request.endedAt ?? this.now())
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -6084,9 +6322,28 @@ export class BotManager {
         completedAt: this.now(),
       },
     }
+    const sourceMainBotId = this.botIdOfMainSession(handoff.sourceSessionId)
+    if (sourceMainBotId) {
+      this.enqueueMainTurn(sourceMainBotId, handoff.sourceSessionId, { kind: 'other' })
+      this.mainTurnArmed.add(sourceMainBotId)
+    }
     try {
-      await deliver(handoff.sourceSessionId, text, from)
+      const delivered = await deliver(handoff.sourceSessionId, text, from)
+      if (sourceMainBotId && delivered === false) {
+        const queue = this.mainTurnQueues.get(sourceMainBotId)
+        if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
+          queue.pop()
+          if (queue.length === 0) this.mainTurnQueues.delete(sourceMainBotId)
+        }
+      }
     } catch (error) {
+      if (sourceMainBotId) {
+        const queue = this.mainTurnQueues.get(sourceMainBotId)
+        if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
+          queue.pop()
+          if (queue.length === 0) this.mainTurnQueues.delete(sourceMainBotId)
+        }
+      }
       this.deps.log(
         'warn',
         `Could not report hand-off ${handoff.id} to session ${handoff.sourceSessionId}: ${String(error)}`,

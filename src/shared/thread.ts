@@ -6,12 +6,14 @@ import {
   normalizeBotAvatar,
   isBotCardFields,
   isBotGrantLevel,
+  isBotProposerInfo,
   isBotTargetAccessOutcome,
   type BotAvatar,
   type BotCardFields,
   type BotChangeAction,
   type BotChangeOutcome,
   type BotGrantLevel,
+  type BotProposerInfo,
   type BotRequestStatus,
   type BotSessionRef,
   type BotTargetAccessOutcome,
@@ -1536,6 +1538,8 @@ export interface BotChangeEntry {
   before: BotCardFields | null
   /** Number of historical work sessions owned by the Bot (delete action only). */
   sessions: number | null
+  /** Proposing Bot or session snapshot (create action only). */
+  proposer?: BotProposerInfo
   /** Expiry timestamp (ms) after which an unanswered card auto-declines. */
   expiresAt: number
   outcome: BotChangeOutcome | null
@@ -1633,6 +1637,8 @@ export interface BotHandoffEntry {
   summary: string | null
   /** Optional linked work requests dispatched by the Bot while fulfilling this handoff. */
   dispatches?: BotHandoffDispatchRef[]
+  /** True when handed off from another Bot's main chat (renders compact inline event row). */
+  fromBot?: true
   after: string | null
 }
 
@@ -2933,6 +2939,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isBotCardFields(value.bot) &&
         (value.before === null || isBotCardFields(value.before)) &&
         (value.sessions === null || typeof value.sessions === 'number') &&
+        (value.proposer === undefined || isBotProposerInfo(value.proposer)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isBotChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
@@ -2994,6 +3001,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.status === 'sent' || value.status === 'completed' || value.status === 'failed') &&
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
+        (value.fromBot === undefined || value.fromBot === true) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'plugin_denial':
@@ -3318,7 +3326,10 @@ function isBotChangeOutcome(value: unknown): value is BotChangeOutcome {
   if (!isRecord(value)) return false
   switch (value.kind) {
     case 'done':
-      return typeof value.botId === 'string'
+      return (
+        typeof value.botId === 'string' &&
+        (value.botName === undefined || typeof value.botName === 'string')
+      )
     case 'declined':
     case 'expired':
     case 'ended':

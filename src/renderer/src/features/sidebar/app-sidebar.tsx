@@ -99,6 +99,8 @@ import {
 } from '@renderer/stores/view'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
+import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
+import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
 import { AddProjectButton, HostAddButton } from './add-project'
@@ -1294,6 +1296,7 @@ export function SidebarNotices() {
   const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
+  const idleBots = useIdleBots()
   const hasUpdateCard = Boolean(fleet || card)
   return (
     <>
@@ -1301,13 +1304,21 @@ export function SidebarNotices() {
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {signInEnd && <SignInEndCard card={signInEnd} />}
       {offer && <RemoteOfferCard offer={offer} />}
+      {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
       {fleet ? (
         <FleetSidebarCard summary={fleet} items={items} batch={batch} />
       ) : (
         card && <UpdateCardView card={card} items={items} batch={batch} />
       )}
       <StarCard
-        blocked={insecure || signIn.length > 0 || !!signInEnd || !!offer || hasUpdateCard}
+        blocked={
+          insecure ||
+          signIn.length > 0 ||
+          !!signInEnd ||
+          !!offer ||
+          idleBots.length > 0 ||
+          hasUpdateCard
+        }
       />
     </>
   )

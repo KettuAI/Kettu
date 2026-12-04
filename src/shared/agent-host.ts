@@ -2029,9 +2029,13 @@ export interface HostContract {
       entryId: string
       decision: 'confirm' | 'decline'
       keepSessions?: boolean
+      /** Set when the user edited the proposal on New Bot and created it there. */
+      createdBotId?: string
     }
     result: void
   }
+  /** Marks the named idle Bots dismissed until they work and go idle for 30 days again. */
+  'bots.dismissIdle': { params: { botIds: string[] }; result: { dismissed: number } }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -3570,6 +3574,7 @@ export const HOST_METHODS = [
   'bots.moveIn',
   'bots.archiveDone',
   'bots.answerChange',
+  'bots.dismissIdle',
   'bots.uploadAvatar',
   'bots.readAvatar',
   'bots.listTargets',

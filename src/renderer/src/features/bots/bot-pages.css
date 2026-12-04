@@ -91,8 +91,9 @@
 }
 .kbn-ident__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   min-width: 0;
   font-size: 13px;
   color: var(--muted);
@@ -556,6 +557,14 @@
 }
 .kbs-home > svg {
   flex: none;
+}
+.kbs-provenance {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .kbs-tabbar {
   margin-bottom: 20px;

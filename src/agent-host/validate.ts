@@ -56,6 +56,7 @@ import {
   isBotUnassignedTargetPolicy,
   normalizeBotChannelConfig,
   normalizeBotChannels,
+  normalizeBotCreatedBy,
   normalizeBotLimits,
   type BotAvatarMimeType,
   type BotChannelBinding,
@@ -1369,6 +1370,10 @@ function botDraft(value: unknown): BotDraft {
       : normalizeBotLimits(fields(o.limits) as Partial<BotDraft['limits']>)
   const roleMarkdown =
     o.roleMarkdown === undefined ? undefined : boundedText(o, 'roleMarkdown', BOT_ROLE_CHARS)
+  const createdBy = o.createdBy === undefined ? undefined : normalizeBotCreatedBy(o.createdBy)
+  if (o.createdBy !== undefined && !createdBy) {
+    throw invalidParams('createdBy is invalid')
+  }
   return {
     name,
     handle,
@@ -1390,6 +1395,7 @@ function botDraft(value: unknown): BotDraft {
     ...(ownerPermissionMode === undefined ? {} : { ownerPermissionMode }),
     ...(limits === undefined ? {} : { limits }),
     ...(roleMarkdown === undefined ? {} : { roleMarkdown }),
+    ...(createdBy ? { createdBy } : {}),
   }
 }
 
@@ -3802,7 +3808,24 @@ export function createValidators(platform: Platform): Validators {
         entryId: string(o, 'entryId', ID_CHARS),
         decision: o.decision,
         ...(o.keepSessions === undefined ? {} : { keepSessions: flag(o, 'keepSessions') }),
+        ...(o.createdBotId === undefined
+          ? {}
+          : { createdBotId: string(o, 'createdBotId', ID_CHARS) }),
       }
+    },
+    'bots.dismissIdle': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.botIds) || o.botIds.length > 200) {
+        throw invalidParams('botIds must be an array of at most 200 Bot IDs')
+      }
+      const botIds: string[] = []
+      for (const item of o.botIds) {
+        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('Each botId must be a non-empty string')
+        }
+        botIds.push(item.trim())
+      }
+      return { botIds }
     },
     'bots.uploadAvatar': (params) => {
       const o = fields(params)

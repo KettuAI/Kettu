@@ -68,6 +68,7 @@ import {
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
+import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { mergeGrants, summaryOf, useBotTargets, useSshServers } from './bot-page-model'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
@@ -214,13 +215,15 @@ function Group({
  * picker, the name large and the handle, each edited in place, and the computer it lives on.
  */
 function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
-  const { t } = useTranslation('bots')
+  const { t, i18n } = useTranslation('bots')
   const save = useSave(bot.id)
+  const botsById = useBotsStore((s) => s.byId)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const [name, setName] = useState(bot.name)
   const [handle, setHandle] = useState(bot.handle)
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
+  const provenance = formatBotCreator(bot, botsById, t, i18n.language)
 
   const saveName = () => {
     const next = name.trim()
@@ -323,6 +326,16 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
               <Icon icon={LaptopIcon} size={14} />
               {t('create.livesOn', { host: homeName })}
             </span>
+            {provenance && (
+              <>
+                <span className="kbn-ident__dot" aria-hidden>
+                  ·
+                </span>
+                <span className="kbs-provenance" title={bot.createdBy?.request || provenance}>
+                  {provenance}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>

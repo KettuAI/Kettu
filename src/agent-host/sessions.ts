@@ -4833,6 +4833,7 @@ export class SessionManager {
     decision: 'confirm' | 'decline',
     keepSessions?: boolean,
     device?: FromDevice,
+    createdBotId?: string,
   ): void {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
@@ -4847,7 +4848,13 @@ export class SessionManager {
     this.settleBot(
       sessionId,
       entryId,
-      decision === 'confirm' ? { decision: 'confirm', keepSessions } : { decision: 'decline' },
+      decision === 'confirm'
+        ? {
+            decision: 'confirm',
+            keepSessions,
+            ...(createdBotId ? { createdBotId } : {}),
+          }
+        : { decision: 'decline' },
       device,
     )
   }
@@ -5590,7 +5597,7 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  /** Appends an @Bot handoff event row inside a regular user session. */
+  /** Appends an @Bot handoff event row inside a regular user session or Bot main chat. */
   addBotHandoffEntry(
     sessionId: string,
     params: {
@@ -5599,6 +5606,7 @@ export class SessionManager {
       botHandle: string
       botSessionId: string | null
       prompt: string
+      fromBot?: true
     },
   ): string | null {
     const live = this.live.get(sessionId)
@@ -5613,6 +5621,7 @@ export class SessionManager {
       prompt: params.prompt,
       status: 'sent',
       summary: null,
+      ...(params.fromBot ? { fromBot: true as const } : {}),
       after: agentEntryBefore(live.thread),
     }
     this.emit(live, [{ op: 'entry.add', entry }])
@@ -5869,6 +5878,38 @@ export class SessionManager {
   /** The Bot a session belongs to, with its role and where its work came from. */
   botRefOf(sessionId: string): BotSessionRef | null {
     return this.records.get(sessionId)?.bot ?? null
+  }
+
+  /**
+   * Whether `sessionId` is currently running a turn started by the user's own message in a
+   * top-level user session or a Bot main chat (never a work session, routine, subagent, task,
+   * report, Kettu internal prompt, or Bot-sent turn).
+   */
+  isUserMessageTurn(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (!live || !live.userTurn) return false
+    const { origin, parentId, startedBy } = live.record
+    if (origin === 'bot_main') return true
+    if (origin === 'user' && !parentId && !startedBy) return true
+    return false
+  }
+
+  /** Plain-text excerpt of the current turn's user message, used for Bot creation provenance. */
+  currentTurnPromptSnippet(sessionId: string): string | null {
+    const content = this.live.get(sessionId)?.turn?.content
+    if (!content || content.length === 0) return null
+    const text = content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return text.length > 0 ? text.slice(0, 240) : null
+  }
+
+  /** Display title of a session if recorded, or null. */
+  sessionTitle(sessionId: string): string | null {
+    const title = this.records.get(sessionId)?.title?.trim()
+    return title ? title : null
   }
 
   /** Counts local work sessions currently owned by the given Bot. */
