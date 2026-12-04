@@ -161,6 +161,8 @@ describe('session-browser-tabs store and mention wiring', () => {
           control: IDLE_CONTROL,
           originRequest: null,
           annotating: false,
+          devtoolsMode: 'closed',
+          consoleErrorCount: 0,
         },
       },
     })

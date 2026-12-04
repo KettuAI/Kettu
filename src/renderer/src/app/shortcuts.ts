@@ -87,6 +87,19 @@ export function useKeyboardShortcuts(): void {
         return run(event, step === 'back' ? back : forward)
       }
 
+      const inBrowser =
+        closestMatch(event.target, '[data-browser-panel]') ||
+        closestMatch(document.activeElement, '[data-browser-panel]')
+      if (
+        isDevToolsShortcut(event, platform) &&
+        !inTerminal &&
+        !view.settings.open &&
+        !layerOpen() &&
+        (inBrowser || usedPane()?.kind === 'browser')
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'toggle-browser-devtools' }))
+      }
+
       if (!isMod(event) || event.altKey) return
       const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
@@ -180,6 +193,18 @@ export function useKeyboardShortcuts(): void {
         const terminalId = terminalHost.getAttribute('data-terminal') || undefined
         return run(event, () => emitAppEvent({ kind: 'find-in-terminal', terminalId }))
       }
+      // Finding in the built-in browser when the browser panel was used last or holds focus.
+      if (
+        key === 'f' &&
+        !event.shiftKey &&
+        !editing &&
+        !inTerminal &&
+        !view.settings.open &&
+        !layerOpen() &&
+        (inBrowser || usedPane()?.kind === 'browser')
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'find-in-browser' }))
+      }
       // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
       // the key when they were used last, and Settings has its own search.
       if (
@@ -261,6 +286,13 @@ export function useKeyboardShortcuts(): void {
         emitAppEvent({ kind: 'focus-browser-address', sessionId: key.browserSession })
         return
       }
+      // Mod+F in a browser page opens that browser pane's in-page find bar.
+      const findInBrowser =
+        key.key.toLowerCase() === 'f' && isMod(event) && !key.shiftKey && !key.altKey
+      if (key.browserSession && findInBrowser) {
+        emitAppEvent({ kind: 'find-in-browser', sessionId: key.browserSession })
+        return
+      }
       onKeyDown(event)
     })
     return () => {
@@ -270,6 +302,19 @@ export function useKeyboardShortcuts(): void {
       offForwarded()
     }
   }, [])
+}
+
+/** Whether a keyboard event is the platform's browser DevTools shortcut (Alt+Cmd+I / Ctrl+Shift+I). */
+export function isDevToolsShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  platformName: string,
+): boolean {
+  const isKeyI = event.code === 'KeyI' || event.key.toLowerCase() === 'i'
+  if (!isKeyI) return false
+  if (platformName === 'darwin') {
+    return event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey
+  }
+  return event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
 }
 
 const BRACKETS: Record<string, 'back' | 'forward'> = {

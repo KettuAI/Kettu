@@ -234,11 +234,21 @@ interface MountedHarness {
   doc: FakeDocument
   events: AppEvent[]
   dispatchKey(event: FakeKeyboardEvent): FakeKeyboardEvent
+  forwardShortcut(key: {
+    key: string
+    code: string
+    shiftKey: boolean
+    ctrlKey: boolean
+    metaKey: boolean
+    altKey: boolean
+    browserSession?: string
+  }): void
   useViewStore: typeof import('@renderer/stores/view').useViewStore
   useProjectsStore: typeof import('@renderer/stores/projects').useProjectsStore
   useTasksStore: typeof import('@renderer/stores/tasks').useTasksStore
   createLayout: typeof import('@renderer/features/split/layout').createLayout
   activeFilesPanel: typeof import('./shortcuts').activeFilesPanel
+  isDevToolsShortcut: typeof import('./shortcuts').isDevToolsShortcut
   cleanup(): Promise<void>
 }
 
@@ -248,9 +258,36 @@ async function mountShortcuts(platform: 'darwin' | 'linux' | 'win32'): Promise<M
   const doc = new FakeDocument()
   const captureListeners = new Map<string, Set<(event: FakeKeyboardEvent) => void>>()
   const bubbleListeners = new Map<string, Set<(event: FakeKeyboardEvent) => void>>()
+  const shortcutListeners = new Set<(key: Record<string, unknown>) => void>()
   const storage = makeStorage()
 
   class FakeIFrame extends FakeElementBase {}
+  class FakeKeyboardEventClass {
+    type: string
+    key: string
+    code: string
+    metaKey: boolean
+    ctrlKey: boolean
+    shiftKey: boolean
+    altKey: boolean
+    isComposing = false
+    repeat = false
+    defaultPrevented = false
+    target: EventTarget | null = null
+    constructor(type: string, init: Record<string, unknown> = {}) {
+      this.type = type
+      this.key = String(init.key ?? '')
+      this.code = String(init.code ?? '')
+      this.metaKey = Boolean(init.metaKey)
+      this.ctrlKey = Boolean(init.ctrlKey)
+      this.shiftKey = Boolean(init.shiftKey)
+      this.altKey = Boolean(init.altKey)
+    }
+    preventDefault(): void {
+      this.defaultPrevented = true
+    }
+    stopPropagation(): void {}
+  }
 
   const fakeWindow = {
     document: doc,
@@ -263,7 +300,10 @@ async function mountShortcuts(platform: 'darwin' | 'linux' | 'win32'): Promise<M
       client: 'desktop' as const,
       hostPlatform: () => platform,
       app: {
-        onShortcut: () => () => {},
+        onShortcut: (listener: (key: Record<string, unknown>) => void) => {
+          shortcutListeners.add(listener)
+          return () => shortcutListeners.delete(listener)
+        },
       },
       shell: {
         showItem: async () => {},
@@ -315,6 +355,7 @@ async function mountShortcuts(platform: 'darwin' | 'linux' | 'win32'): Promise<M
     Element: FakeElementBase,
     HTMLElement: FakeElementBase,
     HTMLIFrameElement: FakeIFrame,
+    KeyboardEvent: FakeKeyboardEventClass,
     Document: FakeDocumentBase,
     requestAnimationFrame: fakeWindow.requestAnimationFrame,
     cancelAnimationFrame: fakeWindow.cancelAnimationFrame,
@@ -325,7 +366,7 @@ async function mountShortcuts(platform: 'darwin' | 'linux' | 'win32'): Promise<M
   const { useProjectsStore } = await import('@renderer/stores/projects')
   const { useTasksStore } = await import('@renderer/stores/tasks')
   const { onAppEvent } = await import('./events')
-  const { activeFilesPanel, useKeyboardShortcuts } = await import('./shortcuts')
+  const { activeFilesPanel, isDevToolsShortcut, useKeyboardShortcuts } = await import('./shortcuts')
 
   const project: Project = {
     path: '/workspace',
@@ -377,11 +418,15 @@ async function mountShortcuts(platform: 'darwin' | 'linux' | 'win32'): Promise<M
     doc,
     events,
     dispatchKey,
+    forwardShortcut: (key) => {
+      for (const listener of [...shortcutListeners]) listener(key)
+    },
     useViewStore,
     useProjectsStore,
     useTasksStore,
     createLayout,
     activeFilesPanel,
+    isDevToolsShortcut,
     cleanup: async () => {
       offEvents()
       await act(async () => {
@@ -647,5 +692,74 @@ describe('useKeyboardShortcuts Mod+P routing for the Files workspace', () => {
     )
     expect(linuxFind.defaultPrevented).toBe(true)
     expect(harness.events).toEqual([{ kind: 'find-in-terminal', terminalId: 'term-linux' }])
+  })
+
+  it('routes Mod+F and DevTools shortcuts to the built-in browser when focused or forwarded from the page', async () => {
+    harness = await mountShortcuts('darwin')
+    expect(
+      harness.isDevToolsShortcut(
+        makeKeyEvent({ key: 'i', code: 'KeyI', metaKey: true, altKey: true }),
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      harness.isDevToolsShortcut(
+        makeKeyEvent({ key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true }),
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      harness.isDevToolsShortcut(
+        makeKeyEvent({ key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true }),
+        'linux',
+      ),
+    ).toBe(true)
+
+    const browserPanel = harness.doc.createElement('div')
+    browserPanel.setAttribute('data-browser-panel', '')
+    const addressInput = harness.doc.createElement('input')
+    browserPanel.appendChild(addressInput)
+    harness.doc.body.appendChild(browserPanel)
+    harness.doc.activeElement = addressInput
+
+    const findEv = harness.dispatchKey(makeKeyEvent({ key: 'f', code: 'KeyF', metaKey: true }))
+    expect(findEv.defaultPrevented).toBe(true)
+    const dtEv = harness.dispatchKey(
+      makeKeyEvent({ key: 'i', code: 'KeyI', metaKey: true, altKey: true }),
+    )
+    expect(dtEv.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([
+      { kind: 'find-in-browser' },
+      { kind: 'toggle-browser-devtools' },
+    ])
+
+    // Forwarded Mod+F from a native browser page targets that exact session.
+    harness.events.length = 0
+    harness.forwardShortcut({
+      key: 'f',
+      code: 'KeyF',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      browserSession: 'sess-1',
+    })
+    expect(harness.events).toEqual([{ kind: 'find-in-browser', sessionId: 'sess-1' }])
+
+    // On Linux, Ctrl+Shift+I toggles browser DevTools while focused inside the browser panel.
+    await harness.cleanup()
+    harness = await mountShortcuts('linux')
+    const linuxBrowser = harness.doc.createElement('div')
+    linuxBrowser.setAttribute('data-browser-panel', '')
+    const linuxInput = harness.doc.createElement('input')
+    linuxBrowser.appendChild(linuxInput)
+    harness.doc.body.appendChild(linuxBrowser)
+    harness.doc.activeElement = linuxInput
+
+    const linuxDt = harness.dispatchKey(
+      makeKeyEvent({ key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true }),
+    )
+    expect(linuxDt.defaultPrevented).toBe(true)
+    expect(harness.events).toEqual([{ kind: 'toggle-browser-devtools' }])
   })
 })

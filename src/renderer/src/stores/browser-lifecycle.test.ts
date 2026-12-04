@@ -63,6 +63,8 @@ function makeBrowserState(sessionId: string, withTab = true): BrowserState {
     control: IDLE_CONTROL,
     originRequest: null,
     annotating: false,
+    devtoolsMode: 'closed',
+    consoleErrorCount: 0,
   }
 }
 
@@ -119,6 +121,7 @@ describe('browser store session archive cleanup (#3326)', () => {
             return () => {}
           },
           onAnnotated: () => () => {},
+          onConsoleErrors: () => () => {},
           onOpened: (listener: (event: { sessionId: string }) => void) => {
             onOpenedListener = listener
             return () => {}

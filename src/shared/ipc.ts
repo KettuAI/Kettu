@@ -11,7 +11,12 @@ import type { ArtifactExportFormat } from './artifact-types'
 import type { GrantedAttachment } from './attachments'
 import type {
   BrowserBounds,
+  BrowserConsoleError,
+  BrowserConsoleErrorsEvent,
+  BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
+  BrowserFindOptions,
+  BrowserFindResult,
   BrowserOriginDecision,
   BrowserState,
   PanePageSizeMode,
@@ -646,6 +651,29 @@ export interface IpcInvokeContract {
   'browser:page-size': { args: [sessionId: string, size: PanePageSizeMode]; result: void }
   // Toggles element annotation (pick & highlight) mode on the selected tab; returns active state.
   'browser:set-annotate': { args: [sessionId: string, enabled: boolean]; result: boolean }
+  // Starts or steps an in-page text search on the selected tab; returns Electron's request id.
+  'browser:find': {
+    args: [sessionId: string, text: string, options?: BrowserFindOptions]
+    result: number
+  }
+  // Stops in-page search and clears match highlights on the selected tab.
+  'browser:stop-find': { args: [sessionId: string]; result: void }
+  // Returns keyboard focus to the selected tab's page view when visible and user-controlled.
+  'browser:focus-page': { args: [sessionId: string]; result: void }
+  // Opens, detaches, redocks, or closes DevTools for the selected tab; returns resulting mode.
+  'browser:set-devtools': {
+    args: [sessionId: string, mode: BrowserDevToolsMode]
+    result: BrowserDevToolsMode
+  }
+  // Where the docked DevTools view sits in window pixels; null while no docked slot is mounted.
+  'browser:devtools-bounds': {
+    args: [sessionId: string, bounds: BrowserBounds | null]
+    result: void
+  }
+  // Reads captured console errors for the selected tab.
+  'browser:console-errors': { args: [sessionId: string]; result: BrowserConsoleError[] }
+  // Clears captured console errors for the selected tab.
+  'browser:clear-console-errors': { args: [sessionId: string]; result: void }
   // The page as it looks now, for the pane to show while an overlay would cover the view.
   'browser:freeze': { args: [sessionId: string]; result: string | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
@@ -738,6 +766,10 @@ export interface IpcEventContract {
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
   'browser:annotated': BrowserElementAnnotatedEvent
+  /** Electron's findInPage match progress or clear notification for a session's selected tab. */
+  'browser:find-result': BrowserFindResult
+  /** Captured console errors updated for a session's selected tab. */
+  'browser:console-errors': BrowserConsoleErrorsEvent
   /** A session's agent opened a mobile device, which the pane shows if the panel is free. */
   'devices:opened': { sessionId: string; deviceId: string }
   'terminals:ready': null
@@ -1301,6 +1333,20 @@ export interface KettuApi {
     setPageSize(sessionId: string, size: PanePageSizeMode): Promise<void>
     /** Enables or exits element annotation mode on the selected tab; resolves to the resulting state. */
     setAnnotate(sessionId: string, enabled: boolean): Promise<boolean>
+    /** Starts or steps in-page text search on the selected tab; resolves to Electron's request id. */
+    find(sessionId: string, text: string, options?: BrowserFindOptions): Promise<number>
+    /** Stops in-page search and clears highlights on the selected tab. */
+    stopFind(sessionId: string): Promise<void>
+    /** Returns keyboard focus to the selected tab's page when visible and user-controlled. */
+    focusPage(sessionId: string): Promise<void>
+    /** Sets the selected tab's DevTools mode (closed, docked, or detached window). */
+    setDevTools(sessionId: string, mode: BrowserDevToolsMode): Promise<BrowserDevToolsMode>
+    /** Updates the docked DevTools slot rectangle in window pixels, or null when unmounted. */
+    setDevToolsBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
+    /** Reads recent console errors captured on the selected tab. */
+    consoleErrors(sessionId: string): Promise<BrowserConsoleError[]>
+    /** Clears captured console errors for the selected tab. */
+    clearConsoleErrors(sessionId: string): Promise<void>
     /** A still of the page for the pane to show, after which main hides the view. */
     freeze(sessionId: string): Promise<string | null>
     thaw(sessionId: string): Promise<void>
@@ -1339,6 +1385,10 @@ export interface KettuApi {
     onOpened(listener: (event: { sessionId: string }) => void): () => void
     /** The user picked a page element while annotation mode was active. */
     onAnnotated(listener: (event: BrowserElementAnnotatedEvent) => void): () => void
+    /** In-page search match progress or close notification for a session's selected tab. */
+    onFindResult(listener: (event: BrowserFindResult) => void): () => void
+    /** Console errors updated for a session's selected tab. */
+    onConsoleErrors(listener: (event: BrowserConsoleErrorsEvent) => void): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {

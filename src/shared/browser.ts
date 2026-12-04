@@ -448,6 +448,72 @@ export interface BrowserState {
   originRequest: BrowserOriginRequest | null
   /** Whether element annotation mode is active on the selected tab. */
   annotating: boolean
+  /** Display mode of the selected tab's DevTools panel. */
+  devtoolsMode: BrowserDevToolsMode
+  /** Number of captured console errors on the selected tab. */
+  consoleErrorCount: number
+}
+
+/** Display mode of the built-in browser's DevTools for a tab. */
+export const BROWSER_DEVTOOLS_MODES = ['closed', 'docked', 'detached'] as const
+export type BrowserDevToolsMode = (typeof BROWSER_DEVTOOLS_MODES)[number]
+
+export function isBrowserDevToolsMode(value: unknown): value is BrowserDevToolsMode {
+  return value === 'closed' || value === 'docked' || value === 'detached'
+}
+
+/** Options passed to Electron's in-page find on a browser tab. */
+export interface BrowserFindOptions {
+  forward?: boolean
+  findNext?: boolean
+  matchCase?: boolean
+}
+
+/** Longest query string accepted by in-page find IPC. */
+export const BROWSER_FIND_TEXT_MAX_CHARS = 1_000
+
+/** In-page find result reported by main for a session's selected tab. */
+export interface BrowserFindResult {
+  sessionId: string
+  tabId: string
+  requestId: number
+  activeMatchOrdinal: number
+  matches: number
+  finalUpdate: boolean
+  /** True when main cleared find (e.g. Escape in page or navigation) so the bar should close. */
+  closed?: boolean
+}
+
+/** Maximum console error entries kept per browser tab. */
+export const MAX_BROWSER_CONSOLE_ERRORS = 50
+
+/** Character limits for console error entries captured from external web pages. */
+export const BROWSER_CONSOLE_ERROR_LIMITS = {
+  text: 1_000,
+  url: 512,
+  stack: 1_500,
+  maxFrames: 8,
+} as const
+
+/** Structured console error or uncaught exception captured from a browser tab via CDP. */
+export interface BrowserConsoleError {
+  id: string
+  tabId: string
+  level: 'error' | 'warn'
+  text: string
+  url: string
+  line: number
+  column: number
+  stack: string | null
+  timestamp: number
+  count: number
+}
+
+/** Console error snapshot sent from main for a session's selected tab. */
+export interface BrowserConsoleErrorsEvent {
+  sessionId: string
+  tabId: string | null
+  errors: BrowserConsoleError[]
 }
 
 /** Bounding box of an annotated page element in page viewport CSS pixels. */

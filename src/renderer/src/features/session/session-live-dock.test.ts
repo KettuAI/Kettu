@@ -637,6 +637,8 @@ function makeBrowser(control: BrowserState['control']): BrowserState {
     control,
     originRequest: null,
     annotating: false,
+    devtoolsMode: 'closed',
+    consoleErrorCount: 0,
   }
 }
 
