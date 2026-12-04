@@ -3,7 +3,6 @@
 
 import {
   isValidElement,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -58,13 +57,14 @@ export function Button({
   // Nothing animates on the first render.
   const inner = useRef<HTMLButtonElement | null>(null);
   const lastWidth = useRef(0);
-  const [ready, setReady] = useState(false);
-  useEffect(() => setReady(true), []);
   const labelKey = text ?? "label";
   const iconKey = loading && icon ? "spinner" : contentKey(icon);
   const iconRightKey = contentKey(iconRight);
+  const labelAnimated = useHasChanged(hasLabel ? labelKey : null);
+  const iconAnimated = useHasChanged(icon ? iconKey : null);
+  const iconRightAnimated = useHasChanged(iconRight ? iconRightKey : null);
 
-  const content = `${labelKey}|${iconKey}|${iconRightKey}`;
+  const content = `${hasLabel ? labelKey : ""}|${icon ? iconKey : ""}|${iconRight ? iconRightKey : ""}`;
   const lastContent = useRef(content);
 
   // Runs after every render, so the remembered width is always current
@@ -77,8 +77,12 @@ export function Button({
     lastWidth.current = width;
     lastContent.current = content;
     if (!changed || !from || Math.abs(from - width) < 0.5) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    el.animate([{ width: `${from}px` }, { width: `${width}px` }], {
+    if (
+      document.documentElement?.getAttribute?.("data-reduce-motion") === "always" ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    el.animate?.([{ width: `${from}px` }, { width: `${width}px` }], {
       duration: 480,
       easing: "cubic-bezier(0.25, 1, 0.5, 1)",
     });
@@ -99,7 +103,6 @@ export function Button({
         data-icon-only={iconOnly || undefined}
         data-icon-left={(!iconOnly && Boolean(icon)) || undefined}
         data-icon-right={(!iconOnly && Boolean(iconRight)) || undefined}
-        data-ready={ready || undefined}
         ref={(el) => {
           inner.current = el;
           if (typeof ref === "function") ref(el);
@@ -125,17 +128,35 @@ export function Button({
       >
         {/* New keys remount the parts that changed, which replays their enter animation */}
         {icon && (
-          <span className="ui-buttonc__icon" aria-hidden="true" key={`icon-${iconKey}`} onErrorCapture={hideBroken}>
+          <span
+            className="ui-buttonc__icon"
+            data-enter={iconAnimated || undefined}
+            aria-hidden="true"
+            key={`icon-${iconKey}`}
+            onErrorCapture={hideBroken}
+          >
             {loading ? <Spinner /> : icon}
           </span>
         )}
         {hasLabel && (
-          <span className="ui-buttonc__label" data-text={text} dir="auto" key={`label-${labelKey}`}>
+          <span
+            className="ui-buttonc__label"
+            data-enter={labelAnimated || undefined}
+            data-text={text}
+            dir="auto"
+            key={`label-${labelKey}`}
+          >
             {children}
           </span>
         )}
         {iconRight && (
-          <span className="ui-buttonc__icon" aria-hidden="true" key={`icon-right-${iconRightKey}`} onErrorCapture={hideBroken}>
+          <span
+            className="ui-buttonc__icon"
+            data-enter={iconRightAnimated || undefined}
+            aria-hidden="true"
+            key={`icon-right-${iconRightKey}`}
+            onErrorCapture={hideBroken}
+          >
             {iconRight}
           </span>
         )}
@@ -166,6 +187,16 @@ const Spinner = () => (
     <path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5" />
   </svg>
 );
+
+/** True once `value` has changed after the first render, so mount stays still. */
+function useHasChanged<T>(value: T): boolean {
+  const [initial] = useState(() => value);
+  const [changed, setChanged] = useState(false);
+  if (!changed && !Object.is(value, initial)) {
+    setChanged(true);
+  }
+  return changed;
+}
 
 /** A stable id per icon component, so swapping e.g. <CopyIcon /> for <CheckIcon /> counts as a change */
 const ids = new WeakMap<object, number>();
@@ -367,10 +398,10 @@ export const css = /* css */ `
 .ui-buttonc {
   overflow: clip;
 }
-.ui-buttonc[data-ready] .ui-buttonc__label {
+.ui-buttonc .ui-buttonc__label[data-enter] {
   animation: ui-buttonc-label-in 480ms cubic-bezier(0.25, 1, 0.5, 1) both;
 }
-.ui-buttonc[data-ready] .ui-buttonc__icon {
+.ui-buttonc .ui-buttonc__icon[data-enter] {
   animation: ui-buttonc-icon-in 520ms cubic-bezier(0.25, 1, 0.5, 1) both;
 }
 
@@ -441,8 +472,8 @@ export const css = /* css */ `
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-buttonc[data-ready] .ui-buttonc__label,
-  .ui-buttonc[data-ready] .ui-buttonc__icon {
+  .ui-buttonc .ui-buttonc__label[data-enter],
+  .ui-buttonc .ui-buttonc__icon[data-enter] {
     animation: none;
   }
   .ui-buttonc {
