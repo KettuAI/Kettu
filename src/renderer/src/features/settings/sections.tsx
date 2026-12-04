@@ -34,6 +34,7 @@ import {
   THOUGHT_EXPAND_MODES,
   ZOOM_LEVELS,
   stepZoom,
+  type EffortControl as EffortControlStyle,
   type LightModel,
   type SettingsFile,
   type ThinkingTranslationModel,
@@ -85,6 +86,7 @@ import { readFirstOptions } from '@renderer/features/session/new-session/prepare
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName, isInstalled, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
 import { setNewSessionBoardMode, useViewStore } from '@renderer/stores/view'
@@ -1113,8 +1115,16 @@ export function ReduceMotion() {
 
 export function EffortControl() {
   const { t } = useTranslation('settings')
-  const value = useSettings().appearance.effortControl
-  const [apply, error] = useApply()
+  // 外观页归属本端窗口（桌面端改本机并广播给 Web 端，Web 端经 WebSettings 与主机双向同步），避免受 HostPicker 影响
+  const value = useSettingsStore((s) => s.settings.appearance.effortControl)
+  const [error, setError] = useState<string | null>(null)
+  const apply = (effortControl: EffortControlStyle) => {
+    setError(null)
+    useSettingsStore
+      .getState()
+      .update({ appearance: { effortControl } })
+      .catch((e: unknown) => setError(errorMessage(e)))
+  }
   return (
     <>
       <ControlError error={error} />
@@ -1125,7 +1135,7 @@ export function EffortControl() {
           { value: 'dial', label: t('appearance.effortControl.dial') },
           { value: 'segments', label: t('appearance.effortControl.segments') },
         ]}
-        onChange={(v) => apply({ appearance: { effortControl: v } })}
+        onChange={apply}
       />
     </>
   )

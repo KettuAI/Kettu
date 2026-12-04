@@ -2912,3 +2912,42 @@ describe('notification sound settings validation, merging, and legacy persistenc
     expect(() => validateSettingsPatch({ notifications: { sounds: 'glass' } })).toThrow()
   })
 })
+
+describe('appearance.effortControl host sync', () => {
+  it('defaults to segments, routes effortControl to host, and preserves other client appearance keys', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.effortControl).toBe('segments')
+
+    const mixedPatch = validateSettingsPatch({
+      appearance: { effortControl: 'dial', theme: 'dark', textSize: 'large' },
+    })
+    expect(splitSettingsPatch(mixedPatch)).toEqual({
+      host: { appearance: { effortControl: 'dial' } },
+      client: { appearance: { theme: 'dark', textSize: 'large' } },
+    })
+
+    const hostFile = mergeSettings(DEFAULT_SETTINGS, { appearance: { effortControl: 'dial' } })
+    expect(hostSettingsPart(hostFile).appearance).toEqual({ effortControl: 'dial' })
+
+    const clientFile = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { theme: 'dark', textSize: 'large', effortControl: 'segments' },
+    })
+    const synced = withHostSettings(clientFile, hostSettingsPart(hostFile))
+    expect(synced.appearance.effortControl).toBe('dial')
+    expect(synced.appearance.theme).toBe('dark')
+    expect(synced.appearance.textSize).toBe('large')
+
+    // 旧版主机未下发 appearance.effortControl 时，回退为默认分段样式且不覆盖客户端本地外观设置
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.appearance
+    const clientWithStaleDial = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { theme: 'dark', effortControl: 'dial' },
+    })
+    const fallback = withHostSettings(clientWithStaleDial, olderPart)
+    expect(fallback.appearance.effortControl).toBe('segments')
+    expect(fallback.appearance.theme).toBe('dark')
+
+    for (const bad of ['slider', '', 1, null, {}]) {
+      expect(() => validateSettingsPatch({ appearance: { effortControl: bad } })).toThrow()
+    }
+  })
+})

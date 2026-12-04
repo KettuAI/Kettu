@@ -976,3 +976,104 @@ describe('usage.tokenUnit WebSettings persistence, visibility and copy (#3482)',
     expect(zhUsage.settings.tokenUnit.kmb).toBe('K / M / B')
   })
 })
+
+describe('appearance.effortControl host sync in WebSettings', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let currentPart = structuredClone(initialPart)
+    let stateListener: ((state: LinkState) => void) | null = null
+    let adminListener: ((event: HostAdminEvent) => void) | null = null
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'settings.get') return structuredClone(currentPart)
+      if (method === 'settings.update') {
+        const patch = (
+          params as { patch?: { appearance?: { effortControl?: 'dial' | 'segments' } } }
+        )?.patch
+        if (patch?.appearance?.effortControl) {
+          currentPart = {
+            ...currentPart,
+            appearance: { effortControl: patch.appearance.effortControl },
+          }
+        }
+        return structuredClone(currentPart)
+      }
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: (listener) => {
+        adminListener = listener
+        return () => {
+          adminListener = null
+        }
+      },
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected() {
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >)
+      },
+      emitAdmin(event: HostAdminEvent) {
+        adminListener?.(event)
+      },
+    }
+  }
+
+  it('ignores stale browser effortControl, syncs live with desktop host, and keeps browser storage clean', async () => {
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({
+        appearance: { effortControl: 'dial', theme: 'dark' },
+      }),
+    })
+    const web = new WebSettings(storage, 20)
+    // 浏览器本地遗留的旧 dial 缓存必须被忽略，默认回退为分段样式，同时保留本地主题
+    expect(web.current().appearance.effortControl).toBe('segments')
+    expect(web.current().appearance.theme).toBe('dark')
+
+    const hostSegments = structuredClone(DEFAULT_SETTINGS)
+    hostSegments.appearance.effortControl = 'segments'
+    const fake = fakeLink(hostSettingsPart(hostSegments))
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.appearance.effortControl).toBe('segments')
+    expect(loaded.appearance.theme).toBe('dark')
+
+    // 桌面主机实时切换思考强度样式时，Web 客户端跟随同步
+    const hostDial = structuredClone(DEFAULT_SETTINGS)
+    hostDial.appearance.effortControl = 'dial'
+    fake.emitAdmin({ type: 'settings.changed', settings: hostSettingsPart(hostDial) })
+    expect(web.current().appearance.effortControl).toBe('dial')
+
+    // 在 Web 端切回分段时通过 settings.update 写回主机，且不写入浏览器 localStorage
+    const updated = await web.update({ appearance: { effortControl: 'segments' } })
+    expect(updated.appearance.effortControl).toBe('segments')
+    expect(fake.request).toHaveBeenLastCalledWith('settings.update', {
+      patch: { appearance: { effortControl: 'segments' } },
+    })
+
+    await web.update({ appearance: { textSize: 'large' } })
+    const persisted = JSON.parse(storage.getItem('kettu.settings') ?? '{}') as {
+      appearance?: Record<string, unknown>
+    }
+    expect(persisted.appearance?.textSize).toBe('large')
+    expect(persisted.appearance?.theme).toBe('dark')
+    expect(persisted.appearance?.effortControl).toBeUndefined()
+
+    // 连接尚未下发 appearance 字段的旧版主机时，回退为默认 segments
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.appearance
+    web.takeHost(olderPart)
+    expect(web.current().appearance.effortControl).toBe('segments')
+  })
+})
