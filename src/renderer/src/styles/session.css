@@ -2006,6 +2006,63 @@
   background: var(--shell-danger-hover);
 }
 
+/* Bot handoff and on-request Bot creation rows, wider-grant pill, and idle-Bot review rows. */
+.kbh-wider {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--attention);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+}
+.kbh-grants {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.kbh-gr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kbh-idle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px -6px 0;
+}
+.kbh-idle__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: 9px;
+}
+.kbh-idle__row:hover {
+  background: var(--bg-hover);
+}
+.kbh-idle__name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.kbh-idle__sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.kbh-note {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-tertiary);
+  margin-top: 10px;
+}
+
 /* A Bot's missing grant: what to grant when it named no project, and the level to add at. */
 .ks-bot-access__body {
   display: grid;

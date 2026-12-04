@@ -5,11 +5,13 @@ import {
   callerLevelOfRank,
   entryCeiling,
   grantLevelForTarget,
+  grantNotHeldBy,
   grantsFromAuthorizedHosts,
   minGrantLevel,
   normalizeBotGrants,
   scopeOfLevel,
   sshGrantsAt,
+  widerGrantIndices,
 } from './bot-grants'
 import type { BotGrant } from './bots'
 
@@ -172,5 +174,110 @@ describe("a Bot's turn in the user's session", () => {
   it('lowers a mode Kettu cannot rank unless the grant is full access', () => {
     expect(botTurnLevel('commands', null)).toEqual({ level: 'commands', lowers: true })
     expect(botTurnLevel('full', null)).toEqual({ level: 'full', lowers: false })
+  })
+})
+
+describe('wider grant detection for Bot-proposed create_bot cards', () => {
+  const proposerGrants: BotGrant[] = [
+    { kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'commands' },
+    { kind: 'computer', hostId: 'host-mac', level: 'write' },
+    { kind: 'folder', hostId: null, path: '/Users/dev/notes', level: 'read' },
+    { kind: 'ssh', serverId: 'srv-stage', level: 'read' },
+  ]
+
+  it('flags projects, folders, computers and SSH servers the proposer does not hold at that level', () => {
+    expect(
+      grantNotHeldBy(
+        { kind: 'project', hostId: null, path: '/Users/dev/KettuAI/', level: 'write' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      grantNotHeldBy(
+        { kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'full' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      grantNotHeldBy(
+        { kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      grantNotHeldBy(
+        { kind: 'project', hostId: 'host-mac', path: '/Users/dev/any', level: 'write' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      grantNotHeldBy(
+        { kind: 'folder', hostId: 'host-mac', path: '/Users/dev/other-folder', level: 'read' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      grantNotHeldBy(
+        { kind: 'folder', hostId: null, path: '/Users/dev/notes', level: 'read' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      grantNotHeldBy(
+        { kind: 'folder', hostId: null, path: '/Users/dev/notes', level: 'write' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      grantNotHeldBy(
+        { kind: 'computer', hostId: 'host-mac', level: 'read' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      grantNotHeldBy(
+        { kind: 'computer', hostId: 'host-mac', level: 'commands' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      grantNotHeldBy(
+        { kind: 'ssh', serverId: 'srv-stage', level: 'read' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      grantNotHeldBy(
+        { kind: 'ssh', serverId: 'srv-stage', level: 'exec' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      grantNotHeldBy(
+        { kind: 'ssh', serverId: 'srv-prod', level: 'read' },
+        proposerGrants,
+        'darwin',
+      ),
+    ).toBe(true)
+  })
+
+  it('returns indices of every wider grant in order', () => {
+    const proposed: BotGrant[] = [
+      { kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'write' },
+      { kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' },
+      { kind: 'ssh', serverId: 'srv-stage', level: 'exec' },
+    ]
+    expect(widerGrantIndices(proposed, proposerGrants, () => 'darwin')).toEqual([1, 2])
   })
 })

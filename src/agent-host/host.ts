@@ -1375,6 +1375,16 @@ export class AgentHost {
       handoff: (params) => this.bots.handoff(params),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
+      canCreateBot: (sessionId) =>
+        this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId),
+      createProposer: (sessionId, grants) =>
+        this.bots.enrichCreateProposal({
+          sessionId,
+          grants,
+          sessionTitle: this.sessions.sessionTitle(sessionId),
+          requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
+          sshServerName: (serverId) => this.sshVault.servers.find((s) => s.id === serverId)?.alias,
+        }),
       botIdOfSession: (sessionId) =>
         this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -2861,6 +2871,7 @@ export class AgentHost {
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         starterRank: (sessionId) => this.sessions.starterRank(sessionId),
+        botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
@@ -7037,14 +7048,19 @@ export class AgentHost {
         return this.bots.moveIn(bundle, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
-      'bots.answerChange': ({ sessionId, entryId, decision, keepSessions }, { device }) =>
+      'bots.answerChange': (
+        { sessionId, entryId, decision, keepSessions, createdBotId },
+        { device },
+      ) =>
         this.sessions.answerBotChange(
           sessionId,
           entryId,
           decision,
           keepSessions,
           fromDevice(device),
+          createdBotId,
         ),
+      'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),

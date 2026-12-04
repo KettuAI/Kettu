@@ -302,3 +302,58 @@ export function botTurnLevel(grant: BotGrantLevel, sessionRank: ModeRank | null)
     ? { level: grant, lowers: true }
     : { level: session, lowers: false }
 }
+
+const SSH_RANK: Record<BotSshGrantLevel, number> = { read: 0, exec: 1 }
+
+/**
+ * Whether `grant` asks for a resource or level that `holderGrants` does not itself cover.
+ * Used to highlight wider grants on a Bot creation card proposed by another Bot.
+ */
+export function grantNotHeldBy(
+  grant: BotGrant,
+  holderGrants: readonly BotGrant[],
+  platform: Platform,
+): boolean {
+  if (grant.kind === 'ssh') {
+    let held: BotSshGrantLevel | null = null
+    for (const candidate of holderGrants) {
+      if (candidate.kind !== 'ssh' || candidate.serverId !== grant.serverId) continue
+      if (held === null || SSH_RANK[candidate.level] > SSH_RANK[held]) held = candidate.level
+    }
+    return held === null || SSH_RANK[grant.level] > SSH_RANK[held]
+  }
+  if (grant.kind === 'computer') {
+    let held: BotGrantLevel | null = null
+    for (const candidate of holderGrants) {
+      if (candidate.kind !== 'computer' || candidate.hostId !== grant.hostId) continue
+      held = maxLevel(held, candidate.level)
+    }
+    return held === null || RANK[grant.level] > RANK[held]
+  }
+  const held = grantLevelForTarget(
+    holderGrants,
+    [],
+    {
+      hostId: grant.hostId,
+      path: grant.path,
+      source: grant.kind === 'folder' ? 'extra_folder' : 'project',
+    },
+    platform,
+  )
+  return held === null || RANK[grant.level] > RANK[held]
+}
+
+/** Returns sorted indices of `proposed` grants that `holderGrants` does not cover. */
+export function widerGrantIndices(
+  proposed: readonly BotGrant[],
+  holderGrants: readonly BotGrant[],
+  platformOfHost: (hostId: string | null) => Platform,
+): number[] {
+  const out: number[] = []
+  for (let i = 0; i < proposed.length; i++) {
+    const grant = proposed[i]!
+    const platform = grant.kind === 'ssh' ? 'linux' : platformOfHost(grant.hostId)
+    if (grantNotHeldBy(grant, holderGrants, platform)) out.push(i)
+  }
+  return out
+}

@@ -291,8 +291,9 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <NewBotPage
-            key={`new:${main.example ?? ''}:${main.hostId ?? ''}`}
+            key={`new:${main.example ?? ''}:${main.prefill?.proposal?.entryId ?? ''}:${main.hostId ?? ''}`}
             example={main.example ?? null}
+            prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
           />
         </Suspense>

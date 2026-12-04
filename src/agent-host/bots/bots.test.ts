@@ -142,6 +142,7 @@ function makeFakeSessionBridge() {
     entryId: string
     status: string
     summary: string | null
+    fromBot?: true
     dispatches?: BotHandoffDispatchRef[]
   }> = []
   const workCount = new Map<string, number>()
@@ -240,9 +241,15 @@ function makeFakeSessionBridge() {
     upsertDispatchEntry: vi.fn((sessionId, entry) => {
       dispatches.push({ sessionId, requestId: entry.requestId, status: entry.status })
     }),
-    addHandoffEntry: vi.fn((sessionId) => {
+    addHandoffEntry: vi.fn((sessionId, entry) => {
       const entryId = `handoff-${seq++}`
-      handoffs.push({ sessionId, entryId, status: 'sent', summary: null })
+      handoffs.push({
+        sessionId,
+        entryId,
+        status: 'sent',
+        summary: null,
+        ...(entry.fromBot ? { fromBot: true } : {}),
+      })
       return entryId
     }),
     updateHandoffEntry: vi.fn((sessionId, entryId, changes) => {
@@ -6571,5 +6578,223 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     })
     const recorded = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-rt-wt')
     expect(recorded).toMatchObject({ worktree: true, branch: 'kettu/fix-lint' })
+  })
+})
+
+describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let settings: HostSettings
+  let events: HostEvent[]
+  let manager: BotManager
+  let clock: number
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3905-'))
+    sessions = makeFakeSessionBridge()
+    settings = makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: true } })
+    events = []
+    clock = Date.UTC(2026, 11, 3, 12, 0, 0)
+    const projects: Project[] = [
+      { path: '/Users/dev/KettuAI', name: 'KettuAI', missing: false, lastOpenedAt: 1000 },
+      { path: '/Users/dev/website', name: 'website', missing: false, lastOpenedAt: 1000 },
+    ]
+    const agents: AgentStatus[] = [fakeAgent('claude-code', 'Claude Code', true)]
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => agents,
+      sessions: sessions.bridge,
+      emit: (event) => events.push(event),
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+    })
+    await manager.load()
+  })
+
+  afterEach(async () => {
+    await manager?.dispose()
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('hands off peer-to-peer from Bot main chat with fromBot=true, enforces 1-hop limit, and reports back', async () => {
+    const dev = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'commands' }],
+    })
+    const docs = await manager.create({
+      name: 'Docs',
+      handle: 'docs',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' }],
+    })
+    const qa = await manager.create({
+      name: 'QA',
+      handle: 'qa',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'read' }],
+    })
+
+    const devMain = await manager.ensureMainSession(dev.id)
+
+    // Self-handoff is refused.
+    await expect(
+      manager.handoff({ botId: dev.id, sessionId: devMain, text: 'Loop to self' }),
+    ).rejects.toThrow('cannot hand off work to itself')
+
+    // Peer handoff Dev -> Docs records fromBot=true on Dev's main thread and marks Docs main turn as a handoff.
+    const handoff = await manager.handoff({
+      botId: docs.id,
+      sessionId: devMain,
+      text: 'Update the relay pairing docs after the port change',
+    })
+    expect(sessions.handoffs.find((h) => h.entryId === handoff.entryId)).toMatchObject({
+      sessionId: devMain,
+      fromBot: true,
+      status: 'sent',
+    })
+    expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(true)
+
+    // 2nd-hop handoff from Docs's main chat during the handoff turn is refused.
+    await expect(
+      manager.handoff({ botId: qa.id, sessionId: handoff.botSessionId, text: 'Pass to QA' }),
+    ).rejects.toThrow('one hop only')
+
+    // Work dispatched by Docs during the handoff turn inherits Docs's own grant (write, not clamped to Ask)
+    // and is marked handedOff=true so it cannot hand off a 2nd hop either.
+    const req = await manager.dispatch({
+      botId: docs.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/website',
+      title: 'Update pairing docs',
+      prompt: 'Update pairing docs for the new port',
+      source: { kind: 'main', sessionId: handoff.botSessionId, hostId: null },
+    })
+    expect(req.handedOff).toBe(true)
+    expect(req.level).toBe('write')
+    await expect(
+      manager.handoff({ botId: qa.id, sessionId: req.sessionId!, text: 'Second hop from work' }),
+    ).rejects.toThrow('one hop only')
+
+    // Docs main ends dispatch turn -> work session finishes -> Docs main reports conclusion -> Dev main gets report.
+    sessions.repliesBySession.set(handoff.botSessionId, 'Dispatched docs update.')
+    await manager.onLocalSessionUpdate({
+      sessionId: handoff.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const sentBeforeWorkDone = sessions.sent.length
+    sessions.repliesBySession.set(req.sessionId!, 'Updated docs/relay-pairing.md.')
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeWorkDone))
+
+    // During summary turn, Docs main is still handling the handoff -> still blocks create_bot / 2nd hop.
+    expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(true)
+
+    sessions.repliesBySession.set(handoff.botSessionId, 'Updated the relay pairing guide.')
+    await manager.onLocalSessionUpdate({
+      sessionId: handoff.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(false)
+    expect(sessions.handoffs.find((h) => h.entryId === handoff.entryId)).toMatchObject({
+      status: 'completed',
+      summary: 'Updated the relay pairing guide.',
+    })
+    expect(
+      sessions.reports.some(
+        (r) => r.sessionId === devMain && r.text.includes('Updated the relay pairing guide.'),
+      ),
+    ).toBe(true)
+  })
+
+  it('persists createdBy provenance and idleDismissedAt across restart and clears dismissal on new work', async () => {
+    const dev = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'commands' }],
+    })
+    const docs = await manager.create({
+      name: 'Docs',
+      handle: 'docs',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' }],
+      createdBy: {
+        kind: 'bot',
+        at: clock,
+        botId: dev.id,
+        botName: dev.name,
+        request: 'Make a Bot for docs updates',
+      },
+    })
+    expect(docs.createdBy).toEqual({
+      kind: 'bot',
+      at: clock,
+      botId: dev.id,
+      botName: 'Dev',
+      request: 'Make a Bot for docs updates',
+    })
+
+    clock += 31 * 24 * 60 * 60 * 1000
+    await manager.dismissIdle([docs.id])
+    expect((await manager.get(docs.id)).idleDismissedAt).toBe(clock)
+
+    // Reload manager from disk and confirm createdBy and idleDismissedAt survived.
+    await manager.dispose()
+    const projects: Project[] = [
+      { path: '/Users/dev/KettuAI', name: 'KettuAI', missing: false, lastOpenedAt: 1000 },
+      { path: '/Users/dev/website', name: 'website', missing: false, lastOpenedAt: 1000 },
+    ]
+    const agents: AgentStatus[] = [fakeAgent('claude-code', 'Claude Code', true)]
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => agents,
+      sessions: sessions.bridge,
+      emit: (event) => events.push(event),
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+    })
+    await manager.load()
+
+    const reloaded = await manager.get(docs.id)
+    expect(reloaded.createdBy).toEqual({
+      kind: 'bot',
+      at: Date.UTC(2026, 11, 3, 12, 0, 0),
+      botId: dev.id,
+      botName: 'Dev',
+      request: 'Make a Bot for docs updates',
+    })
+    expect(reloaded.idleDismissedAt).toBe(clock)
+
+    // New work records lastWorkAt and clears idleDismissedAt so a future 30-day idle period flags again.
+    clock += 60_000
+    await manager.dispatch({
+      botId: docs.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/website',
+      title: 'Refresh README',
+      prompt: 'Refresh README',
+    })
+    const worked = await manager.get(docs.id)
+    expect(worked.lastWorkAt).toBe(clock)
+    expect(worked.idleDismissedAt).toBeUndefined()
   })
 })

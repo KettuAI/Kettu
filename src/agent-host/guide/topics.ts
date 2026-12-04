@@ -680,7 +680,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'A Kettu Bot is a long-lived coordinator with its own avatar, @handle, role instructions ' +
       '(ROLE.md), Bot memory (layer `bot`, priority `project > bot > global`), external channel ' +
       'switchboard (Telegram/Feishu/GitHub/Routine), offline pending queue, and work ledger.\n\n' +
-      '- Discover Bots and hand off from a normal session: `list_bots`, `handoff_to_bot`.\n' +
+      '- Bots are peers: both regular sessions and a Bot main conversation (or work session) ' +
+      'can discover Bots with `list_bots` and pass work to another Bot with `handoff_to_bot` ' +
+      '(one hop only; handed-off work cannot be handed off again). Who created a Bot is a ' +
+      'record, not authority.\n' +
       '- Dispatch and manage sessions from a Bot main conversation: use the unified session tools ' +
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
       '`read_session_history`, `send_message`, `stop_session`, `archive_session`) plus `read_bot_work` ' +
@@ -694,6 +697,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
       "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +
       'stop, archive or rename it, and archived sessions are out of reach.\n' +
+      '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
+      'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
+      'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
+      "Bot's main chat or a top-level user session; routines, webhooks, external messages, " +
+      'handed-off work and work sessions cannot call it. New Bots start with every entry off.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +
