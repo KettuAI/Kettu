@@ -2193,6 +2193,7 @@ export class BotManager {
     }
     this.notifyBot(
       bot,
+      'failed',
       t('bot.work.expiredTitle', { bot: bot.name }),
       t('bot.work.approvalExpiredBody', { title: request.title }),
       this.chatSessionOfRequest(bot, request),
