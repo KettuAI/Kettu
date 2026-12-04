@@ -1,6 +1,6 @@
 // What a task's row, card and page say about it, from its summary and its full view.
 
-import type { SessionSummary } from '@shared/agent-host'
+import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -20,7 +20,7 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
-import type { RowStatus } from '@renderer/features/sidebar/row-status'
+import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -41,6 +41,11 @@ export function canDoSteps(agentId: AgentId): boolean {
 
 const failed = (summary: SessionSummary | undefined): boolean =>
   summary?.attention === 'error' || summary?.status === 'failed'
+
+const interrupted = (summary: SessionSummary | undefined): boolean => Boolean(summary?.interrupted)
+
+const sessionRunning = (summary: SessionSummary | undefined): boolean =>
+  summary !== undefined && isActivelyRunning(summary)
 
 /**
  * A task row's one status, by the session row's priority: its own, and folded, the loudest of its
@@ -73,17 +78,18 @@ export function taskRowStatus(
   return {
     waiting: own.waiting + sessions.reduce((n, s) => n + (s?.permissionCount ?? 0), 0),
     failed: own.failed || sessions.some(failed),
-    running: own.running,
-    interrupted: false,
-    background: null,
-    starting: own.starting,
+    running: own.running || sessions.some(sessionRunning),
+    interrupted: own.interrupted || sessions.some(interrupted),
+    background: joinBackground(sessions.map((s) => s?.stillRunning)),
+    starting: own.starting || sessions.some((s) => s?.status === 'starting'),
     unread: own.unread || sessions.some((s) => s?.attention === 'unread'),
   }
 }
 
 /**
- * A step row's status, its own session's alone: at work, asking for an answer, failed or unread. A
- * document waiting for review is the task's, so its row shows it.
+ * A step row's status, its own session's alone: at work, asking for an answer, failed, interrupted,
+ * running in the background, starting, or unread. A document waiting for review is the task's, so
+ * its row shows it.
  */
 export function stepRowStatus(
   step: TaskStepSummary,
@@ -91,13 +97,16 @@ export function stepRowStatus(
   round: RoundView | undefined,
 ): RowStatus {
   const asking = summary ? summary.permissionCount : round?.asking ? 1 : 0
+  const starting = summary?.status === 'starting'
+  const waitingBackground = summary !== undefined && isWaitingBackground(summary)
   return {
     waiting: asking,
     failed: step.state === 'error' || failed(summary),
-    running: step.state === 'running' && summary?.status !== 'starting',
-    interrupted: false,
-    background: null,
-    starting: summary?.status === 'starting',
+    running:
+      (step.state === 'running' && !starting && !waitingBackground) || sessionRunning(summary),
+    interrupted: interrupted(summary),
+    background: joinBackground([summary?.stillRunning]),
+    starting,
     unread: summary?.attention === 'unread',
   }
 }
