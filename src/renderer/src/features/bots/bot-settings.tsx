@@ -36,7 +36,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { toast } from '@renderer/components/ui/toast'
 import { openPlugin } from '@renderer/features/marketplace/plugin-hooks'
@@ -654,7 +653,6 @@ function AdvancedPage({
   const sessionsById = useSessionsStore((s) => s.byId)
   const [storage, setStorage] = useState<{ path: string; bytes: number } | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const [keepSessions, setKeepSessions] = useState(true)
   const [deleting, setDeleting] = useState(false)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
@@ -681,7 +679,7 @@ function AdvancedPage({
     if (deleting) return
     setDeleting(true)
     try {
-      await removeBot(bot.id, keepSessions)
+      await removeBot(bot.id)
       setDeleteOpen(false)
       closeBotManage()
       openNewSession(null, null)
@@ -922,16 +920,9 @@ function AdvancedPage({
             <AlertDialogDescription>{t('deleteConfirmBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           {sessionCount > 0 && (
-            <label className="flex items-start gap-2 text-small text-secondary">
-              <Checkbox
-                checked={keepSessions}
-                onCheckedChange={(checked) => setKeepSessions(checked === true)}
-              />
-              <span>
-                {t('keepSessionsLabel', { count: sessionCount })}
-                <small className="block text-tertiary">{t('keepSessionsHint')}</small>
-              </span>
-            </label>
+            <p className="text-small text-secondary">
+              {t('deleteSessionsNotice', { count: sessionCount })}
+            </p>
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>

@@ -181,6 +181,8 @@ export interface SessionToolsDeps {
   carried(callerId: string, agentId: AgentId): Record<string, string | boolean>
   /** The agent's cached options, which list its models and their efforts; null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /** Whether the agent's cached options are stale due to an external config change. */
+  optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
   readOptions(agentId: AgentId): Promise<void>
   /** A session's model and effort, from memory or its stored thread. */
@@ -198,6 +200,35 @@ export interface SessionToolsDeps {
    * immediately afterward.
    */
   stop(sessionId: string, cascade: boolean): Promise<ToolStopResult>
+  /** Notifies work tracking that `stop_session` is starting for a local or remote target. */
+  beginStop?(params: {
+    callerSessionId: string
+    targetHostId: string | null
+    sessionId: string
+    cascade: boolean
+  }): string
+  /**
+   * Finalizes work tracking once `stop_session` succeeds, cancelling matching work requests and
+   * suppressing pending or queued completion reports.
+   */
+  finishStop?(params: {
+    stopId?: string
+    callerSessionId: string
+    targetHostId: string | null
+    sessionIds: readonly string[]
+    cascade: boolean
+  }): Promise<void>
+  /** Releases a `beginStop` guard if `stop_session` fails before stopping the target. */
+  cancelStop?(stopId: string): void
+  /**
+   * Removes already-queued completion reports from `stoppedSessionIds` waiting in
+   * `targetSessionId`'s inter-session channel or composer queue.
+   */
+  dropPendingReports?(
+    targetSessionId: string,
+    stoppedSessionIds: readonly string[],
+    hostId?: string | null,
+  ): number
   /** The sessions the caller started, for the limits. */
   started(callerId: string): ToolSession[]
   /** Live or stored context usage for sessions, for idle child summaries on limit refusal. */
@@ -1896,9 +1927,13 @@ export class SessionTools {
         `No agent ${only} can be started here. list_agents without agent lists the ones that can.`,
       )
     }
-    const first = listed[0]
-    if (only !== undefined && first?.state === 'ready' && !this.deps.agentOptions(only)) {
-      await this.deps.readOptions(only).catch(() => {})
+    for (const { status, state } of listed) {
+      if (state !== 'ready') continue
+      const missing = only !== undefined && !this.deps.agentOptions(status.id)
+      const stale = !missing && ((await this.deps.optionsStale?.(status.id)) ?? false)
+      if (missing || stale) {
+        await this.deps.readOptions(status.id).catch(() => {})
+      }
     }
     const agents = await Promise.all(
       listed.map(async ({ status, state }) => {
@@ -2044,15 +2079,17 @@ export class SessionTools {
     pick: StartPick,
   ): Promise<Record<string, string | boolean>> {
     const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
-    if (!this.deps.agentOptions(agentId)) {
+    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
       try {
         await this.deps.readOptions(agentId)
       } catch (error) {
-        throw new SessionToolError(
-          'not_allowed',
-          `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
-            'Leave model and effort out, or try again.',
-        )
+        if (!this.deps.agentOptions(agentId)) {
+          throw new SessionToolError(
+            'not_allowed',
+            `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+              'Leave model and effort out, or try again.',
+          )
+        }
       }
     }
     const options = this.deps.agentOptions(agentId)
@@ -2176,7 +2213,7 @@ export class SessionTools {
     const harness = harnessOf(agentId)
     const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
     if (!isRanked(harness)) {
-      if (!this.deps.agentOptions(agentId)) {
+      if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
         await this.deps.readOptions(agentId).catch(() => {})
       }
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
@@ -3131,7 +3168,9 @@ export class SessionTools {
     const set: string[] = []
     const left: string[] = []
     if (suggests.model === undefined && suggests.effort === undefined) return { pick, set, left }
-    if (!this.deps.agentOptions(agentId)) await this.deps.readOptions(agentId).catch(() => {})
+    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+      await this.deps.readOptions(agentId).catch(() => {})
+    }
     const offer = offered(this.deps.agentOptions(agentId))
     let chosen: OfferedModel | undefined
     if (pick.model === undefined && suggests.model !== undefined) {
@@ -3435,21 +3474,38 @@ export class SessionTools {
       let outcome: ToolStopResult
       let updatedTitle = targetId
       let updatedStatus: ToolSessionStatus = 'ready'
+      const stopId = this.deps.beginStop?.({
+        callerSessionId: caller.sessionId,
+        targetHostId: remoteHost.hostId,
+        sessionId: targetId,
+        cascade,
+      })
       try {
         outcome = await this.deps.dispatcher!.stopRemoteSession(
           remoteHost.hostId,
           targetId,
           cascade,
+          caller.sessionId,
         )
-        const inspected = await this.deps
-          .dispatcher!.inspectRemoteSession(remoteHost.hostId, targetId)
-          .catch(() => null)
-        if (inspected) {
-          updatedTitle = inspected.summary.title ?? targetId
-          updatedStatus = toolStatus(inspected.summary.status)
-        }
       } catch (error) {
+        if (stopId !== undefined) this.deps.cancelStop?.(stopId)
         mapHostError(error)
+      }
+      const stoppedIds = [targetId, ...outcome.stoppedSessions.map((item) => item.id)]
+      await this.deps.finishStop?.({
+        ...(stopId !== undefined ? { stopId } : {}),
+        callerSessionId: caller.sessionId,
+        targetHostId: remoteHost.hostId,
+        sessionIds: stoppedIds,
+        cascade,
+      })
+      this.deps.dropPendingReports?.(caller.sessionId, stoppedIds, remoteHost.hostId)
+      const inspected = await this.deps
+        .dispatcher!.inspectRemoteSession(remoteHost.hostId, targetId)
+        .catch(() => null)
+      if (inspected) {
+        updatedTitle = inspected.summary.title ?? targetId
+        updatedStatus = toolStatus(inspected.summary.status)
       }
       return this.formatStopResult(
         targetId,
@@ -3472,7 +3528,28 @@ export class SessionTools {
       )
     }
     if (botId) await this.guardBot(caller, botId, session, null, 'manage')
-    const outcome = await this.deps.stop(session.id, cascade)
+    const stopId = this.deps.beginStop?.({
+      callerSessionId: caller.sessionId,
+      targetHostId: null,
+      sessionId: session.id,
+      cascade,
+    })
+    let outcome: ToolStopResult
+    try {
+      outcome = await this.deps.stop(session.id, cascade)
+    } catch (error) {
+      if (stopId !== undefined) this.deps.cancelStop?.(stopId)
+      throw error
+    }
+    const stoppedIds = [session.id, ...outcome.stoppedSessions.map((item) => item.id)]
+    await this.deps.finishStop?.({
+      ...(stopId !== undefined ? { stopId } : {}),
+      callerSessionId: caller.sessionId,
+      targetHostId: null,
+      sessionIds: stoppedIds,
+      cascade,
+    })
+    this.deps.dropPendingReports?.(caller.sessionId, stoppedIds, null)
     const updated = this.deps.info(session.id) ?? session
     return this.formatStopResult(
       updated.id,
@@ -3545,20 +3622,24 @@ export function reportText(
   stopReason: StopReason | null,
   round?: number,
 ): string {
-  const how =
-    stopReason === 'end_turn'
-      ? 'has ended'
-      : stopReason === 'cancelled'
-        ? 'was stopped'
-        : stopReason === 'refusal'
-          ? 'ended in a refusal'
-          : stopReason === null
-            ? 'failed'
-            : 'ended at a limit'
   const turnLabel =
     typeof round === 'number' && Number.isSafeInteger(round) && round >= 1
       ? `the turn (round ${round})`
       : 'the turn'
+  if (stopReason === 'cancelled') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete). ` +
+      'Do not treat it as completed or start duplicate follow-up work unless needed; inspect with get_session if relevant.'
+    )
+  }
+  const how =
+    stopReason === 'end_turn'
+      ? 'has ended'
+      : stopReason === 'refusal'
+        ? 'ended in a refusal'
+        : stopReason === null
+          ? 'failed'
+          : 'ended at a limit'
   return (
     `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
     'Read its reply with get_session.'

@@ -16,6 +16,7 @@ import {
   localImageTarget,
   parseImageDimension,
   rehypeLocalImages,
+  spacedImages,
 } from './local-images'
 import { rehypePlugins } from './rehype'
 import { remarkPlugins } from './remark'
@@ -332,5 +333,56 @@ describe('Markdown HTML <img> local-image rewriting in Rehype pipeline (#3855)',
     expect(
       previewImagePath(sibling.images[0]!.local!, { projectPath: '/repo', path: 'docs/guide.md' }),
     ).toBe('assets/logo.png')
+  })
+})
+
+describe('spacedImages', () => {
+  it('rewrites spaced local image paths after line-leading multi-backtick inline code', () => {
+    const triple = ['```inline code```', '', '![photo](./my photo.png)'].join('\n')
+    expect(spacedImages(triple)).toBe(
+      ['```inline code```', '', '![photo](<./my photo.png>)'].join('\n'),
+    )
+
+    const quad = ['````inline ```code````', '', '![photo](./my photo.png)'].join('\n')
+    expect(spacedImages(quad)).toBe(
+      ['````inline ```code````', '', '![photo](<./my photo.png>)'].join('\n'),
+    )
+
+    // Keep spaced images inside the inline code span untouched while rewriting images outside it.
+    const inlineAndAfter = '```![in code](./skip me.png)``` ![outside](./my photo.png)'
+    expect(spacedImages(inlineAndAfter)).toBe(
+      '```![in code](./skip me.png)``` ![outside](<./my photo.png>)',
+    )
+  })
+
+  it('keeps spaced image paths inside real backtick fences and tilde fences with backtick info strings untouched', () => {
+    const backtickFenced = [
+      '```md',
+      '![inside](./in fence.png)',
+      '```',
+      '',
+      '![outside](./my photo.png)',
+    ].join('\n')
+    expect(spacedImages(backtickFenced)).toBe(
+      ['```md', '![inside](./in fence.png)', '```', '', '![outside](<./my photo.png>)'].join('\n'),
+    )
+
+    // CommonMark §4.5: tilde code fence info strings may contain backticks.
+    const tildeFenced = [
+      '~~~ ```code```',
+      '![inside](./in tilde.png)',
+      '~~~',
+      '',
+      '![outside](./my photo.png)',
+    ].join('\n')
+    expect(spacedImages(tildeFenced)).toBe(
+      [
+        '~~~ ```code```',
+        '![inside](./in tilde.png)',
+        '~~~',
+        '',
+        '![outside](<./my photo.png>)',
+      ].join('\n'),
+    )
   })
 })

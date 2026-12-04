@@ -763,7 +763,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   computerView: ComputerUseView | null
   /** Whether browser, device and terminal controls may render (user session, online, unarchived). */
   showSurfaces: boolean
-  /** Whether background still-running tasks may render (idle/waiting_background, online, unarchived). */
+  /** Whether active background work may render (hidden when the floating board is already open). */
   showBackground: boolean
   /** Whether the tray shows this kind opened; the tray opens one kind at a time. */
   open: boolean

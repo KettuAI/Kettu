@@ -505,7 +505,7 @@ export class AgyCommands {
   /** Whether a carried or background-wait command/monitor still runs. */
   get running(): boolean {
     for (const task of this.calls.values()) {
-      if ((task.carried || (this.waiting && task.shownInWait)) && this.isActivelyRunning(task)) {
+      if ((task.carried || task.shownInWait) && this.isActivelyRunning(task)) {
         return true
       }
     }

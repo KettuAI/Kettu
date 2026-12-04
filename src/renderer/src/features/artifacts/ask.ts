@@ -1,10 +1,6 @@
+import { currentNewSessionDraft } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
-import {
-  flushDraft,
-  NEW_SESSION_DRAFT,
-  readDraft,
-  writeDraft,
-} from '@renderer/features/session/composer/drafts'
+import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { i18n } from '@renderer/lib/i18n'
 import { openNewSession } from '@renderer/stores/view'
 import { withAskLine, type ArtifactKind } from './model'
@@ -15,8 +11,9 @@ import { withAskLine, type ArtifactKind } from './model'
  */
 export function askForArtifact(kind: ArtifactKind): void {
   const line = i18n.t(`artifacts:page.askLine.${kind}`)
-  writeDraft(NEW_SESSION_DRAFT, withAskLine(readDraft(NEW_SESSION_DRAFT), line))
-  flushDraft(NEW_SESSION_DRAFT)
   openNewSession(null, null)
-  emitAppEvent({ kind: 'draft-written', draft: NEW_SESSION_DRAFT })
+  const draftKey = currentNewSessionDraft()
+  writeDraft(draftKey, withAskLine(readDraft(draftKey), line))
+  flushDraft(draftKey)
+  emitAppEvent({ kind: 'draft-written', draft: draftKey })
 }

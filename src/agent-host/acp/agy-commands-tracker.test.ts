@@ -59,6 +59,9 @@ describe('AgyCommands tracker', () => {
     expect(tracker.scheduledCount).toBe(0)
     expect(tracker.setWaiting(true, start + 500)).toBe(true)
     expect(tracker.running).toBe(true)
+    // Leaving background wait when the user sends a follow-up keeps surfaced tasks running.
+    expect(tracker.setWaiting(false, start + 1_000)).toBe(false)
+    expect(tracker.running).toBe(true)
     expect(tracker.tasks()).toEqual([
       {
         id: 'cmd-mon',

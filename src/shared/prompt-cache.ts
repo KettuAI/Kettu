@@ -160,7 +160,7 @@ export function endingWindow(ttl: number): number {
  * provider other than OpenAI as a gateway account, and Bedrock as an external one, so Codex is
  * OpenAI only on a ChatGPT account or an OpenAI API key. Antigravity runs Claude models on
  * Anthropic's prompt cache; Gemini uses implicit server-managed caching with no fixed TTL.
- * OpenCode names the provider in the model.
+ * OpenCode and Pi name the provider in the model (`provider/model`).
  */
 function providerOf(
   agentId: AgentId,
@@ -177,9 +177,11 @@ function providerOf(
   if (harness === 'antigravity') {
     return model !== null && isClaudeModel(model) ? 'anthropic' : null
   }
-  if (harness !== 'opencode' || model === null) return null
+  if ((harness !== 'opencode' && harness !== 'pi') || model === null) return null
   const slash = model.indexOf('/')
-  return slash > 0 ? model.slice(0, slash).toLowerCase() : null
+  if (slash <= 0) return null
+  const provider = model.slice(0, slash).toLowerCase()
+  return provider === 'openai-codex' ? 'openai' : provider
 }
 
 /** Cache hit breakdown from a completed request, or null when the request reports none. */

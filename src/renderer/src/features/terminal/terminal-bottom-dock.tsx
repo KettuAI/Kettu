@@ -51,7 +51,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
 import { moveTerminalPlacement } from '@renderer/features/shell/open-surfaces'
 import { PaneIcon, PaneSpinner, PanelButton } from '@renderer/features/shell/panel-button'
@@ -84,7 +84,7 @@ import {
   useTerminalsStore,
   type TerminalState,
 } from '@renderer/stores/terminals'
-import { closeBottomTerminal, panelSession } from '@renderer/stores/view'
+import { closeBottomTerminal, newSessionPanelPath, panelSession } from '@renderer/stores/view'
 import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
 import { TerminalFolderPicker } from './terminal-folder-menu'
@@ -675,7 +675,9 @@ function BottomTerminalTab({
               onClick={() =>
                 emitAppEvent({
                   kind: 'mention-into-composer',
-                  draft: panelSession(panel) ?? NEW_SESSION_DRAFT,
+                  draft:
+                    panelSession(panel) ??
+                    newSessionDraftId({ projectPath: newSessionPanelPath(panel) }),
                   mention: surfaceMention('terminal', item.id),
                 })
               }

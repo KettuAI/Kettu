@@ -367,7 +367,7 @@ vi.mock('./virtual-rows', () => ({
     ),
 }))
 
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { NEW_SESSION_DRAFT, newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import {
   isNewSessionPanel,
   isTaskPanel,
@@ -705,7 +705,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
     expect(panelSession('sess-1')).toBe('sess-1')
   })
 
-  it('resolves a brand-new draft session panel to NEW_SESSION_DRAFT and its pane', () => {
+  it('resolves a brand-new draft session panel to its scoped draft key and pane', () => {
     const pane = makePane('pane-draft', {
       kind: 'new',
       agentId: 'claude-code',
@@ -723,7 +723,10 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       hostAway: false,
     })
 
-    expect(target).toEqual({ draft: NEW_SESSION_DRAFT, paneId: 'pane-draft' })
+    expect(target).toEqual({
+      draft: newSessionDraftId({ projectPath: '/work/app' }),
+      paneId: 'pane-draft',
+    })
   })
 
   it('resolves a draft session whose view.projectPath is still null via selected project fallback', () => {
@@ -744,7 +747,10 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       hostAway: false,
     })
 
-    expect(target).toEqual({ draft: NEW_SESSION_DRAFT, paneId: 'pane-draft' })
+    expect(target).toEqual({
+      draft: newSessionDraftId({ projectPath: '/work/app' }),
+      paneId: 'pane-draft',
+    })
   })
 
   it('routes mentions to the specific focused draft pane in split layouts', () => {
@@ -778,7 +784,10 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       threadSession: null,
       hostAway: false,
     })
-    expect(target).toEqual({ draft: NEW_SESSION_DRAFT, paneId: 'pane-b' })
+    expect(target).toEqual({
+      draft: newSessionDraftId({ projectPath: '/work/proj-b' }),
+      paneId: 'pane-b',
+    })
 
     const editorA = createFakeEditor('pane-a', 'draft A')
     const editorB = createFakeEditor('pane-b', 'Inspect')
@@ -795,7 +804,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       expect(editorB.focused).toBe(true)
       expect(attachMentionMock).toHaveBeenNthCalledWith(
         1,
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/proj-b' }),
         '/work/proj-b',
         'src/index.ts',
         false,
@@ -803,7 +812,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       )
       expect(attachMentionMock).toHaveBeenNthCalledWith(
         2,
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/proj-b' }),
         '/work/proj-b',
         'src/components',
         true,
@@ -898,7 +907,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       expect(missed).toBeNull()
       expect(editor.text()).toBe('@main.ts#L10-14 ')
       expect(attachMentionMock).toHaveBeenCalledWith(
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/app' }),
         '/work/app',
         'src/main.ts',
         false,
@@ -1126,7 +1135,10 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       threadSession: null,
       hostAway: false,
     })
-    expect(draftTarget).toEqual({ draft: NEW_SESSION_DRAFT, paneId: 'pane-1' })
+    expect(draftTarget).toEqual({
+      draft: newSessionDraftId({ projectPath: '/work/app' }),
+      paneId: 'pane-1',
+    })
 
     const draftEditor = createFakeEditor('pane-1', '')
     let dom = installFakeDom({ 'pane-1': draftEditor })
@@ -1276,7 +1288,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       })
       expect(draftEditor.text()).toBe('@index.ts ')
       expect(attachMentionMock).toHaveBeenLastCalledWith(
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/app' }),
         '/work/app',
         'src/index.ts',
         false,
@@ -1293,7 +1305,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       })
       expect(draftEditor.text()).toBe('@index.ts @components/ ')
       expect(attachMentionMock).toHaveBeenLastCalledWith(
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/app' }),
         '/work/app',
         'src/components',
         true,
@@ -1424,7 +1436,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       })
       expect(draftEditor.text()).toBe('@cloud/workers/relay.ts ')
       expect(attachMentionMock).toHaveBeenLastCalledWith(
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/app' }),
         '/work/cloud',
         'workers/relay.ts',
         false,
@@ -1443,7 +1455,7 @@ describe('draft session file mention targeting and delivery (#3321)', () => {
       })
       expect(draftEditor.text()).toBe('@cloud/workers/relay.ts @cloud/workers/ ')
       expect(attachMentionMock).toHaveBeenLastCalledWith(
-        NEW_SESSION_DRAFT,
+        newSessionDraftId({ projectPath: '/work/app' }),
         '/work/cloud',
         'workers',
         true,

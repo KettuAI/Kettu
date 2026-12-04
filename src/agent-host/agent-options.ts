@@ -19,6 +19,8 @@ import { JsonFile, type LogFn } from './storage'
 export interface AgentOptionsFile {
   version: 1
   agents: Partial<Record<AgentId, AgentOptions>>
+  /** Last observed external config fingerprint per agent (host-only, never broadcast). */
+  configFingerprints?: Partial<Record<AgentId, string>>
 }
 
 /** The categories whose values carry over to the next session. */
@@ -180,6 +182,7 @@ function levelsOf(config: readonly ConfigOption[]): [string, ConfigOption] | nul
 
 export class AgentOptionsStore {
   private readonly byAgent = new Map<AgentId, AgentOptions>()
+  private readonly fingerprints = new Map<AgentId, string>()
 
   constructor(
     private readonly deps: {
@@ -194,6 +197,14 @@ export class AgentOptionsStore {
     for (const [agentId, entry] of Object.entries(file.agents) as [AgentId, AgentOptions][]) {
       this.byAgent.set(agentId, entry)
     }
+    for (const [agentId, fingerprint] of Object.entries(file.configFingerprints ?? {}) as [
+      AgentId,
+      string,
+    ][]) {
+      if (typeof fingerprint === 'string' && fingerprint.length > 0) {
+        this.fingerprints.set(agentId, fingerprint)
+      }
+    }
   }
 
   flush(): Promise<void> {
@@ -206,6 +217,20 @@ export class AgentOptionsStore {
 
   get(agentId: AgentId): AgentOptions | null {
     return this.byAgent.get(agentId) ?? null
+  }
+
+  /** Last persisted external config fingerprint for `agentId`, or null when none was recorded. */
+  configFingerprint(agentId: AgentId): string | null {
+    return this.fingerprints.get(agentId) ?? null
+  }
+
+  /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
+  setConfigFingerprint(agentId: AgentId, fingerprint: string | null): void {
+    const before = this.fingerprints.get(agentId) ?? null
+    if (before === fingerprint) return
+    if (fingerprint === null) this.fingerprints.delete(agentId)
+    else this.fingerprints.set(agentId, fingerprint)
+    this.saveFile()
   }
 
   /**
@@ -385,8 +410,18 @@ export class AgentOptionsStore {
     const before = this.byAgent.get(next.agentId)
     this.byAgent.set(next.agentId, next)
     if (before && contentOf(before) === contentOf(next)) return
-    this.deps.file.save({ version: 1, agents: Object.fromEntries(this.byAgent) })
+    this.saveFile()
     this.deps.changed(next)
+  }
+
+  private saveFile(): void {
+    this.deps.file.save({
+      version: 1,
+      agents: Object.fromEntries(this.byAgent),
+      ...(this.fingerprints.size > 0
+        ? { configFingerprints: Object.fromEntries(this.fingerprints) }
+        : {}),
+    })
   }
 
   private now(): number {
@@ -609,7 +644,18 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
       ...(recent.length > 0 ? { recent } : {}),
     }
   }
-  return { version: 1, agents }
+  const configFingerprints: Partial<Record<AgentId, string>> = {}
+  if (isRecord(data.configFingerprints)) {
+    for (const agentId of Object.keys(data.configFingerprints).filter(isAgentId)) {
+      const value = data.configFingerprints[agentId]
+      if (typeof value === 'string' && value.length > 0) configFingerprints[agentId] = value
+    }
+  }
+  return {
+    version: 1,
+    agents,
+    ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
+  }
 }
 
 export function agentOptionsFile(userDataPath: string, log: LogFn): JsonFile<AgentOptionsFile> {

@@ -487,15 +487,27 @@ export class ThreadStore {
     this.closing ??= (async () => {
       const reader = this.reader
       this.reader = null
+      if (reader) reader.retired = true
+      this.writer.retired = true
+      const slots = reader ? [reader, this.writer] : [this.writer]
       if (!this.stopped) {
-        // The reader closes first, so the writer folds the whole WAL into the file.
-        if (reader) await this.closeSlot(reader)
-        await this.closeSlot(this.writer)
+        // Post close to the reader first so an idle reader releases its snapshot ahead of the
+        // writer's WAL checkpoint, while bounding both workers under one timeout window.
+        const closing = slots.map((slot) => this.closeSlot(slot))
+        this.stopped = 'The thread store is closed'
+        await Promise.all(
+          slots.map(async (slot, index) => {
+            await closing[index]
+            this.fail(slot, new ThreadStoreError('The thread store is closed', 'unavailable'))
+            await slot.worker.terminate()
+          }),
+        )
+        return
       }
       this.stop('The thread store is closed')
       if (reader)
         this.fail(reader, new ThreadStoreError('The thread store is closed', 'unavailable'))
-      await Promise.all([this.writer.worker.terminate(), reader?.worker.terminate()])
+      await Promise.all(slots.map((slot) => slot.worker.terminate()))
     })()
     return this.closing
   }

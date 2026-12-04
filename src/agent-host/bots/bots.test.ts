@@ -134,8 +134,8 @@ function makeFakeSessionBridge() {
     cause?: string
   }> = []
   const refreshReleases: string[] = []
-  const detachedBots: string[] = []
   const deletedBots: string[] = []
+  const reboundHomes: Array<{ botId: string; hostId: string }> = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
     sessionId: string
@@ -206,19 +206,20 @@ function makeFakeSessionBridge() {
       deleted.push(sessionId)
       mainSessions.delete(sessionId)
     }),
-    detachBotSessions: vi.fn(async (botId) => {
-      detachedBots.push(botId)
-      let mainKept = 0
-      for (const [sid, meta] of [...mainSessions.entries()]) {
-        if (meta.botId !== botId) continue
-        if (meta.nonEmpty) mainKept++
-        else deleted.push(sid)
-        mainSessions.delete(sid)
-      }
-      return (workCount.get(botId) ?? 0) + mainKept
-    }),
     deleteBotSessions: vi.fn(async (botId) => {
       deletedBots.push(botId)
+      const removed: string[] = []
+      for (const [sid, meta] of [...mainSessions.entries()]) {
+        if (meta.botId === botId) {
+          mainSessions.delete(sid)
+          deleted.push(sid)
+          removed.push(sid)
+        }
+      }
+      return removed
+    }),
+    rebindBotSessionsHome: vi.fn(async (botId, hostId) => {
+      reboundHomes.push({ botId, hostId })
       const removed: string[] = []
       for (const [sid, meta] of [...mainSessions.entries()]) {
         if (meta.botId === botId) {
@@ -275,8 +276,8 @@ function makeFakeSessionBridge() {
     dirtyMainSessions,
     notices,
     refreshReleases,
-    detachedBots,
     deletedBots,
+    reboundHomes,
     createdMainTitles,
     handoffs,
     repliesBySession,
@@ -516,10 +517,20 @@ describe('BotManager & BotTools', () => {
     const arch = await manager.archiveDone(bot.id)
     expect(arch.archived).toBe(2)
 
-    // 9. Deleting a Bot defaults to keeping historical work sessions as regular sessions.
-    await manager.delete(bot.id, true)
-    expect(sessions.detachedBots).toContain(bot.id)
-    expect(sessions.deleted).toHaveLength(0)
+    // 9. Deleting a Bot permanently removes all of its owned local and remote sessions instead of converting them.
+    const r2SessionId = work.find((w) => w.id === r2.id)!.sessionId!
+    const remoteSessionId = (await manager.workOf(bot.id)).find(
+      (w) => w.id === rOffline.id,
+    )!.sessionId!
+    await manager.delete(bot.id)
+    expect(sessions.deletedBots).toContain(bot.id)
+    expect(sessions.deleted).toContain(r1.sessionId)
+    expect(sessions.deleted).toContain(r2SessionId)
+    expect(remoteCalls).toContainEqual({
+      kind: 'delete_session',
+      hostId: 'host-linux',
+      sessionId: remoteSessionId,
+    })
   })
 
   it('受控 MCP 工具 create_bot / update_bot / delete_bot 强制弹出确认卡片且单次限提议 1 个', async () => {
@@ -550,7 +561,7 @@ describe('BotManager & BotTools', () => {
       },
       create: (d) => manager.create(d),
       update: (id, c) => manager.update(id, c),
-      delete: (id, keep) => manager.delete(id, keep),
+      delete: (id) => manager.delete(id),
       workOf: (id) => manager.workOf(id),
       handoff: (p) => manager.handoff(p),
       countSessions: (id) => manager.countSessions(id),
@@ -608,12 +619,12 @@ describe('BotManager & BotTools', () => {
     })
     expect(deniedHandoff.isError).toBe(true)
 
-    // delete_bot defaults keepSessions=true and removes the Bot upon confirmation.
+    // delete_bot proposes permanent deletion without a keepSessions toggle and removes the Bot upon confirmation.
     const delPromise = tools.call(caller, DELETE_BOT, { bot: 'reviewer' })
     await new Promise((r) => setTimeout(r, 0))
     expect(asks.at(-1)?.action).toBe('delete')
-    expect(asks.at(-1)?.bot.keepSessions).toBe(true)
-    pendingResolve!({ decision: 'confirm', keepSessions: true })
+    expect(asks.at(-1)?.bot.keepSessions).toBeUndefined()
+    pendingResolve!({ decision: 'confirm' })
     const delRes = await delPromise
     expect(delRes.isError).toBeUndefined()
     expect(manager.findByHandle('reviewer')).toBeNull()
@@ -650,7 +661,7 @@ describe('BotManager & BotTools', () => {
     expect(await memory.list(scope)).toHaveLength(0)
   })
 
-  it('tracks non-empty main threads across resetMain, delete(keepSessions=true/false), and countSessions (#3116)', async () => {
+  it('tracks non-empty main threads across resetMain and countSessions, and removes all sessions on delete', async () => {
     const bot = await manager.create({
       name: 'Release Lead',
       handle: 'rel',
@@ -685,7 +696,8 @@ describe('BotManager & BotTools', () => {
 
     // Starting a second main thread + dispatching a local work session counts all 3.
     const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
-    await manager.dispatch({
+    // Deleting a Bot permanently removes active main, reset-archived main, and work sessions.
+    const workReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
@@ -694,26 +706,39 @@ describe('BotManager & BotTools', () => {
     })
     expect(manager.countSessions(bot.id)).toBe(3)
 
-    // Deleting with keepSessions=true delegates detaching without force-archiving active main first.
-    const archivedBeforeDelete = [...sessions.archived]
-    await manager.delete(bot.id, true)
-    expect(sessions.archived).toEqual(archivedBeforeDelete)
-    expect(sessions.archived).not.toContain(second.sessionId)
-    expect(sessions.detachedBots).toContain(bot.id)
+    await manager.delete(bot.id)
+    expect(sessions.deletedBots).toContain(bot.id)
+    expect(sessions.deleted).toContain(first.sessionId)
+    expect(sessions.deleted).toContain(second.sessionId)
+    expect(sessions.deleted).toContain(workReq.sessionId)
 
-    // Deleting another Bot with keepSessions=false removes both current and reset-archived main sessions.
+    // Deleting a Bot with remote work sessions sends delete_session to the remote host.
+    remoteTargets[0]!.online = true
     const bot2 = await manager.create({
       name: 'Temp Bot',
       handle: 'temp',
       agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'write' }],
     })
     const m1 = await manager.sendMain({ botId: bot2.id, text: 'First main turn' })
     await manager.resetMain(bot2.id)
     const m2 = await manager.sendMain({ botId: bot2.id, text: 'Second main turn' })
-    await manager.delete(bot2.id, false)
+    const remoteReq = await manager.dispatch({
+      botId: bot2.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Remote check',
+      prompt: 'Inspect remote logs',
+    })
+    await manager.delete(bot2.id)
     expect(sessions.deletedBots).toContain(bot2.id)
     expect(sessions.deleted).toContain(m1.sessionId)
     expect(sessions.deleted).toContain(m2.sessionId)
+    expect(remoteCalls).toContainEqual({
+      kind: 'delete_session',
+      hostId: 'host-linux',
+      sessionId: remoteReq.sessionId,
+    })
   })
 
   it('migrates legacy targets to grants and enforces grants on dispatch, preamble and external routing', async () => {
@@ -2199,7 +2224,7 @@ describe('BotManager & BotTools', () => {
         },
         create: (d) => isolatedMgr.create(d),
         update: (id, c) => isolatedMgr.update(id, c),
-        delete: (id, keep) => isolatedMgr.delete(id, keep),
+        delete: (id) => isolatedMgr.delete(id),
         inspectTargetAccess: (p) => isolatedMgr.inspectTargetAccess(p),
         applyTargetAccessGrant: (p) => isolatedMgr.applyTargetAccessGrant(p),
         workOf: (id) => isolatedMgr.workOf(id),
@@ -2458,7 +2483,7 @@ describe('BotManager & BotTools', () => {
       findByHandle: () => null,
       create: (d) => manager.create(d),
       update: (id, c) => manager.update(id, c),
-      delete: (id, keep) => manager.delete(id, keep),
+      delete: (id) => manager.delete(id),
       workOf: (id) => manager.workOf(id),
       readWorkReply: (botId, requestId) => manager.readRequestReply(botId, requestId),
       handoff: (p) => manager.handoff(p),
@@ -4110,7 +4135,7 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     expect(sessions.reports).toHaveLength(2)
     expect(sessions.reports[1]).toMatchObject({
       sessionId: folder.sessionId,
-      from: { hostId: 'host-linux', ended: { stopReason: null } },
+      from: { hostId: 'host-linux', ended: { stopReason: 'cancelled' } },
     })
 
     await manager.onLocalSessionUpdate({
@@ -6796,5 +6821,566 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
     const worked = await manager.get(docs.id)
     expect(worked.lastWorkAt).toBe(clock)
     expect(worked.idleDismissedAt).toBeUndefined()
+  })
+})
+
+describe('Stopped child work terminal state and late report suppression (#3953)', () => {
+  let tmpDir: string
+  let events: HostEvent[]
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let manager: BotManager
+  let settings: HostSettings
+  let clock: number
+  let remoteTargets: BotHostTarget[]
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-stop-report-'))
+    events = []
+    sessions = makeFakeSessionBridge()
+    clock = Date.UTC(2026, 11, 4, 6, 0, 0)
+    const baseSettings = makeHostSettings()
+    settings = {
+      ...baseSettings,
+      bots: { allowAgentHandoff: true, ...baseSettings.bots, maxConcurrent: 4 },
+    }
+    remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+    const localProjects: Project[] = [
+      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+    ]
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => localProjects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'remote-work-1', branch: 'main' } }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'Next I will verify remote logs...' }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => events.push(event),
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 150,
+    })
+    await manager.load()
+  })
+
+  afterEach(async () => {
+    await manager.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function makeBot() {
+    return manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'read' },
+      ],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+    })
+  }
+
+  it('marks a Bot work session cancelled on stop_session and never emits a partial completed report', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Investigate the issue' })
+    const mainSessionId = (await manager.get(bot.id)).mainSessionId!
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only audit',
+      prompt: 'Inspect logs',
+    })
+    expect(req.status).toBe('running')
+    // Simulate mid-turn intermediate progress text left in the stopped child session.
+    sessions.repliesBySession.set(req.sessionId!, 'Next I will verify the remaining files...')
+
+    // Parent Bot main stops the read-only child after answering from existing evidence.
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionId: req.sessionId!,
+      cascade: true,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'cancelled',
+    })
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionIds: [req.sessionId!],
+      cascade: true,
+    })
+
+    // Even a late passive session update arriving afterward cannot reopen or report the stopped work.
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock + 50,
+      lastTurnReason: 'end_turn',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    const updated = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(updated.status).toBe('cancelled')
+    expect(updated.summary).toBeNull()
+    expect(updated.error).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+    expect(sessions.dispatches.at(-1)).toMatchObject({
+      requestId: req.id,
+      status: 'cancelled',
+    })
+  })
+
+  it('cancels a pending debounced report when stop_session races after turn end while preserving sibling reports', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run two checks' })
+    const mainSessionId = (await manager.get(bot.id)).mainSessionId!
+
+    const stoppedReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Check A (stopped in debounce window)',
+      prompt: 'Check A',
+    })
+    const keptReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Check B (completed)',
+      prompt: 'Check B',
+    })
+    sessions.repliesBySession.set(stoppedReq.sessionId!, 'Partial progress on A...')
+    sessions.repliesBySession.set(keptReq.sessionId!, 'Final result for B.')
+
+    // Both finish and enter the debounce window before flushMainReports fires.
+    await Promise.all([
+      manager.onLocalSessionUpdate({
+        sessionId: stoppedReq.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      }),
+      manager.onLocalSessionUpdate({
+        sessionId: keptReq.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      }),
+    ])
+
+    // Parent stops Check A inside the debounce window.
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionId: stoppedReq.sessionId!,
+      cascade: true,
+    })
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionIds: [stoppedReq.sessionId!],
+      cascade: true,
+    })
+
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    const reports = sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report'))
+    expect(reports).toHaveLength(1)
+    expect(reports[0]!.text).toContain(keptReq.id)
+    expect(reports[0]!.text).not.toContain(stoppedReq.id)
+    expect(reports[0]!.text).not.toContain('Partial progress on A')
+
+    const ledger = await manager.workOf(bot.id)
+    expect(ledger.find((r) => r.id === stoppedReq.id)?.status).toBe('cancelled')
+    expect(ledger.find((r) => r.id === stoppedReq.id)?.summary).toBeNull()
+    expect(ledger.find((r) => r.id === keptReq.id)?.status).toBe('delivered')
+  })
+
+  it('suppresses report delivery when stop_session races with an in-flight readWorkReply', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Investigate' })
+    const mainSessionId = (await manager.get(bot.id)).mainSessionId!
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'In-flight reply race',
+      prompt: 'Check status',
+    })
+
+    let resolveReply!: (value: string | null) => void
+    vi.mocked(sessions.bridge.readLatestReply).mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveReply = resolve
+        }),
+    )
+
+    // Session transitions to ready and yields inside readWorkReply.
+    const updatePromise = manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await Promise.resolve()
+
+    // While readWorkReply is in flight, parent calls stop_session.
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionId: req.sessionId!,
+      cascade: true,
+    })
+    // Reply resolves mid-stop before finishSessionStop runs.
+    resolveReply('Next I will check module X...')
+    await updatePromise
+
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionIds: [req.sessionId!],
+      cascade: true,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    const updated = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(updated.status).toBe('cancelled')
+    expect(updated.summary).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+  })
+
+  it('drops already-queued main-session reports via dropPendingReports when stop_session arrives after debounce', async () => {
+    const dropSpy = vi.fn(() => 1)
+    sessions.bridge.dropPendingReports = dropSpy
+
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Investigate' })
+    const mainSessionId = (await manager.get(bot.id)).mainSessionId!
+    sessions.runningSessions.add(mainSessionId)
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Already-queued report race',
+      prompt: 'Check files',
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionId: req.sessionId!,
+      cascade: true,
+    })
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionIds: [req.sessionId!],
+      cascade: true,
+    })
+
+    expect(dropSpy).toHaveBeenCalledWith(mainSessionId, [req.sessionId!], null)
+    const updated = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(updated.status).toBe('cancelled')
+    expect(updated.summary).toBeNull()
+  })
+
+  it('marks work cancelled without reporting when a local or remote session ends with lastTurnReason cancelled', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run work' })
+
+    const localReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Local user-stopped work',
+      prompt: 'Inspect',
+    })
+    sessions.repliesBySession.set(localReq.sessionId!, 'Mid-turn progress text...')
+    await manager.onLocalSessionUpdate({
+      sessionId: localReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'cancelled',
+    })
+
+    const remoteReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Remote user-stopped work',
+      prompt: 'Inspect remote',
+    })
+    expect(remoteReq.status).toBe('running')
+    expect(remoteReq.sessionId).toBe('remote-work-1')
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: remoteReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'cancelled',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    const ledger = await manager.workOf(bot.id)
+    expect(ledger.find((r) => r.id === localReq.id)).toMatchObject({
+      status: 'cancelled',
+      summary: null,
+    })
+    expect(ledger.find((r) => r.id === remoteReq.id)).toMatchObject({
+      status: 'cancelled',
+      summary: null,
+    })
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+  })
+
+  it('never marks cancelled work delivered when cancelRequest triggers synchronous session ready updates', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Start work' })
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Sync teardown race',
+      prompt: 'Check',
+    })
+    sessions.repliesBySession.set(req.sessionId!, 'Partial step 1...')
+
+    // Simulate stopSession emitting a ready summary without lastTurnReason mid-teardown.
+    vi.mocked(sessions.bridge.stopSession!).mockImplementationOnce(async (sessionId) => {
+      sessions.stopped.push(sessionId)
+      await manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+      })
+    })
+
+    const cancelled = await manager.cancelRequest(req.id)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.summary).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+  })
+
+  it('suppresses folder-work child report when the parent folder session stops it and marks external cancel non-actionable', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Triage' })
+
+    const folder = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Folder triage',
+      prompt: 'Investigate',
+      workspace: true,
+    })
+    const selfStoppedChild = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only child',
+      prompt: 'Check logs',
+      parentSessionId: folder.sessionId!,
+    })
+    sessions.repliesBySession.set(selfStoppedChild.sessionId!, 'Next I will verify...')
+
+    // Folder work itself calls stop_session on its child: no report should wake the folder session.
+    const stopId = manager.beginSessionStop({
+      callerSessionId: folder.sessionId!,
+      targetHostId: null,
+      sessionId: selfStoppedChild.sessionId!,
+      cascade: true,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: selfStoppedChild.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'cancelled',
+    })
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: folder.sessionId!,
+      targetHostId: null,
+      sessionIds: [selfStoppedChild.sessionId!],
+      cascade: true,
+    })
+
+    expect(sessions.reports).toHaveLength(0)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === selfStoppedChild.id)?.status).toBe(
+      'cancelled',
+    )
+
+    // External cancellation while folder work is waiting delivers a clearly-marked stopped report without partial summary.
+    const externallyStoppedChild = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Externally cancelled child',
+      prompt: 'Check more logs',
+      parentSessionId: folder.sessionId!,
+    })
+    sessions.repliesBySession.set(externallyStoppedChild.sessionId!, 'Incomplete partial note...')
+    await manager.cancelRequest(externallyStoppedChild.id)
+
+    expect(sessions.reports).toHaveLength(1)
+    expect(sessions.reports[0]!.sessionId).toBe(folder.sessionId)
+    expect(sessions.reports[0]!.from.ended?.stopReason).toBe('cancelled')
+    expect(sessions.reports[0]!.text).toContain('[Bot work report — 1 item stopped]')
+    expect(sessions.reports[0]!.text).toContain('cancelled (stopped')
+    expect(sessions.reports[0]!.text).not.toContain('Incomplete partial note')
+    expect(sessions.reports[0]!.text).not.toContain('(completed)')
+  })
+
+  it('blocks racing remote session_update during stop_session and re-arms deferred reports on cancelSessionStop', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Check remote' })
+    const mainSessionId = (await manager.get(bot.id)).mainSessionId!
+
+    const remoteReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Remote read-only check',
+      prompt: 'Inspect remote logs',
+    })
+    expect(remoteReq.status).toBe('running')
+    expect(remoteReq.sessionId).toBe('remote-work-1')
+
+    // Remote stop begins; a racing `end_turn` remote event arrives while stop RPC is in flight.
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: 'host-linux',
+      sessionId: remoteReq.sessionId!,
+      cascade: true,
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: remoteReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: mainSessionId,
+      targetHostId: 'host-linux',
+      sessionIds: [remoteReq.sessionId!],
+      cascade: true,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    const updated = (await manager.workOf(bot.id)).find((r) => r.id === remoteReq.id)!
+    expect(updated.status).toBe('cancelled')
+    expect(updated.summary).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    // Contrast: if a stop guard is rolled back via cancelSessionStop, a deferred pending report flushes.
+    const localReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Rollback test',
+      prompt: 'Run check',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: localReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    const rollbackStopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionId: localReq.sessionId!,
+      cascade: true,
+    })
+    // Wait past debounce while guard holds the report deferred, then roll back.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    manager.cancelSessionStop(rollbackStopId)
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
   })
 })

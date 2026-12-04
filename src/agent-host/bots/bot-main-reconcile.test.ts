@@ -76,7 +76,6 @@ describe('BotManager mainSessionId reconciliation', () => {
         retired.push(sessionId)
         activeMain.delete(sessionId)
       },
-      detachBotSessions: async () => 0,
       countBotWorkSessions: () => 0,
       isBotMainNonEmpty: () => true,
       hasActiveMainSession: (sessionId, botId) => activeMain.get(sessionId) === botId,

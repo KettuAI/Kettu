@@ -1288,6 +1288,7 @@ export class AgentHost {
       runNow: (routineId) => this.routines.runNow(routineId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
+      optionsStale: (agentId) => this.agents.hasStaleConfigOptions(agentId),
       readOptions: (agentId) => this.agents.readFirstOptions(agentId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       sessionProject: (sessionId) => {
@@ -1366,7 +1367,7 @@ export class AgentHost {
       },
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
-      delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
+      delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
@@ -1986,12 +1987,18 @@ export class AgentHost {
         start: (callerId, params) => this.sessions.startFromTool(callerId, params),
         carried: (callerId, agentId) => this.sessions.carriedOptions(callerId, agentId),
         agentOptions: (agentId) => this.agentOptions.get(agentId),
+        optionsStale: (agentId) => this.agents.hasStaleConfigOptions(agentId),
         readOptions: (agentId) => this.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
+        beginStop: (params) => this.bots.beginSessionStop(params),
+        finishStop: (params) => this.bots.finishSessionStop(params),
+        cancelStop: (stopId) => this.bots.cancelSessionStop(stopId),
+        dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
+          this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
         started: (callerId) => this.sessions.startedBy(callerId),
         usages: (sessionIds) => this.sessions.usages(sessionIds),
         limits: () => this.settings.startedSessions,
@@ -2158,6 +2165,7 @@ export class AgentHost {
       sessionRouterPath: options.sessionRouterPath ?? null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
       ...(options.drivers ? { drivers: options.drivers } : {}),
@@ -2730,6 +2738,7 @@ export class AgentHost {
             origin: summary.origin,
             workPending: summary.workPending === true,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
             interrupted: summary.interrupted ?? null,
           })
           this.syncBotWorking()
@@ -2897,15 +2906,32 @@ export class AgentHost {
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
-        deleteSession: (sessionId) => this.sessions.delete(sessionId),
+        deleteSession: async (sessionId) => {
+          await this.sessions.delete(sessionId)
+          this.options.send({ type: 'host:media-revoke', sessionId })
+        },
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
         deliverReport: (sessionId, text, from) =>
           this.sessions.deliverBotReport(sessionId, text, from),
-        detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
-        deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
+        dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
+          this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
+        deleteBotSessions: async (botId) => {
+          const deleted = await this.sessions.deleteBotSessions(botId)
+          for (const sessionId of deleted) {
+            this.options.send({ type: 'host:media-revoke', sessionId })
+          }
+          return deleted
+        },
+        rebindBotSessionsHome: async (botId, hostId) => {
+          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
+          for (const sessionId of deleted) {
+            this.options.send({ type: 'host:media-revoke', sessionId })
+          }
+          return deleted
+        },
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
@@ -2938,6 +2964,7 @@ export class AgentHost {
             permissionCount: summary.permissionCount,
             error: lastTurnError(summary.lastTurn),
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
             workPending: summary.workPending === true,
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
@@ -3437,6 +3464,7 @@ export class AgentHost {
     void host.agents.detectAll().then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
+      host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
     return host
@@ -6538,16 +6566,25 @@ export class AgentHost {
       'agents.cancelTask': ({ agentId }) => agents.cancelTask(agentId),
       'agents.readOptions': async ({ agentId, projectPath }) => {
         const entry = this.agentOptions.get(agentId)
-        // A provisional entry lacks the agent's defaults and its mode, which a switch to it shows.
-        if (entry && !entry.provisional && Date.now() - entry.observedAt < OPTIONS_FRESH_MS) return
         const folder =
           projectPath === null
             ? null
             : await projects.resolveDirectory(projectPath).catch(() => null)
+        // A provisional entry lacks the agent's defaults and its mode, which a switch to it shows.
+        if (
+          entry &&
+          !entry.provisional &&
+          Date.now() - entry.observedAt < OPTIONS_FRESH_MS &&
+          !(await agents.hasStaleConfigOptions(agentId, folder ?? undefined))
+        ) {
+          return
+        }
         await agents.readOptions(agentId, folder ?? undefined)
       },
       'agents.readFirstOptions': async ({ agentId }) => {
-        if (this.agentOptions.known(agentId)) return
+        if (this.agentOptions.known(agentId) && !(await agents.hasStaleConfigOptions(agentId))) {
+          return
+        }
         await agents.readFirstOptions(agentId)
       },
       'agents.refreshLimits': ({ agentId, force }) => agents.refreshLimits(agentId, { force }),
@@ -6567,7 +6604,10 @@ export class AgentHost {
       'agents.setCodebuddySite': ({ agentId, change }) => agents.setCodebuddySite(agentId, change),
       'agents.refreshAccount': ({ agentId, force, afterSignIn }) =>
         agents.refreshAccount(agentId, { force, afterSignIn }),
-      'agents.options': () => this.agentOptions.list().map((o) => this.withStartMode(o)),
+      'agents.options': () => {
+        void agents.refreshStaleConfigOptions()
+        return this.agentOptions.list().map((o) => this.withStartMode(o))
+      },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this.agentOptions.pin(agentId, model, pinned),
       'agents.setPinnedModels': ({ agentId, models }) =>
@@ -6970,12 +7010,13 @@ export class AgentHost {
             const state = toolAgentStatus(status)
             return state ? [{ status, state }] : []
           })
-        if (
-          agentId !== undefined &&
-          listed[0]?.state === 'ready' &&
-          !this.agentOptions.get(agentId)
-        ) {
-          await this.agents.readFirstOptions(agentId).catch(() => {})
+        for (const { status, state } of listed) {
+          if (state !== 'ready') continue
+          const missing = agentId !== undefined && !this.agentOptions.get(status.id)
+          const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
+          if (missing || stale) {
+            await this.agents.readFirstOptions(status.id).catch(() => {})
+          }
         }
         const agents = listed.map(({ status, state }) => {
           const cached = this.agentOptions.get(status.id)
@@ -7030,8 +7071,30 @@ export class AgentHost {
         sessions.sendFromTool(sessionId, text, from, now === true),
       'sessions.botSend': ({ sessionId, text, from }) =>
         sessions.sendFromBot(sessionId, text, from),
-      'sessions.toolStop': ({ sessionId, cascade }) =>
-        sessions.stopFromTool(sessionId, cascade !== false),
+      'sessions.toolStop': async ({ sessionId, cascade }) => {
+        const effectiveCascade = cascade !== false
+        const stopId = this.bots.beginSessionStop({
+          callerSessionId: '',
+          targetHostId: null,
+          sessionId,
+          cascade: effectiveCascade,
+        })
+        let outcome
+        try {
+          outcome = await sessions.stopFromTool(sessionId, effectiveCascade)
+        } catch (error) {
+          this.bots.cancelSessionStop(stopId)
+          throw error
+        }
+        await this.bots.finishSessionStop({
+          stopId,
+          callerSessionId: '',
+          targetHostId: null,
+          sessionIds: [sessionId, ...outcome.stoppedSessions.map((item) => item.id)],
+          cascade: effectiveCascade,
+        })
+        return outcome
+      },
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
         sessions.archive(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
@@ -7053,6 +7116,10 @@ export class AgentHost {
       'sessions.copyBotWork': async ({ sessionId }) => ({
         session: await sessions.copyBotWorkSession(sessionId),
       }),
+      'sessions.deleteBotWork': async ({ sessionId }) => {
+        await sessions.deleteBotWorkSession(sessionId)
+        this.options.send({ type: 'host:media-revoke', sessionId })
+      },
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
@@ -7166,7 +7233,7 @@ export class AgentHost {
       'bots.show': ({ botId }, { portId }) => this.bots.show(botId, portId),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
-      'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
+      'bots.delete': ({ botId }) => this.bots.delete(botId),
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
       'bots.sendMain': (params) => this.bots.sendMain(params),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),

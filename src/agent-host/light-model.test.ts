@@ -53,4 +53,43 @@ describe('which model a lightweight task asks', () => {
     expect(lightTarget({ mode: 'small' }, null, null)).toBeNull()
     expect(lightTarget({ mode: 'session' }, null, null)).toBeNull()
   })
+
+  it('picks custom gateway models across small, follow, and pinned modes', () => {
+    const gatewayConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'auto/claude-sonnet-4-6',
+        choices: [
+          { value: 'auto/claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+          { value: 'auto/deepseek-v4.1-flash[1m]', name: 'DeepSeek V4.1 Flash' },
+        ],
+      },
+    ]
+
+    expect(
+      pickModel(
+        gatewayConfig,
+        lightTarget({ mode: 'small' }, 'claude-code', 'auto/claude-sonnet-4-6').model,
+      ),
+    ).toBe('auto/deepseek-v4.1-flash[1m]')
+    expect(
+      pickModel(
+        gatewayConfig,
+        lightTarget({ mode: 'session' }, 'claude-code', 'auto/claude-sonnet-4-6').model,
+      ),
+    ).toBe('auto/claude-sonnet-4-6')
+    expect(
+      pickModel(
+        gatewayConfig,
+        lightTarget(
+          { mode: 'pinned', agentId: 'claude-code', model: 'auto/deepseek-v4.1-flash[1m]' },
+          'claude-code',
+          'auto/claude-sonnet-4-6',
+        ).model,
+      ),
+    ).toBe('auto/deepseek-v4.1-flash[1m]')
+  })
 })

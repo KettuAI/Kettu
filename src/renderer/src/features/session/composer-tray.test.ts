@@ -34,4 +34,10 @@ describe('composer tray stacking contracts', () => {
     expect(writeZ).not.toBeNull()
     expect(trayZ!).toBeLessThan(writeZ!)
   })
+
+  it('keeps SessionLiveDock background visibility independent of active turn running state (#3986)', () => {
+    const sessionViewTsx = read('src/features/session/session-view.tsx')
+    expect(sessionViewTsx).toContain('showBackground={!showFloatingBoard}')
+    expect(sessionViewTsx).not.toContain('showBackground={!running && !showFloatingBoard}')
+  })
 })

@@ -62,12 +62,23 @@ describe('rowStatus and joinBackground for waitingBackground sessions (#2855)', 
     expect(statusUnnamed.background).toEqual({ commands: 0, subagents: 0, unnamed: true })
     expect(hasNamedBackground(statusUnnamed.background!)).toBe(false)
 
-    // Waking back up transitions back to orange running indicator immediately.
+    // Waking back up transitions back to orange running indicator immediately, even while
+    // named background tasks continue running beside the active turn (#3986).
     const woken = summary('s2', { status: 'running', phase: 'writing', stillRunning: null })
     const [nodeWoken] = sessionTree({ s2: woken }, '/proj/a')
     const statusWoken = rowStatus(nodeWoken!, false)
     expect(statusWoken.running).toBe(true)
     expect(statusWoken.background).toBeNull()
+
+    const runningWithBg = summary('s3', {
+      status: 'running',
+      phase: 'thinking',
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const [nodeRunningWithBg] = sessionTree({ s3: runningWithBg }, '/proj/a')
+    const statusRunningWithBg = rowStatus(nodeRunningWithBg!, false)
+    expect(statusRunningWithBg.running).toBe(true)
+    expect(statusRunningWithBg.background).toEqual({ commands: 1, subagents: 0 })
   })
 
   it('combines named and unnamed background work when rolling up collapsed parent rows', () => {

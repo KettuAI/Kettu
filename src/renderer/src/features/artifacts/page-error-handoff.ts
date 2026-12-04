@@ -8,7 +8,7 @@ import { snippet, type PageError } from '@shared/artifact-runtime/page-messages'
 import { emitAppEvent } from '@renderer/app/events'
 import {
   flushDraft,
-  NEW_SESSION_DRAFT,
+  newSessionDraftId,
   readDraft,
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
@@ -64,11 +64,12 @@ export async function handOffPageErrors(input: {
     block(mark, data),
   ].join('\n\n')
   if (!input.session) {
-    const draft = readDraft(NEW_SESSION_DRAFT)
-    writeDraft(NEW_SESSION_DRAFT, draft.trim() ? `${draft}\n\n${text}` : text)
-    flushDraft(NEW_SESSION_DRAFT)
+    const draftKey = newSessionDraftId({ projectPath: artifact.project })
+    const draft = readDraft(draftKey)
+    writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
+    flushDraft(draftKey)
     openNewSession(artifact.project, null)
-    emitAppEvent({ kind: 'draft-written', draft: NEW_SESSION_DRAFT })
+    emitAppEvent({ kind: 'draft-written', draft: draftKey })
     return false
   }
   await host('sessions.queue', { sessionId: input.session, content: [{ type: 'text', text }] })
@@ -100,11 +101,12 @@ export async function handOffRepair(input: {
         reason: input.reason,
       })
   if (!input.session) {
-    const draft = readDraft(NEW_SESSION_DRAFT)
-    writeDraft(NEW_SESSION_DRAFT, draft.trim() ? `${draft}\n\n${text}` : text)
-    flushDraft(NEW_SESSION_DRAFT)
+    const draftKey = newSessionDraftId({ projectPath: artifact.project })
+    const draft = readDraft(draftKey)
+    writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
+    flushDraft(draftKey)
     openNewSession(artifact.project, null)
-    emitAppEvent({ kind: 'draft-written', draft: NEW_SESSION_DRAFT })
+    emitAppEvent({ kind: 'draft-written', draft: draftKey })
     return false
   }
   await host('sessions.queue', { sessionId: input.session, content: [{ type: 'text', text }] })

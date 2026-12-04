@@ -130,4 +130,93 @@ describe('incremental markdown preprocessing', () => {
     const edited = preprocessMarkdown('Edited\n<svg><path/></svg>\n', false, first)
     expect(edited.output).toBe(fullPreprocess('Edited\n<svg><path/></svg>\n', false))
   })
+
+  it('does not let leading multi-backtick inline code swallow subsequent SVGs or bracket math', () => {
+    const svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>'
+    const doc = ['```inline code```', '', svg, '', '\\[', 'x^2', '\\]', ''].join('\n')
+    const expected = [
+      '```inline code```',
+      '',
+      '```svg',
+      svg,
+      '```',
+      '',
+      '$$',
+      'x^2',
+      '$$',
+      '',
+    ].join('\n')
+
+    expect(fullPreprocess(doc, false)).toBe(expected)
+
+    const settled = assertStreamingParity(doc, 1)
+    expect(settled?.output).toBe(expected)
+    expect(settled?.svg.fence).toBeNull()
+    expect(settled?.math.fence).toBeNull()
+
+    // Also verify when incremental scanners are already active before the inline code line arrives.
+    const activeDoc = [
+      '<svg><rect/></svg>',
+      '',
+      '\\[',
+      'a',
+      '\\]',
+      '',
+      '````inline ```code````',
+      '',
+      svg,
+      '',
+      '\\[',
+      'b',
+      '\\]',
+      '',
+    ].join('\n')
+
+    const activeSettled = assertStreamingParity(activeDoc, 1)
+    expect(activeSettled?.svg.fence).toBeNull()
+    expect(activeSettled?.math.fence).toBeNull()
+    expect(activeSettled?.output).toContain(`\`\`\`svg\n${svg}\n\`\`\`\n`)
+    expect(activeSettled?.output).toContain('$$\nb\n$$\n')
+  })
+
+  it('keeps tilde fences whose info strings contain backticks protected across streaming', () => {
+    const doc = [
+      '~~~ ```info```',
+      '<svg><circle/></svg>',
+      '\\[',
+      'not_math',
+      '\\]',
+      '~~~',
+      '',
+      '<svg><rect/></svg>',
+      '',
+      '\\[',
+      'x^2',
+      '\\]',
+      '',
+    ].join('\n')
+
+    const expected = [
+      '~~~ ```info```',
+      '<svg><circle/></svg>',
+      '\\[',
+      'not_math',
+      '\\]',
+      '~~~',
+      '',
+      '```svg',
+      '<svg><rect/></svg>',
+      '```',
+      '',
+      '$$',
+      'x^2',
+      '$$',
+      '',
+    ].join('\n')
+
+    const settled = assertStreamingParity(doc, 1)
+    expect(settled?.output).toBe(expected)
+    expect(settled?.svg.fence).toBeNull()
+    expect(settled?.math.fence).toBeNull()
+  })
 })

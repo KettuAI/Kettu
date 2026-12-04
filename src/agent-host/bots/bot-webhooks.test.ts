@@ -113,7 +113,6 @@ function sessionBridge() {
     readLatestReply: vi.fn(async (sessionId) => `Checked the failed run in ${sessionId}.`),
     archiveSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
-    detachBotSessions: vi.fn(async () => 0),
     countBotWorkSessions: () => created.length,
     isSessionRunning: () => false,
     upsertDispatchEntry: vi.fn(),

@@ -162,7 +162,7 @@ interface BotsStore {
   /** Creates the Bot on the host named, null being this computer. */
   create(draft: BotDraft, hostId?: string | null): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
-  remove(botId: string, keepSessions?: boolean): Promise<void>
+  remove(botId: string): Promise<void>
   dismissIdle(botIds: readonly string[]): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
   resetMain(botId: string): Promise<BotView>
@@ -534,9 +534,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
-  async remove(botId, keepSessions = true) {
+  async remove(botId) {
     const home = botHost(botId)
-    await host('bots.delete', { botId, keepSessions })
+    // Pass keepSessions: false so older remote hosts also delete owned sessions instead of detaching them.
+    await host('bots.delete', { botId, keepSessions: false })
     get().receiveRemoved(botId, home)
   },
 

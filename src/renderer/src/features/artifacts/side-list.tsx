@@ -20,7 +20,7 @@ import {
   attachArtifactToDraft,
   toAttachedArtifact,
 } from '@renderer/features/session/composer/artifact-attachments'
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { formatMonthHeading } from '@renderer/features/settings/archived-model'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -178,7 +178,8 @@ export default function ArtifactsListPane({
             artifacts: group.artifacts,
           }))
 
-  const draft = sessionId ?? NEW_SESSION_DRAFT
+  const draft =
+    sessionId ?? newSessionDraftId({ projectPath: newSessionPanelPath(panel) ?? projectPath })
   const reference = (artifact: ArtifactSummary): void => {
     attachArtifactToDraft(draft, toAttachedArtifact(artifact))
   }
