@@ -54,6 +54,14 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
 
+/** 思考强度控件样式：弧形刻度盘或分段选择器。 */
+export const EFFORT_CONTROLS = ['dial', 'segments'] as const
+export type EffortControl = (typeof EFFORT_CONTROLS)[number]
+
+export function isEffortControl(value: unknown): value is EffortControl {
+  return (EFFORT_CONTROLS as readonly unknown[]).includes(value)
+}
+
 /** Whether thinking blocks in a thread start collapsed or expanded. */
 export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
 export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
@@ -165,7 +173,7 @@ export interface SettingsFile {
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
-    effortControl: 'dial' | 'segments' // how the model and agent menus show the effort levels
+    effortControl: EffortControl // how the model and agent menus show the effort levels
   }
   notifications: {
     permission: boolean

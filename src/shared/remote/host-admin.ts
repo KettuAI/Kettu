@@ -10,6 +10,7 @@ import type { AppInfo, RemotePairingEvent, ReportRecording } from '../ipc'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import {
   DEFAULT_SETTINGS,
+  isEffortControl,
   isRemotePreventSleep,
   type AgentColor,
   type RelayChoice,
@@ -70,6 +71,7 @@ export const HOST_SETTING_KEYS = {
     'sessionTitleConstraints',
     'thinkingTranslationModel',
   ],
+  appearance: ['effortControl'],
   agents: 'all',
   addedAgents: 'all',
   disabledAgents: 'all',
@@ -124,6 +126,8 @@ export interface HostSettingsPart {
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
   }
+  /** 模型与智能体菜单中的思考强度控件样式；旧版主机缺省时回退为分段选择器。 */
+  appearance?: Pick<SettingsFile['appearance'], 'effortControl'>
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
@@ -371,6 +375,16 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         thinkingTranslationModel: hostGeneral.thinkingTranslationModel
           ? structuredClone(hostGeneral.thinkingTranslationModel)
           : structuredClone(DEFAULT_SETTINGS.general.thinkingTranslationModel),
+      }
+      continue
+    }
+    if (section === 'appearance') {
+      const hostAppearance = value as Partial<HostSettingsPart['appearance']> | undefined
+      next.appearance = {
+        ...own,
+        effortControl: isEffortControl(hostAppearance?.effortControl)
+          ? hostAppearance.effortControl
+          : DEFAULT_SETTINGS.appearance.effortControl,
       }
       continue
     }
