@@ -33,6 +33,8 @@ import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './
 
 interface SessionsStore {
   byId: Record<string, SessionSummary>
+  /** Session IDs currently regenerating their title with the lightweight model. */
+  regeneratingTitles: Record<string, true>
   /** Whether this computer's list came; another host's sessions come with its connection. */
   loaded: boolean
   /** Why this computer's list could not be read, until it is. */
@@ -41,6 +43,7 @@ interface SessionsStore {
   setAll(summaries: SessionSummary[], hostId?: string | null): void
   upsert(summary: SessionSummary): void
   remove(sessionId: string): void
+  setRegeneratingTitle(sessionId: string, active: boolean): void
   refresh(): Promise<void>
   /**
    * Shows the session archived before the host has closed it, with the sub-sessions it leaves in
@@ -447,6 +450,7 @@ function updateIndexForUpsert(
 
 export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   byId: {},
+  regeneratingTitles: {},
   loaded: false,
   error: null,
   setAll(summaries, hostId = null) {
@@ -495,10 +499,31 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   remove(sessionId) {
     deleting.delete(sessionId)
     set((state) => {
-      if (!(sessionId in state.byId)) return state
-      const byId = { ...state.byId }
-      delete byId[sessionId]
-      return { byId }
+      const hasSummary = sessionId in state.byId
+      const hasRegenerating = sessionId in state.regeneratingTitles
+      if (!hasSummary && !hasRegenerating) return state
+      const next: Partial<SessionsStore> = {}
+      if (hasSummary) {
+        const byId = { ...state.byId }
+        delete byId[sessionId]
+        next.byId = byId
+      }
+      if (hasRegenerating) {
+        const regeneratingTitles = { ...state.regeneratingTitles }
+        delete regeneratingTitles[sessionId]
+        next.regeneratingTitles = regeneratingTitles
+      }
+      return next
+    })
+  },
+  setRegeneratingTitle(sessionId, active) {
+    set((state) => {
+      const current = Boolean(state.regeneratingTitles[sessionId])
+      if (current === active) return state
+      const regeneratingTitles = { ...state.regeneratingTitles }
+      if (active) regeneratingTitles[sessionId] = true
+      else delete regeneratingTitles[sessionId]
+      return { regeneratingTitles }
     })
   },
   async refresh() {

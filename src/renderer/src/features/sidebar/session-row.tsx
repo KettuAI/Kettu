@@ -26,6 +26,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -233,6 +234,7 @@ export const SessionRow = memo(function SessionRow({
   // Collapsed, a parent speaks for its sub-sessions: their count and the loudest status.
   const status = rowStatus(node, hasChildren && !expanded)
   const owner = useBotsStore((s) => (asBot && summary.bot ? s.byId[summary.bot.botId] : undefined))
+  const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const title = asBot
     ? botSessionTitle(summary.bot, sessionTitle(summary), owner?.name)
     : sessionTitle(summary)
@@ -322,9 +324,20 @@ export const SessionRow = memo(function SessionRow({
   const rowBody = (
     <RowBody>
       {mark}
-      <span className="ui-as-side__text" dir="auto">
-        {title}
-      </span>
+      {regeneratingTitle ? (
+        <span
+          data-regenerating-title=""
+          aria-live="polite"
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-tertiary"
+        >
+          <TurnDots phase="working" className="size-3 shrink-0" />
+          <span className="min-w-0 truncate">{t('row.regeneratingTitle')}</span>
+        </span>
+      ) : (
+        <span className="ui-as-side__text" dir="auto">
+          {title}
+        </span>
+      )}
       {summary.worktree && (
         <WorktreeRowMark
           worktree={summary.worktree}

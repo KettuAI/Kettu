@@ -687,6 +687,26 @@ export async function renameSession(sessionId: string, title: string | null): Pr
 }
 
 /**
+ * Regenerates a session's title with the host's configured lightweight model using its latest
+ * conversation context and the client's current UI language.
+ */
+export async function regenerateSessionTitle(sessionId: string): Promise<string | null> {
+  const store = useSessionsStore.getState()
+  if (store.regeneratingTitles[sessionId]) return null
+  store.setRegeneratingTitle(sessionId, true)
+  const language = i18n.language || undefined
+  try {
+    const result = await host('sessions.regenerateTitle', {
+      sessionId,
+      ...(language ? { language } : {}),
+    })
+    return result.title
+  } finally {
+    useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
+  }
+}
+
+/**
  * Deletes the session and its descendants. Its row leaves at once, and its view with it through
  * `followShownSession`; the host deletes it behind, and a failure brings it back.
  */

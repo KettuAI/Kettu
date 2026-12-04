@@ -610,4 +610,23 @@ describe('session sorting and reordering', () => {
     )
     expect(order).toEqual(['sb', 'sa', 'sc'])
   })
+
+  it('tracks regeneratingTitles per session and clears entries on remove (#3827)', () => {
+    useSessionsStore.setState({ byId: { s1: makeSummary('s1') }, regeneratingTitles: {} })
+    const store = useSessionsStore.getState()
+    store.setRegeneratingTitle('s1', true)
+    expect(useSessionsStore.getState().regeneratingTitles).toEqual({ s1: true })
+
+    // No-op when setting the same state keeps reference stability.
+    const refBefore = useSessionsStore.getState().regeneratingTitles
+    store.setRegeneratingTitle('s1', true)
+    expect(useSessionsStore.getState().regeneratingTitles).toBe(refBefore)
+
+    store.remove('s1')
+    expect(useSessionsStore.getState().regeneratingTitles).toEqual({})
+
+    store.setRegeneratingTitle('s2', true)
+    store.setRegeneratingTitle('s2', false)
+    expect(useSessionsStore.getState().regeneratingTitles).toEqual({})
+  })
 })

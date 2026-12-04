@@ -6980,6 +6980,8 @@ export class AgentHost {
       'sessions.mcpServer': ({ sessionId, serverId, action }) =>
         this.sessionMcpServer(sessionId, serverId, action),
       'sessions.rename': ({ sessionId, title }) => sessions.rename(sessionId, title),
+      'sessions.regenerateTitle': ({ sessionId, language }) =>
+        sessions.regenerateTitle(sessionId, language),
       'sessions.close': ({ sessionId }) => sessions.close(sessionId),
       'sessions.pin': ({ sessionId, pinned }) => sessions.pin(sessionId, pinned),
       'sessions.archive': ({ sessionId, subSessions }) =>
