@@ -118,6 +118,17 @@
       "hiddenAgentsNote": "仅显示能清理临时会话、不留历史记录的智能体。",
       "hiddenAgentsList": "未显示：{{agents}}"
     },
+    "localizeUpstreamTitles": {
+      "name": "自动本地化上游英文标题",
+      "description": "中文界面下，对 Antigravity / Claude Code / OpenCode 等推送的英文会话标题按需调用轻量模型本地化，不覆盖用户手动重命名。",
+      "keywords": "标题 本地化 翻译 英文 上游 会话 轻量模型 Antigravity Claude Code OpenCode title localize translate upstream English session"
+    },
+    "sessionTitleConstraints": {
+      "name": "会话标题命名约束（可选）",
+      "description": "留空时保持默认提示词不变；填写后附加到轻量模型的标题提示词中，统一作用于新会话自动命名、上游标题本地化及手动 AI 重新生成标题。",
+      "placeholder": "始终使用简体中文，12 字以内，保留英文技术词",
+      "keywords": "标题 会话 命名 提示词 约束 风格 语言 格式 自定义 轻量模型 title session naming prompt constraint style language format light model"
+    },
     "thinkingTranslationModel": {
       "name": "思考翻译模型",
       "description": "用于翻译思考摘要的模型。默认跟随轻量任务模型。",
@@ -175,6 +186,11 @@
       "groups": "仅分组",
       "details": "步骤详情",
       "full": "完整内容"
+    },
+    "autoCollapseAfterTurn": {
+      "name": "回合完成后自动折叠中间步骤",
+      "description": "执行过程中仍按上方规则实时展开；本轮结束后自动将中间思考、工具调用与分组收起为一条摘要，仅保留最终回复。",
+      "keywords": "自动折叠 回合 完成 中间步骤 思考 工具 分组 摘要 收起 auto collapse turn steps"
     },
     "webLinkPreviews": {
       "name": "自动网页链接预览",
@@ -580,7 +596,42 @@
     },
     "sound": {
       "name": "播放提示音",
-      "description": "系统的通知提示音。"
+      "description": "为审批弹窗、回合完成、Bot、子任务与报错分别配置克制的短提示音，支持点击试听。",
+      "keywords": "提示音 声音 音效 试听 静音 后台 审批 弹窗 bot 子任务 定时任务 报错 audio sound chime",
+      "timing": {
+        "name": "提示音触发时机",
+        "description": "默认仅在后台时播放，也可设为始终播放。",
+        "background": "仅后台时触发",
+        "backgroundHint": "仅在没有 Kettu 窗口位于前台时播放。",
+        "always": "始终播放",
+        "alwaysHint": "Kettu 位于前台时也播放提示音。"
+      },
+      "scenarios": {
+        "approval": "需要审批 / 弹窗确认",
+        "turnEnded": "回合完成",
+        "bot": "Bot 消息与汇总",
+        "subtask": "子任务 / 定时任务完成",
+        "error": "报错或中断"
+      },
+      "scenarioDescriptions": {
+        "approval": "需要审批或弹窗确认时播放的提示音。",
+        "turnEnded": "普通会话回合完成时播放的提示音。",
+        "bot": "Bot 发送消息或任务汇总时播放的提示音。",
+        "subtask": "子任务或定时任务完成时播放的提示音。",
+        "error": "会话报错或意外中断时播放的提示音。"
+      },
+      "presets": {
+        "glass": "玻璃清音（Glass）",
+        "pop": "轻柔水滴（Pop）",
+        "tink": "短促双音（Tink）",
+        "chime": "柔和风铃（Chime）",
+        "basso": "低沉提示（Basso）",
+        "none": "静音（None）"
+      },
+      "selectAria": "{{scenario}} 的提示音",
+      "preview": "试听",
+      "previewAria": "试听「{{scenario}}」提示音",
+      "muted": "已静音"
     },
     "badge": {
       "nameDock": "在程序坞图标上显示数字角标",
@@ -1499,16 +1550,16 @@
         "session": "跟随发起会话",
         "sessionHint": "统一沿用主会话的智能体、模型与思考深度",
         "pinned": "固定指定",
-        "noStepAgents": "没有可用的 Claude Code、Codex 或 Pi 智能体",
+        "noStepAgents": "没有可用的智能体",
         "unavailableAgent": "{{agent}} 不可用，将回退到自动挑选",
         "unavailableModel": "{{agent}} 上没有 {{model}}，将回退到自动挑选"
       },
       "auto": {
         "group": "Auto 能选的智能体",
         "note": "步骤是 Auto 时，交棒给它的智能体从这些里选一个，连同模型和推理强度。你仍可以在市场里工作流的页面上把其中任何一个固定到某一步。",
-        "apiKeys": "只有 Claude Code、Codex 和 Pi 的智能体能做步骤，所以别的智能体不在这里。用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。",
-        "noneTitle": "没有 Claude Code、Codex 或 Pi 的智能体",
-        "noneHint": "步骤由 Claude Code、Codex 和 Pi 来做。添加其中一个，Auto 才能选它。",
+        "apiKeys": "用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。",
+        "noneTitle": "没有可用的智能体",
+        "noneHint": "在「设置 › 智能体」中添加并启用智能体后，Auto 才能选它执行步骤。",
         "rowName": "Auto 能选 {{agent}}",
         "switch": "Auto 能选 {{agent}}",
         "offByDefault": "默认关：按 token 付费",
@@ -1589,7 +1640,6 @@
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
         "piExtensionRequired": "通过 Kettu 的 Pi 扩展接入（需 Pi 1.0 及以上）",
-        "routinesOnlyNoWorkflows": "已支持定时任务权限模式，工作流步骤尚未开放",
         "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答"
       }
     }
@@ -1963,7 +2013,7 @@
     },
     "relayNodes": {
       "group": "官方中继路由",
-      "description": "局域网直连始终优先；需要官方中继时自动选择最快区域（自建中继在单台电脑详情页独立控制）。",
+      "description": "用于连接其他电脑。局域网直连始终优先；需要官方中继时自动选择最快区域（自建中继在单台电脑详情页独立控制）。",
       "keywords": "中继 节点 区域 延迟 测速 自动 官方 路由 relay node region latency",
       "note": "局域网直连可用时始终优先于中继。",
       "ownLabel": "自建中继",
@@ -2023,16 +2073,18 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在开发机上运行 <code>kettu pair</code>，把显示的链接粘贴到这里。",
-      "label": "配对链接",
-      "placeholder": "https://kettu.sh/pair#…",
+      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "label": "配对链接或 8 位配对码",
+      "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
       "add": "添加",
       "connecting": "正在连接…",
       "waiting": "等那台电脑确认…",
       "confirmTitle": "在那台电脑上确认",
       "confirmBody": "已连上，正在等那台电脑上点添加。确认之后才算添加，别人拿到这个链接也连不进来。",
       "confirmBodyCode": "确认那台电脑上显示相同的 6 位验证码后再点击添加。在那之前不会完成添加。",
-      "invalid": "这不是 Kettu 的配对链接，或者没复制完整。",
+      "invalid": "请输入有效的 8 位配对码（如 K7M9-P4X2）或完整的 Kettu 配对链接。",
+      "code_not_found": "这个配对码无效、已过期或已被使用。请在对方电脑重新打开“添加设备”或运行 kettu pair 获取新码。",
+      "code_rate_limited": "配对码尝试次数过多，请稍后再试。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
       "rejected": "那台电脑没有添加这台电脑。",
       "unreachable": "15 秒内没连上那台电脑。确认两台电脑在同一网络或同一个 VPN 里、那台电脑开着远程访问；用的是你给它加的地址时，确认端口转发还在。",
@@ -2166,6 +2218,10 @@
       "name": "名字",
       "nameDescription": "{{name}} 的设备列表里显示这个名字。",
       "nameOffline": "{{name}} 的设备列表里显示这个名字，它在线时才能改。",
+      "pairDevice": {
+        "name": "连接手机或其他设备",
+        "description": "直接在这台电脑上展示 {{name}} 的二维码或配对链接，用手机扫码即可连接。"
+      },
       "settings": {
         "name": "{{name}} 的设置",
         "description": "智能体、Harness、用量、终端、远程访问这些属于 {{name}}，在设置左边的“电脑的设置”里选它；只有主人能改。",
@@ -2312,10 +2368,11 @@
         "title": "连接 {{name}}",
         "connecting": "正在连接…",
         "waiting": "等待 {{name}}…",
-        "intro": "稍后这里和 {{name}}（或已配对的手机）上会显示同一个验证码。",
-        "check": "确认 {{name}} 或已配对的手机上显示的是同一个验证码。",
+        "intro": "稍后这里和 {{name}}（或已配对的手机、桌面端）上会显示同一个验证码。",
+        "check": "确认 {{name}} 或已配对的手机、桌面端上显示的是同一个验证码。",
         "differs": "不一致就取消：可能是别的电脑在应答。",
-        "matched": "验证码一致。请在 {{name}} 或已配对的手机上批准连接这台电脑。",
+        "matched": "验证码一致。请在 {{name}} 或已配对的手机、桌面端上批准连接这台电脑。",
+        "daemonHint": "如果是无桌面服务器且尚未配对其他设备，请在服务器终端运行 kettu requests 核对验证码，再运行 kettu requests add。",
         "match": "验证码一致"
       },
       "failed": {
@@ -2332,9 +2389,9 @@
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
         "intro": "稍后这里和每台电脑上会显示一个验证码。",
-        "check": "确认每台电脑，或已配对的手机上显示的是这个验证码。",
+        "check": "确认每台电脑，或已配对的手机、桌面端上显示的是这个验证码。",
         "each": "或逐台核对",
-        "matched": "验证码一致。请在每台电脑或已配对的手机上批准连接这台电脑。",
+        "matched": "验证码一致。请在每台电脑或已配对的手机、桌面端上批准连接这台电脑。",
         "added_other": "已连接 {{count}} 台电脑",
         "partial": "已连接 {{count}} 台中的 {{added}} 台电脑",
         "none": "没有添加任何电脑",
@@ -2408,10 +2465,14 @@
       "noteGeneric": "远程访问设置、设备配对和设备管理只能在那台电脑上更改。",
       "noteDaemon": "远程访问设置、设备配对和设备管理只能在 {{host}} 上操作（例如运行 kettu pair）。",
       "noteDaemonGeneric": "远程访问设置、设备配对和设备管理只能在该主机上操作（例如运行 kettu pair）。",
+      "noteDaemonPairable": "你可以直接在这里为 {{host}} 添加新设备；其他远程访问设置和移除其他设备仍需在 {{host}} 上操作。",
+      "noteDaemonPairableGeneric": "你可以直接在这里为该服务器添加新设备；其他远程访问设置和移除其他设备仍需在该主机上操作。",
       "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
       "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
+      "devicesNoteDaemonPairable": "你可以直接在这里为 {{host}} 配对新设备；要移除其他设备，请在 {{host}} 上使用 kettu 命令行。",
+      "devicesNoteDaemonPairableGeneric": "你可以直接在这里为该服务器配对新设备；要移除其他设备，请在该主机上使用 kettu 命令行。",
       "emptyHint": "请在 {{host}} 上配对新设备。",
       "emptyHintGeneric": "请在那台电脑上配对新设备。",
       "emptyHintDaemon": "在 {{host}} 上运行 kettu pair 来添加设备。",
@@ -2537,8 +2598,11 @@
     },
     "pair": {
       "title": "添加设备",
-      "scan": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫这个码。",
-      "otherComputer": "在另一台电脑上，打开 设置 › 电脑 › 添加电脑 并粘贴链接。",
+      "titleFor": "为 {{host}} 添加设备",
+      "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "shortCodeLabel": "8 位短配对码 {{code}}",
+      "copyCode": "复制短码",
       "target": "打开方式",
       "targets": {
         "app": "App",
@@ -2583,7 +2647,9 @@
       },
       "confirm": {
         "title": "要添加这台设备吗？",
+        "titleFor": "要将这台设备添加到 {{host}} 吗？",
         "body": "确认它是你手里刚扫码的那台再添加；别人拍下这个码，没有你在这里点添加也连不上。拒绝后这个码就作废。",
+        "bodyFor": "确认它是刚使用这个码的那台设备后再添加到 {{host}}；别人拍下这个码，没有你在这里点添加也连不上。拒绝后这个码就作废。",
         "justNow": "刚用这个码连上",
         "again": "添加过，刚用这个码重新连上",
         "name": "名字",
@@ -2688,7 +2754,8 @@
     "relay": {
       "keywords": "中继 云 远程 任何地方 区域 节点 延迟 测速 账号 自建 自己的中继 服务器 访问密钥 relay",
       "regions": "自动区域状态",
-      "regionsDescription": "自动接入主节点、本机最快区域及已配对设备的偏好区域（无需手动勾选）。",
+      "regionsDescription": "供手机或其他电脑连入本机。自动接入主节点、本机最快区域及已配对设备的偏好区域（无需手动勾选）。",
+      "regionsDescription_web": "供手机或其他电脑连入 {{host}}。自动接入主节点、当地最快区域及已配对设备的偏好区域（无需手动勾选）。",
       "regionsNone": "登录中继后显示。",
       "regionMain": "主节点",
       "region": "区域 {{id}}",
@@ -2854,7 +2921,7 @@
       "title": "要添加这台设备吗？",
       "body": "{{name}} 想连接这台电脑。它登录着你的 Kettu 账号，只有是你自己在设置它时才添加。",
       "known": "添加过",
-      "check": "确认另一台电脑上显示的是同一个验证码。",
+      "check": "确认 {{name}} 上显示的是同一个验证码。",
       "reject": "不添加",
       "waiting": "等 {{name}} 确认验证码…",
       "ended": {
@@ -3320,6 +3387,7 @@
     },
     "fields": {
       "alias": "别名",
+      "aliasPlaceholder": "英文/数字开头，支持 . _ -，最多 {{max}} 位",
       "host": "主机 / IP",
       "port": "端口",
       "username": "用户名",
@@ -3332,6 +3400,15 @@
       "unboundCredential": "暂不绑定",
       "note": "用途备注",
       "notePlaceholder": "例如：Nginx 反向代理"
+    },
+    "aliasError": {
+      "empty": "请输入服务器别名：需以英文字母或数字开头，仅支持英文字母、数字及 . _ -，最长 {{max}} 位。",
+      "nonAscii": "服务器别名不支持中文等非 ASCII 字符。仅支持英文字母、数字及 . _ -，以英文字母或数字开头，最长 {{max}} 位。",
+      "whitespace": "服务器别名不能包含空格。仅支持英文字母、数字及 . _ -，以英文字母或数字开头，最长 {{max}} 位。",
+      "invalidChars": "服务器别名包含不支持的字符。仅支持英文字母、数字及 . _ -，不能包含中文、空格或其他符号，最长 {{max}} 位。",
+      "invalidStart": "服务器别名必须以英文字母或数字开头，不能以 . _ - 开头。",
+      "tooLong": "服务器别名不能超过 {{max}} 个字符。",
+      "duplicate": "已存在名为“{{alias}}”的服务器。"
     },
     "dialog": {
       "addTitle": "添加 SSH 服务器",

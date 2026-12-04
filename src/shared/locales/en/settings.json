@@ -119,6 +119,17 @@
       "hiddenAgentsNote": "Only agents whose temporary sessions can be removed without leaving history appear here.",
       "hiddenAgentsList": "Not shown: {{agents}}"
     },
+    "localizeUpstreamTitles": {
+      "name": "Auto-localize upstream English titles",
+      "description": "In non-English interfaces, uses the lightweight model on demand to localize English session titles pushed by agents such as Antigravity, Claude Code, or OpenCode without overriding manual renames.",
+      "keywords": "title localize translate upstream English session light model Antigravity Claude Code OpenCode"
+    },
+    "sessionTitleConstraints": {
+      "name": "Session title naming constraints (optional)",
+      "description": "Leave empty to keep the default prompt. When set, appended to the lightweight model’s title prompt for new sessions, upstream title localization, and manual AI title regeneration.",
+      "placeholder": "Always use English, max 6 words, keep technical terms",
+      "keywords": "title session naming prompt constraint style language format custom light model"
+    },
     "thinkingTranslationModel": {
       "name": "Thinking translation model",
       "description": "Model used to translate thinking summaries. Follows the lightweight task model by default.",
@@ -176,6 +187,11 @@
       "groups": "Step list",
       "details": "Details",
       "full": "Full"
+    },
+    "autoCollapseAfterTurn": {
+      "name": "Auto-collapse intermediate steps after turn",
+      "description": "Steps still expand according to the rules above while running. Once a turn finishes, intermediate thinking, tool calls and step groups collapse into one summary row above the final reply.",
+      "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking tools groups"
     },
     "webLinkPreviews": {
       "name": "Automatic web link previews",
@@ -581,7 +597,42 @@
     },
     "sound": {
       "name": "Play a sound",
-      "description": "The system’s notification sound."
+      "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",
+      "keywords": "audio sound chime tone alert preview muted background approval bot subtask routine error",
+      "timing": {
+        "name": "When to play sounds",
+        "description": "Play only while no Kettu window is in front, or always.",
+        "background": "Background only",
+        "backgroundHint": "Play only when no Kettu window is in front.",
+        "always": "Always play",
+        "alwaysHint": "Play even while a Kettu window is in front."
+      },
+      "scenarios": {
+        "approval": "Needs approval / prompts",
+        "turnEnded": "Turn finished",
+        "bot": "Bot messages & summaries",
+        "subtask": "Subagent / routine finished",
+        "error": "Errors or interruptions"
+      },
+      "scenarioDescriptions": {
+        "approval": "Sound played when an agent asks for approval or confirmation.",
+        "turnEnded": "Sound played when a regular session turn finishes.",
+        "bot": "Sound played when a Bot sends a message or work summary.",
+        "subtask": "Sound played when a subagent or scheduled routine finishes.",
+        "error": "Sound played when a session fails or is interrupted."
+      },
+      "presets": {
+        "glass": "Glass",
+        "pop": "Pop",
+        "tink": "Tink",
+        "chime": "Chime",
+        "basso": "Basso",
+        "none": "None (Muted)"
+      },
+      "selectAria": "Sound for {{scenario}}",
+      "preview": "Preview",
+      "previewAria": "Preview sound for {{scenario}}",
+      "muted": "Muted"
     },
     "badge": {
       "nameDock": "Show a count on the Dock icon",
@@ -1509,16 +1560,16 @@
         "session": "Follow starting session",
         "sessionHint": "Use the starting session’s agent, model and reasoning effort",
         "pinned": "A specific model",
-        "noStepAgents": "No Claude Code, Codex or Pi agent available",
+        "noStepAgents": "No enabled agent available",
         "unavailableAgent": "{{agent}} is unavailable — falls back to Auto",
         "unavailableModel": "{{model}} is unavailable on {{agent}} — falls back to Auto"
       },
       "auto": {
         "group": "Agents Auto can pick",
         "note": "When a step is Auto, the agent handing off to it picks one of these, with its model and effort. You can still pin any of them to a step on the workflow’s page in the Marketplace.",
-        "apiKeys": "Only Claude Code, Codex and Pi agents can run steps, so no other agent is listed. An agent signed in with an API key starts off here, since every step it runs is paid by the token.",
-        "noneTitle": "No Claude Code, Codex or Pi agent",
-        "noneHint": "Steps run on Claude Code, Codex and Pi. Add one of them to let Auto pick it.",
+        "apiKeys": "An agent signed in with an API key starts off here, since every step it runs is paid by the token.",
+        "noneTitle": "No enabled agents",
+        "noneHint": "Add and enable an agent in Settings › Agents so Auto can pick it for workflow steps.",
         "rowName": "Auto can pick {{agent}}",
         "switch": "Auto can pick {{agent}}",
         "offByDefault": "Off by default: paid by the token",
@@ -1600,7 +1651,6 @@
         "limitsVendorDisallows": "Vendor does not allow third-party apps to read plan usage",
         "noSilentSessionDelete": "Harness cannot delete temporary side-chat sessions silently",
         "piExtensionRequired": "Wired through Kettu's Pi extension (requires Pi 1.0+)",
-        "routinesOnlyNoWorkflows": "Routine permission modes are mapped; workflow steps are not enabled yet",
         "sideChatHiddenCopyOnly": "Answers in a hidden session with a copied conversation summary"
       }
     }
@@ -1981,7 +2031,7 @@
     },
     "relayNodes": {
       "group": "Official relay routing",
-      "description": "Local network is always preferred. Automatically picks the fastest official region when relaying (per-computer own relay is configured on each computer’s page).",
+      "description": "Used when connecting to other computers. Local network is always preferred; automatically picks the fastest official region when relaying (per-computer own relay is configured on each computer’s page).",
       "keywords": "relay node region speed latency test auto official routing",
       "note": "Local network connections are always preferred over relays when available.",
       "ownLabel": "Your relay",
@@ -2043,16 +2093,18 @@
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
-      "hint": "In Kettu on that host, open Settings › Remote access › Add device, or run <code>kettu pair</code> on a development machine, and paste the link it shows here.",
-      "label": "Pairing link",
-      "placeholder": "https://kettu.sh/pair#…",
+      "hint": "In Kettu on that host, open Settings › Remote access › Add device, or run <code>kettu pair</code> on a Linux server, and enter the 8-character code or paste the link it shows here.",
+      "label": "Pairing link or 8-character code",
+      "placeholder": "K7M9-P4X2 or https://kettu.sh/pair#…",
       "add": "Add",
       "connecting": "Connecting…",
       "waiting": "Waiting for the host…",
       "confirmTitle": "Confirm on that host",
       "confirmBody": "Connected, and waiting for Add on the host. Nothing is added until then, and anyone else with this link cannot get in.",
       "confirmBodyCode": "Check that the host shows this same 6-digit code before choosing Add there. Nothing is added until then.",
-      "invalid": "This is not a Kettu pairing link, or it was not copied whole.",
+      "invalid": "Enter a valid 8-character pairing code (such as K7M9-P4X2) or a full Kettu pairing link.",
+      "code_not_found": "This pairing code is invalid, expired, or has already been used. Open Add device or run kettu pair on the host for a new code.",
+      "code_rate_limited": "Too many pairing code attempts. Wait a moment and try again.",
       "void": "This pairing code no longer works: it expired, was used, or the host made a new one. Click Add device on the host for a new code and paste that.",
       "rejected": "The host did not add this computer.",
       "unreachable": "Could not reach the host within 15 seconds. Check that both computers are on the same network or VPN and that remote access is on there; for an address you added for the host, check that the port forwarding still works.",
@@ -2186,6 +2238,10 @@
       "name": "Name",
       "nameDescription": "{{name}} lists this computer under this name.",
       "nameOffline": "{{name}} lists this computer under this name, which can be changed while it is online.",
+      "pairDevice": {
+        "name": "Connect phone or device",
+        "description": "Show a QR code or pairing link for {{name}} directly from this computer."
+      },
       "settings": {
         "name": "{{name}}’s settings",
         "description": "Agents, harnesses, usage, the terminal, remote access and the rest belong to {{name}}: choose it under Host settings at the left of Settings. Only its owner can change them.",
@@ -2332,10 +2388,11 @@
         "title": "Connect to {{name}}",
         "connecting": "Connecting…",
         "waiting": "Waiting for {{name}}…",
-        "intro": "A code shows here and on {{name}} (or a paired phone) in a moment.",
-        "check": "Check that {{name}} or a paired phone shows the same code.",
+        "intro": "A code shows here and on {{name}} (or a paired phone or desktop app) in a moment.",
+        "check": "Check that {{name}}, or a paired phone or desktop app, shows the same code.",
         "differs": "If it differs, cancel: another computer may be answering.",
-        "matched": "Codes match. Approve this computer on {{name}} or on a paired phone.",
+        "matched": "Codes match. Approve this computer on {{name}}, or on a paired phone or desktop app.",
+        "daemonHint": "On a headless server with no paired app yet, run kettu requests in its terminal to check the code, then kettu requests add.",
         "match": "Codes match"
       },
       "failed": {
@@ -2352,9 +2409,9 @@
       "pairAll": {
         "title": "Connect to {{count}} computers",
         "intro": "A code shows here and on each computer in a moment.",
-        "check": "Check that every computer, or a paired phone that uses them, shows this code.",
+        "check": "Check that every computer, or a paired phone or desktop app that uses them, shows this code.",
         "each": "Or check each computer on its own",
-        "matched": "Codes match. Approve this computer on each of them, or on a paired phone that uses them.",
+        "matched": "Codes match. Approve this computer on each of them, or on a paired phone or desktop app that uses them.",
         "added_one": "Connected to {{count}} computer",
         "added_other": "Connected to {{count}} computers",
         "partial": "Connected to {{added}} of {{count}} computers",
@@ -2431,10 +2488,14 @@
       "noteGeneric": "Remote access settings, device pairing, and device management can only be changed on that computer.",
       "noteDaemon": "Remote access settings, device pairing, and device management can only be changed on {{host}} (for example with kettu pair).",
       "noteDaemonGeneric": "Remote access settings, device pairing, and device management can only be changed on that host (for example with kettu pair).",
+      "noteDaemonPairable": "You can add new devices to {{host}} right from here. Other remote access settings and removing other devices can only be changed on {{host}}.",
+      "noteDaemonPairableGeneric": "You can add new devices to this server right from here. Other remote access settings and removing other devices can only be changed on that host.",
       "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
       "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
       "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
+      "devicesNoteDaemonPairable": "You can pair new devices to {{host}} here. To remove other devices, use the kettu CLI on {{host}}.",
+      "devicesNoteDaemonPairableGeneric": "You can pair new devices to this server here. To remove other devices, use the kettu CLI on that host.",
       "emptyHint": "Pair new devices on {{host}}.",
       "emptyHintGeneric": "Pair new devices on that computer.",
       "emptyHintDaemon": "Run kettu pair on {{host}} to add a device.",
@@ -2567,8 +2628,11 @@
     },
     "pair": {
       "title": "Add device",
-      "scan": "Scan this code with Kettu on an iPhone, an iPad or an Android phone.",
-      "otherComputer": "On another computer, open Settings › Hosts › Add host and paste the link.",
+      "titleFor": "Add device to {{host}}",
+      "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
+      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Computers › Add computer.",
+      "shortCodeLabel": "8-character pairing code {{code}}",
+      "copyCode": "Copy code",
       "target": "Open with",
       "targets": {
         "app": "App",
@@ -2613,7 +2677,9 @@
       },
       "confirm": {
         "title": "Add this device?",
+        "titleFor": "Add this device to {{host}}?",
         "body": "Add it only if it is the one in your hand that just scanned the code: someone who photographs the code cannot connect unless you choose Add here. Rejecting it voids the code.",
+        "bodyFor": "Add it to {{host}} only if it is the device that just used the code: someone who photographs the code cannot connect unless you choose Add here. Rejecting it voids the code.",
         "justNow": "Just connected with this code",
         "again": "Added before; just connected with this code again",
         "name": "Name",
@@ -2718,7 +2784,8 @@
     "relay": {
       "keywords": "relay cloud anywhere internet region node latency speed account kettu self-hosted own server access key",
       "regions": "Official relay regions",
-      "regionsDescription": "Automatically connects to the main relay, the fastest regions for this computer, and regions preferred by paired devices.",
+      "regionsDescription": "For phones or other computers to reach this computer. Automatically connects to the main relay, the fastest regions here, and regions preferred by paired devices.",
+      "regionsDescription_web": "For phones or other computers to reach {{host}}. Automatically connects to the main relay, the fastest regions there, and regions preferred by paired devices.",
       "regionsNone": "Shown once signed in to the relay.",
       "regionMain": "Main relay",
       "region": "Region {{id}}",
@@ -2894,7 +2961,7 @@
       "title": "Add this device?",
       "body": "{{name}} wants to connect to this computer. It is signed in to your Kettu account; add it only if you are setting it up yourself.",
       "known": "Added before",
-      "check": "Check that the other computer shows the same code.",
+      "check": "Check that {{name}} shows the same code.",
       "reject": "Don’t add",
       "waiting": "Waiting for {{name}} to confirm the code…",
       "ended": {
@@ -3372,6 +3439,7 @@
     },
     "fields": {
       "alias": "Alias",
+      "aliasPlaceholder": "A-Z/0-9 start; . _ - (max {{max}})",
       "host": "Host / IP",
       "port": "Port",
       "username": "Username",
@@ -3384,6 +3452,15 @@
       "unboundCredential": "None (bind later)",
       "note": "Purpose note",
       "notePlaceholder": "e.g. Nginx reverse proxy"
+    },
+    "aliasError": {
+      "empty": "Enter a server alias. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
+      "nonAscii": "Server alias supports ASCII characters only (letters, digits, \".\", \"_\", \"-\"; no spaces or non-ASCII text, max {{max}} characters).",
+      "whitespace": "Server alias cannot contain spaces. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
+      "invalidChars": "Server alias contains unsupported characters. Use only ASCII letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
+      "invalidStart": "Server alias must start with an ASCII letter or digit (not \".\", \"_\", or \"-\").",
+      "tooLong": "Server alias cannot exceed {{max}} characters.",
+      "duplicate": "A server named “{{alias}}” already exists."
     },
     "dialog": {
       "addTitle": "Add SSH servers",

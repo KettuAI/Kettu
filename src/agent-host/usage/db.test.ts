@@ -545,3 +545,106 @@ describe('placeholder model overwrite and usage.db v5 migration', () => {
     }
   })
 })
+
+describe('UsageDb.summary drill-down filters', () => {
+  it('filters days, clock, models and projects by model, project list, and empty values', () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    const day0 = Date.parse('2026-12-01T00:00:00.000Z')
+    const day1 = Date.parse('2026-12-02T00:00:00.000Z')
+    const day2 = Date.parse('2026-12-03T00:00:00.000Z')
+    try {
+      db.write([
+        {
+          key: 'r1',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's1',
+          project: '/work/alpha',
+          model: 'claude-opus-4-6',
+          at: day0 + 2 * 3_600_000,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        {
+          key: 'r2',
+          source: 'kettu',
+          agentId: 'codex',
+          sessionId: 's2',
+          project: '/work/alpha-wt',
+          model: 'gpt-5.4',
+          at: day1 + 5 * 3_600_000,
+          input: 400,
+          output: 100,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        {
+          key: 'r3',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's3',
+          project: null,
+          model: '',
+          at: day1 + 9 * 3_600_000,
+          input: 300,
+          output: 50,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+
+      expect(db.projects().sort()).toEqual(['', '/work/alpha', '/work/alpha-wt'])
+
+      const sources = { 'claude-code': 'kettu', codex: 'kettu' } as const
+      const clock = { from: day0, to: day2, zones: [{ from: day0, offset: 0 }] }
+
+      const byModel = db.summary([day0, day1, day2], day0, day2, sources, clock, {
+        model: 'claude-opus-4-6',
+      })
+      expect(byModel.days).toHaveLength(1)
+      expect(byModel.days[0]).toMatchObject({ day: 0, agentId: 'claude-code', input: 1000 })
+      expect(byModel.clock).toHaveLength(1)
+      expect(byModel.clock[0]).toMatchObject({ hour: 2, agentId: 'claude-code', input: 1000 })
+      expect(byModel.models.map((m) => m.model)).toEqual(['claude-opus-4-6'])
+      expect(byModel.projects.map((p) => p.project)).toEqual(['/work/alpha'])
+
+      const byProjects = db.summary([day0, day1, day2], day0, day2, sources, clock, {
+        projects: ['/work/alpha', '/work/alpha-wt'],
+      })
+      expect(byProjects.days).toHaveLength(2)
+      expect(byProjects.models.map((m) => m.model).sort()).toEqual(['claude-opus-4-6', 'gpt-5.4'])
+
+      const byUnknownAndNoProject = db.summary([day0, day1, day2], day0, day2, sources, clock, {
+        model: '',
+        projects: [''],
+      })
+      expect(byUnknownAndNoProject.days).toHaveLength(1)
+      expect(byUnknownAndNoProject.days[0]).toMatchObject({ day: 1, input: 300 })
+      expect(byUnknownAndNoProject.clock[0]).toMatchObject({ hour: 9, input: 300 })
+      expect(byUnknownAndNoProject.projects).toHaveLength(1)
+      expect(byUnknownAndNoProject.projects[0]?.project).toBeNull()
+
+      const empty = db.summary([day0, day1, day2], day0, day2, sources, clock, {
+        projects: [],
+      })
+      expect(empty.days).toEqual([])
+      expect(empty.clock).toEqual([])
+      expect(empty.models).toEqual([])
+      expect(empty.projects).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+})

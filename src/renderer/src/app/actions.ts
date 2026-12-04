@@ -28,6 +28,11 @@ import {
   splitBrowserAnnotationsPrompt,
 } from '@renderer/features/session/composer/browser-annotations'
 import {
+  draftQuotes,
+  serializeComposerQuotes,
+  setDraftQuotes,
+} from '@renderer/features/session/composer/draft-quotes'
+import {
   attachmentContent,
   contentAttachments,
   dropAttachments,
@@ -422,6 +427,7 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   writeDraft(sessionId, parsedBrowser ? parsedBrowser.text : afterArtifacts)
   setDraftArtifactAttachments(sessionId, parsedArtifacts ? parsedArtifacts.artifacts : [])
   setDraftBrowserAnnotations(sessionId, parsedBrowser ? parsedBrowser.annotations : [])
+  setDraftQuotes(sessionId, [])
   resetAttachments(sessionId, draft)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
@@ -436,7 +442,10 @@ export async function retryTurn(sessionId: string, content: readonly UserContent
   const ids = new Set(contentAttachments(content).map((a) => a.id))
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
-    formatBrowserAnnotationsPrompt(readDraft(sessionId), draftBrowserAnnotations(sessionId)),
+    formatBrowserAnnotationsPrompt(
+      serializeComposerQuotes(readDraft(sessionId), draftQuotes(sessionId)),
+      draftBrowserAnnotations(sessionId),
+    ),
     draftArtifactAttachments(sessionId),
   )
   if (draftIsEmpty(sessionId) || composed.trim() !== promptText(content).trim()) return
@@ -444,6 +453,7 @@ export async function retryTurn(sessionId: string, content: readonly UserContent
   clearDraft(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
+  setDraftQuotes(sessionId, [])
   releaseResent(sessionId, content)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
@@ -677,6 +687,26 @@ export async function renameSession(sessionId: string, title: string | null): Pr
 }
 
 /**
+ * Regenerates a session's title with the host's configured lightweight model using its latest
+ * conversation context and the client's current UI language.
+ */
+export async function regenerateSessionTitle(sessionId: string): Promise<string | null> {
+  const store = useSessionsStore.getState()
+  if (store.regeneratingTitles[sessionId]) return null
+  store.setRegeneratingTitle(sessionId, true)
+  const language = i18n.language || undefined
+  try {
+    const result = await host('sessions.regenerateTitle', {
+      sessionId,
+      ...(language ? { language } : {}),
+    })
+    return result.title
+  } finally {
+    useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
+  }
+}
+
+/**
  * Deletes the session and its descendants. Its row leaves at once, and its view with it through
  * `followShownSession`; the host deletes it behind, and a failure brings it back.
  */
@@ -699,6 +729,7 @@ export async function deleteSession(
     clearDraft(id)
     setDraftArtifactAttachments(id, [])
     setDraftBrowserAnnotations(id, [])
+    setDraftQuotes(id, [])
     dropAttachments(id)
     closeSessionInSplit(id)
   }
@@ -711,6 +742,7 @@ export function sessionRemoved(sessionId: string): void {
   clearDraft(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
+  setDraftQuotes(sessionId, [])
   dropAttachments(sessionId)
   closeSessionInSplit(sessionId)
 }

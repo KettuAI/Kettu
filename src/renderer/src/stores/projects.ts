@@ -1,13 +1,14 @@
 import { create } from 'zustand'
-import type {
-  NoProject,
-  PinnedSessionSortMode,
-  Project,
-  ProjectAddRepositoryResult,
-  ProjectDeepScanResult,
-  ProjectIcon,
-  SessionSortMode,
-  SessionSummary,
+import {
+  PINNED_NO_PROJECT_KEY,
+  type NoProject,
+  type PinnedSessionSortMode,
+  type Project,
+  type ProjectAddRepositoryResult,
+  type ProjectDeepScanResult,
+  type ProjectIcon,
+  type SessionSortMode,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -125,6 +126,8 @@ interface ProjectsStore {
   remove(path: string): Promise<void>
   /** Puts a project just before another of its host's, or last with null, as its host keeps it. */
   move(path: string, before: string | null): Promise<void>
+  /** Saves the user's custom order for pinned projects and No project groups on the local host. */
+  setPinnedProjectOrder(order: readonly string[]): Promise<void>
   /** Updates how a project orders its sessions and tasks, optionally persisting a custom order. */
   setProjectSessionSort(
     path: string,
@@ -180,7 +183,78 @@ export interface PinnedFolder {
   pinnedAt: number
 }
 
-/** The pinned projects and No project groups of `hosts`, in the order they were pinned. */
+/** The stable sidebar key of a pinned folder: its project path, or its host's No project key. */
+export function pinnedFolderKey(folder: Pick<PinnedFolder, 'project' | 'hostId'>): string {
+  if (folder.project) return folder.project.path
+  return folder.hostId === null
+    ? PINNED_NO_PROJECT_KEY
+    : `${PINNED_NO_PROJECT_KEY}:${folder.hostId}`
+}
+
+/** Whether the local host supports reordering pinned projects and No project groups. */
+export function canReorderPinnedProjects(noProject: NoProject | undefined): boolean {
+  return noProject?.pinnedProjectOrder !== undefined
+}
+
+/** Saved custom order for pinned projects and No project groups, if any. */
+export function pinnedProjectOrder(
+  noProjects: Readonly<Record<string, NoProject>>,
+): readonly string[] | undefined {
+  const order = noProjects[noProjectKey(null)]?.pinnedProjectOrder
+  return order && order.length > 0 ? order : undefined
+}
+
+/**
+ * Computes the next persisted `pinnedProjectOrder` after moving the visible pinned folder at
+ * `from` to `to`, keeping any hidden entries (such as filtered hosts or an empty pinned No project
+ * group) in place relative to their neighbors.
+ */
+export function reorderPinnedProjectOrder(
+  currentOrder: readonly string[] | null | undefined,
+  visibleKeys: readonly string[],
+  from: number,
+  to: number,
+): string[] | null {
+  if (from === to || from < 0 || to < 0 || from >= visibleKeys.length || to >= visibleKeys.length) {
+    return null
+  }
+  const nextVisible = [...visibleKeys]
+  const [moved] = nextVisible.splice(from, 1)
+  if (!moved) return null
+  nextVisible.splice(to, 0, moved)
+
+  const base: string[] = []
+  const seen = new Set<string>()
+  for (const key of currentOrder ?? []) {
+    if (!seen.has(key)) {
+      seen.add(key)
+      base.push(key)
+    }
+  }
+  for (const key of visibleKeys) {
+    if (!seen.has(key)) {
+      seen.add(key)
+      base.push(key)
+    }
+  }
+
+  const rest = base.filter((key) => key !== moved)
+  const beforeKey = nextVisible[to + 1]
+  if (beforeKey !== undefined) {
+    const at = rest.indexOf(beforeKey)
+    rest.splice(at < 0 ? rest.length : at, 0, moved)
+  } else {
+    const afterKey = nextVisible[to - 1]
+    const at = afterKey !== undefined ? rest.indexOf(afterKey) : -1
+    rest.splice(at < 0 ? rest.length : at + 1, 0, moved)
+  }
+  return rest
+}
+
+/**
+ * The pinned projects and No project groups of `hosts`, in the user's custom pinned order once
+ * reordered (with newly pinned or unlisted folders after them, in the order they were pinned).
+ */
 export function pinnedFolders(
   projects: readonly Project[],
   noProjects: Readonly<Record<string, NoProject>>,
@@ -197,10 +271,23 @@ export function pinnedFolders(
     const pinnedAt = noProjects[noProjectKey(hostId)]?.pinnedAt
     if (pinnedAt != null) folders.push({ project: null, hostId, pinnedAt })
   }
-  return folders.sort(
-    (a, b) =>
-      a.pinnedAt - b.pinnedAt || (a.project?.path ?? '').localeCompare(b.project?.path ?? ''),
-  )
+  const order = pinnedProjectOrder(noProjects)
+  if (!order) {
+    return folders.sort(
+      (a, b) =>
+        a.pinnedAt - b.pinnedAt || (a.project?.path ?? '').localeCompare(b.project?.path ?? ''),
+    )
+  }
+  const rank = new Map<string, number>()
+  for (const [index, key] of order.entries()) {
+    if (!rank.has(key)) rank.set(key, index)
+  }
+  return folders.sort((a, b) => {
+    const rankA = rank.get(pinnedFolderKey(a)) ?? Number.POSITIVE_INFINITY
+    const rankB = rank.get(pinnedFolderKey(b)) ?? Number.POSITIVE_INFINITY
+    if (rankA !== rankB) return rankA - rankB
+    return a.pinnedAt - b.pinnedAt || (a.project?.path ?? '').localeCompare(b.project?.path ?? '')
+  })
 }
 
 /** Whether `hostId`'s No project group is pinned. */
@@ -348,6 +435,7 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     set((state) => ({
       projects: state.projects.map((p) => (p.path === archived.path ? archived : p)),
     }))
+    pruneRemotePinnedOrder(path)
     return archived
   },
   async unarchive(path) {
@@ -360,6 +448,7 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
   async remove(path) {
     await host('projects.remove', { path })
     set((state) => ({ projects: state.projects.filter((p) => p.path !== path) }))
+    pruneRemotePinnedOrder(path)
   },
   async move(path, before) {
     const moved = withProjectMoved(useProjectsStore.getState().projects, path, before)
@@ -373,6 +462,26 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
         void hostAt(hostId, 'projects.list', undefined)
           .then((projects) => useProjectsStore.getState().setAll(projects, hostId))
           .catch(() => {})
+      }
+      throw error
+    }
+  },
+  async setPinnedProjectOrder(order) {
+    const key = noProjectKey(null)
+    const prevAll = useProjectsStore.getState().noProjects
+    const prevEntry = prevAll[key] ?? { pinnedAt: null }
+    const nextOrder = [...order]
+    const nextEntry: NoProject = {
+      ...prevEntry,
+      pinnedProjectOrder: nextOrder.length > 0 ? nextOrder : null,
+    }
+    const optimistic = { ...prevAll, [key]: nextEntry }
+    set({ noProjects: optimistic })
+    try {
+      await hostAt(null, 'projects.setPinnedOrder', { order: nextOrder })
+    } catch (error) {
+      if (useProjectsStore.getState().noProjects === optimistic) {
+        set({ noProjects: prevAll })
       }
       throw error
     }
@@ -451,3 +560,14 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     }
   },
 }))
+
+/** Removes a remote project's entry from local `pinnedProjectOrder` when archived or removed. */
+function pruneRemotePinnedOrder(path: string): void {
+  if (hostOfPath(path) === null) return
+  const current = pinnedProjectOrder(useProjectsStore.getState().noProjects)
+  if (!current?.includes(path)) return
+  void useProjectsStore
+    .getState()
+    .setPinnedProjectOrder(current.filter((entry) => entry !== path))
+    .catch(() => {})
+}

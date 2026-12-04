@@ -9,9 +9,13 @@ const ipcListeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => un
 
 vi.mock('electron', () => ({
   app: {},
-  BrowserWindow: {
-    fromWebContents: (contents: object) => windows.get(contents) ?? {},
-    getAllWindows: () => [],
+  BrowserWindow: class {
+    static fromWebContents(contents: object) {
+      return windows.get(contents) ?? {}
+    }
+    static getAllWindows() {
+      return []
+    }
   },
   clipboard: {
     read: vi.fn(async () => []),
@@ -36,9 +40,19 @@ vi.mock('electron', () => ({
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
 vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5173')
 
-const { browserTabId, isTrusted, mayUse, registerTrayIpc, whenSettled } = await import('./ipc')
+const {
+  browserDevToolsMode,
+  browserFindOptions,
+  browserFindText,
+  browserTabId,
+  isTrusted,
+  mayUse,
+  notificationSoundPresetArg,
+  registerTrayIpc,
+  whenSettled,
+} = await import('./ipc')
 const { watchSubframes } = await import('./subframes')
-const { markOverlay, markPanel } = await import('./window')
+const { createDevToolsWindow, markOverlay, markPanel } = await import('./window')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
 const GENUI = 'kettu-genui://0123456789abcdef0123456789abcdef/'
@@ -289,4 +303,68 @@ describe('browserTabId', () => {
       expect(() => browserTabId(value)).toThrow()
     },
   )
+})
+
+describe('browser find and DevTools IPC validation', () => {
+  it('validates browserFindText length and rejects NUL bytes or non-strings', () => {
+    expect(browserFindText('')).toBe('')
+    expect(browserFindText('hello world')).toBe('hello world')
+    expect(browserFindText('a'.repeat(1_000))).toHaveLength(1_000)
+
+    for (const bad of [null, undefined, 42, {}, 'a'.repeat(1_001), 'bad\0query']) {
+      expect(() => browserFindText(bad)).toThrow()
+    }
+  })
+
+  it('validates browserFindOptions booleans and strips unknown keys', () => {
+    expect(browserFindOptions(undefined)).toBeUndefined()
+    expect(browserFindOptions({})).toEqual({})
+    expect(
+      browserFindOptions({ forward: false, findNext: true, matchCase: true, extra: 1 }),
+    ).toEqual({
+      forward: false,
+      findNext: true,
+      matchCase: true,
+    })
+
+    for (const bad of [
+      null,
+      [],
+      'true',
+      { forward: 'yes' },
+      { findNext: 1 },
+      { matchCase: null },
+    ]) {
+      expect(() => browserFindOptions(bad)).toThrow()
+    }
+  })
+
+  it('validates browserDevToolsMode against the closed/docked/detached allowlist', () => {
+    expect(browserDevToolsMode('closed')).toBe('closed')
+    expect(browserDevToolsMode('docked')).toBe('docked')
+    expect(browserDevToolsMode('detached')).toBe('detached')
+
+    for (const bad of [undefined, null, '', 'bottom', 'undocked', 1]) {
+      expect(() => browserDevToolsMode(bad)).toThrow()
+    }
+  })
+
+  it('refuses IPC channels from popped-out DevTools windows', () => {
+    const dtWindow = createDevToolsWindow('DevTools - Test')
+    const contents = new FakeContents()
+    windows.set(contents, dtWindow)
+    expect(mayUse(eventFrom(contents), 'settings:get')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'browser:set-devtools')).toBe(false)
+  })
+})
+
+describe('notificationSoundPresetArg', () => {
+  it('accepts built-in notification sound presets and rejects arbitrary values', () => {
+    for (const preset of ['none', 'glass', 'pop', 'tink', 'chime', 'basso'] as const) {
+      expect(notificationSoundPresetArg(preset)).toBe(preset)
+    }
+    for (const bad of [undefined, null, '', 'Glass', '../glass.wav', 'beep', 42, {}]) {
+      expect(() => notificationSoundPresetArg(bad)).toThrow()
+    }
+  })
 })

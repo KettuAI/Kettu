@@ -1,6 +1,11 @@
 import type { TFunction } from 'i18next'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_BOT_CHANNEL_CONFIG, type BotChannelView, type BotView } from '@shared/bots'
+import {
+  DEFAULT_BOT_CHANNEL_CONFIG,
+  type BotChannelView,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import {
   BOT_CHANNEL_RECONNECT_GRACE_MS,
   reconcileBotChannelGrace,
@@ -8,6 +13,7 @@ import {
 } from '@renderer/stores/bots'
 import { SEARCH_ACTIONS } from '../search/search-model'
 import { botSidebarIndicator, botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
+import { botRowLine } from './bot-row-line'
 
 function sampleBot(overrides: Partial<BotView> = {}): BotView {
   return {
@@ -379,5 +385,45 @@ describe('bot sidebar unread indicator and priority (#3473)', () => {
 
     // Calm idle state shows no indicator.
     expect(botSidebarIndicator(sampleBot())).toEqual({ kind: 'idle' })
+  })
+
+  it('prefers waitingTitle over the work session title on the Bot needs-you sidebar line (#3901)', () => {
+    const bot = sampleBot({ id: 'bot_1', status: 'needs_you', needsYouCount: 1 })
+    const waitingReq: BotRequest = {
+      id: 'req_1',
+      botId: 'bot_1',
+      source: { kind: 'main' },
+      title: 'Deploy checkout service',
+      waitingTitle: 'Approve production push',
+      prompt: 'Deploy',
+      targetHostId: null,
+      targetHostName: 'Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/repo/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      branch: null,
+      worktree: false,
+      dedupKey: null,
+      scope: { level: 'commands', web: true },
+      sessionId: 'work_1',
+      status: 'waiting_user',
+      summary: null,
+      error: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      startedAt: 1_000,
+      endedAt: null,
+      archivedAt: null,
+    }
+    expect(botRowLine(bot, [waitingReq])).toEqual({
+      kind: 'needs',
+      title: 'Approve production push',
+    })
+    expect(botRowLine(bot, [{ ...waitingReq, waitingTitle: null }])).toEqual({
+      kind: 'needs',
+      title: 'Deploy checkout service',
+    })
   })
 })

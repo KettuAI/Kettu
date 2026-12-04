@@ -12,6 +12,7 @@ import { addressText, copiedAddress, isLocalHost, normalizeAddress } from './add
 export function AddressField({
   url,
   onNavigate,
+  readOnly = false,
   className,
   autoFocus,
   ref,
@@ -19,6 +20,7 @@ export function AddressField({
 }: {
   url: string | null
   onNavigate: (url: string) => void
+  readOnly?: boolean
   className?: string
   autoFocus?: boolean
   ref?: Ref<HTMLInputElement>
@@ -55,6 +57,7 @@ export function AddressField({
       <PaneIcon icon={secure ? SquareLock02Icon : Globe02Icon} size={14} />
       <input
         ref={ref}
+        readOnly={readOnly}
         autoFocus={autoFocus}
         aria-label={t('address.label')}
         aria-invalid={invalid || undefined}
@@ -66,11 +69,12 @@ export function AddressField({
         autoCapitalize="off"
         spellCheck={false}
         onChange={(event) => {
+          if (readOnly) return
           setText(event.currentTarget.value)
           setInvalid(false)
         }}
         onFocus={(event) => {
-          setEditing(true)
+          if (!readOnly) setEditing(true)
           event.currentTarget.select()
         }}
         onBlur={(event) => {
@@ -89,6 +93,13 @@ export function AddressField({
           event.preventDefault()
         }}
         onKeyDown={(event) => {
+          if (readOnly) {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.currentTarget.blur()
+            }
+            return
+          }
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === 'Enter') {
             event.preventDefault()

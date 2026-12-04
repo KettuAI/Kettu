@@ -10,6 +10,8 @@ import {
 } from 'react'
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import { useToastFloor } from '@renderer/components/ui/toast'
+import { usePane } from '@renderer/features/split/pane-context'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { QueueStack } from './queue-stack'
 import { SessionLiveDock } from './session-live-dock'
@@ -45,9 +47,11 @@ type TrayProps = {
 export function ComposerTray(props: TrayProps) {
   const { state } = props
   const session = props.alone ? null : props.session
+  const focused = usePane()?.focused ?? true
   const root = useRef<HTMLDivElement>(null)
   const stack = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState<TrayKind | null>(null)
+  useToastFloor('tray', stack, open !== null && focused)
   // The tray's height at rest while one kind is open, so the input stays where it was.
   const [restHeight, setRestHeight] = useState<number | null>(null)
   const [listMax, setListMax] = useState<number | null>(null)
@@ -94,7 +98,8 @@ export function ComposerTray(props: TrayProps) {
       ?.querySelector<HTMLElement>('[data-tray-collapse]')
       ?.focus({ preventScroll: true })
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target && root.current?.contains(event.target as Node)) return
+      const target = event.target as Element | null
+      if (target && (root.current?.contains(target) || target.closest('.kettu-toasts'))) return
       // A click elsewhere leaves the focus where it lands.
       setOpen(null)
       setRestHeight(null)

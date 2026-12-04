@@ -9,6 +9,7 @@ import {
   TextSelectionIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -84,6 +85,10 @@ export function TerminalView({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchInit, setSearchInit] = useState({ query: '', seq: 0 })
   const stopped = terminal.stale
+  const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? null
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(terminalSessionId ? s.byId[terminalSessionId] : undefined),
+  )
   const ask = useAsk()
   const ctrlCopyPaste = useSettingsStore((s) => s.settings.terminal.ctrlCopyPaste)
 
@@ -182,6 +187,7 @@ export function TerminalView({
       delete screen.dataset.typing
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('.kp-tsearch')) return
       if (
         e.metaKey ||
         e.ctrlKey ||
@@ -276,11 +282,16 @@ export function TerminalView({
   useEffect(
     () =>
       onAppEvent((event) => {
-        if (!instance || !focused) return
-        if (event.kind === 'ask-selection') askAboutSelection(instance)
-        else if (event.kind === 'find-in-terminal') openSearch(instance)
+        if (!instance) return
+        if (event.kind === 'ask-selection') {
+          if (focused && !readOnly) askAboutSelection(instance)
+        } else if (event.kind === 'find-in-terminal') {
+          if (event.terminalId ? event.terminalId === terminal.id : focused) {
+            openSearch(instance)
+          }
+        }
       }),
-    [instance, focused, openSearch],
+    [instance, focused, readOnly, openSearch, terminal.id],
   )
 
   const exited = terminal.exitCode !== null
@@ -289,7 +300,7 @@ export function TerminalView({
     <>
       <ContextMenu>
         <ContextMenuTrigger
-          render={<div ref={screenRef} className="kp-tscreen" data-terminal="" />}
+          render={<div ref={screenRef} className="kp-tscreen" data-terminal={terminal.id} />}
         >
           <div ref={container} className="kp-tscreen__xterm" />
           {searchOpen && instance && (
@@ -300,7 +311,7 @@ export function TerminalView({
               onClose={() => setSearchOpen(false)}
             />
           )}
-          {selection && instance && (
+          {!readOnly && selection && instance && (
             <button
               type="button"
               className="kp-ask"
@@ -323,11 +334,15 @@ export function TerminalView({
             {t('common:actions.copy')}
             <ContextMenuShortcut>{terminalCopyShortcut(isMac, ctrlCopyPaste)}</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => instance && void pasteClipboard(instance)}>
-            <PaneIcon icon={ClipboardIcon} size={16} />
-            {t('view.paste')}
-            <ContextMenuShortcut>{terminalPasteShortcut(isMac, ctrlCopyPaste)}</ContextMenuShortcut>
-          </ContextMenuItem>
+          {!readOnly && (
+            <ContextMenuItem onClick={() => instance && void pasteClipboard(instance)}>
+              <PaneIcon icon={ClipboardIcon} size={16} />
+              {t('view.paste')}
+              <ContextMenuShortcut>
+                {terminalPasteShortcut(isMac, ctrlCopyPaste)}
+              </ContextMenuShortcut>
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onClick={() => openSearch(instance)}>
             <PaneIcon icon={Search01Icon} size={16} />
             {t('view.find')}
@@ -337,19 +352,23 @@ export function TerminalView({
             <PaneIcon icon={TextSelectionIcon} size={16} />
             {t('view.selectAll')}
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => instance?.term.clear()}>
-            <PaneIcon icon={Eraser01Icon} size={16} />
-            {t('view.clear')}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={!instance?.term.hasSelection()}
-            onClick={() => instance && askAboutSelection(instance)}
-          >
-            <PaneIcon icon={BubbleChatIcon} size={16} />
-            {ask.label}
-            <ContextMenuShortcut>{formatShortcut('Mod+L')}</ContextMenuShortcut>
-          </ContextMenuItem>
+          {!readOnly && (
+            <>
+              <ContextMenuItem onClick={() => instance?.term.clear()}>
+                <PaneIcon icon={Eraser01Icon} size={16} />
+                {t('view.clear')}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                disabled={!instance?.term.hasSelection()}
+                onClick={() => instance && askAboutSelection(instance)}
+              >
+                <PaneIcon icon={BubbleChatIcon} size={16} />
+                {ask.label}
+                <ContextMenuShortcut>{formatShortcut('Mod+L')}</ContextMenuShortcut>
+              </ContextMenuItem>
+            </>
+          )}
         </ContextMenuContent>
       </ContextMenu>
       {(exited || stopped) && (
@@ -357,16 +376,18 @@ export function TerminalView({
           <span className="min-w-0 flex-1 truncate">
             {stopped ? t('view.stopped') : t('view.exited', { code: terminal.exitCode })}
           </span>
-          <button
-            type="button"
-            className="kp-btn kp-btn--sm"
-            onClick={() =>
-              stopped ? void replaceStale(terminal.id) : void restartTerminal(terminal.id)
-            }
-          >
-            <PaneIcon icon={ReloadIcon} size={13} />
-            {t('view.restart')}
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              className="kp-btn kp-btn--sm"
+              onClick={() =>
+                stopped ? void replaceStale(terminal.id) : void restartTerminal(terminal.id)
+              }
+            >
+              <PaneIcon icon={ReloadIcon} size={13} />
+              {t('view.restart')}
+            </button>
+          )}
         </div>
       )}
     </>

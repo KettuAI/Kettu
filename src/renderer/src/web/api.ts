@@ -6,9 +6,11 @@
 import {
   ATTENTION_SETTING,
   attentionNotice,
+  attentionSoundScenario,
   pushedAttention,
   type AttentionNotice,
 } from '@shared/attention'
+import { resolveNotificationSound } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
@@ -40,9 +42,15 @@ import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
 import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
-import { relayUrl } from './hosted/config'
+import { HOSTED, accountUrl, relayUrl } from './hosted/config'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+} from '@shared/remote/short-pairing'
 import { downloadFile, mediaRequest, saveMedia, type SaveProgress } from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
+import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
@@ -305,21 +313,31 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     void syncWebDiagnostics(status)
   })
   adminEvent('attention', ({ attention }) => {
-    noteTabAttention(attention, { settings: () => settings.current(), inFront })
+    const currentSettings = settings.current()
+    const isPushed =
+      document.visibilityState === 'hidden' &&
+      context.push?.active === true &&
+      pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
+    noteTabAttention(attention, { settings: () => currentSettings, inFront })
     notifyAttention(attention, {
       notifications: browserNotifications(),
-      settings: () => settings.current(),
+      settings: () => currentSettings,
       inFront,
       open,
       // The host pushes a page out of view what it pushes any device.
-      pushed: (attention) =>
-        document.visibilityState === 'hidden' &&
-        context.push?.active === true &&
-        pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null,
+      pushed: () => isPushed,
     })
+    if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
+      const preset = resolveNotificationSound(
+        currentSettings.notifications,
+        attentionSoundScenario(attention),
+        { focused: inFront() },
+      )
+      if (preset) void playWebNotificationSound(preset)
+    }
     // In front, a session's turn shows in the page in place of the browser's notification.
     const notice = inFront() ? attentionNotice(attention) : null
-    if (notice && settings.current().notifications[ATTENTION_SETTING[notice.kind]]) {
+    if (notice && currentSettings.notifications[ATTENTION_SETTING[notice.kind]]) {
       for (const listener of notices) listener(notice)
     }
   })
@@ -463,6 +481,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
       answerPairing: (codeId, add, name) =>
         done(admin('remote.answerPairing', { codeId, add, name })),
+      createShortCode: (link, expiresAt) =>
+        HOSTED
+          ? createShortPairingCode({ base: accountUrl, link, expiresAt })
+          : Promise.resolve(null),
+      redeemShortCode: (code) =>
+        HOSTED
+          ? redeemShortPairingCode({ base: accountUrl, code })
+          : Promise.resolve({ ok: false, reason: 'unreachable' }),
+      revokeShortCode: (code) =>
+        HOSTED ? revokeShortPairingCode({ base: accountUrl, code }) : Promise.resolve(),
       pendingDiscovery: () => admin('remote.pendingDiscovery'),
       answerDiscovery: (requestId, add, name) =>
         admin('remote.answerDiscovery', { requestId, add, name }),
@@ -597,6 +625,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), name)
         return true
       },
+      exportUsage: async (name, format, content) => {
+        const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
+        downloadFile(new Blob([content], { type: mime }), `${safeName(name, 'usage')}.${format}`)
+        return true
+      },
     },
     // Paired devices can see debug mode and restart normally, but never turn debug mode on.
     debug: {
@@ -671,6 +704,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (shown) void context.push?.sync()
         return shown
       },
+      previewSound: (sound) => playWebNotificationSound(sound),
     },
     // A browser has no notch island: its switch shows only in the macOS app.
     island: {
@@ -722,6 +756,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       openExternal: () => unsupported('show the browser'),
       setPageSize: () => unsupported('show the browser'),
       setAnnotate: async () => false,
+      find: async () => 0,
+      stopFind: async () => {},
+      focusPage: async () => {},
+      setDevTools: async () => 'closed',
+      setDevToolsBounds: async () => {},
+      consoleErrors: async () => [],
+      clearConsoleErrors: async () => {},
       freeze: async () => null,
       capture: async () => null,
       thaw: async () => {},
@@ -741,6 +782,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onState: never,
       onOpened: never,
       onAnnotated: never,
+      onFindResult: never,
+      onConsoleErrors: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {

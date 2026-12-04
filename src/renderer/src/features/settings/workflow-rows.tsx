@@ -26,7 +26,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Skeleton } from '@renderer/components/ui/skeleton'
 import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { errorMessage } from '@renderer/lib/host'
@@ -34,8 +33,8 @@ import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agen
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { workflowsKey, useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
-import { ControlError, SelectFace, SetButton, SettingSelect, SettingSwitch } from './controls'
-import { ItemLine, RowLine, RowText, Thing } from './rows'
+import { ControlError, SelectFace, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
+import { ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
@@ -58,11 +57,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   const stepAgents = useAgentsStore(
     useShallow((s) =>
       menuAgents(s.order, s.byId).filter(
-        (agent) =>
-          !agent.uninstalled &&
-          agent.id !== 'fake-agent' &&
-          canRunWorkflowSteps(agent.id) &&
-          agent.kettuServer?.runs !== false,
+        (agent) => !agent.uninstalled && agent.id !== 'fake-agent' && canRunWorkflowSteps(agent.id),
       ),
     ),
   )
@@ -233,7 +228,7 @@ export function SuggestSwitch() {
   useEffect(() => {
     void useWorkflowsStore.getState().load(hostId)
   }, [hostId])
-  if (suggest === null) return <Skeleton className="h-5 w-9 rounded-md" />
+  if (suggest === null) return <Skel shape="switch" />
   return (
     <>
       <ControlError error={error} />
@@ -328,12 +323,7 @@ export function ResetAuto() {
 }
 
 export function AgentsLoading() {
-  return (
-    <div className="ui-sg-row" aria-hidden>
-      <Skeleton className="h-6 w-48 rounded-md" />
-      <Skeleton className="h-5 w-9 rounded-md" />
-    </div>
-  )
+  return <PendingItemRow nameWidth={132} detailWidth={196} control={<Skel shape="switch" />} />
 }
 
 export function ReadFailed({ error }: { error: string }) {

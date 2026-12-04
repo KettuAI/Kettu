@@ -10,13 +10,16 @@ import {
   readDraftArtifacts,
   readDraftComments,
   readDraftDelegateTarget,
+  readDraftQuotes,
   writeDraft,
   writeDraftArtifacts,
   writeDraftComments,
   writeDraftDelegateTarget,
+  writeDraftQuotes,
   type AttachedArtifact,
   type DelegateTarget,
   type DraftComment,
+  type DraftQuote,
 } from './drafts'
 
 const store = new Map<string, string>()
@@ -192,5 +195,73 @@ describe('a Bot empty composer draft (#3221)', () => {
     clearDraft(botDraft)
     expect(readDraft(botDraft)).toBe('')
     expect(draftIds()).not.toContain(botDraft)
+  })
+})
+
+describe('draft line-break normalization (#3887)', () => {
+  it('normalizes CRLF and CR line breaks when reading stored drafts or writing new text', () => {
+    store.set(
+      'draft:s1',
+      JSON.stringify({ text: 'first\r\nsecond\rthird\nfourth', attachments: [] }),
+    )
+    expect(readDraft('s1')).toBe('first\nsecond\nthird\nfourth')
+
+    expect(parseDraft('legacy\r\nplain\rtext').text).toBe('legacy\nplain\ntext')
+
+    writeDraft('s2', 'alpha\r\nbeta\r\n')
+    expect(readDraft('s2')).toBe('alpha\nbeta\n')
+    flushDraft('s2')
+    const saved = JSON.parse(store.get('draft:s2')!) as { text: string }
+    expect(saved.text).toBe('alpha\nbeta\n')
+  })
+})
+
+describe('a draft with inline quotes (#3558)', () => {
+  const quote = (id: string, text = 'Quoted passage'): DraftQuote => ({
+    id,
+    text,
+    entryId: 'entry-2',
+    start: 4,
+    end: 18,
+    turnNumber: 2,
+  })
+
+  it('persists referenced inline quotes with the draft text and prunes unreferenced ones on flush', () => {
+    writeDraft('s1', '[[quote:q1]] please update this')
+    writeDraftQuotes('s1', [quote('q1', 'Keep last hit rate'), quote('q2', 'Removed quote')])
+    flushDraft('s1')
+
+    const saved = JSON.parse(store.get('draft:s1')!) as { quotes: DraftQuote[] }
+    expect(saved.quotes).toEqual([quote('q1', 'Keep last hit rate')])
+    expect(readDraftQuotes('s1')).toEqual([quote('q1', 'Keep last hit rate')])
+  })
+
+  it('reads older drafts without quotes as empty and filters malformed or duplicate entries', () => {
+    expect(parseDraft(JSON.stringify({ text: 'hi', attachments: [] })).quotes).toEqual([])
+    expect(parseDraft('plain text').quotes).toEqual([])
+
+    const raw = JSON.stringify({
+      text: '[[quote:q1]]',
+      attachments: [],
+      quotes: [
+        quote('q1', 'Valid'),
+        quote('q1', 'Duplicate id'),
+        { id: 'bad id!', text: 'Invalid id chars' },
+        { id: 'q3', text: '   ' },
+        { id: 'q4', text: 'Bad turn', turnNumber: 0 },
+        null,
+      ],
+    })
+    expect(parseDraft(raw).quotes).toEqual([quote('q1', 'Valid')])
+  })
+
+  it('removes the stored draft once text is emptied even if unreferenced quotes existed in memory', () => {
+    writeDraft('s1', '[[quote:q1]] ')
+    writeDraftQuotes('s1', [quote('q1')])
+    writeDraft('s1', '')
+    flushDraft('s1')
+
+    expect(store.has('draft:s1')).toBe(false)
+    expect(readDraftQuotes('s1')).toEqual([])
   })
 })

@@ -11,7 +11,7 @@ import {
   type CSSProperties,
   type Ref,
 } from 'react'
-import { history, redo, standardKeymap, undo } from '@codemirror/commands'
+import { history, redo, standardKeymap, undo, undoDepth } from '@codemirror/commands'
 import {
   Annotation,
   Compartment,
@@ -26,9 +26,16 @@ import { cjkWordKeymap } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
+import {
+  clampSelectionOffset,
+  composerInitialStateConfig,
+  composerInsertSuggestionSpec,
+  composerReplaceSpec,
+} from './editor-selection'
 import { markdownPreview } from './markdown-preview'
 import { insertComposerNewline, orderedListContinuationObserver } from './ordered-list'
 import { clampTriggerRect, type BoxRect } from './popover-position'
+import { undoQueuedRemoval } from '../queue-undo'
 
 export interface ComposerEditorHandle {
   /** Focuses the box with the editor's own selection, which a DOM focus would lose. */
@@ -93,12 +100,7 @@ function emptyBox(placeholder: string, suggestion: string | null): Extension {
 function takeSuggestion(view: EditorView): boolean {
   const suggestion = view.state.facet(suggestionOf)
   if (!suggestion || view.state.doc.length > 0) return false
-  view.dispatch({
-    changes: { from: 0, insert: suggestion },
-    selection: { anchor: suggestion.length },
-    scrollIntoView: true,
-    userEvent: 'input.complete',
-  })
+  view.dispatch(composerInsertSuggestionSpec(view.state, suggestion))
   return true
 }
 
@@ -301,11 +303,12 @@ export function ComposerEditor({
 
   useLayoutEffect(() => {
     const first = initial.current
+    const { doc, selection } = composerInitialStateConfig(first.initialText)
     const editor = new EditorView({
       parent: host.current!,
       state: EditorState.create({
-        doc: first.initialText,
-        selection: { anchor: first.initialText.length },
+        doc,
+        selection,
         extensions: [
           Prec.highest(
             EditorView.domEventHandlers({
@@ -345,7 +348,18 @@ export function ComposerEditor({
             // The composer sends or steers with these; where it does not, they type nothing.
             { key: 'Mod-Enter', run: () => true, shift: () => true },
             { key: 'Tab', run: takeSuggestion },
-            { key: 'Mod-z', run: undo, preventDefault: true },
+            {
+              key: 'Mod-z',
+              run: (view) => {
+                if (undo(view)) return true
+                // After removing the last queued item, focus returns to an empty composer; allow
+                // Mod+Z to undo the queued removal when the editor itself has no undo history.
+                return undoDepth(view.state) === 0 && view.state.doc.length === 0
+                  ? undoQueuedRemoval()
+                  : false
+              },
+              preventDefault: true,
+            },
             { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
             { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
             ...cjkWordKeymap,
@@ -424,12 +438,11 @@ export function ComposerEditor({
           userEvent: 'input.paste',
         })
       },
-      setText: (text, caret = text.length) => {
+      setText: (text, caret) => {
         const editor = view.current
         if (!editor) return
         editor.dispatch({
-          changes: { from: 0, to: editor.state.doc.length, insert: text },
-          selection: { anchor: caret },
+          ...composerReplaceSpec(editor.state, text, caret),
           annotations: fromBox.of(true),
           scrollIntoView: true,
         })
@@ -439,8 +452,9 @@ export function ComposerEditor({
       },
       chipElement: (pos) => {
         const editor = view.current
-        if (!editor) return null
-        const { node, offset } = editor.domAtPos(pos, 1)
+        if (!editor || !Number.isFinite(pos) || pos < 0 || pos > editor.state.doc.length)
+          return null
+        const { node, offset } = editor.domAtPos(Math.trunc(pos), 1)
         const at = node.childNodes[offset] ?? node
         const element = at instanceof HTMLElement ? at : at.parentElement
         return element?.closest<HTMLElement>('.cm-chip') ?? null
@@ -448,7 +462,7 @@ export function ComposerEditor({
       rectOf: (pos) => {
         const editor = view.current
         if (!editor) return null
-        const clamped = Math.max(0, Math.min(pos, editor.state.doc.length))
+        const clamped = clampSelectionOffset(pos, editor.state.doc.length)
         const coords = editor.coordsAtPos(clamped, 1)
         if (!coords) return null
         return clampTriggerRect(coords, editor.scrollDOM.getBoundingClientRect())

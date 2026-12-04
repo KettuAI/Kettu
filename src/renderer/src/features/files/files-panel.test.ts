@@ -18,9 +18,14 @@ const DICTIONARIES = {
   'zh-CN': { files: zhFiles, common: zhCommon },
 } as const
 
-const { localeRef, workspaceWidthRef, filesStateRef } = vi.hoisted(() => ({
+const { localeRef, workspaceWidthRef, filesStateRef, railCallbacks } = vi.hoisted(() => ({
   localeRef: { current: 'en' as LocaleId },
   workspaceWidthRef: { current: 800 },
+  railCallbacks: {
+    onToggleRail: null as (() => void) | null,
+    onSelectTab: null as (() => void) | null,
+    onOpenFile: null as (() => void) | null,
+  },
   filesStateRef: {
     byProject: {
       '/workspace': {
@@ -219,16 +224,30 @@ vi.mock('./file-review-dock', () => ({
 }))
 
 vi.mock('./file-tabbar', () => ({
-  FileTabBar: ({ railOpen, onToggleRail }: { railOpen: boolean; onToggleRail: () => void }) =>
-    createElement(
+  FileTabBar: ({
+    railOpen,
+    onToggleRail,
+    onSelectTab,
+  }: {
+    railOpen: boolean
+    onToggleRail: () => void
+    onSelectTab?: () => void
+  }) => {
+    railCallbacks.onToggleRail = onToggleRail
+    railCallbacks.onSelectTab = onSelectTab ?? null
+    return createElement(
       'div',
       { 'data-mock-tabbar': '', 'data-rail-open': String(railOpen) },
       createElement('button', { type: 'button', onClick: onToggleRail }, 'Toggle rail'),
-    ),
+    )
+  },
 }))
 
 vi.mock('./file-tree', () => ({
-  FileTree: () => createElement('div', { 'data-mock-file-tree': '' }),
+  FileTree: ({ onOpenFile }: { onOpenFile?: () => void }) => {
+    railCallbacks.onOpenFile = onOpenFile ?? null
+    return createElement('div', { 'data-mock-file-tree': '' })
+  },
 }))
 
 vi.mock('./multi-root-tree', () => ({
@@ -547,6 +566,11 @@ interface MountedWorkspace {
   doc: FakeDocument
   container: FakeDomNode
   dispatchKey(event: FakeKeyboardEvent): Promise<FakeKeyboardEvent>
+  resizeTo(width: number): Promise<void>
+  toggleRail(): Promise<void>
+  selectTab(): Promise<void>
+  openFileFromTree(file: OpenFile): Promise<void>
+  remount(width?: number): Promise<void>
   useViewStore: typeof import('@renderer/stores/view').useViewStore
   emitAppEvent: typeof import('@renderer/app/events').emitAppEvent
   cleanup(): Promise<void>
@@ -563,17 +587,29 @@ async function mountFilesWorkspace(options: {
   vi.resetModules()
   localeRef.current = options.locale ?? 'en'
   workspaceWidthRef.current = options.width ?? 800
+  railCallbacks.onToggleRail = null
+  railCallbacks.onSelectTab = null
+  railCallbacks.onOpenFile = null
   filesStateRef.open = options.openFile ? { '/workspace': [options.openFile] } : {}
 
   const doc = new FakeDocument()
   const captureListeners = new Map<string, Set<(event: FakeKeyboardEvent) => void>>()
   const bubbleListeners = new Map<string, Set<(event: FakeKeyboardEvent) => void>>()
+  const resizeCallbacks = new Set<() => void>()
   const storage = makeStorage()
 
   class FakeIFrame extends FakeElementBase {}
   class FakeResizeObserver {
-    observe(): void {}
-    disconnect(): void {}
+    private readonly cb: () => void
+    constructor(cb: () => void) {
+      this.cb = cb
+    }
+    observe(): void {
+      resizeCallbacks.add(this.cb)
+    }
+    disconnect(): void {
+      resizeCallbacks.delete(this.cb)
+    }
   }
 
   const fakeWindow = {
@@ -693,9 +729,9 @@ async function mountFilesWorkspace(options: {
 
   const container = doc.createElement('div')
   doc.body.appendChild(container)
-  const root: Root = createRoot(container as unknown as Element)
+  let currentRoot: Root = createRoot(container as unknown as Element)
   await act(async () => {
-    root.render(createElement(Harness))
+    currentRoot.render(createElement(Harness))
   })
 
   const dispatchKey = async (event: FakeKeyboardEvent): Promise<FakeKeyboardEvent> => {
@@ -713,15 +749,61 @@ async function mountFilesWorkspace(options: {
     return event
   }
 
+  const resizeTo = async (width: number): Promise<void> => {
+    workspaceWidthRef.current = width
+    await act(async () => {
+      for (const cb of [...resizeCallbacks]) cb()
+    })
+  }
+
+  const toggleRail = async (): Promise<void> => {
+    await act(async () => {
+      railCallbacks.onToggleRail?.()
+    })
+  }
+
+  const selectTab = async (): Promise<void> => {
+    await act(async () => {
+      railCallbacks.onSelectTab?.()
+    })
+  }
+
+  const openFileFromTree = async (file: OpenFile): Promise<void> => {
+    filesStateRef.open = { '/workspace': [file] }
+    await act(async () => {
+      useViewStore.setState({
+        sideDocs: { [panel]: [{ kind: 'file', id: file.path, preview: false }] },
+        sideFile: { [panel]: `file:${file.path}` },
+      })
+      railCallbacks.onOpenFile?.()
+    })
+  }
+
+  const remount = async (width?: number): Promise<void> => {
+    if (width !== undefined) workspaceWidthRef.current = width
+    await act(async () => {
+      currentRoot.unmount()
+    })
+    currentRoot = createRoot(container as unknown as Element)
+    await act(async () => {
+      currentRoot.render(createElement(Harness))
+    })
+  }
+
   return {
     doc,
     container,
     dispatchKey,
+    resizeTo,
+    toggleRail,
+    selectTab,
+    openFileFromTree,
+    remount,
     useViewStore,
     emitAppEvent,
     cleanup: async () => {
       await act(async () => {
-        root.unmount()
+        currentRoot.unmount()
       })
     },
   }
@@ -925,30 +1007,40 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
       const workspace = mounted.container.find((node) => classTokens(node).includes('kp-files-ws'))
       expect(workspace).not.toBeNull()
 
+      const tabBar = workspace!.find((node) => node.hasAttribute('data-mock-tabbar'))
+      expect(tabBar).not.toBeNull()
+      expect(tabBar!.parentNode).toBe(workspace)
+
       const stage = workspace!.find((node) => classTokens(node).includes('kp-files-ws__stage'))
       expect(stage).not.toBeNull()
+      expect(stage!.find((node) => node.hasAttribute('data-mock-tabbar'))).toBeNull()
 
-      // The direct wrapper around {stage} inside .kp-files-ws must allow shrinking below min-content.
-      const narrowWrapper = stage!.parentNode
-      expect(narrowWrapper).not.toBeNull()
-      expect(narrowWrapper!.parentNode).toBe(workspace)
-      expect(classTokens(narrowWrapper)).toEqual(
-        expect.arrayContaining(['relative', 'flex', 'min-h-0', 'min-w-0', 'flex-1']),
+      // FileTabBar sits full-width at the top of .kp-files-ws; stage and drawer share .kp-files-ws__body below it.
+      const body = stage!.parentNode
+      expect(body).not.toBeNull()
+      expect(body!.parentNode).toBe(workspace)
+      expect(classTokens(body)).toContain('kp-files-ws__body')
+      expect(workspace!.childNodes.indexOf(tabBar!)).toBeLessThan(
+        workspace!.childNodes.indexOf(body!),
       )
 
-      // Opening the narrow drawer keeps min-w-0 on both the stage wrapper and the rail browser box.
+      // Opening the narrow drawer mounts it inside .kp-files-ws__body so it never covers FileTabBar.
       const ctrlP = await mounted.dispatchKey(makeKeyEvent({ key: 'p', ctrlKey: true }))
       expect(ctrlP.defaultPrevented).toBe(true)
 
       const drawer = workspace!.find((node) => classTokens(node).includes('kp-rail--drawer'))
       expect(drawer).not.toBeNull()
-      expect(drawer!.parentNode).toBe(narrowWrapper)
+      expect(drawer!.parentNode).toBe(body)
 
       const treeNode = drawer!.find((node) => node.hasAttribute('data-mock-file-tree'))
       expect(treeNode).not.toBeNull()
       expect(classTokens(treeNode!.parentNode)).toEqual(
         expect.arrayContaining(['flex', 'min-h-0', 'min-w-0', 'flex-1', 'flex-col']),
       )
+
+      // Selecting a file tab in the full-width top bar dismisses the narrow drawer.
+      await mounted.selectTab()
+      expect(workspace!.find((node) => classTokens(node).includes('kp-rail--drawer'))).toBeNull()
     },
   )
 
@@ -959,8 +1051,15 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
       railOpen: true,
     })
 
+    const workspace = mounted.container.find((node) => classTokens(node).includes('kp-files-ws'))
+    const tabBar = workspace!.find((node) => node.hasAttribute('data-mock-tabbar'))
+    const body = workspace!.find((node) => classTokens(node).includes('kp-files-ws__body'))
+    expect(tabBar!.parentNode).toBe(workspace)
+    expect(body!.parentNode).toBe(workspace)
+
     const group = mounted.container.find((node) => node.hasAttribute('data-resizable-group'))
     expect(group).not.toBeNull()
+    expect(group!.parentNode).toBe(body)
     expect(classTokens(group)).toEqual(
       expect.arrayContaining(['h-full', 'min-h-0', 'min-w-0', 'flex-1']),
     )
@@ -971,22 +1070,45 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
     const railPanel = mounted.container.find(
       (node) => node.getAttribute('data-resizable-panel') === 'files-rail',
     )
+    expect(stagePanel!.find((node) => node.hasAttribute('data-mock-tabbar'))).toBeNull()
     expect(classTokens(stagePanel)).toContain('min-w-0')
     expect(classTokens(railPanel)).toContain('min-w-0')
+
+    // Selecting a tab in wide mode must not collapse the docked rail, and FileTabBar stays full-width
+    // at the top of .kp-files-ws whether the rail is expanded or collapsed.
+    await mounted.selectTab()
+    expect(
+      mounted.container.find((node) => node.getAttribute('data-resizable-panel') === 'files-rail'),
+    ).not.toBeNull()
+    await mounted.toggleRail()
+    expect(
+      mounted.container.find((node) => node.getAttribute('data-resizable-panel') === 'files-rail'),
+    ).toBeNull()
+    expect(workspace!.find((node) => node.hasAttribute('data-mock-tabbar'))!.parentNode).toBe(
+      workspace,
+    )
   })
 
   it('keeps workspace overflow clipped and header/tab containers shrinkable in affect.css', () => {
     const cssPath = resolve(process.cwd(), 'src/renderer/src/styles/affect.css')
     const css = readFileSync(cssPath, 'utf8')
 
-    // .kp-files-ws must use overflow: clip so scrollIntoView on file tabs cannot scroll the pane.
+    // .kp-files-ws stacks FileTabBar above .kp-files-ws__body and uses overflow: clip so
+    // scrollIntoView on file tabs cannot scroll the pane.
     const wsRule = cssRuleBody(css, '.kp-files-ws')
+    expect(wsRule).toMatch(/\bflex-direction:\s*column\b/)
     expect(wsRule).toMatch(/\bmin-width:\s*0\b/)
     expect(wsRule).toMatch(/\boverflow:\s*clip\b/)
     expect(wsRule).not.toMatch(/\boverflow:\s*hidden\b/)
 
-    // Every flex ancestor along the stage, tab bar, file header, and document body must shrink.
+    const wsBodyRule = cssRuleBody(css, '.kp-files-ws__body')
+    expect(wsBodyRule).toMatch(/\bposition:\s*relative\b/)
+    expect(wsBodyRule).toMatch(/\bmin-width:\s*0\b/)
+    expect(wsBodyRule).toMatch(/\boverflow:\s*clip\b/)
+
+    // Every flex ancestor along the body, stage, tab bar, file header, and document body must shrink.
     for (const selector of [
+      '.kp-files-ws__body',
       '.kp-files-ws__stage',
       '.kp-files-ws__doc',
       '.kp-ftabs',
@@ -1006,5 +1128,150 @@ describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
     expect(cssRuleBody(css, '.kp-ftabs__strip')).toMatch(/\boverflow-x:\s*auto\b/)
     expect(cssRuleBody(css, '.kp-ftabs__tools')).toMatch(/\bflex:\s*none\b/)
     expect(cssRuleBody(css, '.kp-ctx__tools')).toMatch(/\bflex:\s*none\b/)
+
+    // Narrow drawer docks flush below FileTabBar inside .kp-files-ws__body, left/right .kp-ctx bars
+    // align at 32px with matching hairline borders, and the pressed rail toggle uses theme tokens.
+    const drawerRule = cssRuleBody(css, '.kp-rail--drawer')
+    expect(drawerRule).toMatch(/\bposition:\s*absolute\b/)
+    expect(drawerRule).toMatch(/\btop:\s*0\b/)
+
+    const ctxRule = cssRuleBody(css, '.kp-ctx')
+    expect(ctxRule).toMatch(/\bheight:\s*32px\b/)
+    expect(ctxRule).toMatch(/\bborder-bottom:\s*var\(--hairline\)\s+solid\s+var\(--border-subtle\)/)
+
+    const pressedToolRule = cssRuleBody(css, ".kp-ftabs__tools .kp-tool[aria-pressed='true']")
+    expect(pressedToolRule).toMatch(/\bbackground:\s*var\(--bg-selected\)/)
+    expect(pressedToolRule).toMatch(/\bcolor:\s*var\(--text-primary\)/)
+  })
+})
+
+describe('FilesPanel right rail visibility across width transitions', () => {
+  let mounted: MountedWorkspace | null = null
+
+  const markdownFile = makeOpenFile('README.md', {
+    kind: 'text',
+    path: 'README.md',
+    size: 64,
+    text: '# Reading width test',
+    version: 'v1',
+    editable: true,
+  })
+
+  const railState = (workspace: MountedWorkspace) => ({
+    tabBarRailOpen:
+      workspace.container
+        .find((node) => node.hasAttribute('data-mock-tabbar'))
+        ?.getAttribute('data-rail-open') === 'true',
+    dockedRail: workspace.container.find(
+      (node) => node.getAttribute('data-resizable-panel') === 'files-rail',
+    ),
+    drawerRail: workspace.container.find((node) => classTokens(node).includes('kp-rail--drawer')),
+  })
+
+  afterEach(async () => {
+    if (mounted) {
+      await mounted.cleanup()
+      mounted = null
+    }
+  })
+
+  it('keeps the rail collapsed when widening or maximizing with an open file, and remembers explicit toggles', async () => {
+    mounted = await mountFilesWorkspace({
+      platform: 'darwin',
+      width: 480,
+      openFile: markdownFile,
+    })
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+
+    // Widening past 600px (drag resize or maximize) must not auto-open the rail.
+    await mounted.resizeTo(720)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+
+    // Explicit toggle expands the docked rail and persists across remounts in wide mode.
+    await mounted.toggleRail()
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    await mounted.remount(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    // Ignoring 0px layout width (hidden pane) preserves the explicit wide preference.
+    await mounted.resizeTo(0)
+    await mounted.resizeTo(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+  })
+
+  it('promotes an open narrow drawer into a docked wide rail and collapses it when narrowing back', async () => {
+    mounted = await mountFilesWorkspace({
+      platform: 'darwin',
+      width: 480,
+      openFile: markdownFile,
+    })
+
+    // Open narrow drawer explicitly, then widen past 600px -> transitions smoothly to docked rail.
+    await mounted.toggleRail()
+    expect(railState(mounted).drawerRail).not.toBeNull()
+
+    await mounted.resizeTo(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+    expect(railState(mounted).drawerRail).toBeNull()
+
+    // Narrowing back below 600px collapses the drawer so it does not cover the open file.
+    await mounted.resizeTo(480)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+
+    // Widening again from the closed narrow drawer keeps reading width instead of re-opening.
+    await mounted.resizeTo(720)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
+  })
+
+  it('keeps empty-state wide rail default while respecting manual narrow drawer close and wide tree opens', async () => {
+    // 1. Empty workspace in narrow mode opens the rail when widened unless explicitly closed.
+    mounted = await mountFilesWorkspace({ platform: 'darwin', width: 480 })
+    expect(railState(mounted).tabBarRailOpen).toBe(false)
+
+    await mounted.resizeTo(720)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    // Opening a file directly from the docked wide rail keeps it open for continued browsing.
+    await mounted.openFileFromTree(markdownFile)
+    expect(railState(mounted).tabBarRailOpen).toBe(true)
+    expect(railState(mounted).dockedRail).not.toBeNull()
+
+    await mounted.cleanup()
+
+    // 2. Manually closing the narrow drawer syncs preference so widening does not re-open it.
+    mounted = await mountFilesWorkspace({ platform: 'darwin', width: 480 })
+    await mounted.toggleRail()
+    expect(railState(mounted).drawerRail).not.toBeNull()
+    await mounted.toggleRail()
+    expect(railState(mounted).drawerRail).toBeNull()
+
+    await mounted.resizeTo(720)
+    expect(railState(mounted)).toMatchObject({
+      tabBarRailOpen: false,
+      dockedRail: null,
+      drawerRail: null,
+    })
   })
 })

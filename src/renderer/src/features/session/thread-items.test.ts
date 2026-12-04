@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { MemoryAction, MemoryLayer, MemoryWriteStatus } from '@shared/memory'
-import type { MemoryWriteEntry, StopReason, ThreadEntry, ThreadState } from '@shared/thread'
+import type {
+  MemoryWriteEntry,
+  StopReason,
+  ThreadEntry,
+  ThreadState,
+  ToolEntry,
+} from '@shared/thread'
 import { completedTurnDuration } from './entries/turn-end'
 import {
   buildItems,
+  estimateOf,
+  findItemForEntry,
   shareSignatureSlot,
   signatureOf,
   withoutHidden,
@@ -18,7 +26,7 @@ function agent(id: string, markdown = 'Reply'): ThreadEntry {
   return { kind: 'agent', id, markdown, attachments: [], streaming: false, at: 1_000 }
 }
 
-function tool(id: string): ThreadEntry {
+function tool(id: string): ToolEntry {
   return {
     kind: 'tool',
     id,
@@ -69,10 +77,10 @@ function threadOf(entries: ThreadEntry[]): ThreadState {
   }
 }
 
-function itemsFor(entries: ThreadEntry[], live = false): Item[] {
+function itemsFor(entries: ThreadEntry[], live = false, autoCollapseAfterTurn = false): Item[] {
   const thread = threadOf(entries)
   const { order, signature } = withoutHidden(thread.order, signatureOf(thread))
-  return buildItems(order, signature, live)
+  return buildItems(order, signature, live, autoCollapseAfterTurn)
 }
 
 describe('signatureOf turn_end classification', () => {
@@ -418,6 +426,195 @@ describe('memory entry classification and run grouping (#3163)', () => {
         latest: true,
         toolIds: [],
       },
+    ])
+  })
+})
+
+describe('auto-collapse completed turns (#3811)', () => {
+  function thought(id: string, durationMs = 4_000): ThreadEntry {
+    return { kind: 'thought', id, markdown: 'Thinking...', streaming: false, durationMs }
+  }
+
+  function readTool(id: string, path: string): ThreadEntry {
+    return {
+      kind: 'tool',
+      id,
+      title: `Read ${path}`,
+      toolKind: 'read',
+      status: 'completed',
+      content: [],
+      locations: [{ path }],
+      permission: null,
+      permissionResult: null,
+    }
+  }
+
+  function answeredTool(id: string): ThreadEntry {
+    return {
+      ...tool(id),
+      permissionResult: { optionId: 'allow', kind: 'allow_once', name: 'Allow once' },
+    }
+  }
+
+  function waitingTool(id: string): ThreadEntry {
+    return {
+      ...tool(id),
+      status: 'pending',
+      permission: {
+        requestId: `req-${id}`,
+        options: [{ id: 'allow', kind: 'allow_once', name: 'Allow once' }],
+      },
+    }
+  }
+
+  function compaction(id: string): ThreadEntry {
+    return { kind: 'compaction', id, status: 'completed', summary: 'Compacted earlier messages.' }
+  }
+
+  it('collapses all intermediate runs, thoughts, and narration into one turn_steps bar above the final reply', () => {
+    const entries: ThreadEntry[] = [
+      user('u1'),
+      thought('h1'),
+      readTool('t1', '/repo/a.ts'),
+      agent('a1', 'Checking the implementation...'),
+      tool('t2'),
+      answeredTool('t3'),
+      compaction('p1'),
+      tool('t4'),
+      agent('a2', 'Final answer.'),
+      turnEnd('e1', 18_000),
+    ]
+    const items = itemsFor(entries, false, true)
+    expect(items).toEqual([
+      { key: 'u1', type: 'entry', id: 'u1', turnStart: true, char: 'u', endId: undefined },
+      {
+        key: 'turn_steps:h1',
+        type: 'turn_steps',
+        ids: ['h1', 't1', 'a1', 't2', 't3', 'p1', 't4'],
+        items: [
+          { key: 'run:h1', type: 'run', ids: ['h1', 't1'], signature: 'hg' },
+          { key: 'a1', type: 'entry', id: 'a1', char: 'a' },
+          { key: 'run:t2', type: 'run', ids: ['t2'], signature: 't' },
+          { key: 't3', type: 'entry', id: 't3', char: 'r' },
+          { key: 'p1', type: 'entry', id: 'p1', char: 'p' },
+          { key: 'run:t4', type: 'run', ids: ['t4'], signature: 't' },
+        ],
+        endId: 'e1',
+      },
+      { key: 'a2', type: 'entry', id: 'a2', turnStart: false, char: 'a', endId: undefined },
+      {
+        key: 'reply:u1',
+        type: 'reply',
+        agentIds: ['a2'],
+        endId: 'e1',
+        latest: true,
+        toolIds: ['t1', 't2', 't3', 't4'],
+      },
+    ])
+
+    // Search/reveal locates nested entries inside the collapsed turn_steps item.
+    expect(findItemForEntry(items, 'h1')).toBe(1)
+    expect(findItemForEntry(items, 'a1')).toBe(1)
+    expect(findItemForEntry(items, 't3')).toBe(1)
+    expect(findItemForEntry(items, 'turn_steps:h1')).toBe(1)
+    expect(estimateOf(items[1]!, threadOf(entries).byId)).toBe(32)
+  })
+
+  it('keeps an actively running turn uncollapsed while still collapsing earlier completed turns', () => {
+    const entries: ThreadEntry[] = [
+      user('u1'),
+      thought('h1'),
+      tool('t1'),
+      agent('a1', 'First reply'),
+      turnEnd('e1', 12_000),
+      user('u2'),
+      thought('h2'),
+      tool('t2'),
+      agent('a2', 'Interim note'),
+      tool('t3'),
+    ]
+    const items = itemsFor(entries, true, true)
+    expect(items.map((item) => item.key)).toEqual([
+      'u1',
+      'turn_steps:h1',
+      'a1',
+      'reply:u1',
+      'u2',
+      'run:h2',
+      'a2',
+      'run:t3',
+      'status',
+    ])
+  })
+
+  it('never collapses a turn with a pending permission request', () => {
+    const entries: ThreadEntry[] = [user('u1'), tool('t1'), waitingTool('w1')]
+    const items = itemsFor(entries, false, true)
+    expect(items.map((item) => item.key)).toEqual(['u1', 'run:t1', 'w1'])
+  })
+
+  it('keeps standalone cards, steered user messages, and non-work turns visible outside turn_steps', () => {
+    const steeredUser: ThreadEntry = {
+      kind: 'user',
+      id: 's1',
+      content: [{ type: 'text', text: 'Steer' }],
+      steered: true,
+    }
+    const entries: ThreadEntry[] = [
+      user('u1'),
+      tool('t1'),
+      notice('n1'),
+      steeredUser,
+      tool('t2'),
+      agent('a1', 'Done'),
+      turnEnd('e1', 9_000),
+      user('u2'),
+      compaction('p1'),
+      agent('a2', 'Compacted only'),
+      turnEnd('e2', 2_000),
+      user('u3'),
+      agent('a3', 'Direct answer'),
+      turnEnd('e3', 1_000),
+    ]
+    const items = itemsFor(entries, false, true)
+    expect(items.map((item) => item.key)).toEqual([
+      'u1',
+      'turn_steps:t1',
+      'n1',
+      's1',
+      'turn_steps:t2',
+      'a1',
+      'reply:u1',
+      'u2',
+      'p1',
+      'a2',
+      'reply:u2',
+      'u3',
+      'a3',
+      'reply:u3',
+    ])
+    // Split collapsed blocks do not attribute the entire turn duration to each partial block.
+    const first = items.find((item) => item.key === 'turn_steps:t1')
+    const second = items.find((item) => item.key === 'turn_steps:t2')
+    expect(first?.type === 'turn_steps' && first.endId).toBeNull()
+    expect(second?.type === 'turn_steps' && second.endId).toBeNull()
+  })
+
+  it('keeps the only agent reply visible when a completed turn ends on work', () => {
+    const entries: ThreadEntry[] = [
+      user('u1'),
+      tool('t1'),
+      agent('a1', 'Running final cleanup'),
+      tool('t2'),
+      turnEnd('e1', 6_000),
+    ]
+    const items = itemsFor(entries, false, true)
+    expect(items.map((item) => item.key)).toEqual([
+      'u1',
+      'turn_steps:t1',
+      'a1',
+      'turn_steps:t2',
+      'reply:u1',
     ])
   })
 })

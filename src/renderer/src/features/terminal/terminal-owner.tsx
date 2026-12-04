@@ -3,6 +3,7 @@ import { Globe02Icon, LockPasswordIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { Trans, useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { PillDock } from '@renderer/components/control/pill-dock'
@@ -35,12 +36,15 @@ export function OwnerBar({ terminal, owner }: { terminal: TerminalState; owner: 
   const now = useNow()
   const hostId = hostOfPath(terminal.projectPath)
   const sessionId = terminal.sessionId ?? owner.sessionId
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const running = terminal.busy && terminal.exitCode === null && !terminal.stale
   // Another host's localhost is not this computer's, which the session's browser runs on.
   const url = hostId === null ? terminal.localUrl : null
 
   const openInBrowser = () => {
-    if (!sessionId || !url) return
+    if (!sessionId || !url || readOnly) return
     void window.kettu.browser.navigate(sessionId, url)
     toggleSidePane(sessionId, 'browser', true)
   }
@@ -58,7 +62,7 @@ export function OwnerBar({ terminal, owner }: { terminal: TerminalState; owner: 
           {hostPath(terminal.projectPath)}
         </span>
       </span>
-      {url && sessionId && (
+      {!readOnly && url && sessionId && (
         // In a narrow bar, such as one side of a split, only its icon shows.
         <button
           type="button"
@@ -71,7 +75,7 @@ export function OwnerBar({ terminal, owner }: { terminal: TerminalState; owner: 
           <span className="kp-towner__url">{addressText(url) ?? url}</span>
         </button>
       )}
-      {running && (
+      {!readOnly && running && (
         <button
           type="button"
           className="kp-btn kp-btn--sm"
@@ -129,15 +133,20 @@ export function TerminalControl({
   const { t } = useTranslation('control')
   const control = useTerminalsStore((s) => s.controls[terminal.id] ?? null)
   const hostId = hostOfPath(terminal.projectPath)
+  const sessionId = terminal.sessionId ?? owner.sessionId
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const agent = useControlAgent(owner.agentId, hostId)
   const agentName = agent?.name ?? t('agent')
   const bubble = useHeldBubble()
   const { held, clear: clearBubble } = bubble
   const holds = control?.kind === 'agent'
+  const blocksInput = holds || readOnly
 
   useEffect(() => {
-    if (!holds) clearBubble()
-  }, [holds, clearBubble])
+    if (!blocksInput) clearBubble()
+  }, [blocksInput, clearBubble])
 
   useEffect(
     () =>
@@ -148,11 +157,16 @@ export function TerminalControl({
     [terminal.id, box, held],
   )
 
-  const takeOver = () => takeOverTerminal(terminal.id)
+  const takeOver = () => {
+    if (!readOnly) takeOverTerminal(terminal.id)
+  }
+  const handBack = () => {
+    if (!readOnly) handBackTerminal(terminal.id)
+  }
   return (
     <>
       <AnimatePresence>{holds && <SurfaceLight key="light" radius={radius} />}</AnimatePresence>
-      {holds && bubble.bubble && (
+      {blocksInput && bubble.bubble && (
         <HeldBubble
           key={bubble.bubble.id}
           at={bubble.bubble.at}
@@ -160,6 +174,7 @@ export function TerminalControl({
           scope={t('scope.terminal')}
           hint={t('bubble.hintTerminal', { keys: isMac ? '⌃C' : 'Ctrl+C' })}
           leaving={bubble.bubble.leaving}
+          readOnly={readOnly}
           onTakeOver={takeOver}
           onDismiss={bubble.dismiss}
         />
@@ -174,9 +189,10 @@ export function TerminalControl({
               agentName={agentName}
               scope={t('scope.terminal')}
               nudge={bubble.nudge}
+              readOnly={readOnly}
               onTakeOver={takeOver}
-              onHandBack={() => handBackTerminal(terminal.id)}
-              onDone={() => handBackTerminal(terminal.id)}
+              onHandBack={handBack}
+              onDone={handBack}
             />
           )}
         </AnimatePresence>

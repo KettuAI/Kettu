@@ -34,18 +34,32 @@ import {
   type SshManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+  type ShortPairingFetch,
+} from '@shared/remote/short-pairing'
 import { isRelayHostId } from '@shared/remote/relay'
 import { parseOwnRelayInput } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import {
+  BROWSER_FIND_TEXT_MAX_CHARS,
+  isBrowserDevToolsMode,
   PANE_PAGE_SIZE_MODES,
   type BrowserBounds,
+  type BrowserDevToolsMode,
+  type BrowserFindOptions,
   type BrowserOriginDecision,
   type PanePageSizeMode,
 } from '@shared/browser'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
+import {
+  isNotificationSoundPreset,
+  type NotificationSoundPreset,
+} from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
@@ -88,7 +102,7 @@ import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
-import { notifyTest } from './notifications'
+import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
@@ -120,9 +134,10 @@ import { saveCapture } from './device-captures'
 import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { exportUsageFile } from './usage-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
-import { isComputerOverlay, isOverlay, isPanel } from './window'
+import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -130,6 +145,8 @@ const actionLog = createLogger('action')
 export interface IpcDeps {
   settings: SettingsStore
   account: Account
+  accountBase: string
+  accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
   themes: ThemeStore
   avatars: Avatars
@@ -215,7 +232,12 @@ const PANEL_CHANNELS = new Set<string>([
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
-  if (isOverlay(event.sender) || isComputerOverlay(event.sender)) return false
+  if (
+    isOverlay(event.sender) ||
+    isComputerOverlay(event.sender) ||
+    isDevToolsContents(event.sender)
+  )
+    return false
   if (page === 'overlay' || page === 'computer-overlay') return false
   const panel = isPanel(event.sender) || page === 'tray'
   return !panel || PANEL_CHANNELS.has(channel)
@@ -351,6 +373,51 @@ function browserBounds(value: unknown): BrowserBounds {
     height: Math.round(height as number),
     radius: Math.round(radius as number),
   }
+}
+
+/** Validates an in-page search query passed over IPC from the renderer. */
+export function browserFindText(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    value.length > BROWSER_FIND_TEXT_MAX_CHARS ||
+    value.includes('\0')
+  ) {
+    throw new Error(
+      `A find query must be a string of at most ${BROWSER_FIND_TEXT_MAX_CHARS} characters`,
+    )
+  }
+  return value
+}
+
+/** Validates optional in-page find flags passed over IPC from the renderer. */
+export function browserFindOptions(value: unknown): BrowserFindOptions | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Find options must be an object')
+  }
+  const { forward, findNext, matchCase } = value as Record<string, unknown>
+  if (forward !== undefined && typeof forward !== 'boolean') {
+    throw new Error('Find option "forward" must be a boolean')
+  }
+  if (findNext !== undefined && typeof findNext !== 'boolean') {
+    throw new Error('Find option "findNext" must be a boolean')
+  }
+  if (matchCase !== undefined && typeof matchCase !== 'boolean') {
+    throw new Error('Find option "matchCase" must be a boolean')
+  }
+  return {
+    ...(forward !== undefined ? { forward } : {}),
+    ...(findNext !== undefined ? { findNext } : {}),
+    ...(matchCase !== undefined ? { matchCase } : {}),
+  }
+}
+
+/** Validates a built-in browser DevTools mode passed over IPC from the renderer. */
+export function browserDevToolsMode(value: unknown): BrowserDevToolsMode {
+  if (!isBrowserDevToolsMode(value)) {
+    throw new Error('A DevTools mode must be closed, docked or detached')
+  }
+  return value
 }
 
 /** A rectangle of the caller's page: four finite numbers from 0, at least a pixel in size. */
@@ -528,9 +595,19 @@ export function launchToInteractive(): number | null {
   return launchToInteractiveMs
 }
 
+/** A notification sound preset chosen in Settings › Notifications: untrusted input from renderer. */
+export function notificationSoundPresetArg(value: unknown): NotificationSoundPreset {
+  if (!isNotificationSoundPreset(value)) {
+    throw new Error(`Unknown notification sound preset "${String(value)}"`)
+  }
+  return value
+}
+
 export function registerIpcHandlers({
   settings,
   account,
+  accountBase,
+  accountFetch,
   agentFolders,
   themes,
   avatars,
@@ -695,6 +772,10 @@ export function registerIpcHandlers({
     exportConversationFile(window, title, markdown),
   )
 
+  handle('dialog:export-usage', 3, ({ window }, name, format, content) =>
+    exportUsageFile(window, name, format, content),
+  )
+
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')
     const options: Electron.OpenDialogOptions = {
@@ -807,6 +888,9 @@ export function registerIpcHandlers({
   })
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
+  handle('notifications:preview-sound', 1, (_, sound) =>
+    previewNotificationSound(notificationSoundPresetArg(sound)),
+  )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
 
@@ -991,6 +1075,40 @@ export function registerIpcHandlers({
     const owned = ownCode(event.sender, codeId)
     if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
   })
+  handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
+    if (!settings.get().cloud.enabled) return null
+    const link = typeof value === 'string' && value.length <= MAX_PAIRING_LINK ? value.trim() : ''
+    if (!parsePairingLink(link)) return null
+    if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null
+    const token =
+      account.status().state === 'signed-in'
+        ? ((await account.currentToken().catch(() => null))?.token ?? null)
+        : null
+    return createShortPairingCode({
+      base: accountBase,
+      link,
+      expiresAt,
+      token,
+      fetch: accountFetch,
+    })
+  })
+  handle('remote:short-code-redeem', 1, async (_, code) => {
+    if (!settings.get().cloud.enabled) return { ok: false, reason: 'unreachable' }
+    if (typeof code !== 'string') return { ok: false, reason: 'invalid' }
+    return redeemShortPairingCode({
+      base: accountBase,
+      code,
+      fetch: accountFetch,
+    })
+  })
+  handle('remote:short-code-revoke', 1, async (_, code) => {
+    if (!settings.get().cloud.enabled || typeof code !== 'string') return
+    await revokeShortPairingCode({
+      base: accountBase,
+      code,
+      fetch: accountFetch,
+    })
+  })
   handle('remote:discovery-pending', 0, () => remoteHost.pendingDiscovery())
   handle('remote:discovery-answer', 3, async (_, requestId, add, name) => {
     if (typeof add !== 'boolean') throw new Error('"remote:discovery-answer" takes whether to add')
@@ -1159,19 +1277,31 @@ export function registerIpcHandlers({
     return manageSsh(id, { kind: 'uninstall', data })
   })
 
-  handle('browser:show', 2, (_, id, agent) => browserViews.show(sessionId(id), controlAgent(agent)))
+  handle('browser:show', 3, (_, id, agent, readOnly) => {
+    if (typeof readOnly !== 'boolean')
+      throw new Error('"browser:show" takes a boolean readOnly flag')
+    browserViews.show(sessionId(id), controlAgent(agent), readOnly)
+  })
   handle('browser:hide', 1, (_, id) => browserViews.hide(sessionId(id)))
   handle('browser:close', 1, (_, id) => browserViews.close(sessionId(id)))
-  handle('browser:new-tab', 1, (_, id) => browserViews.newTab(sessionId(id)))
+  handle('browser:new-tab', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page)
+  })
   handle('browser:select-tab', 2, (_, id, tab) =>
     browserViews.selectTab(sessionId(id), browserTabId(tab)),
   )
-  handle('browser:close-tab', 2, (_, id, tab) =>
-    browserViews.closeTab(sessionId(id), browserTabId(tab)),
-  )
-  handle('browser:revoke-tab', 2, (_, id, tab) =>
-    browserViews.allowTab(sessionId(id), browserTabId(tab), false),
-  )
+  handle('browser:close-tab', 2, (_, id, tab) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.closeTab(page, browserTabId(tab))
+  })
+  handle('browser:revoke-tab', 2, (_, id, tab) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.allowTab(page, browserTabId(tab), false)
+  })
   handle('browser:bounds', 2, (_, id, bounds) =>
     browserViews.setBounds(sessionId(id), browserBounds(bounds)),
   )
@@ -1183,9 +1313,11 @@ export function registerIpcHandlers({
     if (browserViews.paneControl(page)) browserViews.navigate(page, address)
   })
   // Opening a link from the thread selects a matching tab or opens a user tab without disturbing the agent's.
-  handle('browser:open-link', 2, (_, id, url) =>
-    browserViews.openLink(sessionId(id), browserUrl(url)),
-  )
+  handle('browser:open-link', 2, (_, id, url) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.openLink(page, browserUrl(url))
+  })
   handle('browser:back', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
   })
@@ -1195,7 +1327,11 @@ export function registerIpcHandlers({
   handle('browser:reload', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.reload(sessionId(id))
   })
-  handle('browser:stop', 1, (_, id) => browserViews.stop(sessionId(id)))
+  handle('browser:stop', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.stop(page)
+  })
   handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
   handle('browser:page-size', 2, async (_, id, size) => {
     if (!(PANE_PAGE_SIZE_MODES as readonly unknown[]).includes(size)) {
@@ -1214,6 +1350,21 @@ export function registerIpcHandlers({
     if (enabled && !browserViews.paneControl(page)) return false
     return browserViews.setAnnotate(page, enabled)
   })
+  handle('browser:find', 3, (_, id, text, options) =>
+    browserViews.findInPage(sessionId(id), browserFindText(text), browserFindOptions(options)),
+  )
+  handle('browser:stop-find', 1, (_, id) => browserViews.stopFindInPage(sessionId(id)))
+  handle('browser:focus-page', 1, (_, id) => browserViews.focusPage(sessionId(id)))
+  handle('browser:set-devtools', 2, (_, id, mode) =>
+    browserViews.setDevTools(sessionId(id), browserDevToolsMode(mode)),
+  )
+  handle('browser:devtools-bounds', 2, (_, id, bounds) =>
+    browserViews.setDevToolsBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
+  )
+  handle('browser:console-errors', 1, (_, id) => browserViews.consoleErrors(sessionId(id)))
+  handle('browser:clear-console-errors', 1, (_, id) =>
+    browserViews.clearConsoleErrors(sessionId(id)),
+  )
   handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
   handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
   handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))
@@ -1230,7 +1381,9 @@ export function registerIpcHandlers({
   })
   // The pane's bar and the thread's card both answer through main, so the page and the thread agree.
   handle('browser:answer-origin', 3, (_, id, requestId, decision) => {
-    browserViews.answerOrigin(sessionId(id), originRequestId(requestId), originDecision(decision))
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('computer:request-permission', 1, (_, kind) => {

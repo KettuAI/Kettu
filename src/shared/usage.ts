@@ -7,6 +7,14 @@ export type UsageSource = 'kettu' | 'log'
 /** Which numbers the page counts: the logs where they are on, or Kettu's record alone. */
 export type UsageScope = 'computer' | 'kettu'
 
+/** Optional breakdown drill-down filters applied when computing a usage summary. */
+export interface UsageSummaryFilter {
+  /** Exact model id, or '' for rows without a recorded model. */
+  model?: string
+  /** Canonical project path, or '' for no-project and scratch folders. */
+  project?: string
+}
+
 /** What a token sum carries beside the tokens: how many rows, turns, and what they cost. */
 export interface UsageFigures {
   /** The rows summed: one per request in an agent's log, or Kettu's rows. */

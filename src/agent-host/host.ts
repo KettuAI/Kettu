@@ -1372,9 +1372,21 @@ export class AgentHost {
       accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
       workOf: (botId) => this.bots.workOf(botId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
+      answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
+      escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
       handoff: (params) => this.bots.handoff(params),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
+      canCreateBot: (sessionId) =>
+        this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId),
+      createProposer: (sessionId, grants) =>
+        this.bots.enrichCreateProposal({
+          sessionId,
+          grants,
+          sessionTitle: this.sessions.sessionTitle(sessionId),
+          requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
+          sshServerName: (serverId) => this.sshVault.servers.find((s) => s.id === serverId)?.alias,
+        }),
       botIdOfSession: (sessionId) =>
         this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -2654,6 +2666,23 @@ export class AgentHost {
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botWorkPermissionRequested: (snapshot) => {
+        void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
+          log(
+            'warn',
+            `Failed to handle Bot work permission ${snapshot.requestId}: ${String(error)}`,
+          )
+        })
+      },
+      botWorkPermissionSettled: (workSessionId, requestId, result) => {
+        void this.bots
+          ?.onWorkPermissionSettled(workSessionId, requestId, result)
+          .catch((error: unknown) => {
+            log('warn', `Failed to settle Bot work permission ${requestId}: ${String(error)}`)
+          })
+      },
+      botWorkRequestAnswered: (mainSessionId, requestId, answer, device) =>
+        this.bots.answerEscalatedWorkRequest(mainSessionId, requestId, answer, device),
       showingPorts: (sessionId) => this.bots?.showingPortsForMainSession(sessionId) ?? [],
       onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
       task: taskHooks,
@@ -2698,6 +2727,7 @@ export class AgentHost {
             error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
+            origin: summary.origin,
             workPending: summary.workPending === true,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             interrupted: summary.interrupted ?? null,
@@ -2715,6 +2745,7 @@ export class AgentHost {
           }
           this.browserTabs.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
+          void this.bots.onMainSessionRemoved(sessionId)
           this.hub.broadcast(event)
           this.sendFolders()
           this.scheduleActivity()
@@ -2755,6 +2786,7 @@ export class AgentHost {
               kind,
               ...(agentId ? { agentId } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
+              ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               title,
               body,
               ...(request?.allow
@@ -2777,6 +2809,7 @@ export class AgentHost {
           void this.bots.onSessionSeen(sessionId)
         },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
+        subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
       },
     })
@@ -2791,7 +2824,10 @@ export class AgentHost {
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
       sessions: {
-        createRun: (params) => this.sessions.createRun(params),
+        createRun: async (params) => {
+          if (params.worktree || params.bot) await this.env.ready()
+          return this.sessions.createRun(params)
+        },
         cancel: (sessionId) => this.sessions.cancel(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
@@ -2845,12 +2881,16 @@ export class AgentHost {
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
-        createWorkSession: (params) => this.sessions.createBotWorkSession(params),
+        createWorkSession: async (params) => {
+          if (params.worktree || params.level !== 'read') await this.env.ready()
+          return this.sessions.createBotWorkSession(params)
+        },
         sendMessage: async (sessionId, content, options) => {
           await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         starterRank: (sessionId) => this.sessions.starterRank(sessionId),
+        botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
@@ -2867,9 +2907,27 @@ export class AgentHost {
         detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
         deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
+        addBotWorkRequestEntry: (mainSessionId, entry) =>
+          this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
+        settleBotWorkRequestEntry: (mainSessionId, requestId, result) =>
+          this.sessions.settleBotWorkRequestEntry(mainSessionId, requestId, result),
+        respondWorkPermission: (workSessionId, requestId, answer, device) =>
+          this.sessions.respondFromBot(workSessionId, requestId, answer, device),
+        pendingWorkPermissions: (workSessionId) =>
+          this.sessions.pendingWorkPermissions(workSessionId),
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
         countBotMainSessions: (botId) => this.sessions.countBotMainSessions(botId),
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
+        hasActiveMainSession: (sessionId, botId) => {
+          if (!this.sessions.has(sessionId)) return false
+          const summary = this.sessions.summary(sessionId)
+          return (
+            summary.origin === 'bot_main' &&
+            summary.archivedAt === null &&
+            summary.bot?.botId === botId
+          )
+        },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
         workState: (sessionId) => {
@@ -2921,6 +2979,7 @@ export class AgentHost {
           type: 'host:attention',
           sessionId: mainSessionId,
           kind: 'turn-ended',
+          soundScenario: 'bot',
           title,
           body,
           front: this.front(mainSessionId),
@@ -3008,6 +3067,7 @@ export class AgentHost {
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
       },
       titleTask: (sessionId, text, language) => this.sessions.titleTask(sessionId, text, language),
       worktrees: {
@@ -3446,11 +3506,16 @@ export class AgentHost {
     this.hub.broadcast(event)
   }
 
-  /** The workflow settings: suggestions, and which Claude Code and Codex agents Auto may pick. */
+  /** The workflow settings: suggestions, and which installed agents Auto may pick. */
   private workflowSettings(): WorkflowSettings {
     const agents = this.agents
       .statuses()
-      .filter((status) => STEP_HARNESSES.has(status.harnessId) && status.registered !== false)
+      .filter(
+        (status) =>
+          status.harnessId !== 'fake-agent' &&
+          STEP_HARNESSES.has(status.harnessId) &&
+          status.registered !== false,
+      )
       .filter((status) => status.disabled !== true && status.uninstalled !== true)
       .map((status) => {
         const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
@@ -6700,6 +6765,7 @@ export class AgentHost {
           projects.matchPrimary(path),
           before === null ? null : projects.matchPrimary(before),
         ),
+      'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
           projects.setPinnedSessionSort(sort, order)
@@ -6728,7 +6794,7 @@ export class AgentHost {
         since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
       'sessions.create': async (params, { portId, device }) => {
         // A worktree is made with git, which is found as the agents find it.
-        if (params.worktree) await this.env.ready()
+        if (params.worktree || params.bot) await this.env.ready()
         if (params.prompt) this.shareSurfaces(null, params.prompt)
         // Work a Bot sends from another computer records that computer as its home.
         const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
@@ -6777,6 +6843,7 @@ export class AgentHost {
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds }, { portId }) => sessions.show(sessionIds, portId),
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
         return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
       },
@@ -6788,19 +6855,41 @@ export class AgentHost {
       'sessions.idleRelease': () => this.idleRelease.readState(),
       'host.load.watch': (_, { portId }) => this.load.watch(portId),
       'host.load.unwatch': (_, { portId }) => this.load.unwatch(portId),
-      'sessions.stopTask': ({ sessionId, taskId }) => sessions.stopTask(sessionId, taskId),
+      'sessions.stopTask': ({ sessionId, taskId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.stopTask(sessionId, taskId)
+      },
       'sessions.taskOutput': ({ sessionId, taskId }) => sessions.taskOutput(sessionId, taskId),
-      'sessions.retry': ({ sessionId }, { portId }) => sessions.retry(sessionId, portId),
-      'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
-      'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) =>
-        sessions.resumeInterrupted(sessionId, portId, fromDevice(device)),
-      'sessions.dismissInterrupted': ({ sessionId }) => sessions.dismissInterrupted(sessionId),
-      'sessions.rewind': ({ sessionId, entryId, draft }) =>
-        sessions.rewind(sessionId, entryId, draft),
-      'sessions.putBack': ({ sessionId }) => sessions.putBack(sessionId),
-      'sessions.previewUndoTurn': ({ sessionId, toolIds }) =>
-        sessions.previewUndoTurn(sessionId, toolIds),
+      'sessions.retry': ({ sessionId }, { portId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.retry(sessionId, portId)
+      },
+      'sessions.cancelContinue': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.cancelContinue(sessionId)
+      },
+      'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.resumeInterrupted(sessionId, portId, fromDevice(device))
+      },
+      'sessions.dismissInterrupted': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissInterrupted(sessionId)
+      },
+      'sessions.rewind': ({ sessionId, entryId, draft }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rewind(sessionId, entryId, draft)
+      },
+      'sessions.putBack': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.putBack(sessionId)
+      },
+      'sessions.previewUndoTurn': ({ sessionId, toolIds }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.previewUndoTurn(sessionId, toolIds)
+      },
       'sessions.undoTurn': async ({ sessionId, toolIds, expectedDigests }) => {
+        sessions.assertUserWritable(sessionId)
         const { result, workDir } = await sessions.undoTurn(sessionId, toolIds, expectedDigests)
         if (result.status === 'applied') {
           this.fileWatches.notify(workDir)
@@ -6812,30 +6901,53 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId }) =>
-        sessions.sideAsk(sessionId, question, quote ?? null, agentId ?? null),
-      'sessions.sideStop': ({ sessionId }) => sessions.sideStop(sessionId),
-      'sessions.sideClear': ({ sessionId, undo }) => sessions.sideClear(sessionId, undo === true),
+      'sessions.sideAsk': ({ sessionId, question, quote, agentId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideAsk(sessionId, question, quote ?? null, agentId ?? null)
+      },
+      'sessions.sideStop': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideStop(sessionId)
+      },
+      'sessions.sideClear': ({ sessionId, undo }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideClear(sessionId, undo === true)
+      },
       'sessions.sideAgents': ({ sessionId }) => ({ agents: sessions.sideAgents(sessionId) }),
-      'sessions.fork': ({ sessionId, entryId, worktree }) =>
-        sessions.fork(sessionId, entryId, worktree),
+      'sessions.fork': ({ sessionId, entryId, worktree }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.fork(sessionId, entryId, worktree)
+      },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
-      'sessions.switchBranch': ({ sessionId, branchId }) =>
-        sessions.switchBranch(sessionId, branchId),
+      'sessions.switchBranch': ({ sessionId, branchId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.switchBranch(sessionId, branchId)
+      },
       'worktrees.inspect': ({ sessionId }) =>
         this.gitCall(() => sessions.inspectWorktree(sessionId)),
-      'worktrees.remove': ({ sessionId, branch, expected }) =>
-        this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected)),
-      'worktrees.retrySetup': ({ sessionId }) => sessions.retryWorktreeSetup(sessionId),
-      'worktrees.skipSetup': ({ sessionId }) => sessions.skipWorktreeSetup(sessionId),
+      'worktrees.remove': ({ sessionId, branch, expected }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected))
+      },
+      'worktrees.retrySetup': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.retryWorktreeSetup(sessionId)
+      },
+      'worktrees.skipSetup': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.skipWorktreeSetup(sessionId)
+      },
       'worktrees.setupLog': ({ sessionId, from }) => sessions.worktreeSetupLog(sessionId, from),
-      'worktrees.addRepository': ({ sessionId, repositoryPath, base }) =>
-        this.gitCall(async () => {
+      'worktrees.addRepository': ({ sessionId, repositoryPath, base }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.gitCall(async () => {
           const worktree = await sessions.addWorktreeRepository(sessionId, repositoryPath, base)
           this.sendFolders()
           return worktree
-        }),
+        })
+      },
       'sessions.switchAgent': (params, { portId, device }) => {
+        sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
         return sessions.switchAgent(params, portId, fromDevice(device))
       },
@@ -6844,6 +6956,7 @@ export class AgentHost {
           this.agents.defaultMode(agentId, sessions.workFolder(callerId)),
         ),
       'sessions.delegate': async (params, { device }) => {
+        sessions.assertUserWritable(params.sessionId)
         const summary = await sessions.delegate(params, this.agents.statuses(), fromDevice(device))
         this.shareSurfaces(summary.id, params.content)
         return summary
@@ -6919,10 +7032,32 @@ export class AgentHost {
         sessions.sendFromBot(sessionId, text, from),
       'sessions.toolStop': ({ sessionId, cascade }) =>
         sessions.stopFromTool(sessionId, cascade !== false),
+      'sessions.toolArchive': ({ sessionId, subSessions }) =>
+        sessions.archive(sessionId, subSessions ?? true),
+      'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
+      'sessions.toolRespondPermission': async (
+        { sessionId, requestId, optionId, note, answers, values },
+        { device },
+      ) => ({
+        permissionResult: await sessions.respondFromBot(
+          sessionId,
+          requestId,
+          answers
+            ? { answers }
+            : values
+              ? { values }
+              : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
+          fromDevice(device),
+        ),
+      }),
+      'sessions.copyBotWork': async ({ sessionId }) => ({
+        session: await sessions.copyBotWorkSession(sessionId),
+      }),
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
       'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
         return sessions.queue(
           sessionId,
@@ -6933,30 +7068,83 @@ export class AgentHost {
           language === undefined ? undefined : { language },
         )
       },
-      'sessions.runCommand': (params, { portId, device }) =>
-        this.runReplyCommand(params, portId, device),
-      'sessions.unqueue': ({ sessionId, itemId }) => sessions.unqueue(sessionId, itemId),
-      'sessions.steer': ({ sessionId, itemId }) => sessions.steer(sessionId, itemId),
-      'sessions.sendNow': ({ sessionId, itemId }) => sessions.sendNow(sessionId, itemId),
-      'sessions.resumeQueue': ({ sessionId }) => sessions.resumeQueue(sessionId),
+      'sessions.runCommand': (params, { portId, device }) => {
+        sessions.assertUserWritable(params.sessionId)
+        return this.runReplyCommand(params, portId, device)
+      },
+      'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.unqueue(sessionId, itemId, holdForUndo === true)
+      },
+      'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.restoreUnqueued(sessionId, itemId)
+      },
+      'sessions.discardUnqueued': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.discardUnqueued(sessionId, itemId)
+      },
+      'sessions.steer': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.steer(sessionId, itemId)
+      },
+      'sessions.sendNow': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sendNow(sessionId, itemId)
+      },
+      'sessions.resumeQueue': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.resumeQueue(sessionId)
+      },
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
-      'sessions.setConfigOption': ({ sessionId, optionId, value }) =>
-        sessions.setConfigOption(sessionId, optionId, value),
+      'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setConfigOption(sessionId, optionId, value)
+      },
       'sessions.refreshModels': ({ sessionId }) => sessions.refreshModels(sessionId),
-      'sessions.applyMcp': ({ sessionId }) => sessions.applyLibrary(sessionId),
+      'sessions.applyMcp': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.applyLibrary(sessionId)
+      },
       'sessions.mcpServers': ({ sessionId }) => this.sessionMcpServers(sessionId),
-      'sessions.mcpServer': ({ sessionId, serverId, action }) =>
-        this.sessionMcpServer(sessionId, serverId, action),
-      'sessions.rename': ({ sessionId, title }) => sessions.rename(sessionId, title),
-      'sessions.close': ({ sessionId }) => sessions.close(sessionId),
-      'sessions.pin': ({ sessionId, pinned }) => sessions.pin(sessionId, pinned),
-      'sessions.archive': ({ sessionId, subSessions }) =>
-        sessions.archive(sessionId, subSessions ?? true),
-      'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
-      'sessions.markUnread': ({ sessionId, unread }) => sessions.markUnread(sessionId, unread),
-      'sessions.dismissReference': ({ sessionId, url }) =>
-        sessions.dismissReference(sessionId, url),
+      'sessions.mcpServer': ({ sessionId, serverId, action }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.sessionMcpServer(sessionId, serverId, action)
+      },
+      'sessions.rename': ({ sessionId, title }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rename(sessionId, title)
+      },
+      'sessions.regenerateTitle': ({ sessionId, language }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.regenerateTitle(sessionId, language)
+      },
+      'sessions.close': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.close(sessionId)
+      },
+      'sessions.pin': ({ sessionId, pinned }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.pin(sessionId, pinned)
+      },
+      'sessions.archive': ({ sessionId, subSessions }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.archive(sessionId, subSessions ?? true)
+      },
+      'sessions.unarchive': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.unarchive(sessionId)
+      },
+      'sessions.markUnread': ({ sessionId, unread }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.markUnread(sessionId, unread)
+      },
+      'sessions.dismissReference': ({ sessionId, url }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissReference(sessionId, url)
+      },
       'sessions.delete': async ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         await sessions.delete(sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
@@ -7003,14 +7191,19 @@ export class AgentHost {
         return this.bots.moveIn(bundle, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
-      'bots.answerChange': ({ sessionId, entryId, decision, keepSessions }, { device }) =>
+      'bots.answerChange': (
+        { sessionId, entryId, decision, keepSessions, createdBotId },
+        { device },
+      ) =>
         this.sessions.answerBotChange(
           sessionId,
           entryId,
           decision,
           keepSessions,
           fromDevice(device),
+          createdBotId,
         ),
+      'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),
@@ -7020,6 +7213,7 @@ export class AgentHost {
       'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       'bots.handoff': (params) => this.bots.handoff(params),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
+      'bots.copyAsMySession': ({ sessionId }) => this.bots.copyAsMySession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),
       'bots.channelConfigure': ({ channelKey, config }) =>
         this.bots.configureChannel(channelKey, config),
@@ -7182,8 +7376,11 @@ export class AgentHost {
       'permissions.respond': (
         { sessionId, requestId, optionId, note, answers, values },
         { device },
-      ) =>
-        sessions.respond(
+      ) => {
+        if (sessions.isBotWork(sessionId)) {
+          throw new HostError('restricted', t('session.botWork.permissionInBot'))
+        }
+        return sessions.respond(
           sessionId,
           requestId,
           answers
@@ -7192,7 +7389,8 @@ export class AgentHost {
               ? { values }
               : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
           fromDevice(device),
-        ),
+        )
+      },
       'git.status': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()
         const canonical = await this.gitProject(projectPath)
@@ -7457,8 +7655,15 @@ export class AgentHost {
         await this.assertOpenFolder(root)
         return this.media.authorize(root, path, sessionId ?? null)
       },
-      'usage.summary': ({ dayStarts, from, to, scope, clock }) =>
-        this.usage.summary(dayStarts, from, to, scope, clock),
+      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
+        this.usage.summary(
+          dayStarts,
+          from,
+          to,
+          scope,
+          clock,
+          model === undefined && project === undefined ? undefined : { model, project },
+        ),
       'usage.total': ({ from, to }) => this.usage.total(from, to),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),
@@ -7674,6 +7879,7 @@ export class AgentHost {
       },
       // The first answer goes to the page, whose waiting call then settles the card.
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {
+        sessions.assertUserWritable(sessionId)
         sessions.answerControlAsk(sessionId, entryId, outcome, fromDevice(device))
         const target = this.browserTurns.targetOf(sessionId)
         if (!target || target.kind === 'main') {
@@ -7716,8 +7922,10 @@ export class AgentHost {
           fromDevice(device),
           level,
         ),
-      'sessions.undoMemory': ({ sessionId, entryId }) =>
-        memoryCall(() => sessions.undoMemory(sessionId, entryId)),
+      'sessions.undoMemory': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return memoryCall(() => sessions.undoMemory(sessionId, entryId))
+      },
       'sessions.answerSshAccess': ({ sessionId, entryId, decision, durationMinutes }, { device }) =>
         sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
       'sessions.answerSshExec': (
@@ -7771,12 +7979,15 @@ export class AgentHost {
       'memory.importScan': () => memoryCall(() => memory.importScan()),
       'memory.import': ({ sources, global }) => memoryCall(() => memory.import(sources, global)),
       'computer.stop': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         this.computer?.stop(sessionId)
       },
       'computer.takeOver': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         this.computer?.takeOver(sessionId)
       },
       'computer.handBack': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         this.computer?.handBack(sessionId)
       },
       'computer.show': async ({ sessionId }, { device }) => {
@@ -7809,9 +8020,12 @@ export class AgentHost {
       'surfaces.answerAccess': ({ sessionId, entryId, decision }, { device }) => {
         sessions.answerSurfaceAccess(sessionId, entryId, decision, fromDevice(device))
       },
-      'terminals.revokeAccess': ({ sessionId, terminalId }) =>
-        this.revokeTerminal(sessionId, terminalId),
+      'terminals.revokeAccess': ({ sessionId, terminalId }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.revokeTerminal(sessionId, terminalId)
+      },
       'devices.revokeAccess': ({ sessionId, deviceId }) => {
+        sessions.assertUserWritable(sessionId)
         this.artifactService.revokeDevice(sessionId, deviceId)
         sessions.deviceAccessRevoked(sessionId, deviceId)
       },

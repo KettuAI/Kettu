@@ -10,6 +10,7 @@ export type SessionMenuItem =
   | 'pin'
   | 'unread'
   | 'rename'
+  | 'regenerateTitle'
   | 'fork'
   | 'forkSame'
   | 'newSubSession'
@@ -142,6 +143,32 @@ export function sessionMenuGroups(
       running ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
+  // A Bot work session is owned by its Bot and read-only to the user: only inspection items and Stop.
+  if (summary.origin === 'bot_work') {
+    const groups: SessionMenuItem[][] =
+      place === 'more'
+        ? [
+            ['openInEditor', 'showInFolder'],
+            ['copySessionId', 'exportConversation'],
+            [...(leave ? (['leave'] as const) : []), ...(running ? (['stop'] as const) : [])],
+          ]
+        : [
+            [
+              ...(shown ? [] : (['openInSplit'] as const)),
+              ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
+                ? (['pullRequest'] as const)
+                : []),
+              'copySessionId',
+              'showInFolder',
+              'exportConversation',
+            ],
+            running ? ['stop'] : [],
+          ]
+    const missing = new Set<SessionMenuItem>(local ? [] : ['openInEditor', 'showInFolder'])
+    return groups
+      .map((group) => group.filter((item) => !missing.has(item)))
+      .filter((group) => group.length > 0)
+  }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
   const { status } = summary
   const forks: SessionMenuItem[] =
@@ -160,14 +187,16 @@ export function sessionMenuGroups(
     place === 'more'
       ? [
           recovery,
-          ['rename', ...(topLevel ? (['pin'] as const) : []), ...forks],
+          ['rename', 'regenerateTitle', ...(topLevel ? (['pin'] as const) : []), ...forks],
           ['openInEditor', 'showInFolder', 'openTerminal', 'closeTerminals'],
           ['copyResume', 'copySessionId', 'exportConversation'],
           ending,
         ]
       : [
           recovery,
-          topLevel ? ['pin', 'unread', 'rename'] : ['unread', 'rename'],
+          topLevel
+            ? ['pin', 'unread', 'rename', 'regenerateTitle']
+            : ['unread', 'rename', 'regenerateTitle'],
           [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
           [
             ...(shown ? [] : (['openInSplit'] as const)),
@@ -186,7 +215,7 @@ export function sessionMenuGroups(
     ...(terminal ? [] : (['openTerminal'] as const)),
     ...(terminal && hasTerminals ? [] : (['closeTerminals'] as const)),
     ...(resume ? [] : (['copyResume'] as const)),
-    ...(rename ? [] : (['rename'] as const)),
+    ...(rename ? [] : (['rename', 'regenerateTitle'] as const)),
   ])
   return groups
     .map((group) => group.filter((item) => !missing.has(item)))
@@ -214,7 +243,7 @@ export function multiSessionMenuGroups(
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
     summaries.length > 0 && summaries.every(test)
-  const own = every((s) => s.origin !== 'subagent')
+  const own = every((s) => s.origin !== 'subagent' && s.origin !== 'bot_work')
   const topLevel = own && every((s) => s.parentId === null)
   const running = every(isRunning)
   const reading: MultiSessionMenuItem[] = every((s) => s.attention === 'unread')

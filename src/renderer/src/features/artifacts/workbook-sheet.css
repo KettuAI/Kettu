@@ -169,6 +169,10 @@
 .awb-fbar {
   position: relative;
 }
+/* Lift the formula bar above floating viewer cards while an inline mode or more menu is open. */
+.awb-fbar:has(.ui-as-popover) {
+  z-index: var(--layer-menu);
+}
 .awb-fbar__pill {
   position: absolute;
   top: 4px;

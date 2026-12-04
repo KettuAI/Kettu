@@ -443,7 +443,7 @@ function ChipText({
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {
-    if (chip.kind === 'command') return null
+    if (chip.kind === 'command' || chip.kind === 'quote') return null
     if (chip.kind === 'skill') {
       return sessionId
         ? () =>
@@ -594,7 +594,7 @@ function ChipText({
   )
 }
 
-type SentMentionChip = Exclude<Chip, { kind: 'command' | 'skill' | 'link' }>
+type SentMentionChip = Exclude<Chip, { kind: 'command' | 'skill' | 'link' | 'quote' }>
 
 /**
  * A sent user message's file, folder, or image mention chip with desktop hover preview.

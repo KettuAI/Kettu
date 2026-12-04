@@ -11,7 +11,9 @@ import {
   MAX_MANAGED_SSH_SERVERS,
   MAX_SSH_CREDENTIALS,
   normalizeSshGroups,
+  sshAliasErrorMessage,
   validateJumpChain,
+  validateSshAlias,
   type ManagedSshServer,
   type SshBatchImportOptions,
   type SshBulkUpdatePatch,
@@ -145,10 +147,12 @@ export class SshVault {
       enabled: this.enabled,
       servers: this.servers
         .filter((s) => !s.deletedAt)
-        .map((s) => ({ ...s, groups: [...s.groups], ...(s.hostKey ? { hostKey: { ...s.hostKey } } : {}) })),
-      credentials: this.credentials
-        .filter((c) => !c.deletedAt)
-        .map((c) => ({ ...c })),
+        .map((s) => ({
+          ...s,
+          groups: [...s.groups],
+          ...(s.hostKey ? { hostKey: { ...s.hostKey } } : {}),
+        })),
+      credentials: this.credentials.filter((c) => !c.deletedAt).map((c) => ({ ...c })),
       plainTextSecrets: this.secrets.isPlainText(),
     }
   }
@@ -169,7 +173,8 @@ export class SshVault {
     const note = (input.note ?? '').trim().slice(0, MAX_NOTE_CHARS)
     const groups = normalizeSshGroups(input.groups)
 
-    if (!isValidSshAlias(alias)) throw new Error(`Invalid server alias "${alias}".`)
+    const aliasError = validateSshAlias(alias)
+    if (aliasError) throw new Error(sshAliasErrorMessage(aliasError, alias))
     if (!isValidSshHost(host)) throw new Error(`Invalid host "${host}".`)
     if (!isValidSshUsername(username)) throw new Error(`Invalid username "${username}".`)
     if (!isValidSshPort(port)) throw new Error(`Invalid port ${port}.`)
@@ -239,7 +244,10 @@ export class SshVault {
     return { ...record, groups: [...record.groups] }
   }
 
-  async bulkUpdateServers(ids: readonly string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot> {
+  async bulkUpdateServers(
+    ids: readonly string[],
+    patch: SshBulkUpdatePatch,
+  ): Promise<SshVaultSnapshot> {
     if (
       patch.credentialId &&
       !this.credentials.some((c) => c.id === patch.credentialId && !c.deletedAt)
@@ -424,7 +432,9 @@ export class SshVault {
     file?: string
     platform?: NodeJS.Platform
     resolve?: Resolve
-  }): Promise<{ state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }> {
+  }): Promise<
+    { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+  > {
     const result = await listSshConfigHosts({ known: [], ...options })
     if (result.state !== 'ok') {
       return { state: 'failed', reason: result.reason }
@@ -433,7 +443,9 @@ export class SshVault {
       this.servers.filter((s) => !s.deletedAt).map((s) => s.alias.toLowerCase()),
     )
     const candidates: SshImportCandidate[] = result.hosts
-      .filter((h) => isValidSshAlias(h.alias) && isValidSshHost(h.hostname) && isValidSshUsername(h.user))
+      .filter(
+        (h) => isValidSshAlias(h.alias) && isValidSshHost(h.hostname) && isValidSshUsername(h.user),
+      )
       .map((h) => ({
         alias: h.alias,
         host: h.hostname,
@@ -479,10 +491,7 @@ export class SshVault {
         continue
       }
       existingAliases.add(lower)
-      const groups = normalizeSshGroups([
-        ...c.groups,
-        ...(options.group ? [options.group] : []),
-      ])
+      const groups = normalizeSshGroups([...c.groups, ...(options.group ? [options.group] : [])])
       const record: ManagedSshServer = {
         id: randomUUID(),
         alias: c.alias,

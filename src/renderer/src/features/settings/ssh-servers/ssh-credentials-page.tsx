@@ -17,11 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type {
-  SshAuthType,
-  SshCredentialMeta,
-  SshCredentialUpsertInput,
-} from '@shared/ssh-vault'
+import type { SshAuthType, SshCredentialMeta, SshCredentialUpsertInput } from '@shared/ssh-vault'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -206,12 +202,15 @@ export function SshCredentialsPage() {
           {credentials.map((cred) => {
             const boundCount = servers.filter((s) => s.credentialId === cred.id).length
             const isIsolated = cred.authType !== 'key_file'
+            const detailText =
+              cred.authType === 'managed_key'
+                ? `${cred.keyAlgorithm ?? 'key'} · ${cred.keyFingerprint ?? ''}`
+                : cred.authType === 'managed_password'
+                  ? t('sshServers.credentials.passwordMasked')
+                  : (cred.keyFilePath ?? '')
             return (
-              <div
-                key={cred.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-              >
-                <div className="flex min-w-0 items-start gap-3">
+              <div key={cred.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+                <div className="flex min-w-0 flex-[1_1_15rem] items-start gap-3">
                   <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-subtle text-secondary">
                     <HugeiconsIcon
                       icon={cred.authType === 'managed_password' ? LockPasswordIcon : Key01Icon}
@@ -219,12 +218,17 @@ export function SshCredentialsPage() {
                       strokeWidth={1.8}
                     />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-ui font-medium text-foreground">{cred.name}</span>
+                      <span
+                        title={cred.name}
+                        className="min-w-0 max-w-full truncate text-ui font-medium text-foreground"
+                      >
+                        {cred.name}
+                      </span>
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                          'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
                           isIsolated
                             ? 'bg-(--success-tint) text-(--success)'
                             : 'bg-(--warning-tint) text-(--warning)',
@@ -234,6 +238,7 @@ export function SshCredentialsPage() {
                           icon={isIsolated ? Shield01Icon : Alert02Icon}
                           size={12}
                           strokeWidth={1.9}
+                          className="shrink-0"
                         />
                         {isIsolated
                           ? plainTextSecrets
@@ -241,27 +246,21 @@ export function SshCredentialsPage() {
                             : t('sshServers.credentials.badgeKeychain')
                           : t('sshServers.credentials.badgeLocalFile')}
                       </span>
-                      <span className="text-[12px] text-tertiary">
+                      <span className="shrink-0 text-[12px] text-tertiary">
                         {t('sshServers.credentials.usedBy', { count: boundCount })}
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate font-mono text-[11px] text-secondary">
-                      {cred.authType === 'managed_key'
-                        ? `${cred.keyAlgorithm ?? 'key'} · ${cred.keyFingerprint ?? ''}`
-                        : cred.authType === 'managed_password'
-                          ? t('sshServers.credentials.passwordMasked')
-                          : cred.keyFilePath}
+                    <p
+                      title={detailText || undefined}
+                      className="mt-0.5 truncate font-mono text-[11px] text-secondary"
+                    >
+                      {detailText}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => openEdit(cred)}
-                  >
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <Button type="button" variant="outline" size="xs" onClick={() => openEdit(cred)}>
                     <HugeiconsIcon icon={Edit02Icon} size={13} strokeWidth={1.8} />
                     <span>{t('sshServers.credentials.rotate')}</span>
                   </Button>
@@ -334,11 +333,7 @@ export function SshCredentialsPage() {
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium text-foreground hover:bg-hover">
                       <HugeiconsIcon icon={Upload01Icon} size={13} strokeWidth={1.8} />
                       <span>{t('sshServers.credentials.importFile')}</span>
-                      <input
-                        type="file"
-                        className="sr-only"
-                        onChange={handleFileImport}
-                      />
+                      <input type="file" className="sr-only" onChange={handleFileImport} />
                     </label>
                   </div>
                   <textarea

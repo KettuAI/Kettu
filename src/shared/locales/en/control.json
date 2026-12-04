@@ -38,6 +38,7 @@
   },
   "pill": {
     "agent": "{{agent}} is using {{scope}}",
+    "watchOnly": "{{agent}} is using {{scope}} · Read-only",
     "you": "<b>You have {{scope}}</b> · {{agent}} is waiting",
     "asks": {
       "sign_in": "<b>Sign in here</b>, then press Done",
@@ -49,7 +50,8 @@
   "bubble": {
     "title": "{{agent}} is using {{scope}}.",
     "hint": "Take over to click and type here.",
-    "hintTerminal": "Take over to type here. {{keys}} still stops its command."
+    "hintTerminal": "Take over to type here. {{keys}} still stops its command.",
+    "hintReadOnly": "This work session belongs to a Bot and is read-only."
   },
   "actions": {
     "takeOver": "Take over",

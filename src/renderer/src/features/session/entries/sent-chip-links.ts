@@ -62,9 +62,14 @@ export function chipLinks({ chips: known, githubRepo }: ChipLinkOptions) {
           chip.kind !== 'command' &&
           chip.kind !== 'skill' &&
           chip.kind !== 'link' &&
+          chip.kind !== 'quote' &&
           splitLines(raw.slice(1)).name === token,
       )?.chip
-      return found && found.kind !== 'command' && found.kind !== 'skill' && found.kind !== 'link'
+      return found &&
+        found.kind !== 'command' &&
+        found.kind !== 'skill' &&
+        found.kind !== 'link' &&
+        found.kind !== 'quote'
         ? found
         : null
     },

@@ -38,7 +38,7 @@ import {
   type DocTab,
   type OpenDocOptions,
 } from './view'
-import { focusedPane } from '@renderer/features/split/layout'
+import { allPanes, focusedPane } from '@renderer/features/split/layout'
 
 export interface ProjectFiles {
   paths: string[]
@@ -545,8 +545,8 @@ function heldElsewhere(projectPath: string, key: string, except: string): boolea
   )
 }
 
-/** The side panel in view, when the active view works in `projectPath`. */
-function panelIn(projectPath: string): string | null {
+/** The side panel in view, when the target view works in `projectPath`. */
+function panelIn(projectPath: string, fromPanel = false): string | null {
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
   if (state.main.kind === 'bot') {
@@ -559,6 +559,20 @@ function panelIn(projectPath: string): string | null {
   if (state.main.kind === 'task') {
     const panel = taskPanel(state.main.taskId)
     return panelProjects.get(panel) === projectPath ? panel : null
+  }
+  if (fromPanel) {
+    // Interactions inside the side panel (such as the file tree or Git pane) target the displayed
+    // side panel, which in split view may belong to an unfocused pane kept open beside the focus.
+    const displayed = shownPanel(state, projects)
+    if (displayed) {
+      if (panelProjects.get(displayed) === projectPath) return displayed
+      const owner = allPanes(state.layout).find(
+        (candidate) => panelOf(candidate.view, state.projectPath, projects) === displayed,
+      )
+      if (owner && paneProjectPath(owner.view, state.projectPath, projects) === projectPath) {
+        return displayed
+      }
+    }
   }
   const view = focusedPane(state.layout).view
   const panel = panelOf(view, state.projectPath, projects)
@@ -641,7 +655,7 @@ export function openFile(
   line: number | null = null,
   options: OpenDocOptions & { agent?: OpenFile['agent']; root?: string } = {},
 ): void {
-  const panel = panelIn(projectPath)
+  const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
   const { agent, root, ...place } = options
@@ -1003,11 +1017,14 @@ export function refreshFiles(projectPath: string): void {
     if (fileTab)
       shown.set(`${projectPath}\0${docKey(fileTab)}`, { owner: projectPath, tab: fileTab })
   }
-  // Also refresh file tabs opened from this root inside another panel of a multi-folder project.
+  // Also refresh file and diff tabs opened from this root inside another panel of a multi-folder project.
   for (const [panel, owner] of panelProjects) {
     if (owner === projectPath) continue
     const tab = shownDoc(view, panel)
-    if (tab?.kind === 'file' && tab.root === projectPath) {
+    if (
+      (tab?.kind === 'file' && tab.root === projectPath) ||
+      (tab?.kind === 'diff' && tab.repoPath === projectPath)
+    ) {
       shown.set(`${owner}\0${docKey(tab)}`, { owner, tab })
     }
     const fileTab = shownFileTab(view, panel)
@@ -1061,7 +1078,7 @@ export function showOpenDiff(projectPath: string, target: DiffTarget): void {
  * `preview` open the preview tab's place, else a new tab.
  */
 export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
-  const panel = panelIn(projectPath)
+  const panel = panelIn(projectPath, options?.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
   const { path, oldPath, ref, projectFile, repoPath } = target

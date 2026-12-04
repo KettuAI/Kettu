@@ -650,4 +650,42 @@ describe('ReportLine and QueueReportRow consistency', () => {
       expect(root.textContent).toContain('Round 2')
     }
   })
+
+  it('includes remote hostName in both ReportLine and QueueReportRow and omits empty title links', () => {
+    useSessionsStore.setState({ byId: {} })
+    const remoteFrom: FromSession = {
+      sessionId: 'remote-1',
+      title: 'Deploy staging',
+      hostId: 'devbox',
+      hostName: 'Linux Box',
+      ended: { agent: 'Codex', stopReason: null, completedAt },
+    }
+    const threadRoot = mount(
+      createElement(ReportLine, { from: remoteFrom, ended: remoteFrom.ended! }),
+    )
+    const queueRoot = mount(
+      createElement(QueueReportRow, { from: remoteFrom, ended: remoteFrom.ended! }),
+    )
+    for (const root of [threadRoot, queueRoot]) {
+      expect(root.textContent).toContain('Codex failed')
+      expect(root.textContent).toContain('Linux Box · Deploy staging')
+    }
+
+    const headerOnly: FromSession = {
+      sessionId: '',
+      title: '',
+      ended: { agent: '', stopReason: 'end_turn' },
+    }
+    const emptyThread = mount(
+      createElement(ReportLine, { from: headerOnly, ended: headerOnly.ended! }),
+    )
+    const emptyQueue = mount(
+      createElement(QueueReportRow, { from: headerOnly, ended: headerOnly.ended! }),
+    )
+    expect(emptyThread.textContent).toContain('The session finished')
+    expect(emptyQueue.textContent).toContain('The session finished')
+    expect(findAll(emptyQueue, (node) => node.getAttribute('class') === 'ks-report__link')).toEqual(
+      [],
+    )
+  })
 })

@@ -4,14 +4,22 @@ import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   ATTENTION_SETTING,
   attentionNotice,
+  attentionSoundScenario,
   attentionTarget,
   attentionText,
 } from '@shared/attention'
+import {
+  resolveNotificationSound,
+  resolveTestNotificationSound,
+  type NotificationSoundPreset,
+  type NotificationSoundScenario,
+} from '@shared/notification-sounds'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
 import { createLogger } from './log'
+import { notificationSoundPlayer } from './notification-sound'
 import { appFocused, currentWindow } from './window'
 
 const log = createLogger('notifications')
@@ -27,6 +35,40 @@ export interface AttentionHost {
 // Held so a notification is not garbage collected before it is clicked; one per session, or per
 // agent of a host for a pause, so a newer notice replaces the older one instead of stacking.
 const shown = new Map<string, Notification>()
+
+/** Plays the configured built-in sound for a notification scenario when allowed by settings. */
+export function playScenarioSound(
+  scenario: NotificationSoundScenario,
+  settings: SettingsFile,
+  options?: { focused?: boolean; bypassTiming?: boolean },
+): void {
+  const focused = options?.focused ?? appFocused()
+  const preset = resolveNotificationSound(settings.notifications, scenario, {
+    focused,
+    bypassTiming: options?.bypassTiming,
+  })
+  if (!preset) return
+  void notificationSoundPlayer.play(preset)
+}
+
+/**
+ * Plays the scenario sound for an attention event if its category switch, master sound switch,
+ * trigger timing, and scenario preset all allow it.
+ */
+export function playAttentionSound(
+  message: Attention | HostAttention,
+  settings: SettingsFile,
+  options?: { focused?: boolean },
+): void {
+  if (!attentionTarget(message)) return
+  if (!settings.notifications[ATTENTION_SETTING[message.kind]]) return
+  playScenarioSound(attentionSoundScenario(message), settings, options)
+}
+
+/** Plays an immediate Settings preview sound for a built-in preset. */
+export function previewNotificationSound(preset: NotificationSoundPreset): Promise<boolean> {
+  return notificationSoundPlayer.preview(preset)
+}
 
 /**
  * An OS notification for what needs the user, on this computer or on another host, shown only
@@ -54,8 +96,10 @@ export function notifyAttention(
     const notice = appFocused() ? attentionNotice(message, title) : null
     const window = notice && currentWindow()
     if (notice && window) sendEvent(window.webContents, 'app:attention', notice)
+    playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
     return
   }
+  playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
   if (!Notification.isSupported()) return
 
   const { command } = target
@@ -65,7 +109,8 @@ export function notifyAttention(
   shown.get(key)?.close()
   const notification = new Notification({
     ...attentionText({ ...message, title }),
-    silent: !settings.notifications.sound,
+    // Custom per-scenario audio plays through notificationSoundPlayer; keep OS chime silent.
+    silent: true,
     ...(answer
       ? {
           actions: [
@@ -135,13 +180,18 @@ export function notifyDiscovery(
   // The same request again, now that its device confirmed the code, is no new notice, even when
   // the first one was dismissed or failed.
   if (notifiedRequest === event.requestId) return
-  if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return
+  if (BrowserWindow.getFocusedWindow()) {
+    playScenarioSound('approval', settings, { focused: true })
+    return
+  }
+  playScenarioSound('approval', settings, { focused: false })
+  if (!Notification.isSupported()) return
   notifiedRequest = event.requestId
   discovery?.notification.close()
   const notification = new Notification({
     title: t('notifications.discoveryTitle'),
     body: t('notifications.discoveryBody', { name: event.request.device.name }),
-    silent: !settings.notifications.sound,
+    silent: true,
   })
   const forget = (): void => {
     if (discovery?.notification === notification) discovery = null
@@ -169,13 +219,14 @@ export function notifyJoined(
   settings: SettingsFile,
   ask: () => void,
 ): void {
+  playScenarioSound('turnEnded', settings, { focused: appFocused() })
   if (!Notification.isSupported()) return
   const key = `joined:${device.id}`
   shown.get(key)?.close()
   const notification = new Notification({
     title: t('notifications.joinedTitle', { name: device.name, host: hostName }),
     body: t('notifications.joinedBody'),
-    silent: !settings.notifications.sound,
+    silent: true,
     actions: [{ type: 'button' as const, text: t('notifications.remove') }],
   })
   const forget = (): void => {
@@ -208,9 +259,14 @@ export function notifyNotice(
   settings: SettingsFile,
   open: () => void,
 ): void {
-  if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return
+  if (BrowserWindow.getFocusedWindow()) {
+    playScenarioSound('turnEnded', settings, { focused: true })
+    return
+  }
+  playScenarioSound('turnEnded', settings, { focused: false })
+  if (!Notification.isSupported()) return
   shown.get(key)?.close()
-  const notification = new Notification({ ...words, silent: !settings.notifications.sound })
+  const notification = new Notification({ ...words, silent: true })
   const forget = (): void => {
     if (shown.get(key) === notification) shown.delete(key)
   }
@@ -250,10 +306,12 @@ export class RepeatedNotices {
 /** A sample from Settings › Notifications, shown even while a window is focused. */
 export function notifyTest(settings: SettingsFile): boolean {
   if (!Notification.isSupported()) return false
+  const preset = resolveTestNotificationSound(settings.notifications)
+  if (preset) void notificationSoundPlayer.preview(preset)
   const notification = new Notification({
     title: t('notifications.testTitle'),
     body: t('notifications.testBody'),
-    silent: !settings.notifications.sound,
+    silent: true,
   })
   notification.on('failed', (_, error) => log.warn(`Test notification failed: ${error}`))
   notification.show()

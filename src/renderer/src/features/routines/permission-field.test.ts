@@ -119,4 +119,31 @@ describe('PermissionField (#2885)', () => {
     expect(htmlBotLocked).toContain('disabled=""')
     expect(htmlBotLocked).not.toContain(enRoutines.permission.mode.fullAccessWarning)
   })
+
+  it('renders harness-specific and fallback permission captions for Antigravity, DeepSeek, and other ACP harnesses', () => {
+    const base = {
+      scope: { level: 'read' as const, web: false },
+      onChange: () => {},
+      permissionMode: null,
+      onPermissionMode: () => {},
+      allowSubsessions: false,
+      onAllowSubsessions: () => {},
+      botBound: false,
+    }
+    expect(renderField({ ...base, agentId: 'antigravity' })).toContain(
+      enRoutines.permission.caption.antigravity,
+    )
+    expect(renderField({ ...base, agentId: 'antigravity~work' })).toContain(
+      enRoutines.permission.caption.antigravity,
+    )
+    expect(renderField({ ...base, agentId: 'deepseek' })).toContain(
+      enRoutines.permission.caption.deepseek,
+    )
+    expect(renderField({ ...base, agentId: 'gemini' })).toContain(
+      enRoutines.permission.caption.other,
+    )
+    expect(renderField({ ...base, agentId: 'cline' })).toContain(
+      enRoutines.permission.caption.other,
+    )
+  })
 })

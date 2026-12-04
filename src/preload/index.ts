@@ -104,6 +104,8 @@ const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
+const onBrowserFindResult = subscribe('browser:find-result')
+const onBrowserConsoleErrors = subscribe('browser:console-errors')
 const onDeviceOpened = subscribe('devices:opened')
 const onSiteIcon = subscribe('browser:site-icon')
 const onSignInsChanged = subscribe('sign-ins:changed')
@@ -182,6 +184,9 @@ const api: KettuApi = {
     pair: () => invoke('remote:pair'),
     closePairing: (codeId) => invoke('remote:pair-close', codeId),
     answerPairing: (codeId, add, name) => invoke('remote:pair-answer', codeId, add, name),
+    createShortCode: (link, expiresAt) => invoke('remote:short-code-create', link, expiresAt),
+    redeemShortCode: (code) => invoke('remote:short-code-redeem', code),
+    revokeShortCode: (code) => invoke('remote:short-code-revoke', code),
     pendingDiscovery: () => invoke('remote:discovery-pending'),
     answerDiscovery: (requestId, add, name) =>
       invoke('remote:discovery-answer', requestId, add, name),
@@ -310,6 +315,7 @@ const api: KettuApi = {
     chooseTokenFile: () => invoke('dialog:choose-token-file'),
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
+    exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
   },
   debug: {
     get: () => invoke('debug:get'),
@@ -352,6 +358,7 @@ const api: KettuApi = {
   },
   notifications: {
     test: () => invoke('notifications:test'),
+    previewSound: (sound) => invoke('notifications:preview-sound', sound),
   },
   island: {
     status: () => invoke('island:status'),
@@ -364,7 +371,7 @@ const api: KettuApi = {
     appIcon: (path) => invoke('computer:app-icon', path),
   },
   browser: {
-    show: (id, agent) => invoke('browser:show', id, agent),
+    show: (id, agent, readOnly = false) => invoke('browser:show', id, agent, Boolean(readOnly)),
     hide: (id) => invoke('browser:hide', id),
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),
@@ -381,6 +388,13 @@ const api: KettuApi = {
     openExternal: (id) => invoke('browser:open-external', id),
     setPageSize: (id, size) => invoke('browser:page-size', id, size),
     setAnnotate: (id, enabled) => invoke('browser:set-annotate', id, enabled),
+    find: (id, text, options) => invoke('browser:find', id, text, options),
+    stopFind: (id) => invoke('browser:stop-find', id),
+    focusPage: (id) => invoke('browser:focus-page', id),
+    setDevTools: (id, mode) => invoke('browser:set-devtools', id, mode),
+    setDevToolsBounds: (id, bounds) => invoke('browser:devtools-bounds', id, bounds),
+    consoleErrors: (id) => invoke('browser:console-errors', id),
+    clearConsoleErrors: (id) => invoke('browser:clear-console-errors', id),
     freeze: (id) => invoke('browser:freeze', id),
     thaw: (id) => invoke('browser:thaw', id),
     capture: (id) => invoke('browser:capture', id),
@@ -402,6 +416,8 @@ const api: KettuApi = {
     onState: onBrowserState,
     onOpened: onBrowserOpened,
     onAnnotated: onBrowserAnnotated,
+    onFindResult: onBrowserFindResult,
+    onConsoleErrors: onBrowserConsoleErrors,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),

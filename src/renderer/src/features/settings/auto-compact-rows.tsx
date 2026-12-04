@@ -360,7 +360,7 @@ export function AutoCompactRows({ status }: { status: AgentStatus }) {
     <RowShell id="auto-compact">
       <div className="k-block">
         <BlockLine text={<RowText name={name} description={description} />}>
-          {!perModel && read.state === 'loading' && <Skel width={210} className="k-skel--field" />}
+          {!perModel && read.state === 'loading' && <Skel width={210} shape="field" />}
           {!perModel && settings && spec && (
             <ValuePicker
               spec={spec}

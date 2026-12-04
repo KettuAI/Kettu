@@ -414,6 +414,91 @@ describe('the dedicated model for thinking translations (#3485)', () => {
   })
 })
 
+describe('upstream English title localization setting (#3630)', () => {
+  it('defaults to true, persists valid booleans, and rejects invalid values', async () => {
+    expect(DEFAULT_SETTINGS.general.localizeUpstreamTitles).toBe(true)
+    expect((await SettingsStore.load(dir)).get().general.localizeUpstreamTitles).toBe(true)
+
+    await save({ version: 1, general: { localizeUpstreamTitles: false } })
+    expect((await SettingsStore.load(dir)).get().general.localizeUpstreamTitles).toBe(false)
+
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, general: { localizeUpstreamTitles: bad } })
+      expect((await SettingsStore.load(dir)).get().general.localizeUpstreamTitles).toBe(true)
+      expect(() => validateSettingsPatch({ general: { localizeUpstreamTitles: bad } })).toThrow()
+    }
+  })
+
+  it('syncs as a host setting and falls back cleanly for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { localizeUpstreamTitles: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.localizeUpstreamTitles).toBe(false)
+    expect(splitSettingsPatch({ general: { localizeUpstreamTitles: false } })).toEqual({
+      host: { general: { localizeUpstreamTitles: false } },
+      client: null,
+    })
+    expect(hostSettings(next, 'zh-CN').localizeUpstreamTitles).toBe(false)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.localizeUpstreamTitles).toBe(false)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.localizeUpstreamTitles).toBe(false)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.localizeUpstreamTitles
+    expect(withHostSettings(next, olderPart).general.localizeUpstreamTitles).toBe(true)
+  })
+})
+
+describe('custom session title naming constraints setting (#3815)', () => {
+  const sample = '始终使用简体中文，12 字以内，保留英文技术词'
+
+  it('defaults to empty, persists valid constraints, and rejects invalid values', async () => {
+    expect(DEFAULT_SETTINGS.general.sessionTitleConstraints).toBe('')
+    expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe('')
+
+    await save({ version: 1, general: { sessionTitleConstraints: sample } })
+    expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe(sample)
+
+    await save({ version: 1, general: { sessionTitleConstraints: '' } })
+    expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe('')
+
+    for (const bad of [
+      null,
+      42,
+      true,
+      {},
+      ' padded ',
+      'line 1\nline 2',
+      'tab\there',
+      'null\u0000byte',
+      'x'.repeat(501),
+    ]) {
+      await save({ version: 1, general: { sessionTitleConstraints: bad } })
+      expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe('')
+      expect(() => validateSettingsPatch({ general: { sessionTitleConstraints: bad } })).toThrow()
+    }
+  })
+
+  it('syncs as a host setting and falls back cleanly for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { sessionTitleConstraints: sample } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.sessionTitleConstraints).toBe(sample)
+    expect(splitSettingsPatch({ general: { sessionTitleConstraints: sample } })).toEqual({
+      host: { general: { sessionTitleConstraints: sample } },
+      client: null,
+    })
+    expect(hostSettings(next, 'zh-CN').sessionTitleConstraints).toBe(sample)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.sessionTitleConstraints).toBe(sample)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.sessionTitleConstraints).toBe(sample)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.sessionTitleConstraints
+    expect(withHostSettings(next, olderPart).general.sessionTitleConstraints).toBe('')
+  })
+})
+
 describe('workflow default step agent (#3466)', () => {
   const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5' } as const
   const pinnedAdded = {
@@ -422,12 +507,22 @@ describe('workflow default step agent (#3466)', () => {
     model: 'claude-sonnet-4-6',
   } as const
 
+  const pinnedAgy = { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' } as const
+  const pinnedOpenCode = { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' } as const
+
   it('defaults to auto and preserves valid choices on load', async () => {
     expect(DEFAULT_SETTINGS.workflow.defaultStepAgent).toEqual({ mode: 'auto' })
     expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
       mode: 'auto',
     })
-    for (const choice of [{ mode: 'auto' }, { mode: 'session' }, pinned, pinnedAdded]) {
+    for (const choice of [
+      { mode: 'auto' },
+      { mode: 'session' },
+      pinned,
+      pinnedAdded,
+      pinnedAgy,
+      pinnedOpenCode,
+    ]) {
       await save({ version: 1, workflow: { defaultStepAgent: choice } })
       expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual(choice)
     }
@@ -442,9 +537,7 @@ describe('workflow default step agent (#3466)', () => {
     { mode: 'session', model: 'gpt-5.5' },
     { mode: 'pinned', agentId: 'codex' },
     { mode: 'pinned', agentId: 'not an agent', model: 'm' },
-    // Harnesses that cannot execute workflow steps are rejected.
-    { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' },
-    { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' },
+    { mode: 'pinned', agentId: 'unknown-harness', model: 'm' },
     { mode: 'pinned', agentId: 'codex', model: '' },
     { mode: 'pinned', agentId: 'codex', model: '   ' },
     { mode: 'pinned', agentId: 'codex', model: 'm\0' },
@@ -2381,6 +2474,40 @@ describe('web link previews setting', () => {
   })
 })
 
+describe('auto-collapse after turn setting (#3811)', () => {
+  it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)
+    await save({ version: 1, thread: { autoCollapseAfterTurn: true } })
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(true)
+    await save({ version: 1, thread: { autoCollapseAfterTurn: false } })
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, thread: { autoCollapseAfterTurn: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ thread: { autoCollapseAfterTurn: true } })
+    expect(patch).toEqual({ thread: { autoCollapseAfterTurn: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.autoCollapseAfterTurn).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.autoCollapseAfterTurn,
+    ).toBe(true)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { autoCollapseAfterTurn: bad } })).toThrow()
+    }
+  })
+})
+
 describe('remote.preventSleep setting (#3040)', () => {
   it('defaults to off, loads valid modes, and falls back to off on invalid stored values', async () => {
     expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('off')
@@ -2699,5 +2826,89 @@ describe('custom computer name propagation to HostSettings', () => {
     expect(hostSettings(blank, 'en').hostName).toBeNull()
 
     expect(reachesHost(new Set(['remote']))).toBe(true)
+  })
+})
+
+describe('notification sound settings validation, merging, and legacy persistence', () => {
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-settings-sound-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('merges partial scenario updates without clobbering other scenarios and persists cleanly', async () => {
+    const patch = validateSettingsPatch({
+      notifications: {
+        sound: true,
+        soundTiming: 'always',
+        sounds: { approval: 'chime', subtask: 'pop' },
+      },
+    })
+    const merged = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(merged.notifications.sound).toBe(true)
+    expect(merged.notifications.soundTiming).toBe('always')
+    expect(merged.notifications.sounds).toEqual({
+      approval: 'chime',
+      turnEnded: 'pop',
+      bot: 'tink',
+      subtask: 'pop',
+      error: 'basso',
+    })
+
+    // Updating a second scenario keeps earlier edits intact.
+    const next = mergeSettings(
+      merged,
+      validateSettingsPatch({ notifications: { sounds: { bot: 'none' } } }),
+    )
+    expect(next.notifications.sounds.approval).toBe('chime')
+    expect(next.notifications.sounds.bot).toBe('none')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get().notifications
+    expect(reloaded.sound).toBe(true)
+    expect(reloaded.soundTiming).toBe('always')
+    expect(reloaded.sounds).toEqual(merged.notifications.sounds)
+  })
+
+  it('fills default soundTiming and sounds when loading legacy settings files', async () => {
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({ version: 1, notifications: { sound: true } }),
+    )
+    const loaded = (await SettingsStore.load(dir)).get().notifications
+    expect(loaded.sound).toBe(true)
+    expect(loaded.soundTiming).toBe('background')
+    expect(loaded.sounds).toEqual(DEFAULT_SETTINGS.notifications.sounds)
+
+    // Partial stored sounds keep valid entries and backfill missing scenarios.
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        version: 1,
+        notifications: { sound: true, sounds: { approval: 'tink' } },
+      }),
+    )
+    const partial = (await SettingsStore.load(dir)).get().notifications
+    expect(partial.sounds).toEqual({
+      ...DEFAULT_SETTINGS.notifications.sounds,
+      approval: 'tink',
+    })
+  })
+
+  it('rejects unknown scenarios, invalid presets, and invalid soundTiming values', () => {
+    expect(() => validateSettingsPatch({ notifications: { soundTiming: 'foreground' } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ notifications: { sounds: { approval: 'custom' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ notifications: { sounds: { unknownScenario: 'glass' } } }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ notifications: { sounds: 'glass' } })).toThrow()
   })
 })

@@ -34,6 +34,7 @@ export type ToastPosition = "top-left" | "top-center" | "top-right" | "bottom-le
 
 export type ToastAction = {
   label: string;
+  icon?: ReactNode;
   /** Runs on click; the toast closes afterwards unless you call event.preventDefault() */
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 };
@@ -89,6 +90,8 @@ export type ToasterProps = {
   label?: string;
   /** Accessible name of each toast's close button */
   closeLabel?: string;
+  /** Marks the compact toast stack as an active overlay layer for native browser-view coverage checks */
+  overlayLayer?: boolean;
   className?: string;
 };
 
@@ -449,6 +452,11 @@ function ToastItem({
                   if (!e.defaultPrevented) dismiss(t.id);
                 }}
               >
+                {t.action.icon && (
+                  <span className="ui-ts__action-icon" aria-hidden="true">
+                    {t.action.icon}
+                  </span>
+                )}
                 <span className="ui-ts__action-label" dir="auto">
                   {t.action.label}
                 </span>
@@ -495,6 +503,7 @@ export function Toaster({
   closeButton = true,
   label = "Notifications",
   closeLabel = "Dismiss notification",
+  overlayLayer = false,
   className,
 }: ToasterProps) {
   const all = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
@@ -650,6 +659,7 @@ export function Toaster({
       data-inline={inline || undefined}
       data-expanded={expanded || undefined}
       data-empty={!live.length || undefined}
+      data-overlay-layer={overlayLayer ? "" : undefined}
       aria-label={hotkey ? `${label} (${hotkey})` : label}
       tabIndex={-1}
       style={style}

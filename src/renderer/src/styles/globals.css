@@ -665,6 +665,9 @@
   ::highlight(reply-quote) {
     background-color: var(--selection);
   }
+  ::highlight(reply-quote-reveal) {
+    background-color: var(--selection);
+  }
   /* The passages that comments waiting in the composer are on, and the one whose row is pointed at. */
   ::highlight(reply-comment) {
     background-color: var(--comment-mark);

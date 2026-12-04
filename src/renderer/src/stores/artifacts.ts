@@ -66,10 +66,28 @@ export interface PaneSelection {
   others?: CommentAnchor[]
 }
 
+export interface BatchArtifactTarget {
+  id: string
+  title: string
+  versions: number
+  published: boolean
+}
+
 export type ArtifactDialog =
   | { kind: 'rename'; id: string; title: string }
   | { kind: 'delete'; id: string; title: string; onDeleted?: () => void }
+  | {
+      kind: 'deleteBatch'
+      items: readonly BatchArtifactTarget[]
+      onDone?: (succeededIds: readonly string[]) => void
+    }
   | { kind: 'erase'; id: string; title: string; versions: number; published: boolean }
+  | {
+      kind: 'eraseBatch'
+      mode: 'selected' | 'emptyTrash'
+      items: readonly BatchArtifactTarget[]
+      onDone?: (succeededIds: readonly string[]) => void
+    }
   // A document's version written into its project, whose folder `project` is; `synced` is the
   // file it is kept in sync with already.
   // A version written over the Office file the artifact was opened from; `sync` keeps it so.
@@ -90,6 +108,13 @@ export type ArtifactDialog =
       project: string
       synced: string | null
     }
+
+function dialogHasArtifact(dialog: ArtifactDialog, match: (id: string) => boolean): boolean {
+  if (dialog.kind === 'deleteBatch' || dialog.kind === 'eraseBatch') {
+    return dialog.items.some((item) => match(item.id))
+  }
+  return match(dialog.id)
+}
 
 export type ImportFailure = Extract<ArtifactImportResult, { failed: string }>['failed'] | 'failed'
 
@@ -170,7 +195,7 @@ function publish(): void {
             .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
     hidden,
     hostsRead: [...lists.keys()].filter((hostId) => hostId !== null),
-    ...(s.dialog && hidden.has(s.dialog.id) ? { dialog: null } : {}),
+    ...(s.dialog && dialogHasArtifact(s.dialog, (id) => hidden.has(id)) ? { dialog: null } : {}),
     ...(s.paneSelection && hidden.has(s.paneSelection.artifactId) ? { paneSelection: null } : {}),
   }))
   if (hidden.size > 0) {
@@ -245,7 +270,8 @@ export function artifactsAccountChanged(): void {
   useArtifactsStore.setState((s) => ({
     list: null,
     deleted: null,
-    dialog: s.dialog && artifactHost(s.dialog.id) === null ? null : s.dialog,
+    dialog:
+      s.dialog && dialogHasArtifact(s.dialog, (id) => artifactHost(id) === null) ? null : s.dialog,
     paneSelection:
       s.paneSelection && artifactHost(s.paneSelection.artifactId) === null ? null : s.paneSelection,
   }))

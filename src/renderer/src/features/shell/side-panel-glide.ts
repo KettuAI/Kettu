@@ -12,6 +12,8 @@ export type PaneGlideMode = 'split' | 'overlay'
 export interface PaneGlideState {
   held: SidePane | undefined
   heldPanel: string | null
+  /** Target panel key while a retained split-view `heldPanel` glides closed; undefined otherwise. */
+  closingPanel?: string | null
   heldPlacement: TerminalPlacement
   glide: PaneGlideDirection | null
   /** Whether the side pane covered the whole area before/during the active glide. */
@@ -24,6 +26,11 @@ export interface PaneGlideTransitionInput {
   placement: TerminalPlacement
   maximized: boolean
   reducedMotion: boolean
+  /**
+   * True when the previously held panel itself closed (no longer has a visible side pane),
+   * allowing a retained split-view side panel to glide closed instead of snapping.
+   */
+  heldPanelClosed?: boolean
 }
 
 /** Initial glide state matching the first rendered pane. */
@@ -51,9 +58,31 @@ export function nextPaneGlideState(
   current: PaneGlideState,
   input: PaneGlideTransitionInput,
 ): PaneGlideState {
-  const { panel, pane, placement, maximized, reducedMotion } = input
-  // Switching sessions/panels or moving the terminal dock between side and bottom snaps at once.
-  if (panel !== current.heldPanel || placement !== current.heldPlacement) {
+  const { panel, pane, placement, maximized, reducedMotion, heldPanelClosed = false } = input
+  // Moving the terminal dock between side and bottom always snaps at once.
+  if (placement !== current.heldPlacement) {
+    return {
+      held: pane,
+      heldPanel: panel,
+      heldPlacement: placement,
+      glide: null,
+      wasMaximized: maximized,
+    }
+  }
+  // Switching sessions/panels snaps at once, except when a retained split-view panel itself
+  // closed so it can glide off screen without flashing the focused pane's empty panel.
+  if (panel !== current.heldPanel) {
+    if (!pane && current.held && heldPanelClosed) {
+      if (current.glide === 'close') {
+        if ('closingPanel' in current && current.closingPanel === panel) return current
+      } else if (!reducedMotion) {
+        return {
+          ...current,
+          closingPanel: panel,
+          glide: 'close',
+        }
+      }
+    }
     return {
       held: pane,
       heldPanel: panel,
@@ -65,15 +94,18 @@ export function nextPaneGlideState(
   if (pane && pane !== current.held) {
     const shouldGlide = !reducedMotion && (current.held === undefined || current.glide === 'close')
     return {
-      ...current,
       held: pane,
+      heldPanel: current.heldPanel,
+      heldPlacement: current.heldPlacement,
       glide: shouldGlide ? 'open' : null,
       wasMaximized: maximized,
     }
   }
   if (pane && current.glide === 'close') {
     return {
-      ...current,
+      held: current.held,
+      heldPanel: current.heldPanel,
+      heldPlacement: current.heldPlacement,
       glide: reducedMotion ? null : 'open',
       wasMaximized: maximized,
     }
@@ -81,29 +113,38 @@ export function nextPaneGlideState(
   if (!pane && current.held && current.glide !== 'close') {
     if (reducedMotion) {
       return {
-        ...current,
         held: undefined,
+        heldPanel: current.heldPanel,
+        heldPlacement: current.heldPlacement,
         glide: null,
         wasMaximized: false,
       }
     }
     return {
-      ...current,
+      held: current.held,
+      heldPanel: current.heldPanel,
+      heldPlacement: current.heldPlacement,
       glide: 'close',
+      wasMaximized: current.wasMaximized,
     }
   }
   // Changing maximized mode while an open glide is running settles immediately to avoid mixing
   // split-column geometry with full-area overlay positioning.
   if (pane && current.glide === 'open' && maximized !== current.wasMaximized) {
     return {
-      ...current,
+      held: current.held,
+      heldPanel: current.heldPanel,
+      heldPlacement: current.heldPlacement,
       glide: null,
       wasMaximized: maximized,
     }
   }
   if (pane && maximized !== current.wasMaximized) {
     return {
-      ...current,
+      held: current.held,
+      heldPanel: current.heldPanel,
+      heldPlacement: current.heldPlacement,
+      glide: current.glide,
       wasMaximized: maximized,
     }
   }
@@ -115,15 +156,19 @@ export function finishPaneGlideState(current: PaneGlideState): PaneGlideState {
   if (!current.glide) return current
   if (current.glide === 'close') {
     return {
-      ...current,
       held: undefined,
+      heldPanel: current.heldPanel,
+      heldPlacement: current.heldPlacement,
       glide: null,
       wasMaximized: false,
     }
   }
   return {
-    ...current,
+    held: current.held,
+    heldPanel: current.heldPanel,
+    heldPlacement: current.heldPlacement,
     glide: null,
+    wasMaximized: current.wasMaximized,
   }
 }
 

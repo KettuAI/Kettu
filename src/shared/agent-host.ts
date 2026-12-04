@@ -254,6 +254,7 @@ import type {
   CommandOrigin,
   StopReason,
   ThreadEntry,
+  ToolEntry,
   ToolKind,
   UserContent,
 } from './thread'
@@ -1030,6 +1031,12 @@ export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
 /** Maximum number of row IDs kept in a single custom session order list. */
 export const MAX_SESSION_ORDER = 5000
 
+/** Maximum number of pinned folder keys kept in the custom pinned project order list. */
+export const MAX_PINNED_PROJECT_ORDER = 500
+
+/** Key representing the local host's No project group in `pinnedProjectOrder`. */
+export const PINNED_NO_PROJECT_KEY = 'no-project'
+
 export function isSessionSortMode(value: unknown): value is SessionSortMode {
   return typeof value === 'string' && (SESSION_SORT_MODES as readonly string[]).includes(value)
 }
@@ -1141,6 +1148,11 @@ export interface NoProject {
   pinnedSessionSort?: PinnedSessionSortMode
   /** Ordered row IDs kept for the Pinned group's `custom` sort. */
   pinnedSessionOrder?: string[]
+  /**
+   * Ordered pinned folder keys (project paths or No project keys) once the user reorders the
+   * Pinned group; null until reordered, absent on older hosts that cannot reorder pinned projects.
+   */
+  pinnedProjectOrder?: string[] | null
 }
 
 export type SessionAttention = 'none' | 'permission' | 'unread' | 'error'
@@ -1874,6 +1886,8 @@ export interface HostContract {
   'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
   // Puts a project just before another of the same host, or last with a null `before`.
   'projects.move': { params: { path: string; before: string | null }; result: void }
+  // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
+  'projects.setPinnedOrder': { params: { order: string[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
   // sorts its sessions and tasks, optionally saving a custom row order.
   'projects.setSessionSort': {
@@ -2016,9 +2030,13 @@ export interface HostContract {
       entryId: string
       decision: 'confirm' | 'decline'
       keepSessions?: boolean
+      /** Set when the user edited the proposal on New Bot and created it there. */
+      createdBotId?: string
     }
     result: void
   }
+  /** Marks the named idle Bots dismissed until they work and go idle for 30 days again. */
+  'bots.dismissIdle': { params: { botIds: string[] }; result: { dismissed: number } }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -2046,6 +2064,11 @@ export interface HostContract {
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
   'bots.detachSession': { params: { sessionId: string }; result: { ok: boolean } }
+  /** Stops a Bot work session and copies its full conversation into a new user session in the project. */
+  'bots.copyAsMySession': {
+    params: { sessionId: string }
+    result: { session: SessionSummary; hostId: string | null }
+  }
   /** Lists all installed Bot channel plugins with shared config and live connection status. */
   'bots.channelsList': { params: void; result: BotChannelView[] }
   /** Updates host-level shared config (enabled, defaultBotId, ownerIds, group rules) for a channel plugin. */
@@ -2574,6 +2597,33 @@ export interface HostContract {
     params: { sessionId: string; cascade?: boolean }
     result: RemoteToolStopResult
   }
+  /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
+  'sessions.toolArchive': {
+    params: { sessionId: string; subSessions?: boolean }
+    result: void
+  }
+  /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */
+  'sessions.toolRename': {
+    params: { sessionId: string; title: string | null }
+    result: void
+  }
+  /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
+  'sessions.toolRespondPermission': {
+    params: {
+      sessionId: string
+      requestId: string
+      optionId?: string
+      note?: string
+      answers?: QuestionAnswer[]
+      values?: FormValues
+    }
+    result: { permissionResult: NonNullable<ToolEntry['permissionResult']> }
+  }
+  /** Copies a local Bot work session into a normal user session in the same project, stopping the original. */
+  'sessions.copyBotWork': {
+    params: { sessionId: string }
+    result: { session: SessionSummary }
+  }
   // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
   'sessions.dispatchRemote': {
     params: RemoteDispatchParams
@@ -2600,7 +2650,18 @@ export interface HostContract {
     params: { sessionId: string; command: string; notify: boolean }
     result: { terminalId: string; notified: boolean }
   }
-  'sessions.unqueue': { params: { sessionId: string; itemId: string }; result: void }
+  'sessions.unqueue': {
+    params: { sessionId: string; itemId: string; holdForUndo?: boolean }
+    result: void
+  }
+  'sessions.restoreUnqueued': {
+    params: { sessionId: string; itemId: string }
+    result: { restored: boolean }
+  }
+  'sessions.discardUnqueued': {
+    params: { sessionId: string; itemId: string }
+    result: void
+  }
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
@@ -2627,6 +2688,12 @@ export interface HostContract {
   }
   // title null: back to the agent's title.
   'sessions.rename': { params: { sessionId: string; title: string | null }; result: void }
+  // Regenerates the session's title with the configured lightweight model from its conversation
+  // context in `language` (or the host's UI language when omitted), overriding any previous title.
+  'sessions.regenerateTitle': {
+    params: { sessionId: string; language?: string }
+    result: { title: string }
+  }
   'sessions.close': { params: { sessionId: string }; result: void }
   'sessions.pin': { params: { sessionId: string; pinned: boolean }; result: void }
   /**
@@ -2857,6 +2924,7 @@ export interface HostContract {
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.
   // `clock`: a range to sum by hour of the day as well.
+  // `model` / `project`: optional drill-down filters ('' stands for unknown model / no project).
   'usage.summary': {
     params: {
       dayStarts: number[]
@@ -2864,6 +2932,8 @@ export interface HostContract {
       to: number
       scope: UsageScope
       clock?: ClockRequest
+      model?: string
+      project?: string
     }
     result: UsageSummary
   }
@@ -3418,6 +3488,7 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.move',
+  'projects.setPinnedOrder',
   'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',
@@ -3488,12 +3559,18 @@ export const HOST_METHODS = [
   'sessions.toolSend',
   'sessions.botSend',
   'sessions.toolStop',
+  'sessions.toolArchive',
+  'sessions.toolRename',
+  'sessions.toolRespondPermission',
+  'sessions.copyBotWork',
   'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
   'sessions.queue',
   'sessions.runCommand',
   'sessions.unqueue',
+  'sessions.restoreUnqueued',
+  'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendNow',
   'sessions.resumeQueue',
@@ -3504,6 +3581,7 @@ export const HOST_METHODS = [
   'sessions.mcpServers',
   'sessions.mcpServer',
   'sessions.rename',
+  'sessions.regenerateTitle',
   'sessions.close',
   'sessions.pin',
   'sessions.archive',
@@ -3540,12 +3618,14 @@ export const HOST_METHODS = [
   'bots.moveIn',
   'bots.archiveDone',
   'bots.answerChange',
+  'bots.dismissIdle',
   'bots.uploadAvatar',
   'bots.readAvatar',
   'bots.listTargets',
   'bots.checkFolder',
   'bots.handoff',
   'bots.detachSession',
+  'bots.copyAsMySession',
   'bots.channelsList',
   'bots.channelConfigure',
   'bots.channelBind',

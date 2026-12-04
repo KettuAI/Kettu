@@ -42,6 +42,8 @@ export function useRemoteSection(): SectionDef {
   const ownRelayEnabled = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
   const status = useRemoteStore((s) => s.status)
   const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canPair = !isWeb && (hostId === null || remotePair)
   const resettable = useHostHas('remoteReset')
   // Finding this computer and the relay are the account's, so self-hosted it shows neither.
   const cloudOff = useCloudOffHere()
@@ -73,7 +75,7 @@ export function useRemoteSection(): SectionDef {
   const online = status?.online ?? []
   const list = group('devices', t('remote.devices.group'), {
     count: devices.length > 0 ? devices.length : undefined,
-    actions: !readOnly && devices.length > 0 && <AddDeviceButton disabled={!enabled} />,
+    actions: canPair && devices.length > 0 && <AddDeviceButton disabled={!enabled} />,
     note: readOnly ? (
       <>
         <StaleNote />
@@ -98,7 +100,7 @@ export function useRemoteSection(): SectionDef {
       render: () => <DeviceRow device={device} online={online.includes(device.id)} />,
       open: () => openSettingsItem('remote', device.id),
     })),
-    ...(!readOnly || devices.length === 0
+    ...(canPair || devices.length === 0
       ? [
           {
             id: 'add-device',
@@ -161,6 +163,7 @@ export function useRemoteSection(): SectionDef {
           {
             id: 'relay-regions',
             setting: 'remote.relay-regions',
+            params: onHost,
             group: relayGroup,
             // Drawn by the relay's card, under the official relay row.
             searchOnly: true,

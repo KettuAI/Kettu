@@ -7,6 +7,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { isMac } from '@renderer/lib/platform'
 import { onColorsChange } from '@renderer/stores/themes'
 import { TerminalSearchController, type SearchSummary } from './terminal-search'
 import type { Instance } from './xterm-registry'
@@ -67,23 +68,24 @@ export function TerminalSearchBar({
     const frame = requestAnimationFrame(() => {
       setSummary(ctrl.search(query, { caseSensitive, regex }))
     })
-    // Re-evaluate highlights when new terminal output arrives while the find bar is open.
+    // Re-evaluate highlights when new output arrives or the terminal reflows while open.
     let timer: ReturnType<typeof setTimeout> | undefined
+    const scheduleRefresh = (delay: number) => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const current = controllerRef.current
+        if (!current) return
+        setSummary(current.search(query, { caseSensitive, regex }, { preserveCurrent: true }))
+      }, delay)
+    }
     const onWrite =
-      query.length > 0
-        ? instance.term.onWriteParsed(() => {
-            clearTimeout(timer)
-            timer = setTimeout(() => {
-              const current = controllerRef.current
-              if (!current) return
-              setSummary(current.search(query, { caseSensitive, regex }))
-            }, 200)
-          })
-        : null
+      query.length > 0 ? instance.term.onWriteParsed(() => scheduleRefresh(200)) : null
+    const onResize = query.length > 0 ? instance.term.onResize(() => scheduleRefresh(120)) : null
     return () => {
       cancelAnimationFrame(frame)
       clearTimeout(timer)
       onWrite?.dispose()
+      onResize?.dispose()
     }
   }, [instance, query, caseSensitive, regex])
 
@@ -105,7 +107,7 @@ export function TerminalSearchBar({
       ? t('search.invalidRegex')
       : summary.total === 0
         ? t('search.noResults')
-        : `${summary.current}/${summary.total}`
+        : `${summary.current} / ${summary.total}`
 
   return (
     <div
@@ -119,6 +121,18 @@ export function TerminalSearchBar({
           e.preventDefault()
           e.stopPropagation()
           close()
+          return
+        }
+        if (e.key === 'F3') {
+          e.preventDefault()
+          e.stopPropagation()
+          step(e.shiftKey ? -1 : 1)
+          return
+        }
+        if (isMac && e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'g') {
+          e.preventDefault()
+          e.stopPropagation()
+          step(e.shiftKey ? -1 : 1)
         }
       }}
     >

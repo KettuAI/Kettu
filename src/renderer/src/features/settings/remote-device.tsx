@@ -23,7 +23,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSettingsItem } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Spin } from './controls'
+import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
 import { useDeviceRemove } from './device-remove'
 import { DeviceIcon, DeviceTile, ThisBrowserBadge } from './remote-parts'
 import { changeDevice, deviceLine, nextDeviceName, whenAt } from './remote-text'
@@ -186,8 +186,11 @@ function Activity({ device, events }: { device: PairedDevice; events: DeviceActi
       />
       {events === null ? (
         <RowGroup>
-          <div className="ui-sg-row k-activity">
-            <Spin />
+          <div className="ui-sg-row k-activity" aria-busy="true">
+            <span className="k-activity__when">
+              <Skel width={72} />
+            </span>
+            <Skel width={180} />
           </div>
         </RowGroup>
       ) : events.length === 0 ? (

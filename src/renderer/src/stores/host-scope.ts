@@ -219,15 +219,37 @@ interface OtherScope {
 
 const scopes = new Map<string, OtherScope>()
 
-/** The scope of another host this computer connects to, made the first time it is asked for. */
-export function hostScope(hostId: string): HostScope {
+/** The scope of another host if already initialized, without triggering remote loads during render. */
+export function cachedHostScopeOf(hostId: string): HostScope | null {
+  return scopes.get(hostId)?.scope ?? null
+}
+
+function ensureScope(hostId: string): OtherScope {
   let other = scopes.get(hostId)
   if (!other) {
     other = createScope(hostId)
     scopes.set(hostId, other)
     void load(other)
   }
-  return other.scope
+  return other
+}
+
+/** Subscribes to another host's `HostInfo`, initializing its remote scope if needed. */
+export function subscribeHostInfo(
+  hostId: string,
+  listener: (info: HostInfo | null) => void,
+): () => void {
+  const other = ensureScope(hostId)
+  const off = other.info.subscribe((state) => listener(state.info))
+  if (other.info.getState().info !== null) {
+    void Promise.resolve().then(() => listener(other.info.getState().info))
+  }
+  return off
+}
+
+/** The scope of another host this computer connects to, made the first time it is asked for. */
+export function hostScope(hostId: string): HostScope {
+  return ensureScope(hostId).scope
 }
 
 /**
@@ -536,6 +558,9 @@ function createScope(hostId: string): OtherScope {
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
     answerPairing: (codeId, add, name) =>
       done(admin('remote.answerPairing', { codeId, add, name })),
+    createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),
+    redeemShortCode: (code) => window.kettu.remote.redeemShortCode(code),
+    revokeShortCode: (code) => window.kettu.remote.revokeShortCode(code),
     pendingDiscovery: () => admin('remote.pendingDiscovery'),
     answerDiscovery: (requestId, add, name) =>
       admin('remote.answerDiscovery', { requestId, add, name }),

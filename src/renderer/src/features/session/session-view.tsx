@@ -11,8 +11,11 @@ import {
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { isBotWorkSession } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
+import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { useToastFloor } from '@renderer/components/ui/toast'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
@@ -90,6 +93,7 @@ import {
   ThreadSkeleton,
 } from './session-states'
 import { SignIn } from './sign-in'
+import { BotWorkBar } from './bot-work-bar'
 import { SubagentBar } from './subagent-bar'
 import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
@@ -203,6 +207,7 @@ function SessionBody({
     openAgentSettings(agentId)
   }
   const isSubagent = summary.origin === 'subagent'
+  const isBotWork = isBotWorkSession(summary)
   const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
@@ -212,10 +217,32 @@ function SessionBody({
   const pane = usePane()
   const focused = pane?.focused ?? true
   const sessionRootRef = useRef<HTMLDivElement>(null)
-  usePermissionKeys(sessionId, focused, sessionRootRef)
+  const composerGutterRef = useRef<HTMLDivElement>(null)
+  useToastFloor('composer', composerGutterRef, focused)
+  usePermissionKeys(sessionId, focused && !isBotWork, sessionRootRef)
   useEscapeToCancel(sessionId, !!session && running, focused, fail, sessionRootRef)
+  useEffect(
+    () =>
+      onAppEvent((event) => {
+        if (event.kind !== 'reveal-entry' || event.sessionId !== sessionId) return
+        const root = sessionRootRef.current
+        if (!root) return
+        const selector = `[data-entry-id="${CSS.escape(event.entryId)}"]`
+        const scroll = () => {
+          const el = root.querySelector<HTMLElement>(selector)
+          if (!el) return false
+          const reduced =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+          return true
+        }
+        if (!scroll()) requestAnimationFrame(() => void scroll())
+      }),
+    [sessionId],
+  )
   const drop = useFileDrop(
-    session && !archived && !isSubagent ? sessionId : null,
+    session && !archived && !isSubagent && !isBotWork ? sessionId : null,
     status === 'starting',
   )
 
@@ -223,6 +250,7 @@ function SessionBody({
   const takesMessages =
     !away &&
     !isSubagent &&
+    !isBotWork &&
     !sessionIsArchived &&
     !archivedProject &&
     summary.worktree?.state !== 'gone' &&
@@ -235,7 +263,7 @@ function SessionBody({
         to={movedToName ?? movedTo}
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         error={actionError}
-        onRetry={isSubagent || agentRemoved ? undefined : retry}
+        onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
         onOpen={() => {
           openHostSettings(hostId)
           openHarnessSettings(movedTo)
@@ -247,7 +275,7 @@ function SessionBody({
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         detail={session.error?.detail}
         error={actionError}
-        onRetry={isSubagent || agentRemoved ? undefined : retry}
+        onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
         missingCopy={missingCopy}
         harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
         report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}
@@ -256,7 +284,7 @@ function SessionBody({
       <SignInRow
         agent={name}
         error={actionError}
-        onRetry={isSubagent ? undefined : retry}
+        onRetry={isSubagent || isBotWork ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}
       />
     ) : agentRemoved || agentOff ? (
@@ -265,7 +293,13 @@ function SessionBody({
         removed={agentRemoved}
         onOpen={() => openAgents(agentRemoved ? null : summary.agentId)}
       />
-    ) : interrupted && !archived && !away && !isSubagent && !running && status !== 'starting' ? (
+    ) : interrupted &&
+      !archived &&
+      !away &&
+      !isSubagent &&
+      !isBotWork &&
+      !running &&
+      status !== 'starting' ? (
       // The rows above win over this one, so only a gone worktree keeps it from continuing.
       <InterruptedRow
         sessionId={sessionId}
@@ -275,6 +309,7 @@ function SessionBody({
     ) : summary.worktree &&
       !archived &&
       !isSubagent &&
+      !isBotWork &&
       summary.worktree.state !== 'ready' &&
       summary.worktree.state !== 'gone' ? (
       <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
@@ -683,6 +718,7 @@ function SessionBody({
             </ProjectPathContext>
             {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
             <div
+              ref={composerGutterRef}
               className="ks-composer-gutter"
               style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
             >
@@ -701,6 +737,8 @@ function SessionBody({
                       (awayBar ?? (session && <HostAway host={away} inline />))
                     ) : summary.origin === 'subagent' ? (
                       <SubagentBar summary={summary} session={session} />
+                    ) : isBotWork ? (
+                      <BotWorkBar summary={summary} />
                     ) : sessionIsArchived ? (
                       archivedBar !== undefined ? (
                         archivedBar

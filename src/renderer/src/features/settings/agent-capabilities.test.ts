@@ -122,14 +122,19 @@ describe('AgentCapabilitiesGroup', () => {
   })
 
   it('distinguishes verified kettu gaps from upstream limits and omits unverified reasons', () => {
+    const clineHtml = renderToStaticMarkup(
+      createElement(AgentCapabilitiesGroup, { status: makeStatus('cline') }),
+    )
+    expect(clineHtml).toContain('data-reason="kettu"')
+    expect(clineHtml).toContain('Not yet in Kettu')
+    expect(clineHtml).toContain(enSettings.agents.capabilities.notes.clineModelRequestsOnly)
+
+    // OpenCode now supports Workflows & routines cleanly with no Kettu gap badge.
     const openCodeHtml = renderToStaticMarkup(
       createElement(AgentCapabilitiesGroup, { status: makeStatus('opencode') }),
     )
-    expect(openCodeHtml).toContain('data-reason="kettu"')
-    expect(openCodeHtml).toContain('Not yet in Kettu')
-    expect(openCodeHtml).toContain(
-      'Routine permission modes are mapped; workflow steps are not enabled yet',
-    )
+    expect(openCodeHtml).toContain('data-capability="workflowsAndRoutines" data-status="supported"')
+    expect(openCodeHtml).not.toContain('data-reason="kettu"')
 
     // Claude Code's fileRewind is unavailable without a verified gapReason: no reason tag appears.
     const claudeHtml = renderToStaticMarkup(
@@ -148,7 +153,7 @@ describe('AgentCapabilitiesGroup', () => {
     )
 
     expect(html).toContain('接入能力')
-    expect(html).toContain('3 项支持 · 3 项部分支持 · 6 项不可用')
+    expect(html).toContain('4 项支持 · 3 项部分支持 · 5 项不可用')
     expect(html).toContain('支持')
     expect(html).toContain('部分支持')
     expect(html).toContain('不可用')

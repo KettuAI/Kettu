@@ -90,6 +90,11 @@ export interface RoundRecord {
   /** The step's review that its pick may share an agent and model with, as the only choice. */
   reviewShared: boolean
   /**
+   * True when this local round runs without Kettu MCP and reports via a fenced
+   * `kettu-step-report` block in its reply instead of calling `report_step`.
+   */
+  structuredReport?: boolean
+  /**
    * A used-up plan limit stopped its session's last turn, and when the session carries on; absent
    * from a round stored before.
    */
@@ -332,6 +337,7 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(picks.made) &&
         Number.isSafeInteger(picks.refusals))) &&
     typeof value.reviewShared === 'boolean' &&
+    (value.structuredReport === undefined || typeof value.structuredReport === 'boolean') &&
     (value.limited === undefined ||
       value.limited === null ||
       (isBlocked(value.limited) && value.limited.kind === 'limit'))

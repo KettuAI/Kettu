@@ -71,6 +71,7 @@ import {
   pairedHostTargets,
 } from './cross-host-delegation'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
+import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
@@ -335,7 +336,8 @@ export function Composer({
   )
   const openCrossHostDialog = () => {
     if (starting) return
-    setCrossHostInitialTask(box.editor.current?.text() ?? box.source.text)
+    const raw = box.editor.current?.text() ?? box.source.text
+    setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     setCrossHostOpen(true)
   }
   /** Whether a message can go now, as it is or into the queue. */
@@ -409,7 +411,8 @@ export function Composer({
   const commands = useSlashCommands(hostId, builtin, session.commands)
   const askBeside = (): boolean => {
     if (!sideOn) return false
-    const question = sideQuestionOf(box.editor.current?.text() ?? box.source.text)
+    const raw = box.editor.current?.text() ?? box.source.text
+    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (question === null) return false
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
       setError(t('attachments.sideNoAttachments'))
@@ -520,7 +523,7 @@ export function Composer({
   const handoffToBot = (): boolean => {
     if (isBotMain) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const parsed = parseLeadingBotMention(raw)
+    const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (!parsed || !parsed.body) return false
     const target = botByHandle(useBotsStore.getState().byId, parsed.handle)
     if (!target) return false
@@ -570,11 +573,12 @@ export function Composer({
   // The comments stay in the composer until the message is sent, and with it when it fails.
   const takeContent = () => {
     const taken = box.take()
+    const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
-    const withBrowser = formatBrowserAnnotationsPrompt(taken.prompt, taken.browserAnnotations)
+    const withBrowser = formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations)
     const withArtifacts = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
-    const sent = selection && taken.prompt.trim() ? selection : null
+    const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
     const text = commentsMessage(comments, prompt)
@@ -583,7 +587,7 @@ export function Composer({
       comments.length > 0
         ? {
             count: comments.length,
-            text: (taken.prompt.trim() || comments[0]!.comment).slice(0, QUEUED_COMMENTS_TEXT),
+            text: (expandedPrompt.trim() || comments[0]!.comment).slice(0, QUEUED_COMMENTS_TEXT),
           }
         : null
     const content: UserContent[] = [

@@ -10,7 +10,13 @@ import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
 import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
-import { CORE_TOOLS, declared, GATEWAY_TOOL, type ToolListing } from '../tool-gateway'
+import {
+  CORE_TOOLS,
+  declared,
+  GATEWAY_TOOL,
+  STEP_CORE_TOOLS,
+  type ToolListing,
+} from '../tool-gateway'
 import {
   ArtifactService,
   type AgentProcess,
@@ -120,6 +126,8 @@ describe('the servers a session attaches with', () => {
       'list_bots',
       'request_bot_target_access',
       'read_bot_work',
+      'answer_work_request',
+      'escalate_work_request',
       'handoff_to_bot',
       'create_bot',
       'update_bot',
@@ -542,6 +550,39 @@ describe('an agent that drops tools past a budget of its own', () => {
     const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
     const tools = result!.tools
     expect(tools.map((tool) => tool.name).sort()).toEqual([...CORE_TOOLS, GATEWAY_TOOL].sort())
+    const size = (tool: Tool) => JSON.stringify(declared(tool)).length
+    expect(tools.reduce((sum, tool) => sum + size(tool), 0)).toBeLessThanOrEqual(16800)
+    const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!
+    for (const tool of tools) {
+      if (tool !== gateway) expect(size(gateway)).toBeLessThan(size(tool))
+    }
+  })
+
+  it('declares workflow step tools directly for step sessions on gateway agents within 16800 bytes', async () => {
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {
+        info: (id: string) => ({ id, origin: 'task', startedBy: null, agentId: 'antigravity' }),
+      },
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => true },
+      genui: {},
+      skills: { of: () => [] },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, false)
+    const tools = result!.tools
+    const names = tools.map((tool) => tool.name)
+    for (const name of STEP_CORE_TOOLS) expect(names).toContain(name)
+    expect(names).toContain(GATEWAY_TOOL)
+    expect(names).not.toContain('list_workflows')
+    expect(names).not.toContain('suggest_workflow')
     const size = (tool: Tool) => JSON.stringify(declared(tool)).length
     expect(tools.reduce((sum, tool) => sum + size(tool), 0)).toBeLessThanOrEqual(16800)
     const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!
@@ -1153,20 +1194,25 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
+    expect(userTop.listed).not.toContain('answer_work_request')
+    expect(userTop.listed).not.toContain('escalate_work_request')
     const denied = await userTop.call('read_bot_work')
     expect(denied.result.isError).toBe(true)
     expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
 
-    // Bot 主对话：完整统一 SESSION_TOOLS + read_bot_work/管理类 BOT 工具，不再双轨暴露旧 Bot 派活工具
+    // Bot main chat: unified SESSION_TOOLS plus Bot management and 1-hop peer handoff tools.
     const botMain = await listAndCall('bot-main')
     expect(botMain.listed).toContain('list_targets')
     expect(botMain.listed).toContain('start_session')
     expect(botMain.listed).toContain('read_bot_work')
+    expect(botMain.listed).toContain('answer_work_request')
+    expect(botMain.listed).toContain('escalate_work_request')
     expect(botMain.listed).toContain('list_bots')
     expect(botMain.listed).toContain('request_bot_target_access')
-    expect(botMain.listed).not.toContain('handoff_to_bot')
+    expect(botMain.listed).toContain('handoff_to_bot')
+    expect(botMain.listed).toContain('create_bot')
 
-    // 派生子会话（叶子节点）：仅受控自管理会话工具，禁止再开子会话或调用任何 Bot 工具
+    // Derived child session (leaf): self-management session tools only, no Bot tools.
     const child = await listAndCall('derived-child')
     expect(child.listed).toContain('get_session')
     expect(child.listed).toContain('read_session_history')
@@ -1177,6 +1223,9 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('send_message')
     expect(child.listed).not.toContain('stop_session')
     expect(child.listed).not.toContain('list_bots')
+    expect(child.listed).not.toContain('answer_work_request')
+    expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
+    expect(child.listed).not.toContain('create_bot')
   })
 })

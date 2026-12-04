@@ -210,7 +210,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   // Only the connection that opened a code may answer for it.
   const codeOwners = new Map<number, ControlConnection>()
-  // 只有发起出向主机配对的控制连接才能确认核对码，断开时自动关闭未完成配对。
+  // Connections watching live account discovery requests (`kettu pair` and `kettu requests --watch`).
+  const requestWatchers = new Set<ControlConnection>()
+  // Only the control connection that initiated outbound host pairing can confirm its code.
   const hostPairOwners = new Map<number, ControlConnection>()
   const openHostPairing = (
     connection: ControlConnection,
@@ -244,6 +246,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'devices.list': async () => starting().devices(),
     'requests.get': async () => {
       const running = starting()
+      const event = running.pendingDiscovery()
+      return event && { event, added: running.discoveryAdded() }
+    },
+    'requests.subscribe': async (_, connection) => {
+      const running = starting()
+      requestWatchers.add(connection)
+      connection.onClose(() => requestWatchers.delete(connection))
       const event = running.pendingDiscovery()
       return event && { event, added: running.discoveryAdded() }
     },
@@ -690,6 +699,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
     discoveryChanged: (event) => {
       admin?.discoveryChanged(event)
+      for (const watcher of requestWatchers) watcher.notify({ type: 'discovery', event })
       if (event.request.state === 'confirm' && !event.request.deviceConfirmed) {
         log.info('A device of the account asks to be added; see "kettu requests"')
       }

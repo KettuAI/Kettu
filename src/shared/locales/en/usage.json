@@ -300,7 +300,29 @@
     "tokens": "<b>{{tokens}}</b> tokens",
     "atPrices": "<b>{{cost}}</b> at API prices",
     "andMore_one": "and {{count}} more",
-    "andMore_other": "and {{count}} more"
+    "andMore_other": "and {{count}} more",
+    "expandAll": "Show all {{count}}",
+    "collapseTop": "Show top {{count}}",
+    "drillDown": "Drill down",
+    "drillClear": "Clear",
+    "filtered": "Filtered",
+    "drillAction": "Filter usage by {{name}}",
+    "drillClearAction": "Remove {{name}} filter"
+  },
+  "drill": {
+    "label": "Active filters",
+    "model": "Model",
+    "project": "Project",
+    "remove": "Remove {{kind}} filter: {{name}}",
+    "clearAll": "Clear filters"
+  },
+  "export": {
+    "button": "Export",
+    "csv": "Export CSV (details)",
+    "json": "Export JSON (full summary)",
+    "exporting": "Exporting {{name}}…",
+    "exported": "Exported {{name}}",
+    "failed": "Could not export {{name}}: {{error}}"
   },
   "noUsage": "No usage in this range.",
   "noCost": "No cost in this range.",

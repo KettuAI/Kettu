@@ -25,12 +25,16 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
 import { ToolGroup } from './entries/tool-group'
+import { TurnStepsGroup } from './entries/turn-steps-group'
+import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { MessageOutline } from './outline/message-outline'
@@ -62,6 +66,7 @@ import {
   signatureOf,
   withoutHidden,
   type Item,
+  type TurnStepChild,
 } from './thread-items'
 import {
   computeIdleWindow,
@@ -118,6 +123,22 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+function sameTurnStepChildren(a: readonly TurnStepChild[], b: readonly TurnStepChild[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const ca = a[i]!
+    const cb = b[i]!
+    if (ca.type !== cb.type || ca.key !== cb.key) return false
+    if (ca.type === 'run' && cb.type === 'run') {
+      if (ca.signature !== cb.signature || !sameStringArray(ca.ids, cb.ids)) return false
+    } else if (ca.type === 'entry' && cb.type === 'entry') {
+      if (ca.id !== cb.id || ca.char !== cb.char) return false
+    }
+  }
+  return true
+}
+
 function sameItem(a: Item, b: Item): boolean {
   if (a === b) return true
   if (a.type !== b.type || a.key !== b.key) return false
@@ -131,6 +152,14 @@ function sameItem(a: Item, b: Item): boolean {
     case 'run': {
       const o = b as Extract<Item, { type: 'run' }>
       return a.signature === o.signature && sameStringArray(a.ids, o.ids)
+    }
+    case 'turn_steps': {
+      const o = b as Extract<Item, { type: 'turn_steps' }>
+      return (
+        a.endId === o.endId &&
+        sameStringArray(a.ids, o.ids) &&
+        sameTurnStepChildren(a.items, o.items)
+      )
     }
     case 'group': {
       const o = b as Extract<Item, { type: 'group' }>
@@ -257,6 +286,16 @@ const ThreadItem = memo(function ThreadItem({
           agentName={agentName}
           latest={isLatestRun}
         />
+      ) : item.type === 'turn_steps' ? (
+        <TurnStepsGroup
+          sessionId={sessionId}
+          itemKey={item.key}
+          entryIds={item.ids}
+          childrenItems={item.items}
+          endId={item.endId}
+          projectPath={projectPath}
+          agentName={agentName}
+        />
       ) : item.type === 'group' ? (
         <ToolGroup
           sessionId={sessionId}
@@ -280,7 +319,9 @@ const ThreadItem = memo(function ThreadItem({
 /** The entry an item starts with; a reply's footer and the turn's status start with none. */
 function firstEntryOf(item: Item | undefined): string | null {
   if (item?.type === 'entry') return item.id
-  if (item?.type === 'run' || item?.type === 'group') return item.ids[0] ?? null
+  if (item?.type === 'run' || item?.type === 'group' || item?.type === 'turn_steps') {
+    return item.ids[0] ?? null
+  }
   return null
 }
 
@@ -318,7 +359,8 @@ function itemOf(items: readonly Item[], position: ReadingPosition): number {
   return items.findIndex((item) =>
     item.type === 'entry'
       ? item.id === entry
-      : (item.type === 'run' || item.type === 'group') && item.ids.includes(entry),
+      : (item.type === 'run' || item.type === 'group' || item.type === 'turn_steps') &&
+        item.ids.includes(entry),
   )
 }
 
@@ -567,13 +609,22 @@ export const Thread = memo(function Thread({
   commenting: boolean
 }) {
   const { t } = useTranslation('session')
+  const autoCollapseAfterTurn = useSettingsStore(
+    (s) => s.settings.thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn,
+  )
+  useEffect(() => {
+    if (!autoCollapseAfterTurn) resetTurnStepsExpanded()
+  }, [autoCollapseAfterTurn])
   const allOrder = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
   const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state))
   const { order, signature } = useMemo(
     () => withoutHidden(allOrder ?? [], allSignature),
     [allOrder, allSignature],
   )
-  const items = useMemo(() => buildItems(order, signature, working), [order, signature, working])
+  const items = useMemo(
+    () => buildItems(order, signature, working, autoCollapseAfterTurn),
+    [order, signature, working, autoCollapseAfterTurn],
+  )
   const statusLast = useMemo(() => items.at(-1)?.type === 'status', [items])
   const replies = useMemo(() => replyKeys(items), [items])
   // Another session's footer may share a key, so a switch made from the keyboard starts clear.

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { MemoryWriteEntry, ThreadEntry, ToolEntry } from '@shared/thread'
 
@@ -178,5 +180,23 @@ describe('RunGroup snapshot stability during streaming', () => {
     expect(snapUndone.items[1]?.facts).toMatchObject({ status: 'cancelled', time: false })
     expect(snapUndone.items[1]?.step).toEqual({ kind: 'memory' })
     expect(sameRunSnapshot(snapWritten, snapUndone)).toBe(false)
+  })
+})
+
+describe('RunGroup icon tile layout', () => {
+  it('separates adjacent tool group icon tiles without negative-margin overlap in session.css', () => {
+    const css = readFileSync(
+      fileURLToPath(new URL('../../../styles/session.css', import.meta.url)),
+      'utf8',
+    )
+    const stackMatch = css.match(/\.ks-thread\s+\.ui-tcc-group__stack\s*\{([^}]*)\}/)
+    expect(stackMatch).not.toBeNull()
+    expect(stackMatch![1]).toMatch(/gap:\s*[1-9]\d*px;/)
+
+    const adjacentMatch = css.match(
+      /\.ks-thread\s+\.ui-tcc-group__stack\s+\.ui-tcc__icon\s*\+\s*\.ui-tcc__icon\s*\{([^}]*)\}/,
+    )
+    expect(adjacentMatch).not.toBeNull()
+    expect(adjacentMatch![1]).toMatch(/margin-left:\s*0(?:px)?;/)
   })
 })

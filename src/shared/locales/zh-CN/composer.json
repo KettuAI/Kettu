@@ -358,6 +358,8 @@
     "loading": "正在列出项目文件…",
     "chooseProject": "选择一个项目后才能提及其中的文件",
     "files": "文件",
+    "filesDisambiguated": "文件 · 已为同名文件标亮差异目录",
+    "usedDisambiguated": "本会话用过 · 已为同名文件标亮差异目录",
     "browserTabs": "浏览器标签页",
     "folder": "文件夹",
     "keysMove": "↑↓ 移动",
@@ -401,7 +403,11 @@
     "folderSent": "智能体收到的是目录结构，而不是每个文件",
     "lines": "第 {{lines}} 行",
     "clickToOpen": "点击打开",
-    "backspaceRemoves": "{{key}} 移除"
+    "backspaceRemoves": "{{key}} 移除",
+    "quotedText": "引用原文",
+    "quotedTurn": "引用原文 · 第 {{turn}} 轮回复",
+    "clickToJump": "点击跳转原段",
+    "removeQuote": "移除引用"
   },
   "resize": {
     "label": "调整输入框高度"

@@ -1,11 +1,15 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
+import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
+import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { SplitView } from '@renderer/features/split/split-view'
 import { focusedPane } from '@renderer/features/split/layout'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
+import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -17,12 +21,15 @@ import {
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import {
   openBot,
+  openNewSession,
   paneProjectPath,
   panelOf,
+  resolveSplitSidePanel,
   shownLayoutSessions,
   shownProjects,
   taskPanel,
   useViewStore,
+  type MainView,
 } from '@renderer/stores/view'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -40,12 +47,53 @@ const MarketplacePage = lazy(() => import('@renderer/features/marketplace/market
 const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
 const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
 
+function mainResetKey(main: MainView): string {
+  switch (main.kind) {
+    case 'session':
+      return `session:${main.sessionId}`
+    case 'new':
+      return `new:${main.hostId ?? ''}:${main.parentId ?? ''}:${main.noProject ? '1' : '0'}`
+    case 'bot':
+      return `bot:${main.botId}`
+    case 'bot-edit':
+      return `bot-edit:${main.botId ?? 'new'}:${main.hostId ?? ''}:${main.example ?? ''}`
+    case 'routine':
+      return `routine:${main.routineId ?? 'new'}`
+    case 'artifact':
+      return `artifact:${main.id}:${main.history ? '1' : '0'}`
+    case 'artifacts':
+      return `artifacts:${main.deleted ? '1' : '0'}`
+    case 'marketplace':
+      return `marketplace:${main.hostId ?? ''}:${main.tab ?? ''}:${main.item ?? ''}`
+    case 'task':
+      return `task:${main.taskId}:${main.flow ? '1' : '0'}`
+    case 'workflow-editor':
+      return `workflow:${main.hostId ?? ''}:${main.workflowId ?? 'new'}`
+    default:
+      return main.kind
+  }
+}
+
 /**
  * What the main area shows: the split of sessions and New session, the Overview, the usage page, the routines
  * pages, the Artifacts page, an artifact, the Marketplace or a task. A page shows alone, and the
  * split waits as it was.
  */
 export function MainArea() {
+  const main = useViewStore((s) => s.main)
+  return (
+    <ErrorBoundary
+      label="main-area"
+      resetKey={mainResetKey(main)}
+      onRecover={() => openNewSession(null, null)}
+      className={cn('h-full', SHEET)}
+    >
+      <MainAreaContent />
+    </ErrorBoundary>
+  )
+}
+
+function MainAreaContent() {
   const projects = useProjectsStore((s) => s.projects)
   const selected = useViewStore((s) => s.projectPath)
   const main = useViewStore((s) => s.main)
@@ -76,6 +124,47 @@ export function MainArea() {
   )
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
+  const narrow = useNarrowWindow()
+  const phone = usePhoneWindow()
+  const compactPane = phone || narrow
+  // Re-evaluate retained split side panels when remote host terminal permissions change.
+  const hostsStatus = useHostsStore((s) => s.status)
+  const sidePane = useViewStore((s) => s.sidePane)
+  const terminalPlacement = useViewStore((s) => s.terminalPlacement)
+  const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)
+  const resolvedPanel = useMemo(() => {
+    void hostsStatus
+    return resolveSplitSidePanel(
+      {
+        layout,
+        projectPath: selected,
+        sidePane,
+        terminalPlacement,
+        boardPlacement,
+        retainedSidePanel,
+      },
+      {
+        projects,
+        terminalAllowed: (path) => allowsTerminal(hostOfPath(path)),
+        compact: compactPane,
+        phone,
+      },
+    )
+  }, [
+    hostsStatus,
+    layout,
+    selected,
+    sidePane,
+    terminalPlacement,
+    boardPlacement,
+    retainedSidePanel,
+    projects,
+    compactPane,
+    phone,
+  ])
+  const panelView = resolvedPanel.pane.view
+  const panelFolder = useSessionFolder(panelView.kind === 'session' ? panelView.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
   // A Bot's current main chat lives on its page: opened from anywhere, it goes there.
   const botOfShown = useSessionsStore((s) => {
@@ -173,9 +262,10 @@ export function MainArea() {
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={main.routineId ?? `new:${main.example ?? ''}`}
+            key={main.routineId ?? `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}`}
             routineId={main.routineId}
             example={main.example ?? null}
+            duplicate={main.duplicate ?? null}
           />
         </Suspense>
       </PageSheet>
@@ -201,8 +291,9 @@ export function MainArea() {
       <PageSheet>
         <Suspense fallback={null}>
           <NewBotPage
-            key={`new:${main.example ?? ''}:${main.hostId ?? ''}`}
+            key={`new:${main.example ?? ''}:${main.prefill?.proposal?.entryId ?? ''}:${main.hostId ?? ''}`}
             example={main.example ?? null}
+            prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
           />
         </Suspense>
@@ -275,17 +366,16 @@ export function MainArea() {
     )
   }
 
-  // The side panel is the pane in focus's, and New session at No project has none. The area stays
-  // around the split even then, so the panes do not mount again as the focus moves.
-  const view = focused
-  const panel = panelOf(view, selected, projects)
+  // The side panel follows the focused pane, except in split view where an already-open side panel
+  // stays open when focus moves to a pane without one. The area stays around the split even when
+  // New session has No project, so the panes do not mount again as focus moves.
+  const panel = resolvedPanel.panel
+  const focusedPanel = panelOf(focused, selected, projects)
+  const fallbackPath = selected || activeProjects(projects)[0]?.path || null
   // A session's panel is its working folder's: its worktree's when it has one.
-  const panelPath =
-    focusedFolder ||
-    paneProjectPath(view, selected, projects) ||
-    selected ||
-    activeProjects(projects)[0]?.path ||
-    null
+  const panelPath = panelFolder || paneProjectPath(panelView, selected, projects) || fallbackPath
+  const focusedPanelPath =
+    focusedFolder || paneProjectPath(focused, selected, projects) || fallbackPath
   if (!panelPath) {
     return (
       <PageSheet>
@@ -294,7 +384,12 @@ export function MainArea() {
     )
   }
   return (
-    <SidePanelArea projectPath={panelPath} panel={panel}>
+    <SidePanelArea
+      projectPath={panelPath}
+      panel={panel}
+      focusedProjectPath={focusedPanelPath}
+      focusedPanel={focusedPanel}
+    >
       <SplitView />
     </SidePanelArea>
   )

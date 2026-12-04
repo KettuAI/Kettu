@@ -45,7 +45,9 @@ import {
   useArtifactsStore,
   type ArtifactDialog,
 } from '@renderer/stores/artifacts'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing } from './artifact-host'
+import { runBatchErase, runBatchSoftDelete } from './batch-ops'
 import { removeCard } from './card-dust'
 import { deletedToast } from './menu-entries'
 
@@ -73,7 +75,9 @@ export function ArtifactDialogs() {
         </DialogContent>
       </Dialog>
       <DeleteDialog dialog={dialog?.kind === 'delete' ? dialog : null} onClose={close} />
+      <BatchDeleteDialog dialog={dialog?.kind === 'deleteBatch' ? dialog : null} onClose={close} />
       <EraseDialog dialog={dialog?.kind === 'erase' ? dialog : null} onClose={close} />
+      <BatchEraseDialog dialog={dialog?.kind === 'eraseBatch' ? dialog : null} onClose={close} />
     </>
   )
 }
@@ -316,9 +320,12 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
 function UnpublishToo({
   checked,
   onChange,
+  count,
 }: {
   checked: boolean
   onChange: (checked: boolean) => void
+  /** When set, uses plural copy for batch actions naming how many selected items are published. */
+  count?: number
 }) {
   const { t } = useTranslation('artifacts')
   return (
@@ -329,8 +336,14 @@ function UnpublishToo({
         className="mt-0.5"
       />
       <span className="flex flex-col gap-px">
-        <span className="text-ui font-medium text-primary">{t('dialog.unpublishToo')}</span>
-        <span className="text-xs text-secondary">{t('dialog.unpublishTooDescription')}</span>
+        <span className="text-ui font-medium text-primary">
+          {count === undefined ? t('dialog.unpublishToo') : t('dialog.unpublishMany', { count })}
+        </span>
+        <span className="text-xs text-secondary">
+          {count === undefined
+            ? t('dialog.unpublishTooDescription')
+            : t('dialog.unpublishManyDescription')}
+        </span>
       </span>
     </label>
   )
@@ -398,6 +411,132 @@ function DeleteDialog({
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
             {t('dialog.delete')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function BatchDeleteDialog({
+  dialog,
+  onClose,
+}: {
+  dialog: Extract<ArtifactDialog, { kind: 'deleteBatch' }> | null
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['artifacts', 'common'])
+  const [shown, setShown] = useState(dialog)
+  const [unpublish, setUnpublish] = useState(true)
+  const [busy, setBusy] = useState(false)
+  if (dialog && dialog !== shown) {
+    setShown(dialog)
+    setUnpublish(true)
+    setBusy(false)
+  }
+  const items = shown?.items ?? []
+  const count = items.length
+  const publishedCount = items.filter((item) => item.published).length
+
+  const confirm = async (): Promise<void> => {
+    if (!shown || busy) return
+    setBusy(true)
+    try {
+      const result = await runBatchSoftDelete(shown.items, { unpublishPublished: unpublish })
+      onClose()
+      if (result.succeededIds.length > 0) shown.onDone?.(result.succeededIds)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && !busy && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('dialog.deleteBatchTitle', { count })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('dialog.deleteBatchDescription', { count: publishedCount })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {publishedCount > 0 && (
+          <UnpublishToo checked={unpublish} onChange={setUnpublish} count={publishedCount} />
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void confirm()}>
+            {busy && <TurnDots phase="working" />}
+            {busy ? t('dialog.deleting') : t('batch.moveToTrash', { count })}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function BatchEraseDialog({
+  dialog,
+  onClose,
+}: {
+  dialog: Extract<ArtifactDialog, { kind: 'eraseBatch' }> | null
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['artifacts', 'common'])
+  const onHost = useHostContext()
+  const [shown, setShown] = useState(dialog)
+  const [unpublish, setUnpublish] = useState(true)
+  const [busy, setBusy] = useState(false)
+  if (dialog && dialog !== shown) {
+    setShown(dialog)
+    setUnpublish(true)
+    setBusy(false)
+  }
+  const items = shown?.items ?? []
+  const count = items.length
+  const publishedCount = items.filter((item) => item.published).length
+  const isEmptyTrash = shown?.mode === 'emptyTrash'
+
+  const confirm = async (): Promise<void> => {
+    if (!shown || busy) return
+    setBusy(true)
+    try {
+      const result = await runBatchErase(shown.items, {
+        mode: shown.mode,
+        unpublishPublished: unpublish,
+      })
+      onClose()
+      if (result.succeededIds.length > 0) shown.onDone?.(result.succeededIds)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && !busy && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {isEmptyTrash ? t('dialog.emptyTrashTitle') : t('dialog.eraseBatchTitle', { count })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t(isEmptyTrash ? 'dialog.emptyTrashDescription' : 'dialog.eraseBatchDescription', {
+              count,
+              ...onHost,
+            })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {publishedCount > 0 && (
+          <UnpublishToo checked={unpublish} onChange={setUnpublish} count={publishedCount} />
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void confirm()}>
+            {busy && <TurnDots phase="working" />}
+            {busy
+              ? t('dialog.erasing')
+              : isEmptyTrash
+                ? t('dialog.emptyTrashConfirm', { count })
+                : t('dialog.eraseBatchConfirm', { count })}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -10,6 +10,7 @@ export type HostFeature = keyof Pick<
   | 'sharing'
   | 'updates'
   | 'remoteSwitch'
+  | 'remotePair'
   | 'remoteReset'
   | 'thumbnails'
   | 'partThumbnails'

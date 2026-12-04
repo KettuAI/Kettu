@@ -395,17 +395,33 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'archive_session': {
-        await callHost(call.hostId, 'sessions.archive', {
-          sessionId: call.sessionId,
-          subSessions: true,
-        })
+        try {
+          await callHost(call.hostId, 'sessions.toolArchive', {
+            sessionId: call.sessionId,
+            subSessions: true,
+          })
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          await callHost(call.hostId, 'sessions.archive', {
+            sessionId: call.sessionId,
+            subSessions: true,
+          })
+        }
         return { ok: true, data: null }
       }
       case 'rename_session': {
-        await callHost(call.hostId, 'sessions.rename', {
-          sessionId: call.sessionId,
-          title: call.title,
-        })
+        try {
+          await callHost(call.hostId, 'sessions.toolRename', {
+            sessionId: call.sessionId,
+            title: call.title,
+          })
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          await callHost(call.hostId, 'sessions.rename', {
+            sessionId: call.sessionId,
+            title: call.title,
+          })
+        }
         return { ok: true, data: null }
       }
     }

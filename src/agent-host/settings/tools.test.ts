@@ -256,6 +256,56 @@ describe('find_settings', () => {
     expect(text(zh)).toContain(zhSettings.general.thinkingTranslationModel.name)
   })
 
+  it('finds and toggles general.localize-upstream-titles in English and Chinese (#3630)', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, {
+      query: 'localize upstream English titles',
+    })
+    expect(text(en)).toContain('general.localize-upstream-titles')
+    expect(text(en)).toContain(enSettings.general.localizeUpstreamTitles.name)
+    expect(text(en)).toContain('value: On')
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '自动本地化上游英文标题' })
+    expect(text(zh)).toContain('general.localize-upstream-titles')
+    expect(text(zh)).toContain(zhSettings.general.localizeUpstreamTitles.name)
+
+    const disabled = await change(tools, [{ id: 'general.localize-upstream-titles', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().general.localizeUpstreamTitles).toBe(false)
+  })
+
+  it('finds and updates general.session-title-constraints in English and Chinese (#3815)', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, {
+      query: 'session title naming constraints',
+    })
+    expect(text(en)).toContain('general.session-title-constraints')
+    expect(text(en)).toContain(enSettings.general.sessionTitleConstraints.name)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '会话标题命名约束' })
+    expect(text(zh)).toContain('general.session-title-constraints')
+    expect(text(zh)).toContain(zhSettings.general.sessionTitleConstraints.name)
+
+    const sample = '始终使用简体中文，12 字以内，保留英文技术词'
+    const updated = await change(tools, [
+      { id: 'general.session-title-constraints', value: `  ${sample}  ` },
+    ])
+    expect(updated.isError).toBeUndefined()
+    expect(file().general.sessionTitleConstraints).toBe(sample)
+
+    const rejected = await change(tools, [
+      { id: 'general.session-title-constraints', value: 'line1\nline2' },
+    ])
+    expect(rejected.isError).toBe(true)
+    expect(file().general.sessionTitleConstraints).toBe(sample)
+
+    const cleared = await change(tools, [{ id: 'general.session-title-constraints', value: '' }])
+    expect(cleared.isError).toBeUndefined()
+    expect(file().general.sessionTitleConstraints).toBe('')
+  })
+
   it('finds and toggles general.web-link-previews in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })
@@ -276,6 +326,29 @@ describe('find_settings', () => {
     const reenabled = await change(tools, [{ id: 'general.web-link-previews', value: true }])
     expect(reenabled.isError).toBeUndefined()
     expect(file().thread.webLinkPreviews).toBe(true)
+  })
+
+  it('finds and toggles general.auto-collapse-after-turn in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'auto-collapse intermediate' })
+    expect(text(en)).toContain('general.auto-collapse-after-turn')
+    expect(text(en)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zhName = (zhSettings.general as Record<string, { name?: string }>).autoCollapseAfterTurn
+      ?.name
+    expect(zhName).toBeTruthy()
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhName! })
+    expect(text(zh)).toContain('general.auto-collapse-after-turn')
+    expect(text(zh)).toContain(`${zhName!} (Auto-collapse intermediate steps after turn)`)
+
+    const enabled = await change(tools, [{ id: 'general.auto-collapse-after-turn', value: true }])
+    expect(enabled.isError).toBeUndefined()
+    expect(file().thread.autoCollapseAfterTurn).toBe(true)
+
+    const disabled = await change(tools, [{ id: 'general.auto-collapse-after-turn', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().thread.autoCollapseAfterTurn).toBe(false)
   })
 
   it('finds and updates optional Chinese fonts independently of primary fonts in English and Chinese', async () => {

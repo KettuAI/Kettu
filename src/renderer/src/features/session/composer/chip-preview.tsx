@@ -48,6 +48,33 @@ export function ChipPreview({
   const { t } = useTranslation('composer')
   const thread = useSettingsStore((s) => s.settings.thread)
   if (chip.kind === 'command') return null
+  if (chip.kind === 'quote') {
+    const canJump = Boolean(chip.quote.entryId && onOpen)
+    return (
+      <div className="w-85 max-w-full px-3 py-2.5">
+        <div className="mb-1.5 flex items-center justify-between gap-3 text-caption text-tertiary">
+          <span className="min-w-0 truncate">
+            {chip.quote.turnNumber != null
+              ? t('chips.quotedTurn', { turn: chip.quote.turnNumber })
+              : t('chips.quotedText')}
+          </span>
+          {canJump && (
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onOpen?.()}
+              className="shrink-0 cursor-pointer text-caption text-tertiary transition-colors hover:text-primary"
+            >
+              {t('chips.clickToJump')}
+            </button>
+          )}
+        </div>
+        <blockquote className="max-h-60 overflow-y-auto border-l-2 border-strong pl-2 text-hint leading-[1.55] whitespace-pre-wrap break-words text-primary">
+          {chip.quote.text}
+        </blockquote>
+      </div>
+    )
+  }
   if (chip.kind === 'bot' && chip.bot) {
     return (
       <div className="flex w-72 max-w-full flex-col gap-1.5 p-2.5">

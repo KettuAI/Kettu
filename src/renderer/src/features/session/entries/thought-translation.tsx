@@ -89,7 +89,7 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     <div
       data-selectable=""
       data-thought-view-mode={showingTranslation ? 'translation' : 'original'}
-      className={cn('text-muted-foreground', className)}
+      className={cn('min-w-0 text-muted-foreground', className)}
     >
       {canTranslate && (
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
@@ -116,7 +116,7 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
                   role="group"
                   aria-label={t('thoughtTranslation.switchLabel')}
                   data-thought-toggle=""
-                  className="inline-flex items-center gap-0.5 rounded-md bg-subtle p-0.5"
+                  className="inline-flex items-center gap-0.5 rounded-md bg-segment-track p-0.5 shadow-[inset_0_0_0_var(--hairline)_var(--segment-track-border)]"
                 >
                   <button
                     type="button"
@@ -125,8 +125,8 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
                     className={cn(
                       'inline-flex h-5 items-center rounded-sm px-2 text-caption font-medium transition-colors outline-none focus-ring',
                       record.view === 'original'
-                        ? 'bg-raised text-foreground shadow-segment'
-                        : 'text-muted-foreground hover:text-foreground',
+                        ? 'bg-segment-thumb text-(--segment-text-active) shadow-segment'
+                        : 'text-(--segment-text) hover:text-(--segment-text-hover)',
                     )}
                     onClick={handleSelectOriginal}
                   >
@@ -139,8 +139,8 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
                     className={cn(
                       'inline-flex h-5 items-center rounded-sm px-2 text-caption font-medium transition-colors outline-none focus-ring',
                       record.view === 'translation'
-                        ? 'bg-raised text-foreground shadow-segment'
-                        : 'text-muted-foreground hover:text-foreground',
+                        ? 'bg-segment-thumb text-(--segment-text-active) shadow-segment'
+                        : 'text-(--segment-text) hover:text-(--segment-text-hover)',
                     )}
                     onClick={handleSelectTranslation}
                   >

@@ -23,6 +23,7 @@ export function SurfacePill({
   onTakeOver,
   onHandBack,
   onDone,
+  readOnly = false,
   className,
 }: {
   control: ActiveControl
@@ -35,6 +36,8 @@ export function SurfacePill({
   onTakeOver: () => void
   onHandBack: () => void
   onDone: () => void
+  /** Watch-only Bot work session: show status without takeover/handback controls. */
+  readOnly?: boolean
   className?: string
 }) {
   const { t } = useTranslation('control')
@@ -70,8 +73,19 @@ export function SurfacePill({
         }}
         transition={CONTROL_EASE}
       >
-        <motion.span layout="position" key={control.kind} className="ctl-pill__in">
-          {control.kind === 'agent' ? (
+        <motion.span
+          layout="position"
+          key={readOnly ? 'readonly' : control.kind}
+          className="ctl-pill__in"
+        >
+          {readOnly ? (
+            <>
+              {agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />}
+              <span className="ctl-pill__text">
+                {t('pill.watchOnly', { agent: agentName, scope })}
+              </span>
+            </>
+          ) : control.kind === 'agent' ? (
             <>
               {agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />}
               <span className="ctl-pill__text">{t('pill.agent', { agent: agentName, scope })}</span>

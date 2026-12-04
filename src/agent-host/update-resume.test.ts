@@ -977,13 +977,13 @@ describe('AgentHost waitingBackground, subagent, and Bot session restart recover
     routineRecord!.origin = 'routine'
     ;(host1.host.sessions as unknown as { saveIndex(): void }).saveIndex()
 
-    await win1.request('sessions.prompt', {
+    await win1.request('sessions.toolSend', {
       sessionId: botWorkRunning,
-      content: [{ type: 'text', text: '/cancel' }],
+      text: '/cancel',
     })
-    await win1.request('sessions.prompt', {
+    await win1.request('sessions.toolSend', {
       sessionId: botWorkWaiting,
-      content: [{ type: 'text', text: '/permission' }],
+      text: '/permission',
     })
     await win1.request('sessions.prompt', {
       sessionId: botMainRunning,
@@ -1040,10 +1040,18 @@ describe('AgentHost waitingBackground, subagent, and Bot session restart recover
     expect(userEntriesOf(win2.entries(botWorkRunning))).toHaveLength(1)
     expect(userEntriesOf(win2.entries(botMainRunning))).toHaveLength(1)
 
-    // Explicit resume works on both bot_work and bot_main sessions and clears interrupted.
-    expect(await win2.request('sessions.resumeInterrupted', { sessionId: botWorkRunning })).toEqual(
-      { resumed: true },
-    )
+    // Direct user resume/dismiss RPCs are restricted on read-only bot_work sessions.
+    await expect(
+      win2.request('sessions.resumeInterrupted', { sessionId: botWorkRunning }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    await expect(
+      win2.request('sessions.dismissInterrupted', { sessionId: botWorkWaiting }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+
+    // Host/Bot-side recovery still resumes bot_work and clears interrupted; user RPC works on bot_main.
+    expect(await host2.host.sessions.resumeInterrupted(botWorkRunning)).toEqual({
+      resumed: true,
+    })
     await win2.untilEntry(
       botWorkRunning,
       (entry) => entry.kind === 'turn_end' && entry.stopReason === 'end_turn',
@@ -1063,8 +1071,8 @@ describe('AgentHost waitingBackground, subagent, and Bot session restart recover
     expect(win2.summary(botMainRunning)?.interrupted).toBeUndefined()
     expect(userEntriesOf(win2.entries(botMainRunning))).toHaveLength(2)
 
-    // Dismissing an interrupted bot_work session clears its marker cleanly.
-    await win2.request('sessions.dismissInterrupted', { sessionId: botWorkWaiting })
+    // Host/Bot-side dismissal on an interrupted bot_work session clears its marker cleanly.
+    host2.host.sessions.dismissInterrupted(botWorkWaiting)
     expect(win2.summary(botWorkWaiting)?.interrupted).toBeUndefined()
 
     // Non-recoverable origins still reject resumeInterrupted.

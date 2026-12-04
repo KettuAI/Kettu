@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import type { SelectedLineRange } from '@pierre/diffs'
 import { ArrowDown01Icon, ArrowUp01Icon, AtIcon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { FileDiff } from '@shared/git'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { toast } from '@renderer/components/ui/toast'
 import { LineCounts } from '@renderer/features/git/rows'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { isMod } from '@renderer/lib/platform'
 import { setDiffStyle, useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
@@ -16,12 +26,21 @@ import {
   type DiffTarget,
   type DiffView,
 } from '@renderer/stores/files'
+import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import type { DocTab } from '@renderer/stores/view'
 import { PathCopy } from './file-header'
+import type { AnchorRect } from './file-note-model'
 import { Lines, Notice } from './file-preview'
 import { stepChange, useParsedDiff } from './diff-nav'
+import {
+  extractDiffSelectionContext,
+  measureSelectedDiffLinesRect,
+  readDiffDomSelection,
+  type DiffDomSelection,
+} from './diff-selection'
 import { FilesDiff } from './files-diff'
 import { mentionLines, selectedLines, type MentionMiss } from './mention-lines'
+import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 
 const UNREAD: DiffView = { result: null, error: null }
 const FROM_PANEL = { fromPanel: true }
@@ -179,17 +198,151 @@ function Changes({
   result: FileDiff
 }) {
   const { t } = useTranslation(['files', 'composer'])
+  const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const floatingChat = usePreviewFloatingChat()
   const fileDiff = useParsedDiff(result.path, result.oldText, result.newText ?? '')
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
+  const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
+  const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
   const [miss, setMiss] = useState<MentionMiss | null>(null)
+
+  const displayPath = diff.projectFile ?? diff.path
+
   const onSelect = useCallback((range: SelectedLineRange | null) => {
     setSelected(range)
+    if (range) setDomSelection(null)
     setMiss(null)
   }, [])
   // Lines of a commit are not the file as it is now, so only the working tree's are mentioned.
   const mentionable = diff.ref === null && diff.projectFile !== null
   const lines = mentionable ? selectedLines(selected) : null
+
+  const lineContext = useMemo(
+    () =>
+      floatingChat.active && selected
+        ? extractDiffSelectionContext(fileDiff, selected, displayPath)
+        : null,
+    [floatingChat.active, selected, fileDiff, displayPath],
+  )
+
+  const activeToolbar = useMemo(() => {
+    if (!floatingChat.active || !floatingChat.sessionId) return null
+    if (lineContext && lineAnchor) {
+      return { context: lineContext, rect: lineAnchor }
+    }
+    if (domSelection) {
+      return { context: domSelection.context, rect: domSelection.rect }
+    }
+    return null
+  }, [floatingChat.active, floatingChat.sessionId, lineContext, lineAnchor, domSelection])
+
+  // Track the viewport position of `@pierre/diffs` gutter line selections across renders and scrolls.
+  useEffect(() => {
+    if (!floatingChat.active || !selected) return
+    let frame = 0
+    const measure = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        setLineAnchor(measureSelectedDiffLinesRect(scroller.current))
+      })
+    }
+    measure()
+    const el = scroller.current
+    el?.addEventListener('scroll', measure, { passive: true })
+    window.addEventListener('resize', measure)
+    return () => {
+      cancelAnimationFrame(frame)
+      el?.removeEventListener('scroll', measure)
+      window.removeEventListener('resize', measure)
+    }
+  }, [floatingChat.active, selected, fileDiff])
+
+  // Track mouse/keyboard text selections inside `@pierre/diffs` shadow DOM while in fullscreen preview.
+  useEffect(() => {
+    if (!floatingChat.active) return
+    const el = scroller.current
+    if (!el) return
+    let frame = 0
+    const refresh = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const next = readDiffDomSelection(el, fileDiff, displayPath)
+        setDomSelection(next)
+      })
+    }
+    const onSelectionChange = () => {
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed) {
+        setDomSelection(null)
+      }
+    }
+    const onScroll = () => {
+      setDomSelection((prev) => (prev ? readDiffDomSelection(el, fileDiff, displayPath) : null))
+    }
+    el.addEventListener('mouseup', refresh)
+    el.addEventListener('keyup', refresh)
+    el.addEventListener('scroll', onScroll, { passive: true })
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      cancelAnimationFrame(frame)
+      el.removeEventListener('mouseup', refresh)
+      el.removeEventListener('keyup', refresh)
+      el.removeEventListener('scroll', onScroll)
+      document.removeEventListener('selectionchange', onSelectionChange)
+    }
+  }, [floatingChat.active, fileDiff, displayPath])
+
+  const clearSelection = useCallback(() => {
+    setSelected(null)
+    setLineAnchor(null)
+    setDomSelection(null)
+    window.getSelection()?.removeAllRanges()
+  }, [])
+
+  const attachToFloatingChat = useCallback(
+    (expand: boolean) => {
+      if (!floatingChat.active || !floatingChat.sessionId || !activeToolbar) return
+      const { limitReached } = addPreviewChatContext(
+        floatingChat.sessionId,
+        activeToolbar.context,
+        {
+          panel: floatingChat.panel,
+          expand,
+          focus: true,
+        },
+      )
+      if (limitReached) toast(t('files:floatingChat.contextLimit'))
+      clearSelection()
+    },
+    [
+      floatingChat.active,
+      floatingChat.sessionId,
+      floatingChat.panel,
+      activeToolbar,
+      clearSelection,
+      t,
+    ],
+  )
+
+  // Support Mod+L to quote the active diff selection directly into the floating chat.
+  useEffect(() => {
+    if (!floatingChat.active || !activeToolbar) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        clearSelection()
+        return
+      }
+      if (isMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'l') {
+        event.preventDefault()
+        attachToFloatingChat(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [floatingChat.active, activeToolbar, attachToFloatingChat, clearSelection])
 
   const mention = (): void => {
     if (!lines || diff.projectFile === null) return
@@ -214,12 +367,15 @@ function Changes({
         }
       />
       <div
+        ref={bodyRef}
         className="kp-doc__body flex flex-col"
         onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing || !selected) return
-          // Handled here, so the session does not also take Esc as a request to stop.
-          event.preventDefault()
-          setSelected(null)
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Escape' && (selected || domSelection)) {
+            // Handled here, so neither the session nor fullscreen exit takes this Esc.
+            event.preventDefault()
+            clearSelection()
+          }
         }}
       >
         {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
@@ -227,26 +383,36 @@ function Changes({
           ref={scroller}
           tabIndex={-1}
           data-selectable=""
+          data-diff-scroller=""
           className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
         >
           <FilesDiff fileDiff={fileDiff} selected={selected} onSelect={onSelect} />
         </div>
-        {miss ? (
-          <span className="kp-doc__hint" data-tone="error">
-            {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
-          </span>
-        ) : lines ? (
-          <button type="button" className="kp-lines" onClick={mention}>
-            <PaneIcon icon={AtIcon} size={13} />
-            {lines[0] === lines[1]
-              ? t('diff.mentionLine', { line: lines[0] })
-              : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
-          </button>
-        ) : (
-          <span className="kp-doc__hint">
-            {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
-          </span>
+        {activeToolbar && (
+          <PreviewSelectionToolbar
+            rect={activeToolbar.rect}
+            containerRef={bodyRef}
+            onAskAgent={() => attachToFloatingChat(true)}
+            onQuoteToChat={() => attachToFloatingChat(false)}
+          />
         )}
+        {!floatingChat.active &&
+          (miss ? (
+            <span className="kp-doc__hint" data-tone="error">
+              {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
+            </span>
+          ) : lines ? (
+            <button type="button" className="kp-lines" onClick={mention}>
+              <PaneIcon icon={AtIcon} size={13} />
+              {lines[0] === lines[1]
+                ? t('diff.mentionLine', { line: lines[0] })
+                : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+            </button>
+          ) : (
+            <span className="kp-doc__hint">
+              {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
+            </span>
+          ))}
       </div>
     </>
   )

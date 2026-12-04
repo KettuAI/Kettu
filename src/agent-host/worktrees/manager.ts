@@ -70,7 +70,7 @@ export class WorktreeManager {
   async create(
     projectPath: string,
     request: {
-      base: string
+      base?: string
       branch?: string
       repositories?: string[]
       projectRoot?: string
@@ -95,7 +95,7 @@ export class WorktreeManager {
       projectPath,
       ...(projectRoot === undefined ? {} : { projectRoot }),
       root: this.deps.root(),
-      base: request.base,
+      ...(request.base === undefined ? {} : { base: request.base }),
       ...(request.branch === undefined ? {} : { branch: request.branch }),
       ...(request.repositories === undefined ? {} : { repositories: request.repositories }),
       ...(projectRepositories === undefined ? {} : { projectRepositories }),
@@ -109,6 +109,48 @@ export class WorktreeManager {
       ...(takenByPullRequest
         ? { takenByPullRequest: (branch: string) => takenByPullRequest(projectPath, branch) }
         : {}),
+    })
+  }
+
+  /**
+   * Creates a worktree cut from each repository's default branch when `projectPath` has at least
+   * one committed Git repository; returns `null` for plain non-Git folders and unborn repos.
+   */
+  async createDefault(
+    projectPath: string,
+    request: {
+      branch?: string
+      repositories?: string[]
+      projectRoot?: string
+      projectRepositories?: string[]
+      text: string
+      type?: string
+      issue?: string
+    },
+  ): Promise<WorktreeRecord | null> {
+    let projectRoot = request.projectRoot
+    let projectRepositories = request.projectRepositories
+    if (projectRepositories === undefined && this.deps.projectRepositories) {
+      const discovered = await this.deps.projectRepositories(projectPath)
+      if (discovered) {
+        projectRoot ??= discovered.projectRoot
+        projectRepositories = discovered.repositories
+      }
+    }
+    if (projectRepositories !== undefined) {
+      if (projectRepositories.length === 0) return null
+      const bases = await Promise.all(
+        projectRepositories.map((repo) => this.deps.git.defaultBase(repo).catch(() => null)),
+      )
+      if (!bases.some((base) => base !== null)) return null
+    } else {
+      const base = await this.deps.git.defaultBase(projectPath).catch(() => null)
+      if (base === null) return null
+    }
+    return this.create(projectPath, {
+      ...request,
+      ...(projectRoot === undefined ? {} : { projectRoot }),
+      ...(projectRepositories === undefined ? {} : { projectRepositories }),
     })
   }
 

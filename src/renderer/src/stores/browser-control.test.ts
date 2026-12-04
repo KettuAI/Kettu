@@ -32,6 +32,8 @@ function makeState(overrides: Partial<BrowserState> = {}): BrowserState {
     control: IDLE_CONTROL,
     originRequest: null,
     annotating: false,
+    devtoolsMode: 'closed',
+    consoleErrorCount: 0,
     ...overrides,
   }
 }

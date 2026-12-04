@@ -137,6 +137,11 @@ const foldsIntoRun = (char: string | undefined): boolean =>
 export type Step =
   { key: string; type: 'entry'; id: string } | { key: string; type: 'group'; ids: string[] }
 
+/** One child item folded inside a completed turn's auto-collapsed intermediate process. */
+export type TurnStepChild =
+  | { key: string; type: 'run'; ids: string[]; signature: string }
+  | { key: string; type: 'entry'; id: string; char: string }
+
 export type Item =
   | {
       key: string
@@ -152,6 +157,15 @@ export type Item =
   // The work between messages, two or more steps or a lone tool call or thought, folded into one
   // line.
   | { key: string; type: 'run'; ids: string[]; signature: string }
+  // Intermediate process steps of a completed turn, folded into one compact summary bar when
+  // auto-collapse after turn is enabled.
+  | {
+      key: string
+      type: 'turn_steps'
+      ids: string[]
+      items: TurnStepChild[]
+      endId: string | null
+    }
   // The actions under a turn's reply, with its turn-end marker when it has one, and the turn's
   // tool calls, whose edits it lists.
   | {
@@ -165,19 +179,151 @@ export type Item =
   // The running turn's status, where the reply will start: right after a message you sent.
   | { key: string; type: 'status'; afterSent: boolean }
 
+interface RangedItem {
+  start: number
+  end: number
+  item: Item
+}
+
+function childIdsOf(child: TurnStepChild): readonly string[] {
+  return child.type === 'run' ? child.ids : [child.id]
+}
+
+function isRealProcessChild(child: TurnStepChild): boolean {
+  return child.type === 'run' || (child.type === 'entry' && child.char === 'r')
+}
+
+function toTurnStepChild(item: Item): TurnStepChild | null {
+  if (item.type === 'run') return item
+  if (item.type === 'entry') {
+    return { key: item.key, type: 'entry', id: item.id, char: item.char }
+  }
+  return null
+}
+
+function collapseCompletedTurns(
+  order: string[],
+  signature: string,
+  live: boolean,
+  ranged: RangedItem[],
+): Item[] {
+  const turns = turnsOf(signature)
+  const out: Item[] = []
+  let cursor = 0
+  for (const [turnStart, turnEnd] of turns) {
+    const turnItems: RangedItem[] = []
+    while (cursor < ranged.length && ranged[cursor]!.start < turnEnd) {
+      turnItems.push(ranged[cursor]!)
+      cursor++
+    }
+    if (turnItems.length === 0) continue
+
+    const latest = turnEnd === signature.length
+    let endAt = -1
+    let lastWork = -1
+    let hasWaiting = false
+    for (let i = turnStart; i < turnEnd; i++) {
+      const ch = signature[i]
+      if (ch === 'w') hasWaiting = true
+      if (isWork(ch)) lastWork = i
+      else if (isTurnEnd(ch) && endAt === -1) endAt = i
+    }
+
+    // Leave the actively running turn (or any turn awaiting permission) untouched.
+    const running = (latest && live && endAt === -1) || hasWaiting
+    if (running || lastWork === -1) {
+      for (const entry of turnItems) out.push(entry.item)
+      continue
+    }
+
+    let hasFinalAnswer = false
+    for (let i = lastWork + 1; i < turnEnd; i++) {
+      if (signature[i] === 'a') {
+        hasFinalAnswer = true
+        break
+      }
+    }
+
+    const turnOut: Item[] = []
+    let buffer: RangedItem[] = []
+    const collapsedBlocks: Extract<Item, { type: 'turn_steps' }>[] = []
+
+    const flush = (): void => {
+      if (buffer.length === 0) return
+      const children = buffer
+        .map((entry) => toTurnStepChild(entry.item))
+        .filter((child): child is TurnStepChild => child !== null)
+      if (children.some(isRealProcessChild)) {
+        const ids = children.flatMap(childIdsOf)
+        const block: Extract<Item, { type: 'turn_steps' }> = {
+          key: `turn_steps:${ids[0]}`,
+          type: 'turn_steps',
+          ids,
+          items: children,
+          endId: null,
+        }
+        collapsedBlocks.push(block)
+        turnOut.push(block)
+      } else {
+        for (const entry of buffer) turnOut.push(entry.item)
+      }
+      buffer = []
+    }
+
+    for (const rangedItem of turnItems) {
+      const { item, start } = rangedItem
+      const collapsible =
+        item.type === 'run' ||
+        (item.type === 'entry' &&
+          (item.char === 'r' ||
+            item.char === 'p' ||
+            (item.char === 'a' && hasFinalAnswer && start < lastWork)))
+      if (collapsible) {
+        buffer.push(rangedItem)
+      } else {
+        flush()
+        turnOut.push(item)
+      }
+    }
+    flush()
+
+    if (collapsedBlocks.length === 1 && endAt !== -1) {
+      collapsedBlocks[0]!.endId = order[endAt]!
+    }
+    for (const item of turnOut) out.push(item)
+  }
+  while (cursor < ranged.length) {
+    out.push(ranged[cursor]!.item)
+    cursor++
+  }
+  return out
+}
+
 /**
  * The thread's items. Work folds as it happens, so a running turn already reads as it will once it
  * ends: the same rows with the same keys, and a turn ending only adds its reply footer. With
- * `live`, a turn is running and gets its reply footer only when it ends.
+ * `live`, a turn is running and gets its reply footer only when it ends. When
+ * `autoCollapseAfterTurn` is true, completed turns collapse their intermediate steps and groups
+ * into a single summary item right above the final reply.
  */
-export function buildItems(order: string[], signature: string, live = false): Item[] {
+export function buildItems(
+  order: string[],
+  signature: string,
+  live = false,
+  autoCollapseAfterTurn = false,
+): Item[] {
   const items: Item[] = []
+  const ranged: RangedItem[] | null = autoCollapseAfterTurn ? [] : null
+  const push = (item: Item, start: number, end: number): void => {
+    items.push(item)
+    ranged?.push({ start, end, item })
+  }
   const { replacing, after, skipped } = replyFooters(order, signature, live)
   for (let i = 0; i < order.length; i++) {
     if (skipped.has(i)) continue
     const footer = replacing.get(i)
     if (footer) {
-      items.push(footer)
+      push(footer, i, i + 1)
       continue
     }
     if (foldsIntoRun(signature[i])) {
@@ -185,36 +331,47 @@ export function buildItems(order: string[], signature: string, live = false): It
       while (foldsIntoRun(signature[end + 1])) end++
       const ids = order.slice(i, end + 1)
       // A lone tool call or thought folds too, so every piece of work reads as one quiet line.
-      items.push({
-        key: `run:${ids[0]}`,
-        type: 'run',
-        ids,
-        signature: signature.slice(i, end + 1),
-      })
+      push(
+        {
+          key: `run:${ids[0]}`,
+          type: 'run',
+          ids,
+          signature: signature.slice(i, end + 1),
+        },
+        i,
+        end + 1,
+      )
       i = end
       const closing = after.get(i)
-      if (closing) items.push(closing)
+      if (closing) push(closing, i, i + 1)
       continue
     }
     // Compactions in a row read as one divider: the latest stands for them all.
     if (signature[i] === 'p' && signature[i + 1] === 'p') continue
     const id = order[i]!
+    const start = i
     const endId = signature[i] === 'u' && isTurnEnd(signature[i + 1]) ? order[i + 1] : undefined
-    items.push({
-      key: id,
-      type: 'entry',
-      id,
-      turnStart: signature[i] === 'u',
-      char: signature[i] ?? 'o',
-      endId,
-    })
     if (endId) i++
+    push(
+      {
+        key: id,
+        type: 'entry',
+        id,
+        turnStart: signature[start] === 'u',
+        char: signature[start] ?? 'o',
+        endId,
+      },
+      start,
+      i + 1,
+    )
     const closing = after.get(i)
-    if (closing) items.push(closing)
+    if (closing) push(closing, i, i + 1)
   }
   const last = items.at(-1)
-  if (live) items.push({ key: 'status', type: 'status', afterSent: sentItem(last) })
-  return items
+  if (live) {
+    push({ key: 'status', type: 'status', afterSent: sentItem(last) }, order.length, order.length)
+  }
+  return ranged ? collapseCompletedTurns(order, signature, live, ranged) : items
 }
 
 /** A tool call's character in the signature. */
@@ -350,6 +507,7 @@ const agentHeights = new WeakMap<ThreadEntry, number>()
  */
 export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undefined): number {
   if (item.type === 'run') return 28
+  if (item.type === 'turn_steps') return 32
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
     const files = byId ? changedFiles(item.toolIds, byId) : 0
@@ -468,7 +626,8 @@ export function findItemForEntry(items: readonly Item[], keyOrEntryId: string): 
   return items.findIndex(
     (item) =>
       (item.type === 'entry' && item.id === keyOrEntryId) ||
-      ((item.type === 'run' || item.type === 'group') && item.ids.includes(keyOrEntryId)),
+      ((item.type === 'run' || item.type === 'group' || item.type === 'turn_steps') &&
+        item.ids.includes(keyOrEntryId)),
   )
 }
 

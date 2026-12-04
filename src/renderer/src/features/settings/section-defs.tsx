@@ -72,6 +72,7 @@ import {
 import { AppIconTiles } from './app-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandSwitch } from './island-row'
+import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
 import { useStartedSessionRows } from './started-sessions'
@@ -144,6 +145,7 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AutoCollapseAfterTurn,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
@@ -163,6 +165,7 @@ import {
   GeneralSwitch,
   GuidedQuestions,
   LightModelChoice,
+  SessionTitleConstraintsField,
   ThinkingTranslationModelChoice,
   GhTool,
   GitTool,
@@ -323,6 +326,12 @@ export function useGeneralSection(): SectionDef {
           autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
         group: thread,
         render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
+      },
+      {
+        id: 'auto-collapse-after-turn',
+        setting: 'general.auto-collapse-after-turn',
+        group: thread,
+        render: () => <AutoCollapseAfterTurn label={t('general.autoCollapseAfterTurn.name')} />,
       },
       {
         id: 'web-link-previews',
@@ -613,7 +622,8 @@ export function useNotificationsSection(): SectionDef {
       id: 'sound',
       setting: 'notifications.sound',
       group: how,
-      render: () => <NotificationSwitch field="sound" label={t('notifications.sound.name')} />,
+      layout: 'block',
+      render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
   // The notch island is the macOS app's own; a browser has none.
@@ -832,6 +842,29 @@ export function useAgentsSection(): SectionDef {
       setting: 'general.light-model',
       group: sessions,
       render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+    },
+    {
+      id: 'localize-upstream-titles',
+      setting: 'general.localize-upstream-titles',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch
+          field="localizeUpstreamTitles"
+          label={t('general.localizeUpstreamTitles.name')}
+        />
+      ),
+    },
+    {
+      id: 'session-title-constraints',
+      setting: 'general.session-title-constraints',
+      group: sessions,
+      layout: 'block',
+      render: (text) => (
+        <SessionTitleConstraintsField
+          text={text}
+          label={t('general.sessionTitleConstraints.name')}
+        />
+      ),
     },
     {
       id: 'thinking-translation-model',

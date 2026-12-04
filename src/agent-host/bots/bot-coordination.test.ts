@@ -324,19 +324,36 @@ describe('Bot coordination in SessionManager (#3336, #3337)', () => {
     expect(userPrompts).toEqual([sessionId])
     await vi.waitFor(() => expect(promptResolvers).toHaveLength(1))
 
-    // Queue a kettu callback behind the running turn.
+    // Queue a kettu callback with structured report metadata behind the running turn.
+    const reportFrom = {
+      sessionId: 'work-1',
+      title: 'Audit auth flow',
+      ended: {
+        agent: 'Claude Code',
+        stopReason: 'end_turn' as const,
+        completedAt: 1_764_200_000_000,
+      },
+    }
     const queued = await sessions.queue(
       sessionId,
       [{ type: 'text', text: '[Bot work report — queued]' }],
       undefined,
       undefined,
       undefined,
-      { kettu: true },
+      { kettu: true, from: reportFrom },
     )
     expect(queued.itemId).not.toBeNull()
     expect(userPrompts).toEqual([sessionId])
+    const queuedSnap = await sessions.snapshot(sessionId)
+    expect(queuedSnap.session.queue).toEqual([
+      expect.objectContaining({
+        id: queued.itemId,
+        kettu: true,
+        from: reportFrom,
+      }),
+    ])
 
-    // Finish turn 1; turn 2 drains with kettu: true and still does not trigger onUserPrompt.
+    // Finish turn 1; turn 2 drains with kettu: true and from.ended and still does not trigger onUserPrompt.
     promptResolvers.shift()!()
     await vi.waitFor(() => expect(promptResolvers).toHaveLength(1))
     promptResolvers.shift()!()
@@ -349,7 +366,9 @@ describe('Bot coordination in SessionManager (#3336, #3337)', () => {
     )
     expect(users).toHaveLength(2)
     expect(users[0]!.kettu).toBeUndefined()
+    expect(users[0]!.from).toBeUndefined()
     expect(users[1]!.kettu).toBe(true)
+    expect(users[1]!.from).toEqual(reportFrom)
   })
 
   it('holds hidden Bot main session while dispatched work is active, then releases cleanly and marks afterCleanIdleRelease on resume', async () => {

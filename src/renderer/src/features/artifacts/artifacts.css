@@ -1,5 +1,9 @@
 /* Artifacts on affectUI's Files screen: the page, its cards and each kind's sketch. */
 
+.k-arts-shell {
+  position: relative;
+  height: 100%;
+}
 .k-arts-scroll {
   position: relative;
   height: 100%;
@@ -24,6 +28,25 @@
 .k-arts {
   max-width: 1120px;
   margin: 0 auto;
+}
+.k-arts[data-bulk-bar] {
+  padding-bottom: 88px;
+}
+.k-arts__select-btn[data-selecting] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-on) 30%, transparent);
+}
+.k-arts__select-btn[data-selecting]:hover {
+  color: var(--control-on);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-on) 45%, transparent);
+}
+.k-arts__select-btn[data-selecting] svg {
+  color: var(--control-on);
+}
+.k-arts__select-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
 }
 .k-arts .ui-as-section-head .ui-as-toolbar__right {
   flex-wrap: wrap;
@@ -219,6 +242,19 @@
 .k-arts__link:hover {
   background: var(--accent-soft);
 }
+.k-arts__link--muted {
+  color: var(--muted);
+}
+.k-arts__link--muted:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.k-arts__select-hint {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 22px;
+  gap: 2px;
+}
 
 /* The quiet lines over the cards: what changed since last opened, how many match the search. */
 .k-arts__line {
@@ -269,6 +305,15 @@
 .k-arts__group + .k-arts__group {
   margin-top: 18px;
 }
+.k-arts__group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.k-arts__group-row:has(.k-arts__group-check) .k-arts__group-head {
+  margin-left: 0;
+}
 .k-arts__group-head {
   display: inline-flex;
   align-items: center;
@@ -314,13 +359,85 @@
   margin-top: 10px;
 }
 
-/* Recently deleted: a quiet row at the foot that opens its grayed cards. */
+/* Recently deleted: a quiet strip at the foot with batch actions and collapsible cards. */
 .k-arts__bin-box {
   margin-top: 28px;
   padding-bottom: 8px;
 }
+.k-arts__bin-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 10px 6px 8px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-default);
+  background: var(--bg-subtle);
+}
 .k-arts__bin-box .k-arts__bin {
   margin-top: 0;
+  margin-left: 0;
+  padding: 4px 6px;
+}
+.k-arts__bin-title {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.k-arts__bin-meta {
+  font-size: 12px;
+  color: var(--faint);
+}
+.k-arts__bin-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.k-arts__bin-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.k-arts__bin-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-arts__bin-action:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.k-arts__bin-action:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.k-arts__bin-action[data-active] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-on) 30%, transparent);
+}
+.k-arts__bin-action--accent {
+  color: var(--control-on);
+}
+.k-arts__bin-action--accent:hover:not(:disabled) {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.k-arts__bin-action--danger {
+  color: var(--danger);
+}
+.k-arts__bin-action--danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+  color: var(--danger);
 }
 .k-arts__bin-chevron {
   display: grid;
@@ -333,12 +450,103 @@
   animation: k-arts-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .k-arts__bin-note {
-  margin: 2px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 10px 0 0;
   font-size: 12.5px;
   color: var(--muted);
 }
 .k-arts__bin-body .k-arts__grid {
   margin-top: 12px;
+}
+
+/* Floating bottom batch action bar for multi-select in live artifacts and Recently deleted. */
+.k-arts__bulk-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  z-index: 40;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 7px 10px 7px 14px;
+  border-radius: 12px;
+  background: var(--toast);
+  color: var(--toast-foreground);
+  box-shadow: var(--elevation-toast);
+  font-size: 12.5px;
+  animation: k-arts-bulk-in var(--duration-fast) var(--ease-standard) both;
+}
+@keyframes k-arts-bulk-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+.k-arts__bulk-count {
+  margin-right: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.k-arts__bulk-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--toast-foreground) 12%, transparent);
+  color: var(--toast-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.k-arts__bulk-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--toast-foreground) 18%, transparent);
+}
+.k-arts__bulk-btn:focus-visible {
+  outline: 2px solid var(--control-on);
+  outline-offset: 1px;
+}
+.k-arts__bulk-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.k-arts__bulk-btn--accent {
+  background: var(--control-on);
+  color: var(--switch-thumb);
+}
+.k-arts__bulk-btn--accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--control-on) 88%, var(--toast-foreground));
+}
+.k-arts__bulk-btn--danger {
+  background: var(--danger);
+  color: var(--destructive-foreground);
+}
+.k-arts__bulk-btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, var(--toast));
+}
+.k-arts__bulk-btn--ghost {
+  background: transparent;
+  color: var(--toast-muted);
+}
+.k-arts__bulk-btn--ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--toast-foreground) 10%, transparent);
+  color: var(--toast-foreground);
+}
+.k-arts__bulk-kbd {
+  font-family: inherit;
+  font-size: 11px;
+  opacity: 0.8;
 }
 
 /* No artifact yet: the four kinds are the page. */
@@ -411,14 +619,16 @@
 @media (prefers-reduced-motion: reduce) {
   .k-arts__cell,
   .k-arts__line,
-  .k-arts__bin-body {
+  .k-arts__bin-body,
+  .k-arts__bulk-bar {
     animation: none;
   }
 }
 :root[data-reduce-motion='always'] {
   & .k-arts__cell,
   & .k-arts__line,
-  & .k-arts__bin-body {
+  & .k-arts__bin-body,
+  & .k-arts__bulk-bar {
     animation: none;
   }
 }

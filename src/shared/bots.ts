@@ -18,7 +18,7 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
-import type { SessionInterrupted } from './thread'
+import type { FormValues, QuestionAnswer, SessionInterrupted } from './thread'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -407,9 +407,45 @@ export const BOT_MAX_ROUNDS_MIN = 1
 export const BOT_MAX_ROUNDS_MAX = 50
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
+export const BOT_IDLE_DAYS = 30
+export const BOT_IDLE_MS = BOT_IDLE_DAYS * 24 * 60 * 60 * 1000
 export const BOT_AVATAR_MAX_BYTES = 64 * 1024
 export const BOT_AVATAR_MIME_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const
 export type BotAvatarMimeType = (typeof BOT_AVATAR_MIME_TYPES)[number]
+
+/**
+ * Provenance record of how a Bot was created. Informational record only; who created a Bot
+ * confers no authority over it.
+ */
+export interface BotCreatedBy {
+  kind: 'user' | 'bot' | 'session'
+  /** Creation timestamp (ms). */
+  at: number
+  /** Proposing Bot id when created from a Bot main chat. */
+  botId?: string
+  /** Proposing Bot display name snapshot kept even if the creator Bot is later deleted. */
+  botName?: string
+  /** Originating session id when created from a Bot or regular session. */
+  sessionId?: string
+  /** Originating session title snapshot when created from a regular user session. */
+  sessionTitle?: string
+  /** Short excerpt of the user request that asked for this Bot. */
+  request?: string
+}
+
+/** Snapshot of who proposed creating a Bot, attached to a create confirmation card. */
+export interface BotProposerInfo {
+  /** Proposing Bot id when proposed by a Bot (absent for regular user sessions). */
+  botId?: string
+  /** Proposing Bot display name snapshot. */
+  botName?: string
+  /** Proposing Bot avatar snapshot. */
+  avatar?: BotAvatar
+  /** Indices in `bot.grants` that the proposing Bot does not itself hold at that level. */
+  widerGrantIndices?: number[]
+  /** Provenance record to save on the Bot once created (directly or via Edit first). */
+  createdBy?: BotCreatedBy
+}
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
 export interface Bot {
@@ -435,6 +471,15 @@ export interface Bot {
   mainSessionId: string | null
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
   unread?: boolean
+  /** Provenance record of which Bot or session created this Bot, when, and at which request. */
+  createdBy?: BotCreatedBy
+  /** Persisted timestamp (ms) of the last work received or performed by this Bot. */
+  lastWorkAt?: number
+  /**
+   * Timestamp (ms) when the user dismissed an idle-Bot reminder for this Bot. Kept so it is not
+   * flagged again until it performs new work and goes idle for 30 days again.
+   */
+  idleDismissedAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -493,6 +538,7 @@ export interface BotDraft {
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
+  createdBy?: BotCreatedBy
 }
 
 /** Partial update payload for an existing Bot. */
@@ -604,6 +650,8 @@ export interface BotRequest {
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
   parentRequestId?: string
+  /** True when this work was dispatched to fulfill a handoff (cannot be handed off again). */
+  handedOff?: true
   agentId: AgentId
   model: string | null
   /** Reasoning effort the work session starts with; absent to keep the agent's own. */
@@ -650,6 +698,17 @@ export interface BotRequest {
   attempt?: number
   /** The later attempt that replaced this one; only the latest attempt counts as the result. */
   supersededBy?: string
+  /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
+  waitingTitle?: string | null
+  /** Entry id of the escalated `bot_work_request` card in the Bot's main chat, while waiting. */
+  escalatedEntryId?: string | null
+}
+
+/** Whether a session is a Bot-owned work session (read-only to the user). */
+export function isBotWorkSession(
+  session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
+): boolean {
+  return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
 }
 
 /** The task a request belongs to: its first attempt's id. */
@@ -784,7 +843,7 @@ export interface BotCardFields {
 
 /** Outcome recorded on a Bot confirmation card. */
 export type BotChangeOutcome =
-  | { kind: 'done'; botId: string }
+  | { kind: 'done'; botId: string; botName?: string }
   | { kind: 'declined' | 'expired' | 'ended' }
   | { kind: 'failed'; message: string }
 
@@ -834,6 +893,10 @@ export interface BotWorkspaceFileContent {
 /** Bot 专属工作域单次文本预览读取上限（512 KB）。 */
 export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 
+/** Answer payload forwarded back to a Bot work session's pending request. */
+export type BotWorkPermissionAnswer =
+  { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | { kind: 'list_targets' }
@@ -864,6 +927,15 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+  | { kind: 'read_work_requests'; hostId: string; sessionId: string }
+  | {
+      kind: 'respond_permission'
+      hostId: string
+      sessionId: string
+      requestId: string
+      answer: BotWorkPermissionAnswer
+    }
+  | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
 
@@ -2562,6 +2634,10 @@ export function isBotCardFields(value: unknown): value is BotCardFields {
     isAgentId(o.agentId) &&
     (o.model === null || typeof o.model === 'string') &&
     (o.effort === null || typeof o.effort === 'string') &&
+    (o.grants === undefined ||
+      (Array.isArray(o.grants) &&
+        o.grants.length <= BOT_MAX_GRANTS &&
+        o.grants.every(isBotGrant))) &&
     (o.authorizedHosts === undefined ||
       (Array.isArray(o.authorizedHosts) &&
         o.authorizedHosts.length <= BOT_MAX_AUTHORIZED_HOSTS &&
@@ -2592,4 +2668,134 @@ export function parseLeadingBotMention(text: string): { handle: string; body: st
 /** Formats a channel's `howToAsk` template for a specific Bot handle. */
 export function formatChannelHowToAsk(template: string, handle: string): string {
   return template.replace(/\{\{\s*handle\s*\}\}/g, handle)
+}
+
+/** Validates a BotCreatedBy provenance record. */
+export function isBotCreatedBy(value: unknown): value is BotCreatedBy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.kind !== 'user' && o.kind !== 'bot' && o.kind !== 'session') return false
+  if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at < 0) return false
+  if (o.botId !== undefined && typeof o.botId !== 'string') return false
+  if (o.botName !== undefined && typeof o.botName !== 'string') return false
+  if (o.sessionId !== undefined && typeof o.sessionId !== 'string') return false
+  if (o.sessionTitle !== undefined && typeof o.sessionTitle !== 'string') return false
+  if (o.request !== undefined && typeof o.request !== 'string') return false
+  return true
+}
+
+/** Sanitizes a BotCreatedBy record from untrusted or persisted input, or returns undefined. */
+export function normalizeBotCreatedBy(raw: unknown, fallbackAt?: number): BotCreatedBy | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const o = raw as Record<string, unknown>
+  if (o.kind !== 'user' && o.kind !== 'bot' && o.kind !== 'session') return undefined
+  const at =
+    typeof o.at === 'number' && Number.isFinite(o.at) && o.at > 0
+      ? o.at
+      : typeof fallbackAt === 'number' && Number.isFinite(fallbackAt) && fallbackAt >= 0
+        ? fallbackAt
+        : 0
+  const clean = (v: unknown, max: number): string | undefined => {
+    if (typeof v !== 'string') return undefined
+    const trimmed = v.trim().slice(0, max)
+    return trimmed.length > 0 ? trimmed : undefined
+  }
+  const botId = clean(o.botId, 128)
+  const botName = clean(o.botName, BOT_NAME_CHARS)
+  const sessionId = clean(o.sessionId, 128)
+  const sessionTitle = clean(o.sessionTitle, 160)
+  const request = clean(o.request, BOT_DESCRIPTION_CHARS)
+  return {
+    kind: o.kind,
+    at,
+    ...(botId ? { botId } : {}),
+    ...(botName ? { botName } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(sessionTitle ? { sessionTitle } : {}),
+    ...(request ? { request } : {}),
+  }
+}
+
+/** Validates a BotProposerInfo snapshot attached to a BotChangeEntry. */
+export function isBotProposerInfo(value: unknown): value is BotProposerInfo {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.botId !== undefined && typeof o.botId !== 'string') return false
+  if (o.botName !== undefined && typeof o.botName !== 'string') return false
+  if (o.avatar !== undefined && !isBotAvatar(o.avatar)) return false
+  if (
+    o.widerGrantIndices !== undefined &&
+    (!Array.isArray(o.widerGrantIndices) ||
+      !o.widerGrantIndices.every((i) => typeof i === 'number' && Number.isInteger(i) && i >= 0))
+  ) {
+    return false
+  }
+  if (o.createdBy !== undefined && !isBotCreatedBy(o.createdBy)) return false
+  return true
+}
+
+/** Latest known work timestamp (ms) for a Bot, or null when it has never worked. */
+export function botLastWorkAt(bot: Pick<BotView, 'lastWorkAt' | 'lastActivityAt'>): number | null {
+  const persisted =
+    typeof bot.lastWorkAt === 'number' && Number.isFinite(bot.lastWorkAt) && bot.lastWorkAt > 0
+      ? bot.lastWorkAt
+      : null
+  const live =
+    typeof bot.lastActivityAt === 'number' &&
+    Number.isFinite(bot.lastActivityAt) &&
+    bot.lastActivityAt > 0
+      ? bot.lastActivityAt
+      : null
+  if (persisted !== null && live !== null) return Math.max(persisted, live)
+  return persisted ?? live
+}
+
+/**
+ * Whether a Bot qualifies for the once-per-idle-period 30-day idle reminder:
+ * - Not currently working or waiting for user approval / offline host
+ * - No active entry (no routine naming it, no webhook, no enabled channel or default channel)
+ * - No work for at least 30 days (from last work, or from creation if it has never worked)
+ * - Not already dismissed since its last work (a dismissed Bot stays quiet until it works again
+ *   and then goes idle for another 30 days)
+ */
+export function isBotIdleEligible(
+  bot: Pick<
+    BotView,
+    | 'id'
+    | 'createdAt'
+    | 'lastWorkAt'
+    | 'lastActivityAt'
+    | 'idleDismissedAt'
+    | 'webhooks'
+    | 'channels'
+    | 'activeCount'
+    | 'pendingHostCount'
+    | 'status'
+  >,
+  context: {
+    now: number
+    hasRoutine: boolean
+    isChannelDefault?: boolean
+  },
+): boolean {
+  if (bot.activeCount > 0 || bot.pendingHostCount > 0) return false
+  if (bot.status === 'running' || bot.status === 'needs_you') return false
+  if (context.hasRoutine) return false
+  if ((bot.webhooks?.length ?? 0) > 0) return false
+  if (context.isChannelDefault) return false
+  if (Object.values(bot.channels ?? {}).some((binding) => binding.enabled)) return false
+
+  const lastWork = botLastWorkAt(bot)
+  const dismissedAt =
+    typeof bot.idleDismissedAt === 'number' &&
+    Number.isFinite(bot.idleDismissedAt) &&
+    bot.idleDismissedAt > 0
+      ? bot.idleDismissedAt
+      : null
+  if (dismissedAt !== null && (lastWork === null || lastWork <= dismissedAt)) {
+    return false
+  }
+  const referenceAt = lastWork ?? (bot.createdAt > 0 ? bot.createdAt : null)
+  if (referenceAt === null) return false
+  return context.now - referenceAt >= BOT_IDLE_MS
 }

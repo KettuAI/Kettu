@@ -6,7 +6,9 @@ import {
   PAGE_SIZES,
   SIZE_LINE_ROOM,
   type BrowserBounds,
+  type BrowserConsoleErrorsEvent,
   type BrowserElementAnnotatedEvent,
+  type BrowserFindResult,
   type BrowserState,
 } from '@shared/browser'
 import { IDLE_CONTROL, type SurfaceControl } from '@shared/control'
@@ -109,6 +111,13 @@ class FakeWebContents extends EventEmitter {
   readonly events: string[] = []
   throttling: boolean[] = []
   reloadCount = 0
+  private nextFindId = 1
+  readonly findCalls: Array<{ text: string; options: Record<string, unknown> }> = []
+  readonly stopFindCalls: string[] = []
+  devtoolsWebContents: unknown = null
+  readonly openDevToolsCalls: Array<Record<string, unknown>> = []
+  closeDevToolsCount = 0
+  focusCount = 0
   windowOpenHandler:
     ((details: { url: string; disposition: string }) => Record<string, unknown>) | null = null
   frameCallback: ((image: unknown, dirtyRect: unknown) => void) | null = null
@@ -166,6 +175,32 @@ class FakeWebContents extends EventEmitter {
 
   setFocused(focused: boolean): void {
     this.focused = focused
+  }
+
+  focus(): void {
+    this.focusCount += 1
+    this.focused = true
+  }
+
+  findInPage(text: string, options: Record<string, unknown> = {}): number {
+    this.findCalls.push({ text, options })
+    return this.nextFindId++
+  }
+
+  stopFindInPage(action: string): void {
+    this.stopFindCalls.push(action)
+  }
+
+  setDevToolsWebContents(contents: unknown): void {
+    this.devtoolsWebContents = contents
+  }
+
+  openDevTools(options: Record<string, unknown> = {}): void {
+    this.openDevToolsCalls.push(options)
+  }
+
+  closeDevTools(): void {
+    this.closeDevToolsCount += 1
   }
 
   setWindowOpenHandler(
@@ -359,7 +394,9 @@ const {
   THAW_FRAME_TIMEOUT_MS,
   THAW_PAINT_TIMEOUT_MS,
   isUserActivationInput,
+  pageKey,
 } = await import('./views')
+const { sendEvent } = await import('../events')
 const { ACTION_CALL_TIMEOUT_MS, NAVIGATION_CALL_TIMEOUT_MS, SCREENSHOT_CALL_TIMEOUT_MS } =
   await import('./cdp')
 const { BrowserTools } = await import('./tools')
@@ -2705,5 +2742,352 @@ describe('BrowserViews focus preservation on reload, hidden views, and thaw (#36
     views.hide('s1')
     expect(win.webContents.focus).toHaveBeenCalledTimes(1)
     expect(win.webContents.isFocused()).toBe(true)
+  })
+})
+
+describe('built-in browser find and DevTools (#3601)', () => {
+  beforeEach(() => {
+    createdViews.length = 0
+    vi.mocked(sendEvent).mockClear()
+  })
+
+  function makeDetachedWindow(title: string) {
+    const emitter = new EventEmitter()
+    let destroyed = false
+    const children: unknown[] = []
+    const win = Object.assign(emitter, {
+      title,
+      children,
+      shown: false,
+      focused: false,
+      bounds: { width: 960, height: 680 },
+      isDestroyed: () => destroyed,
+      getContentBounds: () => ({ ...win.bounds }),
+      setTitle(next: string) {
+        win.title = next
+      },
+      show() {
+        win.shown = true
+      },
+      focus() {
+        win.focused = true
+      },
+      close() {
+        if (destroyed) return
+        destroyed = true
+        win.emit('closed')
+      },
+      contentView: {
+        addChildView: vi.fn((view: unknown) => {
+          children.push(view)
+        }),
+        removeChildView: vi.fn((view: unknown) => {
+          const i = children.indexOf(view)
+          if (i >= 0) children.splice(i, 1)
+        }),
+      },
+    })
+    return win
+  }
+
+  function makeHarness() {
+    const states: BrowserState[] = []
+    const findResults: BrowserFindResult[] = []
+    const consoleEvents: BrowserConsoleErrorsEvent[] = []
+    const overlayRequests: Array<{ sessionId: string; type: string }> = []
+    const popups: Array<ReturnType<typeof makeDetachedWindow>> = []
+    const hostChildren: unknown[] = []
+    const hostWin = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      contentView: {
+        addChildView: vi.fn((view: unknown) => {
+          hostChildren.push(view)
+        }),
+        removeChildView: vi.fn((view: unknown) => {
+          const i = hostChildren.indexOf(view)
+          if (i >= 0) hostChildren.splice(i, 1)
+        }),
+      },
+      webContents: {
+        focus: vi.fn(),
+        isFocused: () => true,
+      },
+    }
+    const views = new BrowserViews({
+      window: () => hostWin as never,
+      send: (state) => states.push(state),
+      control: () => IDLE_CONTROL,
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: { read: () => ({}), write: async () => {} } as never,
+      findResult: (result) => findResults.push(result),
+      consoleErrors: (event) => consoleEvents.push(event),
+      overlayRequest: (sessionId, request) => {
+        overlayRequests.push({ sessionId, type: request.type })
+      },
+      createDevToolsWindow: (title) => {
+        const popup = makeDetachedWindow(title)
+        popups.push(popup)
+        return popup as never
+      },
+    })
+    return {
+      views,
+      hostWin,
+      hostChildren,
+      states,
+      findResults,
+      consoleEvents,
+      overlayRequests,
+      popups,
+    }
+  }
+
+  it('recognizes Mod+F and platform DevTools shortcuts in pageKey', () => {
+    const base = {
+      type: 'keyDown' as const,
+      key: '',
+      code: '',
+      isAutoRepeat: false,
+      isComposing: false,
+      shift: false,
+      control: false,
+      alt: false,
+      meta: false,
+      location: 0,
+      modifiers: [],
+    }
+    expect(pageKey({ ...base, key: 'f', code: 'KeyF', meta: true }, 'darwin')).toBe('find')
+    expect(pageKey({ ...base, key: 'f', code: 'KeyF', control: true }, 'linux')).toBe('find')
+    expect(
+      pageKey({ ...base, key: 'f', code: 'KeyF', meta: true, shift: true }, 'darwin'),
+    ).toBeNull()
+    expect(pageKey({ ...base, key: 'i', code: 'KeyI', meta: true, alt: true }, 'darwin')).toBe(
+      'devtools',
+    )
+    expect(pageKey({ ...base, key: 'I', code: 'KeyI', control: true, shift: true }, 'linux')).toBe(
+      'devtools',
+    )
+    expect(
+      pageKey({ ...base, key: 'I', code: 'KeyI', control: true, shift: true }, 'darwin'),
+    ).toBeNull()
+  })
+
+  it('handles findInPage, forwards found-in-page updates, clears on Escape/navigation/tab switch, and forwards Mod+F', () => {
+    const { views, hostWin, findResults } = makeHarness()
+    views.setBounds('s1', { x: 0, y: 0, width: 800, height: 600, radius: 0 })
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/')
+    const pageView = createdViews[0]!
+
+    const reqId = views.findInPage('s1', 'hello', {
+      forward: true,
+      findNext: false,
+      matchCase: true,
+    })
+    expect(reqId).toBe(1)
+    expect(pageView.webContents.findCalls).toEqual([
+      { text: 'hello', options: { forward: true, findNext: false, matchCase: true } },
+    ])
+
+    pageView.webContents.emit(
+      'found-in-page',
+      {},
+      {
+        requestId: reqId,
+        activeMatchOrdinal: 2,
+        matches: 5,
+        finalUpdate: true,
+      },
+    )
+    expect(findResults.at(-1)).toMatchObject({
+      sessionId: 's1',
+      requestId: 1,
+      activeMatchOrdinal: 2,
+      matches: 5,
+      finalUpdate: true,
+    })
+
+    // Pressing Escape inside the page while find is active clears highlights and notifies close.
+    const preventEscape = vi.fn()
+    pageView.webContents.emit(
+      'before-input-event',
+      { preventDefault: preventEscape },
+      {
+        type: 'keyDown',
+        key: 'Escape',
+        code: 'Escape',
+        isAutoRepeat: false,
+        shift: false,
+        control: false,
+        alt: false,
+        meta: false,
+      },
+    )
+    expect(preventEscape).toHaveBeenCalledTimes(1)
+    expect(pageView.webContents.stopFindCalls).toContain('clearSelection')
+    expect(findResults.at(-1)?.closed).toBe(true)
+
+    // Starting another find and switching tabs clears the previous tab's find state.
+    views.findInPage('s1', 'world')
+    findResults.length = 0
+    views.newTab('s1')
+    expect(findResults.at(-1)?.closed).toBe(true)
+
+    // Mod+F typed inside the page returns focus to host window and forwards app:shortcut.
+    const preventFind = vi.fn()
+    pageView.webContents.emit(
+      'before-input-event',
+      { preventDefault: preventFind },
+      {
+        type: 'keyDown',
+        key: 'f',
+        code: 'KeyF',
+        isAutoRepeat: false,
+        shift: false,
+        control: process.platform !== 'darwin',
+        alt: false,
+        meta: process.platform === 'darwin',
+      },
+    )
+    expect(preventFind).toHaveBeenCalledTimes(1)
+    expect(hostWin.webContents.focus).toHaveBeenCalled()
+    expect(sendEvent).toHaveBeenCalledWith(
+      hostWin.webContents,
+      'app:shortcut',
+      expect.objectContaining({ key: 'f', browserSession: 's1' }),
+    )
+  })
+
+  it('opens docked DevTools, hides/shows across freeze/thaw, reparents to detached window, and cleans up on close', async () => {
+    const { views, hostWin, states, popups } = makeHarness()
+    views.setBounds('s1', { x: 0, y: 40, width: 800, height: 360, radius: 0 })
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/app')
+    const pageView = createdViews[0]!
+
+    expect(views.setDevTools('s1', 'docked')).toBe('docked')
+    expect(createdViews).toHaveLength(2)
+    const dtView = createdViews[1]!
+    expect(pageView.webContents.devtoolsWebContents).toBe(dtView.webContents)
+    expect(pageView.webContents.openDevToolsCalls).toEqual([{ mode: 'detach', activate: false }])
+    expect(states.at(-1)?.devtoolsMode).toBe('docked')
+    expect(views.owns(dtView.webContents as never)).toBe(true)
+    // Stays hidden until the renderer reports docked slot bounds.
+    expect(dtView.visible).toBe(false)
+
+    views.setDevToolsBounds('s1', { x: 0, y: 400, width: 800, height: 240, radius: 10 })
+    expect(dtView.visible).toBe(true)
+    expect(dtView.bounds).toEqual({ x: 0, y: 400, width: 800, height: 240 })
+    expect(dtView.radius).toBe(10)
+
+    // Freeze hides both page and docked DevTools; thaw restores both.
+    await views.freeze('s1')
+    expect(dtView.visible).toBe(false)
+    await views.thaw('s1')
+    expect(dtView.visible).toBe(true)
+
+    // Popping out reuses the same DevTools view without re-calling openDevTools.
+    expect(views.setDevTools('s1', 'detached')).toBe('detached')
+    expect(popups).toHaveLength(1)
+    const popup = popups[0]!
+    expect(popup.shown).toBe(true)
+    expect(popup.children).toContain(dtView)
+    expect(hostWin.contentView.removeChildView).toHaveBeenCalledWith(dtView)
+    expect(pageView.webContents.openDevToolsCalls).toHaveLength(1)
+    expect(views.owns(dtView.webContents as never)).toBe(false)
+    expect(states.at(-1)?.devtoolsMode).toBe('detached')
+
+    // Title updates sync to the detached DevTools window.
+    pageView.webContents.emit('page-title-updated', {}, 'Dashboard')
+    expect(popup.title).toBe('DevTools - Dashboard')
+
+    // Docking back reparents the view to the host window and closes the popup.
+    expect(views.setDevTools('s1', 'docked')).toBe('docked')
+    expect(popup.isDestroyed()).toBe(true)
+    expect(states.at(-1)?.devtoolsMode).toBe('docked')
+
+    // toggleFocusedDevTools closes DevTools when the docked DevTools view holds focus.
+    expect(views.toggleFocusedDevTools(dtView.webContents as never)).toBe(true)
+    expect(states.at(-1)?.devtoolsMode).toBe('closed')
+    expect(pageView.webContents.closeDevToolsCount).toBe(1)
+    expect(dtView.webContents.isDestroyed()).toBe(true)
+
+    // Reopening and receiving Chromium's devtools-closed event tears down cleanly.
+    expect(views.setDevTools('s1', 'docked')).toBe('docked')
+    const secondDtView = createdViews[2]!
+    pageView.webContents.emit('devtools-closed')
+    expect(states.at(-1)?.devtoolsMode).toBe('closed')
+    expect(secondDtView.webContents.isDestroyed()).toBe(true)
+  })
+
+  it('captures CDP console errors per tab, exposes/clears them, and resets on navigation', async () => {
+    vi.useFakeTimers()
+    try {
+      const { views, states, consoleEvents } = makeHarness()
+      views.setBounds('s1', { x: 0, y: 0, width: 800, height: 600, radius: 0 })
+      views.show('s1')
+      views.navigate('s1', 'http://localhost:5173/')
+      const pageView = createdViews[0]!
+
+      pageView.webContents.debugger.emit('message', {}, 'Runtime.exceptionThrown', {
+        exceptionDetails: {
+          text: 'Uncaught',
+          url: 'http://localhost:5173/app.js',
+          lineNumber: 9,
+          columnNumber: 3,
+          exception: { description: 'ReferenceError: foo is not defined' },
+        },
+      })
+      expect(states.at(-1)?.consoleErrorCount).toBe(1)
+      expect(views.consoleErrors('s1')).toHaveLength(1)
+      expect(views.consoleErrors('s1')[0]).toMatchObject({
+        text: 'ReferenceError: foo is not defined',
+        line: 10,
+        column: 4,
+      })
+
+      vi.advanceTimersByTime(120)
+      expect(consoleEvents.at(-1)?.errors).toHaveLength(1)
+
+      views.clearConsoleErrors('s1')
+      expect(views.consoleErrors('s1')).toEqual([])
+      expect(states.at(-1)?.consoleErrorCount).toBe(0)
+
+      // Navigation resets errors automatically.
+      pageView.webContents.debugger.emit('message', {}, 'Log.entryAdded', {
+        entry: { level: 'error', text: 'Failed to load resource: 500' },
+      })
+      expect(views.consoleErrors('s1')).toHaveLength(1)
+      pageView.webContents.emit('did-navigate', {}, 'http://localhost:5173/next', 200)
+      expect(views.consoleErrors('s1')).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('enforces watch-only mode for Bot work sessions while keeping find, DevTools, and tab inspection (#3901)', () => {
+    const { views, overlayRequests } = makeHarness()
+    views.setBounds('bot-work-1', { x: 0, y: 0, width: 800, height: 600, radius: 0 })
+    // Seed an agent-opened page before showing watch-only.
+    views.show('bot-work-1', { id: 'claude-code', name: 'Claude Code', dot: 'amber' }, false)
+    views.navigate('bot-work-1', 'http://localhost:5173/app')
+    const pageView = createdViews[0]!
+    expect(pageView.webContents.loadUrls).toEqual(['http://localhost:5173/app'])
+
+    // Switch to watch-only mode (Bot work session).
+    views.show('bot-work-1', { id: 'claude-code', name: 'Claude Code', dot: 'amber' }, true)
+    expect(views.isReadOnly('bot-work-1')).toBe(true)
+    expect(views.paneControl('bot-work-1')).toBe(false)
+
+    // Takeover/handback control requests are blocked in watch-only mode.
+    views.controlRequest('bot-work-1', { type: 'take-over' })
+    views.controlRequest('bot-work-1', { type: 'hand-back' })
+    expect(overlayRequests).toEqual([])
+
+    // Read-only inspection (findInPage, DevTools) remains available.
+    expect(views.findInPage('bot-work-1', 'hello')).toBeGreaterThan(0)
+    expect(views.setDevTools('bot-work-1', 'docked')).toBe('docked')
   })
 })

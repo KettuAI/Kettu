@@ -1,11 +1,13 @@
 import type { ITheme, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
+import { isBotWorkSession } from '@shared/bots'
 import { TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
@@ -177,6 +179,13 @@ function watchOnce(): void {
  * terminal's owning session when it has one. Mod-click is the terminal's primary link gesture, so
  * it opens at the default planned destination (including localhost in the session browser).
  */
+function isTerminalReadOnly(id: string): boolean {
+  const terminal = useTerminalsStore.getState().byId[id]
+  const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId
+  if (!sessionId) return false
+  return isBotWorkSession(useSessionsStore.getState().byId[sessionId])
+}
+
 export function openTerminalLink(
   terminalId: string,
   event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>,
@@ -185,7 +194,8 @@ export function openTerminalLink(
   if (!isMod(event) || !/^https?:\/\//i.test(uri)) return false
   const terminal = useTerminalsStore.getState().byId[terminalId]
   const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId ?? null
-  return openSessionLink(uri, sessionId, { other: false })
+  const readOnly = sessionId ? isBotWorkSession(useSessionsStore.getState().byId[sessionId]) : false
+  return openSessionLink(uri, readOnly ? null : sessionId, { other: readOnly })
 }
 
 export function getInstance(id: string): Promise<Instance> {
@@ -252,6 +262,7 @@ async function create(id: string): Promise<Instance> {
     isMac,
     ctrlCopyPaste: () => useSettingsStore.getState().settings.terminal.ctrlCopyPaste,
     holdsInput: () => holdsTerminalInput(id),
+    readOnly: () => isTerminalReadOnly(id),
     hasSelection: () => instance.term.hasSelection(),
     getSelection: () => instance.term.getSelection(),
     clearSelection: () => instance.term.clearSelection(),
@@ -263,7 +274,7 @@ async function create(id: string): Promise<Instance> {
       askAboutSelection(instance)
     },
     openSearch: () => {
-      emitAppEvent({ kind: 'find-in-terminal' })
+      emitAppEvent({ kind: 'find-in-terminal', terminalId: id })
     },
     jumpCommand: (direction) => shellIntegration.jump(direction),
     notifyHeld: () => held(instance),
@@ -271,7 +282,10 @@ async function create(id: string): Promise<Instance> {
 
   term.attachCustomKeyEventHandler((event) => keys.handleKey(event))
   // Keystrokes use one-way fire-and-forget messages to avoid per-key RPC round-trips.
-  term.onData((data) => notifyTerminal('terminals.input', { id, data }))
+  term.onData((data) => {
+    if (isTerminalReadOnly(id)) return
+    notifyTerminal('terminals.input', { id, data })
+  })
   // While an agent's turn uses the terminal, keys are held back in keyHandler. onData also carries
   // xterm.js's answers to the program, such as focus and cursor reports, so IME text and pastes are
   // held back as they start instead; xterm.js stops a paste event's propagation, hence the capture.
@@ -286,7 +300,7 @@ async function create(id: string): Promise<Instance> {
   element.addEventListener(
     'compositionstart',
     (event) => {
-      if (!holdsTerminalInput(id)) return
+      if (!holdsTerminalInput(id) && !isTerminalReadOnly(id)) return
       // Leaving the field ends the composition before any of its text is sent.
       ;(event.target as HTMLElement | null)?.blur()
       held(instance)
@@ -516,7 +530,7 @@ export async function copySelection(instance: Instance): Promise<void> {
 }
 
 export async function pasteClipboard(instance: Instance): Promise<void> {
-  if (holdsTerminalInput(instance.id)) return held(instance)
+  if (holdsTerminalInput(instance.id) || isTerminalReadOnly(instance.id)) return held(instance)
   const text = await navigator.clipboard.readText()
   if (!text) return
   instance.term.paste(text)
@@ -550,6 +564,7 @@ function held(instance: Instance): void {
 
 /** The selection as a fenced block for the composer. */
 export function askAboutSelection(instance: Instance): boolean {
+  if (isTerminalReadOnly(instance.id)) return false
   const text = instance.term.getSelection().replace(/\s+$/, '')
   if (!text) return false
   const fence = text.includes('```') ? '````' : '```'

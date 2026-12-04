@@ -372,6 +372,8 @@
     "loading": "Listing the project's files…",
     "chooseProject": "Choose a project to mention its files",
     "files": "Files",
+    "filesDisambiguated": "Files · Distinct folders highlighted",
+    "usedDisambiguated": "Used in this session · Distinct folders highlighted",
     "browserTabs": "Browser tabs",
     "folder": "Folder",
     "keysMove": "↑↓ to move",
@@ -416,7 +418,11 @@
     "folderSent": "The agent gets its tree, not every file",
     "lines": "lines {{lines}}",
     "clickToOpen": "Click to open",
-    "backspaceRemoves": "{{key}} removes it"
+    "backspaceRemoves": "{{key}} removes it",
+    "quotedText": "Quoted text",
+    "quotedTurn": "Quoted text · Turn {{turn}}",
+    "clickToJump": "Click to jump",
+    "removeQuote": "Remove quote"
   },
   "resize": {
     "label": "Resize the message box"

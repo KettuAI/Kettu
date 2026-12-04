@@ -287,6 +287,8 @@
     "subSessions_other": "{{count}} 个子会话",
     "rename": "重命名…",
     "renameTitle": "重命名会话",
+    "regenerateTitle": "用 AI 重新生成标题",
+    "regeneratingTitle": "正在重新生成标题…",
     "newSubSession": "新建子会话",
     "subagents": "子智能体",
     "delete": "删除",

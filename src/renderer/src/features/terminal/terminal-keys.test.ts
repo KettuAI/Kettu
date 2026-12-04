@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createTerminalKeyController,
   terminalCopyShortcut,
+  terminalFindShortcut,
   terminalPasteShortcut,
   type TerminalKeyEvent,
   type TerminalPasteEvent,
@@ -51,17 +52,20 @@ function makeHarness(
     isMac?: boolean
     ctrlCopyPaste?: boolean
     holdsInput?: boolean
+    readOnly?: boolean
     selection?: string
   } = {},
 ) {
   let selection = options.selection ?? ''
   let ctrlCopyPaste = options.ctrlCopyPaste ?? false
   let holdsInput = options.holdsInput ?? false
+  let readOnly = options.readOnly ?? false
   let time = 1_000
 
   const copy = vi.fn()
   const paste = vi.fn()
   const askSelection = vi.fn()
+  const openSearch = vi.fn()
   const notifyHeld = vi.fn()
   const clearSelection = vi.fn(() => {
     selection = ''
@@ -71,12 +75,14 @@ function makeHarness(
     isMac: options.isMac ?? false,
     ctrlCopyPaste: () => ctrlCopyPaste,
     holdsInput: () => holdsInput,
+    readOnly: () => readOnly,
     hasSelection: () => selection.length > 0,
     getSelection: () => selection,
     clearSelection,
     copy,
     paste,
     askSelection,
+    openSearch,
     notifyHeld,
     now: () => time,
   })
@@ -86,6 +92,7 @@ function makeHarness(
     copy,
     paste,
     askSelection,
+    openSearch,
     notifyHeld,
     clearSelection,
     setSelection(text: string) {
@@ -96,6 +103,9 @@ function makeHarness(
     },
     setHoldsInput(value: boolean) {
       holdsInput = value
+    },
+    setReadOnly(value: boolean) {
+      readOnly = value
     },
     advance(ms: number) {
       time += ms
@@ -263,5 +273,76 @@ describe('terminal clipboard key handling', () => {
     expect(terminalPasteShortcut(true, true)).toBe('\u2318V')
     expect(terminalPasteShortcut(false, false)).toBe('Ctrl+Shift+V')
     expect(terminalPasteShortcut(false, true)).toBe('Ctrl+V')
+
+    expect(terminalFindShortcut(true)).toBe('\u2318F')
+    expect(terminalFindShortcut(false)).toBe('Ctrl+Shift+F')
+  })
+
+  it('opens terminal find on Cmd+F on macOS and Ctrl+Shift+F on Windows/Linux without hijacking Ctrl+F', () => {
+    const mac = makeHarness({ isMac: true })
+    const cmdF = makeKey('KeyF', 'f', { metaKey: true })
+    expect(mac.controller.handleKey(cmdF)).toBe(false)
+    expect(cmdF.defaultPrevented).toBe(true)
+    expect(mac.openSearch).toHaveBeenCalledTimes(1)
+
+    const macCtrlF = makeKey('KeyF', 'f', { ctrlKey: true })
+    expect(mac.controller.handleKey(macCtrlF)).toBe(true)
+    expect(macCtrlF.defaultPrevented).toBe(false)
+    expect(mac.openSearch).toHaveBeenCalledTimes(1)
+
+    const linux = makeHarness({ isMac: false })
+    const ctrlF = makeKey('KeyF', 'f', { ctrlKey: true })
+    expect(linux.controller.handleKey(ctrlF)).toBe(true)
+    expect(ctrlF.defaultPrevented).toBe(false)
+    expect(linux.openSearch).not.toHaveBeenCalled()
+
+    const ctrlShiftF = makeKey('KeyF', 'F', { ctrlKey: true, shiftKey: true })
+    expect(linux.controller.handleKey(ctrlShiftF)).toBe(false)
+    expect(ctrlShiftF.defaultPrevented).toBe(true)
+    expect(linux.openSearch).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows opening terminal find while an agent turn holds input', () => {
+    const linuxHeld = makeHarness({ isMac: false, holdsInput: true })
+    const ctrlShiftF = makeKey('KeyF', 'F', { ctrlKey: true, shiftKey: true })
+    expect(linuxHeld.controller.handleKey(ctrlShiftF)).toBe(false)
+    expect(ctrlShiftF.defaultPrevented).toBe(true)
+    expect(linuxHeld.openSearch).toHaveBeenCalledTimes(1)
+    expect(linuxHeld.notifyHeld).not.toHaveBeenCalled()
+
+    const ctrlF = makeKey('KeyF', 'f', { ctrlKey: true })
+    expect(linuxHeld.controller.handleKey(ctrlF)).toBe(false)
+    expect(linuxHeld.openSearch).toHaveBeenCalledTimes(1)
+    expect(linuxHeld.notifyHeld).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks shell typing, paste, and Ctrl+C while allowing copy and find on read-only Bot work terminals (#3901)', () => {
+    const linux = makeHarness({ isMac: false, readOnly: true, selection: 'log line' })
+
+    // Copy and Find stay enabled.
+    const ctrlShiftC = makeKey('KeyC', 'C', { ctrlKey: true, shiftKey: true })
+    expect(linux.controller.handleKey(ctrlShiftC)).toBe(false)
+    expect(linux.copy).toHaveBeenCalledTimes(1)
+    expect(linux.notifyHeld).not.toHaveBeenCalled()
+
+    const ctrlShiftF = makeKey('KeyF', 'F', { ctrlKey: true, shiftKey: true })
+    expect(linux.controller.handleKey(ctrlShiftF)).toBe(false)
+    expect(linux.openSearch).toHaveBeenCalledTimes(1)
+    expect(linux.notifyHeld).not.toHaveBeenCalled()
+
+    // Ctrl+C without ctrlCopyPaste is blocked (never interrupts Bot's shell).
+    const ctrlC = makeKey('KeyC', 'c', { ctrlKey: true })
+    expect(linux.controller.handleKey(ctrlC)).toBe(false)
+    expect(linux.notifyHeld).toHaveBeenCalledTimes(1)
+
+    // Plain typing and paste are blocked.
+    const keyA = makeKey('KeyA', 'a')
+    expect(linux.controller.handleKey(keyA)).toBe(false)
+    expect(linux.notifyHeld).toHaveBeenCalledTimes(2)
+
+    const pasteEvent = makePaste()
+    expect(linux.controller.handlePaste(pasteEvent)).toBe(true)
+    expect(pasteEvent.defaultPrevented).toBe(true)
+    expect(linux.notifyHeld).toHaveBeenCalledTimes(3)
   })
 })

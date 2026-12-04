@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Cancel01Icon, CloudIcon, Shield01Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, CloudIcon, QrCodeIcon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
@@ -12,7 +12,7 @@ import {
   type SshAddress,
   type SshRoute,
 } from '@shared/remote/hosts'
-import { parsePairingLink } from '@shared/remote/pairing'
+import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -27,6 +27,13 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { monthDay } from '@renderer/lib/format'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  cachedHostScopeOf,
+  HostScopeContext,
+  hostScope,
+  subscribeHostInfo,
+} from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { Fact } from './agent-parts'
@@ -63,6 +70,7 @@ import {
 } from './host-text'
 import { HostLoadGroup } from './host-load'
 import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
+import { PairDialog } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import {
   BlockLine,
@@ -289,6 +297,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             </RowFrame>
           </RowGroup>
         </section>
+        {!isWeb && host.connection.state === 'online' && (
+          <PairRemoteDaemonSection key={host.id} host={host} />
+        )}
         <section aria-label={t('hostPicker.label')} className="k-group">
           <RowGroup>
             <RowFrame
@@ -328,6 +339,54 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         </section>
       </div>
     </>
+  )
+}
+
+/** Direct QR/link pairing action for headless daemons that advertise `remotePair`. */
+function PairRemoteDaemonSection({ host }: { host: HostStatus }) {
+  const { t } = useTranslation('settings')
+  const [canPair, setCanPair] = useState(
+    () => cachedHostScopeOf(host.id)?.useInfoStore.getState().info?.remotePair === true,
+  )
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    let live = true
+    const off = subscribeHostInfo(host.id, (info) => {
+      if (live) setCanPair(info?.remotePair === true)
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [host.id])
+  if (!canPair) return null
+  const name = hostDisplayName(host)
+  return (
+    <section aria-label={t('hosts.page.pairDevice.name')} className="k-group">
+      <RowGroup>
+        <RowFrame
+          text={
+            <RowText
+              name={t('hosts.page.pairDevice.name')}
+              description={t('hosts.page.pairDevice.description', { name })}
+            />
+          }
+        >
+          <SetButton
+            variant="primary"
+            icon={<Icon icon={QrCodeIcon} size={14} />}
+            onClick={() => setOpen(true)}
+          >
+            {t('hosts.connectPhone.button')}
+          </SetButton>
+        </RowFrame>
+      </RowGroup>
+      {open && (
+        <HostScopeContext.Provider value={hostScope(host.id)}>
+          <PairDialog open={open} onOpenChange={setOpen} />
+        </HostScopeContext.Provider>
+      )}
+    </section>
   )
 }
 
@@ -577,26 +636,53 @@ function UpdateHostRelayFlow({
 
   const start = (text: string): void => {
     const trimmed = text.trim()
-    if (!parsePairingLink(trimmed)) {
+    const directLink = parsePairingLink(trimmed) ? trimmed : null
+    const shortCode = directLink ? null : normalizeShortPairingCode(trimmed)
+    if (!directLink && !shortCode) {
       setStep({ kind: 'paste', invalid: true })
       return
     }
     closeCurrent()
     const run = ++attempt.current
-    setLink(trimmed)
+    setLink(shortCode ?? trimmed)
     setStep({ kind: 'connecting' })
-    window.kettu.hosts.pair(trimmed, host.id).then(
-      (started) => {
-        if (run !== attempt.current) {
-          if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-          return
+    const startPair = (resolvedLink: string): void => {
+      window.kettu.hosts.pair(resolvedLink, host.id).then(
+        (started) => {
+          if (run !== attempt.current) {
+            if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
+            return
+          }
+          if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
+          if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
+          pairRef.current = started.pairId
+          const waiting = early.current.get(started.pairId) ?? []
+          early.current.delete(started.pairId)
+          for (const state of waiting) take(state)
+        },
+        () => {
+          if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
+        },
+      )
+    }
+    if (directLink) {
+      startPair(directLink)
+      return
+    }
+    window.kettu.remote.redeemShortCode(shortCode!).then(
+      (redeemed) => {
+        if (run !== attempt.current) return
+        if (!redeemed.ok) {
+          if (redeemed.reason === 'invalid') return setStep({ kind: 'paste', invalid: true })
+          if (redeemed.reason === 'not_found') {
+            return setStep({ kind: 'failed', reason: 'code_not_found' })
+          }
+          if (redeemed.reason === 'rate_limited') {
+            return setStep({ kind: 'failed', reason: 'code_rate_limited' })
+          }
+          return setStep({ kind: 'failed', reason: 'unreachable' })
         }
-        if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
-        if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
-        pairRef.current = started.pairId
-        const waiting = early.current.get(started.pairId) ?? []
-        early.current.delete(started.pairId)
-        for (const state of waiting) take(state)
+        startPair(redeemed.link)
       },
       () => {
         if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })

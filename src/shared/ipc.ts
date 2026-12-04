@@ -11,7 +11,12 @@ import type { ArtifactExportFormat } from './artifact-types'
 import type { GrantedAttachment } from './attachments'
 import type {
   BrowserBounds,
+  BrowserConsoleError,
+  BrowserConsoleErrorsEvent,
+  BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
+  BrowserFindOptions,
+  BrowserFindResult,
   BrowserOriginDecision,
   BrowserState,
   PanePageSizeMode,
@@ -26,6 +31,7 @@ import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
 import type { CarriedMedia } from './media'
+import type { NotificationSoundPreset } from './notification-sounds'
 import type { Platform } from './platform'
 import type { DeviceActivity } from './remote/activity'
 import type { HostAdminMethod, JoinedDevice, JoinedVia } from './remote/host-admin'
@@ -45,6 +51,7 @@ import type {
   SshManageResult,
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
+import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
@@ -351,6 +358,11 @@ export interface IpcInvokeContract {
   'dialog:choose-shell': { args: []; result: string | null }
   // `title`: the session's, which names the file; the path written, false when cancelled.
   'dialog:export-conversation': { args: [title: string, markdown: string]; result: string | false }
+  // `name`: suggested file stem; `format`: csv or json; the path written, false when cancelled.
+  'dialog:export-usage': {
+    args: [name: string, format: 'csv' | 'json', content: string]
+    result: string | false
+  }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -398,6 +410,7 @@ export interface IpcInvokeContract {
   'media:reveal': { args: [url: string]; result: void }
   'media:open-external': { args: [url: string]; result: void }
   'notifications:test': { args: []; result: boolean }
+  'notifications:preview-sound': { args: [sound: NotificationSoundPreset]; result: boolean }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
   'update:get-status': { args: []; result: UpdateStatus }
@@ -539,6 +552,13 @@ export interface IpcInvokeContract {
   'remote:pair': { args: []; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
   'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
+  // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
+  'remote:short-code-create': {
+    args: [link: string, expiresAt: number]
+    result: ShortPairingCode | null
+  }
+  'remote:short-code-redeem': { args: [code: string]; result: RedeemShortPairingResult }
+  'remote:short-code-revoke': { args: [code: string]; result: void }
   // The discovery request the owner is asked about now, for a window that opens after it came.
   'remote:discovery-pending': { args: []; result: DiscoveryRequestEvent | null }
   'remote:discovery-answer': {
@@ -616,7 +636,10 @@ export interface IpcInvokeContract {
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
   // The session's agent names the page's pill while a turn uses it.
-  'browser:show': { args: [sessionId: string, agent: ControlAgent | null]; result: void }
+  'browser:show': {
+    args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
+    result: void
+  }
   'browser:hide': { args: [sessionId: string]; result: void }
   // Destroys the page. The session stays, unlike a session leaving the list.
   'browser:close': { args: [sessionId: string]; result: void }
@@ -641,6 +664,29 @@ export interface IpcInvokeContract {
   'browser:page-size': { args: [sessionId: string, size: PanePageSizeMode]; result: void }
   // Toggles element annotation (pick & highlight) mode on the selected tab; returns active state.
   'browser:set-annotate': { args: [sessionId: string, enabled: boolean]; result: boolean }
+  // Starts or steps an in-page text search on the selected tab; returns Electron's request id.
+  'browser:find': {
+    args: [sessionId: string, text: string, options?: BrowserFindOptions]
+    result: number
+  }
+  // Stops in-page search and clears match highlights on the selected tab.
+  'browser:stop-find': { args: [sessionId: string]; result: void }
+  // Returns keyboard focus to the selected tab's page view when visible and user-controlled.
+  'browser:focus-page': { args: [sessionId: string]; result: void }
+  // Opens, detaches, redocks, or closes DevTools for the selected tab; returns resulting mode.
+  'browser:set-devtools': {
+    args: [sessionId: string, mode: BrowserDevToolsMode]
+    result: BrowserDevToolsMode
+  }
+  // Where the docked DevTools view sits in window pixels; null while no docked slot is mounted.
+  'browser:devtools-bounds': {
+    args: [sessionId: string, bounds: BrowserBounds | null]
+    result: void
+  }
+  // Reads captured console errors for the selected tab.
+  'browser:console-errors': { args: [sessionId: string]; result: BrowserConsoleError[] }
+  // Clears captured console errors for the selected tab.
+  'browser:clear-console-errors': { args: [sessionId: string]; result: void }
   // The page as it looks now, for the pane to show while an overlay would cover the view.
   'browser:freeze': { args: [sessionId: string]; result: string | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
@@ -733,6 +779,10 @@ export interface IpcEventContract {
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
   'browser:annotated': BrowserElementAnnotatedEvent
+  /** Electron's findInPage match progress or clear notification for a session's selected tab. */
+  'browser:find-result': BrowserFindResult
+  /** Captured console errors updated for a session's selected tab. */
+  'browser:console-errors': BrowserConsoleErrorsEvent
   /** A session's agent opened a mobile device, which the pane shows if the panel is free. */
   'devices:opened': { sessionId: string; deviceId: string }
   'terminals:ready': null
@@ -1006,6 +1056,12 @@ export interface KettuApi {
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */
     answerPairing(codeId: number, add: boolean, name: string): Promise<void>
+    /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
+    createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
+    /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
+    redeemShortCode(code: string): Promise<RedeemShortPairingResult>
+    /** Revokes a minted 8-character short code early (best-effort). */
+    revokeShortCode(code: string): Promise<void>
     /** The discovery request waiting for the owner's answer, if any. */
     pendingDiscovery(): Promise<DiscoveryRequestEvent | null>
     /**
@@ -1162,6 +1218,11 @@ export interface KettuApi {
      * written, true where a browser saved it, or false when the user cancelled.
      */
     exportConversation(title: string, markdown: string): Promise<string | boolean>
+    /**
+     * Asks where to save a usage export as CSV or JSON. The path written, true where a browser
+     * downloaded it, or false when the user cancelled.
+     */
+    exportUsage(name: string, format: 'csv' | 'json', content: string): Promise<string | boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {
@@ -1224,6 +1285,8 @@ export interface KettuApi {
   notifications: {
     /** Shows a sample notification at once; false when the system does not support them. */
     test(): Promise<boolean>
+    /** Plays a short preview of a built-in notification sound preset; false if muted or unavailable. */
+    previewSound(sound: NotificationSoundPreset): Promise<boolean>
   }
   /** The macOS notch island, as its switch in Settings › Notifications shows it. */
   island: {
@@ -1264,7 +1327,7 @@ export interface KettuApi {
   /** The side panel's browser, one per session with its tabs, all in one profile. */
   browser: {
     /** Shows a session's selected tab, or nothing when it has none yet; `agent` names its pill. */
-    show(sessionId: string, agent: ControlAgent | null): Promise<void>
+    show(sessionId: string, agent: ControlAgent | null, readOnly?: boolean): Promise<void>
     /** Hides the pages, keeping them alive for when the pane shows again. */
     hide(sessionId: string): Promise<void>
     /** Destroys every tab and forgets their addresses. The session stays. */
@@ -1291,6 +1354,20 @@ export interface KettuApi {
     setPageSize(sessionId: string, size: PanePageSizeMode): Promise<void>
     /** Enables or exits element annotation mode on the selected tab; resolves to the resulting state. */
     setAnnotate(sessionId: string, enabled: boolean): Promise<boolean>
+    /** Starts or steps in-page text search on the selected tab; resolves to Electron's request id. */
+    find(sessionId: string, text: string, options?: BrowserFindOptions): Promise<number>
+    /** Stops in-page search and clears highlights on the selected tab. */
+    stopFind(sessionId: string): Promise<void>
+    /** Returns keyboard focus to the selected tab's page when visible and user-controlled. */
+    focusPage(sessionId: string): Promise<void>
+    /** Sets the selected tab's DevTools mode (closed, docked, or detached window). */
+    setDevTools(sessionId: string, mode: BrowserDevToolsMode): Promise<BrowserDevToolsMode>
+    /** Updates the docked DevTools slot rectangle in window pixels, or null when unmounted. */
+    setDevToolsBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
+    /** Reads recent console errors captured on the selected tab. */
+    consoleErrors(sessionId: string): Promise<BrowserConsoleError[]>
+    /** Clears captured console errors for the selected tab. */
+    clearConsoleErrors(sessionId: string): Promise<void>
     /** A still of the page for the pane to show, after which main hides the view. */
     freeze(sessionId: string): Promise<string | null>
     thaw(sessionId: string): Promise<void>
@@ -1329,6 +1406,10 @@ export interface KettuApi {
     onOpened(listener: (event: { sessionId: string }) => void): () => void
     /** The user picked a page element while annotation mode was active. */
     onAnnotated(listener: (event: BrowserElementAnnotatedEvent) => void): () => void
+    /** In-page search match progress or close notification for a session's selected tab. */
+    onFindResult(listener: (event: BrowserFindResult) => void): () => void
+    /** Console errors updated for a session's selected tab. */
+    onConsoleErrors(listener: (event: BrowserConsoleErrorsEvent) => void): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {

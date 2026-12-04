@@ -269,6 +269,8 @@ describe('Usage token unit setting and display surfaces (#3482)', () => {
       filters: {
         range: { kind: '7' as const },
         scope: 'kettu' as const,
+        model: null,
+        project: null,
       },
     }
     const days = dayTotals(summary, [day, nextDay], 'all')

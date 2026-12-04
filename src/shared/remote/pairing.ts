@@ -32,6 +32,38 @@ export const DIRECT_PAIRING_VERSION = 1
 /** The page that opens a code, in the app where it is installed or in the web client. */
 export const PAIRING_URL = 'https://kettu.sh/pair'
 
+/**
+ * Unambiguous uppercase alphabet for 8-character short pairing codes (excludes 0, O, 1, I, L),
+ * formatted as XXXX-XXXX (for example, K7M9-P4X2).
+ */
+export const SHORT_PAIRING_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+
+/** Raw character count of a short pairing code without the hyphen. */
+export const SHORT_PAIRING_LENGTH = 8
+
+const SHORT_PAIRING_CHARS = new Set(SHORT_PAIRING_ALPHABET)
+
+/**
+ * Normalizes a user-typed 8-character short pairing code to `XXXX-XXXX`, ignoring case,
+ * spaces, and hyphens, or returns null when the text is not a valid short pairing code.
+ */
+export function normalizeShortPairingCode(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[\s\u2010-\u2015-]+/g, '')
+  if (cleaned.length !== SHORT_PAIRING_LENGTH) return null
+  for (const ch of cleaned) {
+    if (!SHORT_PAIRING_CHARS.has(ch)) return null
+  }
+  return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`
+}
+
+/** Whether `raw` is a valid 8-character short pairing code. */
+export function isShortPairingCode(raw: string): boolean {
+  return normalizeShortPairingCode(raw) !== null
+}
+
 /** The secret's bytes, mixed into the handshake as Noise IKpsk1's pre-shared key. */
 export const PAIRING_SECRET_BYTES = 32
 

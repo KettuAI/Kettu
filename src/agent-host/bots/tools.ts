@@ -40,9 +40,11 @@ import {
   type BotHostTarget,
   type BotLimits,
   type BotList,
+  type BotProposerInfo,
   type BotRequest,
   type BotTargetAccessOutcome,
   type BotView,
+  type BotWorkPermissionAnswer,
 } from '@shared/bots'
 import {
   authorizedHostsFromGrants,
@@ -53,13 +55,15 @@ import {
 } from '@shared/bot-grants'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
-import type { BotChangeEntry, BotTargetAccessEntry } from '@shared/thread'
+import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
 
 export const LIST_BOTS = 'list_bots'
 export const REQUEST_BOT_TARGET_ACCESS = 'request_bot_target_access'
 export const READ_BOT_WORK = 'read_bot_work'
+export const ANSWER_WORK_REQUEST = 'answer_work_request'
+export const ESCALATE_WORK_REQUEST = 'escalate_work_request'
 export const HANDOFF_TO_BOT = 'handoff_to_bot'
 export const CREATE_BOT = 'create_bot'
 export const UPDATE_BOT = 'update_bot'
@@ -69,6 +73,8 @@ export const BOT_TOOL_NAMES = [
   LIST_BOTS,
   REQUEST_BOT_TARGET_ACCESS,
   READ_BOT_WORK,
+  ANSWER_WORK_REQUEST,
+  ESCALATE_WORK_REQUEST,
   HANDOFF_TO_BOT,
   CREATE_BOT,
   UPDATE_BOT,
@@ -97,10 +103,13 @@ const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   DELETE_BOT,
 ])
 
-/** Bot 主对话可见的 Bot 专属工具：派发与会话控制统一复用 SESSION_TOOLS，不再双轨混发。 */
+/** Bot main-chat MCP tools: session dispatch uses SESSION_TOOLS; peers hand work via handoff_to_bot. */
 const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   READ_BOT_WORK,
+  HANDOFF_TO_BOT,
+  ANSWER_WORK_REQUEST,
+  ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
   CREATE_BOT,
   UPDATE_BOT,
@@ -372,11 +381,96 @@ export const BOT_TOOLS: Tool[] = [
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: ANSWER_WORK_REQUEST,
+    title: 'Answer a pending work session request',
+    description:
+      "Answers a pending question or plan review from one of this Bot's work sessions, or " +
+      'rejects a pending permission request. You cannot approve tool permission requests that are ' +
+      'risky, outside scope, above your grant, or MCP elicitations — write one brief sentence ' +
+      'explaining why and call escalate_work_request instead so the user can decide.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Work session id that has the pending request.',
+        },
+        requestId: {
+          type: 'string',
+          description: 'Pending request id reported by Kettu.',
+        },
+        optionId: {
+          type: 'string',
+          description: 'Option id to pick (e.g. a plan option or reject_once).',
+        },
+        note: {
+          type: 'string',
+          maxLength: 4_000,
+          description:
+            'Optional short note accompanying optionId (only when the option accepts one).',
+        },
+        answers: {
+          type: 'array',
+          description: 'Answers to a pending question request.',
+          items: {
+            type: 'object',
+            properties: {
+              question: { type: 'integer', minimum: 0 },
+              choices: { type: 'array', items: { type: 'integer', minimum: 0 } },
+              text: { type: 'string', maxLength: 10_000 },
+            },
+            required: ['question', 'choices'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['sessionId', 'requestId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: ESCALATE_WORK_REQUEST,
+    title: 'Escalate a work session request to the user',
+    description:
+      "Shows a pending permission, question, plan review, or elicitation from one of this Bot's " +
+      'work sessions as an interactive card right here in this chat for the user to decide. ' +
+      'Write one brief sentence explaining why it needs their decision, then call this tool.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Work session id that has the pending request.',
+        },
+        requestId: {
+          type: 'string',
+          description: 'Pending request id reported by Kettu.',
+        },
+        title: {
+          type: 'string',
+          maxLength: 120,
+          description:
+            'Short 3-6 word summary shown in the sidebar Needs-you line (e.g. "Allow a test run").',
+        },
+        reason: {
+          type: 'string',
+          maxLength: 500,
+          description: 'Optional concise reason attached to the escalated card.',
+        },
+      },
+      required: ['sessionId', 'requestId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
     name: HANDOFF_TO_BOT,
     title: 'Hand off work to a Bot',
     description:
-      'Hands off a task from the current session to a Kettu Bot (by botId or @handle). ' +
-      'Requires Settings › Bots › allowAgentHandoff to be enabled.',
+      'Hands off a task from the current session or Bot main chat to another Kettu Bot ' +
+      '(by botId or @handle). One hop only: work that was already handed off to a Bot cannot ' +
+      'be handed off again. Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -402,10 +496,13 @@ export const BOT_TOOLS: Tool[] = [
     name: CREATE_BOT,
     title: 'Create a Bot',
     description:
-      'Proposes creating a new Kettu Bot on this Home Host when the user asks. ' +
-      'Pass what it may touch as grants, and limits as flat top-level arguments: maxConcurrent, ' +
-      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys and invalid field types ' +
-      `are refused. ${WAITS}`,
+      'Proposes creating a new Kettu Bot on this Home Host ONLY when the user explicitly asks ' +
+      'for one, for a recurring role (run one-off work in a work session instead). Works only ' +
+      "in a turn started by the user's own message in a Bot's main chat or a top-level user " +
+      'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
+      'call it. New Bots start with every entry off. Pass what it may touch as grants, and limits ' +
+      'as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (not nested ' +
+      `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -455,10 +552,14 @@ export const BOT_TOOLS: Tool[] = [
   },
 ]
 
-export type BotAsk = Pick<BotChangeEntry, 'action' | 'botId' | 'bot' | 'before' | 'sessions'>
+export type BotAsk = Pick<
+  BotChangeEntry,
+  'action' | 'botId' | 'bot' | 'before' | 'sessions' | 'proposer'
+>
 
 export type BotAnswer =
-  { decision: 'confirm'; keepSessions?: boolean } | { decision: 'decline' | 'expired' | 'ended' }
+  | { decision: 'confirm'; keepSessions?: boolean; createdBotId?: string }
+  | { decision: 'decline' | 'expired' | 'ended' }
 
 export type BotTargetAccessAsk = Pick<
   BotTargetAccessEntry,
@@ -529,6 +630,19 @@ export interface BotToolsDeps {
   accessWaitMs?(sessionId: string): number
   workOf(botId: string): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
+  answerWorkRequest?(params: {
+    botId: string
+    workSessionId: string
+    requestId: string
+    answer: BotWorkPermissionAnswer
+  }): Promise<{ message: string; data?: Record<string, unknown> }>
+  escalateWorkRequest?(params: {
+    botId: string
+    workSessionId: string
+    requestId: string
+    title?: string
+    reason?: string
+  }): Promise<{ entryId: string; title: string }>
   handoff(params: {
     botId: string
     sessionId: string
@@ -537,6 +651,19 @@ export interface BotToolsDeps {
   }): Promise<{ botSessionId: string; entryId: string }>
   countSessions(botId: string): number
   allowAgentHandoff(): boolean
+  /**
+   * Whether `sessionId` is currently running a turn started by the user's own message in a
+   * Bot main chat or top-level user session (gates `create_bot`).
+   */
+  canCreateBot?(sessionId: string): boolean
+  /**
+   * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
+   * hold, and captures provenance (`createdBy`) for the create card and created Bot.
+   */
+  createProposer?(
+    sessionId: string,
+    grants: readonly BotGrant[],
+  ): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }>
   botIdOfSession(sessionId: string): string | null
   sessionAgent(sessionId: string): AgentId | null
   agents(): readonly AgentStatus[]
@@ -882,6 +1009,10 @@ export class BotTools {
           return await this.requestTargetAccess(caller, o)
         case READ_BOT_WORK:
           return await this.readWork(caller, o)
+        case ANSWER_WORK_REQUEST:
+          return await this.answerWorkRequest(caller, o)
+        case ESCALATE_WORK_REQUEST:
+          return await this.escalateWorkRequest(caller, o)
         case HANDOFF_TO_BOT:
           return await this.handoff(caller, o)
         case CREATE_BOT:
@@ -1192,11 +1323,120 @@ export class BotTools {
     return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
   }
 
+  private async answerWorkRequest(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.answerWorkRequest) {
+      throw new Refusal('Answering work session requests is unavailable in this session.')
+    }
+    const botId = this.resolveCallerBotId(caller, undefined)
+    if (typeof o.sessionId !== 'string' || !o.sessionId.trim()) {
+      throw new Refusal('sessionId is required.')
+    }
+    if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
+      throw new Refusal('requestId is required.')
+    }
+    const hasOption = o.optionId !== undefined
+    const hasAnswers = o.answers !== undefined
+    if (Number(hasOption) + Number(hasAnswers) !== 1) {
+      throw new Refusal('Provide exactly one of optionId or answers.')
+    }
+    if (o.note !== undefined && !hasOption) {
+      throw new Refusal('note can only be passed with optionId.')
+    }
+    let answer: BotWorkPermissionAnswer
+    if (hasOption) {
+      if (typeof o.optionId !== 'string' || !o.optionId.trim()) {
+        throw new Refusal('optionId must be a non-empty string.')
+      }
+      if (o.note !== undefined && typeof o.note !== 'string') {
+        throw new Refusal('note must be a string.')
+      }
+      answer = {
+        optionId: o.optionId.trim(),
+        ...(typeof o.note === 'string' && o.note.trim() ? { note: o.note.trim() } : {}),
+      }
+    } else {
+      if (!Array.isArray(o.answers) || o.answers.length === 0) {
+        throw new Refusal('answers must be a non-empty array.')
+      }
+      const parsed: QuestionAnswer[] = o.answers.map((item, idx) => {
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+          throw new Refusal(`answers[${idx}] must be an object.`)
+        }
+        const r = item as Record<string, unknown>
+        if (typeof r.question !== 'number' || !Number.isInteger(r.question) || r.question < 0) {
+          throw new Refusal(`answers[${idx}].question must be a non-negative integer.`)
+        }
+        if (
+          !Array.isArray(r.choices) ||
+          !r.choices.every((c) => typeof c === 'number' && Number.isInteger(c) && c >= 0)
+        ) {
+          throw new Refusal(`answers[${idx}].choices must be an array of non-negative integers.`)
+        }
+        if (r.text !== undefined && typeof r.text !== 'string') {
+          throw new Refusal(`answers[${idx}].text must be a string.`)
+        }
+        return {
+          question: r.question,
+          choices: [...(r.choices as number[])],
+          ...(typeof r.text === 'string' ? { text: r.text } : {}),
+        }
+      })
+      answer = { answers: parsed }
+    }
+    const res = await this.deps.answerWorkRequest({
+      botId,
+      workSessionId: o.sessionId.trim(),
+      requestId: o.requestId.trim(),
+      answer,
+    })
+    return okResult(res.message, res.data)
+  }
+
+  private async escalateWorkRequest(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.escalateWorkRequest) {
+      throw new Refusal('Escalating work session requests is unavailable in this session.')
+    }
+    const botId = this.resolveCallerBotId(caller, undefined)
+    if (typeof o.sessionId !== 'string' || !o.sessionId.trim()) {
+      throw new Refusal('sessionId is required.')
+    }
+    if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
+      throw new Refusal('requestId is required.')
+    }
+    if (o.title !== undefined && typeof o.title !== 'string') {
+      throw new Refusal('title must be a string.')
+    }
+    if (o.reason !== undefined && typeof o.reason !== 'string') {
+      throw new Refusal('reason must be a string.')
+    }
+    const res = await this.deps.escalateWorkRequest({
+      botId,
+      workSessionId: o.sessionId.trim(),
+      requestId: o.requestId.trim(),
+      ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
+      ...(typeof o.reason === 'string' && o.reason.trim() ? { reason: o.reason.trim() } : {}),
+    })
+    return okResult(
+      `Escalated to the user in this chat ("${res.title}"). Wait for their decision.`,
+      { entryId: res.entryId, title: res.title },
+    )
+  }
+
   private async handoff(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     if (!this.deps.allowAgentHandoff()) {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
     const target = await this.resolveBot(o.bot)
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    if (ownBotId && ownBotId === target.id) {
+      throw new Refusal('A Bot cannot hand off work to itself.')
+    }
     if (typeof o.text !== 'string' || !o.text.trim()) throw new Refusal('text is required.')
     if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
       throw new Refusal('contextSummary must be a string.')
@@ -1214,6 +1454,13 @@ export class BotTools {
   }
 
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    if (this.deps.canCreateBot && !this.deps.canCreateBot(caller.sessionId)) {
+      throw new Refusal(
+        "create_bot only works in a turn started by the user's own message in a Bot main chat " +
+          'or a top-level user session; routines, webhooks, external messages, handed-off work ' +
+          'and work sessions cannot call it.',
+      )
+    }
     const name = parseNameArg(o.name)
     const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
@@ -1227,10 +1474,15 @@ export class BotTools {
     const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
     const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
-    const grants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
+    const parsedGrants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
+    const enriched = this.deps.createProposer
+      ? await this.deps.createProposer(caller.sessionId, parsedGrants)
+      : null
+    const grants = enriched ? enriched.grants : parsedGrants
+    const proposer = enriched?.proposer
     const draft: BotDraft = {
       name,
       handle,
@@ -1242,6 +1494,7 @@ export class BotTools {
       grants,
       limits,
       roleMarkdown,
+      ...(proposer?.createdBy ? { createdBy: proposer.createdBy } : {}),
     }
     const cardFields: BotCardFields = {
       name: draft.name,
@@ -1256,11 +1509,28 @@ export class BotTools {
       roleMarkdown: draft.roleMarkdown,
     }
     return this.runCard(caller, `create:${JSON.stringify(cardFields)}`, {
-      ask: { action: 'create', botId: null, bot: cardFields, before: null, sessions: null },
-      apply: async () => {
+      ask: {
+        action: 'create',
+        botId: null,
+        bot: cardFields,
+        before: null,
+        sessions: null,
+        ...(proposer ? { proposer } : {}),
+      },
+      apply: async (answer) => {
+        if (answer.createdBotId) {
+          const created = await this.deps.get(answer.createdBotId)
+          return {
+            botId: created.id,
+            botName: created.name,
+            text: `Created Bot "${created.name}" (@${created.handle}, id=${created.id}).`,
+            data: { bot: created },
+          }
+        }
         const created = await this.deps.create(draft)
         return {
           botId: created.id,
+          botName: created.name,
           text: `Created Bot "${created.name}" (@${created.handle}, id=${created.id}).`,
           data: { bot: created },
         }
@@ -1390,8 +1660,9 @@ export class BotTools {
     key: string,
     plan: {
       ask: BotAsk
-      apply(answer: { keepSessions?: boolean }): Promise<{
+      apply(answer: { keepSessions?: boolean; createdBotId?: string }): Promise<{
         botId: string
+        botName?: string
         text: string
         data: Record<string, unknown>
       }>
@@ -1425,8 +1696,15 @@ export class BotTools {
           return okResult(reason, { outcome: answer.decision })
         }
         try {
-          const applied = await plan.apply({ keepSessions: answer.keepSessions })
-          this.deps.settle(caller.sessionId, asked.entryId, { kind: 'done', botId: applied.botId })
+          const applied = await plan.apply({
+            keepSessions: answer.keepSessions,
+            createdBotId: answer.createdBotId,
+          })
+          this.deps.settle(caller.sessionId, asked.entryId, {
+            kind: 'done',
+            botId: applied.botId,
+            ...(applied.botName ? { botName: applied.botName } : {}),
+          })
           return okResult(applied.text, { outcome: 'done', ...applied.data })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)

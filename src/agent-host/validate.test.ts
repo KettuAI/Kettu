@@ -761,6 +761,39 @@ describe('createValidators', () => {
     rejects(() => windows['projects.move']({ path: '/a', before: null }))
   })
 
+  it('validates pinned project order keys for local projects, No project, and remote hosts', () => {
+    const setPinnedOrder = posix['projects.setPinnedOrder']
+    const remoteHost = '0123456789abcdef0123456789abcdef'
+    expect(setPinnedOrder({ order: [] })).toEqual({ order: [] })
+    expect(
+      setPinnedOrder({
+        order: [
+          '/b',
+          'no-project',
+          `kettu-host:${remoteHost}:/srv/app`,
+          `no-project:${remoteHost}`,
+          '/b',
+        ],
+      }),
+    ).toEqual({
+      order: ['/b', 'no-project', `kettu-host:${remoteHost}:/srv/app`, `no-project:${remoteHost}`],
+    })
+    expect(
+      windows['projects.setPinnedOrder']({
+        order: ['C:\\Work\\App', 'no-project', `kettu-host:${remoteHost}:/srv/app`],
+      }),
+    ).toEqual({
+      order: ['C:\\Work\\App', 'no-project', `kettu-host:${remoteHost}:/srv/app`],
+    })
+    rejects(() => setPinnedOrder({ order: 'not-an-array' }))
+    rejects(() => setPinnedOrder({ order: ['relative/path'] }))
+    rejects(() => setPinnedOrder({ order: [''] }))
+    rejects(() => setPinnedOrder({ order: ['/a\0/b'] }))
+    rejects(() => setPinnedOrder({ order: [`kettu-host:${remoteHost}:`] }))
+    rejects(() => setPinnedOrder({ order: ['no-project:not-hex'] }))
+    rejects(() => windows['projects.setPinnedOrder']({ order: ['/posix-path'] }))
+  })
+
   it('validates session sort mode and custom order lists for project, No project, and Pinned groups', () => {
     const setSort = posix['projects.setSessionSort']
     expect(setSort({ path: '/repo', sort: 'created' })).toEqual({ path: '/repo', sort: 'created' })
@@ -1770,6 +1803,24 @@ describe('comment and direct edit requests', () => {
     rejects(summary({ from: 900_000, zones: [{ from: 900_000 * 2, offset: 0 }] }))
     rejects(summary({ to: -1 }))
     rejects(() => posix['usage.summary']({ ...base, clock: 'all' }))
+    expect(posix['usage.summary']({ ...base, model: 'claude-opus-4-6' })).toEqual({
+      ...base,
+      model: 'claude-opus-4-6',
+    })
+    expect(posix['usage.summary']({ ...base, model: '', project: '' })).toEqual({
+      ...base,
+      model: '',
+      project: '',
+    })
+    expect(posix['usage.summary']({ ...base, project: '/work/kettu' })).toEqual({
+      ...base,
+      project: '/work/kettu',
+    })
+    rejects(() => posix['usage.summary']({ ...base, model: 123 }))
+    rejects(() => posix['usage.summary']({ ...base, model: 'a'.repeat(513) }))
+    rejects(() => posix['usage.summary']({ ...base, model: 'bad\0model' }))
+    rejects(() => posix['usage.summary']({ ...base, project: null }))
+    rejects(() => posix['usage.summary']({ ...base, project: '/bad\0path' }))
   })
 })
 
@@ -2440,6 +2491,39 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates sessions.unqueue holdForUndo and undo lifecycle requests', () => {
+    expect(posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1' })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: true }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+      holdForUndo: true,
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: false }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    rejects(() =>
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: 'yes' }),
+    )
+    expect(posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    expect(posix['sessions.discardUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    rejects(() => posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: '' }))
+    rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
+  })
+
   it("runs only a reply's code block that shows all it runs", () => {
     expect(
       posix['sessions.runCommand']({
@@ -2555,6 +2639,35 @@ describe('worktree requests', () => {
         language: 'en',
       }),
     )
+  })
+
+  it('validates sessions.regenerateTitle payloads strictly', () => {
+    expect(
+      posix['sessions.regenerateTitle']({
+        sessionId: 's1',
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+    })
+    expect(
+      posix['sessions.regenerateTitle']({
+        sessionId: 's1',
+        language: 'zh-CN',
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      language: 'zh-CN',
+    })
+    rejects(() => posix['sessions.regenerateTitle'](null))
+    rejects(() => posix['sessions.regenerateTitle']({}))
+    rejects(() => posix['sessions.regenerateTitle']({ sessionId: '' }))
+    rejects(() => posix['sessions.regenerateTitle']({ sessionId: 's1', language: '' }))
+    rejects(() =>
+      posix['sessions.regenerateTitle']({ sessionId: 's1', language: 'zh_CN; rm -rf /' }),
+    )
+    rejects(() => posix['sessions.regenerateTitle']({ sessionId: 's1', language: 123 }))
   })
 
   it('accepts optional BCP 47 language on session and task start/prompt methods and rejects invalid tags', () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { scopeOfLevel } from '@shared/bot-grants'
 import type { ToolKind } from '@shared/thread'
-import { scopeAnswer } from './scope'
+import { askingModeForScope, scopeAnswer } from './scope'
 
 const ALLOW = [
   { id: 'allow', kind: 'allow_once' as const },
@@ -52,5 +52,22 @@ describe('the gate a Bot session runs behind, per level', () => {
     expect(answer('commands', 'edit', ['/work/docs/spec.md'], roots)).toBeNull()
     expect(answer('commands', 'execute', ['/work/docs'], roots)).toBeNull()
     expect(answer('commands', 'read', ['/work/docs-private/x'], roots)).toBeNull()
+  })
+})
+
+describe('askingModeForScope', () => {
+  it('maps ranked and OpenCode harnesses to their asking mode and returns null for unranked ACP harnesses', () => {
+    expect(askingModeForScope('claude-code', 'read')).toBe('default')
+    expect(askingModeForScope('codex', 'read')).toBe('read-only')
+    expect(askingModeForScope('codex', 'edit')).toBe('workspace-write')
+    expect(askingModeForScope('antigravity', 'read')).toBe('default')
+    expect(askingModeForScope('antigravity~work', 'commands')).toBe('default')
+    expect(askingModeForScope('deepseek', 'read')).toBe('read-only')
+    expect(askingModeForScope('deepseek', 'commands')).toBe('workspace-write')
+    expect(askingModeForScope('opencode', 'read')).toBe('plan')
+    expect(askingModeForScope('opencode', 'edit')).toBe('build')
+    expect(askingModeForScope('pi', 'read')).toBeNull()
+    expect(askingModeForScope('gemini', 'read')).toBeNull()
+    expect(askingModeForScope('cline', 'commands')).toBeNull()
   })
 })

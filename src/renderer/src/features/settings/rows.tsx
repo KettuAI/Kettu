@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from 'react'
+import { useContext, type ComponentProps, type ReactNode } from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
+import { Skel } from './loading'
 import { FlashContext, rowText, type GroupDef, type RowDef, type SectionDef } from './model'
 
 /** A section's title and its one line under it, as the settings screens draw a page's head. */
@@ -238,6 +239,43 @@ export function EmptyCard(props: { title: ReactNode; hint?: ReactNode; action?: 
   )
 }
 
+/** A pending item row: a mark, two lines, and an optional trailing control skeleton. */
+export function PendingItemRow({
+  nameWidth = 160,
+  detailWidth = 220,
+  control,
+  label,
+}: {
+  nameWidth?: number | string
+  detailWidth?: number | string
+  control?: ReactNode
+  /** Accessible status name when the row stands in for a loading section or list. */
+  label?: string
+}) {
+  return (
+    <div
+      className="ui-sg-row"
+      role={label ? 'status' : undefined}
+      aria-busy="true"
+      aria-label={label}
+    >
+      <Thing mark={<Skel shape="mark" />} name={<Skel width={nameWidth} />}>
+        <Skel width={detailWidth} />
+      </Thing>
+      {control && <span className="ui-sg-control">{control}</span>}
+    </div>
+  )
+}
+
+/** A pending item row on its own card, in place of a section's content while it loads. */
+export function PendingCard(props: ComponentProps<typeof PendingItemRow>) {
+  return (
+    <div className="ui-sg-card k-pending">
+      <PendingItemRow {...props} />
+    </div>
+  )
+}
+
 /** A row of its own outside the section data, such as a fact on an agent's page. */
 export function RowFrame({
   id,
@@ -335,8 +373,8 @@ export function ItemRow({
 }
 
 /** A line under an item row's name, in the quiet small role. */
-export function ItemLine({ children }: { children: ReactNode }) {
-  return <small>{children}</small>
+export function ItemLine({ children, wrap }: { children: ReactNode; wrap?: boolean }) {
+  return <small data-wrap={wrap ? '' : undefined}>{children}</small>
 }
 
 /**

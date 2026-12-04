@@ -64,7 +64,7 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
  * A message a Bot wrote into one of the user's own sessions: the same quoted card, headed by the
  * Bot's avatar and name, which opens the Bot when it lives on a host shown here.
  */
-function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
+export function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
   const known = useBotsStore((s) => s.byId[bot.id])
   const name = known?.name ?? bot.name
   const avatar: BotAvatarSpec = known?.avatar ??
@@ -173,7 +173,7 @@ export function ReportLine({
               className="size-3 shrink-0 text-muted-foreground"
             />
           </button>
-        ) : (
+        ) : displayTitle ? (
           <span className="flex min-w-0 items-center gap-1">
             <span className="truncate font-medium">{displayTitle}</span>
             {display.roundLabel && (
@@ -182,7 +182,7 @@ export function ReportLine({
               </span>
             )}
           </span>
-        )}
+        ) : null}
         {display.time && (
           <time
             dateTime={display.time.iso}

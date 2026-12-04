@@ -14,7 +14,9 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
+  MAX_SSH_ALIAS_CHARS,
   parseSshCsvBatch,
+  validateSshAlias,
   type ManagedSshServer,
   type SshCredentialMeta,
   type SshImportCandidate,
@@ -112,7 +114,9 @@ function SshImportDialogContent({
   const [groupsText, setGroupsText] = useState(editing?.groups.join(', ') ?? '')
   const [tier, setTier] = useState<SshServerTier>(editing?.tier ?? 'standard')
   const [jumpServerId, setJumpServerId] = useState(editing?.jumpServerId ?? '')
-  const [credentialId, setCredentialId] = useState(editing?.credentialId ?? (editing ? '' : defaultCred))
+  const [credentialId, setCredentialId] = useState(
+    editing?.credentialId ?? (editing ? '' : defaultCred),
+  )
   const [note, setNote] = useState(editing?.note ?? '')
 
   // --- CSV state ---
@@ -156,10 +160,7 @@ function SshImportDialogContent({
     }
   }, [editing, api])
 
-  const jumpOptions = useMemo(
-    () => servers.filter((s) => s.id !== editing?.id),
-    [servers, editing],
-  )
+  const jumpOptions = useMemo(() => servers.filter((s) => s.id !== editing?.id), [servers, editing])
 
   const toggleAlias = (name: string): void => {
     setSelectedAliases((prev) => {
@@ -171,6 +172,22 @@ function SshImportDialogContent({
   }
 
   const handleSubmit = async (): Promise<void> => {
+    if (tab === 'manual') {
+      const trimmedAlias = alias.trim()
+      const aliasError = validateSshAlias(trimmedAlias)
+      if (aliasError) {
+        toast(t(`sshServers.aliasError.${aliasError}`, { max: MAX_SSH_ALIAS_CHARS }))
+        return
+      }
+      const duplicate = servers.some(
+        (s) => s.id !== editing?.id && s.alias.toLowerCase() === trimmedAlias.toLowerCase(),
+      )
+      if (duplicate) {
+        toast(t('sshServers.aliasError.duplicate', { alias: trimmedAlias }))
+        return
+      }
+    }
+
     setSaving(true)
     try {
       if (tab === 'manual') {
@@ -395,7 +412,9 @@ function SshImportDialogContent({
                   type="text"
                   value={alias}
                   onChange={(e) => setAlias(e.target.value)}
-                  placeholder="prod-web-01"
+                  placeholder={t('sshServers.fields.aliasPlaceholder', {
+                    max: MAX_SSH_ALIAS_CHARS,
+                  })}
                   className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
                 />
               </label>
@@ -567,14 +586,24 @@ function SshImportDialogContent({
 
             {csvParsed.errors.length > 0 && (
               <div className="rounded-xl border border-(--danger-border) bg-(--danger-tint) p-2.5 text-[12px] text-(--danger)">
-                {csvParsed.errors.slice(0, 5).map((err) => (
-                  <div key={`${err.line}-${err.reason}`} className="flex items-center gap-1.5">
-                    <HugeiconsIcon icon={Alert02Icon} size={13} strokeWidth={1.9} />
-                    <span>
-                      Line {err.line}: {err.reason}
-                    </span>
-                  </div>
-                ))}
+                {csvParsed.errors.slice(0, 5).map((err) => {
+                  const reason = err.aliasError
+                    ? t(`sshServers.aliasError.${err.aliasError}`, { max: MAX_SSH_ALIAS_CHARS })
+                    : err.reason
+                  return (
+                    <div key={`${err.line}-${err.reason}`} className="flex items-center gap-1.5">
+                      <HugeiconsIcon
+                        icon={Alert02Icon}
+                        size={13}
+                        strokeWidth={1.9}
+                        className="shrink-0"
+                      />
+                      <span>
+                        Line {err.line}: {reason}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
             )}
 
@@ -622,12 +651,7 @@ function SshImportDialogContent({
           <span />
         )}
         <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="dialog"
-            onClick={() => onOpenChange(false)}
-          >
+          <Button type="button" variant="outline" size="dialog" onClick={() => onOpenChange(false)}>
             {t('sshServers.actions.cancel')}
           </Button>
           <Button

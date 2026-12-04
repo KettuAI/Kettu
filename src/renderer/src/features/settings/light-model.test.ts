@@ -1,4 +1,4 @@
-import { act, createElement, type ReactNode } from 'react'
+import { act, createElement, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
@@ -83,7 +83,11 @@ import { createAgentsStore } from '@renderer/stores/agents'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import type { SettingsStore } from '@renderer/stores/settings'
 import { matches, type RowDef } from './model'
-import { LightModelChoice, ThinkingTranslationModelChoice } from './sections'
+import {
+  LightModelChoice,
+  SessionTitleConstraintsField,
+  ThinkingTranslationModelChoice,
+} from './sections'
 
 interface FakeNode {
   nodeType: number
@@ -330,6 +334,11 @@ function findAll(root: FakeNode, predicate: (node: FakeNode) => boolean): FakeNo
 
 function findByAttr(root: FakeNode, attr: string): FakeNode | undefined {
   return findAll(root, (node) => node.hasAttribute(attr))[0]
+}
+
+function reactPropsOf(node: FakeNode): Record<string, unknown> {
+  const key = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  return (key ? (node[key] as Record<string, unknown>) : {}) ?? {}
 }
 
 async function flushEffects(): Promise<void> {
@@ -875,5 +884,248 @@ describe('general.thinkingTranslationModel catalog, search keywords, and selecto
     expect(container.textContent).toContain('retired-mini is unavailable on Codex')
     const disabledTrigger = findAll(container, (node) => node.tagName === 'BUTTON')[0]!
     expect(disabledTrigger.hasAttribute('disabled')).toBe(true)
+  })
+})
+
+describe('general.localizeUpstreamTitles catalog and search keywords (#3630)', () => {
+  const localizeRow: RowDef = {
+    id: 'localize-upstream-titles',
+    setting: 'general.localize-upstream-titles',
+    render: () => null,
+  }
+
+  afterEach(async () => {
+    await i18n.changeLanguage('en')
+  })
+
+  it('registers in settings-catalog and matches English and Simplified Chinese search queries', async () => {
+    expect(CATALOG['general.localize-upstream-titles']).toMatchObject({
+      section: 'agents',
+      row: 'localize-upstream-titles',
+      group: 'agents.groups.sessions',
+      name: 'general.localizeUpstreamTitles.name',
+      description: 'general.localizeUpstreamTitles.description',
+      keywords: 'general.localizeUpstreamTitles.keywords',
+      part: 'host',
+      access: 'change',
+      kind: 'switch',
+    })
+
+    await i18n.changeLanguage('en')
+    for (const query of [
+      'Auto-localize upstream English titles',
+      'upstream',
+      'Antigravity',
+      'OpenCode',
+    ]) {
+      expect(matches(localizeRow, query), `en query "${query}"`).toBe(true)
+    }
+
+    await i18n.changeLanguage('zh-CN')
+    for (const query of ['自动本地化上游英文标题', '本地化 标题', '上游 英文', 'Antigravity']) {
+      expect(matches(localizeRow, query), `zh-CN query "${query}"`).toBe(true)
+    }
+  })
+})
+
+describe('general.sessionTitleConstraints catalog, search, and field interaction (#3815)', () => {
+  const constraintsRow: RowDef = {
+    id: 'session-title-constraints',
+    setting: 'general.session-title-constraints',
+    layout: 'block',
+    render: () => null,
+  }
+  const savedWindow = globalThis.window
+  const savedDocument = globalThis.document
+  const savedGlobals = {
+    HTMLElement: globalThis.HTMLElement,
+    HTMLInputElement: globalThis.HTMLInputElement,
+    HTMLButtonElement: globalThis.HTMLButtonElement,
+    SVGElement: globalThis.SVGElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    Document: globalThis.Document,
+  }
+  let container: FakeNode
+  let root: Root | null = null
+
+  beforeEach(async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    await i18n.changeLanguage('en')
+    const dom = createFakeDom()
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.document,
+      HTMLElement: FakeElementBase,
+      HTMLInputElement: FakeElementBase,
+      HTMLButtonElement: FakeElementBase,
+      SVGElement: FakeElementBase,
+      Element: FakeElementBase,
+      Node: FakeNodeBase,
+      Document: FakeDocumentBase,
+    })
+    container = dom.document.createElement('div')
+    dom.document.body.appendChild(container)
+    root = createRoot(container as unknown as Element)
+  })
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount()
+      })
+      root = null
+    }
+    await i18n.changeLanguage('en')
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+    Object.assign(globalThis, {
+      window: savedWindow,
+      document: savedDocument,
+      ...savedGlobals,
+    })
+  })
+
+  it('registers in settings-catalog and matches English and Simplified Chinese search queries', async () => {
+    expect(CATALOG['general.session-title-constraints']).toMatchObject({
+      section: 'agents',
+      row: 'session-title-constraints',
+      group: 'agents.groups.sessions',
+      name: 'general.sessionTitleConstraints.name',
+      description: 'general.sessionTitleConstraints.description',
+      keywords: 'general.sessionTitleConstraints.keywords',
+      part: 'host',
+      access: 'change',
+      kind: 'text',
+      chars: 500,
+    })
+
+    await i18n.changeLanguage('en')
+    for (const query of [
+      'Session title naming constraints',
+      'title prompt',
+      'constraint',
+      'light model',
+    ]) {
+      expect(matches(constraintsRow, query), `en query "${query}"`).toBe(true)
+    }
+
+    await i18n.changeLanguage('zh-CN')
+    for (const query of ['会话标题命名约束', '提示词 约束', '命名 风格', '轻量模型']) {
+      expect(matches(constraintsRow, query), `zh-CN query "${query}"`).toBe(true)
+    }
+  })
+
+  it('renders native full-width input, commits normalized constraints on Enter/blur, guards IME, and cancels on Escape', async () => {
+    const patches: SettingsPatch[] = []
+    const scope = makeScope([], () => Promise.resolve({ agents: [] }))
+    const useScopedSettingsStore = scope.useSettingsStore
+    scope.updateSpy.mockImplementation(async (patch) => {
+      patches.push(patch)
+      if (patch.general) {
+        useScopedSettingsStore.setState((state) => ({
+          ...state,
+          settings: {
+            ...state.settings,
+            general: { ...state.settings.general, ...patch.general },
+          },
+        }))
+      }
+    })
+
+    await i18n.changeLanguage('zh-CN')
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: scope },
+          createElement(SessionTitleConstraintsField, {
+            text: createElement('span', null, zhSettings.general.sessionTitleConstraints.name),
+            label: zhSettings.general.sessionTitleConstraints.name,
+          }),
+        ),
+      )
+    })
+
+    const getInput = () => findAll(container, (node) => node.tagName === 'INPUT')[0]!
+    expect(getInput().getAttribute('class')).toContain('ui-sg-input k-input k-input--full')
+    expect(getInput().getAttribute('placeholder')).toBe(
+      '始终使用简体中文，12 字以内，保留英文技术词',
+    )
+    expect(reactPropsOf(getInput()).maxLength).toBe(500)
+
+    // Focus, type with extra whitespace/newline, and guard IME Enter before committing.
+    const blur = vi.fn(() => {
+      ;(reactPropsOf(getInput()).onBlur as () => void)()
+    })
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onFocus as () => void)()
+      ;(reactPropsOf(getInput()).onChange as (e: ChangeEvent<HTMLInputElement>) => void)({
+        target: { value: '  始终使用简体中文，\n12 字以内，保留英文技术词  ' },
+      } as ChangeEvent<HTMLInputElement>)
+    })
+
+    // IME composition Enter (isComposing or keyCode 229) must not blur or save.
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onKeyDown as (e: KeyboardEvent<HTMLInputElement>) => void)({
+        key: 'Enter',
+        keyCode: 229,
+        nativeEvent: { isComposing: true },
+        currentTarget: { blur },
+      } as unknown as KeyboardEvent<HTMLInputElement>)
+    })
+    expect(blur).not.toHaveBeenCalled()
+    expect(patches).toEqual([])
+
+    // Normal Enter blurs and commits the normalized single-line constraint.
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onKeyDown as (e: KeyboardEvent<HTMLInputElement>) => void)({
+        key: 'Enter',
+        keyCode: 13,
+        nativeEvent: { isComposing: false },
+        currentTarget: { blur },
+      } as unknown as KeyboardEvent<HTMLInputElement>)
+    })
+    expect(blur).toHaveBeenCalledTimes(1)
+    expect(patches).toEqual([
+      {
+        general: {
+          sessionTitleConstraints: '始终使用简体中文， 12 字以内，保留英文技术词',
+        },
+      },
+    ])
+
+    // Escape discards draft edits even when blur fires synchronously.
+    const stopPropagation = vi.fn()
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onFocus as () => void)()
+      ;(reactPropsOf(getInput()).onChange as (e: ChangeEvent<HTMLInputElement>) => void)({
+        target: { value: 'unsaved draft' },
+      } as ChangeEvent<HTMLInputElement>)
+    })
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onKeyDown as (e: KeyboardEvent<HTMLInputElement>) => void)({
+        key: 'Escape',
+        keyCode: 27,
+        nativeEvent: { isComposing: false },
+        stopPropagation,
+        currentTarget: { blur },
+      } as unknown as KeyboardEvent<HTMLInputElement>)
+    })
+    expect(stopPropagation).toHaveBeenCalledTimes(1)
+    expect(patches).toHaveLength(1)
+    expect(reactPropsOf(getInput()).value).toBe('始终使用简体中文， 12 字以内，保留英文技术词')
+
+    // Clearing the field saves an empty string to restore default prompts.
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onFocus as () => void)()
+      ;(reactPropsOf(getInput()).onChange as (e: ChangeEvent<HTMLInputElement>) => void)({
+        target: { value: '   ' },
+      } as ChangeEvent<HTMLInputElement>)
+    })
+    await act(async () => {
+      ;(reactPropsOf(getInput()).onBlur as () => void)()
+    })
+    expect(patches.at(-1)).toEqual({ general: { sessionTitleConstraints: '' } })
+    expect(reactPropsOf(getInput()).value).toBe('')
   })
 })

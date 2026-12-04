@@ -474,6 +474,11 @@ describe('HostClient relay preference routing and credential isolation', () => {
       await t.client.measureRelays()
       expect(t.measuredOwnCalls.some((list) => list.some((r) => r.url === OWN))).toBe(true)
       expect(t.changes()).toBeGreaterThan(beforeChanges)
+
+      // relayNodesChanged pushes an updated client relay snapshot when host control RTTs change.
+      const beforeNodeNotify = t.changes()
+      t.client.relayNodesChanged()
+      expect(t.changes()).toBe(beforeNodeNotify + 1)
     },
   )
 })

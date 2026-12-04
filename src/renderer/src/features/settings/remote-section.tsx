@@ -28,12 +28,12 @@ import {
   CONFIRM,
   ControlError,
   DangerButton,
+  LoadingDots,
   Pill,
   Segmented,
   SetButton,
   SetInput,
   SettingSwitch,
-  Spin,
 } from './controls'
 import { PairDialog } from './remote-pairing'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
@@ -89,14 +89,20 @@ export function RemoteReadOnlyNote() {
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canRemotePair = !isWeb && hostId !== null && remotePair
   if (!isWeb && hostId === null) return null
-  const key = isDaemon
+  const key = canRemotePair
     ? hostName
-      ? 'remote.readOnly.noteDaemon'
-      : 'remote.readOnly.noteDaemonGeneric'
-    : hostName
-      ? 'remote.readOnly.note'
-      : 'remote.readOnly.noteGeneric'
+      ? 'remote.readOnly.noteDaemonPairable'
+      : 'remote.readOnly.noteDaemonPairableGeneric'
+    : isDaemon
+      ? hostName
+        ? 'remote.readOnly.noteDaemon'
+        : 'remote.readOnly.noteDaemonGeneric'
+      : hostName
+        ? 'remote.readOnly.note'
+        : 'remote.readOnly.noteGeneric'
   return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
@@ -107,14 +113,20 @@ export function RemoteDevicesReadOnlyNote() {
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canRemotePair = !isWeb && hostId !== null && remotePair
   if (!isWeb && hostId === null) return null
-  const key = isDaemon
+  const key = canRemotePair
     ? hostName
-      ? 'remote.readOnly.devicesNoteDaemon'
-      : 'remote.readOnly.devicesNoteDaemonGeneric'
-    : hostName
-      ? 'remote.readOnly.devicesNote'
-      : 'remote.readOnly.devicesNoteGeneric'
+      ? 'remote.readOnly.devicesNoteDaemonPairable'
+      : 'remote.readOnly.devicesNoteDaemonPairableGeneric'
+    : isDaemon
+      ? hostName
+        ? 'remote.readOnly.devicesNoteDaemon'
+        : 'remote.readOnly.devicesNoteDaemonGeneric'
+      : hostName
+        ? 'remote.readOnly.devicesNote'
+        : 'remote.readOnly.devicesNoteGeneric'
   return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
@@ -141,7 +153,7 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
   if (!status || status.state === 'starting' || status.state === 'off') {
     return (
       <StatusLine>
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {t('remote.status.starting')}
       </StatusLine>
     )
@@ -178,7 +190,7 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
   if (relay.connecting && direct.state !== 'listening') {
     return (
       <StatusLine>
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {relay.connecting}
       </StatusLine>
     )
@@ -389,16 +401,17 @@ export function AddDeviceButton({ disabled = false }: { disabled?: boolean }) {
   )
 }
 
-/** The list before any device is added: what to do, and Add device on the local host. */
+/** The list before any device is added: what to do, and Add device when pairing is supported. */
 export function NoDevices() {
   const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
-  const readOnly = isWeb || hostId !== null
+  const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canPair = !isWeb && (hostId === null || remotePair)
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
-  const isDaemon = useHostHas('remoteSwitch') === false
   const [open, setOpen] = useState(false)
-  if (readOnly) {
+  if (!canPair) {
     const hintKey = isDaemon
       ? hostName
         ? 'remote.readOnly.emptyHintDaemon'

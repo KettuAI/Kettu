@@ -203,6 +203,11 @@
     "create": "创建定时任务",
     "cancel": "取消",
     "runNow": "立即运行",
+    "viewRunningSession": "查看运行中会话",
+    "stopRun": "停止",
+    "stoppingRun": "停止中…",
+    "duplicate": "复制",
+    "duplicateName": "{{name}}（副本）",
     "more": "更多",
     "delete": "删除…",
     "task": "任务",
@@ -310,8 +315,11 @@
     "caption": {
       "claude-code": "Claude Code 在编辑和大多数命令前会询问，因此 Kettu 会逐条回应。",
       "codex": "Codex 有自己的沙箱：选择“编辑项目”时，它也会在项目内不经询问地运行命令；离开项目或访问网络时会询问。",
+      "antigravity": "Google Antigravity 在默认模式下会在编辑、执行命令与调用 MCP 前询问，Kettu 会自动放行范围内的操作，超出范围的会询问你。",
+      "deepseek": "DeepSeek 在“仅读取”下使用只读模式，在“编辑”与“命令”下使用工作区写入模式，并由 Kettu 回应范围内的权限请求。",
       "opencode": "OpenCode 只对它自己的权限设置标为“ask”的操作询问；默认什么都不问，所以 Kettu 无法把它限制在这个权限范围内。",
-      "pi": "Kettu 会通过扩展检查 Pi 的每次工具调用，范围内的自动放行，超出范围的会询问你（需要 Pi 1.0 或更高版本）。"
+      "pi": "Kettu 会通过扩展检查 Pi 的每次工具调用，范围内的自动放行，超出范围的会询问你（需要 Pi 1.0 或更高版本）。",
+      "other": "Kettu 会自动放行该智能体发出的范围内权限请求，超出范围的会询问你；该智能体不经询问直接执行的操作遵循其自身规则。"
     }
   },
   "limit": {

@@ -1130,12 +1130,20 @@ describe('the host files', () => {
       pinnedAt: null,
       sessionSort: 'activity',
       pinnedSessionSort: 'pin',
+      pinnedProjectOrder: null,
     })
     const heard: unknown[] = []
     first.onChange((_, noProject) => heard.push(noProject))
     first.pinNoProject(true)
     first.pinNoProject(true)
-    expect(heard).toEqual([{ pinnedAt: 3, sessionSort: 'activity', pinnedSessionSort: 'pin' }])
+    expect(heard).toEqual([
+      {
+        pinnedAt: 3,
+        sessionSort: 'activity',
+        pinnedSessionSort: 'pin',
+        pinnedProjectOrder: null,
+      },
+    ])
     await first.flush()
 
     const next = registry(4)
@@ -1144,6 +1152,7 @@ describe('the host files', () => {
       pinnedAt: 3,
       sessionSort: 'activity',
       pinnedSessionSort: 'pin',
+      pinnedProjectOrder: null,
     })
     expect(next.list()[0]).toMatchObject({ path: '/repo', pinnedAt: null })
     next.pinNoProject(false)
@@ -1189,6 +1198,7 @@ describe('the host files', () => {
       sessionOrder: ['np2', 'np1'],
       pinnedSessionSort: 'custom',
       pinnedSessionOrder: ['p2', 'p1'],
+      pinnedProjectOrder: null,
     })
 
     // Switching back to default sort keeps the saved custom order so returning to custom restores it.
@@ -1226,6 +1236,102 @@ describe('the host files', () => {
       projects: [{ ...project, sessionOrder: ['a', 'b'] }],
       pinnedSessionOrder: ['x'],
     })
+  })
+
+  it('persists custom pinned project order, appends new pins at end, and prunes unpinned/archived/removed projects', async () => {
+    const at = (name: string) => ({ path: `/${name}`, name, addedAt: 1, lastOpenedAt: 2 })
+    const file = projectsFile(dir, log)
+    file.save({ version: 1, projects: [at('a'), at('b'), at('c'), at('d')] })
+    await file.flush()
+    let time = 10
+    const makeRegistry = (platform: 'linux' | 'win32' = 'linux') =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform,
+        now: () => time++,
+        isDirectory: async () => true,
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    expect(first.noProject().pinnedProjectOrder).toBeNull()
+
+    // Pinning before any manual reorder leaves pinnedProjectOrder unset.
+    first.pin(first.matchPrimary('/a'), true)
+    first.pin(first.matchPrimary('/b'), true)
+    first.pin(first.matchPrimary('/c'), true)
+    expect(first.noProject().pinnedProjectOrder).toBeNull()
+
+    const heard: (string[] | null | undefined)[] = []
+    first.onChange((_, noProject) => heard.push(noProject.pinnedProjectOrder))
+    first.setPinnedProjectOrder(['/c', '/a', '/b', '/a'])
+    expect(heard).toEqual([['/c', '/a', '/b']])
+    // Repeating the same order is a no-op.
+    first.setPinnedProjectOrder(['/c', '/a', '/b'])
+    expect(heard).toHaveLength(1)
+
+    // Newly pinned project and No project append to the end once a custom order exists.
+    first.pin(first.matchPrimary('/d'), true)
+    first.pinNoProject(true)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/c', '/a', '/b', '/d', 'no-project'])
+
+    // Unpinning removes the entry; re-pinning appends it to the end.
+    first.pin(first.matchPrimary('/a'), false)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/c', '/b', '/d', 'no-project'])
+    first.pin(first.matchPrimary('/a'), true)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/c', '/b', '/d', 'no-project', '/a'])
+
+    // Archiving, removing, and unpinning No project also remove their order entries.
+    first.archive(first.matchPrimary('/c'))
+    first.remove(first.matchPrimary('/b'))
+    first.pinNoProject(false)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/d', '/a'])
+    await first.flush()
+
+    // Custom pinned project order survives restart.
+    const reloaded = makeRegistry()
+    await reloaded.load()
+    expect(reloaded.noProject().pinnedProjectOrder).toEqual(['/d', '/a'])
+
+    // Unpinning the last remaining ordered projects clears pinnedProjectOrder from storage.
+    reloaded.pin(reloaded.matchPrimary('/d'), false)
+    reloaded.pin(reloaded.matchPrimary('/a'), false)
+    expect(reloaded.noProject().pinnedProjectOrder).toBeNull()
+    await reloaded.flush()
+    expect((await projectsFile(dir, log).load()).pinnedProjectOrder).toBeUndefined()
+
+    // Invalid or duplicate pinnedProjectOrder entries in projects.json are ignored safely.
+    expect(
+      parseProjectsFile({
+        projects: [],
+        pinnedProjectOrder: ['/b', '', 42, '/a\0/bad', '/b', 'no-project', '/a'],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [],
+      pinnedProjectOrder: ['/b', 'no-project', '/a'],
+    })
+
+    // Windows matches local project paths case-insensitively while preserving remote host keys.
+    const remoteKey = 'kettu-host:0123456789abcdef0123456789abcdef:/srv/app'
+    const remoteNoProject = 'no-project:0123456789abcdef0123456789abcdef'
+    file.save({
+      version: 1,
+      projects: [
+        { path: 'C:\\Work\\Alpha', name: 'Alpha', addedAt: 1, lastOpenedAt: 2, pinnedAt: 10 },
+      ],
+      pinnedProjectOrder: [remoteKey, 'c:\\work\\alpha', remoteNoProject],
+    })
+    await file.flush()
+    const win = makeRegistry('win32')
+    await win.load()
+    expect(win.noProject().pinnedProjectOrder).toEqual([
+      remoteKey,
+      'C:\\Work\\Alpha',
+      remoteNoProject,
+    ])
+    win.pin(win.matchPrimary('C:\\Work\\Alpha'), false)
+    expect(win.noProject().pinnedProjectOrder).toEqual([remoteKey, remoteNoProject])
   })
 
   it('persists custom project display names, falls back on clear, and manages multiple source folders', async () => {

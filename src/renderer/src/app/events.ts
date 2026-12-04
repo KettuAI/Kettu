@@ -4,11 +4,24 @@ export type AppEvent =
   | { kind: 'focus-composer'; sessionId?: string | null; paneId?: string | null }
   | { kind: 'focus-browser-address'; sessionId: string } // Mod+L typed in a session's browser page
   | { kind: 'ask-selection' } // Mod+L with text selected in the terminal
-  | { kind: 'new-terminal' }
+  | { kind: 'new-terminal'; panel?: string }
   | { kind: 'close-side-tab' } // Mod+W with the side panel used last
   | { kind: 'close-bottom-terminal-tab' } // Mod+W with the bottom terminal dock used last
   | { kind: 'new-browser-tab' } // Mod+T with the browser used last
   | { kind: 'insert-into-composer'; sessionId: string | null; text: string; paneId?: string | null }
+  // A selected passage quoted into the session's composer as an inline quote chip.
+  | {
+      kind: 'quote-into-composer'
+      sessionId: string
+      paneId: string | null
+      quote: {
+        text: string
+        entryId?: string
+        start?: number
+        end?: number
+        turnNumber?: number
+      }
+    }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }
   // A mention, such as a terminal's, put after the text of the composer of `draft`.
@@ -18,12 +31,26 @@ export type AppEvent =
   | { kind: 'send-composer'; sessionId: string; paneId: string | null }
   // Scrolls the thread to the passage a comment in the composer is on.
   | { kind: 'reveal-comment'; sessionId: string; paneId: string | null; commentId: string }
+  // Scrolls the thread to a quoted passage and briefly highlights it.
+  | {
+      kind: 'reveal-passage'
+      sessionId: string
+      paneId: string | null
+      entryId: string
+      start: number
+      end: number
+      passage: string
+    }
+  // Scrolls the thread to a specific entry (e.g. an escalated Bot work request card).
+  | { kind: 'reveal-entry'; sessionId: string; entryId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
   | { kind: 'find-in-session' } // Mod+F: the find bar of the session in focus
-  | { kind: 'find-in-terminal' } // Cmd+F / Ctrl+Shift+F: the find bar of the focused terminal
+  | { kind: 'find-in-terminal'; terminalId?: string } // Cmd+F / Ctrl+Shift+F: the find bar of the focused terminal
+  | { kind: 'find-in-browser'; sessionId?: string | null } // Mod+F: the find bar of the built-in browser
+  | { kind: 'toggle-browser-devtools'; sessionId?: string | null } // Alt+Cmd+I / Ctrl+Shift+I: built-in browser DevTools
   | { kind: 'focus-files-search'; panel: string } // Mod+P: expand and focus search in the active Files workspace
   | { kind: 'toggle-outline' } // Mod+Shift+J: the message outline's list of the session in focus
   | { kind: 'drop-attachments'; draft: string; files: File[] } // a session's id, or New session's draft

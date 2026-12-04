@@ -50,12 +50,36 @@ export function otherAccount(device: Pick<PairedDevice, 'account'>, host: string
 /** Native mobile client kinds allowed to remotely approve same-account discovery requests. */
 const MOBILE_APPROVAL_KINDS: ReadonlySet<string> = new Set(['ios', 'android', 'harmonyos'])
 
+/** Native client kinds (mobile and desktop apps) allowed to remotely approve same-account discovery requests. */
+const DISCOVERY_APPROVAL_KINDS: ReadonlySet<string> = new Set([
+  'ios',
+  'android',
+  'harmonyos',
+  'desktop',
+])
+
 /**
- * Whether a paired device is a native mobile client allowed to receive and answer same-account
- * discovery approval requests for this host. Web clients and other computers stay excluded.
+ * Whether a paired device is a native mobile client.
  */
 export function isMobileApprovalDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
   return device !== undefined && MOBILE_APPROVAL_KINDS.has(device.kind)
+}
+
+/**
+ * Whether a paired device is a native Kettu client (`ios`, `android`, `harmonyos`, or `desktop`)
+ * allowed to receive and answer same-account discovery approval requests for this host. Web
+ * browsers and headless daemons stay excluded.
+ */
+export function isDiscoveryApprovalDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
+  return device !== undefined && DISCOVERY_APPROVAL_KINDS.has(device.kind)
+}
+
+/**
+ * Whether a paired device is a native desktop app (`desktop`), allowed to open pairing codes for
+ * a headless daemon host.
+ */
+export function isDesktopPairingDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
+  return device !== undefined && device.kind === 'desktop'
 }
 
 /** Main could not rename or remove a device, as when the device files could not be read. */

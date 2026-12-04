@@ -54,20 +54,41 @@ describe('surface, bottom terminal, and file tab close button layout (#3084)', (
     expect(affectCss).not.toMatch(/\.kp-stab:focus-within\s+\.kp-stab__x/)
   })
 
-  it('reserves the right-side close slot on closable and editing tabs so hover and rename do not shift text', () => {
+  it('reserves the full right-side close slot on all closable and editing tabs so hover and switching never shift text', () => {
     const slotRule = extractRuleBody(
       affectCss,
       /^\.kp-stab:is\(:has\(\.kp-stab__x\),\s*\[data-editing\]\)\s+\.kp-stab__btn/,
     )
     expect(slotRule).not.toBeNull()
-    expect(slotRule).toMatch(/\bpadding-right:\s*22px;/)
+    expect(slotRule).toMatch(/\bpadding:\s*0 28px 0 10px;/)
 
-    const activeSlotRule = extractRuleBody(
-      affectCss,
-      /^\.kp-stab:is\(\[data-selected\],\s*\[data-editing\]\):is\(:has\(\.kp-stab__x\),\s*\[data-editing\]\)\s+\.kp-stab__btn/,
+    // Never cover short tab labels with a solid close-button backdrop or shadow smudge.
+    expect(affectCss).not.toContain('--pane-tab-hover-solid')
+    expect(affectCss).not.toMatch(/\.kp-stab:not\(\[data-selected\]\)[^\n{]*\.kp-stab__x\s*\{/)
+  })
+
+  it('matches unselected tab hover to the browser-integrated silhouette beneath the seam with working close hover', () => {
+    const seamRule = extractRuleBody(affectCss, /^\.kp-head--tabs::after/)
+    expect(seamRule).not.toBeNull()
+    expect(seamRule).toMatch(/\bz-index:\s*2;/)
+
+    // Unselected tabs stay full height (no 4 px bottom offset) so baseline never shifts on click.
+    expect(affectCss).not.toMatch(
+      /^\.kp-stab:not\(\[data-selected\]\):not\(\[data-control\]\)\s*\{[^}]*margin-bottom:\s*4px;/m,
     )
-    expect(activeSlotRule).not.toBeNull()
-    expect(activeSlotRule).toMatch(/\bpadding:\s*0 28px 0 10px;/)
+
+    const hoverFillets = extractRuleBody(
+      affectCss,
+      /^\.kp-stab:not\(\[data-selected\]\):not\(\[data-control\]\):not\(\[data-dragging\]\):not\(\[data-editing\]\)::before,\s*\.kp-stab:not\(\[data-selected\]\):not\(\[data-control\]\):not\(\[data-dragging\]\):not\(\[data-editing\]\)::after/,
+    )
+    expect(hoverFillets).not.toBeNull()
+    expect(hoverFillets).toMatch(/\bz-index:\s*1;/)
+    expect(hoverFillets).toMatch(/\bbackground:\s*var\(--pane-tab-hover\);/)
+
+    const closeHover = extractRuleBody(affectCss, /^\.kp-stab__x:hover/)
+    expect(closeHover).not.toBeNull()
+    expect(closeHover).toMatch(/\bbackground:\s*var\(--pane-tab-x-hover\);/)
+    expect(closeHover).toMatch(/\bcolor:\s*var\(--pane-tab-ink-active\);/)
   })
 
   it('aligns .kp-stab__dot in the right close slot and cross-fades it out on hover or keyboard focus', () => {

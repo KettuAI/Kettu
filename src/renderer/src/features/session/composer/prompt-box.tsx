@@ -50,6 +50,7 @@ import { GitHubRefFooter, GitHubRefHeading, GitHubRefItem } from './github-ref-p
 import {
   BrowserTabMentionItem,
   MentionFooter,
+  MentionHeading,
   MentionItem,
   PluginGroupHeading,
   PluginGroupNote,
@@ -57,6 +58,7 @@ import {
 } from './mention-popover'
 import { useMentionBrowserTabs, type BrowserTabMentionRow } from './mention-surfaces'
 import {
+  disambiguateMentionDirs,
   mentionAttachName,
   mentionAt,
   mentionInsertName,
@@ -454,6 +456,14 @@ export function PromptBox({
         : ''
   if (highlight.list !== listKey) setHighlight({ list: listKey, index: 0 })
   const active = rows.length === 0 ? -1 : Math.min(highlight.index, rows.length - 1)
+  const mentionRows = listing?.rows
+  const mentionDisambiguations = useMemo(
+    () => (mentionRows && mentionRows.length > 1 ? disambiguateMentionDirs(mentionRows) : null),
+    [mentionRows],
+  )
+  const hasDuplicateMentions = (mentionDisambiguations?.size ?? 0) > 0
+  const activeItem = active >= 0 ? rows[active] : undefined
+  const activeMentionRow = activeItem && isMentionRow(activeItem) ? activeItem : null
   const optionId = (index: number) => `${listId}-${index}`
   useLayoutEffect(() => {
     if (open && active >= 0)
@@ -723,17 +733,20 @@ export function PromptBox({
             >
               {hashListing ? (
                 <GitHubRefHeading id={`${listId}-label`} picker={hashListing} />
+              ) : listing && listing.rows.length > 0 ? (
+                <MentionHeading
+                  id={`${listId}-label`}
+                  list={listing}
+                  hasDuplicates={hasDuplicateMentions}
+                />
               ) : (
-                (showing === 'slash' ? rows.length > 0 : listing && listing.rows.length > 0) && (
+                showing === 'slash' &&
+                rows.length > 0 && (
                   <div
                     id={`${listId}-label`}
                     className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
                   >
-                    {showing === 'slash'
-                      ? t('slash.heading')
-                      : listing?.used
-                        ? t('mentions.used')
-                        : t('mentions.files')}
+                    {t('slash.heading')}
                   </div>
                 )
               )}
@@ -818,6 +831,7 @@ export function PromptBox({
                       id={optionId(index)}
                       row={item}
                       highlighted={index === active}
+                      disambiguation={mentionDisambiguations?.get(item)}
                       onHighlight={() => highlightRow(index)}
                       onChoose={choose}
                     />
@@ -905,6 +919,7 @@ export function PromptBox({
                   more={
                     listing.bots.length + listing.browserTabs.length + listing.plugins.rows.length
                   }
+                  activeRow={activeMentionRow}
                 />
               )}
               {hashListing && <GitHubRefFooter picker={hashListing} />}

@@ -1,11 +1,13 @@
-// The small mark a run shows before its time; the row's words say the same.
+// The small mark a run shows before its time, plus the live running elapsed badge.
 
 import { Cancel01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import type { RunStatus } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { RingSpinner } from '@renderer/components/ui/spinner'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { runningFor } from './model'
 
 /** The dot that says work is going on; never the only sign of it. */
 export function RunningDot({ className }: { className?: string }) {
@@ -20,6 +22,36 @@ export function RunningDot({ className }: { className?: string }) {
   )
 }
 
+/**
+ * Live running indicator using Kettu's native 3x3 TurnDots (--attention) and a second-accurate
+ * elapsed duration pill (e.g. "Running · 1m 18s").
+ */
+export function RunningBadge({
+  status,
+  since,
+}: {
+  status: 'starting' | 'running'
+  since: number | null
+}) {
+  const { t } = useTranslation('routines')
+  const now = useSeconds()
+  const label =
+    status === 'starting'
+      ? t('state.starting')
+      : since === null
+        ? t('state.running')
+        : t('row.running', { duration: runningFor(since, now) })
+  return (
+    <span className="k-run-badge">
+      <TurnDots
+        phase={status === 'starting' ? 'thinking' : 'working'}
+        className="text-(--attention)"
+      />
+      <span className="k-run-badge__text k-num">{label}</span>
+    </span>
+  )
+}
+
 export function RunMark({ status }: { status: RunStatus }) {
   switch (status) {
     case 'succeeded':
@@ -30,11 +62,11 @@ export function RunMark({ status }: { status: RunStatus }) {
     case 'waiting':
       return <span aria-hidden className="k-rs__dot" />
     case 'running':
-      // A turn's dot matrix, as the session's own status line shows its agent at work.
-      return <TurnDots phase="working" />
+      // A turn's 3x3 dot matrix, as the session's own status line shows its agent at work.
+      return <TurnDots phase="working" className="text-(--attention)" />
     case 'starting':
-      // The app's own wait before the agent works, so it keeps a neutral spinner.
-      return <RingSpinner aria-hidden />
+      // Native 3x3 TurnDots while the session initializes instead of a circular spinner.
+      return <TurnDots phase="thinking" className="text-(--attention)" />
     case 'cancelled':
     case 'interrupted':
     case 'skipped':

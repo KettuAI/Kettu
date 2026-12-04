@@ -139,7 +139,8 @@ export function SshServersWorkbench() {
       if (tierFilter !== 'all' && s.tier !== tierFilter) return false
       if (groupFilter !== 'all' && !s.groups.includes(groupFilter)) return false
       if (q) {
-        const hay = `${s.alias} ${s.host} ${s.username} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
+        const hay =
+          `${s.alias} ${s.host} ${s.username} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -454,7 +455,10 @@ export function SshServersWorkbench() {
       )}
 
       {loading && !loaded ? (
-        <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary">
+        <div
+          role="status"
+          className="flex items-center justify-center gap-2 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary"
+        >
           <TurnDots phase="working" className="size-3.5" />
           <span>{t('sshServers.loading')}</span>
         </div>
@@ -516,96 +520,128 @@ export function SshServersWorkbench() {
               const cred = server.credentialId ? credById.get(server.credentialId) : undefined
               const jump = server.jumpServerId ? serverById.get(server.jumpServerId) : undefined
               const hasLease = leasedServerIds.has(server.id)
+              const address = `${server.username}@${server.host}:${server.port}`
+              const credentialLabel = cred ? cred.name : t('sshServers.table.noCredential')
               return (
                 <div
                   key={server.id}
                   className={cn(
-                    'flex flex-wrap items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover',
+                    'flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5 transition-colors hover:bg-hover',
                     checked && 'bg-subtle',
                   )}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleOne(server.id)}
-                    aria-label={server.alias}
-                    className="size-3.5 shrink-0 rounded border-border-strong accent-(--focus)"
-                  />
+                  <div className="flex min-w-0 flex-[1_1_12.5rem] items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleOne(server.id)}
+                      aria-label={server.alias}
+                      className="size-3.5 shrink-0 rounded border-border-strong accent-(--focus)"
+                    />
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-ui font-semibold text-foreground">
-                        {server.alias}
-                      </span>
-                      {server.tier === 'production' && (
-                        <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-(--danger)">
-                          PROD
-                        </span>
-                      )}
-                      {hasLease && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-(--success-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--success)">
-                          <span className="size-1.5 rounded-full bg-(--success)" />
-                          {t('sshServers.table.activeLease')}
-                        </span>
-                      )}
-                      {server.groups.map((g) => (
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          key={g}
-                          className="rounded-md bg-subtle px-1.5 py-0.5 text-[11px] text-secondary"
+                          title={server.alias}
+                          className="min-w-0 max-w-full truncate font-mono text-ui font-semibold text-foreground"
                         >
-                          {g}
+                          {server.alias}
                         </span>
-                      ))}
-                    </div>
+                        {server.tier === 'production' && (
+                          <span className="shrink-0 rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-(--danger)">
+                            PROD
+                          </span>
+                        )}
+                        {hasLease && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--success)">
+                            <span className="size-1.5 rounded-full bg-(--success)" />
+                            {t('sshServers.table.activeLease')}
+                          </span>
+                        )}
+                        {server.groups.map((g) => (
+                          <span
+                            key={g}
+                            title={g}
+                            className="max-w-full truncate rounded-md bg-subtle px-1.5 py-0.5 text-[11px] text-secondary"
+                          >
+                            {g}
+                          </span>
+                        ))}
+                      </div>
 
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-secondary">
-                      <span className="font-mono">
-                        {server.username}@{server.host}:{server.port}
-                      </span>
-                      {jump && (
-                        <span className="font-mono text-[11px] text-tertiary">
-                          via {jump.alias}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-secondary">
+                        <span title={address} className="min-w-0 max-w-full truncate font-mono">
+                          {address}
                         </span>
-                      )}
-                      {server.note && (
-                        <span className="truncate text-tertiary">· {server.note}</span>
-                      )}
+                        {jump && (
+                          <span
+                            title={`via ${jump.alias}`}
+                            className="min-w-0 max-w-full truncate font-mono text-[11px] text-tertiary"
+                          >
+                            via {jump.alias}
+                          </span>
+                        )}
+                        {server.note && (
+                          <span
+                            title={server.note}
+                            className="min-w-0 max-w-full truncate text-tertiary"
+                          >
+                            · {server.note}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2">
                     <span
+                      title={credentialLabel}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
+                        'inline-flex min-w-0 max-w-40 items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
                         !cred || cred.authType === 'key_file'
                           ? 'bg-(--warning-tint) text-(--warning)'
                           : 'bg-subtle text-secondary',
                       )}
                     >
-                      <HugeiconsIcon icon={Key01Icon} size={12} strokeWidth={1.8} />
-                      <span>{cred ? cred.name : t('sshServers.table.noCredential')}</span>
+                      <HugeiconsIcon
+                        icon={Key01Icon}
+                        size={12}
+                        strokeWidth={1.8}
+                        className="shrink-0"
+                      />
+                      <span className="truncate">{credentialLabel}</span>
                     </span>
 
                     {server.hostKey ? (
                       <span
                         title={`${server.hostKey.algorithm} ${server.hostKey.fingerprint}`}
-                        className="inline-flex items-center gap-1 rounded-md bg-(--success-tint) px-2 py-0.5 text-[11px] font-medium text-(--success)"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-(--success-tint) px-2 py-0.5 text-[11px] font-medium text-(--success)"
                       >
-                        <HugeiconsIcon icon={CheckmarkCircle02Icon} size={12} strokeWidth={1.9} />
+                        <HugeiconsIcon
+                          icon={CheckmarkCircle02Icon}
+                          size={12}
+                          strokeWidth={1.9}
+                          className="shrink-0"
+                        />
                         <span>{t('sshServers.table.verified')}</span>
                       </span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => void runProbe([server.id])}
-                        className="inline-flex items-center gap-1 rounded-md bg-(--warning-tint) px-2 py-0.5 text-[11px] font-medium text-(--warning) hover:opacity-85"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-(--warning-tint) px-2 py-0.5 text-[11px] font-medium text-(--warning) hover:opacity-85"
                       >
-                        <HugeiconsIcon icon={Alert02Icon} size={12} strokeWidth={1.9} />
+                        <HugeiconsIcon
+                          icon={Alert02Icon}
+                          size={12}
+                          strokeWidth={1.9}
+                          className="shrink-0"
+                        />
                         <span>{t('sshServers.table.unverified')}</span>
                       </button>
                     )}
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                       <Button
                         type="button"
                         variant="ghost"
@@ -676,12 +712,14 @@ export function SshServersWorkbench() {
                 key={lease.id}
                 className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-hint"
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-foreground">{lease.agentName}</span>
+                    <span className="min-w-0 max-w-full truncate font-medium text-foreground">
+                      {lease.agentName}
+                    </span>
                     <span
                       className={cn(
-                        'rounded px-1.5 py-0.5 text-[11px] font-medium',
+                        'shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium',
                         lease.level === 'exec'
                           ? 'bg-(--warning-tint) text-(--warning)'
                           : 'bg-(--success-tint) text-(--success)',
@@ -691,11 +729,12 @@ export function SshServersWorkbench() {
                         ? t('sshServers.leases.levelExec')
                         : t('sshServers.leases.levelRead')}
                     </span>
-                    <span className="font-mono text-[11px] text-secondary">
+                    <span
+                      title={lease.serverAliases.join(', ')}
+                      className="min-w-0 max-w-full truncate font-mono text-[11px] text-secondary"
+                    >
                       {lease.serverAliases.slice(0, 4).join(', ')}
-                      {lease.serverAliases.length > 4
-                        ? ` +${lease.serverAliases.length - 4}`
-                        : ''}
+                      {lease.serverAliases.length > 4 ? ` +${lease.serverAliases.length - 4}` : ''}
                     </span>
                   </div>
                   <p className="mt-0.5 text-[11px] text-tertiary">
@@ -775,12 +814,7 @@ export function SshServersWorkbench() {
             </select>
           )}
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="dialog"
-              onClick={() => setBulkMode(null)}
-            >
+            <Button type="button" variant="outline" size="dialog" onClick={() => setBulkMode(null)}>
               {t('sshServers.actions.cancel')}
             </Button>
             <Button

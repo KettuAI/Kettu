@@ -61,10 +61,15 @@ import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import {
+  archiveRemoteBotSession,
   checkRemoteBotFolder,
+  copyRemoteBotWorkSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
   readRemoteBotSessionState,
+  readRemoteBotWorkRequests,
+  respondRemoteBotPermission,
+  sendRemoteBotSession,
   stopRemoteBotSession,
 } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
@@ -117,8 +122,11 @@ import {
   notifyDiscovery,
   notifyJoined,
   notifyNotice,
+  playAttentionSound,
+  playScenarioSound,
   RepeatedNotices,
 } from './notifications'
+import { notificationSoundPlayer } from './notification-sound'
 import { IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
@@ -199,9 +207,11 @@ import {
   applyZoom,
   appWindows,
   configureWindows,
+  createDevToolsWindow,
   createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isDevToolsWindow,
   isHiddenBrowserHostWindow,
   isOverlayWindow,
   showMainWindow,
@@ -517,6 +527,9 @@ async function start(): Promise<void> {
       else siteIcons.visited(pageUrl)
     },
     annotated: (event) => broadcast('browser:annotated', event),
+    findResult: (result) => broadcast('browser:find-result', result),
+    consoleErrors: (event) => broadcast('browser:console-errors', event),
+    createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
   browserTools = new BrowserTools({
@@ -734,7 +747,9 @@ async function start(): Promise<void> {
       // While the island runs, it shows what needs the user in place of a notification.
       if (!repeatedNotices.repeated(message)) {
         island.attention(message)
-        if (!island.shows(message)) {
+        if (island.shows(message)) {
+          playAttentionSound(message, settings.get())
+        } else {
           notifyAttention(message, settings.get(), (sessionId, requestId, optionId) => {
             agentHost.answerPermission(sessionId, requestId, optionId)
             return true
@@ -744,6 +759,7 @@ async function start(): Promise<void> {
       hostAdmin?.attention(message)
       remoteHost.attention(message)
     },
+    onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
     onLiveActivity: (activity) => remoteHost.setLiveActivity(activity),
     onSeen: (sessionId) => remoteHost.seen(sessionId),
@@ -1050,7 +1066,10 @@ async function start(): Promise<void> {
       if (repeatedNotices.repeated(attention as HostAttention)) return
       // While the island runs, it shows another host's too in place of a notification.
       island.remoteAttention(hostId, attention)
-      if (island.shows(attention as HostAttention)) return
+      if (island.shows(attention as HostAttention)) {
+        playAttentionSound(attention as HostAttention, settings.get())
+        return
+      }
       notifyAttention(
         attention as HostAttention,
         settings.get(),
@@ -1189,11 +1208,10 @@ async function start(): Promise<void> {
         })
       }
       if (call.kind === 'send_session') {
-        await hostSessions.call(call.hostId, 'sessions.queue', {
-          sessionId: call.sessionId,
-          content: [{ type: 'text', text: call.text }],
+        return await sendRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
-        return { ok: true, data: null }
       }
       if (call.kind === 'stop_session') {
         return await stopRemoteBotSession({
@@ -1211,12 +1229,29 @@ async function start(): Promise<void> {
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
       }
-      if (call.kind === 'archive_session') {
-        await hostSessions.call(call.hostId, 'sessions.archive', {
-          sessionId: call.sessionId,
-          subSessions: true,
+      if (call.kind === 'read_work_requests') {
+        return await readRemoteBotWorkRequests({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
-        return { ok: true, data: null }
+      }
+      if (call.kind === 'respond_permission') {
+        return await respondRemoteBotPermission({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'copy_work_session') {
+        return await copyRemoteBotWorkSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'archive_session') {
+        return await archiveRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'read_session_reply') {
         const snap = (await hostSessions.call(call.hostId, 'sessions.snapshot', {
@@ -1504,7 +1539,10 @@ async function start(): Promise<void> {
       title: islandT(ready ? 'pop.appReady' : 'pop.appAvailable', { version }),
       body: islandT(ready ? 'pop.appReadyBody' : 'pop.appAvailableBody'),
     }
-    if (island.updatePopped(ready, words)) return
+    if (island.updatePopped(ready, words)) {
+      if (settings.get().notifications.updates) playScenarioSound('turnEnded', settings.get())
+      return
+    }
     if (!settings.get().notifications.updates) return
     notifyNotice(`update:${version}`, words, settings.get(), () =>
       sendCommand({ kind: 'open-updates' }),
@@ -1525,6 +1563,7 @@ async function start(): Promise<void> {
     },
     clearUpdateResume: () => clearUpdateResume(userDataPath),
     shutDown: async () => {
+      notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
       account.stop()
@@ -1647,6 +1686,7 @@ async function start(): Promise<void> {
       updates: updater.getStatus().state.kind !== 'off',
       remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
       remoteSwitch: true,
+      remotePair: false,
       remoteReset: true,
       ownRelay: true,
       dualRelay: true,
@@ -1700,6 +1740,8 @@ async function start(): Promise<void> {
       const focused = webContents.getFocusedWebContents()
       return !!focused && browserViews.owns(focused)
     },
+    toggleBrowserDevTools: () =>
+      browserViews.toggleFocusedDevTools(webContents.getFocusedWebContents()),
     zoom: (step: ZoomStep) => {
       settings.update({ appearance: { zoom: stepZoom(settings.get().appearance.zoom, step) } })
     },
@@ -1727,7 +1769,8 @@ async function start(): Promise<void> {
       deviceHost.localeChanged()
     }
     island.settingsChanged()
-    // The agent host reads `general.sessionTitles`, `general.lightModel` and
+    // The agent host reads `general.sessionTitles`, `general.lightModel`,
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints` and
     // `general.thinkingTranslationModel`, which `reachesHost` cannot single out.
     if (reachesHost(changed) || localeChanged || changed.has('general')) {
       agentHost.pushSettings(hostSettings(next, systemLocale))
@@ -1799,6 +1842,8 @@ async function start(): Promise<void> {
   registerIpcHandlers({
     settings,
     account,
+    accountBase,
+    accountFetch,
     agentFolders,
     themes,
     avatars,
@@ -1882,7 +1927,8 @@ async function start(): Promise<void> {
     if (
       window.webContents.isOffscreen() ||
       isOverlayWindow(window) ||
-      isHiddenBrowserHostWindow(window)
+      isHiddenBrowserHostWindow(window) ||
+      isDevToolsWindow(window)
     ) {
       return
     }

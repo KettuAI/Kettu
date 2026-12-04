@@ -10,20 +10,31 @@ import {
   Delete02Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
+import { DEFAULT_BOT_LIMITS, botProjectBasename, type BotGrant } from '@shared/bots'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { emitAppEvent } from '@renderer/app/events'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
-import { openBot } from '@renderer/stores/view'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { openBot, openBotEditor } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
 import { useAnswering } from './use-answering'
+
+function formatEffort(effort: string | null): string | null {
+  if (!effort) return null
+  const trimmed = effort.trim()
+  if (!trimmed) return null
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+}
 
 export const BotChangeEntry = memo(function BotChangeEntry({
   sessionId,
@@ -57,7 +68,11 @@ function BotChangeCard({
 }) {
   const { t } = useTranslation(['bots', 'session'])
   const { answering, error, away, send } = useAnswering(sessionId)
-  const { hostId } = useSessionHost(sessionId)
+  const { hostId, name: sessionHostName } = useSessionHost(sessionId)
+  const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
+  const proposerBot = useBotsStore((s) =>
+    entry.proposer?.botId ? s.byId[entry.proposer.botId] : undefined,
+  )
   const card = useRef<HTMLDivElement>(null)
   const [doing, setDoing] = useState(false)
   const [keepSessions, setKeepSessions] = useState(entry.bot.keepSessions !== false)
@@ -81,14 +96,22 @@ function BotChangeCard({
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
+  const isCreate = entry.action === 'create'
   const title = t(`bots:changeCard.title_${entry.action}`)
   const confirmLabel = t(`bots:changeCard.confirm_${entry.action}`)
+  const proposerName = proposerBot?.name ?? entry.proposer?.botName ?? asker
+  const homeHostLabel = sessionHostName ?? selfName ?? t('bots:thisComputer')
   const who = t('bots:changeCard.who', { agent: asker })
-  const agentLabel = [agentName(entry.bot.agentId, hostId), entry.bot.model, entry.bot.effort]
+  const agentLabel = [
+    agentName(entry.bot.agentId, hostId),
+    entry.bot.model,
+    formatEffort(entry.bot.effort),
+  ]
     .filter(Boolean)
     .join(' · ')
-  const scopeLabel = t(`bots:editor.scope.${entry.bot.scope.level}`)
-  const limitsLabel = `${entry.bot.limits.maxConcurrent} / ${entry.bot.limits.maxDaily} / ${entry.bot.limits.timeLimitMinutes}m`
+  const scopeLabel = t(`bots:editor.scope.${entry.bot.scope?.level ?? 'read'}`)
+  const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
+  const limitsLabel = `${limits.maxConcurrent} / ${limits.maxDaily} / ${limits.timeLimitMinutes}m`
   const formatTargets = (fields: Entry['bot']) => {
     if (Array.isArray(fields.authorizedHosts)) {
       if (fields.authorizedHosts.length === 0) return t('bots:changeCard.targetsNone')
@@ -104,7 +127,10 @@ function BotChangeCard({
       ) {
         return t('bots:changeCard.targetsLocal')
       }
-      const projects = fields.authorizedHosts.reduce((sum, h) => sum + h.projects.length, 0)
+      const projects = fields.authorizedHosts.reduce(
+        (sum, h) => sum + (Array.isArray(h.projects) ? h.projects.length : 0),
+        0,
+      )
       if (extraFolders > 0) {
         return t('bots:changeCard.targetsHostsFoldersCount', {
           hosts: fields.authorizedHosts.length,
@@ -117,15 +143,50 @@ function BotChangeCard({
         projects,
       })
     }
-    const mode = fields.targetMode ?? (fields.targets.length > 0 ? 'selected' : 'local')
+    const targets = Array.isArray(fields.targets) ? fields.targets : []
+    const mode = fields.targetMode ?? (targets.length > 0 ? 'selected' : 'local')
     if (mode === 'local') return t('bots:changeCard.targetsLocal')
     if (mode === 'all') return t('bots:changeCard.targetsAll')
-    return fields.targets.length > 0
-      ? t('bots:changeCard.targetsCount', { count: fields.targets.length })
+    return targets.length > 0
+      ? t('bots:changeCard.targetsCount', { count: targets.length })
       : t('bots:changeCard.targetsNone')
   }
+  const formatGrantLabel = (grant: BotGrant): string => {
+    if (grant.kind === 'ssh') {
+      return `${grant.name ?? grant.serverId} · ${t(`bots:grants.sshLevels.${grant.level}`)}`
+    }
+    if (grant.kind === 'computer') {
+      return `${grant.hostName ?? homeHostLabel} · ${t(`bots:grants.levels.${grant.level}`)}`
+    }
+    const name =
+      grant.name ?? botProjectBasename(grant.path, grant.path.includes('\\') ? 'win32' : 'linux')
+    return `${name} · ${t(`bots:grants.levels.${grant.level}`)}`
+  }
+
   const targetsLabel = formatTargets(entry.bot)
   const beforeTargetsLabel = entry.before ? formatTargets(entry.before) : null
+  const proposedGrants = entry.bot.grants ?? []
+  const widerGrantIndices = new Set(entry.proposer?.widerGrantIndices ?? [])
+  const proposerAvatar = proposerBot?.avatar ?? entry.proposer?.avatar
+
+  const openEditFirst = () => {
+    openBotEditor(null, {
+      hostId,
+      prefill: {
+        name: entry.bot.name,
+        handle: entry.bot.handle,
+        avatar: entry.bot.avatar,
+        agentId: entry.bot.agentId,
+        model: entry.bot.model,
+        effort: entry.bot.effort,
+        grants: proposedGrants,
+        limits,
+        roleMarkdown: entry.bot.roleMarkdown ?? '',
+        createdBy: entry.proposer?.createdBy,
+        proposal: { sessionId, entryId: entry.id, hostId },
+      },
+    })
+  }
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -135,11 +196,21 @@ function BotChangeCard({
           entry.action === 'delete' && 'ks-routine-card--danger',
         )}
         agent={{
-          name: asker,
-          avatar: <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={20} />,
+          name: isCreate ? proposerName : asker,
+          avatar:
+            isCreate && entry.proposer?.botId && proposerAvatar ? (
+              <BotAvatar
+                avatar={proposerAvatar}
+                name={proposerName}
+                botId={entry.proposer.botId}
+                size={20}
+              />
+            ) : (
+              <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={20} />
+            ),
         }}
         action={title}
-        target={who}
+        target={isCreate ? entry.bot.name : who}
         risk="risky"
         scopes={['once']}
         decision={null}
@@ -149,19 +220,43 @@ function BotChangeCard({
         revocable={false}
         disabled={answering !== null || doing || away}
         actions={
-          entry.botId !== null && (
+          isCreate ? (
             <button
               type="button"
               className="ui-prc__btn ks-permission__other ks-settings-card__view"
-              onClick={() => openBot(entry.botId!)}
+              disabled={answering !== null || doing || away}
+              onClick={openEditFirst}
             >
-              {t('bots:changeCard.openBot')}
+              {t('bots:changeCard.editFirst')}
               <Icon icon={ArrowRight01Icon} size={12} />
             </button>
+          ) : (
+            entry.botId !== null && (
+              <button
+                type="button"
+                className="ui-prc__btn ks-permission__other ks-settings-card__view"
+                onClick={() => openBot(entry.botId!)}
+              >
+                {t('bots:changeCard.openBot')}
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </button>
+            )
           )
         }
         labels={{
-          title: () => <b>{title}</b>,
+          title: () =>
+            isCreate ? (
+              <span>
+                <Trans
+                  ns="bots"
+                  i18nKey="changeCard.proposeCreate"
+                  values={{ proposer: proposerName }}
+                  components={{ bold: <b /> }}
+                />
+              </span>
+            ) : (
+              <b>{title}</b>
+            ),
           risk: () => t('session:status.needsApproval'),
           allow: () => (
             <>
@@ -178,73 +273,139 @@ function BotChangeCard({
         }}
       >
         <div className="ks-settings-rows ks-routine-rows" data-selectable="">
-          <ul>
-            <li className="ks-settings-rows__row">
-              <span className="ks-routine-rows__label">{t('bots:changeCard.fieldName')}</span>
-              <span className="ks-settings-rows__value ks-routine-rows__value">
-                {entry.before && entry.before.name !== entry.bot.name && (
-                  <>
-                    <del>{entry.before.name}</del>
-                    <span aria-hidden className="ks-settings-rows__arrow">
-                      →
+          {isCreate ? (
+            <ul>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldName')}</span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  <span className="kbh-gr">
+                    <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={16} />
+                    <ins>{entry.bot.name}</ins>
+                    <span className="text-tertiary">
+                      @{entry.bot.handle} · {t('bots:changeCard.livesOn', { host: homeHostLabel })}
                     </span>
-                  </>
-                )}
-                <ins>{entry.bot.name}</ins>
-              </span>
-            </li>
-            <li className="ks-settings-rows__row">
-              <span className="ks-routine-rows__label">{t('bots:changeCard.fieldHandle')}</span>
-              <span className="ks-settings-rows__value ks-routine-rows__value">
-                <ins>@{entry.bot.handle}</ins>
-              </span>
-            </li>
-            <li className="ks-settings-rows__row">
-              <span className="ks-routine-rows__label">{t('bots:changeCard.fieldAgent')}</span>
-              <span className="ks-settings-rows__value ks-routine-rows__value">
-                <ins>{agentLabel}</ins>
-              </span>
-            </li>
-            {entry.action !== 'delete' && (
-              <>
-                <li className="ks-settings-rows__row">
-                  <span className="ks-routine-rows__label">
-                    {t('bots:changeCard.fieldTargets')}
                   </span>
-                  <span className="ks-settings-rows__value ks-routine-rows__value">
-                    {beforeTargetsLabel !== null && beforeTargetsLabel !== targetsLabel && (
-                      <>
-                        <del>{beforeTargetsLabel}</del>
-                        <span aria-hidden className="ks-settings-rows__arrow">
-                          →
-                        </span>
-                      </>
-                    )}
-                    <ins>{targetsLabel}</ins>
+                </span>
+              </li>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">
+                  {t('bots:changeCard.fieldAgentShort')}
+                </span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  <span className="kbh-gr">
+                    <AgentMark agent={entry.bot.agentId} size={14} dot={null} hostId={hostId} />
+                    <ins>{agentLabel}</ins>
                   </span>
-                </li>
-                <li className="ks-settings-rows__row">
-                  <span className="ks-routine-rows__label">{t('bots:changeCard.fieldScope')}</span>
-                  <span className="ks-settings-rows__value ks-routine-rows__value">
-                    <ins>{scopeLabel}</ins>
-                  </span>
-                </li>
-                <li className="ks-settings-rows__row">
-                  <span className="ks-routine-rows__label">{t('bots:changeCard.fieldLimits')}</span>
-                  <span className="ks-settings-rows__value ks-routine-rows__value">
-                    <ins>{limitsLabel}</ins>
-                  </span>
-                </li>
-              </>
-            )}
-          </ul>
+                </span>
+              </li>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldGrants')}</span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  {proposedGrants.length === 0 ? (
+                    <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
+                  ) : (
+                    <span className="kbh-grants">
+                      {proposedGrants.map((grant, idx) => {
+                        const label = formatGrantLabel(grant)
+                        const wider = Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx)
+                        if (wider) {
+                          return (
+                            <span key={idx} className="kbh-gr">
+                              <span className="kbh-wider">
+                                {t('bots:changeCard.proposerLacks', { name: proposerName })}
+                              </span>
+                              <ins>{label}</ins>
+                            </span>
+                          )
+                        }
+                        return <ins key={idx}>{label}</ins>
+                      })}
+                    </span>
+                  )}
+                </span>
+              </li>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldEntries')}</span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
+                </span>
+              </li>
+            </ul>
+          ) : (
+            <ul>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldName')}</span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  {entry.before && entry.before.name !== entry.bot.name && (
+                    <>
+                      <del>{entry.before.name}</del>
+                      <span aria-hidden className="ks-settings-rows__arrow">
+                        →
+                      </span>
+                    </>
+                  )}
+                  <ins>{entry.bot.name}</ins>
+                </span>
+              </li>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldHandle')}</span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  <ins>@{entry.bot.handle}</ins>
+                </span>
+              </li>
+              <li className="ks-settings-rows__row">
+                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldAgent')}</span>
+                <span className="ks-settings-rows__value ks-routine-rows__value">
+                  <ins>{agentLabel}</ins>
+                </span>
+              </li>
+              {entry.action !== 'delete' && (
+                <>
+                  <li className="ks-settings-rows__row">
+                    <span className="ks-routine-rows__label">
+                      {t('bots:changeCard.fieldTargets')}
+                    </span>
+                    <span className="ks-settings-rows__value ks-routine-rows__value">
+                      {beforeTargetsLabel !== null && beforeTargetsLabel !== targetsLabel && (
+                        <>
+                          <del>{beforeTargetsLabel}</del>
+                          <span aria-hidden className="ks-settings-rows__arrow">
+                            →
+                          </span>
+                        </>
+                      )}
+                      <ins>{targetsLabel}</ins>
+                    </span>
+                  </li>
+                  <li className="ks-settings-rows__row">
+                    <span className="ks-routine-rows__label">
+                      {t('bots:changeCard.fieldScope')}
+                    </span>
+                    <span className="ks-settings-rows__value ks-routine-rows__value">
+                      <ins>{scopeLabel}</ins>
+                    </span>
+                  </li>
+                  <li className="ks-settings-rows__row">
+                    <span className="ks-routine-rows__label">
+                      {t('bots:changeCard.fieldLimits')}
+                    </span>
+                    <span className="ks-settings-rows__value ks-routine-rows__value">
+                      <ins>{limitsLabel}</ins>
+                    </span>
+                  </li>
+                </>
+              )}
+            </ul>
+          )}
 
           {entry.bot.roleMarkdown &&
-            (entry.action === 'create' ||
+            (isCreate ||
               entry.action === 'role_edit' ||
               entry.before?.roleMarkdown !== entry.bot.roleMarkdown) && (
               <div className="ks-routine-rows__block">
-                <span className="ks-routine-rows__label">{t('bots:changeCard.fieldRole')}</span>
+                <span className="ks-routine-rows__label">
+                  {isCreate ? t('bots:changeCard.fieldRoleShort') : t('bots:changeCard.fieldRole')}
+                </span>
                 <pre className="mt-1 max-h-32 overflow-y-auto rounded-md bg-(--bg-surface) p-2 font-mono text-caption whitespace-pre-wrap text-secondary">
                   {entry.bot.roleMarkdown}
                 </pre>
@@ -274,11 +435,12 @@ function BotChangeLine({ entry, className }: { entry: Entry; className?: string 
   const { t } = useTranslation('bots')
   const outcome = entry.outcome!
   const done = outcome.kind === 'done'
+  const botName = done ? (outcome.botName ?? entry.bot.name) : entry.bot.name
   const text = done
-    ? t(`changeCard.done_${entry.action}`, { name: entry.bot.name })
+    ? t(`changeCard.done_${entry.action}`, { name: botName })
     : outcome.kind === 'failed'
       ? t('changeCard.notDone_failed', { message: outcome.message })
-      : t(`changeCard.notDone_${outcome.kind}`, { name: entry.bot.name })
+      : t(`changeCard.notDone_${outcome.kind}`, { name: botName })
 
   return (
     <div

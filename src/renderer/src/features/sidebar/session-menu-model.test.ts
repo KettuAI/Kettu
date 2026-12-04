@@ -167,11 +167,11 @@ describe('sessionMenuGroups destructive stop placement (#3398)', () => {
     const moreGroups = sessionMenuGroups(running, { ...BASE_CONTEXT, place: 'more' })
 
     expect(rowGroups[0]?.[0]).not.toBe('stop')
-    expect(rowGroups[0]).toEqual(['pin', 'unread', 'rename'])
+    expect(rowGroups[0]).toEqual(['pin', 'unread', 'rename', 'regenerateTitle'])
     expect(rowGroups.at(-1)).toContain('stop')
 
     expect(moreGroups[0]?.[0]).not.toBe('stop')
-    expect(moreGroups[0]).toEqual(['rename', 'pin', 'fork'])
+    expect(moreGroups[0]).toEqual(['rename', 'regenerateTitle', 'pin', 'fork'])
     expect(moreGroups.at(-1)).toContain('stop')
   })
 
@@ -218,5 +218,109 @@ describe('sessionMenuGroups destructive stop placement (#3398)', () => {
     expect(isAccidentalMenuStop(100, 100 + MENU_STOP_GUARD_MS, 1)).toBe(false)
     expect(isAccidentalMenuStop(100, 100, 0)).toBe(false)
     expect(isAccidentalMenuStop(null, 100, undefined)).toBe(false)
+  })
+})
+
+describe('sessionMenuGroups regenerateTitle item (#3827)', () => {
+  it('places regenerateTitle immediately after rename in both sidebar row and header More menus', () => {
+    const rowGroup = sessionMenuGroups(BASE_SUMMARY, { ...BASE_CONTEXT, place: 'row' }).find(
+      (group) => group.includes('rename'),
+    )
+    const moreGroup = sessionMenuGroups(BASE_SUMMARY, { ...BASE_CONTEXT, place: 'more' }).find(
+      (group) => group.includes('rename'),
+    )
+    expect(rowGroup).toEqual(['pin', 'unread', 'rename', 'regenerateTitle'])
+    expect(moreGroup).toEqual(['rename', 'regenerateTitle', 'pin', 'fork'])
+
+    const subSession = { ...BASE_SUMMARY, parentId: 'parent-1', origin: 'user' as const }
+    const subRowGroup = sessionMenuGroups(subSession, { ...BASE_CONTEXT, place: 'row' }).find(
+      (group) => group.includes('rename'),
+    )
+    expect(subRowGroup).toEqual(['unread', 'rename', 'regenerateTitle'])
+  })
+
+  it('omits regenerateTitle when rename is unavailable or for subagents', () => {
+    expect(
+      sessionMenuGroups(BASE_SUMMARY, { ...BASE_CONTEXT, place: 'row', rename: false }).flat(),
+    ).not.toContain('regenerateTitle')
+    const subagent = { ...BASE_SUMMARY, parentId: 'parent-1', origin: 'subagent' as const }
+    expect(sessionMenuGroups(subagent, { ...BASE_CONTEXT, place: 'row' }).flat()).not.toContain(
+      'regenerateTitle',
+    )
+    expect(sessionMenuGroups(subagent, { ...BASE_CONTEXT, place: 'more' }).flat()).not.toContain(
+      'regenerateTitle',
+    )
+  })
+})
+
+describe('sessionMenuGroups read-only Bot work sessions (#3901)', () => {
+  it('offers only read-only inspection actions and stop while running for bot_work sessions', () => {
+    const idleWork = { ...BASE_SUMMARY, origin: 'bot_work' as const, status: 'ready' as const }
+    const runningWork = { ...BASE_SUMMARY, origin: 'bot_work' as const, status: 'running' as const }
+    const failedWork = { ...BASE_SUMMARY, origin: 'bot_work' as const, status: 'failed' as const }
+
+    const forbidden = [
+      'rename',
+      'regenerateTitle',
+      'pin',
+      'unread',
+      'retry',
+      'fork',
+      'forkSame',
+      'newSubSession',
+      'openTerminal',
+      'closeTerminals',
+      'removeWorktree',
+      'archive',
+      'delete',
+      'copyResume',
+    ]
+
+    for (const place of ['row', 'more'] as const) {
+      const idleItems = sessionMenuGroups(idleWork, {
+        ...BASE_CONTEXT,
+        place,
+        hasTerminals: true,
+        worktree: true,
+        removeWorktree: true,
+        leave: place === 'more',
+      }).flat()
+      for (const item of forbidden) expect(idleItems).not.toContain(item)
+      expect(idleItems).toContain('copySessionId')
+      expect(idleItems).toContain('exportConversation')
+      expect(idleItems).toContain('showInFolder')
+      expect(idleItems).not.toContain('stop')
+
+      const runningItems = sessionMenuGroups(runningWork, { ...BASE_CONTEXT, place }).flat()
+      expect(runningItems).toContain('stop')
+      expect(runningItems[0]).not.toBe('stop')
+
+      const failedItems = sessionMenuGroups(failedWork, { ...BASE_CONTEXT, place }).flat()
+      expect(failedItems).not.toContain('retry')
+    }
+  })
+
+  it('excludes bot_work sessions from pin, archive, and delete in multi-select menus', () => {
+    const groups = multiSessionMenuGroups([
+      {
+        status: 'running',
+        parentId: null,
+        origin: 'bot_work',
+        attention: 'none',
+        pinnedAt: null,
+      },
+      {
+        status: 'running',
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        pinnedAt: null,
+      },
+    ])
+    const flat = groups.flat()
+    expect(flat).not.toContain('pin')
+    expect(flat).not.toContain('archive')
+    expect(flat).not.toContain('delete')
+    expect(flat).toContain('stop')
   })
 })

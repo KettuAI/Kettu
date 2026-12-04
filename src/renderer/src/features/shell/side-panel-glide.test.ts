@@ -252,6 +252,132 @@ describe('side-panel glide state machine', () => {
       wasMaximized: true,
     })
   })
+
+  it('glides closed smoothly when a retained split-view side panel itself closes, and snaps on normal session switches', () => {
+    const open = initialPaneGlideState('s1', 'files', 'side', false)
+
+    // Normal session switch where s1 is still open snaps closed immediately.
+    const switchedAway = nextPaneGlideState(open, {
+      panel: 's2',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: false,
+    })
+    expect(switchedAway).toMatchObject({ heldPanel: 's2', held: undefined, glide: null })
+
+    // Closing a retained split panel (heldPanelClosed: true) keeps s1 mounted while gliding closed.
+    const closingRetained = nextPaneGlideState(open, {
+      panel: 's2',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: true,
+    })
+    expect(closingRetained).toMatchObject({
+      heldPanel: 's1',
+      closingPanel: 's2',
+      held: 'files',
+      glide: 'close',
+    })
+
+    // Re-renders with the same target panel during the close glide stay stable.
+    expect(
+      nextPaneGlideState(closingRetained, {
+        panel: 's2',
+        pane: undefined,
+        placement: 'side',
+        maximized: false,
+        reducedMotion: false,
+        heldPanelClosed: true,
+      }),
+    ).toBe(closingRetained)
+
+    // Interrupting mid-close by reopening s1 reverses cleanly into an open glide.
+    const reopened = nextPaneGlideState(closingRetained, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: false,
+    })
+    expect(reopened).toMatchObject({ heldPanel: 's1', held: 'files', glide: 'open' })
+
+    // Interrupting mid-close by opening s2 snaps straight to s2.
+    const openedOther = nextPaneGlideState(closingRetained, {
+      panel: 's2',
+      pane: 'git',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: true,
+    })
+    expect(openedOther).toMatchObject({ heldPanel: 's2', held: 'git', glide: null })
+
+    // Interrupting mid-close by moving focus to a third empty pane s3 snaps cleanly.
+    const switchedMidClose = nextPaneGlideState(closingRetained, {
+      panel: 's3',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: true,
+    })
+    expect(switchedMidClose).toMatchObject({ heldPanel: 's3', held: undefined, glide: null })
+
+    // Finishing the close glide clears held and hands over to s2 on the next transition.
+    const finished = finishPaneGlideState(closingRetained)
+    expect(finished).toMatchObject({ heldPanel: 's1', held: undefined, glide: null })
+    const settledOnS2 = nextPaneGlideState(finished, {
+      panel: 's2',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: true,
+    })
+    expect(settledOnS2).toMatchObject({ heldPanel: 's2', held: undefined, glide: null })
+
+    // Reduced motion skips the retained-close glide too.
+    const reducedClose = nextPaneGlideState(open, {
+      panel: 's2',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: true,
+      heldPanelClosed: true,
+    })
+    expect(reducedClose).toMatchObject({ heldPanel: 's2', held: undefined, glide: null })
+
+    // Closing a retained panel while the focused pane has panel === null (New session / No project) also glides.
+    const closingForNoProject = nextPaneGlideState(open, {
+      panel: null,
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+      heldPanelClosed: true,
+    })
+    expect(closingForNoProject).toMatchObject({
+      heldPanel: 's1',
+      closingPanel: null,
+      held: 'files',
+      glide: 'close',
+    })
+    expect(
+      nextPaneGlideState(closingForNoProject, {
+        panel: null,
+        pane: undefined,
+        placement: 'side',
+        maximized: false,
+        reducedMotion: false,
+        heldPanelClosed: true,
+      }),
+    ).toBe(closingForNoProject)
+  })
 })
 
 describe('side-panel glide DOM geometry and compositor contract', () => {

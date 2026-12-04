@@ -1,27 +1,34 @@
-// A device of the same Kettu account asks to be added to this computer: its owner compares the
-// code and adds it or not on the host computer itself. Paired devices do not approve discovery
-// requests for remote hosts; they only hear when a device joined.
+// A device of the same Kettu account asks to be added, in whatever desktop window is open: to this
+// computer's own host, or to another host this computer connects to. Its owner compares the code
+// and adds it or not; the first answer anywhere counts. Requests of one batch from hosts this
+// computer may all use are asked as one, under the batch's combined code. Web clients never approve
+// discovery requests; they only hear when a device joined.
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
-import type {
-  DiscoveryEnd,
-  DiscoveryRequestEvent,
-  DiscoveryRequestState,
+import {
+  groupCodeOf,
+  type DiscoveryEnd,
+  type DiscoveryRequestEvent,
+  type PairGroup,
+  type PairTranscript,
 } from '@shared/remote/discovery'
 import type { JoinedDevice } from '@shared/remote/host-admin'
+import { hostDisplayName } from '@shared/remote/hosts'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { countdown } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { SetButton, Spin } from './controls'
+import { LoadingDots, SetButton } from './controls'
 import { askRemoveDevice } from './device-remove'
+import { nextShownDiscovery, type DiscoveryEntry, type ShownDiscovery } from './discovery-queue'
 import { PairCode } from './host-account'
 import { onHostRequests } from './host-requests'
 import { closeRequest } from './pair-close'
@@ -36,32 +43,35 @@ import {
   SettingsField,
 } from './settings-dialog'
 
-type Asking = Extract<DiscoveryRequestState, { state: 'confirm' }>
-
-/** A discovery request waiting on this computer's own host. */
-interface Entry {
-  key: string
-  requestId: number
-  request: Asking
-}
-
 /** Ends worth a word once the dialog is gone; Add and Don't add were the owner's own. */
 type QuietEnd = Exclude<DiscoveryEnd, 'added' | 'rejected'>
 
-const keyOf = (requestId: number): string => `local:${requestId}`
+const keyOf = (hostId: string | null, requestId: number): string =>
+  `${hostId ?? 'local'}:${requestId}`
 
-/** Another host's name as this computer knows it, or null for one it does not. */
-function hostNamed(hostId: string): string | null {
-  return otherHosts(useHostsStore.getState()).find((host) => host.id === hostId)?.name ?? null
+function answerOn(entry: DiscoveryEntry, add: boolean, name: string): Promise<'gone' | null> {
+  const { hostId, requestId } = entry
+  if (hostId === null) return window.kettu.remote.answerDiscovery(requestId, add, name)
+  return window.kettu.hosts.request(hostId, 'remote.answerDiscovery', {
+    requestId,
+    add,
+    name,
+  }) as Promise<'gone' | null>
 }
 
-/** Mounted once for the window: shows local host discovery requests and device-joined toasts. */
+/** Another host's display name as this computer knows it, or null for one it does not. */
+function hostNamed(hostId: string): string | null {
+  const host = otherHosts(useHostsStore.getState()).find((entry) => entry.id === hostId)
+  return host ? hostDisplayName(host) : null
+}
+
+/** Mounted once for the window: shows local and remote host discovery requests and device-joined toasts. */
 export function DiscoveryRequestDialog() {
   const { t } = useTranslation('settings')
-  const [entries, setShownEntries] = useState<Entry[]>([])
+  const [entries, setShownEntries] = useState<DiscoveryEntry[]>([])
   // The same, for the handlers, which read and change it outside a render.
-  const held = useRef<Entry[]>([])
-  const setEntries = (change: (now: Entry[]) => Entry[]): void => {
+  const held = useRef<DiscoveryEntry[]>([])
+  const setEntries = (change: (now: DiscoveryEntry[]) => DiscoveryEntry[]): void => {
     held.current = change(held.current)
     setShownEntries(held.current)
   }
@@ -70,15 +80,23 @@ export function DiscoveryRequestDialog() {
   const answerRef = useRef<((add: boolean) => void) | null>(null)
   // The dialog itself takes focus, so no button shows a ring nor is pressed by a stray Enter.
   const popup = useRef<HTMLDivElement>(null)
+  const hosts = useHostsStore((s) => s.status?.hosts ?? null)
+  const relayIds = useMemo(
+    () =>
+      new Map(
+        (hosts ?? []).flatMap((host) => (host.relay ? [[host.id, host.relay.id] as const] : [])),
+      ),
+    [hosts],
+  )
 
   useEffect(() => {
     let live = true
-    const takeLocal = ({ requestId, request }: DiscoveryRequestEvent): void => {
-      const key = keyOf(requestId)
+    const take = (hostId: string | null, { requestId, request }: DiscoveryRequestEvent): void => {
+      const key = keyOf(hostId, requestId)
       if (request.state === 'confirm') {
         setEntries((now) => {
           const at = now.findIndex((entry) => entry.key === key)
-          const entry = { key, requestId, request }
+          const entry: DiscoveryEntry = { key, hostId, requestId, request }
           if (at < 0) return [...now, entry]
           return now.map((kept, index) => (index === at ? entry : kept))
         })
@@ -91,13 +109,14 @@ export function DiscoveryRequestDialog() {
       answered.current.delete(key)
       const name = gone.request.device.name
       const { reason, answeredOn } = request
+      const place = answeredOn ?? (hostId === null ? null : hostNamed(hostId))
       if (mine === 'add' && reason === 'added') {
         toast(t('remote.pair.added', { name }))
       } else if (mine) {
         // Turned down here, or ended while the answer was on its way.
         if (reason !== 'added' && reason !== 'rejected') quietEnd(reason, name)
-      } else if ((reason === 'added' || reason === 'rejected') && answeredOn) {
-        toast(t(`remote.discovery.answeredOn.${reason}`, { name, place: answeredOn }), undefined, {
+      } else if ((reason === 'added' || reason === 'rejected') && place) {
+        toast(t(`remote.discovery.answeredOn.${reason}`, { name, place }), undefined, {
           tone: 'info',
         })
       } else if (reason !== 'added' && reason !== 'rejected') {
@@ -115,13 +134,13 @@ export function DiscoveryRequestDialog() {
           : undefined
       toast(t('remote.joined.toast', { name: device.name, host }), action, { duration: 10_000 })
     }
-    // Only the local desktop host accepts discovery approval; web and remote host scopes never do.
-    const offOwn = isWeb ? () => {} : window.kettu.remote.onDiscovery(takeLocal)
+    // Web clients never approve discovery requests; native desktop windows approve both local and remote hosts.
+    const offOwn = isWeb ? () => {} : window.kettu.remote.onDiscovery((event) => take(null, event))
     if (!isWeb) {
       window.kettu.remote
         .pendingDiscovery()
         .then((pending) => {
-          if (live && pending) takeLocal(pending)
+          if (live && pending) take(null, pending)
         })
         .catch((error: unknown) => console.error('Could not read the discovery request', error))
     }
@@ -141,11 +160,18 @@ export function DiscoveryRequestDialog() {
     const offHosts = isWeb
       ? () => {}
       : onHostRequests({
-          // Remote host discovery requests are approved on that host itself, never remotely.
-          discovery: () => {},
+          discovery: take,
           joined: (hostId, { device }) => joined(hostId, device, hostNamed(hostId) ?? ''),
-          opened: () => {},
-          closed: () => {},
+          opened: (hostId) => {
+            window.kettu.hosts
+              .request(hostId, 'remote.pendingDiscovery', undefined)
+              .then((pending) => {
+                if (live && pending) take(hostId, pending as DiscoveryRequestEvent)
+              })
+              // Older hosts or hosts that disallow desktop approval simply return null or fail quietly.
+              .catch(() => {})
+          },
+          closed: (hostId) => setEntries((now) => now.filter((entry) => entry.hostId !== hostId)),
         })
     return () => {
       live = false
@@ -157,7 +183,13 @@ export function DiscoveryRequestDialog() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const shown = isWeb ? null : (entries[0] ?? null)
+  const shown = isWeb ? null : nextShownDiscovery(entries, relayIds)
+  const shownKey = shown?.entries.map((entry) => entry.key).join(' ') ?? ''
+  const hostOf = (entry: DiscoveryEntry): string | null => {
+    if (entry.hostId === null) return null
+    const found = hosts?.find((host) => host.id === entry.hostId)
+    return found ? hostDisplayName(found) : null
+  }
 
   return (
     <Dialog
@@ -178,8 +210,9 @@ export function DiscoveryRequestDialog() {
         </style>
         {shown && (
           <DiscoveryConfirm
-            key={shown.key}
-            entry={shown}
+            key={shownKey}
+            shown={shown}
+            hosts={shown.entries.map(hostOf)}
             answerRef={answerRef}
             onAnswered={(entry, add) => answered.current.set(entry.key, add ? 'add' : 'reject')}
             onGone={(entry) => {
@@ -187,7 +220,8 @@ export function DiscoveryRequestDialog() {
               setEntries((now) => now.filter((kept) => kept.key !== entry.key))
             }}
             onRejected={(gone) => {
-              setEntries((now) => now.filter((kept) => kept.key !== gone.key))
+              const keys = new Set(gone.map((entry) => entry.key))
+              setEntries((now) => now.filter((entry) => !keys.has(entry.key)))
             }}
           />
         )}
@@ -197,52 +231,62 @@ export function DiscoveryRequestDialog() {
 }
 
 function DiscoveryConfirm({
-  entry,
+  shown: { entries, group },
+  hosts,
   answerRef,
   onAnswered,
   onGone,
   onRejected,
 }: {
-  entry: Entry
+  shown: ShownDiscovery
+  /** Each request's host by display name, null for this computer. */
+  hosts: (string | null)[]
   answerRef: { current: ((add: boolean) => void) | null }
-  onAnswered: (entry: Entry, add: boolean) => void
+  onAnswered: (entry: DiscoveryEntry, add: boolean) => void
   /** It was answered elsewhere first, or ended. */
-  onGone: (entry: Entry) => void
-  /** Turned down here: the dialog moves on without waiting for the host. */
-  onRejected: (entry: Entry) => void
+  onGone: (entry: DiscoveryEntry) => void
+  /** Turned down here: the dialog moves on without waiting for the hosts. */
+  onRejected: (entries: DiscoveryEntry[]) => void
 }) {
   const { t } = useTranslation('settings')
-  const { device, expiresAt, deviceConfirmed: confirmed, code } = entry.request
+  const first = entries[0]!
+  const { device, expiresAt } = first.request
   const [name, setName] = useState(device.name)
   const [answering, setAnswering] = useState(false)
   const [approved, setApproved] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const trimmed = name.trim()
   const valid = trimmed.length > 0 && [...trimmed].length <= DEVICE_NAME_CHARS
+  const confirmed = entries.every((entry) => entry.request.deviceConfirmed)
+  const code = useGroupCode(group, entries) ?? (group ? null : first.request.code)
+  const soonest = Math.min(...entries.map((entry) => entry.request.expiresAt))
 
   const answer = (add: boolean): void => {
-    if (answering || (add && !valid)) return
+    if (answering || (add && (!valid || code === null))) return
     setAnswering(true)
     setError(null)
     const named = add ? trimmed : ''
-    onAnswered(entry, add)
-    if (!add) onRejected(entry)
-    void window.kettu.remote
-      .answerDiscovery(entry.requestId, add, named)
-      .then((result) => {
-        if (result === 'gone') {
+    for (const entry of entries) onAnswered(entry, add)
+    if (!add) onRejected(entries)
+    void Promise.allSettled(
+      entries.map((entry) =>
+        answerOn(entry, add, named).then((result) => {
+          if (result !== 'gone') return
           onGone(entry)
           toast(t('remote.discovery.gone', { name: device.name }), undefined, { tone: 'info' })
-          return
-        }
-        if (add) setApproved(true)
-      })
-      .catch((reason: unknown) => {
-        // Don't add closed the dialog already; a request ends on its own when it expires.
-        if (!add) return
+        }),
+      ),
+    ).then((results) => {
+      const failed = results.find((result) => result.status === 'rejected')
+      // Don't add closed the dialog already; a request ends on its own when it expires.
+      if (!add) return
+      if (failed) {
         setAnswering(false)
-        setError(errorMessage(reason))
-      })
+        setError(errorMessage(failed.reason))
+        return
+      }
+      setApproved(true)
+    })
   }
   useEffect(() => {
     answerRef.current = answer
@@ -255,10 +299,25 @@ function DiscoveryConfirm({
     event.preventDefault()
     answer(true)
   }
+  const named = hosts.filter((host): host is string => host !== null)
+  const body = group
+    ? t('remote.discovery.groupBody', {
+        name: device.name,
+        hosts: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(named),
+      })
+    : named[0]
+      ? t('remote.discovery.bodyOn', { name: device.name, host: named[0] })
+      : t('remote.discovery.body', { name: device.name })
   return (
     <form className="contents" onSubmit={submit}>
-      <SettingsDialogHeader title={t('remote.discovery.title')}>
-        {t('remote.discovery.body', { name: device.name })}
+      <SettingsDialogHeader
+        title={
+          group
+            ? t('remote.discovery.groupTitle', { count: entries.length })
+            : t('remote.discovery.title')
+        }
+      >
+        {body}
       </SettingsDialogHeader>
       <SettingsDialogBody>
         <div className="k-inset kettu-sd__row kettu-sd__device">
@@ -274,7 +333,11 @@ function DiscoveryConfirm({
         </div>
         <div className="kettu-sd__stack kettu-sd__compare">
           <PairCode code={code} />
-          <p className="kettu-sd__hint">{t('remote.discovery.check')}</p>
+          <p className="kettu-sd__hint">
+            {group
+              ? t('remote.discovery.groupCheck', { name: device.name })
+              : t('remote.discovery.check', { name: device.name })}
+          </p>
         </div>
         <SettingsField
           label={t('remote.pair.confirm.name')}
@@ -306,11 +369,11 @@ function DiscoveryConfirm({
           (approved || answering) && !confirmed ? (
             // Owner approved first: wait until the device confirms the verification code.
             <span role="status" className="kettu-sd__status">
-              <Spin />
+              <LoadingDots decorative className="size-3" />
               {t('remote.discovery.waiting', { name: device.name })}
             </span>
           ) : (
-            <ExpiresIn expiresAt={expiresAt} />
+            <ExpiresIn expiresAt={Number.isFinite(soonest) ? soonest : expiresAt} />
           )
         }
       >
@@ -328,13 +391,36 @@ function DiscoveryConfirm({
           variant="primary"
           type="submit"
           loading={answering}
-          disabled={!valid || answering}
+          disabled={!valid || code === null || answering}
         >
           {t('remote.pair.confirm.add')}
         </SetButton>
       </SettingsDialogFooter>
     </form>
   )
+}
+
+/** A batch's code from its requests' transcripts, in the batch's order; null until worked out. */
+function useGroupCode(group: PairGroup | null, entries: DiscoveryEntry[]): string | null {
+  const [code, setCode] = useState<{ of: string; code: string | null } | null>(null)
+  const transcripts = useMemo(() => {
+    if (!group) return null
+    const byRelay = new Map<string, PairTranscript>()
+    entries.forEach((entry, index) => byRelay.set(group.hosts[index]!, entry.request.transcript))
+    return byRelay
+  }, [group, entries])
+  const of = group ? `${group.id} ${JSON.stringify([...(transcripts ?? [])])}` : ''
+  useEffect(() => {
+    if (!group || !transcripts) return
+    let live = true
+    void groupCodeOf(group.hosts, transcripts).then((worked) => {
+      if (live) setCode({ of, code: worked })
+    })
+    return () => {
+      live = false
+    }
+  }, [group, transcripts, of])
+  return code?.of === of ? code.code : null
 }
 
 /** How long is left to answer, quietly at the footer's start. */

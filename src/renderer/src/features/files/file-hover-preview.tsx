@@ -254,8 +254,10 @@ export function FileHoverPreviewCard({
         ) : (
           <FileTypeIcon path={path} className="size-4 shrink-0" />
         )}
-        <div className="flex min-w-0 flex-1 items-baseline gap-1.5" title={path}>
-          <span className="shrink-0 text-small font-medium text-primary">{fileName}</span>
+        <div className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden" title={path}>
+          <span className="max-w-full shrink-0 truncate text-small font-medium text-primary">
+            {fileName}
+          </span>
           {folder && (
             <span className="min-w-0 truncate font-mono text-caption text-tertiary">{folder}</span>
           )}
@@ -475,7 +477,7 @@ function MetaNotice({
         className="mt-0.5 shrink-0 text-tertiary"
       />
       <div className="min-w-0 flex-1">
-        <div className="font-medium text-primary">{title}</div>
+        <div className="font-medium break-words text-primary">{title}</div>
         <div className="mt-0.5 text-caption break-words text-secondary">{description}</div>
         {children}
       </div>

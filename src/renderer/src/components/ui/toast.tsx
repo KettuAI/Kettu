@@ -58,8 +58,17 @@ function track(show: (options: AffectToastOptions) => ToastId, options: AffectTo
   return id
 }
 
-const actionOf = (action: { label: string; onClick: () => void }) => ({
+export interface ToastActionSpec {
+  label: string
+  icon?: IconSvgElement
+  onClick: () => void
+}
+
+const actionOf = (action: ToastActionSpec) => ({
   label: action.label,
+  ...(action.icon && {
+    icon: <HugeiconsIcon icon={action.icon} strokeWidth={1.9} aria-hidden className="size-3.5" />,
+  }),
   onClick: () => action.onClick(),
 })
 
@@ -67,11 +76,7 @@ const actionOf = (action: { label: string; onClick: () => void }) => ({
  * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
  * action, such as Undo, keeps the toast up longer and closes it when chosen.
  */
-export function toast(
-  title: string,
-  action?: { label: string; onClick: () => void },
-  options: ToastOptions = {},
-) {
+export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}) {
   const { tone, icon, duration, description } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
@@ -89,9 +94,39 @@ export function toast(
   track((settings) => show(title, settings), {
     icon: mark,
     ...(description !== undefined && { description }),
-    ...(duration !== undefined && { duration }),
-    ...(action && { action: actionOf(action), duration: 6000 }),
+    ...(action && { action: actionOf(action) }),
+    ...((duration !== undefined || action) && { duration: duration ?? 6000 }),
   })
+}
+
+/**
+ * Confirms a reversible removal at the foot of the view with an undo action and countdown. Passing
+ * the same `id` updates the toast in place and restarts its countdown; `onDismiss` runs once the
+ * toast closes.
+ */
+export function undoToast(
+  content: { title: string; description?: string },
+  action: ToastActionSpec,
+  options: { id?: ToastId; duration?: number; onDismiss?: () => void } = {},
+): ToastId {
+  const id = affectToast(content.title, {
+    ...(options.id !== undefined && { id: options.id }),
+    description: content.description,
+    action: actionOf(action),
+    duration: options.duration ?? 8000,
+    onDismiss: (closed) => {
+      onDismiss(closed)
+      options.onDismiss?.()
+    },
+  })
+  open.add(id)
+  changed()
+  return id
+}
+
+/** Closes an active toast by id. */
+export function dismissToast(id: ToastId): void {
+  affectToast.dismiss(id)
 }
 
 /**
@@ -234,55 +269,107 @@ export function useToastArea(
   }, [slot, element, enabled])
 }
 
+// What toasts sit above at the bottom of the area, such as the active composer and its open tray,
+// so bottom toasts never cover the composer input focus area.
+type ToastFloorSlot = 'composer' | 'tray'
+const floors: Record<ToastFloorSlot, HTMLElement | null> = { composer: null, tray: null }
+let floorSnapshot: readonly HTMLElement[] = []
+const floorListeners = new Set<() => void>()
+const subscribeFloor = (listener: () => void) => {
+  floorListeners.add(listener)
+  return () => floorListeners.delete(listener)
+}
+const currentFloors = () => floorSnapshot
+
+function setFloor(slot: ToastFloorSlot, element: HTMLElement | null) {
+  if (floors[slot] === element) return
+  floors[slot] = element
+  floorSnapshot = Object.values(floors).filter((el): el is HTMLElement => el !== null)
+  floorListeners.forEach((listener) => listener())
+}
+
+/** Keeps bottom toasts above `element` while `enabled`, clear of the composer and open tray. */
+export function useToastFloor(
+  slot: ToastFloorSlot,
+  element: RefObject<HTMLElement | null>,
+  enabled = true,
+) {
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const target = element.current
+    setFloor(slot, target)
+    return () => {
+      if (floors[slot] === target) setFloor(slot, null)
+    }
+  }, [slot, element, enabled])
+}
+
 /** The toasts' layer, mounted once at the app's root. */
 export function Toaster() {
   const { t } = useTranslation('common')
   const id = useId()
   const shown = useSyncExternalStore(subscribe, anyOpen)
   const area = useSyncExternalStore(subscribeArea, currentArea)
+  const floorElements = useSyncExternalStore(subscribeFloor, currentFloors)
   const frame = useRef<HTMLDivElement>(null)
-  // A toast can cover the browser pane's native view, as a menu can.
+  // A toast can cover the browser pane's native view when it overlaps it, without holding a
+  // hover-peeking sidebar open.
   useEffect(() => {
-    useOverlayStore.getState().set(id, shown)
+    useOverlayStore.getState().set(id, shown, { passive: true })
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
-  // The frame stays above dialogs and below open menus, and takes the area's box, which the
-  // toaster centres its stack in.
+  // The frame stays above dialogs and below open menus as a zero-height bottom anchor strip over
+  // the area so it never covers the viewport while still centring the inline toast stack.
   useLayoutEffect(() => {
     const box = frame.current
     if (!box) return
     if (!area) {
-      box.style.inset = '0'
-      box.style.width = box.style.height = ''
+      box.style.inset = 'auto 0 0 0'
+      box.style.width = ''
+      box.style.height = '0px'
       return
     }
     const fit = () => {
-      const { left, top, width, height } = area.getBoundingClientRect()
-      box.style.inset = `${top}px auto auto ${left}px`
+      const { left, top, width, height, bottom } = area.getBoundingClientRect()
+      let floorTop = bottom
+      for (const el of floorElements) {
+        if (!el.isConnected) continue
+        const rect = el.getBoundingClientRect()
+        if (rect.height > 0 && rect.top < floorTop) floorTop = rect.top
+      }
+      const clearance = Math.max(0, bottom - floorTop)
+      // Leave enough vertical room so toasts never crowd the top header or top overlays.
+      const minHeight = Math.min(height, 160)
+      const boxHeight = Math.max(minHeight, height - clearance)
+      box.style.inset = `${top + boxHeight}px auto auto ${left}px`
       box.style.width = `${width}px`
-      box.style.height = `${height}px`
+      box.style.height = '0px'
     }
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(area)
+    for (const el of floorElements) observer.observe(el)
+    const shell = area.closest<HTMLElement>('.ui-as-app')
+    const onShellTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === shell && event.propertyName === 'grid-template-columns') fit()
+    }
+    shell?.addEventListener('transitionend', onShellTransitionEnd)
     window.addEventListener('resize', fit)
     return () => {
       observer.disconnect()
+      shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)
     }
-  }, [area])
+  }, [area, floorElements, shown])
   return (
-    <div
-      ref={frame}
-      data-overlay-layer={shown ? '' : undefined}
-      className="kettu-toasts pointer-events-none fixed z-(--layer-toast)"
-    >
+    <div ref={frame} className="kettu-toasts pointer-events-none fixed z-(--layer-toast)">
       <AffectToaster
         inline
         position="bottom-center"
         label={t('toasts.region')}
         closeLabel={t('actions.dismiss')}
-        className="pointer-events-auto"
+        overlayLayer={shown}
+        className="pointer-events-auto app-region-no-drag"
       />
     </div>
   )

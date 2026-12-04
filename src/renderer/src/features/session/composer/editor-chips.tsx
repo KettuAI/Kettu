@@ -24,6 +24,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { findSkillTokens } from '@shared/slash'
 import { RenderedChip, type ChipState } from './chip-view'
 import { findChips, findLinks, mentionEndingAt, type Chip, type ChipContext } from './chips'
+import {
+  CLIPBOARD_QUOTES_MIME,
+  chipRemovalRange,
+  encodeClipboardQuotes,
+  findQuoteTokens,
+  serializeComposerQuotes,
+} from './draft-quotes'
 import { fencedCodeLines, hashRefAt } from './github-picker'
 import { slashAt } from './slash'
 
@@ -62,9 +69,14 @@ const plainLinks = StateField.define<RangeSet<Plain>>({
   create: () => RangeSet.empty,
   update(set, tr) {
     let next = set.map(tr.changes)
+    const max = tr.newDoc.length
     for (const effect of tr.effects) {
-      if (effect.is(keepAsText) && effect.value.to > effect.value.from) {
-        next = next.update({ add: [PLAIN.range(effect.value.from, effect.value.to)] })
+      if (effect.is(keepAsText)) {
+        const from = Math.max(0, Math.min(effect.value.from, max))
+        const to = Math.max(from, Math.min(effect.value.to, max))
+        if (to > from) {
+          next = next.update({ add: [PLAIN.range(from, to)] })
+        }
       }
     }
     return next
@@ -137,6 +149,16 @@ function sameChip(a: Chip, b: Chip): boolean {
   if (a.kind === 'link' || b.kind === 'link') {
     return a.kind === 'link' && b.kind === 'link' && a.url === b.url
   }
+  if (a.kind === 'quote' || b.kind === 'quote') {
+    return (
+      a.kind === 'quote' &&
+      b.kind === 'quote' &&
+      a.quote.id === b.quote.id &&
+      a.quote.text === b.quote.text &&
+      a.quote.entryId === b.quote.entryId &&
+      a.quote.turnNumber === b.quote.turnNumber
+    )
+  }
   if (a.kind === 'bot' || b.kind === 'bot') {
     return (
       a.kind === 'bot' &&
@@ -182,6 +204,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
           commands: [],
           ...(hooks.skills ? { skills: hooks.skills } : {}),
           resolve: hooks.resolve,
+          ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
           githubRepo,
           githubRepos,
         }
@@ -287,7 +310,8 @@ function draw(
       marks.push(commandMark.range(chip.from, chip.to), slashMark.range(chip.from, chip.from + 1))
       continue
     }
-    if (typing && typing.from <= chip.to && typing.to >= chip.from) continue
+    if (chip.kind !== 'quote' && typing && typing.from <= chip.to && typing.to >= chip.from)
+      continue
     if (chip.kind === 'link') {
       let kept = false
       plain.between(chip.from, chip.to, () => {
@@ -403,6 +427,7 @@ const chipPlugin = ViewPlugin.fromClass(
         hooks?.commands !== before?.commands ||
         hooks?.skills !== before?.skills ||
         hooks?.resolve !== before?.resolve ||
+        hooks?.resolveQuote !== before?.resolveQuote ||
         hooks?.githubRepo?.owner !== before?.githubRepo?.owner ||
         hooks?.githubRepo?.repo !== before?.githubRepo?.repo
       const deleted = update.docChanged ? wholeChipsDeleted(update, this.found) : null
@@ -448,19 +473,78 @@ const chipPlugin = ViewPlugin.fromClass(
       const pos = this.view.posAtDOM(element)
       return this.drawn.chips.find((chip) => chip.from === pos) ?? null
     }
+    removeChip(chip: Chip): void {
+      const range = chipRemovalRange(this.view.state.doc.toString(), chip.from, chip.to)
+      if (this.hovered) {
+        this.hovered = null
+        this.view.state.facet(chipHooks)?.onHover?.(null, null)
+      }
+      this.view.dispatch({
+        changes: { from: range.from, to: range.to, insert: '' },
+        selection: { anchor: range.from },
+        userEvent: 'delete.chip',
+      })
+      this.view.focus()
+    }
+    copySelection(event: ClipboardEvent, isCut: boolean): boolean {
+      const sel = this.view.state.selection.main
+      if (sel.empty || !event.clipboardData) return false
+      const resolveQuote = this.view.state.facet(chipHooks)?.resolveQuote
+      if (!resolveQuote) return false
+      const raw = this.view.state.doc.sliceString(sel.from, sel.to)
+      const matched = findQuoteTokens(raw, resolveQuote)
+      if (matched.length === 0) return false
+      const quotes = matched.map((item) => item.quote)
+      event.clipboardData.setData('text/plain', serializeComposerQuotes(raw, quotes))
+      const encoded = encodeClipboardQuotes(raw, quotes)
+      if (encoded) event.clipboardData.setData(CLIPBOARD_QUOTES_MIME, encoded)
+      event.preventDefault()
+      if (isCut) {
+        this.view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: '' },
+          selection: { anchor: sel.from },
+          userEvent: 'delete.cut',
+        })
+      }
+      return true
+    }
   },
   {
     decorations: (plugin) => plugin.drawn.decorations,
     eventHandlers: {
       mousedown(event) {
-        const element = (event.target as HTMLElement).closest<HTMLElement>('.cm-chip')
+        const target = event.target instanceof Element ? event.target : null
+        const element = target?.closest<HTMLElement>('.cm-chip')
         if (!element || event.button !== 0) return false
         const chip = this.chipAt(element)
+        if (!chip) return false
+        if (target?.closest('[data-chip-remove]')) {
+          event.preventDefault()
+          this.removeChip(chip)
+          return true
+        }
         const hooks = this.view.state.facet(chipHooks)
-        if (!chip || !hooks?.onOpen) return false
+        if (!hooks?.onOpen) return false
         event.preventDefault()
         hooks.onOpen(chip)
         return true
+      },
+      click(event) {
+        const target = event.target instanceof Element ? event.target : null
+        if (!target?.closest('[data-chip-remove]')) return false
+        const element = target.closest<HTMLElement>('.cm-chip')
+        if (!element) return false
+        const chip = this.chipAt(element)
+        if (!chip) return false
+        event.preventDefault()
+        this.removeChip(chip)
+        return true
+      },
+      copy(event) {
+        return this.copySelection(event, false)
+      },
+      cut(event) {
+        return this.copySelection(event, true)
       },
       mouseover(event) {
         const element = (event.target as HTMLElement).closest<HTMLElement>('.cm-chip')

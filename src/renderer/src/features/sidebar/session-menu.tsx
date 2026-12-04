@@ -20,6 +20,7 @@ import {
   SidebarBottomIcon,
   SidebarRightIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   StopCircleIcon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
@@ -35,6 +36,7 @@ import {
   leaveSession,
   markSessionUnread,
   pinSession,
+  regenerateSessionTitle,
   renameSession,
   treeIds,
   unarchiveSession,
@@ -69,6 +71,7 @@ import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import { exportConversation } from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, tokens } from '@renderer/lib/format'
@@ -273,6 +276,7 @@ export function SessionMenuItems({
   const local = isLocalProject(summary.projectPath)
   const resume = resumeCommand(summary, hostPath(sessionFolder(summary)))
   const { id } = summary
+  const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
@@ -373,6 +377,24 @@ export function SessionMenuItems({
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('row.rename')}
             {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'regenerateTitle':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={regeneratingTitle}
+            onClick={() =>
+              void regenerateSessionTitle(id).catch((error: unknown) => toast(errorMessage(error)))
+            }
+          >
+            {regeneratingTitle ? (
+              <TurnDots phase="working" className="size-3.5" />
+            ) : (
+              <MenuGlyph icon={SparklesIcon} />
+            )}
+            {regeneratingTitle ? t('row.regeneratingTitle') : t('row.regenerateTitle')}
           </DropdownMenuItem>
         )
       case 'fork':

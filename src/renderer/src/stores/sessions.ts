@@ -33,6 +33,8 @@ import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './
 
 interface SessionsStore {
   byId: Record<string, SessionSummary>
+  /** Session IDs currently regenerating their title with the lightweight model. */
+  regeneratingTitles: Record<string, true>
   /** Whether this computer's list came; another host's sessions come with its connection. */
   loaded: boolean
   /** Why this computer's list could not be read, until it is. */
@@ -41,6 +43,7 @@ interface SessionsStore {
   setAll(summaries: SessionSummary[], hostId?: string | null): void
   upsert(summary: SessionSummary): void
   remove(sessionId: string): void
+  setRegeneratingTitle(sessionId: string, active: boolean): void
   refresh(): Promise<void>
   /**
    * Shows the session archived before the host has closed it, with the sub-sessions it leaves in
@@ -447,6 +450,7 @@ function updateIndexForUpsert(
 
 export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   byId: {},
+  regeneratingTitles: {},
   loaded: false,
   error: null,
   setAll(summaries, hostId = null) {
@@ -495,10 +499,31 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   remove(sessionId) {
     deleting.delete(sessionId)
     set((state) => {
-      if (!(sessionId in state.byId)) return state
-      const byId = { ...state.byId }
-      delete byId[sessionId]
-      return { byId }
+      const hasSummary = sessionId in state.byId
+      const hasRegenerating = sessionId in state.regeneratingTitles
+      if (!hasSummary && !hasRegenerating) return state
+      const next: Partial<SessionsStore> = {}
+      if (hasSummary) {
+        const byId = { ...state.byId }
+        delete byId[sessionId]
+        next.byId = byId
+      }
+      if (hasRegenerating) {
+        const regeneratingTitles = { ...state.regeneratingTitles }
+        delete regeneratingTitles[sessionId]
+        next.regeneratingTitles = regeneratingTitles
+      }
+      return next
+    })
+  },
+  setRegeneratingTitle(sessionId, active) {
+    set((state) => {
+      const current = Boolean(state.regeneratingTitles[sessionId])
+      if (current === active) return state
+      const regeneratingTitles = { ...state.regeneratingTitles }
+      if (active) regeneratingTitles[sessionId] = true
+      else delete regeneratingTitles[sessionId]
+      return { regeneratingTitles }
     })
   },
   async refresh() {
@@ -822,7 +847,12 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
     (s) => listedOrigin(s) || s.origin === 'bot_work' || s.origin === 'bot_main',
     (s) => !s.archivedAt,
   )
-    .filter((node) => node.permissionCount > 0 || node.summary.attention === 'error')
+    .filter((node) => {
+      // Bot work session permissions are handled by the Bot or escalated into its main chat, so
+      // only escalated main chats (and failed work sessions) surface in Needs you.
+      if (node.summary.origin === 'bot_work') return node.summary.attention === 'error'
+      return node.permissionCount > 0 || node.summary.attention === 'error'
+    })
     // The row stands for the whole tree, so it shows what its sub-sessions wait for as its own.
     .map((node) => ({
       ...node,
@@ -847,6 +877,23 @@ export function liveTree(byId: Record<string, SessionSummary>): readonly Session
       (s) => !s.archivedAt,
     )
     liveTrees.set(byId, tree)
+  }
+  return tree
+}
+
+const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
+
+/** Every non-archived user session and Bot work session on any host, for the Overview page. */
+export function overviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
+  let tree = overviewTrees.get(byId)
+  if (!tree) {
+    tree = buildTree(
+      byId,
+      Object.values(byId),
+      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => !s.archivedAt,
+    )
+    overviewTrees.set(byId, tree)
   }
   return tree
 }

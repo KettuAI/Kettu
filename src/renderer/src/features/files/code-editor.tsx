@@ -390,13 +390,13 @@ const marked = StateField.define<number | null>({
   },
   provide: (field) => [
     EditorView.decorations.from(field, (line) => (view) => {
-      if (line === null || line > view.state.doc.lines) return Decoration.none
+      if (line === null || line < 1 || line > view.state.doc.lines) return Decoration.none
       const at = view.state.doc.line(line).from
       return Decoration.set([Decoration.line({ class: 'cm-marked-line' }).range(at)])
     }),
     gutterLineClass.compute([field], (state) => {
       const line = state.field(field)
-      if (line === null || line > state.doc.lines) return RangeSet.empty
+      if (line === null || line < 1 || line > state.doc.lines) return RangeSet.empty
       return RangeSet.of(markedGutter.range(state.doc.line(line).from))
     }),
   ],
@@ -714,7 +714,8 @@ export default function CodeEditor({
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.line === null || buffer.jumped === file.jump) return
     buffer.jumped = file.jump
-    const line = Math.min(Math.max(file.line, 1), editor.state.doc.lines)
+    const rawLine = Number.isFinite(file.line) ? Math.trunc(file.line) : 1
+    const line = Math.min(Math.max(rawLine, 1), editor.state.doc.lines)
     const at = editor.state.doc.line(line).from
     editor.dispatch({
       selection: { anchor: at },

@@ -845,8 +845,10 @@
   font-size: 12px;
 }
 
-/* The run's line: its stacked tiles stay, its words a step lighter than a reply. */
+/* The run's line: its icon tiles sit side by side without overlapping, its words a step lighter
+   than a reply. */
 .ks-thread .ui-tcc-group {
+  grid-template-columns: minmax(0, 1fr);
   /* The rail runs under the run's chevron, and a step's tile starts under the run's first tile. */
   --ks-rail-x: 8px;
   --ks-gutter: 26px;
@@ -858,6 +860,13 @@
 .ks-thread .ui-tcc-group__head:hover {
   color: var(--ui-tcc-ink);
 }
+.ks-thread .ui-tcc-group__stack {
+  align-items: center;
+  gap: 4px;
+}
+.ks-thread .ui-tcc-group__stack .ui-tcc__icon + .ui-tcc__icon {
+  margin-left: 0;
+}
 .ks-thread .ui-tcc-group__label {
   max-width: 36em;
 }
@@ -867,6 +876,8 @@
   padding-left: 8px;
 }
 .ks-thread .ui-tcc-group__list {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0;
   padding: 2px 0 0;
 }
@@ -1049,14 +1060,22 @@
 }
 
 /* Its details are the card's sections under a hairline, starting at the row's tile, on the card
-   itself with no gray ground: a section's label and white buttons, then its content. */
+   itself with no gray ground: a section's label and white buttons, then its content. Constrain the
+   single-column grids to the card width so wide code, tables and output scroll locally instead of
+   stretching the column past the body clip. */
+.ks-thread .ui-tcc__clip {
+  min-width: 0;
+}
 .ks-thread .ui-tcc__sections {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
   margin: 0 0 6px var(--ks-card-x);
   padding: 10px 14px 14px 10px;
   border-top: 0.5px solid var(--ui-tcc-line);
 }
 .ks-thread .ui-tcc__section {
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 .ks-thread .ui-tcc__section-head {
@@ -1073,7 +1092,11 @@
 }
 .ks-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
+}
+.ks-shell-output {
   min-width: 0;
 }
 .ks-shell pre {
@@ -1156,9 +1179,12 @@
 /* Earlier lines unfold above the tail when they are asked for. */
 .ks-fold-in {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
+  min-width: 0;
   animation: ks-fold-open 320ms var(--ease-out-quint) both;
   & > * {
+    min-width: 0;
     min-height: 0;
     overflow: hidden;
   }
@@ -1311,6 +1337,7 @@
    one after another. Closing fades the details first, then folds them. The opening classes are set
    only when someone opens it. */
 .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
+  grid-template-columns: minmax(0, 1fr);
   transition:
     grid-template-rows 260ms var(--ease-out-quint) 40ms,
     opacity 120ms ease;
@@ -1509,6 +1536,136 @@
     transform: translateX(-75%);
   }
 }
+/* Auto-collapsed intermediate process bar for a finished turn, sitting above the final reply. */
+.ks-turn-collapse-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ks-turn-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  max-width: calc(100% + 6px);
+  min-width: 0;
+  margin-left: -6px;
+  padding: 5px 10px 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-turn-collapse:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-turn-collapse:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-turn-collapse__chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse .ks-turn-collapse__chevron {
+  transform: rotate(90deg);
+}
+.ks-turn-collapse:hover .ks-turn-collapse__chevron {
+  color: var(--text-primary);
+}
+.ks-turn-collapse__icons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-right: 1px;
+}
+.ks-turn-collapse__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  margin-left: -4px;
+}
+.ks-turn-collapse__dot:first-child {
+  margin-left: 0;
+}
+.ks-turn-collapse__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-turn-collapse__failed {
+  flex: none;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-turn-collapse__time {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-turn-collapse__badge {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+.ks-turn-collapse__body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 260ms var(--ease-out-quint);
+}
+.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body {
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 320ms var(--ease-out-quint);
+}
+.ks-turn-collapse__clip {
+  overflow: hidden;
+  min-height: 0;
+  margin-left: -8px;
+  padding-left: 8px;
+}
+.ks-turn-collapse__content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 14px;
+  border-left: 1px solid var(--border-subtle);
+}
+.ks-turn-collapse__content--steps {
+  gap: 0;
+}
+.ks-turn-collapse__content .ui-tcc {
+  --ks-card-x: 0px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before,
   .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
@@ -1523,6 +1680,10 @@
   .ks-compaction-words > span {
     transition: none;
   }
+  .ks-turn-collapse,
+  .ks-turn-collapse__chevron,
+  .ks-turn-collapse__body,
+  .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   .ks-thread .ui-tcc::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
@@ -1549,6 +1710,10 @@
   & .ks-compaction-words > span {
     transition: none;
   }
+  & .ks-turn-collapse,
+  & .ks-turn-collapse__chevron,
+  & .ks-turn-collapse__body,
+  & .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   & .ks-thread .ui-tcc::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
@@ -1668,6 +1833,7 @@
   background: var(--ui-prc-wash);
 }
 .ks-permission .ui-prc__more-body {
+  grid-template-columns: minmax(0, 1fr);
   padding: 10px 14px 0;
 }
 .ks-permission__command {
@@ -1838,6 +2004,63 @@
 }
 .ui-prc.ui-prc.ks-routine-card--danger .ui-prc__btn--primary:hover {
   background: var(--shell-danger-hover);
+}
+
+/* Bot handoff and on-request Bot creation rows, wider-grant pill, and idle-Bot review rows. */
+.kbh-wider {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--attention);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+}
+.kbh-grants {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.kbh-gr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kbh-idle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px -6px 0;
+}
+.kbh-idle__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: 9px;
+}
+.kbh-idle__row:hover {
+  background: var(--bg-hover);
+}
+.kbh-idle__name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.kbh-idle__sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.kbh-note {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-tertiary);
+  margin-top: 10px;
 }
 
 /* A Bot's missing grant: what to grant when it named no project, and the level to add at. */
@@ -2679,25 +2902,222 @@
 .ks-plan-ring [data-status='in_progress'] {
   stroke: var(--thread-fox);
 }
-/* The card's inline-size containment would size the popover to nothing; drop it so the popover
-   hugs its steps. The time column exists only while some step shows a time, at a fixed width so a
-   ticking clock never resizes the popover. */
-.ks-plan-pop .ui-stc {
-  width: auto;
-  max-width: none;
-  container-type: normal;
+.ks-plan-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
 }
-.ks-plan-pop .ui-stc__plan:not(:has(.ui-stc__step-time:not(:empty))) .ui-stc__step-time {
-  display: none;
+.ks-plan-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--text-primary);
 }
-.ks-plan-pop .ui-stc__step-time {
-  min-width: 6ch;
-  text-align: end;
+.ks-plan-pop__meta {
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
 }
-.ks-plan-pop .ui-stc__card {
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
+.ks-plan-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(420px, 65vh);
+  padding: 6px;
+  margin: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.ks-plan-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-plan-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-step[data-clickable] {
+  cursor: pointer;
+}
+.ks-plan-step[data-clickable]:hover,
+.ks-plan-step[data-clickable]:focus-visible {
+  background: var(--bg-hover);
+}
+.ks-plan-step[data-clickable]:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-plan-step[data-status='pending'] {
+  color: var(--text-tertiary);
+}
+.ks-plan-step__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+}
+.ks-plan-step__icon[data-status='completed'] {
+  color: var(--success);
+}
+.ks-plan-step__icon[data-status='pending'] {
+  opacity: 0.6;
+}
+.ks-plan-step__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-step[data-status='in_progress'] .ks-plan-step__title {
+  font-weight: 500;
+}
+.ks-plan-step__time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-plan-subchip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 164px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subchip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-subchip__chevron {
+  display: inline-flex;
+  flex: none;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subchip[data-expanded] .ks-plan-subchip__chevron {
+  transform: rotate(180deg);
+}
+.ks-plan-step[data-clickable]:hover .ks-plan-subchip,
+.ks-plan-step[data-clickable]:focus-visible .ks-plan-subchip {
+  border-color: transparent;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-plan-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 8px 4px 16px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-default);
+}
+.ks-plan-subrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subrow:hover,
+.ks-plan-subrow:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-plan-subrow:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-plan-subrow__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+}
+.ks-plan-subrow__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-subrow__agent {
+  color: var(--text-tertiary);
+}
+.ks-plan-subrow__state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-plan-subrow__state[data-tone='waiting'] {
+  color: var(--attention);
+}
+.ks-plan-subrow__state[data-tone='failed'] {
+  color: var(--danger);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-plan-step,
+  .ks-plan-subchip,
+  .ks-plan-subchip__chevron,
+  .ks-plan-subrow {
+    transition: none;
+  }
 }
 /* App Shell's buttons inherit their color, which outranks a color utility. */
 .ks-crumb {

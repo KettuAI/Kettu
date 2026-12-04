@@ -203,7 +203,7 @@ export function RelayCard() {
             <div className="k-block">
               <RowText
                 name={t('remote.relay.regions')}
-                description={t('remote.relay.regionsDescription')}
+                description={t('remote.relay.regionsDescription', onHost)}
               />
               <RelayRegions />
             </div>

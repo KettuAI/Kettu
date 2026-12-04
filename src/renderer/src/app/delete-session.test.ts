@@ -7,6 +7,7 @@ const forgetSessionMock = vi.fn()
 const clearDraftMock = vi.fn()
 const setDraftArtifactAttachmentsMock = vi.fn()
 const setDraftBrowserAnnotationsMock = vi.fn()
+const setDraftQuotesMock = vi.fn()
 const dropAttachmentsMock = vi.fn()
 const closeLayoutSessionMock = vi.fn()
 
@@ -64,6 +65,12 @@ vi.mock('@renderer/features/session/composer/browser-annotations', () => ({
   restoreDraftBrowserAnnotations: vi.fn(),
   setDraftBrowserAnnotations: (...args: unknown[]) => setDraftBrowserAnnotationsMock(...args),
   splitBrowserAnnotationsPrompt: () => null,
+}))
+
+vi.mock('@renderer/features/session/composer/draft-quotes', () => ({
+  draftQuotes: () => [],
+  serializeComposerQuotes: (text: string) => text,
+  setDraftQuotes: (...args: unknown[]) => setDraftQuotesMock(...args),
 }))
 
 vi.mock('@renderer/features/session/composer/attachments', () => ({
@@ -138,6 +145,7 @@ describe('deleteSession optimistic removal', () => {
     clearDraftMock.mockReset()
     setDraftArtifactAttachmentsMock.mockReset()
     setDraftBrowserAnnotationsMock.mockReset()
+    setDraftQuotesMock.mockReset()
     dropAttachmentsMock.mockReset()
     closeLayoutSessionMock.mockReset()
   })
@@ -179,6 +187,8 @@ describe('deleteSession optimistic removal', () => {
     expect(forgetSessionMock).toHaveBeenCalledWith('s-child')
     expect(clearDraftMock).toHaveBeenCalledWith('s-target')
     expect(clearDraftMock).toHaveBeenCalledWith('s-child')
+    expect(setDraftQuotesMock).toHaveBeenCalledWith('s-target', [])
+    expect(setDraftQuotesMock).toHaveBeenCalledWith('s-child', [])
   })
 
   it('runs onRestore before restoring the session tree when the host delete RPC fails', async () => {

@@ -601,6 +601,10 @@
     0 0 0 0.5px var(--line-strong),
     var(--elevation-popover);
 }
+/* Lift content popovers above floating viewer cards while a nested menu is open. */
+.k-vt-pop:has(.ui-as-popover) {
+  z-index: var(--layer-menu);
+}
 .k-vt-pop:not([data-placed], [data-inline]) {
   opacity: 0;
 }

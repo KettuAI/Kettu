@@ -988,6 +988,7 @@ export class Hosts {
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     const settings = this.settings()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
     // `general.thinkingTranslationModel` and the language, which `reachesHost` leaves.
     if (reachesHost(changed) || changed.has('general')) {
       this.agent.post({
@@ -1902,6 +1903,9 @@ export class Hosts {
         if (attention) this.remote.post({ type: 'remote-host:attention', attention })
         break
       }
+      case 'host:sound':
+        // Headless daemon hosts do not play local desktop notification sounds.
+        break
       case 'host:waiting':
         if (typeof message.sessions === 'object' && message.sessions !== null) {
           this.waiting = message.sessions

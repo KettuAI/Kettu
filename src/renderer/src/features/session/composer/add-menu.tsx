@@ -57,13 +57,9 @@ export function useAddMenu({
     // A released tab keeps its address for the pane, with no live page behind it.
     return !!page?.url && !page.tabs.find((tab) => tab.id === page.selected)?.released
   })
-  // Only a page in front draws a frame to capture; the pane shows the main session's.
+  // Only a page in front draws a frame to capture; verify this session's browser is displayed.
   const pageShown = useViewStore(
-    (s) =>
-      sessionId !== null &&
-      shownSidePane(s) === 'browser' &&
-      s.main.kind === 'session' &&
-      s.main.sessionId === sessionId,
+    (s) => sessionId !== null && shownSidePane(s, sessionId) === 'browser',
   )
   const atMost = full ? t('attachments.atMost') : undefined
   const shot = full

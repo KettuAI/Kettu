@@ -46,6 +46,25 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   'device_list',
 ])
 
+/**
+ * Tools declared directly on gateway agents (such as Antigravity) inside workflow step sessions.
+ * Keeps `report_step`, `pick_step_agents`, and `create_artifact_from_type` within the 16,800-byte
+ * declaration budget while leaving session orchestration, plan, and memory tools behind the gateway.
+ */
+export const STEP_CORE_TOOLS: ReadonlySet<string> = new Set([
+  'read_kettu_guide',
+  'list_skills',
+  'create_artifact',
+  'create_artifact_from_type',
+  'update_artifact',
+  'read_artifact',
+  'list_artifacts',
+  'browser_navigate',
+  'device_list',
+  'report_step',
+  'pick_step_agents',
+])
+
 export const GATEWAY: Tool = {
   name: GATEWAY_TOOL,
   description:
@@ -96,7 +115,8 @@ export function declared(tool: Tool): { name: string; description?: string; inpu
  * servers behind the gateway, the gateway that names them and the search.
  */
 export function gatewayList(tools: readonly Tool[], servers = false): Tool[] {
-  const core = tools.filter((tool) => CORE_TOOLS.has(tool.name))
+  const allowed = tools.some((tool) => tool.name === 'report_step') ? STEP_CORE_TOOLS : CORE_TOOLS
+  const core = tools.filter((tool) => allowed.has(tool.name))
   return servers ? [...core, GATEWAY_WITH_SERVERS, FIND] : [...core, GATEWAY]
 }
 

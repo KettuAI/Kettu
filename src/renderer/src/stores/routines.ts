@@ -65,6 +65,8 @@ interface RoutinesStore {
   receiveRun(run: RoutineRun, hostId?: string | null): void
   loadRuns(routineId: string, more?: boolean): Promise<void>
   runNow(routineId: string): Promise<RoutineRun>
+  /** Cancels an active run on the host that owns the routine. */
+  cancelRun(routineId: string, runId: string): Promise<void>
   /** Creates the routine on the host named, null being this computer. */
   create(draft: RoutineDraft, hostId?: string | null): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
@@ -266,8 +268,12 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
 
   async runNow(routineId) {
     const run = await host('routines.runNow', { routineId })
-    get().receiveRun(run)
+    get().receiveRun(run, routineHost(routineId))
     return run
+  },
+
+  async cancelRun(routineId, runId) {
+    await hostAt(routineHost(routineId), 'routines.cancelRun', { runId })
   },
 
   async create(draft, hostId = null) {
