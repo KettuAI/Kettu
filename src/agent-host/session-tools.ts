@@ -181,6 +181,8 @@ export interface SessionToolsDeps {
   carried(callerId: string, agentId: AgentId): Record<string, string | boolean>
   /** The agent's cached options, which list its models and their efforts; null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /** Whether the agent's cached options are stale due to an external config change. */
+  optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
   readOptions(agentId: AgentId): Promise<void>
   /** A session's model and effort, from memory or its stored thread. */
@@ -1925,9 +1927,13 @@ export class SessionTools {
         `No agent ${only} can be started here. list_agents without agent lists the ones that can.`,
       )
     }
-    const first = listed[0]
-    if (only !== undefined && first?.state === 'ready' && !this.deps.agentOptions(only)) {
-      await this.deps.readOptions(only).catch(() => {})
+    for (const { status, state } of listed) {
+      if (state !== 'ready') continue
+      const missing = only !== undefined && !this.deps.agentOptions(status.id)
+      const stale = !missing && ((await this.deps.optionsStale?.(status.id)) ?? false)
+      if (missing || stale) {
+        await this.deps.readOptions(status.id).catch(() => {})
+      }
     }
     const agents = await Promise.all(
       listed.map(async ({ status, state }) => {
@@ -2073,15 +2079,17 @@ export class SessionTools {
     pick: StartPick,
   ): Promise<Record<string, string | boolean>> {
     const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
-    if (!this.deps.agentOptions(agentId)) {
+    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
       try {
         await this.deps.readOptions(agentId)
       } catch (error) {
-        throw new SessionToolError(
-          'not_allowed',
-          `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
-            'Leave model and effort out, or try again.',
-        )
+        if (!this.deps.agentOptions(agentId)) {
+          throw new SessionToolError(
+            'not_allowed',
+            `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+              'Leave model and effort out, or try again.',
+          )
+        }
       }
     }
     const options = this.deps.agentOptions(agentId)
@@ -2205,7 +2213,7 @@ export class SessionTools {
     const harness = harnessOf(agentId)
     const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
     if (!isRanked(harness)) {
-      if (!this.deps.agentOptions(agentId)) {
+      if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
         await this.deps.readOptions(agentId).catch(() => {})
       }
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
@@ -3160,7 +3168,9 @@ export class SessionTools {
     const set: string[] = []
     const left: string[] = []
     if (suggests.model === undefined && suggests.effort === undefined) return { pick, set, left }
-    if (!this.deps.agentOptions(agentId)) await this.deps.readOptions(agentId).catch(() => {})
+    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+      await this.deps.readOptions(agentId).catch(() => {})
+    }
     const offer = offered(this.deps.agentOptions(agentId))
     let chosen: OfferedModel | undefined
     if (pick.model === undefined && suggests.model !== undefined) {
