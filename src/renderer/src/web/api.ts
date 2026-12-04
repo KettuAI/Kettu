@@ -727,6 +727,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       openExternal: () => unsupported('show the browser'),
       setPageSize: () => unsupported('show the browser'),
       setAnnotate: async () => false,
+      find: async () => 0,
+      stopFind: async () => {},
+      focusPage: async () => {},
+      setDevTools: async () => 'closed',
+      setDevToolsBounds: async () => {},
+      consoleErrors: async () => [],
+      clearConsoleErrors: async () => {},
       freeze: async () => null,
       capture: async () => null,
       thaw: async () => {},
@@ -746,6 +753,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onState: never,
       onOpened: never,
       onAnnotated: never,
+      onFindResult: never,
+      onConsoleErrors: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {

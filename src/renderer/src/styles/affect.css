@@ -1957,14 +1957,29 @@ li[data-row-exit='dust'] > * {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-.kp-tool--annotate[aria-pressed='true'] {
+.kp-tool--annotate[aria-pressed='true'],
+.kp-tool--browser-toggle[aria-pressed='true'] {
   background: var(--control-on-tint);
   box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--control-on) 30%, transparent);
   color: var(--control-on);
 }
-.kp-tool--annotate[aria-pressed='true']:hover {
+.kp-tool--annotate[aria-pressed='true']:hover,
+.kp-tool--browser-toggle[aria-pressed='true']:hover {
   background: color-mix(in srgb, var(--control-on) 12%, transparent);
   color: var(--control-on);
+}
+.kp-tool--browser-toggle {
+  position: relative;
+}
+.kp-tool__dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  pointer-events: none;
 }
 .kp-tool--stop,
 .kp-tool--stop:hover {
@@ -3240,6 +3255,211 @@ li[data-row-exit='dust'] > * {
   flex: 1;
   min-height: 0;
   background: var(--bg-app);
+}
+.kp-view[data-devtools-docked] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+/* Compact floating-style find bar placed above the native WebContentsView so it is never occluded. */
+.kp-bfind-wrap {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.kp-bfind {
+  position: static;
+  top: auto;
+  right: auto;
+  z-index: auto;
+  max-width: 100%;
+}
+/* Vertical split between the browser page and docked Chromium DevTools. */
+.kp-browser-split {
+  flex: 1;
+  min-height: 0;
+}
+.kp-browser-split__pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.kp-devtools-handle {
+  height: var(--hairline);
+  background: var(--border-subtle);
+}
+.kp-devtools-handle:is([data-separator='hover'], [data-separator='active']) {
+  background: var(--border-strong);
+}
+.kp-devtools {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-surface);
+}
+.kp-devtools__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.kp-devtools__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.kp-devtools__icon {
+  color: var(--text-tertiary);
+}
+.kp-devtools__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kp-devtools__errors-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.kp-devtools__errors-toggle:hover {
+  background: var(--destructive-tint-hover);
+}
+.kp-devtools__errors {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: 112px;
+  overflow-y: auto;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.kp-devtools__error-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px 4px 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--danger-tint) 45%, transparent);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.kp-devtools__error-row:last-child {
+  border-bottom: 0;
+}
+.kp-devtools__error-icon {
+  flex: none;
+  color: var(--danger);
+}
+.kp-devtools__error-main {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.kp-devtools__error-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+.kp-devtools__error-count {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.kp-devtools__error-loc {
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.kp-devtools__send {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+.kp-devtools__send:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-devtools__send[data-sent] {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--success) 35%, transparent);
+  color: var(--success);
+}
+.kp-devtools__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border-bottom-left-radius: var(--sheet-inside-radius);
+  border-bottom-right-radius: var(--sheet-inside-radius);
+  background: var(--bg-app);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-devtools__errors-toggle,
+  .kp-devtools__send {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] :is(.kp-devtools__errors-toggle, .kp-devtools__send) {
+  transition: none;
 }
 .kp-view__still {
   position: absolute;

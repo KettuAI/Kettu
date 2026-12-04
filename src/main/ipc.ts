@@ -39,8 +39,12 @@ import { parseOwnRelayInput } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import {
+  BROWSER_FIND_TEXT_MAX_CHARS,
+  isBrowserDevToolsMode,
   PANE_PAGE_SIZE_MODES,
   type BrowserBounds,
+  type BrowserDevToolsMode,
+  type BrowserFindOptions,
   type BrowserOriginDecision,
   type PanePageSizeMode,
 } from '@shared/browser'
@@ -123,7 +127,7 @@ import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
-import { isComputerOverlay, isOverlay, isPanel } from './window'
+import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -216,7 +220,12 @@ const PANEL_CHANNELS = new Set<string>([
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
-  if (isOverlay(event.sender) || isComputerOverlay(event.sender)) return false
+  if (
+    isOverlay(event.sender) ||
+    isComputerOverlay(event.sender) ||
+    isDevToolsContents(event.sender)
+  )
+    return false
   if (page === 'overlay' || page === 'computer-overlay') return false
   const panel = isPanel(event.sender) || page === 'tray'
   return !panel || PANEL_CHANNELS.has(channel)
@@ -352,6 +361,51 @@ function browserBounds(value: unknown): BrowserBounds {
     height: Math.round(height as number),
     radius: Math.round(radius as number),
   }
+}
+
+/** Validates an in-page search query passed over IPC from the renderer. */
+export function browserFindText(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    value.length > BROWSER_FIND_TEXT_MAX_CHARS ||
+    value.includes('\0')
+  ) {
+    throw new Error(
+      `A find query must be a string of at most ${BROWSER_FIND_TEXT_MAX_CHARS} characters`,
+    )
+  }
+  return value
+}
+
+/** Validates optional in-page find flags passed over IPC from the renderer. */
+export function browserFindOptions(value: unknown): BrowserFindOptions | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Find options must be an object')
+  }
+  const { forward, findNext, matchCase } = value as Record<string, unknown>
+  if (forward !== undefined && typeof forward !== 'boolean') {
+    throw new Error('Find option "forward" must be a boolean')
+  }
+  if (findNext !== undefined && typeof findNext !== 'boolean') {
+    throw new Error('Find option "findNext" must be a boolean')
+  }
+  if (matchCase !== undefined && typeof matchCase !== 'boolean') {
+    throw new Error('Find option "matchCase" must be a boolean')
+  }
+  return {
+    ...(forward !== undefined ? { forward } : {}),
+    ...(findNext !== undefined ? { findNext } : {}),
+    ...(matchCase !== undefined ? { matchCase } : {}),
+  }
+}
+
+/** Validates a built-in browser DevTools mode passed over IPC from the renderer. */
+export function browserDevToolsMode(value: unknown): BrowserDevToolsMode {
+  if (!isBrowserDevToolsMode(value)) {
+    throw new Error('A DevTools mode must be closed, docked or detached')
+  }
+  return value
 }
 
 /** A rectangle of the caller's page: four finite numbers from 0, at least a pixel in size. */
@@ -1219,6 +1273,21 @@ export function registerIpcHandlers({
     if (enabled && !browserViews.paneControl(page)) return false
     return browserViews.setAnnotate(page, enabled)
   })
+  handle('browser:find', 3, (_, id, text, options) =>
+    browserViews.findInPage(sessionId(id), browserFindText(text), browserFindOptions(options)),
+  )
+  handle('browser:stop-find', 1, (_, id) => browserViews.stopFindInPage(sessionId(id)))
+  handle('browser:focus-page', 1, (_, id) => browserViews.focusPage(sessionId(id)))
+  handle('browser:set-devtools', 2, (_, id, mode) =>
+    browserViews.setDevTools(sessionId(id), browserDevToolsMode(mode)),
+  )
+  handle('browser:devtools-bounds', 2, (_, id, bounds) =>
+    browserViews.setDevToolsBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
+  )
+  handle('browser:console-errors', 1, (_, id) => browserViews.consoleErrors(sessionId(id)))
+  handle('browser:clear-console-errors', 1, (_, id) =>
+    browserViews.clearConsoleErrors(sessionId(id)),
+  )
   handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
   handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
   handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))

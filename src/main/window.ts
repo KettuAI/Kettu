@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { BrowserWindow, nativeTheme, screen, shell, type WebContents } from 'electron'
+import { BaseWindow, BrowserWindow, nativeTheme, screen, shell, type WebContents } from 'electron'
 import type { AppCommand } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { DEFAULT_SETTINGS, type SettingsFile, type ZoomLevel } from '@shared/settings'
@@ -122,6 +122,49 @@ export function createHiddenBrowserHostWindow(): BrowserWindow {
 /** 判断窗口是否为后台内置浏览器的隐藏宿主窗口（含正在创建瞬间）。 */
 export function isHiddenBrowserHostWindow(window: BrowserWindow): boolean {
   return creatingHiddenBrowserHost || hiddenBrowserHosts.has(window)
+}
+
+// Standalone DevTools windows popped out from the built-in browser: tracked outside appWindows()
+// so main-window focus, zoom, quit-flow, and event broadcast never treat them as primary windows.
+const devtoolsWindows = new WeakSet<BaseWindow>()
+let creatingDevToolsWindow = false
+
+/** Creates a standalone window hosting popped-out built-in browser DevTools. */
+export function createDevToolsWindow(title: string): BrowserWindow {
+  creatingDevToolsWindow = true
+  try {
+    const window = new BrowserWindow({
+      title,
+      show: false,
+      width: 960,
+      height: 680,
+      minWidth: 420,
+      minHeight: 300,
+      autoHideMenuBar: true,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        focusOnNavigation: false,
+      },
+    })
+    devtoolsWindows.add(window)
+    panels.add(window)
+    return window
+  } finally {
+    creatingDevToolsWindow = false
+  }
+}
+
+/** Whether `window` is a popped-out built-in browser DevTools window (including during construction). */
+export function isDevToolsWindow(window: BaseWindow): boolean {
+  return creatingDevToolsWindow || devtoolsWindows.has(window)
+}
+
+/** Whether `contents` belongs to a popped-out built-in browser DevTools window. */
+export function isDevToolsContents(contents: WebContents): boolean {
+  const window = BrowserWindow.fromWebContents(contents)
+  return window !== null && devtoolsWindows.has(window)
 }
 
 /** Whether one of the app's own windows, not a panel or overlay, has the focus. */

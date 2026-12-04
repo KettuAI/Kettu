@@ -104,6 +104,8 @@ const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
+const onBrowserFindResult = subscribe('browser:find-result')
+const onBrowserConsoleErrors = subscribe('browser:console-errors')
 const onDeviceOpened = subscribe('devices:opened')
 const onSiteIcon = subscribe('browser:site-icon')
 const onSignInsChanged = subscribe('sign-ins:changed')
@@ -382,6 +384,13 @@ const api: KettuApi = {
     openExternal: (id) => invoke('browser:open-external', id),
     setPageSize: (id, size) => invoke('browser:page-size', id, size),
     setAnnotate: (id, enabled) => invoke('browser:set-annotate', id, enabled),
+    find: (id, text, options) => invoke('browser:find', id, text, options),
+    stopFind: (id) => invoke('browser:stop-find', id),
+    focusPage: (id) => invoke('browser:focus-page', id),
+    setDevTools: (id, mode) => invoke('browser:set-devtools', id, mode),
+    setDevToolsBounds: (id, bounds) => invoke('browser:devtools-bounds', id, bounds),
+    consoleErrors: (id) => invoke('browser:console-errors', id),
+    clearConsoleErrors: (id) => invoke('browser:clear-console-errors', id),
     freeze: (id) => invoke('browser:freeze', id),
     thaw: (id) => invoke('browser:thaw', id),
     capture: (id) => invoke('browser:capture', id),
@@ -403,6 +412,8 @@ const api: KettuApi = {
     onState: onBrowserState,
     onOpened: onBrowserOpened,
     onAnnotated: onBrowserAnnotated,
+    onFindResult: onBrowserFindResult,
+    onConsoleErrors: onBrowserConsoleErrors,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),

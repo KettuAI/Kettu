@@ -199,9 +199,11 @@ import {
   applyZoom,
   appWindows,
   configureWindows,
+  createDevToolsWindow,
   createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isDevToolsWindow,
   isHiddenBrowserHostWindow,
   isOverlayWindow,
   showMainWindow,
@@ -517,6 +519,9 @@ async function start(): Promise<void> {
       else siteIcons.visited(pageUrl)
     },
     annotated: (event) => broadcast('browser:annotated', event),
+    findResult: (result) => broadcast('browser:find-result', result),
+    consoleErrors: (event) => broadcast('browser:console-errors', event),
+    createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
   browserTools = new BrowserTools({
@@ -1700,6 +1705,8 @@ async function start(): Promise<void> {
       const focused = webContents.getFocusedWebContents()
       return !!focused && browserViews.owns(focused)
     },
+    toggleBrowserDevTools: () =>
+      browserViews.toggleFocusedDevTools(webContents.getFocusedWebContents()),
     zoom: (step: ZoomStep) => {
       settings.update({ appearance: { zoom: stepZoom(settings.get().appearance.zoom, step) } })
     },
@@ -1882,7 +1889,8 @@ async function start(): Promise<void> {
     if (
       window.webContents.isOffscreen() ||
       isOverlayWindow(window) ||
-      isHiddenBrowserHostWindow(window)
+      isHiddenBrowserHostWindow(window) ||
+      isDevToolsWindow(window)
     ) {
       return
     }

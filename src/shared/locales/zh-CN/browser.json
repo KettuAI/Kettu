@@ -135,6 +135,32 @@
     "disabledNoPage": "标注 · 请先打开可标注的网页",
     "disabledAgent": "标注 · 请先从 {{agent}} 接管页面"
   },
+  "find": {
+    "toggle": "页内查找",
+    "label": "页内查找",
+    "placeholder": "在页面中查找…",
+    "noResults": "无结果",
+    "matchCase": "区分大小写",
+    "previous": "上一处",
+    "next": "下一处",
+    "close": "关闭查找"
+  },
+  "devtools": {
+    "title": "DevTools",
+    "toggle": "DevTools 调试",
+    "open": "打开 DevTools",
+    "close": "关闭 DevTools",
+    "popOut": "弹出独立 DevTools 窗口",
+    "detachedTooltip": "DevTools 已在独立窗口打开 · 点击关闭",
+    "errorsCount_one": "{{count}} 条报错",
+    "errorsCount_other": "{{count}} 条报错",
+    "showErrors": "展开 Console 报错",
+    "hideErrors": "收起 Console 报错",
+    "clearErrors": "清空报错",
+    "sendToAgent": "发给 Agent",
+    "sentToAgent": "已带入输入框",
+    "noActiveSession": "请先打开可用会话再发送报错。"
+  },
   "viewport": {
     "size": "{{width}} × {{height}}",
     "scaled": "{{width}} × {{height}} · {{percent}}%",
