@@ -31,6 +31,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import { isOutOfCredit } from '../out-of-credit'
+import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
@@ -1082,6 +1083,34 @@ describe("agy's full access", () => {
           : ['default', 'accept-edits', 'auto', 'plan'],
       )
       if (listed) expect(mode.choices!.at(-1)!.name).toBe('Full access')
+      connection.close()
+    }
+  })
+
+  it('localizes all 5 Antigravity mode names and descriptions when host locale is zh-CN', async () => {
+    setLocale('zh-CN')
+    const { connection } = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    try {
+      await connection.initialize('1.0.0')
+      const { config } = await connection.newSession('/repo')
+      const mode = config.find((option) => option.id === 'mode')!
+      expect(mode.choices).toEqual([
+        { value: 'default', name: '默认', description: '改动和命令先问' },
+        { value: 'accept-edits', name: '接受编辑', description: '工作区里的文件改动不问' },
+        {
+          value: 'auto',
+          name: '自动',
+          description: '常规改动、安全命令与可逆工具自动放行，删除核心文件等敏感操作先问',
+        },
+        { value: 'plan', name: '计划', description: '先仔细计划再动手' },
+        {
+          value: FULL,
+          name: '完全访问',
+          description: '什么都不问。两轮之间、它在跑的命令结束后生效，会重启 agy',
+        },
+      ])
+    } finally {
+      setLocale('en')
       connection.close()
     }
   })
