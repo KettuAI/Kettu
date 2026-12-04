@@ -772,7 +772,23 @@
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
-    "count": "{{step}}/{{total}}"
+    "count": "{{step}}/{{total}}",
+    "metaRunning": "In progress {{step}}/{{total}}",
+    "metaDone": "Done {{done}}/{{total}}",
+    "metaProgress": "{{done}}/{{total}}",
+    "jumpHint": "Click step to open sub-session",
+    "subagentCount_one": "{{count}} sub-session",
+    "subagentCount_other": "{{count}} sub-sessions",
+    "openSubagent": "Open sub-session {{title}}",
+    "toggleSubagents": "Toggle {{count}} sub-sessions for {{step}}",
+    "mainSessionHint": "Handled in main session",
+    "subagentStatus": {
+      "running": "Running",
+      "waiting": "Needs approval",
+      "background": "Background",
+      "failed": "Failed",
+      "done": "Done"
+    }
   },
   "userActions": {
     "steered": "Steered",

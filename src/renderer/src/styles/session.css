@@ -2845,25 +2845,222 @@
 .ks-plan-ring [data-status='in_progress'] {
   stroke: var(--thread-fox);
 }
-/* The card's inline-size containment would size the popover to nothing; drop it so the popover
-   hugs its steps. The time column exists only while some step shows a time, at a fixed width so a
-   ticking clock never resizes the popover. */
-.ks-plan-pop .ui-stc {
-  width: auto;
-  max-width: none;
-  container-type: normal;
+.ks-plan-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
 }
-.ks-plan-pop .ui-stc__plan:not(:has(.ui-stc__step-time:not(:empty))) .ui-stc__step-time {
-  display: none;
+.ks-plan-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--text-primary);
 }
-.ks-plan-pop .ui-stc__step-time {
-  min-width: 6ch;
-  text-align: end;
+.ks-plan-pop__meta {
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
 }
-.ks-plan-pop .ui-stc__card {
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
+.ks-plan-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(420px, 65vh);
+  padding: 6px;
+  margin: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.ks-plan-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-plan-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-step[data-clickable] {
+  cursor: pointer;
+}
+.ks-plan-step[data-clickable]:hover,
+.ks-plan-step[data-clickable]:focus-visible {
+  background: var(--bg-hover);
+}
+.ks-plan-step[data-clickable]:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-plan-step[data-status='pending'] {
+  color: var(--text-tertiary);
+}
+.ks-plan-step__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+}
+.ks-plan-step__icon[data-status='completed'] {
+  color: var(--success);
+}
+.ks-plan-step__icon[data-status='pending'] {
+  opacity: 0.6;
+}
+.ks-plan-step__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-step[data-status='in_progress'] .ks-plan-step__title {
+  font-weight: 500;
+}
+.ks-plan-step__time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-plan-subchip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 164px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subchip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-subchip__chevron {
+  display: inline-flex;
+  flex: none;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subchip[data-expanded] .ks-plan-subchip__chevron {
+  transform: rotate(180deg);
+}
+.ks-plan-step[data-clickable]:hover .ks-plan-subchip,
+.ks-plan-step[data-clickable]:focus-visible .ks-plan-subchip {
+  border-color: transparent;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-plan-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 8px 4px 16px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-default);
+}
+.ks-plan-subrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subrow:hover,
+.ks-plan-subrow:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-plan-subrow:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-plan-subrow__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+}
+.ks-plan-subrow__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-subrow__agent {
+  color: var(--text-tertiary);
+}
+.ks-plan-subrow__state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-plan-subrow__state[data-tone='waiting'] {
+  color: var(--attention);
+}
+.ks-plan-subrow__state[data-tone='failed'] {
+  color: var(--danger);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-plan-step,
+  .ks-plan-subchip,
+  .ks-plan-subchip__chevron,
+  .ks-plan-subrow {
+    transition: none;
+  }
 }
 /* App Shell's buttons inherit their color, which outranks a color utility. */
 .ks-crumb {

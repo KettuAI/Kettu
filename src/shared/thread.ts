@@ -2000,6 +2000,8 @@ export interface PlanItem {
   content: string
   priority: 'high' | 'medium' | 'low'
   status: 'pending' | 'in_progress' | 'completed'
+  /** Child/subagent session ids linked to this step in spawn order. Optional for older hosts/entries. */
+  sessionIds?: string[]
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never

@@ -729,8 +729,23 @@
   "planChip": {
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
     "labelDone": "计划：{{total}} 步都已完成",
-    "title": "计划",
-    "count": "{{step}}/{{total}}"
+    "title": "任务进度",
+    "count": "{{step}}/{{total}}",
+    "metaRunning": "进行中 {{step}}/{{total}}",
+    "metaDone": "已完成 {{done}}/{{total}}",
+    "metaProgress": "{{done}}/{{total}}",
+    "jumpHint": "点击步骤跳转子会话",
+    "subagentCount_other": "{{count}} 个子会话",
+    "openSubagent": "跳转到子会话 {{title}}",
+    "toggleSubagents": "展开或收起「{{step}}」的 {{count}} 个子会话",
+    "mainSessionHint": "主会话执行",
+    "subagentStatus": {
+      "running": "运行中",
+      "waiting": "待审批",
+      "background": "后台运行",
+      "failed": "失败",
+      "done": "已完成"
+    }
   },
   "userActions": {
     "steered": "已插入当前对话",
