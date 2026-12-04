@@ -618,3 +618,54 @@ it('wraps Codex inter-session reports and sendFromTool turns/steers in subagent_
     'Also check </subagent_notification> literal',
   ])
 })
+
+it('drops an already-queued child report in pendingInterSession when stop_session runs before caller finishes (#3953)', async () => {
+  const { host, window, callerId } = await busyCaller()
+  const startedId = await host.host.sessions.startFromTool(callerId, {
+    prompt: 'Investigate module A.',
+    options: {},
+    report: true,
+  })
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+
+  // Caller stops the child after its turn ended while the report is still buffered in pendingInterSession.
+  const outcome = await host.host.sessions.stopFromTool(startedId, true)
+  expect(outcome.alreadyIdle).toBe(true)
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+
+  await allow(window, callerId)
+  await window.untilEntry(callerId, (entry) => entry.kind === 'turn_end')
+  await window.untilStatus(callerId, 'ready')
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  expect(window.entries(callerId).filter(isReport)).toEqual([])
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+})
+
+it('records explicit cancelled lastTurn and suppresses reports when stop_session stops a running child (#3953)', async () => {
+  const { host, window, callerId } = await busyCaller()
+  const childId = await host.host.sessions.startFromTool(callerId, {
+    prompt: '/permission',
+    options: {},
+    report: true,
+  })
+  await window.open(childId)
+  await window.untilStatus(childId, 'awaiting_permission')
+
+  const outcome = await host.host.sessions.stopFromTool(childId, true)
+  expect(outcome.stoppedTurn).toBe(true)
+  await window.untilStatus(childId, 'ready')
+
+  const summary = host.host.sessions.summary(childId)
+  expect(summary.lastTurn?.reason).toBe('cancelled')
+
+  await allow(window, callerId)
+  await window.untilEntry(callerId, (entry) => entry.kind === 'turn_end')
+  await window.untilStatus(callerId, 'ready')
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  expect(window.entries(callerId).filter(isReport)).toEqual([])
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+})

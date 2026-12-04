@@ -437,6 +437,7 @@ export async function readRemoteBotSessionState(params: {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn),
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),

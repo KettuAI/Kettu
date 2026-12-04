@@ -421,4 +421,61 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
     expect(reportCard.outcome).toBe('completed')
     expect(reportCard.targetSessionId).toBe(dispatched.summary.id)
   })
+
+  it('settles a stopped remote child session without delivering a late completion report (#3953)', async () => {
+    const { hostA, hostB, portA, portB } = await setupTwoHosts()
+
+    const originA = await portA.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: hostA.project,
+    })
+    await portA.open(originA.id)
+    await portA.untilStatus(originA.id, 'ready')
+
+    // Start a remote child held on a permission card so it stays running until stop_session.
+    const startedRes = await callSessionMcpTool(hostA, originA.id, hostA.project, 'start_session', {
+      host: REMOTE_HOST_ID,
+      project: hostB.project,
+      prompt: '/permission',
+      title: 'Remote read-only probe',
+      report: true,
+    })
+    expect(startedRes.isError).toBeUndefined()
+    const remoteChildId = (startedRes.structuredContent as { id: string }).id
+
+    await portB.open(remoteChildId)
+    await portB.untilStatus(remoteChildId, 'awaiting_permission')
+
+    // Origin calls stop_session on the running remote child.
+    const stoppedRes = await callSessionMcpTool(hostA, originA.id, hostA.project, 'stop_session', {
+      host: REMOTE_HOST_ID,
+      id: remoteChildId,
+    })
+    expect(stoppedRes.isError).toBeUndefined()
+    await portB.untilStatus(remoteChildId, 'ready')
+
+    // Remote child summary carries explicit cancelled terminal state.
+    const remoteSummary = hostB.host.sessions.summary(remoteChildId)
+    expect(remoteSummary.lastTurn?.reason).toBe('cancelled')
+
+    // Delegation card settles to stopped, and NO completion/stopped report wakes the origin session.
+    const reportCard = await waitFor(async () => {
+      const entries = await snapshotEntries(portA, originA.id)
+      return entries.find(
+        (e): e is RemoteDelegationEntry =>
+          e.kind === 'remote_delegation' &&
+          e.targetSessionId === remoteChildId &&
+          e.phase === 'report',
+      )
+    })
+    expect(reportCard.outcome).toBe('stopped')
+
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    const originEntries = await snapshotEntries(portA, originA.id)
+    const wakeReports = originEntries.filter(
+      (e): e is UserEntry =>
+        e.kind === 'user' && e.from?.sessionId === remoteChildId && e.from?.ended !== undefined,
+    )
+    expect(wakeReports).toEqual([])
+  })
 })

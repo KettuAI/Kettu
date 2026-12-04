@@ -1992,6 +1992,11 @@ export class AgentHost {
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
+        beginStop: (params) => this.bots.beginSessionStop(params),
+        finishStop: (params) => this.bots.finishSessionStop(params),
+        cancelStop: (stopId) => this.bots.cancelSessionStop(stopId),
+        dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
+          this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
         started: (callerId) => this.sessions.startedBy(callerId),
         usages: (sessionIds) => this.sessions.usages(sessionIds),
         limits: () => this.settings.startedSessions,
@@ -2730,6 +2735,7 @@ export class AgentHost {
             origin: summary.origin,
             workPending: summary.workPending === true,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
             interrupted: summary.interrupted ?? null,
           })
           this.syncBotWorking()
@@ -2907,6 +2913,8 @@ export class AgentHost {
         },
         deliverReport: (sessionId, text, from) =>
           this.sessions.deliverBotReport(sessionId, text, from),
+        dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
+          this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
         deleteBotSessions: async (botId) => {
           const deleted = await this.sessions.deleteBotSessions(botId)
           for (const sessionId of deleted) {
@@ -2953,6 +2961,7 @@ export class AgentHost {
             permissionCount: summary.permissionCount,
             error: lastTurnError(summary.lastTurn),
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
             workPending: summary.workPending === true,
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
@@ -7045,8 +7054,30 @@ export class AgentHost {
         sessions.sendFromTool(sessionId, text, from, now === true),
       'sessions.botSend': ({ sessionId, text, from }) =>
         sessions.sendFromBot(sessionId, text, from),
-      'sessions.toolStop': ({ sessionId, cascade }) =>
-        sessions.stopFromTool(sessionId, cascade !== false),
+      'sessions.toolStop': async ({ sessionId, cascade }) => {
+        const effectiveCascade = cascade !== false
+        const stopId = this.bots.beginSessionStop({
+          callerSessionId: '',
+          targetHostId: null,
+          sessionId,
+          cascade: effectiveCascade,
+        })
+        let outcome
+        try {
+          outcome = await sessions.stopFromTool(sessionId, effectiveCascade)
+        } catch (error) {
+          this.bots.cancelSessionStop(stopId)
+          throw error
+        }
+        await this.bots.finishSessionStop({
+          stopId,
+          callerSessionId: '',
+          targetHostId: null,
+          sessionIds: [sessionId, ...outcome.stoppedSessions.map((item) => item.id)],
+          cascade: effectiveCascade,
+        })
+        return outcome
+      },
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
         sessions.archive(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
