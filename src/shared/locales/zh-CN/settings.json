@@ -2171,6 +2171,10 @@
       "name": "名字",
       "nameDescription": "{{name}} 的设备列表里显示这个名字。",
       "nameOffline": "{{name}} 的设备列表里显示这个名字，它在线时才能改。",
+      "pairDevice": {
+        "name": "连接手机或其他设备",
+        "description": "直接在这台电脑上展示 {{name}} 的二维码或配对链接，用手机扫码即可连接。"
+      },
       "settings": {
         "name": "{{name}} 的设置",
         "description": "智能体、Harness、用量、终端、远程访问这些属于 {{name}}，在设置左边的“电脑的设置”里选它；只有主人能改。",
@@ -2317,10 +2321,11 @@
         "title": "连接 {{name}}",
         "connecting": "正在连接…",
         "waiting": "等待 {{name}}…",
-        "intro": "稍后这里和 {{name}}（或已配对的手机）上会显示同一个验证码。",
-        "check": "确认 {{name}} 或已配对的手机上显示的是同一个验证码。",
+        "intro": "稍后这里和 {{name}}（或已配对的手机、桌面端）上会显示同一个验证码。",
+        "check": "确认 {{name}} 或已配对的手机、桌面端上显示的是同一个验证码。",
         "differs": "不一致就取消：可能是别的电脑在应答。",
-        "matched": "验证码一致。请在 {{name}} 或已配对的手机上批准连接这台电脑。",
+        "matched": "验证码一致。请在 {{name}} 或已配对的手机、桌面端上批准连接这台电脑。",
+        "daemonHint": "如果是无桌面服务器且尚未配对其他设备，请在服务器终端运行 kettu requests 核对验证码，再运行 kettu requests add。",
         "match": "验证码一致"
       },
       "failed": {
@@ -2337,9 +2342,9 @@
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
         "intro": "稍后这里和每台电脑上会显示一个验证码。",
-        "check": "确认每台电脑，或已配对的手机上显示的是这个验证码。",
+        "check": "确认每台电脑，或已配对的手机、桌面端上显示的是这个验证码。",
         "each": "或逐台核对",
-        "matched": "验证码一致。请在每台电脑或已配对的手机上批准连接这台电脑。",
+        "matched": "验证码一致。请在每台电脑或已配对的手机、桌面端上批准连接这台电脑。",
         "added_other": "已连接 {{count}} 台电脑",
         "partial": "已连接 {{count}} 台中的 {{added}} 台电脑",
         "none": "没有添加任何电脑",
@@ -2413,10 +2418,14 @@
       "noteGeneric": "远程访问设置、设备配对和设备管理只能在那台电脑上更改。",
       "noteDaemon": "远程访问设置、设备配对和设备管理只能在 {{host}} 上操作（例如运行 kettu pair）。",
       "noteDaemonGeneric": "远程访问设置、设备配对和设备管理只能在该主机上操作（例如运行 kettu pair）。",
+      "noteDaemonPairable": "你可以直接在这里为 {{host}} 添加新设备；其他远程访问设置和移除其他设备仍需在 {{host}} 上操作。",
+      "noteDaemonPairableGeneric": "你可以直接在这里为该服务器添加新设备；其他远程访问设置和移除其他设备仍需在该主机上操作。",
       "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
       "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
+      "devicesNoteDaemonPairable": "你可以直接在这里为 {{host}} 配对新设备；要移除其他设备，请在 {{host}} 上使用 kettu 命令行。",
+      "devicesNoteDaemonPairableGeneric": "你可以直接在这里为该服务器配对新设备；要移除其他设备，请在该主机上使用 kettu 命令行。",
       "emptyHint": "请在 {{host}} 上配对新设备。",
       "emptyHintGeneric": "请在那台电脑上配对新设备。",
       "emptyHintDaemon": "在 {{host}} 上运行 kettu pair 来添加设备。",
@@ -2542,6 +2551,7 @@
     },
     "pair": {
       "title": "添加设备",
+      "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫这个码。",
       "otherComputer": "在另一台电脑上，打开 设置 › 电脑 › 添加电脑 并粘贴链接。",
       "target": "打开方式",
@@ -2588,7 +2598,9 @@
       },
       "confirm": {
         "title": "要添加这台设备吗？",
+        "titleFor": "要将这台设备添加到 {{host}} 吗？",
         "body": "确认它是你手里刚扫码的那台再添加；别人拍下这个码，没有你在这里点添加也连不上。拒绝后这个码就作废。",
+        "bodyFor": "确认它是刚使用这个码的那台设备后再添加到 {{host}}；别人拍下这个码，没有你在这里点添加也连不上。拒绝后这个码就作废。",
         "justNow": "刚用这个码连上",
         "again": "添加过，刚用这个码重新连上",
         "name": "名字",
@@ -2860,7 +2872,7 @@
       "title": "要添加这台设备吗？",
       "body": "{{name}} 想连接这台电脑。它登录着你的 Kettu 账号，只有是你自己在设置它时才添加。",
       "known": "添加过",
-      "check": "确认另一台电脑上显示的是同一个验证码。",
+      "check": "确认 {{name}} 上显示的是同一个验证码。",
       "reject": "不添加",
       "waiting": "等 {{name}} 确认验证码…",
       "ended": {

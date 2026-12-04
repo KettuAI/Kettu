@@ -206,9 +206,14 @@ export function PairFlow({
 
 function PairHeader() {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
   const onHost = useHostContext()
+  const title =
+    hostId !== null && onHost.host
+      ? t('remote.pair.titleFor', { host: onHost.host })
+      : t('remote.pair.title')
   return (
-    <SettingsDialogHeader title={t('remote.pair.title')}>
+    <SettingsDialogHeader title={title}>
       {t('remote.pair.description', onHost)}
     </SettingsDialogHeader>
   )
@@ -394,6 +399,8 @@ export function Confirm({
   ref?: Ref<ConfirmHandle>
 }) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const onHost = useHostContext()
   const { device } = pairing
   const [name, setName] = useState(device.name)
   const [answered, setAnswered] = useState(false)
@@ -415,11 +422,17 @@ export function Confirm({
   ]
     .filter(Boolean)
     .join(' · ')
+  const title =
+    hostId !== null && onHost.host
+      ? t('remote.pair.confirm.titleFor', { host: onHost.host })
+      : t('remote.pair.confirm.title')
+  const body =
+    hostId !== null && onHost.host
+      ? t('remote.pair.confirm.bodyFor', { host: onHost.host })
+      : t('remote.pair.confirm.body')
   return (
     <form className="contents" onSubmit={submit}>
-      <SettingsDialogHeader title={t('remote.pair.confirm.title')}>
-        {t('remote.pair.confirm.body')}
-      </SettingsDialogHeader>
+      <SettingsDialogHeader title={title}>{body}</SettingsDialogHeader>
       <SettingsDialogBody>
         <div className="k-inset kettu-sd__row">
           <DeviceTile large icon={<DeviceIcon device={device} />} />

@@ -417,6 +417,7 @@ export function AccountPairFlow({
     )
   }
 
+  const isHeadless = host.kind === 'daemon' || host.platform === 'linux'
   const failure = step.kind === 'failed' ? step.reason : null
   const code = step.kind === 'compare' ? step.code : null
   const matched = step.kind === 'compare' && step.matched
@@ -448,11 +449,19 @@ export function AccountPairFlow({
               {step.kind === 'connecting' ? (
                 <p>{t('hosts.account.pair.intro', { name })}</p>
               ) : matched ? (
-                <p>{t('hosts.account.pair.matched', { name })}</p>
+                <>
+                  <p>{t('hosts.account.pair.matched', { name })}</p>
+                  {isHeadless && (
+                    <p className="kettu-sd__hint">{t('hosts.account.pair.daemonHint')}</p>
+                  )}
+                </>
               ) : (
                 <>
                   <p>{t('hosts.account.pair.check', { name })}</p>
                   <p className="kettu-sd__hint">{t('hosts.account.pair.differs')}</p>
+                  {isHeadless && (
+                    <p className="kettu-sd__hint">{t('hosts.account.pair.daemonHint')}</p>
+                  )}
                 </>
               )}
             </div>
@@ -654,6 +663,7 @@ export function AccountPairAllFlow({
     else onDone(null)
   }
 
+  const hasHeadless = hosts.some((host) => host.kind === 'daemon' || host.platform === 'linux')
   const added = batch.filter((entry) => entry.step.kind === 'added').length
   const status = batch.some((entry) => entry.step.kind === 'connecting')
     ? t('hosts.account.pair.connecting')
@@ -683,6 +693,9 @@ export function AccountPairAllFlow({
                     ? t('hosts.account.pairAll.matched')
                     : t('hosts.account.pairAll.check')}
               </p>
+              {shownCode !== null && hasHeadless && (
+                <p className="kettu-sd__hint">{t('hosts.account.pair.daemonHint')}</p>
+              )}
             </div>
           </>
         )}
