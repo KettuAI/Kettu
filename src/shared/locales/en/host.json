@@ -64,6 +64,11 @@
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "untitled": "Untitled session",
+    "title": {
+      "noContent": "This session has no conversation content to title yet",
+      "noAgent": "No agent is available to generate a session title; configure a lightweight model in Settings",
+      "failed": "{{agent}} could not regenerate the session title: {{reason}}"
+    },
     "subagent": {
       "noPrompt": "A subagent session takes its instructions from its parent",
       "noRetry": "A subagent session cannot be retried on its own; retry from its parent session",
@@ -1821,7 +1826,8 @@
     "noAnswer": "no answer within {{seconds}} s",
     "noCommitMessage": "its reply held no commit message",
     "noPullRequestDraft": "its reply held no pull request title",
-    "noTranslation": "its reply held no translation"
+    "noTranslation": "its reply held no translation",
+    "noTitle": "its reply held no title"
   },
   "threadDb": {
     "notOpen": "The thread database is not open",

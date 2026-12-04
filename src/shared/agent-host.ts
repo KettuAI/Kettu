@@ -2651,6 +2651,12 @@ export interface HostContract {
   }
   // title null: back to the agent's title.
   'sessions.rename': { params: { sessionId: string; title: string | null }; result: void }
+  // Regenerates the session's title with the configured lightweight model from its conversation
+  // context in `language` (or the host's UI language when omitted), overriding any previous title.
+  'sessions.regenerateTitle': {
+    params: { sessionId: string; language?: string }
+    result: { title: string }
+  }
   'sessions.close': { params: { sessionId: string }; result: void }
   'sessions.pin': { params: { sessionId: string; pinned: boolean }; result: void }
   /**
@@ -3534,6 +3540,7 @@ export const HOST_METHODS = [
   'sessions.mcpServers',
   'sessions.mcpServer',
   'sessions.rename',
+  'sessions.regenerateTitle',
   'sessions.close',
   'sessions.pin',
   'sessions.archive',

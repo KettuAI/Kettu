@@ -2776,6 +2776,348 @@ describe('agent-given session titles', () => {
     await defaultSessions.flush()
   })
 
+  it('manually regenerates session title from evolved multi-turn context, respects constraints & UI language, and protects against upstream overwrites (#3827)', async () => {
+    const constraint = '始终简体中文，12 字以内'
+    let turn = 0
+    const antigravity = titleAgent({
+      ownTitles: 'sent',
+      hiddenSessions: false,
+      onPrompt: (_id, target) => {
+        turn++
+        if (turn === 1) {
+          target.apply({
+            patches: [
+              { op: 'session.update', changes: { title: 'Casual Hello' } },
+              {
+                op: 'entry.add',
+                entry: {
+                  id: 'a-1',
+                  kind: 'agent',
+                  at: 10,
+                  markdown: 'Hi! How can I help today?',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [{ kind: 'title', title: 'Casual Hello' }],
+          })
+        } else {
+          target.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  id: 'a-2',
+                  kind: 'agent',
+                  at: 20,
+                  markdown: 'Fixed the SQLite WAL checkpoint contention in the worker.',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+      },
+    })
+    const pi = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      writtenTitle: '修复 SQLite WAL 锁竞争',
+    })
+    const agents = {
+      ...antigravity.agents,
+      has: (id: AgentId) => id === 'antigravity' || id === 'pi',
+      isDisabled: () => false,
+      name: (id: AgentId) => (id === 'pi' ? 'Pi' : 'Antigravity'),
+      runtime: (id: AgentId) => (id === 'pi' ? pi.agents.runtime() : antigravity.agents.runtime()),
+      ensureReady: async (id: AgentId) =>
+        id === 'pi' ? await pi.agents.ensureReady() : await antigravity.agents.ensureReady(),
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: {
+          // Even when automatic title generation for new sessions is off, manual regeneration runs.
+          sessionTitles: false,
+          localizeUpstreamTitles: false,
+          locale: 'en',
+          lightModel: { mode: 'pinned', agentId: 'pi', model: 'magpie/GPT-6-Luna' },
+          sessionTitleConstraints: constraint,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Hey there' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    await sessions.prompt(created.id, [
+      { type: 'text', text: 'Actually help me fix SQLite WAL checkpoint lock contention.' },
+    ])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(sessions.summary(created.id).title).toBe('Casual Hello')
+
+    const entriesBefore = (await sessions.snapshot(created.id)).entries.length
+    const regenerated = await sessions.regenerateTitle(created.id, 'zh-CN')
+    expect(regenerated).toEqual({ title: '修复 SQLite WAL 锁竞争' })
+    expect(sessions.summary(created.id).title).toBe('修复 SQLite WAL 锁竞争')
+    // Must not insert any messages into the main conversation thread.
+    expect((await sessions.snapshot(created.id)).entries.length).toBe(entriesBefore)
+    expect(antigravity.collect).not.toHaveBeenCalled()
+    expect(pi.collect).toHaveBeenCalledTimes(1)
+
+    const lightPrompt = pi.collect.mock.calls[0]![1] as string
+    expect(lightPrompt).toContain('SQLite WAL checkpoint lock contention')
+    expect(lightPrompt).toContain('Fixed the SQLite WAL checkpoint contention')
+    expect(lightPrompt).toContain('Simplified Chinese (BCP 47 tag zh-CN)')
+    expect(lightPrompt).toContain(JSON.stringify(constraint))
+
+    // Subsequent upstream title update must not overwrite the regenerated title.
+    antigravity.targets.get('acp-1')!.apply({
+      patches: [{ op: 'session.update', changes: { title: 'Late Upstream English Title' } }],
+      effects: [{ kind: 'title', title: 'Late Upstream English Title' }],
+    })
+    expect(sessions.summary(created.id).title).toBe('修复 SQLite WAL 锁竞争')
+
+    await sessions.flush()
+    const saved = (await index())?.sessions.find((record) => record.id === created.id)
+    expect(saved?.title).toBe('修复 SQLite WAL 锁竞争')
+    expect(saved?.titleSource).toBe('written')
+    expect(saved?.customTitle).toBeUndefined()
+
+    // Works on closed/unloaded sessions too (without opening the main agent) and persists.
+    const reloadedPi = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      writtenTitle: 'Fix SQLite WAL contention',
+    })
+    const reloaded = manager(
+      {},
+      {
+        agents: {
+          ...antigravity.agents,
+          has: (id: AgentId) => id === 'antigravity' || id === 'pi',
+          isDisabled: () => false,
+          name: (id: AgentId) => (id === 'pi' ? 'Pi' : 'Antigravity'),
+          runtime: (id: AgentId) =>
+            id === 'pi' ? reloadedPi.agents.runtime() : antigravity.agents.runtime(),
+          ensureReady: async (id: AgentId) =>
+            id === 'pi'
+              ? await reloadedPi.agents.ensureReady()
+              : await antigravity.agents.ensureReady(),
+        },
+        settings: {
+          sessionTitles: false,
+          locale: 'en',
+          lightModel: { mode: 'pinned', agentId: 'pi', model: 'magpie/GPT-6-Luna' },
+        },
+      },
+    )
+    await reloaded.sessions.load()
+    const closedResult = await reloaded.sessions.regenerateTitle(created.id, 'en')
+    expect(closedResult).toEqual({ title: 'Fix SQLite WAL contention' })
+    expect(reloaded.sessions.summary(created.id).title).toBe('Fix SQLite WAL contention')
+    expect(reloadedPi.collect).toHaveBeenCalledTimes(1)
+    await reloaded.sessions.flush()
+    const resaved = (await index())?.sessions.find((record) => record.id === created.id)
+    expect(resaved?.title).toBe('Fix SQLite WAL contention')
+    expect(resaved?.titleSource).toBe('written')
+  })
+
+  it('enforces customTitle vs AI regeneration priority and guards concurrent manual renames (#3827)', async () => {
+    let releaseRegen!: (title: string) => void
+    let callCount = 0
+    const writer = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      holdWrite: () => {
+        callCount++
+        if (callCount === 1) return Promise.resolve('AI 首次重命名')
+        return new Promise<string>((resolve) => {
+          releaseRegen = resolve
+        })
+      },
+    })
+    const { sessions } = manager(
+      {},
+      {
+        agents: writer.agents,
+        settings: {
+          ...titleSettings,
+          sessionTitles: false,
+          locale: 'zh-CN',
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Refactor payment retry backoff policy' }],
+    })
+    // User sets a manual customTitle first.
+    sessions.rename(created.id, '旧手动标题')
+    expect(sessions.summary(created.id).title).toBe('旧手动标题')
+
+    // Explicit AI regeneration clears the earlier customTitle and takes precedence.
+    const first = await sessions.regenerateTitle(created.id, 'zh-CN')
+    expect(first).toEqual({ title: 'AI 首次重命名' })
+    expect(sessions.summary(created.id).title).toBe('AI 首次重命名')
+
+    // A later manual rename overrides the AI title; clearing customTitle restores the AI title.
+    sessions.rename(created.id, '新的手动标题')
+    expect(sessions.summary(created.id).title).toBe('新的手动标题')
+    sessions.rename(created.id, null)
+    expect(sessions.summary(created.id).title).toBe('AI 首次重命名')
+
+    // A concurrent manual rename while regeneration is in flight must not be overwritten.
+    const inFlight = sessions.regenerateTitle(created.id, 'zh-CN')
+    const duplicate = sessions.regenerateTitle(created.id, 'zh-CN')
+    expect(duplicate).toBe(inFlight)
+    await vi.waitFor(() => expect(writer.collect).toHaveBeenCalledTimes(2))
+
+    sessions.rename(created.id, '飞行中手动覆盖')
+    releaseRegen('过期的 AI 标题')
+    const settled = await inFlight
+    expect(settled).toEqual({ title: '飞行中手动覆盖' })
+    expect(sessions.summary(created.id).title).toBe('飞行中手动覆盖')
+    await sessions.flush()
+  })
+
+  it('preserves original title on lightweight model failures, missing models, and empty sessions, and falls back across hidden-capable agents (#3827)', async () => {
+    // 1. Pinned lightweight model unavailable -> clear error and original title kept.
+    const unavailable = titleAgent({ ownTitles: null, hiddenSessions: true })
+    const { sessions: noAgentSessions } = manager(
+      {},
+      {
+        agents: {
+          ...unavailable.agents,
+          has: (id: AgentId) => id === 'codex',
+          isDisabled: (id: AgentId) => id === 'pi',
+        },
+        settings: {
+          ...titleSettings,
+          sessionTitles: false,
+          lightModel: { mode: 'pinned', agentId: 'pi', model: 'magpie/GPT-6-Luna' },
+        },
+      },
+    )
+    await noAgentSessions.load()
+    const s1 = await noAgentSessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Keep original title on missing light model' }],
+    })
+    noAgentSessions.rename(s1.id, '保留原标题')
+    await expect(noAgentSessions.regenerateTitle(s1.id, 'zh-CN')).rejects.toThrow(
+      /No agent is available to generate a session title/,
+    )
+    expect(noAgentSessions.summary(s1.id).title).toBe('保留原标题')
+    await noAgentSessions.flush()
+
+    // 2. Lightweight model runtime failure -> keeps original title and surfaces error.
+    const failing = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      holdWrite: () => Promise.reject(new Error('model timed out')),
+    })
+    const { sessions: failSessions } = manager(
+      {},
+      {
+        agents: failing.agents,
+        settings: { ...titleSettings, sessionTitles: false },
+      },
+    )
+    await failSessions.load()
+    const s2 = await failSessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Keep original title on timeout' }],
+    })
+    await expect(failSessions.regenerateTitle(s2.id, 'en')).rejects.toThrow(/model timed out/)
+    expect(failSessions.summary(s2.id).title).toBe('Keep original title on timeout')
+    await failSessions.flush()
+
+    // 3. Empty session with no messages or existing title -> clear conflict error.
+    const emptyAgent = titleAgent({ ownTitles: null, hiddenSessions: true })
+    const { sessions: emptySessions } = manager(
+      {},
+      {
+        agents: emptyAgent.agents,
+        settings: { ...titleSettings, sessionTitles: false },
+      },
+    )
+    await emptySessions.load()
+    const s3 = await emptySessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+    })
+    await expect(emptySessions.regenerateTitle(s3.id, 'en')).rejects.toThrow(
+      /no conversation content to title/,
+    )
+    expect(emptyAgent.collect).not.toHaveBeenCalled()
+    await emptySessions.flush()
+
+    // 4. Non-pinned fallback: Antigravity (no hiddenSessions) falls back to available Pi light agent.
+    const antigravity = titleAgent({ ownTitles: 'sent', hiddenSessions: false })
+    const pi = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      writtenTitle: '回退轻量模型生成标题',
+    })
+    const fallbackAgents = {
+      ...antigravity.agents,
+      ids: () => ['antigravity', 'pi'] as AgentId[],
+      has: (id: AgentId) => id === 'antigravity' || id === 'pi',
+      isDisabled: () => false,
+      name: (id: AgentId) => (id === 'pi' ? 'Pi' : 'Antigravity'),
+      status: (id: AgentId) => ({
+        id,
+        name: id === 'pi' ? 'Pi' : 'Antigravity',
+        registered: true,
+        uninstalled: false,
+        hidden: false,
+        state: 'ready' as const,
+        limits: [],
+      }),
+      runtime: (id: AgentId) => (id === 'pi' ? pi.agents.runtime() : antigravity.agents.runtime()),
+      ensureReady: async (id: AgentId) =>
+        id === 'pi' ? await pi.agents.ensureReady() : await antigravity.agents.ensureReady(),
+    }
+    const { sessions: fallbackSessions } = manager(
+      {},
+      {
+        agents: fallbackAgents,
+        settings: {
+          ...titleSettings,
+          sessionTitles: false,
+          lightModel: { mode: 'small' },
+        },
+      },
+    )
+    await fallbackSessions.load()
+    const s4 = await fallbackSessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Optimize image decoding pipeline' }],
+    })
+    await vi.waitFor(() => expect(fallbackSessions.summary(s4.id).status).toBe('ready'))
+    const res = await fallbackSessions.regenerateTitle(s4.id, 'zh-CN')
+    expect(res).toEqual({ title: '回退轻量模型生成标题' })
+    expect(fallbackSessions.summary(s4.id).title).toBe('回退轻量模型生成标题')
+    expect(pi.collect).toHaveBeenCalledTimes(1)
+    expect(antigravity.collect).not.toHaveBeenCalled()
+    await fallbackSessions.flush()
+  })
+
   it('keeps an explicit start_session title on a real Claude Code connection', async () => {
     const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-'))
     const entry = path.join(sdkDir, 'sdk.mjs')

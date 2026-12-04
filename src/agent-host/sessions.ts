@@ -523,8 +523,10 @@ import {
   expectsNonLatinScript,
   listedTitle,
   localizeSessionTitle,
+  regenerateSessionTitle,
   sanitizeSessionTitleConstraints,
   shouldLocalizeUpstreamTitle,
+  titleConversationContext,
   titleMessageText,
   writeBranchSlug,
   writeSessionTitle,
@@ -2128,6 +2130,10 @@ export class SessionManager {
   /** Sessions whose outline titles are being written, and when the last failed for others. */
   private readonly titling = new Set<string>()
   private readonly summaryFailedAt = new Map<string, number>()
+  /** In-flight manual AI title regenerations, coalesced per session id. */
+  private readonly regeneratingTitles = new Map<string, Promise<{ title: string }>>()
+  /** Monotonic per-session counter bumped on explicit title mutations to prevent stale AI overwrites. */
+  private readonly titleMutationSeq = new Map<string, number>()
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
   private readonly seqs = new Map<string, number>()
   private readonly listed = new Map<
@@ -15245,6 +15251,155 @@ export class SessionManager {
     this.commitWrittenTitle(live, current, record, title)
   }
 
+  private bumpTitleMutation(sessionId: string): number {
+    const next = (this.titleMutationSeq.get(sessionId) ?? 0) + 1
+    this.titleMutationSeq.set(sessionId, next)
+    return next
+  }
+
+  /**
+   * Resolves the lightweight model target for manual session title regeneration.
+   * Honors a pinned lightweight model strictly; otherwise prefers the session's own hidden-capable
+   * agent and falls back to an available hidden-capable agent when the session's agent is disabled
+   * or cannot remove hidden sessions cleanly.
+   */
+  private resolveRegenerateTitleTarget(
+    record: SessionRecord,
+    sessionModel: string | null,
+  ): LightTarget | null {
+    const { lightModel } = this.deps.settings()
+    if (lightModel.mode === 'pinned') {
+      const target = lightTarget(lightModel, record.agentId, sessionModel)
+      if (!this.deps.agents.has(target.agentId) || this.deps.agents.isDisabled?.(target.agentId)) {
+        return null
+      }
+      return target
+    }
+    const sessionAgentAvailable =
+      this.deps.agents.has(record.agentId) && !this.deps.agents.isDisabled?.(record.agentId)
+    if (sessionAgentAvailable) {
+      const existingRuntime = this.deps.agents.runtime(record.agentId)
+      if (existingRuntime) {
+        if (existingRuntime.connection.hiddenSessions) {
+          return lightTarget(lightModel, record.agentId, sessionModel)
+        }
+      } else if (answersForOthers(record.agentId)) {
+        return lightTarget(lightModel, record.agentId, sessionModel)
+      }
+    }
+    const fallback =
+      typeof this.deps.agents.ids === 'function' ? (this.lightAgents()[0]?.agentId ?? null) : null
+    if (fallback !== null) {
+      return lightTarget(lightModel, fallback, null)
+    }
+    return null
+  }
+
+  /**
+   * Manually regenerates a session's title with the configured lightweight model from its latest
+   * conversation context without inserting any messages into the main thread. Concurrent calls for
+   * the same session share one in-flight run.
+   */
+  regenerateTitle(sessionId: string, language?: string): Promise<{ title: string }> {
+    const existing = this.regeneratingTitles.get(sessionId)
+    if (existing) return existing
+    const run = this.runRegenerateTitle(sessionId, language).finally(() => {
+      if (this.regeneratingTitles.get(sessionId) === run) {
+        this.regeneratingTitles.delete(sessionId)
+      }
+    })
+    this.regeneratingTitles.set(sessionId, run)
+    return run
+  }
+
+  private async runRegenerateTitle(
+    sessionId: string,
+    language?: string,
+  ): Promise<{ title: string }> {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.recordOf(sessionId)
+    let entries: ThreadEntry[] = []
+    if (live) {
+      this.flushPatches(live)
+      entries = threadEntries(live.thread)
+    } else {
+      const stored = await this.readThread(record)
+      if (stored) entries = stored.entries.map((item) => item.entry)
+    }
+    const fallbackTitle =
+      record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
+    const context = titleConversationContext(entries, {
+      title: fallbackTitle,
+      description: record.description,
+    })
+    if (context === '') {
+      throw new HostError('conflict', t('session.title.noContent'))
+    }
+    const sessionModel = live
+      ? (modelOf(live.thread.session.config) ?? record.model ?? null)
+      : (record.model ?? null)
+    const target = this.resolveRegenerateTitleTarget(record, sessionModel)
+    if (target === null) {
+      throw new HostError('agent_error', t('session.title.noAgent'))
+    }
+    const startSeq = this.titleMutationSeq.get(sessionId) ?? 0
+    const agent = this.deps.agents.name(target.agentId)
+    let rawTitle: string
+    try {
+      const writer = await this.deps.agents.ensureReady(target.agentId)
+      if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
+      await mkdir(this.deps.reportsDir, { recursive: true })
+      const constraints = this.sessionTitleConstraints()
+      rawTitle = await regenerateSessionTitle(writer, {
+        dir: this.deps.reportsDir,
+        model: target.model,
+        context,
+        language: language ?? this.hostTitleLanguage(),
+        ...(constraints ? { constraints } : {}),
+        log: (line) => this.deps.diagnostics.log('warn', line),
+      })
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      const reason = error instanceof Error ? error.message : String(error)
+      this.deps.diagnostics.log(
+        'warn',
+        `${agent}: could not regenerate title of session ${sessionId}: ${logText(error)}`,
+      )
+      throw new HostError('agent_error', t('session.title.failed', { agent, reason }))
+    }
+    const cleaned = titleWithoutAhead(rawTitle).trim()
+    if (!cleaned) {
+      const reason = t('light.noTitle')
+      this.deps.diagnostics.log(
+        'warn',
+        `${agent}: could not regenerate title of session ${sessionId}: its reply held no title`,
+      )
+      throw new HostError('agent_error', t('session.title.failed', { agent, reason }))
+    }
+    const currentLive = this.live.get(sessionId)
+    const currentRecord = currentLive?.record ?? this.records.get(sessionId)
+    if (!currentRecord) throw notFound(t('session.notFound'))
+    // Preserve an explicit rename that happened after regeneration started instead of overwriting it.
+    if ((this.titleMutationSeq.get(sessionId) ?? 0) !== startSeq) {
+      return { title: this.title(sessionId) ?? cleaned }
+    }
+    this.bumpTitleMutation(sessionId)
+    delete currentRecord.customTitle
+    currentRecord.titleSource = 'written'
+    if (currentLive) {
+      currentLive.titlePrompt = null
+      currentLive.titleLanguage = null
+      currentLive.titleLocalizationAttempted = true
+      this.update(currentLive, { title: cleaned })
+      this.persist(currentLive)
+      this.touch(sessionId)
+    } else {
+      currentRecord.title = cleaned
+      this.saveRecord(sessionId)
+    }
+    return { title: cleaned }
+  }
+
   private commitWrittenTitle(
     live: Live,
     current: Live | undefined,
@@ -20218,6 +20373,7 @@ export class SessionManager {
   /** A title of the user's own, kept in the index only, since ACP has no rename. */
   rename(sessionId: string, title: string | null): void {
     const record = this.recordOf(sessionId)
+    this.bumpTitleMutation(sessionId)
     const value = title?.trim().replace(/\s+/g, ' ') || null
     if (value === null) delete record.customTitle
     else record.customTitle = value
@@ -20723,6 +20879,7 @@ export class SessionManager {
   renameByAgent(sessionId: string, title: string): void {
     const record = this.recordOf(sessionId)
     if (record.customTitle !== undefined) return
+    this.bumpTitleMutation(sessionId)
     record.titleSource = 'given'
     const live = this.live.get(sessionId)
     if (live) {
@@ -23246,6 +23403,8 @@ export class SessionManager {
     this.cleanIdleReleased.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.pullRequestsTold.delete(sessionId)
+    this.regeneratingTitles.delete(sessionId)
+    this.titleMutationSeq.delete(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })

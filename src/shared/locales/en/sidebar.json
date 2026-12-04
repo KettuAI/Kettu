@@ -298,6 +298,8 @@
     "subSessions_other": "{{count}} sub-sessions",
     "rename": "Rename…",
     "renameTitle": "Rename session",
+    "regenerateTitle": "Regenerate title with AI",
+    "regeneratingTitle": "Regenerating title…",
     "newSubSession": "New sub-session",
     "subagents": "Sub-agents",
     "delete": "Delete",

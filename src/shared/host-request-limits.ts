@@ -230,6 +230,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.mcpServers': HOST_MS,
   'sessions.mcpServer': AGENT_MS,
   'sessions.rename': AGENT_MS,
+  'sessions.regenerateTitle': AGENT_MS,
   'sessions.close': AGENT_MS,
   'sessions.pin': HOST_MS,
   'sessions.archive': AGENT_MS,
