@@ -105,6 +105,32 @@ export const HARNESS_IDS: readonly HarnessId[] = [
 ]
 
 /**
+ * Harnesses tied to a single model vendor (or their own built-in models). Every other harness lets
+ * a session pick models across vendors (such as Pi or OpenCode).
+ */
+export const SINGLE_VENDOR_HARNESSES: readonly HarnessId[] = [
+  'claude-code',
+  'codex',
+  'antigravity',
+  'gemini',
+  'deepseek',
+  'kimi',
+  'glm',
+  'grok',
+  'minimax',
+  'qwen',
+  'mistral-vibe',
+  'muse',
+  'poolside',
+  'fake-agent',
+]
+
+/** Whether the agent can pick models across multiple vendors. */
+export function isMultiVendorAgent(id: AgentId): boolean {
+  return !SINGLE_VENDOR_HARNESSES.includes(harnessOf(id))
+}
+
+/**
  * The harnesses that carry agents besides their default one: a variable moves their folder, or
  * for Google Antigravity a flag of its launch.
  */
