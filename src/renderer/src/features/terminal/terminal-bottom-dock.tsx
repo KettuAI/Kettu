@@ -330,14 +330,16 @@ function TerminalBottomHeader({
 
   const requestClose = useCallback(
     (item: TerminalTabItem) => {
+      if (readOnly) return
       if (isRunningTerminal(item.terminal)) setClosing((waiting) => [...waiting, item])
       else close(item)
     },
-    [close],
+    [close, readOnly],
   )
 
   const closeMany = useCallback(
     (targets: TerminalTabItem[], keep: TerminalTabItem) => {
+      if (readOnly) return
       if (targets.some((item) => item.selected)) showTerminal(panel, keep.id)
       for (const item of targets.filter((other) => !isRunningTerminal(other.terminal))) {
         drop(item)
@@ -347,7 +349,7 @@ function TerminalBottomHeader({
         ...targets.filter((other) => isRunningTerminal(other.terminal)),
       ])
     },
-    [panel, drop],
+    [panel, drop, readOnly],
   )
 
   // Mod+W while the bottom terminal dock was used last closes the focused terminal tab.
@@ -591,7 +593,7 @@ function BottomTerminalTab({
           title={item.title}
           onClick={onSelect}
           onDoubleClick={() => !readOnly && setEditing(true)}
-          onAuxClick={(event) => !readOnly && event.button === 1 && onClose()}
+          onAuxClick={(event) => event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
         >

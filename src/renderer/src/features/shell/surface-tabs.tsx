@@ -1149,7 +1149,7 @@ function SurfaceTab({
           onDoubleClick={() =>
             terminal ? !readOnly && setEditing(true) : keepDoc(panel, item.key)
           }
-          onAuxClick={(event) => !surfaceLocked && event.button === 1 && onClose()}
+          onAuxClick={(event) => event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
         >

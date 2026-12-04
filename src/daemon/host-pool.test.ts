@@ -223,7 +223,7 @@ describe('DaemonHostPool', () => {
         })
       } else if (msg.method === 'sessions.toolSend') {
         remote.send({ type: 'response', id: msg.id, result: { delivered: 'interrupted' } })
-      } else if (msg.method === 'sessions.archive') {
+      } else if (msg.method === 'sessions.toolArchive' || msg.method === 'sessions.archive') {
         remote.send({ type: 'response', id: msg.id, result: null })
       }
     })
