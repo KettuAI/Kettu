@@ -4,7 +4,7 @@
 import { memo } from 'react'
 import { ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { BotRequestStatus } from '@shared/bots'
+import { botChatOfSession, type BotRequestStatus } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -43,7 +43,7 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
   const animation = useEntryAnimation(sessionId, entryId)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
   const isBotMainSession = useBotsStore((s) =>
-    Object.values(s.byId).some((item) => item.mainSessionId === sessionId),
+    Object.values(s.byId).some((item) => botChatOfSession(item, sessionId) !== null),
   )
 
   if (!entry) return null

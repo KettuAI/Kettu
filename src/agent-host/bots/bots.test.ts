@@ -689,9 +689,9 @@ describe('BotManager & BotTools', () => {
     })
     expect(manager.countSessions(bot.id)).toBe(1)
 
-    // Resetting a non-empty main thread archives it while keeping it counted as a historical session.
+    // Resetting a non-empty main thread keeps it as a chat to carry on, still counted.
     await manager.resetMain(bot.id)
-    expect(sessions.archived).toContain(first.sessionId)
+    expect(sessions.archived).not.toContain(first.sessionId)
     expect(manager.countSessions(bot.id)).toBe(1)
 
     // Starting a second main thread + dispatching a local work session counts all 3.
@@ -4579,7 +4579,8 @@ describe('Bot topics and grouped retries (#3696)', () => {
 
     const reset = await manager.resetMain(bot.id)
     expect(reset.mainSessionId).toBeNull()
-    expect(sessions.archived).toContain(first.sessionId)
+    expect(sessions.archived).not.toContain(first.sessionId)
+    expect(reset.chats?.find((chat) => chat.sessionId === first.sessionId)?.kind).toBe('user')
     expect(reset.roleMarkdown).toContain('Review pull requests.')
     expect((await manager.workOf(bot.id)).map((r) => r.id)).toEqual([req.id])
 

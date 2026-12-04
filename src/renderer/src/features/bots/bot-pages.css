@@ -1214,3 +1214,94 @@
   font-size: 12.5px;
   color: var(--danger);
 }
+
+/* ---------- Bot chats: the strip under the top bar once a Bot has more than one ---------- */
+
+.kbw-chats {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.kbw-chat {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 172px;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-chat:hover {
+  background: var(--bg-hover);
+}
+.kbw-chat[aria-selected='true'] {
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-weight: 500;
+  box-shadow:
+    0 0 0 0.5px var(--border-default),
+    var(--elevation-raised);
+}
+.kbw-chat:focus-visible,
+.kbw-chats__add:focus-visible,
+.kbw-chats__end:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbw-chat__t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kbw-chat svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.kbw-chat__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 99px;
+  background: var(--attention-dot);
+}
+.kbw-chats__add {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--icon-default);
+}
+.kbw-chats__add:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.kbw-chats__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.kbw-chats__end:hover,
+.kbw-chats__end[data-popup-open] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}

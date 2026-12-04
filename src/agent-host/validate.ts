@@ -62,6 +62,7 @@ import {
   type BotChannelBinding,
   type BotChannelConfig,
   type BotChanges,
+  type BotChatStart,
   type BotDraft,
   type BotGrant,
   type BotGrantLevel,
@@ -1315,6 +1316,22 @@ function botGrants(value: unknown): BotGrant[] {
   return value
 }
 
+function botChatStart(value: unknown): BotChatStart {
+  const o = fields(value)
+  for (const key of Object.keys(o)) {
+    if (key !== 'agentId' && key !== 'model' && key !== 'effort') {
+      throw invalidParams(`Unknown chat start option "${key}"`)
+    }
+  }
+  return {
+    ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+    ...(o.model === undefined ? {} : { model: o.model === null ? null : string(o, 'model', 200) }),
+    ...(o.effort === undefined
+      ? {}
+      : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+  }
+}
+
 function grantLevel(value: unknown): BotGrantLevel {
   if (!isBotGrantLevel(value)) throw invalidParams('level must be read, write, commands or full')
   return value
@@ -1392,6 +1409,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.chatLevel === undefined ? {} : { chatLevel: grantLevel(o.chatLevel) }),
     ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
@@ -1428,6 +1446,7 @@ function botChanges(value: unknown): BotChanges {
     'limits',
     'paused',
     'roleMarkdown',
+    'chatLevel',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -1450,6 +1469,7 @@ function botChanges(value: unknown): BotChanges {
     changes.avatar = avatar
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
+  if (o.chatLevel !== undefined) changes.chatLevel = grantLevel(o.chatLevel)
   if (o.model !== undefined) {
     changes.model = o.model === null ? null : string(o, 'model', 200)
   }
@@ -3760,7 +3780,12 @@ export function createValidators(platform: Platform): Validators {
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.show': (params) => {
       const o = fields(params)
-      return { botId: o.botId === null ? null : string(o, 'botId', ID_CHARS) }
+      return {
+        botId: o.botId === null ? null : string(o, 'botId', ID_CHARS),
+        ...(o.chatSessionId === undefined || o.chatSessionId === null
+          ? {}
+          : { chatSessionId: string(o, 'chatSessionId', ID_CHARS) }),
+      }
     },
     'bots.create': (params) => botDraft(params),
     'bots.update': (params) => {
@@ -3803,6 +3828,38 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.sendChat': (params) => {
+      const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      const content = o.content === undefined ? undefined : promptContent(o.content)
+      if (content === undefined && text.trim() === '') {
+        throw invalidParams(t('validate.promptEmpty'))
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        chatId: string(o, 'chatId', ID_CHARS),
+        text,
+        ...(content === undefined ? {} : { content }),
+        ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+      }
+    },
+    'bots.archiveChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.restoreChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.setChatLevel': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        chatId: string(o, 'chatId', ID_CHARS),
+        level: grantLevel(o.level),
+      }
+    },
     'bots.dispatch': (params) => {
       const o = fields(params)
       return {

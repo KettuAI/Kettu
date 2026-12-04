@@ -3,13 +3,12 @@ import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { isBotWorkSession } from '@shared/bots'
-import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { cn } from '@renderer/lib/utils'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openBot } from '@renderer/stores/view'
 import { toolMedia } from '../media/named'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -66,14 +65,11 @@ export const ToolCard = memo(function ToolCard({
     const escalated = workRequest?.status === 'waiting_user'
     const openInBot = () => {
       if (!botId) return
-      openBot(botId)
-      const mainId = bot?.mainSessionId ?? null
-      const cardEntryId = workRequest?.escalatedEntryId ?? null
-      if (mainId && cardEntryId) {
-        requestAnimationFrame(() =>
-          emitAppEvent({ kind: 'reveal-entry', sessionId: mainId, entryId: cardEntryId }),
-        )
-      }
+      openBotChat(
+        botId,
+        workRequest?.escalatedSessionId ?? bot?.mainSessionId ?? null,
+        workRequest?.escalatedEntryId ?? null,
+      )
     }
     return (
       <div ref={ref} data-entry-id={entryId} className={cn('ks-bar', animation)}>

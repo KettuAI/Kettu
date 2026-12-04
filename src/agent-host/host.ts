@@ -2077,7 +2077,7 @@ export class AgentHost {
                 projectPath: params.projectPath,
                 level: params.fromFolderWork
                   ? this.bots.folderDispatchLevel(params.sourceSessionId)
-                  : this.bots.mainDispatchLevel(params.botId),
+                  : this.bots.mainDispatchLevel(params.botId, params.sourceSessionId),
                 reason: `Start "${params.title}"`,
               },
             )
@@ -2681,9 +2681,13 @@ export class AgentHost {
           this.agents.runningConfig(agentId)?.chosen ?? null,
         ),
       routine: routineHooks,
-      botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
+      botMainScope: (botId, agentId, sessionId) =>
+        this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
-      botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
+      restoreBotChat: (sessionId) =>
+        this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
+      botMainContext: (botId, sessionId) =>
+        this.bots?.mainContextPreamble(botId, sessionId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -2902,6 +2906,12 @@ export class AgentHost {
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
+        botMainSessions: (botId) => this.sessions.botMainSessions(botId),
+        chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
+        restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
+        setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
+        sessionTitle: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         createWorkSession: async (params) => {
           if (params.worktree || params.level !== 'read') await this.env.ready()
           return this.sessions.createBotWorkSession(params)
@@ -7325,13 +7335,20 @@ export class AgentHost {
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),
-      'bots.show': ({ botId }, { portId }) => this.bots.show(botId, portId),
+      'bots.show': ({ botId, chatSessionId }, { portId }) =>
+        this.bots.show(botId, portId, chatSessionId ?? null),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
       'bots.delete': ({ botId }) => this.bots.delete(botId),
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
       'bots.sendMain': (params) => this.bots.sendMain(params),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
+      'bots.newChat': ({ botId }) => this.bots.newChat(botId),
+      'bots.sendChat': (params) => this.bots.sendChat(params),
+      'bots.archiveChat': ({ botId, chatId }) => this.bots.archiveChat(botId, chatId),
+      'bots.restoreChat': ({ botId, chatId }) => this.bots.restoreChat(botId, chatId),
+      'bots.setChatLevel': ({ botId, chatId, level }) =>
+        this.bots.setChatLevel(botId, chatId, level),
       'bots.dispatch': (params) =>
         this.bots.dispatch({
           ...params,

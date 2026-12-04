@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } 
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
-import { parseLeadingBotMention } from '@shared/bots'
+import { botChatOfSession, parseLeadingBotMention } from '@shared/bots'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
@@ -36,7 +36,7 @@ import {
 import { agentsOn, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -91,7 +91,7 @@ import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { CACHE_NOTICE_MIN_TOKENS, CacheDropNotice, CacheNotice } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
-import { BotLevelLink, SessionPlace } from './session-place'
+import { BotSessionLevelMenu, SessionPlace } from './session-place'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
@@ -781,7 +781,8 @@ export function Composer({
   // Shift+Tab steps through the permission modes and Alt+E through the effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
     if (category === 'mode') {
-      if (!mode) return false
+      // A Bot chat's level stands for its mode, chosen on the tray's level menu.
+      if (!mode || isBotMain) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
     }
     const option = config.find((o) => o.category === category && o.type === 'select')
@@ -898,12 +899,14 @@ export function Composer({
   }
 
   // The idle line, which the agent's guess at the next message takes the place of.
-  const botName = isBotMain
-    ? ((session.bot ? botsById[session.bot.botId]?.name : undefined) ?? session.bot?.botName ?? '')
-    : ''
-  const idleLine = isBotMain
-    ? tBots('page.placeholder', { name: botName })
-    : t('prompt.placeholder.ask')
+  const ownBot = isBotMain && session.bot ? botsById[session.bot.botId] : undefined
+  const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
+  const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
+  const idleLine = !isBotMain
+    ? t('prompt.placeholder.ask')
+    : botChat && botChat.kind !== 'main'
+      ? tBots('chats.placeholderIn', { title: botChat.title || sessionTitle(session) })
+      : tBots('page.placeholder', { name: botName })
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })
     : activeDelegate && delegateName
@@ -1192,7 +1195,7 @@ export function Composer({
         onAttach={add.onAttach}
         addDisabled={add.disabled}
         addRequest={box.addRequest}
-        {...modeControl}
+        {...(isBotMain ? { approvalModes: [] } : modeControl)}
         start={
           !starting && (
             <>
@@ -1260,7 +1263,7 @@ export function Composer({
               <span className="kettu-tray__group">
                 <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
                 {isBotMain ? (
-                  <BotLevelLink />
+                  <BotSessionLevelMenu sessionId={sessionId} />
                 ) : (
                   <BranchTrayLink projectPath={folder} sessionId={sessionId} />
                 )}

@@ -167,7 +167,9 @@ vi.mock('@renderer/features/session/composer/attachments', () => ({ attachmentsB
 vi.mock('@renderer/features/session/composer/host-chip', () => ({ HostChip: () => null }))
 vi.mock('@renderer/features/session/composer/prompt-box', () => ({ PromptBox: () => null }))
 vi.mock('@renderer/features/session/composer/send-button', () => ({ SendButton: () => null }))
-vi.mock('@renderer/features/session/composer/session-place', () => ({ BotLevelLink: () => null }))
+vi.mock('@renderer/features/session/composer/session-place', () => ({
+  BotChatLevelMenu: () => null,
+}))
 vi.mock('@renderer/features/session/composer/use-blocked-enter', () => ({
   useBlockedEnter: () => ({ refused: null, enter: vi.fn() }),
 }))
