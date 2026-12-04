@@ -57,11 +57,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   const stepAgents = useAgentsStore(
     useShallow((s) =>
       menuAgents(s.order, s.byId).filter(
-        (agent) =>
-          !agent.uninstalled &&
-          agent.id !== 'fake-agent' &&
-          canRunWorkflowSteps(agent.id) &&
-          agent.kettuServer?.runs !== false,
+        (agent) => !agent.uninstalled && agent.id !== 'fake-agent' && canRunWorkflowSteps(agent.id),
       ),
     ),
   )

@@ -45,8 +45,6 @@ import { useAnswering } from './use-answering'
 
 const MAX_LIST_HEIGHT = 140
 const EVERY_AGENT = ['claude-code', 'codex', 'opencode', 'pi'] as const
-// The agents that do a workflow's steps.
-const STEP_AGENTS = ['claude-code', 'codex', 'pi'] as const
 const VISIBILITY_ICON = {
   public: Globe02Icon,
   private: SquareLock02Icon,
@@ -139,21 +137,10 @@ function Check({ children }: { children: ReactNode }) {
 }
 
 /**
- * The agents an install works with: a plugin's harness, the agents that do a workflow's steps,
- * else every agent Kettu runs.
+ * The agents an install works with: a plugin's harness, else every agent Kettu runs.
  */
 function WorksWith({ item }: { item: Ask['item'] }) {
   const { t } = useTranslation('session')
-  if (item.kind === 'workflow') {
-    return (
-      <span className="ks-pub-agents">
-        {STEP_AGENTS.map((agent) => (
-          <AgentMark key={agent} agent={agent} size={13} dot={null} />
-        ))}
-        {t('marketPublish.stepAgents')}
-      </span>
-    )
-  }
   if (item.kind === 'plugin' && item.harness) {
     return (
       <span className="ks-pub-agents">

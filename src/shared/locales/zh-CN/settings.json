@@ -1539,16 +1539,16 @@
         "session": "跟随发起会话",
         "sessionHint": "统一沿用主会话的智能体、模型与思考深度",
         "pinned": "固定指定",
-        "noStepAgents": "没有可用的 Claude Code、Codex 或 Pi 智能体",
+        "noStepAgents": "没有可用的智能体",
         "unavailableAgent": "{{agent}} 不可用，将回退到自动挑选",
         "unavailableModel": "{{agent}} 上没有 {{model}}，将回退到自动挑选"
       },
       "auto": {
         "group": "Auto 能选的智能体",
         "note": "步骤是 Auto 时，交棒给它的智能体从这些里选一个，连同模型和推理强度。你仍可以在市场里工作流的页面上把其中任何一个固定到某一步。",
-        "apiKeys": "只有 Claude Code、Codex 和 Pi 的智能体能做步骤，所以别的智能体不在这里。用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。",
-        "noneTitle": "没有 Claude Code、Codex 或 Pi 的智能体",
-        "noneHint": "步骤由 Claude Code、Codex 和 Pi 来做。添加其中一个，Auto 才能选它。",
+        "apiKeys": "用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。",
+        "noneTitle": "没有可用的智能体",
+        "noneHint": "在「设置 › 智能体」中添加并启用智能体后，Auto 才能选它执行步骤。",
         "rowName": "Auto 能选 {{agent}}",
         "switch": "Auto 能选 {{agent}}",
         "offByDefault": "默认关：按 token 付费",
@@ -1629,7 +1629,6 @@
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
         "piExtensionRequired": "通过 Kettu 的 Pi 扩展接入（需 Pi 1.0 及以上）",
-        "routinesOnlyNoWorkflows": "已支持定时任务权限模式，工作流步骤尚未开放",
         "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答"
       }
     }

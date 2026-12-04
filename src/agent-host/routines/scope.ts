@@ -10,6 +10,8 @@ import { isAbsolutePath, pathKey } from '../paths'
 const ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['level'], string>>> = {
   'claude-code': { read: 'default', edit: 'default', commands: 'default' },
   codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
+  antigravity: { read: 'default', edit: 'default', commands: 'default' },
+  deepseek: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
   opencode: { read: 'plan', edit: 'build', commands: 'build' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
 }

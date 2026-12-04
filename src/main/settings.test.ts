@@ -457,12 +457,22 @@ describe('workflow default step agent (#3466)', () => {
     model: 'claude-sonnet-4-6',
   } as const
 
+  const pinnedAgy = { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' } as const
+  const pinnedOpenCode = { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' } as const
+
   it('defaults to auto and preserves valid choices on load', async () => {
     expect(DEFAULT_SETTINGS.workflow.defaultStepAgent).toEqual({ mode: 'auto' })
     expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
       mode: 'auto',
     })
-    for (const choice of [{ mode: 'auto' }, { mode: 'session' }, pinned, pinnedAdded]) {
+    for (const choice of [
+      { mode: 'auto' },
+      { mode: 'session' },
+      pinned,
+      pinnedAdded,
+      pinnedAgy,
+      pinnedOpenCode,
+    ]) {
       await save({ version: 1, workflow: { defaultStepAgent: choice } })
       expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual(choice)
     }
@@ -477,9 +487,7 @@ describe('workflow default step agent (#3466)', () => {
     { mode: 'session', model: 'gpt-5.5' },
     { mode: 'pinned', agentId: 'codex' },
     { mode: 'pinned', agentId: 'not an agent', model: 'm' },
-    // Harnesses that cannot execute workflow steps are rejected.
-    { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' },
-    { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' },
+    { mode: 'pinned', agentId: 'unknown-harness', model: 'm' },
     { mode: 'pinned', agentId: 'codex', model: '' },
     { mode: 'pinned', agentId: 'codex', model: '   ' },
     { mode: 'pinned', agentId: 'codex', model: 'm\0' },

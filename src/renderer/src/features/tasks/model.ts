@@ -1,12 +1,13 @@
 // What a task's row, card and page say about it, from its summary and its full view.
 
 import type { SessionSummary } from '@shared/agent-host'
-import { harnessOf } from '@shared/agents'
 import {
+  canRunWorkflowSteps,
   isLocalHostAlias,
   outcomeName,
   stepIndex,
   stepName,
+  WORKFLOW_STEP_HARNESSES,
   type BlockedReason,
   type PickedBy,
   type RoundView,
@@ -31,11 +32,11 @@ import { useShallow } from 'zustand/react/shallow'
 
 const t = i18n.getFixedT(null, 'tasks')
 
-/** Only these harnesses can do a step. */
-export const STEP_HARNESSES: readonly string[] = ['claude-code', 'codex', 'pi']
+/** Every harness Kettu supports can do a step. */
+export const STEP_HARNESSES: readonly string[] = WORKFLOW_STEP_HARNESSES
 
 export function canDoSteps(agentId: AgentId): boolean {
-  return STEP_HARNESSES.includes(harnessOf(agentId))
+  return canRunWorkflowSteps(agentId)
 }
 
 const failed = (summary: SessionSummary | undefined): boolean =>

@@ -1144,7 +1144,7 @@
       "worktreeHint": "需求在自己的工作树和分支上进行。",
       "worktreeNote": "需求在自己的工作树里进行，从 <base>{{base}}</base> 切出新分支，发出时由 Kettu 起名。",
       "textOnly": "需求只能是文字：去掉附件后再发出。",
-      "stepAgents": "工作流的步骤只能由 Claude Code、Codex 和 Pi 的智能体来做：请选其中一个。",
+      "stepAgents": "请选择一个已启用的智能体来执行工作流步骤。",
       "previewFoot": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
       "previewFootAuto": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
       "workflowHint": "智能体分步推进，关键处等你确认",
@@ -1951,7 +1951,7 @@
       "codex": "Codex"
     },
     "everyAgent": "所有智能体",
-    "stepAgents": "Claude Code、Codex 和 Pi",
+    "stepAgents": "所有智能体",
     "visibleTo": "谁能看到",
     "asBefore": "和之前一样",
     "adds": "会加",
