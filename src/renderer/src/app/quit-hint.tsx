@@ -10,9 +10,9 @@ export function QuitHint() {
   const { t } = useTranslation('updates')
   const shown = useQuitHintStore((s) => s.shown)
   const id = useId()
-  // It can cover the browser pane's native view, as a toast can.
+  // It can cover the browser pane's native view, as a toast can, without holding sidebar peek.
   useEffect(() => {
-    useOverlayStore.getState().set(id, shown !== null)
+    useOverlayStore.getState().set(id, shown !== null, { passive: true })
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
   return (

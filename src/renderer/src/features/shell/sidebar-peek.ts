@@ -35,11 +35,12 @@ function canPeek(): boolean {
 // The shell's own menus, such as the account's, are not in the overlay store; their button says so.
 const MENU_OPEN = '.ui-as-app > .ui-as-side [aria-haspopup][aria-expanded="true"]'
 
-// A menu or dialog it opened, a row being renamed or a session being dragged out of it keeps the
-// sidebar until it ends: closing would take away what they stand on.
+// A menu, dialog, or hover card it opened, a row being renamed, or a session being dragged out of
+// it keeps the sidebar until it ends: closing would take away what they stand on. Passive ambient
+// overlays such as toasts never hold the sidebar open.
 function held(): boolean {
   return (
-    Object.keys(useOverlayStore.getState().open).length > 0 ||
+    Object.keys(useOverlayStore.getState().holding).length > 0 ||
     useViewStore.getState().renamingIn !== null ||
     useSessionDragStore.getState().dragging !== null ||
     document.querySelector(MENU_OPEN) !== null
@@ -130,6 +131,16 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
     }
     window.addEventListener('keydown', escape, true)
 
+    // Clicking outside the peeking sidebar and corner controls closes it immediately without
+    // swallowing the click, unless a menu, dialog, or hover card is actively holding it open.
+    const pointerDownOutside = (event: PointerEvent): void => {
+      if (useViewStore.getState().sidebarPeek !== 'open' || held()) return
+      const target = event.target as Node | null
+      if (target && regions.some((region) => region.contains(target))) return
+      hide()
+    }
+    window.addEventListener('pointerdown', pointerDownOutside, true)
+
     const narrow = window.matchMedia(NARROW_WINDOW)
     narrow.addEventListener('change', drop)
 
@@ -160,6 +171,7 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
         region.removeEventListener('pointerleave', leave)
       }
       window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('pointerdown', pointerDownOutside, true)
       narrow.removeEventListener('change', drop)
       for (const stop of stops) stop()
       drop()

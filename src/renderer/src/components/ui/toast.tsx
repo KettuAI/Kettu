@@ -312,19 +312,21 @@ export function Toaster() {
   const area = useSyncExternalStore(subscribeArea, currentArea)
   const floorElements = useSyncExternalStore(subscribeFloor, currentFloors)
   const frame = useRef<HTMLDivElement>(null)
-  // A toast can cover the browser pane's native view, as a menu can.
+  // A toast can cover the browser pane's native view when it overlaps it, without holding a
+  // hover-peeking sidebar open.
   useEffect(() => {
-    useOverlayStore.getState().set(id, shown)
+    useOverlayStore.getState().set(id, shown, { passive: true })
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
-  // The frame stays above dialogs and below open menus, and takes the area's box, which the
-  // toaster centres its stack in.
+  // The frame stays above dialogs and below open menus as a zero-height bottom anchor strip over
+  // the area so it never covers the viewport while still centring the inline toast stack.
   useLayoutEffect(() => {
     const box = frame.current
     if (!box) return
     if (!area) {
-      box.style.inset = '0'
-      box.style.width = box.style.height = ''
+      box.style.inset = 'auto 0 0 0'
+      box.style.width = ''
+      box.style.height = '0px'
       return
     }
     const fit = () => {
@@ -339,32 +341,35 @@ export function Toaster() {
       // Leave enough vertical room so toasts never crowd the top header or top overlays.
       const minHeight = Math.min(height, 160)
       const boxHeight = Math.max(minHeight, height - clearance)
-      box.style.inset = `${top}px auto auto ${left}px`
+      box.style.inset = `${top + boxHeight}px auto auto ${left}px`
       box.style.width = `${width}px`
-      box.style.height = `${boxHeight}px`
+      box.style.height = '0px'
     }
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(area)
     for (const el of floorElements) observer.observe(el)
+    const shell = area.closest<HTMLElement>('.ui-as-app')
+    const onShellTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === shell && event.propertyName === 'grid-template-columns') fit()
+    }
+    shell?.addEventListener('transitionend', onShellTransitionEnd)
     window.addEventListener('resize', fit)
     return () => {
       observer.disconnect()
+      shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)
     }
-  }, [area, floorElements])
+  }, [area, floorElements, shown])
   return (
-    <div
-      ref={frame}
-      data-overlay-layer={shown ? '' : undefined}
-      className="kettu-toasts pointer-events-none fixed z-(--layer-toast)"
-    >
+    <div ref={frame} className="kettu-toasts pointer-events-none fixed z-(--layer-toast)">
       <AffectToaster
         inline
         position="bottom-center"
         label={t('toasts.region')}
         closeLabel={t('actions.dismiss')}
-        className="pointer-events-auto"
+        overlayLayer={shown}
+        className="pointer-events-auto app-region-no-drag"
       />
     </div>
   )

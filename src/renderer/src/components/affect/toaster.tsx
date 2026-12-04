@@ -90,6 +90,8 @@ export type ToasterProps = {
   label?: string;
   /** Accessible name of each toast's close button */
   closeLabel?: string;
+  /** Marks the compact toast stack as an active overlay layer for native browser-view coverage checks */
+  overlayLayer?: boolean;
   className?: string;
 };
 
@@ -501,6 +503,7 @@ export function Toaster({
   closeButton = true,
   label = "Notifications",
   closeLabel = "Dismiss notification",
+  overlayLayer = false,
   className,
 }: ToasterProps) {
   const all = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
@@ -656,6 +659,7 @@ export function Toaster({
       data-inline={inline || undefined}
       data-expanded={expanded || undefined}
       data-empty={!live.length || undefined}
+      data-overlay-layer={overlayLayer ? "" : undefined}
       aria-label={hotkey ? `${label} (${hotkey})` : label}
       tabIndex={-1}
       style={style}
