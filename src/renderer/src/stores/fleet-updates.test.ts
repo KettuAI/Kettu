@@ -33,6 +33,7 @@ import {
   checkAllFleetUpdates,
   computeFleetSummary,
   configureSshAutoUpdateForTesting,
+  confirmFleetNode,
   evaluateAutoUpdateSshHosts,
   fleetHostClosed,
   fleetHostEvent,
@@ -1033,6 +1034,489 @@ describe('fleet-updates orchestrator store', () => {
       expect(summary.primaryNodes.find((n) => n.id === 'h1')?.phase).toBe('updated')
       expect(summary.shouldHoldSelfRestart).toBe(false)
       expect(summary.overallPhase).toBe('self_ready')
+    })
+  })
+
+  describe('confirmation race, conflict feedback, and explicit Restart now override (#4008)', () => {
+    const CONFIRMATION = (
+      requestId: string,
+      overrides: Partial<NonNullable<UpdateStatus['confirmation']>> = {},
+    ): NonNullable<UpdateStatus['confirmation']> => ({
+      requestId,
+      version: '0.1.48',
+      initiator: { kind: 'remote', deviceId: 'dev1', deviceName: 'MBP' },
+      busy: { sessions: 2, waitableSessions: 2, terminals: 0, unsavedFiles: 0 },
+      choices: ['now', 'whenIdle', 'cancel'],
+      requestedAt: 1000,
+      ...overrides,
+    })
+
+    it('never replays a consumed confirmation when an older awaiting_confirmation RPC reply arrives after waiting_for_idle', async () => {
+      setFleetStrategy('whenIdle')
+      useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { h1: true },
+        hostInfos: { h1: REMOTE_INFO('0.1.47', true) },
+      })
+
+      const staleConfirmation = CONFIRMATION('req-consumed', { requestedAt: 1000 })
+      const staleSnapshot = UPDATE_STATUS({
+        current: '0.1.47',
+        state: { kind: 'ready', version: '0.1.48' },
+        phase: 'awaiting_confirmation',
+        requestId: 'req-consumed',
+        confirmation: staleConfirmation,
+      })
+      const waitingSnapshot = UPDATE_STATUS({
+        current: '0.1.47',
+        state: { kind: 'ready', version: '0.1.48' },
+        phase: 'waiting_for_idle',
+        requestId: 'req-consumed',
+        confirmation: null,
+        restartWhenIdle: { sessions: 2 },
+      })
+
+      // Simulate an older host whose `updates.confirm` RPC reply still carries the stale
+      // `awaiting_confirmation` snapshot and resolves AFTER the newer `waiting_for_idle` event.
+      let resolveConfirmRpc!: (value: UpdateStatus) => void
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.confirm') {
+          return new Promise<UpdateStatus>((resolve) => {
+            resolveConfirmRpc = resolve
+          })
+        }
+        return null
+      })
+
+      // 1. Host sends awaiting_confirmation -> batch auto-confirms `whenIdle`.
+      fleetHostEvent('h1', { type: 'updates.changed', status: staleSnapshot })
+      await vi.waitFor(() =>
+        expect(hostRequestMock).toHaveBeenCalledWith('h1', 'updates.confirm', {
+          requestId: 'req-consumed',
+          action: 'whenIdle',
+        }),
+      )
+
+      // 2. Newer `waiting_for_idle` event arrives first.
+      fleetHostEvent('h1', { type: 'updates.changed', status: waitingSnapshot })
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('waiting_for_idle')
+
+      // 3. Older stale RPC reply resolves afterwards -> must NOT replay awaiting_confirmation.
+      resolveConfirmRpc(staleSnapshot)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('waiting_for_idle')
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.confirmation).toBeNull()
+
+      // 4. Even a late out-of-order `updates.changed` carrying the same consumed confirmation is ignored.
+      fleetHostEvent('h1', { type: 'updates.changed', status: staleSnapshot })
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('waiting_for_idle')
+      expect(hostRequestMock.mock.calls.filter(([, m]) => m === 'updates.confirm')).toHaveLength(1)
+    })
+
+    it('refreshes immediately when a legacy host returns a stale awaiting_confirmation reply before the next event arrives', async () => {
+      useFleetUpdatesStore.setState({
+        hostInfos: { h1: REMOTE_INFO('0.1.47', true) },
+      })
+      const staleConfirmation = CONFIRMATION('req-legacy', { requestedAt: 2000 })
+      const staleSnapshot = UPDATE_STATUS({
+        current: '0.1.47',
+        state: { kind: 'ready', version: '0.1.48' },
+        phase: 'awaiting_confirmation',
+        requestId: 'req-legacy',
+        confirmation: staleConfirmation,
+      })
+      const waitingSnapshot = UPDATE_STATUS({
+        current: '0.1.47',
+        state: { kind: 'ready', version: '0.1.48' },
+        phase: 'waiting_for_idle',
+        requestId: 'req-legacy',
+        confirmation: null,
+        restartWhenIdle: { sessions: 2 },
+      })
+
+      fleetHostEvent('h1', { type: 'updates.changed', status: staleSnapshot })
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.confirm') return staleSnapshot
+        if (method === 'host.info') return REMOTE_INFO('0.1.47', true)
+        if (method === 'updates.status') return waitingSnapshot
+        return null
+      })
+
+      await confirmFleetNode('h1', 'req-legacy', 'whenIdle')
+
+      expect(hostRequestMock).toHaveBeenCalledWith('h1', 'updates.status', undefined)
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('waiting_for_idle')
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.confirmation).toBeNull()
+    })
+
+    it('refreshes to the real remote state and surfaces feedback when manual confirmFleetNode(..., now) hits conflict', async () => {
+      useFleetUpdatesStore.setState({
+        hostInfos: { h1: REMOTE_INFO('0.1.47', true) },
+      })
+      const staleConfirmation = CONFIRMATION('req-expired', { requestedAt: 3000 })
+      const staleSnapshot = UPDATE_STATUS({
+        current: '0.1.47',
+        state: { kind: 'ready', version: '0.1.48' },
+        phase: 'awaiting_confirmation',
+        requestId: 'req-expired',
+        confirmation: staleConfirmation,
+      })
+      const waitingSnapshot = UPDATE_STATUS({
+        current: '0.1.47',
+        state: { kind: 'ready', version: '0.1.48' },
+        phase: 'waiting_for_idle',
+        requestId: 'req-expired',
+        confirmation: null,
+        restartWhenIdle: { sessions: 2 },
+      })
+
+      fleetHostEvent('h1', { type: 'updates.changed', status: staleSnapshot })
+
+      // Case 1: manual `now` hits conflict while host is actually `waiting_for_idle` ->
+      // refreshes to `waiting_for_idle` AND surfaces error feedback instead of silently swallowing.
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.confirm') {
+          throw new Error('This update confirmation is no longer pending')
+        }
+        if (method === 'host.info') return REMOTE_INFO('0.1.47', true)
+        if (method === 'updates.status') return waitingSnapshot
+        return null
+      })
+
+      await confirmFleetNode('h1', 'req-expired', 'now')
+
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('waiting_for_idle')
+      expect(useFleetUpdatesStore.getState().localErrors['h1']).toContain(
+        'This update confirmation is no longer pending',
+      )
+      const summaryWaiting = computeFleetSummary(Date.now())
+      const nodeWaiting = summaryWaiting.primaryNodes.find((n) => n.id === 'h1')
+      expect(nodeWaiting?.phase).toBe('waiting_idle')
+      expect(nodeWaiting?.error).toContain('This update confirmation is no longer pending')
+
+      // Case 2: manual `now` hits conflict when host already cancelled ->
+      // refreshes to `cancelled` AND surfaces a failed state with error feedback.
+      const reqCancelled = CONFIRMATION('req-cancelled', { requestedAt: 3500 })
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'awaiting_confirmation',
+          requestId: 'req-cancelled',
+          confirmation: reqCancelled,
+        }),
+      })
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.confirm') {
+          throw new Error('This update confirmation is no longer pending')
+        }
+        if (method === 'host.info') return REMOTE_INFO('0.1.47', true)
+        if (method === 'updates.status') {
+          return UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'cancelled',
+            requestId: 'req-cancelled',
+            confirmation: null,
+          })
+        }
+        return null
+      })
+
+      await confirmFleetNode('h1', 'req-cancelled', 'now')
+
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('cancelled')
+      expect(useFleetUpdatesStore.getState().localErrors['h1']).toContain(
+        'This update confirmation is no longer pending',
+      )
+      expect(computeFleetSummary(Date.now()).primaryNodes.find((n) => n.id === 'h1')?.phase).toBe(
+        'failed',
+      )
+
+      // Case 3: manual `now` hits conflict when host already moved to `restarting` ->
+      // requested outcome is already satisfied, so no spurious error is shown.
+      const req2 = CONFIRMATION('req-already-restarting', { requestedAt: 4000 })
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'awaiting_confirmation',
+          requestId: 'req-already-restarting',
+          confirmation: req2,
+        }),
+      })
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.confirm') {
+          throw new Error('This update confirmation is no longer pending')
+        }
+        if (method === 'host.info') return REMOTE_INFO('0.1.47', true)
+        if (method === 'updates.status') {
+          return UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'restarting',
+            requestId: 'req-already-restarting',
+            confirmation: null,
+          })
+        }
+        return null
+      })
+
+      await confirmFleetNode('h1', 'req-already-restarting', 'now')
+
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('restarting')
+      expect(useFleetUpdatesStore.getState().localErrors['h1']).toBeUndefined()
+    })
+
+    it('overrides batch and SSH auto-sync whenIdle strategy when the user explicitly clicks restartFleetNodeNow, while still guarding unsaved files', async () => {
+      setFleetStrategy('whenIdle')
+      useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { h1: true },
+        hostInfos: { h1: REMOTE_INFO('0.1.47', true) },
+        remoteStatuses: {
+          h1: UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'waiting_for_idle',
+            requestId: 'req-wait-1',
+            restartWhenIdle: { sessions: 2 },
+          }),
+        },
+      })
+
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.restart') {
+          return UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'accepted',
+            requestId: 'req-now-2',
+          })
+        }
+        if (method === 'updates.confirm') {
+          return UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'accepted',
+            requestId: 'req-now-2',
+          })
+        }
+        return null
+      })
+
+      // 1. User clicks "Restart now" from `waiting_for_idle` while batch strategy is still `whenIdle`.
+      await restartFleetNodeNow('h1')
+      expect(hostRequestMock).toHaveBeenCalledWith('h1', 'updates.restart', undefined)
+
+      // 2. Host emits awaiting_confirmation for the busy sessions -> must confirm `now`, NOT `whenIdle`!
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'awaiting_confirmation',
+          requestId: 'req-now-2',
+          confirmation: CONFIRMATION('req-now-2', { requestedAt: 5000 }),
+        }),
+      })
+
+      await vi.waitFor(() =>
+        expect(hostRequestMock).toHaveBeenCalledWith('h1', 'updates.confirm', {
+          requestId: 'req-now-2',
+          action: 'now',
+        }),
+      )
+      expect(hostRequestMock).not.toHaveBeenCalledWith('h1', 'updates.confirm', {
+        requestId: 'req-now-2',
+        action: 'whenIdle',
+      })
+
+      // 3. When unsaved files exist, restartFleetNodeNow still refuses to auto-confirm.
+      hostRequestMock.mockClear()
+      useFleetUpdatesStore.setState((s) => ({
+        remoteStatuses: {
+          ...s.remoteStatuses,
+          h1: UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'waiting_for_idle',
+            requestId: 'req-wait-3',
+            restartWhenIdle: { sessions: 1 },
+          }),
+        },
+      }))
+
+      await restartFleetNodeNow('h1')
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'awaiting_confirmation',
+          requestId: 'req-unsaved-4',
+          confirmation: CONFIRMATION('req-unsaved-4', {
+            requestedAt: 6000,
+            busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 2 },
+            choices: ['now', 'cancel'],
+          }),
+        }),
+      })
+
+      await new Promise((r) => setTimeout(r, 20))
+      expect(hostRequestMock).not.toHaveBeenCalledWith('h1', 'updates.confirm', expect.anything())
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe(
+        'awaiting_confirmation',
+      )
+
+      // 4. SSH auto-sync (`whenIdle`) is also overridden by explicit restartFleetNodeNow.
+      hostRequestMock.mockClear()
+      const settingsWithSshAuto = structuredClone(DEFAULT_SETTINGS)
+      settingsWithSshAuto.remote.autoUpdateSshDaemons = true
+      useSettingsStore.setState({ settings: settingsWithSshAuto, loaded: true })
+      useFleetUpdatesStore.setState((s) => ({
+        batchActive: false,
+        batchMembers: {},
+        autoSyncMembers: { h1: true },
+        remoteStatuses: {
+          ...s.remoteStatuses,
+          h1: UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'waiting_for_idle',
+            requestId: 'req-ssh-wait',
+            restartWhenIdle: { sessions: 1 },
+          }),
+        },
+      }))
+
+      await restartFleetNodeNow('h1')
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'awaiting_confirmation',
+          requestId: 'req-ssh-now',
+          confirmation: CONFIRMATION('req-ssh-now', { requestedAt: 6500 }),
+        }),
+      })
+
+      await vi.waitFor(() =>
+        expect(hostRequestMock).toHaveBeenCalledWith('h1', 'updates.confirm', {
+          requestId: 'req-ssh-now',
+          action: 'now',
+        }),
+      )
+    })
+
+    it('does not regress awaiting_confirmation or restarting when an earlier accepted RPC reply resolves late', async () => {
+      useFleetUpdatesStore.setState({
+        hostInfos: { h1: REMOTE_INFO('0.1.47', true) },
+        remoteStatuses: {
+          h1: UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'ready',
+          }),
+        },
+      })
+
+      // Case 1: `updates.restart` RPC reply (`accepted`) resolves AFTER `awaiting_confirmation` event.
+      let resolveRestart!: (value: UpdateStatus) => void
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.restart') {
+          return new Promise<UpdateStatus>((resolve) => {
+            resolveRestart = resolve
+          })
+        }
+        return null
+      })
+
+      const restartPromise = updateFleetNode('h1')
+      await vi.waitFor(() => expect(resolveRestart).toBeDefined())
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'awaiting_confirmation',
+          requestId: 'req-restart-race',
+          confirmation: CONFIRMATION('req-restart-race', { requestedAt: 6800 }),
+        }),
+      })
+      resolveRestart(
+        UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'accepted',
+          requestId: 'req-restart-race',
+          confirmation: null,
+        }),
+      )
+      await restartPromise
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe(
+        'awaiting_confirmation',
+      )
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.confirmation?.requestId).toBe(
+        'req-restart-race',
+      )
+
+      // Case 2: `updates.confirm` RPC reply (`accepted`) resolves AFTER `restarting` event.
+      useFleetUpdatesStore.setState({
+        hostInfos: { h1: REMOTE_INFO('0.1.47', true) },
+        remoteStatuses: {
+          h1: UPDATE_STATUS({
+            current: '0.1.47',
+            state: { kind: 'ready', version: '0.1.48' },
+            phase: 'awaiting_confirmation',
+            requestId: 'req-race',
+            confirmation: CONFIRMATION('req-race', { requestedAt: 7000 }),
+          }),
+        },
+      })
+
+      let resolveConfirm!: (value: UpdateStatus) => void
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'updates.confirm') {
+          return new Promise<UpdateStatus>((resolve) => {
+            resolveConfirm = resolve
+          })
+        }
+        return null
+      })
+
+      const confirmPromise = confirmFleetNode('h1', 'req-race', 'now')
+      await vi.waitFor(() => expect(resolveConfirm).toBeDefined())
+
+      // `restarting` event arrives before `updates.confirm` RPC reply (`accepted`).
+      fleetHostEvent('h1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'restarting',
+          requestId: 'req-race',
+          confirmation: null,
+        }),
+      })
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeDefined()
+
+      resolveConfirm(
+        UPDATE_STATUS({
+          current: '0.1.47',
+          state: { kind: 'ready', version: '0.1.48' },
+          phase: 'accepted',
+          requestId: 'req-race',
+          confirmation: null,
+        }),
+      )
+      await confirmPromise
+
+      expect(useFleetUpdatesStore.getState().remoteStatuses['h1']?.phase).toBe('restarting')
+      expect(useFleetUpdatesStore.getState().restartSessions['h1']).toBeDefined()
     })
   })
 })

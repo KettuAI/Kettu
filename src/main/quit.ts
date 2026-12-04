@@ -370,7 +370,7 @@ export class QuitFlow {
           if (initiator.kind === 'remote') {
             this.deps.restartWhenIdle(initiator, requestId ?? undefined, busy)
           } else {
-            this.deps.restartWhenIdle()
+            this.deps.restartWhenIdle(undefined, requestId ?? undefined)
           }
           return
         }
