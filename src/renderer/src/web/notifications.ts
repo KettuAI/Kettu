@@ -4,9 +4,11 @@
 // leaves them to the push (push.ts), which also reaches it closed.
 
 import { ATTENTION_SETTING, attentionTarget, attentionText } from '@shared/attention'
+import { resolveTestNotificationSound } from '@shared/notification-sounds'
 import type { AppCommand } from '@shared/ipc'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
+import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 
 /** The browser's notifications, as far as they are used here. */
 export type BrowserNotifications = Pick<typeof Notification, 'permission' | 'requestPermission'> &
@@ -50,7 +52,7 @@ export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): 
   const shown = new notifications(title, {
     body,
     tag: target.key,
-    silent: !settings.notifications.sound,
+    silent: true,
   })
   shown.onclick = () => {
     shown.close()
@@ -71,7 +73,9 @@ export async function notifyTest(
       ? await notifications.requestPermission()
       : notifications.permission
   if (permission !== 'granted') return false
-  const options = { body: text.body, silent: !deps.settings().notifications.sound }
+  const preset = resolveTestNotificationSound(deps.settings().notifications)
+  if (preset) void playWebNotificationSound(preset)
+  const options = { body: text.body, silent: true }
   // Safari on iPhone and iPad shows only a service worker's notifications.
   const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined)
   if (registration) await registration.showNotification(text.title, options)

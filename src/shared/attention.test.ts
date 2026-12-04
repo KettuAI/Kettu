@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { attentionNotice, attentionTarget, pushedAttention } from './attention'
+import {
+  attentionNotice,
+  attentionSoundScenario,
+  attentionTarget,
+  pushedAttention,
+} from './attention'
 import type { HostAttention } from './remote/host-admin'
 
 const limit = (over: Record<string, unknown> = {}): HostAttention =>
@@ -72,5 +77,89 @@ describe('attentionNotice', () => {
     ).toBeNull()
     expect(attentionNotice(turn({ sessionId: '' }))).toBeNull()
     expect(attentionNotice(turn({ body: 7 }))).toBeNull()
+  })
+})
+
+describe('attentionSoundScenario', () => {
+  it('maps each attention kind and respects valid soundScenario overrides', () => {
+    expect(
+      attentionSoundScenario({
+        kind: 'permission',
+        sessionId: 's1',
+        title: 'Approve',
+        body: 'Run command',
+      }),
+    ).toBe('approval')
+    expect(
+      attentionSoundScenario({
+        kind: 'task-needs-you',
+        taskId: 't1',
+        title: 'Task',
+        body: 'Needs input',
+      }),
+    ).toBe('approval')
+    expect(
+      attentionSoundScenario({
+        kind: 'turn-ended',
+        sessionId: 's1',
+        title: 'Done',
+        body: 'Finished',
+      }),
+    ).toBe('turnEnded')
+    expect(
+      attentionSoundScenario({
+        kind: 'turn-ended',
+        sessionId: 's1',
+        soundScenario: 'bot',
+        title: 'Bot summary',
+        body: 'Finished work',
+      }),
+    ).toBe('bot')
+    expect(
+      attentionSoundScenario({
+        kind: 'turn-ended',
+        sessionId: 's1',
+        soundScenario: 'subtask',
+        title: 'Subtask',
+        body: 'Done',
+      }),
+    ).toBe('subtask')
+    expect(
+      attentionSoundScenario({
+        kind: 'routine-ended',
+        sessionId: 's1',
+        title: 'Nightly',
+        body: 'Done',
+      }),
+    ).toBe('subtask')
+    expect(
+      attentionSoundScenario({
+        kind: 'routine-paused',
+        agentId: 'claude-code',
+        title: 'Paused',
+        body: 'Near limit',
+      }),
+    ).toBe('error')
+    expect(
+      attentionSoundScenario({
+        kind: 'error',
+        sessionId: 's1',
+        title: 'Failed',
+        body: 'Crash',
+      }),
+    ).toBe('error')
+    expect(attentionSoundScenario(limit({ level: 'reached' }))).toBe('error')
+    expect(attentionSoundScenario(limit({ level: 'near' }))).toBe('turnEnded')
+
+    // Ignores malformed soundScenario values from remote hosts and falls back to kind.
+    expect(
+      attentionSoundScenario({
+        kind: 'turn-ended',
+        sessionId: 's1',
+        soundScenario: 'invalid' as never,
+        title: 'Done',
+        body: 'Ok',
+      }),
+    ).toBe('turnEnded')
   })
 })

@@ -31,6 +31,7 @@ import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
 import type { CarriedMedia } from './media'
+import type { NotificationSoundPreset } from './notification-sounds'
 import type { Platform } from './platform'
 import type { DeviceActivity } from './remote/activity'
 import type { HostAdminMethod, JoinedDevice, JoinedVia } from './remote/host-admin'
@@ -408,6 +409,7 @@ export interface IpcInvokeContract {
   'media:reveal': { args: [url: string]; result: void }
   'media:open-external': { args: [url: string]; result: void }
   'notifications:test': { args: []; result: boolean }
+  'notifications:preview-sound': { args: [sound: NotificationSoundPreset]; result: boolean }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
   'update:get-status': { args: []; result: UpdateStatus }
@@ -1266,6 +1268,8 @@ export interface KettuApi {
   notifications: {
     /** Shows a sample notification at once; false when the system does not support them. */
     test(): Promise<boolean>
+    /** Plays a short preview of a built-in notification sound preset; false if muted or unavailable. */
+    previewSound(sound: NotificationSoundPreset): Promise<boolean>
   }
   /** The macOS notch island, as its switch in Settings › Notifications shows it. */
   island: {

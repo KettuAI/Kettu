@@ -47,6 +47,7 @@ const {
   browserTabId,
   isTrusted,
   mayUse,
+  notificationSoundPresetArg,
   registerTrayIpc,
   whenSettled,
 } = await import('./ipc')
@@ -354,5 +355,16 @@ describe('browser find and DevTools IPC validation', () => {
     windows.set(contents, dtWindow)
     expect(mayUse(eventFrom(contents), 'settings:get')).toBe(false)
     expect(mayUse(eventFrom(contents), 'browser:set-devtools')).toBe(false)
+  })
+})
+
+describe('notificationSoundPresetArg', () => {
+  it('accepts built-in notification sound presets and rejects arbitrary values', () => {
+    for (const preset of ['none', 'glass', 'pop', 'tink', 'chime', 'basso'] as const) {
+      expect(notificationSoundPresetArg(preset)).toBe(preset)
+    }
+    for (const bad of [undefined, null, '', 'Glass', '../glass.wav', 'beep', 42, {}]) {
+      expect(() => notificationSoundPresetArg(bad)).toThrow()
+    }
   })
 })

@@ -7,6 +7,12 @@ import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
+import {
+  NOTIFICATION_SOUND_PRESETS,
+  NOTIFICATION_SOUND_TIMINGS,
+  type NotificationSoundPreset,
+  type NotificationSoundScenario,
+} from './notification-sounds'
 import type { Platform } from './platform'
 import { PLUGIN_SETTING_CHARS } from './plugins'
 import {
@@ -335,6 +341,31 @@ function pick<S extends keyof SettingsPatch>(
     options,
     get: (file) => read(file),
     patch: (value) => ({ [section]: { [key]: value } }) as SettingsPatch,
+  }
+}
+
+const SOUND_PRESET_OPTIONS: readonly SettingOption[] = NOTIFICATION_SOUND_PRESETS.map((value) => ({
+  value,
+  label: { key: `notifications.sound.presets.${value}` },
+}))
+
+/** One scenario's built-in notification sound choice inside Settings › Notifications › How. */
+function notificationSoundScenario(scenario: NotificationSoundScenario): CatalogEntry {
+  return {
+    section: 'notifications',
+    row: 'sound',
+    group: 'notifications.groups.how',
+    name: `notifications.sound.scenarios.${scenario}`,
+    description: `notifications.sound.scenarioDescriptions.${scenario}`,
+    keywords: 'notifications.sound.keywords',
+    part: 'desktop',
+    access: 'change',
+    kind: 'choice',
+    options: SOUND_PRESET_OPTIONS,
+    get: (file) => file.notifications.sounds[scenario],
+    patch: (value) => ({
+      notifications: { sounds: { [scenario]: value as NotificationSoundPreset } },
+    }),
   }
 }
 
@@ -997,10 +1028,35 @@ const ENTRIES = {
     group: 'notifications.groups.how',
     name: 'notifications.sound.name',
     description: 'notifications.sound.description',
+    keywords: 'notifications.sound.keywords',
     part: 'desktop',
     access: 'change',
     ...flag('notifications', 'sound', (file) => file.notifications.sound),
   },
+  'notifications.sound-timing': {
+    section: 'notifications',
+    row: 'sound',
+    group: 'notifications.groups.how',
+    name: 'notifications.sound.timing.name',
+    description: 'notifications.sound.timing.description',
+    keywords: 'notifications.sound.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'notifications',
+      'soundTiming',
+      (file) => file.notifications.soundTiming,
+      NOTIFICATION_SOUND_TIMINGS.map((value) => ({
+        value,
+        label: { key: `notifications.sound.timing.${value}` },
+      })),
+    ),
+  },
+  'notifications.sound.approval': notificationSoundScenario('approval'),
+  'notifications.sound.turn-ended': notificationSoundScenario('turnEnded'),
+  'notifications.sound.bot': notificationSoundScenario('bot'),
+  'notifications.sound.subtask': notificationSoundScenario('subtask'),
+  'notifications.sound.error': notificationSoundScenario('error'),
   'notifications.badge': {
     section: 'notifications',
     row: 'badge',

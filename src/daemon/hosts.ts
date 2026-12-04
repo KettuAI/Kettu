@@ -1903,6 +1903,9 @@ export class Hosts {
         if (attention) this.remote.post({ type: 'remote-host:attention', attention })
         break
       }
+      case 'host:sound':
+        // Headless daemon hosts do not play local desktop notification sounds.
+        break
       case 'host:waiting':
         if (typeof message.sessions === 'object' && message.sessions !== null) {
           this.waiting = message.sessions
