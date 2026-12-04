@@ -372,6 +372,8 @@
     "loading": "Listing the project's files…",
     "chooseProject": "Choose a project to mention its files",
     "files": "Files",
+    "filesDisambiguated": "Files · Distinct folders highlighted",
+    "usedDisambiguated": "Used in this session · Distinct folders highlighted",
     "browserTabs": "Browser tabs",
     "folder": "Folder",
     "keysMove": "↑↓ to move",

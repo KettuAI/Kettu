@@ -403,3 +403,233 @@ export function markedRuns(
   }
   return runs
 }
+
+/** A slice of a mention row's parent directory, paired with its UTF-16 offset in `row.path`. */
+export interface MentionDirPart {
+  text: string
+  offset: number
+}
+
+/** Disambiguated parent directory breakdown for a duplicate-named mention candidate. */
+export interface MentionDirDisambiguation {
+  /** True when leading prefix segments were elided (rendered as `…/` before `prefix`). */
+  prefixElided: boolean
+  /** Visible shared prefix before `diff` (includes trailing `/`), or null. */
+  prefix: MentionDirPart | null
+  /** Minimal distinguishing parent directory segment(s), or null when only `rootLabel` differs. */
+  diff: MentionDirPart | null
+  /** Trailing shared directory segment(s) after `diff` (includes leading `/`), or null. */
+  suffix: MentionDirPart | null
+  /** True when another duplicate-named row in a different workspace root has the exact same `dir`. */
+  highlightRootLabel: boolean
+}
+
+const PREFIX_MAX_CHARS = 16
+const MIN_ELIDED_CHARS = 4
+const MAX_LOOSE_DIFF_SEGMENTS = 2
+
+function commonPrefixLength(a: readonly string[], b: readonly string[]): number {
+  const limit = Math.min(a.length, b.length)
+  let i = 0
+  while (i < limit && a[i] === b[i]) i++
+  return i
+}
+
+function commonSuffixLength(a: readonly string[], b: readonly string[]): number {
+  const limit = Math.min(a.length, b.length)
+  let i = 0
+  while (i < limit && a[a.length - 1 - i] === b[b.length - 1 - i]) i++
+  return i
+}
+
+function endsWithSegments(haystack: readonly string[], needle: readonly string[]): boolean {
+  if (needle.length === 0 || needle.length > haystack.length) return false
+  const offset = haystack.length - needle.length
+  for (let i = 0; i < needle.length; i++) {
+    if (haystack[offset + i] !== needle[i]) return false
+  }
+  return true
+}
+
+/** Full workspace-relative path shown for a mention row, including `<root>/` and trailing `/` for folders. */
+export function mentionFullPath(row: Pick<MentionRow, 'path' | 'folder' | 'rootLabel'>): string {
+  const base = row.rootLabel ? `${row.rootLabel}/${row.path}` : row.path
+  return row.folder ? `${base}/` : base
+}
+
+/**
+ * Computes minimal distinguishing parent directory segments for rows that share the same basename
+ * in the current mention candidate list, left-truncating overly long shared prefixes while
+ * preserving exact UTF-16 offsets into `row.path` for match highlighting.
+ */
+export function disambiguateMentionDirs(
+  rows: readonly MentionRow[],
+): Map<MentionRow, MentionDirDisambiguation> {
+  const result = new Map<MentionRow, MentionDirDisambiguation>()
+  if (rows.length < 2) return result
+
+  interface ParsedEntry {
+    row: MentionRow
+    dir: string
+    segs: string[]
+    segOffsets: number[]
+  }
+
+  const groups = new Map<string, ParsedEntry[]>()
+  for (const row of rows) {
+    const slash = row.path.lastIndexOf('/')
+    const name = row.path.slice(slash + 1)
+    const dir = slash >= 0 ? row.path.slice(0, slash) : ''
+    const key = `${row.folder ? 'd' : 'f'}\0${name.toLowerCase()}`
+    const segs: string[] = []
+    const segOffsets: number[] = []
+    if (dir) {
+      let pos = 0
+      for (const part of dir.split('/')) {
+        segs.push(part)
+        segOffsets.push(pos)
+        pos += part.length + 1
+      }
+    }
+    let group = groups.get(key)
+    if (!group) {
+      group = []
+      groups.set(key, group)
+    }
+    group.push({ row, dir, segs, segOffsets })
+  }
+
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    for (const entry of group) {
+      const highlightRootLabel =
+        Boolean(entry.row.rootLabel) &&
+        group.some(
+          (other) =>
+            other !== entry &&
+            other.dir === entry.dir &&
+            other.row.rootLabel !== entry.row.rootLabel,
+        )
+      const peers = group
+        .filter((other) => other !== entry && other.dir !== entry.dir)
+        .map((other) => other.segs)
+
+      if (entry.segs.length === 0 || peers.length === 0) {
+        if (highlightRootLabel) {
+          result.set(entry.row, {
+            prefixElided: false,
+            prefix: null,
+            diff: null,
+            suffix: null,
+            highlightRootLabel: true,
+          })
+        }
+        continue
+      }
+
+      const m = entry.segs.length
+      let maxLcp = 0
+      for (const peer of peers) {
+        const len = commonPrefixLength(entry.segs, peer)
+        if (len > maxLcp) maxLcp = len
+      }
+      let start = Math.min(maxLcp, m - 1)
+      for (const peer of peers) {
+        const suffixLen = commonSuffixLength(entry.segs, peer)
+        if (suffixLen >= m - start) {
+          start = Math.min(start, Math.max(0, m - 1 - suffixLen))
+        }
+      }
+
+      let end = m - 1
+      const samePrefixPeers = peers.filter(
+        (peer) => peer.length > 0 && commonPrefixLength(entry.segs, peer) >= start,
+      )
+      if (samePrefixPeers.length > 0 && end > start) {
+        let maxTrim = end - start
+        for (const peer of samePrefixPeers) {
+          const suffixLen = commonSuffixLength(entry.segs, peer)
+          if (suffixLen < maxTrim) maxTrim = suffixLen
+        }
+        while (maxTrim > 0) {
+          const candidate = entry.segs.slice(start, m - maxTrim)
+          const ambiguous = peers.some(
+            (peer) =>
+              commonSuffixLength(entry.segs, peer) < maxTrim && endsWithSegments(peer, candidate),
+          )
+          if (!ambiguous) break
+          maxTrim--
+        }
+        end = m - 1 - maxTrim
+      }
+
+      if (end - start + 1 > MAX_LOOSE_DIFF_SEGMENTS) {
+        let tightened = end - MAX_LOOSE_DIFF_SEGMENTS + 1
+        while (tightened > start) {
+          const candidate = entry.segs.slice(tightened, end + 1)
+          const collides = peers.some((peer) => {
+            const suffixLen = commonSuffixLength(entry.segs, peer)
+            return (
+              suffixLen >= m - tightened ||
+              (suffixLen < m - 1 - end && endsWithSegments(peer, candidate))
+            )
+          })
+          if (!collides) break
+          tightened--
+        }
+        start = tightened
+      }
+
+      let prefixElided = false
+      let prefix: MentionDirPart | null = null
+      if (start > 0) {
+        const fullPrefixEnd = entry.segOffsets[start]! - 1
+        const fullPrefix = entry.dir.slice(0, fullPrefixEnd)
+        if (start >= 2) {
+          const lastPrefixOffset = entry.segOffsets[start - 1]!
+          const elidedLen = lastPrefixOffset - 1
+          if (
+            (start > 2 || fullPrefix.length > PREFIX_MAX_CHARS) &&
+            elidedLen >= MIN_ELIDED_CHARS
+          ) {
+            prefixElided = true
+            prefix = {
+              text: entry.dir.slice(lastPrefixOffset, fullPrefixEnd + 1),
+              offset: lastPrefixOffset,
+            }
+          }
+        }
+        if (!prefix) {
+          prefix = {
+            text: entry.dir.slice(0, fullPrefixEnd + 1),
+            offset: 0,
+          }
+        }
+      }
+
+      const diffStartOffset = entry.segOffsets[start]!
+      const diffEndOffset = end === m - 1 ? entry.dir.length : entry.segOffsets[end + 1]! - 1
+      const diff: MentionDirPart = {
+        text: entry.dir.slice(diffStartOffset, diffEndOffset),
+        offset: diffStartOffset,
+      }
+      const suffix: MentionDirPart | null =
+        end < m - 1
+          ? {
+              text: entry.dir.slice(diffEndOffset),
+              offset: diffEndOffset,
+            }
+          : null
+
+      result.set(entry.row, {
+        prefixElided,
+        prefix,
+        diff,
+        suffix,
+        highlightRootLabel,
+      })
+    }
+  }
+
+  return result
+}

@@ -1,4 +1,4 @@
-import { GlobalIcon } from '@hugeicons/core-free-icons'
+import { Folder01Icon, GlobalIcon } from '@hugeicons/core-free-icons'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
@@ -8,7 +8,12 @@ import { addressText } from '@renderer/features/browser/address'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { PluginMark } from '@renderer/features/plugin-views/plugin-mark'
 import { cn } from '@renderer/lib/utils'
-import { markedRuns, type MentionRow } from './mentions'
+import {
+  markedRuns,
+  mentionFullPath,
+  type MentionDirDisambiguation,
+  type MentionRow,
+} from './mentions'
 import type { BrowserTabMentionRow } from './mention-surfaces'
 import type { MentionList } from './use-mention-list'
 import type { PluginMentionGroup, PluginRow } from './use-plugin-mentions'
@@ -26,17 +31,50 @@ function Runs({ text, offset, positions }: { text: string; offset: number; posit
   )
 }
 
+/** Header line for file/folder `@` mentions, noting duplicate disambiguation and keyboard hints. */
+export function MentionHeading({
+  id,
+  list,
+  hasDuplicates = false,
+}: {
+  id: string
+  list: MentionList
+  hasDuplicates?: boolean
+}) {
+  const { t } = useTranslation('composer')
+  const hasFolder = list.rows.some((row) => row.folder)
+  return (
+    <div
+      id={id}
+      className="-mx-1.25 mb-1 flex h-7 shrink-0 items-center justify-between gap-2 border-b border-subtle px-3 pb-0.5 text-small font-medium text-tertiary"
+    >
+      <span className="min-w-0 truncate">
+        {hasDuplicates
+          ? t(list.used ? 'mentions.usedDisambiguated' : 'mentions.filesDisambiguated')
+          : t(list.used ? 'mentions.used' : 'mentions.files')}
+      </span>
+      <span className="flex shrink-0 items-center gap-2 text-caption font-normal whitespace-nowrap">
+        <span>{t('mentions.keysMove')}</span>
+        <span>{t('mentions.keysInsert')}</span>
+        {hasFolder && <span>{t('mentions.keysFolder')}</span>}
+      </span>
+    </div>
+  )
+}
+
 /** A mention's row: type icon, filename first (kept readable), then its parent folder dimmed. */
 export function MentionItem({
   id,
   row,
   highlighted,
+  disambiguation,
   onHighlight,
   onChoose,
 }: {
   id: string
   row: MentionRow
   highlighted: boolean
+  disambiguation?: MentionDirDisambiguation
   onHighlight: () => void
   onChoose: (row: MentionRow) => void
 }) {
@@ -45,7 +83,10 @@ export function MentionItem({
   const nameStart = slash + 1
   const name = row.path.slice(nameStart)
   const dir = slash >= 0 ? row.path.slice(0, slash) : ''
-  const titlePath = row.rootLabel ? `${row.rootLabel}/${row.path}` : row.path
+  const fullPath = mentionFullPath(row)
+  const diffPillClass = highlighted
+    ? 'bg-control-on-tint text-control-on'
+    : 'bg-subtle text-primary'
   return (
     <div
       role="option"
@@ -56,7 +97,7 @@ export function MentionItem({
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
-      title={row.folder ? `${titlePath}/` : titlePath}
+      title={fullPath}
       className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
     >
       <FileTypeIcon path={row.path} folder={row.folder} className="size-4 shrink-0" />
@@ -64,21 +105,74 @@ export function MentionItem({
         <span
           className={cn(
             'truncate font-medium text-primary',
-            dir ? 'max-w-[62%] shrink-0' : 'min-w-0',
+            dir
+              ? disambiguation?.diff
+                ? 'max-w-[55%] shrink-0'
+                : 'max-w-[62%] shrink-0'
+              : 'min-w-0',
           )}
         >
           <Runs text={name} offset={nameStart} positions={row.positions} />
           {row.folder && '/'}
         </span>
-        {dir && (
-          <span className="min-w-0 flex-1 truncate text-tertiary">
-            <Runs text={dir} offset={0} positions={row.positions} />
-          </span>
-        )}
+        {dir &&
+          (disambiguation?.diff ? (
+            <span className="flex min-w-0 flex-1 items-baseline gap-0.5 overflow-hidden text-tertiary">
+              {(disambiguation.prefixElided || disambiguation.prefix) && (
+                <span className="min-w-0 shrink truncate">
+                  {disambiguation.prefixElided && '…/'}
+                  {disambiguation.prefix && (
+                    <Runs
+                      text={disambiguation.prefix.text}
+                      offset={disambiguation.prefix.offset}
+                      positions={row.positions}
+                    />
+                  )}
+                </span>
+              )}
+              <span
+                data-mention-diff=""
+                className={cn(
+                  'max-w-full min-w-0 shrink-0 truncate rounded-md px-1.25 py-px font-medium',
+                  diffPillClass,
+                )}
+              >
+                <Runs
+                  text={disambiguation.diff.text}
+                  offset={disambiguation.diff.offset}
+                  positions={row.positions}
+                />
+              </span>
+              {disambiguation.suffix && (
+                <span className="min-w-0 shrink truncate">
+                  <Runs
+                    text={disambiguation.suffix.text}
+                    offset={disambiguation.suffix.offset}
+                    positions={row.positions}
+                  />
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-tertiary">
+              <Runs text={dir} offset={0} positions={row.positions} />
+            </span>
+          ))}
       </span>
-      {row.rootLabel && (
-        <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
-      )}
+      {row.rootLabel &&
+        (disambiguation?.highlightRootLabel ? (
+          <span
+            data-mention-diff=""
+            className={cn(
+              'ml-2 shrink-0 rounded-md px-1.25 py-px text-hint font-medium',
+              diffPillClass,
+            )}
+          >
+            {row.rootLabel}
+          </span>
+        ) : (
+          <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
+        ))}
       {row.folder && (
         <span className="shrink-0 pl-2 text-hint text-tertiary">{t('mentions.folder')}</span>
       )}
@@ -213,19 +307,42 @@ export function PluginItem({
 }
 
 /**
- * The line under the rows: the keys while there are rows to choose, else how many files there are
- * to search or why there are none yet. `more` counts the rows of plugins, which the keys serve too.
+ * The line under the rows: when a file/folder row is highlighted, its full workspace-relative
+ * path; otherwise keyboard hints when non-file rows exist without a file heading, or status text
+ * explaining how many files can be searched or why none are listed yet.
  */
-export function MentionFooter({ list, more = 0 }: { list: MentionList; more?: number }) {
+export function MentionFooter({
+  list,
+  more = 0,
+  activeRow = null,
+}: {
+  list: MentionList
+  more?: number
+  activeRow?: MentionRow | null
+}) {
   const { t } = useTranslation('composer')
+  if (activeRow) {
+    const fullPath = mentionFullPath(activeRow)
+    return (
+      <div
+        data-mention-path-footer=""
+        className="-mx-1.25 mt-1 -mb-1.25 flex shrink-0 items-start gap-1.5 border-t border-subtle bg-subtle px-3 py-1.5 font-mono text-code-sm text-secondary"
+        title={fullPath}
+      >
+        <Glyph icon={Folder01Icon} size={12} className="mt-0.5 shrink-0 text-tertiary" />
+        <span className="min-w-0 flex-1 break-all">{fullPath}</span>
+      </div>
+    )
+  }
   const { files } = list
   let line
-  if (list.rows.length + more > 0) {
+  if (list.rows.length > 0) {
+    return null
+  } else if (more > 0) {
     line = (
       <span className="flex gap-3">
         <span>{t('mentions.keysMove')}</span>
         <span>{t('mentions.keysInsert')}</span>
-        {list.rows.some((row) => row.folder) && <span>{t('mentions.keysFolder')}</span>}
       </span>
     )
   } else if (list.noProject) {
@@ -254,7 +371,7 @@ export function MentionFooter({ list, more = 0 }: { list: MentionList; more?: nu
     <p
       className={cn(
         'shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary',
-        list.rows.length + more > 0 && 'mx-1 border-t border-subtle pt-1.5',
+        more > 0 && 'mx-1 border-t border-subtle pt-1.5',
       )}
     >
       {line}
