@@ -487,6 +487,11 @@ export interface HostInfo extends AppInfo {
    * it, so it always serves it.
    */
   remoteSwitch: boolean
+  /**
+   * Opening pairing codes remotely from a paired native desktop app, which headless daemons allow
+   * so users can pair phones without running `kettu pair` over SSH; absent from older hosts.
+   */
+  remotePair?: boolean
   /** Resetting remote access to a new identity, which both hosts have; false from older daemons. */
   remoteReset: boolean
   /** Capturing artifact previews, which the desktop app does and the daemon cannot. */

@@ -2186,6 +2186,10 @@
       "name": "Name",
       "nameDescription": "{{name}} lists this computer under this name.",
       "nameOffline": "{{name}} lists this computer under this name, which can be changed while it is online.",
+      "pairDevice": {
+        "name": "Connect phone or device",
+        "description": "Show a QR code or pairing link for {{name}} directly from this computer."
+      },
       "settings": {
         "name": "{{name}}’s settings",
         "description": "Agents, harnesses, usage, the terminal, remote access and the rest belong to {{name}}: choose it under Host settings at the left of Settings. Only its owner can change them.",
@@ -2332,10 +2336,11 @@
         "title": "Connect to {{name}}",
         "connecting": "Connecting…",
         "waiting": "Waiting for {{name}}…",
-        "intro": "A code shows here and on {{name}} (or a paired phone) in a moment.",
-        "check": "Check that {{name}} or a paired phone shows the same code.",
+        "intro": "A code shows here and on {{name}} (or a paired phone or desktop app) in a moment.",
+        "check": "Check that {{name}}, or a paired phone or desktop app, shows the same code.",
         "differs": "If it differs, cancel: another computer may be answering.",
-        "matched": "Codes match. Approve this computer on {{name}} or on a paired phone.",
+        "matched": "Codes match. Approve this computer on {{name}}, or on a paired phone or desktop app.",
+        "daemonHint": "On a headless server with no paired app yet, run kettu requests in its terminal to check the code, then kettu requests add.",
         "match": "Codes match"
       },
       "failed": {
@@ -2352,9 +2357,9 @@
       "pairAll": {
         "title": "Connect to {{count}} computers",
         "intro": "A code shows here and on each computer in a moment.",
-        "check": "Check that every computer, or a paired phone that uses them, shows this code.",
+        "check": "Check that every computer, or a paired phone or desktop app that uses them, shows this code.",
         "each": "Or check each computer on its own",
-        "matched": "Codes match. Approve this computer on each of them, or on a paired phone that uses them.",
+        "matched": "Codes match. Approve this computer on each of them, or on a paired phone or desktop app that uses them.",
         "added_one": "Connected to {{count}} computer",
         "added_other": "Connected to {{count}} computers",
         "partial": "Connected to {{added}} of {{count}} computers",
@@ -2431,10 +2436,14 @@
       "noteGeneric": "Remote access settings, device pairing, and device management can only be changed on that computer.",
       "noteDaemon": "Remote access settings, device pairing, and device management can only be changed on {{host}} (for example with kettu pair).",
       "noteDaemonGeneric": "Remote access settings, device pairing, and device management can only be changed on that host (for example with kettu pair).",
+      "noteDaemonPairable": "You can add new devices to {{host}} right from here. Other remote access settings and removing other devices can only be changed on {{host}}.",
+      "noteDaemonPairableGeneric": "You can add new devices to this server right from here. Other remote access settings and removing other devices can only be changed on that host.",
       "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
       "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
       "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
+      "devicesNoteDaemonPairable": "You can pair new devices to {{host}} here. To remove other devices, use the kettu CLI on {{host}}.",
+      "devicesNoteDaemonPairableGeneric": "You can pair new devices to this server here. To remove other devices, use the kettu CLI on that host.",
       "emptyHint": "Pair new devices on {{host}}.",
       "emptyHintGeneric": "Pair new devices on that computer.",
       "emptyHintDaemon": "Run kettu pair on {{host}} to add a device.",
@@ -2567,6 +2576,7 @@
     },
     "pair": {
       "title": "Add device",
+      "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, an iPad or an Android phone.",
       "otherComputer": "On another computer, open Settings › Hosts › Add host and paste the link.",
       "target": "Open with",
@@ -2613,7 +2623,9 @@
       },
       "confirm": {
         "title": "Add this device?",
+        "titleFor": "Add this device to {{host}}?",
         "body": "Add it only if it is the one in your hand that just scanned the code: someone who photographs the code cannot connect unless you choose Add here. Rejecting it voids the code.",
+        "bodyFor": "Add it to {{host}} only if it is the device that just used the code: someone who photographs the code cannot connect unless you choose Add here. Rejecting it voids the code.",
         "justNow": "Just connected with this code",
         "again": "Added before; just connected with this code again",
         "name": "Name",
@@ -2895,7 +2907,7 @@
       "title": "Add this device?",
       "body": "{{name}} wants to connect to this computer. It is signed in to your Kettu account; add it only if you are setting it up yourself.",
       "known": "Added before",
-      "check": "Check that the other computer shows the same code.",
+      "check": "Check that {{name}} shows the same code.",
       "reject": "Don’t add",
       "waiting": "Waiting for {{name}} to confirm the code…",
       "ended": {

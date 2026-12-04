@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Cancel01Icon, CloudIcon, Shield01Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, CloudIcon, QrCodeIcon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
@@ -27,6 +27,8 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { monthDay } from '@renderer/lib/format'
+import { isWeb } from '@renderer/lib/platform'
+import { HostScopeContext, hostScope } from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { Fact } from './agent-parts'
@@ -63,6 +65,7 @@ import {
 } from './host-text'
 import { HostLoadGroup } from './host-load'
 import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
+import { PairDialog } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import {
   BlockLine,
@@ -289,6 +292,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             </RowFrame>
           </RowGroup>
         </section>
+        {!isWeb && host.connection.state === 'online' && <PairRemoteDaemonSection host={host} />}
         <section aria-label={t('hostPicker.label')} className="k-group">
           <RowGroup>
             <RowFrame
@@ -328,6 +332,41 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         </section>
       </div>
     </>
+  )
+}
+
+/** Direct QR/link pairing action for headless daemons that advertise `remotePair`. */
+function PairRemoteDaemonSection({ host }: { host: HostStatus }) {
+  const { t } = useTranslation('settings')
+  const scope = hostScope(host.id)
+  const canPair = scope.useInfoStore((s) => s.info?.remotePair === true)
+  const [open, setOpen] = useState(false)
+  if (!canPair) return null
+  const name = hostDisplayName(host)
+  return (
+    <section aria-label={t('hosts.page.pairDevice.name')} className="k-group">
+      <RowGroup>
+        <RowFrame
+          text={
+            <RowText
+              name={t('hosts.page.pairDevice.name')}
+              description={t('hosts.page.pairDevice.description', { name })}
+            />
+          }
+        >
+          <SetButton
+            variant="primary"
+            icon={<Icon icon={QrCodeIcon} size={14} />}
+            onClick={() => setOpen(true)}
+          >
+            {t('hosts.connectPhone.button')}
+          </SetButton>
+        </RowFrame>
+      </RowGroup>
+      <HostScopeContext.Provider value={scope}>
+        <PairDialog open={open} onOpenChange={setOpen} />
+      </HostScopeContext.Provider>
+    </section>
   )
 }
 
