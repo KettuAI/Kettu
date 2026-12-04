@@ -276,10 +276,13 @@ export interface BotSessionBridge {
   ): void | Promise<void>
   /** Re-evaluates idle-release timers for a local session after Bot work state changes. */
   refreshRelease?(sessionId: string): void
-  /** Detaches all historical work and non-empty main sessions of a Bot into regular user sessions. */
-  detachBotSessions(botId: string): Promise<number>
   /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
   deleteBotSessions?(botId: string): Promise<string[]>
+  /**
+   * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
+   * Bot moves to another home computer, without turning any Bot session into a regular session.
+   */
+  rebindBotSessionsHome?(botId: string, hostId: string): Promise<string[] | void>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Stops a local Bot work session if active and creates a separate user-owned copy in the same project. */
@@ -1879,17 +1882,29 @@ export class BotManager {
     return view
   }
 
-  /** Deletes a Bot; by default keeps historical work & non-empty main sessions as normal sessions. */
-  async delete(botId: string, keepSessions = true): Promise<void> {
+  /** Deletes a Bot along with all of its main and work sessions (never converts them to user sessions). */
+  async delete(botId: string): Promise<void> {
+    await this.removeBotRecord(botId, { kind: 'delete' })
+  }
+
+  private async removeBotRecord(
+    botId: string,
+    mode: { kind: 'delete' } | { kind: 'moved'; hostId: string },
+  ): Promise<void> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
 
+    this.invalidateMainSessionOpening(botId)
     const retiringMain = bot.mainSessionId
     if (retiringMain) this.retiringMainSessions.add(retiringMain)
     try {
-      if (keepSessions) {
-        await this.deps.sessions.detachBotSessions(botId)
+      if (mode.kind === 'moved') {
+        if (this.deps.sessions.rebindBotSessionsHome) {
+          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
+        } else if (bot.mainSessionId) {
+          await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
+        }
       } else {
         const deletedLocal = new Set<string>(
           (await this.deps.sessions.deleteBotSessions?.(botId).catch(() => [])) ?? [],
@@ -1907,7 +1922,7 @@ export class BotManager {
             }
           } else {
             await this.callRemote({
-              kind: 'archive_session',
+              kind: 'delete_session',
               hostId: req.targetHostId,
               sessionId: req.sessionId,
             }).catch(() => {})
@@ -1966,12 +1981,15 @@ export class BotManager {
       this.persistHandoffs(),
     ])
     this.deps.emit({ type: 'bot.removed', botId })
-    this.deps.log('info', `Bot deleted: ${botId} (keepSessions=${keepSessions})`)
+    if (mode.kind === 'delete') {
+      this.deps.log('info', `Bot deleted: ${botId}`)
+    }
   }
 
   /**
    * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
-   * once no work of its own still runs; the old home keeps its sessions as ordinary ones.
+   * once no work of its own still runs; old main sessions are removed and work sessions stay owned
+   * by the Bot with their home host updated.
    */
   async moveHome(botId: string, hostId: string): Promise<void> {
     await this.load()
@@ -2014,7 +2032,7 @@ export class BotManager {
     }
     const res = await this.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
-    await this.delete(botId, true)
+    await this.removeBotRecord(botId, { kind: 'moved', hostId })
     if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
     this.deps.log('info', `Bot ${botId} moved to ${target.name}`)
   }

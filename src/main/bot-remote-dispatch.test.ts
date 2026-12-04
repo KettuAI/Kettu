@@ -8,6 +8,7 @@ import type { HostStatus } from '@shared/remote/hosts'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import {
   checkRemoteBotFolder,
+  deleteRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
   stopRemoteBotSession,
@@ -484,6 +485,42 @@ describe('stopRemoteBotSession (#3712)', () => {
       callHost,
     })
     expect(callHost).toHaveBeenLastCalledWith('devbox', 'sessions.cancel', { sessionId: 'work-1' })
+  })
+})
+
+describe('deleteRemoteBotSession', () => {
+  it('deletes the remote Bot work session via sessions.deleteBotWork', async () => {
+    const callHost = vi.fn(async () => null)
+    const res = await deleteRemoteBotSession({
+      call: { kind: 'delete_session', hostId: 'devbox', sessionId: 'work-1' },
+      callHost,
+    })
+    expect(res.ok).toBe(true)
+    expect(callHost).toHaveBeenCalledTimes(1)
+    expect(callHost).toHaveBeenCalledWith('devbox', 'sessions.deleteBotWork', {
+      sessionId: 'work-1',
+    })
+  })
+
+  it('falls back to archiving on an older computer that lacks sessions.deleteBotWork', async () => {
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'sessions.deleteBotWork') {
+        throw new PortRequestError({
+          code: 'unknown_method',
+          message: 'Unknown method sessions.deleteBotWork',
+        })
+      }
+      return null
+    })
+    const res = await deleteRemoteBotSession({
+      call: { kind: 'delete_session', hostId: 'devbox', sessionId: 'work-1' },
+      callHost,
+    })
+    expect(res.ok).toBe(true)
+    expect(callHost).toHaveBeenLastCalledWith('devbox', 'sessions.toolArchive', {
+      sessionId: 'work-1',
+      subSessions: true,
+    })
   })
 })
 

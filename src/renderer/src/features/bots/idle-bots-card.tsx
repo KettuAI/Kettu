@@ -226,7 +226,7 @@ export function IdleBotsReviewDialog({
       const failures: string[] = []
       for (const id of selectedIds) {
         try {
-          await removeBot(id, true)
+          await removeBot(id)
         } catch (error) {
           failures.push(errorMessage(error))
         }

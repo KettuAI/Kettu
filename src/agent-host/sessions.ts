@@ -5857,39 +5857,36 @@ export class SessionManager {
   }
 
   /**
-   * Detaches all historical sessions of a deleted Bot so they remain as normal user sessions:
-   * `bot_work` sessions keep their project path; non-empty `bot_main` sessions (current and
-   * previously archived) move into standalone scratch storage; empty `bot_main` shells are deleted.
+   * Cleans up local sessions after a Bot moves to another home computer: old `bot_main` sessions
+   * are permanently removed (never converted into regular sessions), while `bot_work` sessions
+   * remain owned by the Bot with their `homeHostId` pointed at the new home computer.
    */
-  async detachBotSessions(botId: string): Promise<number> {
-    let detached = 0
-    let workDetached = false
+  async rebindBotSessionsHome(botId: string, hostId: string): Promise<string[]> {
+    const deleted: string[] = []
+    let workUpdated = false
     for (const record of this.botRecords(botId)) {
-      if (record.origin === 'bot_work') {
-        record.origin = 'user'
-        delete record.bot
-        detached++
-        workDetached = true
+      if (record.origin === 'bot_work' && record.bot) {
+        const nextBot: BotSessionRef = { ...record.bot, homeHostId: hostId }
+        record.bot = nextBot
+        workUpdated = true
         const live = this.live.get(record.id)
         if (live) {
-          live.routineScope = null
-          live.routineMode = null
-          this.update(live, { origin: 'user', bot: null })
+          this.update(live, { bot: nextBot })
           this.touch(live.id)
         } else {
           this.touch(record.id)
         }
       } else if (record.origin === 'bot_main') {
-        if (this.isNonEmptyBotMain(record)) {
-          await this.detachBotMainRecordToScratch(record)
-          detached++
-        } else {
-          await this.delete(record.id).catch(() => {})
+        try {
+          await this.delete(record.id)
+          deleted.push(record.id)
+        } catch {
+          // Ignore sessions already gone during concurrent cleanup.
         }
       }
     }
-    if (workDetached) this.saveIndex()
-    return detached
+    if (workUpdated) this.saveIndex()
+    return deleted
   }
 
   /** Permanently deletes all local `bot_work` and `bot_main` sessions owned by a Bot. */
@@ -5904,6 +5901,16 @@ export class SessionManager {
       }
     }
     return deleted
+  }
+
+  /** Permanently deletes a single local `bot_work` session when its owning Bot is deleted. */
+  async deleteBotWorkSession(sessionId: string): Promise<void> {
+    if (!this.has(sessionId)) return
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'bot_work') {
+      throw invalidParams(t('session.botWork.notBotWork'))
+    }
+    await this.delete(sessionId)
   }
 
   /** True when `sessionId` is a Bot-owned work session (`origin: 'bot_work'`). */
