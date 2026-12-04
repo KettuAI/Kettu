@@ -90,7 +90,8 @@ export function familyMemberStatus(
   summary: Pick<
     SessionSummary,
     'status' | 'attention' | 'permissionCount' | 'phase' | 'stillRunning'
-  >,
+  > &
+    Partial<Pick<SessionSummary, 'origin'>>,
   isCurrent: boolean,
 ): FamilyMemberStatus {
   if (
@@ -105,7 +106,7 @@ export function familyMemberStatus(
   if (isActivelyRunning(summary)) return 'running'
   if (isWaitingBackground(summary) || Boolean(summary.stillRunning)) return 'background'
   if (summary.status === 'starting') return 'starting'
-  if (!isCurrent && summary.attention === 'unread') return 'unread'
+  if (!isCurrent && summary.attention === 'unread' && summary.origin !== 'subagent') return 'unread'
   return 'idle'
 }
 
