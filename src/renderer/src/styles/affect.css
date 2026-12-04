@@ -5646,18 +5646,6 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-empty-card {
   margin-top: 24px;
 }
-:is(.kettu-settings, .kettu-sd) .k-skel {
-  display: block;
-  height: 12px;
-  border-radius: 6px;
-  background: var(--chip);
-  animation: k-skel-pulse 1.4s ease-in-out infinite;
-}
-@keyframes k-skel-pulse {
-  50% {
-    opacity: 0.5;
-  }
-}
 :is(.kettu-settings, .kettu-sd) .ui-as-empty {
   margin-top: 24px;
 }
@@ -6205,9 +6193,6 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-about > .ui-sg-label {
   flex: 1;
 }
-:is(.kettu-settings, .kettu-sd) .k-about__skel {
-  margin-top: 4px;
-}
 :is(.kettu-settings, .kettu-sd) .k-ok {
   display: inline-grid;
   color: var(--success);
@@ -6481,9 +6466,6 @@ li[data-row-exit='dust'] > * {
   margin: 0;
   color: var(--ink);
   overflow-wrap: anywhere;
-}
-.kettu-sd .kettu-sd__fact > .k-skel {
-  align-self: center;
 }
 .kettu-sd .kettu-sd__needs {
   display: flex;
@@ -7133,10 +7115,6 @@ li[data-row-exit='dust'] > * {
   line-height: 16px;
   color: var(--muted);
 }
-:is(.kettu-settings, .kettu-sd) .k-skel.k-skel--field {
-  height: 32px;
-  border-radius: 8px;
-}
 :is(.kettu-settings, .kettu-sd) .k-swatches {
   display: flex;
   gap: 10px;
@@ -7315,10 +7293,6 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='danger'] {
   background: var(--danger-tint);
   color: var(--danger);
-}
-:is(.kettu-settings, .kettu-sd) .k-skel.k-skel--mark {
-  height: 24px;
-  border-radius: 6px;
 }
 :is(.kettu-settings, .kettu-sd) .k-device {
   display: grid;
@@ -7501,10 +7475,6 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-sd .kettu-sd__machines-note.kettu-sd__error {
   color: var(--danger);
-}
-.kettu-sd .k-skel.k-skel--check {
-  height: 16px;
-  border-radius: 4px;
 }
 .kettu-sd .kettu-sd__address-port {
   display: grid;
@@ -7812,14 +7782,6 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .ui-sg-card.k-pending {
   margin-top: 28px;
 }
-:is(.kettu-settings, .kettu-sd) .k-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 28px;
-  font-size: 13px;
-  color: var(--muted);
-}
 :is(.kettu-settings, .kettu-sd) .k-notice.k-pending {
   margin-top: 28px;
 }
@@ -7840,8 +7802,9 @@ li[data-row-exit='dust'] > * {
   font-size: 11.5px;
 }
 
-/* Reduce motion: stop Settings modal, tab entrance, skeleton pulse, disclosure, and control motion
-   for both OS prefers-reduced-motion and the in-app Reduce motion setting. */
+/* Reduce motion: stop Settings modal, tab entrance, disclosure, and control motion for both OS
+   prefers-reduced-motion and the in-app Reduce motion setting (skeleton pulse is stopped by
+   globals.css `.animate-pulse` and 3x3 TurnDots by dot-loops.ts). */
 @media (prefers-reduced-motion: reduce) {
   .kettu-settings-scrim,
   .kettu-settings.ui-as,
@@ -7855,8 +7818,7 @@ li[data-row-exit='dust'] > * {
   }
   .kettu-settings .kettu-settings__body,
   .kettu-settings .kettu-settings__group .ui-as-side__count,
-  :is(.kettu-settings, .kettu-sd)
-    :is(.k-skel, .k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm, .ui-ss-spinner) {
+  :is(.kettu-settings, .kettu-sd) :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm) {
     animation: none;
   }
 }
@@ -7880,7 +7842,7 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] .kettu-settings .kettu-settings__group .ui-as-side__count,
 :root[data-reduce-motion='always']
   :is(.kettu-settings, .kettu-sd)
-  :is(.k-skel, .k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm, .ui-ss-spinner),
+  :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm),
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
@@ -11198,9 +11160,6 @@ button.kettu-ctx__part-row:focus-visible {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 12px;
-}
-:is(.kettu-settings, .kettu-sd) .k-mem__skel-title {
-  height: 22px;
 }
 /* Editing: the title and summary become fields where they stood, the text its Markdown source */
 :is(.kettu-settings, .kettu-sd) .k-mem__edit {

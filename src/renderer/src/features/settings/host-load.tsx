@@ -36,7 +36,7 @@ import {
   useLoadWatch,
   type LiveLoad,
 } from '@renderer/stores/host-load'
-import { Meter, Spin } from './controls'
+import { LoadingDots, Meter } from './controls'
 import {
   batteryLevel,
   diskBytes,
@@ -417,7 +417,7 @@ export function HostLoadGroup({ host }: { host: HostStatus }) {
         <Tiles live={live} />
       ) : (
         <div className="k-load-wait">
-          <Spin />
+          <LoadingDots className="size-4" />
         </div>
       )}
       <GroupNote>{t('hosts.load.note', { name: host.name })}</GroupNote>

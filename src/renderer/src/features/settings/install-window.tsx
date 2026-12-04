@@ -377,8 +377,8 @@ function FactsLoading() {
     <div className="kettu-sd__facts" aria-busy>
       {[140, 90, 180, 220].map((width) => (
         <div key={width} className="kettu-sd__fact">
-          <Skel width={56} />
-          <Skel width={width} />
+          <Skel width={56} className="self-center" />
+          <Skel width={width} className="self-center" />
         </div>
       ))}
     </div>

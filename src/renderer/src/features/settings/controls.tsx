@@ -21,6 +21,9 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { LoadingDots } from './loading'
+
+export { LoadingDots, Skel, type SkelShape } from './loading'
 
 /** The width of Settings' confirmations, whose sentences run longer than most. */
 export const CONFIRM = 'data-[size=default]:sm:max-w-105'
@@ -173,21 +176,10 @@ export function DangerButton({
       disabled={disabled || busy}
       {...props}
     >
-      {busy && <Spin />}
+      {busy && <LoadingDots decorative className="size-3 text-current" />}
       {children}
     </button>
   )
-}
-
-/** The settings' small spinner. */
-export function Spin({ label }: { label?: string }) {
-  const { t } = useTranslation('common')
-  return <span role="status" aria-label={label ?? t('loading')} className="ui-ss-spinner" />
-}
-
-/** A loading line, as wide as `width`. */
-export function Skel({ width, className }: { width: number | string; className?: string }) {
-  return <span aria-hidden className={cn('k-skel', className)} style={{ width }} />
 }
 
 /** A state as a quiet badge: gray, green when fine, blue for primary/recommended, amber for warning. */

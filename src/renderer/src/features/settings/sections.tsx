@@ -100,6 +100,7 @@ import {
   ControlError,
   CopyAction,
   DangerButton,
+  LoadingDots,
   Masked,
   Pill,
   RevealButton,
@@ -110,12 +111,11 @@ import {
   SettingSelect,
   SettingSwitch,
   Skel,
-  Spin,
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
-import { BlockLine, FlashMark, GroupNote, ItemLine, Notice, Thing } from './rows'
+import { BlockLine, FlashMark, GroupNote, ItemLine, Notice, PendingItemRow, Thing } from './rows'
 import { useApply } from './use-apply'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
@@ -1189,7 +1189,7 @@ function ToolsPending() {
   const { t } = useTranslation()
   const { useGitStore, loadGitTools } = useHostScope()
   const error = useGitStore((s) => s.toolsError)
-  if (!error) return <Spin />
+  if (!error) return <LoadingDots className="size-3" />
   return (
     <>
       <ControlError error={error} />
@@ -1949,12 +1949,7 @@ export function AllowedSitesState({
     )
   }
   if (loading) {
-    return (
-      <div className="k-block">
-        <Skel width={160} />
-        <Skel width={128} />
-      </div>
-    )
+    return <PendingItemRow nameWidth={160} detailWidth={128} />
   }
   return <p className="ui-ss-empty">{t('browser.allowedSites.empty')}</p>
 }

@@ -30,6 +30,7 @@ function balancedBlock(source: string, marker: string): string {
 
 describe('Settings tab entrance motion and reduce-motion compliance', () => {
   const affectCss = readFileSync(path.join(RENDERER_SRC, 'styles/affect.css'), 'utf8')
+  const globalsCss = readFileSync(path.join(RENDERER_SRC, 'styles/globals.css'), 'utf8')
   const phoneCss = readFileSync(path.join(RENDERER_SRC, 'styles/phone.css'), 'utf8')
 
   it('uses a pure vertical translation fade for .kettu-settings__body independent of page size', () => {
@@ -69,13 +70,11 @@ describe('Settings tab entrance motion and reduce-motion compliance', () => {
     expect(composerBlockStart).toBeGreaterThan(settingsBlockStart)
     const settingsCss = affectCss.slice(settingsBlockStart, composerBlockStart)
 
-    const skelPos = settingsCss.indexOf(':is(.kettu-settings, .kettu-sd) .k-skel {')
     const disclosurePos = settingsCss.indexOf(
       ':is(.kettu-settings, .kettu-sd) .k-disclosure > svg {',
     )
     const reduceMediaPos = settingsCss.indexOf('@media (prefers-reduced-motion: reduce)')
-    expect(skelPos).toBeGreaterThan(0)
-    expect(disclosurePos).toBeGreaterThan(skelPos)
+    expect(disclosurePos).toBeGreaterThan(0)
     expect(reduceMediaPos).toBeGreaterThan(disclosurePos)
 
     const reduceMediaBlock = balancedBlock(settingsCss, '@media (prefers-reduced-motion: reduce)')
@@ -86,7 +85,6 @@ describe('Settings tab entrance motion and reduce-motion compliance', () => {
     expect(reduceMediaBlock).toContain('.kettu-settings.ui-as[data-ending-style]')
     expect(reduceMediaBlock).toContain('transform: none;')
     expect(reduceMediaBlock).toContain('.kettu-settings .kettu-settings__body')
-    expect(reduceMediaBlock).toContain('.k-skel')
     expect(reduceMediaBlock).toContain('animation: none;')
 
     const alwaysCss = settingsCss.slice(reduceMediaPos)
@@ -102,10 +100,15 @@ describe('Settings tab entrance motion and reduce-motion compliance', () => {
       ":root[data-reduce-motion='always'] .kettu-settings .kettu-settings__body",
     )
     expect(alwaysCss).toMatch(
-      /:root\[data-reduce-motion='always'\][\s\S]*?\.k-skel[\s\S]*?animation:\s*none !important;/,
-    )
-    expect(alwaysCss).toMatch(
       /:root\[data-reduce-motion='always'\][\s\S]*?\.ui-segc \*[\s\S]*?transition:\s*none !important;/,
+    )
+
+    // Unified Settings skeletons use Tailwind `.animate-pulse`, stopped in globals.css.
+    expect(globalsCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.animate-pulse[\s\S]*?animation: none !important;/,
+    )
+    expect(globalsCss).toMatch(
+      /:root\[data-reduce-motion='always'\][\s\S]*?& \.animate-pulse[\s\S]*?animation: none !important;/,
     )
 
     // CSS Selectors Level 4 forbids pseudo-elements inside :is(); ensure none sneak in.

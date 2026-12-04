@@ -52,7 +52,7 @@ export function ClaudeSettingsRows({ status }: { status: AgentStatus }) {
         }
       >
         {read.state === 'loading' ? (
-          <Skel width={210} className="k-skel--field" />
+          <Skel width={210} shape="field" />
         ) : (
           <SettingSelect
             label={cacheName}

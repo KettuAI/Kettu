@@ -17,8 +17,8 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, Pill, SetButton, SettingSwitch, Skel } from './controls'
-import { EmptyCard, ItemLine, Thing } from './rows'
+import { ControlError, Pill, SetButton, SettingSwitch } from './controls'
+import { EmptyCard, ItemLine, PendingCard, Thing } from './rows'
 
 /** 当前所选主机（本机或已配对远程桌面主机）的 Computer use 布尔开关 */
 export function ComputerSwitch({
@@ -119,15 +119,7 @@ export function AllowedAppRow({ app, onRemove }: { app: ComputerApp; onRemove?: 
 
 /** Loading placeholder while waiting for host capabilities. */
 export function ComputerPending() {
-  return (
-    <div className="ui-sg-card k-pending">
-      <div className="ui-sg-row">
-        <Thing mark={<Skel width={24} className="k-skel--mark" />} name={<Skel width={160} />}>
-          <Skel width={220} />
-        </Thing>
-      </div>
-    </div>
-  )
+  return <PendingCard />
 }
 
 /** Shown on paired devices when a host lacks computer use (daemon) or is an older version. */

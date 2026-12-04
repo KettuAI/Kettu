@@ -20,7 +20,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { SetButton, Spin } from './controls'
+import { LoadingDots, SetButton } from './controls'
 import { askRemoveDevice } from './device-remove'
 import { PairCode } from './host-account'
 import { onHostRequests } from './host-requests'
@@ -306,7 +306,7 @@ function DiscoveryConfirm({
           (approved || answering) && !confirmed ? (
             // Owner approved first: wait until the device confirms the verification code.
             <span role="status" className="kettu-sd__status">
-              <Spin />
+              <LoadingDots decorative className="size-3" />
               {t('remote.discovery.waiting', { name: device.name })}
             </span>
           ) : (

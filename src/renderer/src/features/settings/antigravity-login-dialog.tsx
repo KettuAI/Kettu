@@ -29,7 +29,7 @@ import { useHostPlatform } from '@renderer/lib/host-platform'
 import { openSignInPage } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
-import { CommandLine, Segmented, SetButton, Skel, Spin } from './controls'
+import { CommandLine, LoadingDots, Segmented, SetButton, Skel } from './controls'
 import { SettingsDialogContent } from './settings-dialog'
 
 type AuxDrawer = 'keychain' | 'file' | 'terminal' | null
@@ -341,7 +341,7 @@ function AntigravityLoginDialogBody({
                 <div className="k-agy-skel-box">
                   <div className="k-agy-slot">
                     <div className="k-agy-slot__lead">
-                      <Spin />
+                      <LoadingDots decorative className="size-3.5" />
                       <div className="k-agy-slot__text">
                         <span className="k-agy-slot__title">
                           {t('agents.antigravity.loginDialog.starting')}
@@ -353,12 +353,12 @@ function AntigravityLoginDialogBody({
                     </div>
                   </div>
                   <div className="k-agy-guide">
-                    <Skel width="34%" />
-                    <Skel width="100%" className="h-9 rounded-lg" />
+                    <Skel width="34%" className="bg-hover" />
+                    <Skel width="100%" className="h-9 rounded-lg bg-hover" />
                   </div>
                   <div className="k-agy-guide">
-                    <Skel width="38%" />
-                    <Skel width="100%" className="h-9 rounded-lg" />
+                    <Skel width="38%" className="bg-hover" />
+                    <Skel width="100%" className="h-9 rounded-lg bg-hover" />
                   </div>
                 </div>
               )}
@@ -548,7 +548,11 @@ function AntigravityLoginDialogBody({
                 <div className="k-agy-aux-panel">
                   <div className="flex items-center justify-between gap-3">
                     <div className="k-agy-slot__lead">
-                      {probingKeychain ? <Spin /> : <Icon icon={Key01Icon} size={15} />}
+                      {probingKeychain ? (
+                        <LoadingDots decorative className="size-3.5" />
+                      ) : (
+                        <Icon icon={Key01Icon} size={15} />
+                      )}
                       <div className="k-agy-slot__text">
                         <span className="k-agy-slot__title">
                           {probingKeychain

@@ -85,10 +85,10 @@ import {
   ControlError,
   CopyAction,
   DangerButton,
+  LoadingDots,
   Pill,
   SetButton,
   SettingSwitch,
-  Spin,
 } from './controls'
 import { PathActions, PathLine } from './places'
 import {
@@ -188,7 +188,7 @@ function HarnessState({ status }: { status: AgentStatus }) {
   if (task?.state === 'running' || status.state === 'installing') {
     return (
       <span className="k-end k-muted">
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {t(task?.kind === 'update' ? 'agents.update.updating' : 'agents.install.installing')}
       </span>
     )
@@ -930,7 +930,7 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
     return (
       <Notice
         variant="info"
-        icon={<Spin />}
+        icon={<LoadingDots decorative className="size-4" />}
         title={
           updating && next
             ? t('agents.update.progressTitleTo', { name, version: next })
@@ -1182,7 +1182,7 @@ function InstallNotice({ status, kind }: { status: AgentStatus; kind: InstallKin
     return (
       <Notice
         variant="info"
-        icon={<Spin />}
+        icon={<LoadingDots decorative className="size-4" />}
         title={t('agents.install.progressTitle', { name })}
         action={
           (task || status.package) && (
@@ -1482,7 +1482,7 @@ export function EnvironmentFooter() {
     <div data-setting-row="environment" className="k-row k-env">
       <FlashMark id="environment" />
       <p className="ui-sg-hint k-env__line">
-        {(!environment || source === 'pending') && <Spin />}
+        {(!environment || source === 'pending') && <LoadingDots decorative className="size-3" />}
         {source === 'fallback' && (
           <span className="k-warn">
             <Icon icon={Alert02Icon} size={14} />

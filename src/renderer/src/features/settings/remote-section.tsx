@@ -28,12 +28,12 @@ import {
   CONFIRM,
   ControlError,
   DangerButton,
+  LoadingDots,
   Pill,
   Segmented,
   SetButton,
   SetInput,
   SettingSwitch,
-  Spin,
 } from './controls'
 import { PairDialog } from './remote-pairing'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
@@ -141,7 +141,7 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
   if (!status || status.state === 'starting' || status.state === 'off') {
     return (
       <StatusLine>
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {t('remote.status.starting')}
       </StatusLine>
     )
@@ -178,7 +178,7 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
   if (relay.connecting && direct.state !== 'listening') {
     return (
       <StatusLine>
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {relay.connecting}
       </StatusLine>
     )

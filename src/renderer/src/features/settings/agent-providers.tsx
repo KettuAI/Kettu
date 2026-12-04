@@ -24,7 +24,15 @@ import { usePlanReadings } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { Fact, UsageGroup } from './agent-parts'
 import { useAction } from './agent-helpers'
-import { CommandLine, ControlError, FindField, IconAction, Pill, SetButton, Spin } from './controls'
+import {
+  CommandLine,
+  ControlError,
+  FindField,
+  IconAction,
+  LoadingDots,
+  Pill,
+  SetButton,
+} from './controls'
 import {
   activeProviderAccount,
   connectedProviders,
@@ -152,7 +160,7 @@ export function AgentProviders({
           <p className="k-reading">
             {reading && providers.every((provider) => provider.accounts.length === 0) ? (
               <span className="k-end">
-                <Spin />
+                <LoadingDots decorative className="size-3" />
                 {t('agents.providers.reading')}
               </span>
             ) : (
@@ -256,7 +264,7 @@ export function ModelProviders({
         <p className="k-reading">
           {reading ? (
             <span className="k-end">
-              <Spin />
+              <LoadingDots decorative className="size-3" />
               {t('agents.providers.reading')}
             </span>
           ) : (
