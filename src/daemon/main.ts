@@ -9,6 +9,12 @@ import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import { addressText } from '@shared/remote/address'
 import type { OwnRelayProblem } from '@shared/remote/own-relay'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+  type ShortPairingFetch,
+} from '@shared/remote/short-pairing'
 import type { RelayReport } from '@shared/remote/status'
 import {
   parseReportRequest,
@@ -48,6 +54,7 @@ import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
 import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
+import { watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { proxiedFetch } from './proxy'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
@@ -124,7 +131,61 @@ async function statusOf(socket: string): Promise<DaemonStatus | null> {
   }
 }
 
-async function pair(socket: string): Promise<number> {
+const RELAY_READY_WAIT_MS = 3_000
+
+/** Waits briefly for a just-enabled relay to finish connecting so pairing links carry it. */
+async function waitForRelay(client: ControlClient, signal: AbortSignal): Promise<RelayReport> {
+  let relay = await client.call('relay.get', undefined)
+  const needsWait = (report: RelayReport): boolean =>
+    report.state === 'on' &&
+    (report.relays.length === 0 ||
+      report.relays.every(({ connection }) => connection.state === 'connecting'))
+  const deadline = Date.now() + RELAY_READY_WAIT_MS
+  while (!signal.aborted && needsWait(relay) && Date.now() < deadline) {
+    await delay(300)
+    if (signal.aborted) break
+    relay = await client.call('relay.get', undefined)
+  }
+  return relay
+}
+
+function relayPairingWarning(relay: RelayReport): string | null {
+  if (relay.own) return null
+  if (relay.state === 'signed_out') {
+    return (
+      'Note: this computer is not signed in to a Kettu account and has no relay configured.\n' +
+      'This pairing code only works on the same local network or VPN.\n' +
+      'To connect from a phone over the internet, press Ctrl-C and run `kettu login` first.'
+    )
+  }
+  if (relay.state === 'off') {
+    return (
+      'Note: relays are turned off, so this pairing code only works on the same local network or VPN.\n' +
+      'Run `kettu relay kettu` or `kettu relay use <link>` to connect from anywhere.'
+    )
+  }
+  return null
+}
+
+function shortPairingConfig(
+  proxy: ProxySettings,
+): { base: string; fetch: ShortPairingFetch } | null {
+  try {
+    const base = accountBaseUrl(process.env)
+    return {
+      base,
+      fetch: (url, init) => proxiedFetch(() => proxy, process.env)(url, init ?? {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+async function pair(
+  socket: string,
+  data: string,
+  command: Extract<Command, { kind: 'pair' }>,
+): Promise<number> {
   let client: ControlClient
   try {
     client = await connectControl(socket)
@@ -138,7 +199,8 @@ async function pair(socket: string): Promise<number> {
   const questions = terminalQuestions(process.stdin, process.stdout)
   try {
     const { status, web } = await client.call('direct.get', undefined)
-    const relay = await client.call('relay.get', undefined)
+    const relay = await waitForRelay(client, stop.signal)
+    if (stop.signal.aborted) return 130
     const own = relay.own
     const directWeb = web === true
     const ssh =
@@ -148,11 +210,41 @@ async function pair(socket: string): Promise<number> {
             target: sshTarget(process.env, os.userInfo().username, os.hostname()),
           }
         : null
+    const settings = await readSettings(data)
+    const shortConfig = settings.cloud.enabled ? shortPairingConfig(settings.proxy) : null
     return await pairDevice(
       client,
       { write: out, live: process.stdout.isTTY === true, ask: questions.ask },
       stop.signal,
-      { ssh, ownRelayWeb: own?.web ? own.url : null, directWeb },
+      {
+        ssh,
+        ownRelayWeb: own?.web ? own.url : null,
+        directWeb,
+        noQr: command.noQr,
+        relayWarning: relayPairingWarning(relay),
+        watchDiscovery: true,
+        discoverable: relay.state === 'on',
+        ...(shortConfig
+          ? {
+              createShortCode: async (link: string, expiresAt: number) =>
+                (
+                  await createShortPairingCode({
+                    base: shortConfig.base,
+                    link,
+                    expiresAt,
+                    fetch: shortConfig.fetch,
+                    signal: stop.signal,
+                  })
+                )?.code ?? null,
+              revokeShortCode: (code: string) =>
+                revokeShortPairingCode({
+                  base: shortConfig.base,
+                  code,
+                  fetch: shortConfig.fetch,
+                }),
+            }
+          : {}),
+      },
     )
   } catch (error) {
     if (error instanceof ControlError) throw new Failure(error.message)
@@ -583,7 +675,7 @@ async function verbose(socket: string, on: boolean): Promise<number> {
 }
 
 /** `kettu login` or `kettu logout`, which need no running daemon. */
-async function account(kind: 'login' | 'logout', data: string): Promise<number> {
+async function account(kind: 'login' | 'logout', data: string, noQr = false): Promise<number> {
   let base: string
   try {
     base = accountBaseUrl(process.env)
@@ -627,6 +719,8 @@ async function account(kind: 'login' | 'logout', data: string): Promise<number> 
       write: out,
       error: (message: string) => void process.stderr.write(`kettu: ${message}\n`),
       signal: stop.signal,
+      live: process.stdout.isTTY === true,
+      noQr,
     }
     return await (kind === 'login' ? login(deps) : logout(deps))
   } finally {
@@ -731,10 +825,11 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'hosts':
     case 'hosts-discover':
     case 'hosts-add':
+    case 'hosts-add-code':
     case 'hosts-pair':
     case 'hosts-ssh':
     case 'hosts-remove':
-      return remoteHosts(socket, command)
+      return remoteHosts(socket, data, command)
 
     case 'requests':
     case 'requests-add':
@@ -742,14 +837,18 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
       return requests(socket, command)
 
     case 'pair':
-      return pair(socket)
+      return pair(socket, data, command)
 
     case 'ssh-setup':
       return sshSetup(socket, command.request)
 
     case 'login':
     case 'logout': {
-      const code = await account(command.kind, data)
+      const code = await account(
+        command.kind,
+        data,
+        command.kind === 'login' ? command.noQr : false,
+      )
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
       await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
       return code
@@ -960,6 +1059,28 @@ async function requests(
   socket: string,
   command: Extract<Command, { kind: 'requests' | 'requests-add' | 'requests-reject' }>,
 ): Promise<number> {
+  if (command.kind === 'requests' && command.watch) {
+    let client: ControlClient
+    try {
+      client = await connectControl(socket)
+    } catch (error) {
+      if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+      throw error
+    }
+    const stop = new AbortController()
+    const abort = (): void => stop.abort()
+    process.once('SIGINT', abort)
+    const questions = terminalQuestions(process.stdin, process.stdout)
+    try {
+      return await watchRequests(client, { write: out, ask: questions.ask }, stop.signal)
+    } catch (error) {
+      if (error instanceof ControlError) throw new Failure(error.message)
+      throw error
+    } finally {
+      questions.close()
+      process.off('SIGINT', abort)
+    }
+  }
   try {
     const pending = await callControl(socket, 'requests.get', undefined)
     const request = pending?.event.request
@@ -993,12 +1114,22 @@ async function requests(
   }
 }
 
-/** `kettu hosts` 及其子命令：管理本 daemon 已配对的出向远端主机。 */
+/** Manage paired outbound remote hosts via `kettu hosts` subcommands. */
 async function remoteHosts(
   socket: string,
+  data: string,
   command: Extract<
     Command,
-    { kind: 'hosts' | 'hosts-discover' | 'hosts-add' | 'hosts-pair' | 'hosts-ssh' | 'hosts-remove' }
+    {
+      kind:
+        | 'hosts'
+        | 'hosts-discover'
+        | 'hosts-add'
+        | 'hosts-add-code'
+        | 'hosts-pair'
+        | 'hosts-ssh'
+        | 'hosts-remove'
+    }
   >,
 ): Promise<number> {
   if (
@@ -1037,6 +1168,42 @@ async function remoteHosts(
     const terminal = { write: out, ask: questions.ask }
     if (command.kind === 'hosts-add') {
       return await pairHostLink(client, command.link, terminal, stop.signal)
+    }
+    if (command.kind === 'hosts-add-code') {
+      const settings = await readSettings(data)
+      if (!settings.cloud.enabled) {
+        client.close()
+        throw new Failure(
+          'Short pairing codes require Kettu cloud services; paste the full pairing link instead.',
+        )
+      }
+      const shortConfig = shortPairingConfig(settings.proxy)
+      if (!shortConfig) {
+        client.close()
+        throw new Failure('The Kettu account service URL is invalid.')
+      }
+      const redeemed = await redeemShortPairingCode({
+        base: shortConfig.base,
+        code: command.code,
+        fetch: shortConfig.fetch,
+        signal: stop.signal,
+      })
+      if (stop.signal.aborted) {
+        client.close()
+        return 130
+      }
+      if (!redeemed.ok) {
+        client.close()
+        const messages = {
+          invalid: 'That is not a valid 8-character short pairing code.',
+          not_found:
+            'That pairing code is invalid, expired, or has already been used. Run `kettu pair` on the host for a new code.',
+          rate_limited: 'Too many pairing code attempts; wait a moment and try again.',
+          unreachable: 'Could not reach Kettu to look up that pairing code. Check your connection.',
+        } as const
+        throw new Failure(messages[redeemed.reason])
+      }
+      return await pairHostLink(client, redeemed.link, terminal, stop.signal)
     }
     if (command.kind === 'hosts-pair') {
       return await pairHostDiscovered(

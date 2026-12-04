@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { PairingPayload } from '@shared/remote/pairing'
+import { DEFAULT_SHORT_PAIRING_BASE, redeemShortPairingCode } from '@shared/remote/short-pairing'
 import type { PairProgress } from '@shared/remote/pair'
 import { BrandIcon } from '@renderer/components/brand'
 import { SystemLogo } from '@renderer/components/system-logo'
@@ -58,6 +59,8 @@ export interface HostedPairing {
   onSwitchAccount(): void
   /** Back to the host shown before, when there is one. */
   onBack: (() => void) | null
+  /** Account service origin used to redeem 8-character short pairing codes. */
+  accountBase?: string
   /** Lists online computers of the signed-in account and pairs without a link. */
   discovery?: HostedAccountDiscovery
 }
@@ -126,10 +129,10 @@ export function PairingPage({
     void loadHosts()
   }, [discovery, loadHosts])
 
-  const callbacksRef = useRef({ onPair, discovery, refreshHosts })
+  const callbacksRef = useRef({ onPair, discovery, refreshHosts, hosted })
 
   useEffect(() => {
-    callbacksRef.current = { onPair, discovery, refreshHosts }
+    callbacksRef.current = { onPair, discovery, refreshHosts, hosted }
   })
 
   useEffect(() => {
@@ -138,6 +141,14 @@ export function PairingPage({
       initial,
       initialKey: initialLocationKey,
       onPair: (payload, report, signal) => callbacksRef.current.onPair(payload, report, signal),
+      redeemShortCode: (code, signal) =>
+        callbacksRef.current.hosted
+          ? redeemShortPairingCode({
+              base: callbacksRef.current.hosted.accountBase ?? DEFAULT_SHORT_PAIRING_BASE,
+              code,
+              signal,
+            })
+          : Promise.resolve({ ok: false, reason: 'invalid' }),
       pairDiscovery: (host, report) => {
         const active = callbacksRef.current.discovery
         if (!active) {

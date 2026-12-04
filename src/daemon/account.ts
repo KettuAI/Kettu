@@ -23,6 +23,7 @@ import {
   writeAccount,
   type StoredAccount,
 } from '../main/account/store'
+import { terminalQr } from './qr'
 
 export interface AccountCommandDeps {
   api: AccountApi
@@ -34,6 +35,10 @@ export interface AccountCommandDeps {
   error: (message: string) => void
   /** Stops a login that waits, as Ctrl-C does. */
   signal: AbortSignal
+  /** Whether stdout is an interactive terminal where a QR code should be rendered. */
+  live?: boolean
+  /** Omit the terminal QR code even when `live` is true (`kettu login --no-qr`). */
+  noQr?: boolean
   wait?: (ms: number, signal: AbortSignal) => Promise<unknown>
   now?: () => number
 }
@@ -72,8 +77,12 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
     return 1
   }
   const complete = code.verificationUriComplete
+  const showQr = Boolean(complete && deps.live && !deps.noQr)
   write(
-    `To sign in, open ${code.verificationUri} in a browser on any device and enter the code\n\n` +
+    (showQr ? `${terminalQr(complete!)}\n\n` : '') +
+      (showQr
+        ? `Scan the QR code with your phone, or open ${code.verificationUri} in a browser and enter the code\n\n`
+        : `To sign in, open ${code.verificationUri} in a browser on any device and enter the code\n\n`) +
       `    ${code.userCode}\n\n` +
       (complete ? `or open ${complete}, which fills it in.\n` : '') +
       'Waiting for the sign-in to be confirmed. Press Ctrl-C to stop.\n',
@@ -140,7 +149,10 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
       deps.error(`Could not finish signing in: ${message(error)}`)
       return 1
     }
-    write(`Signed in as ${me.account.email}.\n`)
+    write(
+      `Signed in as ${me.account.email}.\n` +
+        'Next: run `kettu pair` to connect your phone or another computer.\n',
+    )
     return 0
   }
 }

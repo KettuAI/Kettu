@@ -12,7 +12,7 @@ import {
   type SshAddress,
   type SshRoute,
 } from '@shared/remote/hosts'
-import { parsePairingLink } from '@shared/remote/pairing'
+import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -636,26 +636,53 @@ function UpdateHostRelayFlow({
 
   const start = (text: string): void => {
     const trimmed = text.trim()
-    if (!parsePairingLink(trimmed)) {
+    const directLink = parsePairingLink(trimmed) ? trimmed : null
+    const shortCode = directLink ? null : normalizeShortPairingCode(trimmed)
+    if (!directLink && !shortCode) {
       setStep({ kind: 'paste', invalid: true })
       return
     }
     closeCurrent()
     const run = ++attempt.current
-    setLink(trimmed)
+    setLink(shortCode ?? trimmed)
     setStep({ kind: 'connecting' })
-    window.kettu.hosts.pair(trimmed, host.id).then(
-      (started) => {
-        if (run !== attempt.current) {
-          if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-          return
+    const startPair = (resolvedLink: string): void => {
+      window.kettu.hosts.pair(resolvedLink, host.id).then(
+        (started) => {
+          if (run !== attempt.current) {
+            if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
+            return
+          }
+          if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
+          if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
+          pairRef.current = started.pairId
+          const waiting = early.current.get(started.pairId) ?? []
+          early.current.delete(started.pairId)
+          for (const state of waiting) take(state)
+        },
+        () => {
+          if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
+        },
+      )
+    }
+    if (directLink) {
+      startPair(directLink)
+      return
+    }
+    window.kettu.remote.redeemShortCode(shortCode!).then(
+      (redeemed) => {
+        if (run !== attempt.current) return
+        if (!redeemed.ok) {
+          if (redeemed.reason === 'invalid') return setStep({ kind: 'paste', invalid: true })
+          if (redeemed.reason === 'not_found') {
+            return setStep({ kind: 'failed', reason: 'code_not_found' })
+          }
+          if (redeemed.reason === 'rate_limited') {
+            return setStep({ kind: 'failed', reason: 'code_rate_limited' })
+          }
+          return setStep({ kind: 'failed', reason: 'unreachable' })
         }
-        if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
-        if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
-        pairRef.current = started.pairId
-        const waiting = early.current.get(started.pairId) ?? []
-        early.current.delete(started.pairId)
-        for (const state of waiting) take(state)
+        startPair(redeemed.link)
       },
       () => {
         if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })

@@ -453,6 +453,49 @@ describe('PairingController same-path fragment navigation', () => {
 
     controller.dispose()
   })
+
+  it('redeems an 8-character short pairing code via redeemShortCode and starts pairing', async () => {
+    const payload = makePayload(70)
+    const browser = new FakeBrowserLocation(`${RELAY_ORIGIN}/pair`)
+    const { calls, onPair } = makePairHarness()
+    const redeemedCodes: string[] = []
+
+    const controller = new PairingController({
+      initial: null,
+      initialKey: pairingLocationKey(browser.location),
+      onPair,
+      redeemShortCode: async (code) => {
+        redeemedCodes.push(code)
+        if (code === 'K7M9-P4X2') {
+          return { ok: true, link: pairUrl(payload), expiresAt: Date.now() + 60_000 }
+        }
+        return { ok: false, reason: 'not_found' }
+      },
+      onChange: () => {},
+      location: browser.location,
+      target: browser.target,
+    })
+
+    controller.start()
+    controller.setLink('k7m9 p4x2')
+    controller.submitLink()
+    await flushMicrotasks()
+
+    expect(redeemedCodes).toEqual(['K7M9-P4X2'])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.payload).toEqual(payload)
+
+    // Unknown or expired short code reports void cleanly.
+    controller.setLink('R8N3-W5Q9')
+    controller.submitLink()
+    await flushMicrotasks()
+
+    expect(redeemedCodes).toEqual(['K7M9-P4X2', 'R8N3-W5Q9'])
+    expect(controller.snapshot.progress).toEqual({ state: 'failed', reason: 'void' })
+    expect(controller.snapshot.linkOpen).toBe(true)
+
+    controller.dispose()
+  })
 })
 
 describe('web entrypoints wire live pairing location reading and abort signals', () => {

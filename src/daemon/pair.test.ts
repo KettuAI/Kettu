@@ -215,6 +215,170 @@ describe('kettu pair device line formatting', () => {
     const output = written.join('')
     expect(output).toContain('Verification code: 098 632')
   })
+
+  it('parses pair --link/--no-qr, login --no-qr, and requests --watch flags', () => {
+    expect(parseCommand(['pair'])).toEqual({ kind: 'pair', noQr: false })
+    expect(parseCommand(['pair', '--link'])).toEqual({ kind: 'pair', noQr: true })
+    expect(parseCommand(['pair', '--no-qr'])).toEqual({ kind: 'pair', noQr: true })
+    expect(parseCommand(['login'])).toEqual({ kind: 'login', noQr: false })
+    expect(parseCommand(['login', '--no-qr'])).toEqual({ kind: 'login', noQr: true })
+    expect(parseCommand(['requests'])).toEqual({ kind: 'requests', watch: false })
+    expect(parseCommand(['requests', '--watch'])).toEqual({ kind: 'requests', watch: true })
+    expect(parseCommand(['requests', '-w'])).toEqual({ kind: 'requests', watch: true })
+    expect(parseCommand(['status', '--no-qr']).kind).toBe('usage')
+    expect(parseCommand(['status', '--link']).kind).toBe('usage')
+    expect(parseCommand(['status', '-w']).kind).toBe('usage')
+  })
+
+  it('renders short code without QR when noQr is set, shows relay warning, and revokes on abort', async () => {
+    const written: string[] = []
+    const revoked: string[] = []
+    let onEvent: ((event: ControlEvent) => void) | null = null
+    const sampleLink =
+      'https://kettu.sh/pair#' +
+      Buffer.concat([Buffer.from([1]), Buffer.alloc(32, 1), Buffer.alloc(32, 2)]).toString(
+        'base64url',
+      )
+    const client: ControlClient = {
+      call: async <M extends ControlMethod>(method: M) => {
+        if (method === 'pair.open') {
+          queueMicrotask(() =>
+            onEvent?.({
+              type: 'pairing',
+              codeId: 2,
+              pairing: { state: 'waiting', link: sampleLink, expiresAt: 300_000 },
+            }),
+          )
+          return { codeId: 2 } as never
+        }
+        throw new Error(`Unexpected call: ${method}`)
+      },
+      onEvent: (listener) => {
+        onEvent = listener
+      },
+      onClose: () => {},
+      close: () => {},
+    }
+    const terminal: PairTerminal = {
+      live: false,
+      write: (text) => written.push(text),
+      ask: async () => null,
+    }
+    const stop = new AbortController()
+    const running = pairDevice(client, terminal, stop.signal, {
+      now: () => 0,
+      noQr: true,
+      relayWarning: 'Note: run `kettu login` first for internet access.',
+      createShortCode: async () => 'K7M9-P4X2',
+      revokeShortCode: async (code) => {
+        revoked.push(code)
+      },
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    stop.abort()
+    expect(await running).toBe(130)
+    const output = written.join('')
+    expect(output).toContain('Note: run `kettu login` first')
+    expect(output).toContain('K7M9-P4X2')
+    expect(output).toContain(sampleLink)
+    expect(output).not.toContain('\x1b[30;107m')
+    expect(revoked).toEqual(['K7M9-P4X2'])
+  })
+
+  it('approves a live same-account discovery request while kettu pair is waiting', async () => {
+    const written: string[] = []
+    const revoked: string[] = []
+    const answered: unknown[] = []
+    let onEvent: ((event: ControlEvent) => void) | null = null
+    const answers = ['y', 'My Phone']
+    const client: ControlClient = {
+      call: async <M extends ControlMethod>(method: M, params: unknown) => {
+        if (method === 'pair.open') {
+          queueMicrotask(() =>
+            onEvent?.({
+              type: 'pairing',
+              codeId: 3,
+              pairing: {
+                state: 'waiting',
+                link:
+                  'https://kettu.sh/pair#' +
+                  Buffer.concat([
+                    Buffer.from([1]),
+                    Buffer.alloc(32, 3),
+                    Buffer.alloc(32, 4),
+                  ]).toString('base64url'),
+                expiresAt: 300_000,
+              },
+            }),
+          )
+          return { codeId: 3 } as never
+        }
+        if (method === 'requests.subscribe') {
+          queueMicrotask(() =>
+            onEvent?.({
+              type: 'discovery',
+              event: {
+                requestId: 19,
+                request: {
+                  state: 'confirm',
+                  code: '654321',
+                  startedAt: 0,
+                  expiresAt: 120_000,
+                  deviceConfirmed: true,
+                  transcript: { hash: 'h', hostNonce: 'hn', deviceNonce: 'dn' },
+                  device: {
+                    name: 'Pixel 9',
+                    model: 'Pixel 9',
+                    kind: 'android',
+                    platform: 'android',
+                    known: false,
+                  },
+                },
+              },
+            }),
+          )
+          return null as never
+        }
+        if (method === 'requests.answer') {
+          answered.push(params)
+          queueMicrotask(() =>
+            onEvent?.({
+              type: 'discovery',
+              event: { requestId: 19, request: { state: 'closed', reason: 'added' } },
+            }),
+          )
+          return null as never
+        }
+        throw new Error(`Unexpected call: ${method}`)
+      },
+      onEvent: (listener) => {
+        onEvent = listener
+      },
+      onClose: () => {},
+      close: () => {},
+    }
+    const terminal: PairTerminal = {
+      live: false,
+      write: (text) => written.push(text),
+      ask: async () => answers.shift() ?? null,
+    }
+
+    const code = await pairDevice(client, terminal, new AbortController().signal, {
+      now: () => 0,
+      watchDiscovery: true,
+      discoverable: true,
+      createShortCode: async () => 'R8N3-W5Q9',
+      revokeShortCode: async (short) => {
+        revoked.push(short)
+      },
+    })
+    expect(code).toBe(0)
+    expect(answered).toEqual([{ requestId: 19, add: true, name: 'My Phone' }])
+    expect(revoked).toEqual(['R8N3-W5Q9'])
+    const output = written.join('')
+    expect(output).toContain('Verification code: 654 321')
+    expect(output).toContain('Added My Phone; it can connect now.')
+  })
 })
 
 describe('kettu direct web CLI and browser links', () => {

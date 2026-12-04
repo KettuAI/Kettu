@@ -166,7 +166,10 @@ export function requestReport(
 ): string {
   const request = pending?.event.request
   if (!pending || request?.state !== 'confirm') {
-    return 'No device of your Kettu account asks to be added.\n'
+    return (
+      'No device of your Kettu account asks to be added.\n' +
+      'Run `kettu requests --watch` (or `kettu pair`) to wait for incoming requests.\n'
+    )
   }
   const { device, code, expiresAt, deviceConfirmed } = request
   const about = [device.model, platformName(device.platform)]

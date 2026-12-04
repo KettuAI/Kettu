@@ -369,6 +369,7 @@ async function showPairing(
         email: account.status().state === 'signed-in' ? accountEmail(account) : '',
         onSwitchAccount: () => void switchAccount(account),
         onBack: shown ? () => location.replace('/') : null,
+        accountBase: accountUrl,
         discovery: { list: listHosts, pair: pairHost },
       }}
       onPair={onPair}

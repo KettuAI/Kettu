@@ -1821,6 +1821,8 @@ async function start(): Promise<void> {
   registerIpcHandlers({
     settings,
     account,
+    accountBase,
+    accountFetch,
     agentFolders,
     themes,
     avatars,
