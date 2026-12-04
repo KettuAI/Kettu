@@ -112,7 +112,6 @@ function makeDeps(overrides: Partial<TrayDeps> = {}) {
   const checkForUpdates = vi.fn()
   const openDebugMode = vi.fn()
   const setRemoteEnabled = vi.fn()
-  const reducedMotion = vi.fn(() => false)
   const deps: TrayDeps = {
     open,
     quit,
@@ -120,7 +119,6 @@ function makeDeps(overrides: Partial<TrayDeps> = {}) {
     checkForUpdates,
     openDebugMode,
     setRemoteEnabled,
-    reducedMotion,
     ...overrides,
   }
   return { deps, open, quit, newSession, checkForUpdates, openDebugMode, setRemoteEnabled }
