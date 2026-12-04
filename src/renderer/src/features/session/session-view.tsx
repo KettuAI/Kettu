@@ -396,7 +396,8 @@ function SessionBody({
 
   const stageRef = useRef<HTMLDivElement>(null)
   const phone = usePhoneWindow()
-  const boardHost = summary.origin !== 'subagent'
+  // 子智能体没有独立看板；Bot 主对话禁用悬浮看板，偶发看板内容改为停靠到右侧边面板标签。
+  const boardHost = summary.origin !== 'subagent' && summary.origin !== 'bot_main'
 
   const boardAvailable = useViewStore((s) => boardHost && isBoardFloatingNow(s, sessionId, phone))
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))

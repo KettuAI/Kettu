@@ -167,7 +167,9 @@ export function openBoardSection(
   options?: { expandDrawer?: boolean },
 ): void {
   openSession(sessionId, projectPath)
-  toggleBoard(sessionId, true)
+  const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+  if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
+  else toggleBoard(sessionId, true)
   setBoardSectionOpen(section, true)
   if (options?.expandDrawer) {
     setBoardHistoryOpen(sessionId, section, true)

@@ -57,8 +57,9 @@ export function useBoardNews(sessionId: string | null): 'needs' | 'news' | undef
   const agents = useSessionsStore(useShallow((s) => (key ? boardChildKeys(s.byId, key) : NO_KEYS)))
   const seen = useBoardStore((s) => s.seen[key])
   const phone = usePhoneWindow()
+  const isBotMain = useSessionsStore((s) => (key ? s.byId[key]?.origin === 'bot_main' : false))
   const open = useViewStore((s) =>
-    isFloatingBoardOpen(s, key, phone) ? true : s.sidePane[key] === 'board',
+    !isBotMain && isFloatingBoardOpen(s, key, phone) ? true : s.sidePane[key] === 'board',
   )
   const keys = useMemo(() => [...tasks, ...agents], [tasks, agents])
   useEffect(() => {

@@ -164,8 +164,11 @@ function useBarTools({
   const shownPane = useViewStore((s) =>
     shownPanel(s, projects) === panel ? s.sidePane[panel] : undefined,
   )
-  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
-  const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, panel, phone))
+  const isBotMain = useSessionsStore((s) =>
+    sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
+  )
+  const boardFloating = useViewStore((s) => !isBotMain && isBoardFloatingNow(s, panel, phone))
+  const floatingBoardOpen = useViewStore((s) => !isBotMain && isFloatingBoardOpen(s, panel, phone))
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
   // 选中标签并打开面板；非焦点分屏点击时先聚焦该分屏。

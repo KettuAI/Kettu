@@ -892,7 +892,10 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const openBoard = useCallback(() => {
     close()
     if (pane && !pane.focused) focusPane(pane.paneId)
-    toggleBoard(sessionId, true)
+    const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+    // Bot 主对话禁用悬浮看板，点击后台运行提示时直接在右侧边面板打开可关闭的看板标签。
+    if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
+    else toggleBoard(sessionId, true)
   }, [close, pane, sessionId])
 
   const stopTitle =

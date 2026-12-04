@@ -705,7 +705,11 @@ export function SurfaceTabs({
   const corneredArea = useCornered()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
-  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
+  const isBotMain = useSessionsStore((s) =>
+    sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
+  )
+  // Bot 主对话禁用悬浮看板，其看板标签始终显示在侧边面板标签栏中。
+  const boardFloating = useViewStore((s) => !isBotMain && isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
   const items = useSurfaceItems(panel, projectPath, kinds, !terminalInBottom, !boardFloating)
   useGonePluginPanes(panel, hostOfPath(projectPath))

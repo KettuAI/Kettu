@@ -747,4 +747,24 @@ describe('BotWorkbench side panel seeding and reopen prevention (#4004)', () => 
     expect(state.sidePane[draft]).toBeUndefined()
     expect(state.sideTabs['sess-1']).toEqual(['botWork', 'botMemory', 'files'])
   })
+
+  it('clears stale persisted floatingBoardOpen on Bot mount without auto-opening the side panel', async () => {
+    botsStoreHolder.byId['bot-1'] = makeBot({
+      id: 'bot-1',
+      mainSessionId: 'sess-1',
+      todayCount: 0,
+    })
+    sessionsState.byId['sess-1'] = makeSummary('sess-1')
+    useViewStore.setState({
+      boardPlacement: 'floating',
+      floatingBoardOpen: { 'sess-1': true },
+    })
+
+    await renderBot('bot-1')
+
+    const state = useViewStore.getState()
+    expect(state.floatingBoardOpen['sess-1']).toBeUndefined()
+    expect(state.sidePane['sess-1']).toBeUndefined()
+    expect(state.sideTabs['sess-1']).toEqual(['botWork', 'botMemory'])
+  })
 })
