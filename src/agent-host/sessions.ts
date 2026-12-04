@@ -12639,15 +12639,15 @@ export class SessionManager {
   }
 
   /**
-   * What a top-level session runs on between turns (or while idle-waiting on background work with
-   * an open prompt), by its agent's reports, for its row and the end of its thread; null while a
-   * turn is actively running or nothing runs in the background.
+   * What a top-level session currently runs in the background (both between turns and while a turn
+   * is active), by its agent's reports, for the composer live dock and idle sidebar rows; null
+   * when the session is inactive or nothing runs in the background.
    */
   private stillRunning(live: Live): StillRunning | null {
     const { status, waitingBackground } = live.thread.session
     if (live.record.origin === 'subagent') return null
     const idleWaiting = status === 'running' && waitingBackground === true
-    if (!idleWaiting && (status !== 'ready' || live.turn || live.agentTurn)) {
+    if (status !== 'ready' && status !== 'running' && status !== 'awaiting_permission') {
       return null
     }
     let commands = 0
@@ -12673,7 +12673,7 @@ export class SessionManager {
     }
   }
 
-  /** Sends the session's summary again once what it runs on between turns changed. */
+  /** Sends the session's summary again once its running background work changed. */
   private showStillRunning(live: Live): void {
     if (JSON.stringify(this.stillRunning(live)) !== live.stillShown) this.touch(live.id)
   }
