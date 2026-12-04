@@ -2794,6 +2794,7 @@ describe('built-in browser find and DevTools (#3601)', () => {
     const states: BrowserState[] = []
     const findResults: BrowserFindResult[] = []
     const consoleEvents: BrowserConsoleErrorsEvent[] = []
+    const overlayRequests: Array<{ sessionId: string; type: string }> = []
     const popups: Array<ReturnType<typeof makeDetachedWindow>> = []
     const hostChildren: unknown[] = []
     const hostWin = {
@@ -2822,13 +2823,25 @@ describe('built-in browser find and DevTools (#3601)', () => {
       origins: { read: () => ({}), write: async () => {} } as never,
       findResult: (result) => findResults.push(result),
       consoleErrors: (event) => consoleEvents.push(event),
+      overlayRequest: (sessionId, request) => {
+        overlayRequests.push({ sessionId, type: request.type })
+      },
       createDevToolsWindow: (title) => {
         const popup = makeDetachedWindow(title)
         popups.push(popup)
         return popup as never
       },
     })
-    return { views, hostWin, hostChildren, states, findResults, consoleEvents, popups }
+    return {
+      views,
+      hostWin,
+      hostChildren,
+      states,
+      findResults,
+      consoleEvents,
+      overlayRequests,
+      popups,
+    }
   }
 
   it('recognizes Mod+F and platform DevTools shortcuts in pageKey', () => {
@@ -3052,5 +3065,29 @@ describe('built-in browser find and DevTools (#3601)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('enforces watch-only mode for Bot work sessions while keeping find, DevTools, and tab inspection (#3901)', () => {
+    const { views, overlayRequests } = makeHarness()
+    views.setBounds('bot-work-1', { x: 0, y: 0, width: 800, height: 600, radius: 0 })
+    // Seed an agent-opened page before showing watch-only.
+    views.show('bot-work-1', { id: 'claude-code', name: 'Claude Code', dot: 'amber' }, false)
+    views.navigate('bot-work-1', 'http://localhost:5173/app')
+    const pageView = createdViews[0]!
+    expect(pageView.webContents.loadUrls).toEqual(['http://localhost:5173/app'])
+
+    // Switch to watch-only mode (Bot work session).
+    views.show('bot-work-1', { id: 'claude-code', name: 'Claude Code', dot: 'amber' }, true)
+    expect(views.isReadOnly('bot-work-1')).toBe(true)
+    expect(views.paneControl('bot-work-1')).toBe(false)
+
+    // Takeover/handback control requests are blocked in watch-only mode.
+    views.controlRequest('bot-work-1', { type: 'take-over' })
+    views.controlRequest('bot-work-1', { type: 'hand-back' })
+    expect(overlayRequests).toEqual([])
+
+    // Read-only inspection (findInPage, DevTools) remains available.
+    expect(views.findInPage('bot-work-1', 'hello')).toBeGreaterThan(0)
+    expect(views.setDevTools('bot-work-1', 'docked')).toBe('docked')
   })
 })

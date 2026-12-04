@@ -18,7 +18,7 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
-import type { SessionInterrupted } from './thread'
+import type { FormValues, QuestionAnswer, SessionInterrupted } from './thread'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -698,6 +698,17 @@ export interface BotRequest {
   attempt?: number
   /** The later attempt that replaced this one; only the latest attempt counts as the result. */
   supersededBy?: string
+  /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
+  waitingTitle?: string | null
+  /** Entry id of the escalated `bot_work_request` card in the Bot's main chat, while waiting. */
+  escalatedEntryId?: string | null
+}
+
+/** Whether a session is a Bot-owned work session (read-only to the user). */
+export function isBotWorkSession(
+  session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
+): boolean {
+  return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
 }
 
 /** The task a request belongs to: its first attempt's id. */
@@ -882,6 +893,10 @@ export interface BotWorkspaceFileContent {
 /** Bot 专属工作域单次文本预览读取上限（512 KB）。 */
 export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 
+/** Answer payload forwarded back to a Bot work session's pending request. */
+export type BotWorkPermissionAnswer =
+  { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | { kind: 'list_targets' }
@@ -912,6 +927,15 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+  | { kind: 'read_work_requests'; hostId: string; sessionId: string }
+  | {
+      kind: 'respond_permission'
+      hostId: string
+      sessionId: string
+      requestId: string
+      answer: BotWorkPermissionAnswer
+    }
+  | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
 

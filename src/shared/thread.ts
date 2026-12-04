@@ -779,6 +779,7 @@ export type ThreadEntry =
   | BotChangeEntry // Confirmation card for an agent proposing to create, update or delete a Bot
   | BotTargetAccessEntry // Just-in-time target computer/project authorization card for a Bot
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
+  | BotWorkRequestEntry // Escalated approval/question/plan card from a Bot work session in main chat
   | BotHandoffEntry // Inline event row for a normal session handing work off to a Bot via @handle
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
@@ -1610,6 +1611,28 @@ export interface BotDispatchEntry {
   repliedAt?: number | null
   summary: string | null
   error: string | null
+  after: string | null
+}
+
+/**
+ * Escalated work-session request (permission, question, plan review, or elicitation) shown inside
+ * the owning Bot's main chat so the user answers there and Kettu forwards the answer back.
+ */
+export interface BotWorkRequestEntry {
+  kind: 'bot_work_request'
+  id: string
+  workSessionId: string
+  workSessionTitle: string
+  workAgentId: AgentId
+  workHostId: string | null
+  workHostName: string | null
+  toolTitle: string
+  toolKind: ToolKind
+  locations: { path: string; line?: number }[]
+  rawInput?: string
+  permission: PendingPermission | null
+  permissionResult: ToolEntry['permissionResult']
+  reason?: string
   after: string | null
 }
 
@@ -2989,6 +3012,25 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.status === 'string' &&
         (value.summary === null || typeof value.summary === 'string') &&
         (value.error === null || typeof value.error === 'string') &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_work_request':
+      return (
+        typeof value.workSessionId === 'string' &&
+        typeof value.workSessionTitle === 'string' &&
+        isAgentId(value.workAgentId) &&
+        (value.workHostId === null || typeof value.workHostId === 'string') &&
+        (value.workHostName === null || typeof value.workHostName === 'string') &&
+        typeof value.toolTitle === 'string' &&
+        typeof value.toolKind === 'string' &&
+        isListOf(value.locations, isRecord) &&
+        (value.permission == null ||
+          (isRecord(value.permission) && isListOf(value.permission.options, isRecord))) &&
+        (value.permissionResult === null ||
+          value.permissionResult === 'cancelled' ||
+          value.permissionResult === 'withdrawn' ||
+          isRecord(value.permissionResult)) &&
+        (value.reason === undefined || typeof value.reason === 'string') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_handoff':

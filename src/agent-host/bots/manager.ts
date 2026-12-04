@@ -7,7 +7,13 @@ import { randomBytes } from 'node:crypto'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { AgentOptions, AgentStatus, HostEvent, Project } from '@shared/agent-host'
+import type {
+  AgentOptions,
+  AgentStatus,
+  HostEvent,
+  Project,
+  SessionSummary,
+} from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
   BOT_DESCRIPTION_CHARS,
@@ -76,6 +82,7 @@ import {
   type BotView,
   type BotWebhook,
   type BotWebhookInput,
+  type BotWorkPermissionAnswer,
   type BotWorkSessionState,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
@@ -116,11 +123,16 @@ import type {
   BotDispatchEntry,
   BotHandoffDispatchRef,
   BotTargetAccessEntry,
+  BotWorkRequestEntry,
+  FromDevice,
   FromSession,
   SessionInterrupted,
   StopReason,
+  ThreadEntry,
+  ToolEntry,
   UserContent,
 } from '@shared/thread'
+import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { canonicalizePath, samePath } from '../paths'
@@ -270,6 +282,28 @@ export interface BotSessionBridge {
   deleteBotSessions?(botId: string): Promise<string[]>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
+  /** Stops a local Bot work session if active and creates a separate user-owned copy in the same project. */
+  copyBotWorkSession?(sessionId: string): Promise<SessionSummary>
+  /** Inserts an escalated work-session request card into a Bot's main chat thread. */
+  addBotWorkRequestEntry?(
+    mainSessionId: string,
+    entry: Omit<BotWorkRequestEntry, 'id' | 'after'>,
+  ): Promise<string | null>
+  /** Settles an escalated work-session request card in a Bot's main chat thread. */
+  settleBotWorkRequestEntry?(
+    mainSessionId: string,
+    requestId: string,
+    result: NonNullable<ToolEntry['permissionResult']>,
+  ): boolean
+  /** Answers a pending permission request on a local Bot work session. */
+  respondWorkPermission?(
+    workSessionId: string,
+    requestId: string,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>>
+  /** Lists currently pending permission snapshots on a local Bot work session. */
+  pendingWorkPermissions?(workSessionId: string): BotWorkPermissionSnapshot[]
   /** Counts work sessions currently owned by the given Bot. */
   countBotWorkSessions(botId: string): number
   /** Counts non-empty main conversations (current and archived) owned by the given Bot. */
@@ -738,6 +772,12 @@ export class BotManager {
   private readonly seenSignatures = new Map<string, number>()
   /** Webhook work being started, by entry and key, which a call with the same key waits for. */
   private readonly webhookStarts = new Map<string, Promise<void>>()
+  /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
+  private readonly workPermissions = new Map<string, TrackedWorkPermission>()
+  /** Index of escalated work-session requests by permission requestId for fast answer routing. */
+  private readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
+  /** Prevents overlapping remote `sessions.requests` polls for the same work session. */
+  private readonly remoteRequestSyncs = new Set<string>()
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log)
@@ -2051,6 +2091,492 @@ export class BotManager {
     return { ok }
   }
 
+  /**
+   * Stops a Bot work session (local or remote) if active, keeps the original owned by the Bot,
+   * and returns a separate user-owned copy in the same project.
+   */
+  async copyAsMySession(
+    sessionId: string,
+  ): Promise<{ session: SessionSummary; hostId: string | null }> {
+    await this.load()
+    const req = [...this.requests.values()].find((r) => r.sessionId === sessionId)
+    let session: SessionSummary
+    let hostId: string | null = null
+    if (req && req.targetHostId !== null) {
+      hostId = req.targetHostId
+      const res = await this.callRemote({
+        kind: 'copy_work_session',
+        hostId: req.targetHostId,
+        sessionId,
+      })
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        throw new HostError(
+          'unavailable',
+          res.ok ? 'Remote computer returned no copied session.' : res.message,
+        )
+      }
+      session = res.data as SessionSummary
+    } else {
+      if (!this.deps.sessions.copyBotWorkSession) {
+        throw new HostError('unavailable', 'Copying Bot work sessions is unavailable.')
+      }
+      session = await this.deps.sessions.copyBotWorkSession(sessionId)
+    }
+    await this.settleAllWorkPermissions(sessionId, 'cancelled')
+    if (req && !BOT_TERMINAL_STATUSES.has(req.status)) {
+      req.status = 'cancelled'
+      req.waitingTitle = null
+      req.escalatedEntryId = null
+      req.endedAt = this.now()
+      req.updatedAt = this.now()
+      await this.persistRequests()
+      const bot = this.bots.get(req.botId)
+      if (bot) {
+        this.syncMainDispatchCard(bot, req)
+        this.emitRequest(req)
+        await this.emitBotChanged(bot)
+        await this.reconcileHandoffsForRequest(req, { allowSettle: true })
+        void this.drainQueue(bot.id)
+      } else {
+        this.emitRequest(req)
+        await this.reconcileHandoffsForRequest(req, { allowSettle: true })
+      }
+    }
+    return { session, hostId }
+  }
+
+  /** Called when a local or remote Bot work session pauses on a permission, question, plan, or elicitation. */
+  async onWorkPermissionRequested(snapshot: BotWorkPermissionSnapshot): Promise<void> {
+    await this.load()
+    const bot = this.bots.get(snapshot.botId)
+    if (!bot) return
+    const req = [...this.requests.values()].find((r) => r.sessionId === snapshot.workSessionId)
+    if (!req) return
+    const key = workPermissionKey(snapshot.workSessionId, snapshot.requestId)
+    if (this.workPermissions.has(key)) return
+
+    const tracked: TrackedWorkPermission = {
+      botId: bot.id,
+      botRequestId: req.id,
+      workSessionId: snapshot.workSessionId,
+      workSessionTitle: req.title,
+      targetHostId: req.targetHostId,
+      targetHostName: req.targetHostName,
+      projectPath: req.projectPath,
+      projectName: req.projectName,
+      snapshot: {
+        ...snapshot,
+        hostId: req.targetHostId,
+        hostName: req.targetHostName,
+      },
+      state: 'handling',
+      escalatedEntryId: null,
+      waitingTitle: null,
+      wakeDispatched: false,
+    }
+    this.workPermissions.set(key, tracked)
+
+    const rounds = this.unattendedRounds.get(bot.id) ?? 0
+    if (bot.paused || rounds >= bot.limits.maxUnattendedRounds) {
+      await this.escalateTrackedPermission(tracked)
+      return
+    }
+
+    let mainSessionId: string
+    try {
+      mainSessionId = bot.mainSessionId ?? (await this.ensureMainSession(bot.id))
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not open main chat for Bot ${bot.id} to handle work request ${snapshot.requestId}: ${String(error)}`,
+      )
+      await this.escalateTrackedPermission(tracked)
+      return
+    }
+
+    const wakeupText = formatWorkPermissionWakeup(tracked)
+    const from: FromSession = {
+      sessionId: tracked.workSessionId,
+      title: tracked.workSessionTitle,
+      ...(tracked.targetHostId !== null
+        ? { hostId: tracked.targetHostId, hostName: tracked.targetHostName }
+        : {}),
+    }
+    try {
+      let delivered = true
+      if (this.deps.sessions.deliverReport) {
+        const res = await this.deps.sessions.deliverReport(mainSessionId, wakeupText, from)
+        if (res === false) delivered = false
+      } else {
+        await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: wakeupText }], {
+          kettu: true,
+          from,
+        })
+      }
+      if (!delivered) {
+        await this.escalateTrackedPermission(tracked)
+        return
+      }
+      tracked.wakeDispatched = true
+      this.mainTurnArmed.add(bot.id)
+      this.unattendedRounds.set(bot.id, rounds + 1)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not wake Bot ${bot.id} for work request ${snapshot.requestId}; escalating directly: ${String(error)}`,
+      )
+      await this.escalateTrackedPermission(tracked)
+    }
+  }
+
+  /** Called by the Bot's `answer_work_request` MCP tool to answer or reject a pending work request. */
+  async answerWorkRequestFromBot(params: {
+    botId: string
+    workSessionId: string
+    requestId: string
+    answer: BotWorkPermissionAnswer
+  }): Promise<{ message: string; data?: Record<string, unknown> }> {
+    await this.load()
+    const key = workPermissionKey(params.workSessionId, params.requestId)
+    const tracked = this.workPermissions.get(key)
+    if (!tracked || tracked.botId !== params.botId) {
+      throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
+    }
+    const { permission } = tracked.snapshot
+    const { answer } = params
+    if ('optionId' in answer) {
+      const option = permission.options.find((o) => o.id === answer.optionId)
+      if (!option) {
+        throw invalidParams(
+          `${answer.optionId} is not a valid option for request ${params.requestId}.`,
+        )
+      }
+      const isRejection = option.kind === 'reject_once' || option.kind === 'reject_always'
+      if (!isRejection && tracked.snapshot.requiresUser) {
+        throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+      }
+    } else if ('values' in answer) {
+      if (tracked.snapshot.requiresUser) {
+        throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+      }
+    } else if ('answers' in answer) {
+      if (!permission.questions || permission.questions.length === 0) {
+        throw invalidParams(`Request ${params.requestId} asks no questions.`)
+      }
+    }
+
+    const result = await this.forwardWorkPermissionAnswer(tracked, params.answer)
+    await this.onWorkPermissionSettled(params.workSessionId, params.requestId, result)
+    return {
+      message: `Answered request ${params.requestId} in work session ${params.workSessionId}.`,
+      data: { sessionId: params.workSessionId, requestId: params.requestId },
+    }
+  }
+
+  /** Called by the Bot's `escalate_work_request` MCP tool to show a work request card in main chat. */
+  async escalateWorkRequestFromBot(params: {
+    botId: string
+    workSessionId: string
+    requestId: string
+    title?: string
+    reason?: string
+  }): Promise<{ entryId: string; title: string }> {
+    await this.load()
+    const key = workPermissionKey(params.workSessionId, params.requestId)
+    const tracked = this.workPermissions.get(key)
+    if (!tracked || tracked.botId !== params.botId) {
+      throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
+    }
+    await this.escalateTrackedPermission(tracked, {
+      title: params.title,
+      reason: params.reason,
+    })
+    return {
+      entryId: tracked.escalatedEntryId ?? '',
+      title:
+        tracked.waitingTitle ?? defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle),
+    }
+  }
+
+  /** Forwards a user's answer from an escalated `bot_work_request` card in main chat back to its work session. */
+  async answerEscalatedWorkRequest(
+    mainSessionId: string,
+    requestId: string,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    await this.load()
+    const tracked = this.escalatedByRequestId.get(requestId)
+    const bot = tracked ? this.bots.get(tracked.botId) : undefined
+    if (!tracked || !bot || bot.mainSessionId !== mainSessionId) {
+      throw notFound(t('session.waiting.permission.gone'))
+    }
+    const result = await this.forwardWorkPermissionAnswer(tracked, answer, device)
+    await this.onWorkPermissionSettled(tracked.workSessionId, requestId, result)
+    return result
+  }
+
+  /** Called when a pending permission request in a Bot work session settles. */
+  async onWorkPermissionSettled(
+    workSessionId: string,
+    requestId: string,
+    result: NonNullable<ToolEntry['permissionResult']>,
+  ): Promise<void> {
+    const key = workPermissionKey(workSessionId, requestId)
+    const tracked = this.workPermissions.get(key)
+    if (!tracked) return
+    this.workPermissions.delete(key)
+    if (this.escalatedByRequestId.get(requestId) === tracked) {
+      this.escalatedByRequestId.delete(requestId)
+    }
+    const bot = this.bots.get(tracked.botId)
+    if (tracked.state === 'escalated' && bot?.mainSessionId) {
+      this.deps.sessions.settleBotWorkRequestEntry?.(bot.mainSessionId, requestId, result)
+    }
+    const req = this.requests.get(tracked.botRequestId)
+    if (!req) return
+    const nextEscalated = [...this.workPermissions.values()].find(
+      (item) => item.workSessionId === workSessionId && item.state === 'escalated',
+    )
+    let changed = false
+    if (nextEscalated) {
+      if (req.waitingTitle !== nextEscalated.waitingTitle) {
+        req.waitingTitle = nextEscalated.waitingTitle
+        changed = true
+      }
+      if (req.escalatedEntryId !== nextEscalated.escalatedEntryId) {
+        req.escalatedEntryId = nextEscalated.escalatedEntryId
+        changed = true
+      }
+    } else {
+      if (req.waitingTitle) {
+        req.waitingTitle = null
+        changed = true
+      }
+      if (req.escalatedEntryId) {
+        req.escalatedEntryId = null
+        changed = true
+      }
+      if (req.status === 'waiting_user' && !BOT_TERMINAL_STATUSES.has(req.status)) {
+        req.status = 'running'
+        changed = true
+      }
+    }
+    if (changed) {
+      req.updatedAt = this.now()
+      await this.persistRequests()
+      if (bot) {
+        this.syncMainDispatchCard(bot, req)
+        this.emitRequest(req)
+        await this.emitBotChanged(bot)
+      } else {
+        this.emitRequest(req)
+      }
+    }
+  }
+
+  private clearTrackedWorkPermissionsSync(
+    workSessionId: string,
+    result: 'cancelled' | 'withdrawn',
+  ): boolean {
+    const matching = [...this.workPermissions.values()].filter(
+      (item) => item.workSessionId === workSessionId,
+    )
+    if (matching.length === 0) return false
+    for (const tracked of matching) {
+      this.workPermissions.delete(workPermissionKey(workSessionId, tracked.snapshot.requestId))
+      if (this.escalatedByRequestId.get(tracked.snapshot.requestId) === tracked) {
+        this.escalatedByRequestId.delete(tracked.snapshot.requestId)
+      }
+      const bot = this.bots.get(tracked.botId)
+      if (tracked.state === 'escalated' && bot?.mainSessionId) {
+        this.deps.sessions.settleBotWorkRequestEntry?.(
+          bot.mainSessionId,
+          tracked.snapshot.requestId,
+          result,
+        )
+      }
+    }
+    return true
+  }
+
+  private async settleAllWorkPermissions(
+    workSessionId: string,
+    result: 'cancelled' | 'withdrawn',
+  ): Promise<void> {
+    const matching = [...this.workPermissions.values()].filter(
+      (item) => item.workSessionId === workSessionId,
+    )
+    for (const item of matching) {
+      await this.onWorkPermissionSettled(workSessionId, item.snapshot.requestId, result)
+    }
+  }
+
+  private hasHandlingWorkPermission(workSessionId: string | null): boolean {
+    if (!workSessionId) return false
+    for (const item of this.workPermissions.values()) {
+      if (item.workSessionId === workSessionId && item.state === 'handling') return true
+    }
+    return false
+  }
+
+  private hasEscalatedWorkPermission(workSessionId: string | null): boolean {
+    if (!workSessionId) return false
+    for (const item of this.workPermissions.values()) {
+      if (item.workSessionId === workSessionId && item.state === 'escalated') return true
+    }
+    return false
+  }
+
+  private async escalateTrackedPermission(
+    tracked: TrackedWorkPermission,
+    options?: { title?: string; reason?: string },
+  ): Promise<void> {
+    if (tracked.state === 'escalated' && tracked.escalatedEntryId) return
+    const bot = this.bots.get(tracked.botId)
+    const req = this.requests.get(tracked.botRequestId)
+    if (!bot || !req) return
+    let mainSessionId = bot.mainSessionId
+    if (!mainSessionId) {
+      try {
+        mainSessionId = await this.ensureMainSession(bot.id)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not create main session while escalating work request ${tracked.snapshot.requestId}: ${String(error)}`,
+        )
+        return
+      }
+    }
+    const waitingTitle =
+      options?.title?.trim().slice(0, 120) ||
+      defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
+    const entryId =
+      (await this.deps.sessions.addBotWorkRequestEntry?.(mainSessionId, {
+        kind: 'bot_work_request',
+        workSessionId: tracked.workSessionId,
+        workSessionTitle: tracked.workSessionTitle,
+        workAgentId: tracked.snapshot.agentId,
+        workHostId: tracked.targetHostId,
+        workHostName: tracked.targetHostName,
+        toolTitle: tracked.snapshot.toolTitle,
+        toolKind: tracked.snapshot.toolKind,
+        locations: tracked.snapshot.locations,
+        ...(tracked.snapshot.rawInput !== undefined ? { rawInput: tracked.snapshot.rawInput } : {}),
+        permission: tracked.snapshot.permission,
+        permissionResult: null,
+        ...(options?.reason ? { reason: options.reason } : {}),
+      })) ?? null
+    tracked.state = 'escalated'
+    tracked.escalatedEntryId = entryId
+    tracked.waitingTitle = waitingTitle
+    this.escalatedByRequestId.set(tracked.snapshot.requestId, tracked)
+
+    const prevStatus = req.status
+    req.status = 'waiting_user'
+    req.waitingTitle = waitingTitle
+    req.escalatedEntryId = entryId
+    req.updatedAt = this.now()
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, req)
+    this.emitRequest(req)
+    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    if (prevStatus !== 'waiting_user') {
+      void this.channels.notifyWaitingApproval(req)
+    }
+    if (prevStatus !== req.status) {
+      await this.reconcileHandoffsForRequest(req, { allowSettle: false })
+    }
+  }
+
+  private async forwardWorkPermissionAnswer(
+    tracked: TrackedWorkPermission,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    if (tracked.targetHostId === null) {
+      if (!this.deps.sessions.respondWorkPermission) {
+        throw new HostError('unavailable', 'Work session permission forwarding is unavailable.')
+      }
+      return this.deps.sessions.respondWorkPermission(
+        tracked.workSessionId,
+        tracked.snapshot.requestId,
+        answer,
+        device,
+      )
+    }
+    const res = await this.callRemote({
+      kind: 'respond_permission',
+      hostId: tracked.targetHostId,
+      sessionId: tracked.workSessionId,
+      requestId: tracked.snapshot.requestId,
+      answer,
+    })
+    if (!res.ok) {
+      throw new HostError('unavailable', res.message)
+    }
+    if (res.data && typeof res.data === 'object' && 'permissionResult' in res.data) {
+      return (res.data as { permissionResult: NonNullable<ToolEntry['permissionResult']> })
+        .permissionResult
+    }
+    if ('optionId' in answer) {
+      const opt = tracked.snapshot.permission.options.find((o) => o.id === answer.optionId)
+      return {
+        optionId: answer.optionId,
+        kind: opt?.kind ?? 'allow_once',
+        ...(answer.note ? { note: answer.note } : {}),
+        ...(device ? { device } : {}),
+      }
+    }
+    return 'cancelled'
+  }
+
+  /** Polls a remote work session's waiting requests and routes them into the Bot permission pipeline. */
+  private async syncRemoteWorkPermissions(request: BotRequest): Promise<void> {
+    if (!request.sessionId || request.targetHostId === null) return
+    const workSessionId = request.sessionId
+    if (this.remoteRequestSyncs.has(workSessionId)) return
+    this.remoteRequestSyncs.add(workSessionId)
+    try {
+      const res = await this.callRemote({
+        kind: 'read_work_requests',
+        hostId: request.targetHostId,
+        sessionId: workSessionId,
+      })
+      if (!res.ok || !Array.isArray(res.data)) {
+        // Older remote host or transient read failure: surface waiting_user directly so work never stalls silently.
+        if (request.status === 'running') {
+          request.status = 'waiting_user'
+          request.updatedAt = this.now()
+          await this.persistRequests()
+          const bot = this.bots.get(request.botId)
+          if (bot) {
+            this.syncMainDispatchCard(bot, request)
+            this.emitRequest(request)
+            await this.emitBotChanged(bot)
+            void this.channels.notifyWaitingApproval(request)
+          }
+        }
+        return
+      }
+      const entries = res.data as ThreadEntry[]
+      const activeIds = new Set<string>()
+      for (const entry of entries) {
+        if (entry.kind !== 'tool' || !entry.permission) continue
+        activeIds.add(entry.permission.requestId)
+        const snapshot = remoteToolEntryToSnapshot(request, entry)
+        await this.onWorkPermissionRequested(snapshot)
+      }
+      for (const tracked of [...this.workPermissions.values()]) {
+        if (tracked.workSessionId === workSessionId && !activeIds.has(tracked.snapshot.requestId)) {
+          await this.onWorkPermissionSettled(workSessionId, tracked.snapshot.requestId, 'withdrawn')
+        }
+      }
+    } finally {
+      this.remoteRequestSyncs.delete(workSessionId)
+    }
+  }
+
   /** Lists all installed plugin Bot channels with shared config and live connection state. */
   async listChannels(): Promise<BotChannelView[]> {
     await this.load()
@@ -2954,6 +3480,7 @@ export class BotManager {
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
       'Do NOT modify project code from this main conversation. To change a project, run long or parallel work, or use another agent, start a work session there with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
       'Bots are peers: you may hand work belonging to another Bot’s role to it with list_bots and handoff_to_bot (one hop only; handed-off work cannot be handed off again). Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
+      'You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, Kettu wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).',
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
       'When a target computer is offline, start_session saves the work on this computer and starts it once that computer is back.',
@@ -3862,17 +4389,24 @@ export class BotManager {
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const bot = this.bots.get(request.botId)
     if (request.sessionId) {
+      await this.settleAllWorkPermissions(request.sessionId, 'cancelled')
       if (request.targetHostId === null) {
-        await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
+        if (this.deps.sessions.stopSession) {
+          await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
+        } else {
+          await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
+        }
       } else {
         await this.callRemote({
-          kind: 'archive_session',
+          kind: 'stop_session',
           hostId: request.targetHostId,
           sessionId: request.sessionId,
         }).catch(() => {})
       }
     }
     request.status = 'cancelled'
+    request.waitingTitle = null
+    request.escalatedEntryId = null
     request.endedAt = this.now()
     request.updatedAt = this.now()
     await this.persistRequests()
@@ -4996,6 +5530,16 @@ export class BotManager {
         }
         await this.emitBotChanged(this.bots.get(mainBotId) ?? bot)
         if (turnEnded) {
+          // Safety net: any work permission woken for this main turn that the Bot neither
+          // answered nor escalated is auto-escalated so the work session never stalls.
+          const unhandled = [...this.workPermissions.values()].filter(
+            (item) => item.botId === mainBotId && item.state === 'handling' && item.wakeDispatched,
+          )
+          for (const item of unhandled) {
+            await this.escalateTrackedPermission(item, {
+              reason: t('session.botWork.autoEscalated'),
+            })
+          }
           const pending = this.pendingMainReplies.get(mainBotId)
           const hasPendingDm = Boolean(pending && pending.length > 0)
           const needsReply = (endedTurn !== null && endedTurn.kind !== 'other') || hasPendingDm
@@ -5566,18 +6110,56 @@ export class BotManager {
           update.lastTurnEndedAt === null)
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
-          // Needs you: never wake the Bot main conversation automatically.
-          request.status = 'waiting_user'
+          if (this.hasEscalatedWorkPermission(request.sessionId)) {
+            request.status = 'waiting_user'
+          } else if (this.hasHandlingWorkPermission(request.sessionId)) {
+            request.status = 'running'
+          } else if (request.targetHostId === null) {
+            const pendingSnapshots =
+              request.sessionId && this.deps.sessions.pendingWorkPermissions
+                ? this.deps.sessions.pendingWorkPermissions(request.sessionId)
+                : []
+            if (pendingSnapshots.length > 0) {
+              request.status = 'running'
+              for (const snapshot of pendingSnapshots) {
+                void this.onWorkPermissionRequested(snapshot)
+              }
+            } else {
+              // Fallback when no detailed permission snapshot is wired (e.g. legacy or test stub).
+              request.status = 'waiting_user'
+            }
+          } else if (request.sessionId && this.deps.remote) {
+            // Remote work session paused: fetch its pending requests and route through the Bot.
+            request.status = 'running'
+            void this.syncRemoteWorkPermissions(request)
+          } else {
+            request.status = 'waiting_user'
+          }
         } else if (update.status === 'running' || update.status === 'starting') {
+          if (request.sessionId && update.permissionCount === 0) {
+            this.clearTrackedWorkPermissionsSync(request.sessionId, 'withdrawn')
+            request.waitingTitle = null
+            request.escalatedEntryId = null
+          }
           request.status = 'running'
         } else if (update.status === 'failed') {
+          if (request.sessionId) {
+            this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
+          }
           request.status = 'failed'
+          request.waitingTitle = null
+          request.escalatedEntryId = null
           request.error = update.error ?? 'Session failed.'
           request.endedAt = this.now()
         } else if (
           (update.status === 'ready' || update.status === 'closed') &&
           (prevStatus === 'running' || prevStatus === 'waiting_user')
         ) {
+          if (request.sessionId && update.permissionCount === 0) {
+            this.clearTrackedWorkPermissionsSync(request.sessionId, 'withdrawn')
+            request.waitingTitle = null
+            request.escalatedEntryId = null
+          }
           if (update.workPending || this.hasOpenFolderWork(request.id)) {
             // Its turn ended but what it started still runs: the work is not done yet.
             request.status = 'running'
@@ -6558,5 +7140,124 @@ export class BotManager {
     if (dirty) {
       await this.persistHandoffs()
     }
+  }
+}
+
+interface TrackedWorkPermission {
+  botId: string
+  botRequestId: string
+  workSessionId: string
+  workSessionTitle: string
+  targetHostId: string | null
+  targetHostName: string
+  projectPath: string
+  projectName: string
+  snapshot: BotWorkPermissionSnapshot
+  state: 'handling' | 'escalated'
+  escalatedEntryId: string | null
+  waitingTitle: string | null
+  wakeDispatched: boolean
+}
+
+function workPermissionKey(workSessionId: string, requestId: string): string {
+  return `${workSessionId}:${requestId}`
+}
+
+function defaultWorkWaitingTitle(
+  snapshot: BotWorkPermissionSnapshot,
+  fallbackTitle: string,
+): string {
+  const firstQuestion = snapshot.permission.questions?.[0]
+  if (firstQuestion?.header?.trim()) return firstQuestion.header.trim().slice(0, 120)
+  if (firstQuestion?.question?.trim()) return firstQuestion.question.trim().slice(0, 120)
+  if (snapshot.permission.plan !== undefined) return `Review plan · ${fallbackTitle}`.slice(0, 120)
+  if (snapshot.permission.elicitation) {
+    return `${snapshot.permission.elicitation.server} · ${snapshot.toolTitle}`.slice(0, 120)
+  }
+  if (snapshot.toolTitle.trim()) return snapshot.toolTitle.trim().slice(0, 120)
+  return fallbackTitle.slice(0, 120)
+}
+
+function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {
+  const { snapshot } = tracked
+  const { permission } = snapshot
+  const lines: string[] = [
+    `[Work session request] "${tracked.workSessionTitle}" (sessionId=${tracked.workSessionId}, project=${tracked.projectName}, requestId=${snapshot.requestId}) paused and needs a decision.`,
+    `Kind: ${snapshot.reason} | Tool: ${snapshot.toolTitle} (${snapshot.toolKind})`,
+  ]
+  if (snapshot.locations.length > 0) {
+    lines.push(`Locations: ${snapshot.locations.map((loc) => loc.path).join(', ')}`)
+  }
+  if (permission.questions && permission.questions.length > 0) {
+    lines.push('Questions:')
+    permission.questions.forEach((q, idx) => {
+      const opts = q.options.map((o, i) => `[${i}] ${o.label}`).join(', ')
+      lines.push(`  Q${idx} (${q.header}): ${q.question}${opts ? ` — options: ${opts}` : ''}`)
+    })
+  } else if (permission.plan !== undefined) {
+    const preview = permission.plan.markdown.slice(0, 1200)
+    lines.push(`Plan:\n${preview}${permission.plan.markdown.length > 1200 ? '\n…' : ''}`)
+  } else if (permission.elicitation) {
+    lines.push(
+      `MCP elicitation from ${permission.elicitation.server} (${permission.elicitation.kind}): ${permission.elicitation.message}`,
+    )
+  }
+  if (permission.options.length > 0) {
+    const opts = permission.options.map((o) => `${o.id} (${o.kind}: ${o.name})`).join(', ')
+    lines.push(`Options: ${opts}`)
+  }
+  if (snapshot.requiresUser) {
+    lines.push(
+      'This request requires explicit user approval (you cannot approve it yourself). ' +
+        'Either reject it with answer_work_request if unnecessary, or write one brief sentence explaining why it needs the user and call escalate_work_request(sessionId, requestId, title).',
+    )
+  } else {
+    lines.push(
+      'If you can answer confidently based on the goal and your role, call answer_work_request(sessionId, requestId, ...). ' +
+        'Otherwise write one brief sentence explaining why it needs the user and call escalate_work_request(sessionId, requestId, title).',
+    )
+  }
+  return lines.join('\n')
+}
+
+function remoteToolEntryToSnapshot(
+  request: BotRequest,
+  entry: ToolEntry,
+): BotWorkPermissionSnapshot {
+  const permission = entry.permission!
+  let reason: BotWorkPermissionReason
+  let requiresUser: boolean
+  if (permission.questions && permission.questions.length > 0) {
+    reason = 'question'
+    requiresUser = false
+  } else if (permission.plan !== undefined) {
+    reason = 'plan'
+    requiresUser = false
+  } else if (permission.elicitation) {
+    reason = 'elicitation'
+    requiresUser = true
+  } else if (permission.risky || (permission.risk && permission.risk !== 'safe')) {
+    reason = 'risky'
+    requiresUser = true
+  } else {
+    reason = 'above_grant'
+    requiresUser = true
+  }
+  return {
+    workSessionId: request.sessionId!,
+    botId: request.botId,
+    requestId: permission.requestId,
+    toolEntryId: entry.id,
+    toolTitle: entry.title,
+    toolKind: entry.toolKind,
+    agentId: request.agentId,
+    hostId: request.targetHostId,
+    hostName: request.targetHostName,
+    projectPath: request.projectPath,
+    locations: entry.locations,
+    ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
+    permission,
+    reason,
+    requiresUser,
   }
 }

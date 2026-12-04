@@ -25,6 +25,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
 import {
   fitPageViewport,
   isAnnotatableBrowserUrl,
@@ -90,6 +91,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const hostId = useSessionsStore((s) =>
     sessionId ? hostOfPath(s.byId[sessionId]?.projectPath ?? '') : null,
   )
@@ -145,12 +149,12 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   }, [sessionId, hidden])
 
   const newTab = useCallback(() => {
-    if (!sessionId) return
+    if (!sessionId || readOnly) return
     focusEmptyAddress.current = true
     void window.kettu.browser
       .newTab(sessionId)
       .catch((error: unknown) => console.error('Could not open a tab', error))
-  }, [sessionId])
+  }, [sessionId, readOnly])
 
   const openFind = useCallback(() => {
     if (!sessionId || !showsPage) return
@@ -209,7 +213,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   )
 
   const navigate = (url: string) => {
-    if (sessionId) void window.kettu.browser.navigate(sessionId, url)
+    if (sessionId && !readOnly) void window.kettu.browser.navigate(sessionId, url)
   }
 
   // The page's frame, in the window's own pixels: the renderer's zoom scales CSS pixels. Main
@@ -343,7 +347,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         freezeOp.current += 1
         frozenSession.current = null
         freezingSession.current = null
-        void window.kettu.browser.show(sessionId, agent)
+        void window.kettu.browser.show(sessionId, agent, readOnly)
       },
       hide: () => {
         cancelAnimationFrame(coverCheck.current)
@@ -358,7 +362,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     return () => {
       controller.dispose()
     }
-  }, [sessionId, agent])
+  }, [sessionId, agent, readOnly])
 
   const frameChanged = useCallback(() => {
     report()
@@ -417,7 +421,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // Focus the empty-state address bar when the user opens a blank browser tab, without stealing
   // focus from the composer when an agent opens the browser panel in the background.
   useEffect(() => {
-    if (!sessionId || showsPage) return
+    if (!sessionId || showsPage || readOnly) return
     const requested = focusEmptyAddress.current
     focusEmptyAddress.current = false
     if (!requested) {
@@ -426,7 +430,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       if (active instanceof HTMLElement && active.closest('[data-composer]')) return
     }
     address.current?.focus()
-  }, [sessionId, showsPage, state?.selected, state?.control.kind, selectedTab?.by])
+  }, [sessionId, showsPage, readOnly, state?.selected, state?.control.kind, selectedTab?.by])
 
   const url = state?.url ?? null
   const annotating = state?.annotating === true
@@ -437,15 +441,19 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     state?.notice?.kind === 'crashed' ||
     state?.notice?.kind === 'unresponsive'
   const canAnnotate =
-    !!sessionId && !agentOwnsSelected && !noticeBlocksAnnotate && isAnnotatableBrowserUrl(url)
+    !!sessionId &&
+    !readOnly &&
+    !agentOwnsSelected &&
+    !noticeBlocksAnnotate &&
+    isAnnotatableBrowserUrl(url)
   const toggleAnnotate = useCallback(() => {
-    if (!sessionId) return
+    if (!sessionId || readOnly) return
     const next = !annotating
     if (next && !canAnnotate) return
     void window.kettu.browser
       .setAnnotate(sessionId, next)
       .catch((error: unknown) => console.error('Could not toggle page annotation', error))
-  }, [sessionId, annotating, canAnnotate])
+  }, [sessionId, readOnly, annotating, canAnnotate])
   const onPaneKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (annotating && sessionId && event.key === 'Escape') {
@@ -489,64 +497,75 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         {state && (url || state.page) ? (
           <>
             <div className="kp-ctx kp-addr-row">
-              <PanelButton
-                label={t('actions.back')}
-                shortcut={isMac ? '⌘[' : 'Ctrl+['}
-                disabled={!state.canGoBack}
-                onClick={() => sessionId && void window.kettu.browser.back(sessionId)}
-              >
-                <PaneIcon icon={ArrowLeft01Icon} />
-              </PanelButton>
-              <PanelButton
-                label={t('actions.forward')}
-                shortcut={isMac ? '⌘]' : 'Ctrl+]'}
-                disabled={!state.canGoForward}
-                onClick={() => sessionId && void window.kettu.browser.forward(sessionId)}
-              >
-                <PaneIcon icon={ArrowRight01Icon} />
-              </PanelButton>
-              {state.loading ? (
-                <PanelButton
-                  label={t('actions.stop')}
-                  onClick={() => sessionId && void window.kettu.browser.stop(sessionId)}
-                >
-                  <PaneIcon icon={Cancel01Icon} />
-                </PanelButton>
-              ) : (
-                <PanelButton
-                  label={t('actions.reload')}
-                  shortcut={isMac ? '⌘R' : 'Ctrl+R'}
-                  onClick={() => sessionId && void window.kettu.browser.reload(sessionId)}
-                >
-                  <PaneIcon icon={ReloadIcon} />
-                </PanelButton>
+              {!readOnly && (
+                <>
+                  <PanelButton
+                    label={t('actions.back')}
+                    shortcut={isMac ? '⌘[' : 'Ctrl+['}
+                    disabled={!state.canGoBack}
+                    onClick={() => sessionId && void window.kettu.browser.back(sessionId)}
+                  >
+                    <PaneIcon icon={ArrowLeft01Icon} />
+                  </PanelButton>
+                  <PanelButton
+                    label={t('actions.forward')}
+                    shortcut={isMac ? '⌘]' : 'Ctrl+]'}
+                    disabled={!state.canGoForward}
+                    onClick={() => sessionId && void window.kettu.browser.forward(sessionId)}
+                  >
+                    <PaneIcon icon={ArrowRight01Icon} />
+                  </PanelButton>
+                  {state.loading ? (
+                    <PanelButton
+                      label={t('actions.stop')}
+                      onClick={() => sessionId && void window.kettu.browser.stop(sessionId)}
+                    >
+                      <PaneIcon icon={Cancel01Icon} />
+                    </PanelButton>
+                  ) : (
+                    <PanelButton
+                      label={t('actions.reload')}
+                      shortcut={isMac ? '⌘R' : 'Ctrl+R'}
+                      onClick={() => sessionId && void window.kettu.browser.reload(sessionId)}
+                    >
+                      <PaneIcon icon={ReloadIcon} />
+                    </PanelButton>
+                  )}
+                </>
               )}
               <AddressField
                 key={state.selected}
                 ref={address}
                 url={url}
+                readOnly={readOnly}
                 onNavigate={navigate}
                 trailing={
-                  <SignInChip
-                    url={url}
-                    sessionId={sessionId}
-                    hidden={state.control.kind === 'agent' && state.selected === state.agentTab}
-                  />
+                  readOnly ? undefined : (
+                    <SignInChip
+                      url={url}
+                      sessionId={sessionId}
+                      hidden={state.control.kind === 'agent' && state.selected === state.agentTab}
+                    />
+                  )
                 }
               />
-              <AnnotateToggleButton
-                label={annotateLabel}
-                tooltip={annotateHint}
-                active={annotating}
-                disabled={!annotating && !canAnnotate}
-                onToggle={toggleAnnotate}
-              />
-              {sessionId && (
-                <PageSizeMenu
-                  sessionId={sessionId}
-                  viewport={state.viewport}
-                  percent={fittedPercent}
-                />
+              {!readOnly && (
+                <>
+                  <AnnotateToggleButton
+                    label={annotateLabel}
+                    tooltip={annotateHint}
+                    active={annotating}
+                    disabled={!annotating && !canAnnotate}
+                    onToggle={toggleAnnotate}
+                  />
+                  {sessionId && (
+                    <PageSizeMenu
+                      sessionId={sessionId}
+                      viewport={state.viewport}
+                      percent={fittedPercent}
+                    />
+                  )}
+                </>
               )}
               <BrowserToggleButton
                 label={t('find.toggle')}
@@ -586,7 +605,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 <span role="progressbar" aria-label={t('loading')} className="kp-load" />
               )}
             </div>
-            {annotating && sessionId && (
+            {!readOnly && annotating && sessionId && (
               <div role="status" className="kp-annotate-bar" data-browser-annotate-bar="">
                 <span className="kp-annotate-bar__text">
                   <PaneIcon
@@ -611,7 +630,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 </button>
               </div>
             )}
-            {sessionId && state.originRequest && (
+            {!readOnly && sessionId && state.originRequest && (
               <OriginBar
                 request={state.originRequest}
                 agent={agentId}
@@ -626,7 +645,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 }
               />
             )}
-            {state.notice && <Notice notice={state.notice} sessionId={sessionId} />}
+            {state.notice && (
+              <Notice notice={state.notice} sessionId={sessionId} readOnly={readOnly} />
+            )}
             <ResizablePanelGroup
               orientation="vertical"
               defaultLayout={splitLayout.defaultLayout}
@@ -694,7 +715,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               title={sessionId ? t('empty.title') : t('empty.noSession')}
               text={sessionId ? t('empty.hint', { agent: name }) : t('empty.noSessionHint')}
             >
-              {sessionId && (
+              {sessionId && !readOnly && (
                 <div className="kp-addr-row kp-addr-row--empty">
                   <AddressField
                     key={state?.selected ?? ''}
@@ -704,7 +725,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   />
                 </div>
               )}
-              {sessionId && <BringSignInsOffer />}
+              {sessionId && !readOnly && <BringSignInsOffer />}
             </PaneEmpty>
             {/* Main keeps a closed page's view hidden, but still needs a place for the next one. */}
             <div ref={page} hidden />
@@ -953,7 +974,15 @@ function FittedPage({
 }
 
 /** A blocked download, a page lost to make room, or a page that did not load, crashed or hangs. */
-function Notice({ notice, sessionId }: { notice: BrowserNotice; sessionId: string | null }) {
+function Notice({
+  notice,
+  sessionId,
+  readOnly,
+}: {
+  notice: BrowserNotice
+  sessionId: string | null
+  readOnly: boolean
+}) {
   const { t } = useTranslation('browser')
   const open = () => {
     if (sessionId) void window.kettu.browser.openExternal(sessionId)
@@ -973,7 +1002,7 @@ function Notice({ notice, sessionId }: { notice: BrowserNotice; sessionId: strin
           {t('actions.openExternal')}
         </button>
       )}
-      {notice.kind !== 'download-blocked' && sessionId && (
+      {!readOnly && notice.kind !== 'download-blocked' && sessionId && (
         <button
           type="button"
           onClick={() => void window.kettu.browser.reload(sessionId)}

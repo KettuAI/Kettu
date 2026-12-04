@@ -636,7 +636,10 @@ export interface IpcInvokeContract {
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
   // The session's agent names the page's pill while a turn uses it.
-  'browser:show': { args: [sessionId: string, agent: ControlAgent | null]; result: void }
+  'browser:show': {
+    args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
+    result: void
+  }
   'browser:hide': { args: [sessionId: string]; result: void }
   // Destroys the page. The session stays, unlike a session leaving the list.
   'browser:close': { args: [sessionId: string]; result: void }
@@ -1324,7 +1327,7 @@ export interface KettuApi {
   /** The side panel's browser, one per session with its tabs, all in one profile. */
   browser: {
     /** Shows a session's selected tab, or nothing when it has none yet; `agent` names its pill. */
-    show(sessionId: string, agent: ControlAgent | null): Promise<void>
+    show(sessionId: string, agent: ControlAgent | null, readOnly?: boolean): Promise<void>
     /** Hides the pages, keeping them alive for when the pane shows again. */
     hide(sessionId: string): Promise<void>
     /** Destroys every tab and forgets their addresses. The session stays. */

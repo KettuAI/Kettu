@@ -55,7 +55,7 @@ import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
-import { FromSessionCard, KettuCard, ReportLine } from './session-origin'
+import { FromBotCard, FromSessionCard, KettuCard, ReportLine } from './session-origin'
 import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
@@ -76,6 +76,7 @@ export const UserEntry = memo(function UserEntry({
   const end = useEntry(sessionId, endId ?? '', 'turn_end')
   const animation = useEntryAnimation(sessionId, entryId)
   const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
+  const summary = useSessionsStore((s) => s.byId[sessionId])
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -95,8 +96,18 @@ export const UserEntry = memo(function UserEntry({
   if (report) {
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
   }
+  // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the user.
+  const fallbackBot =
+    !entry.from && !entry.kettu && summary?.origin === 'bot_work' && summary.bot
+      ? {
+          id: summary.bot.botId,
+          name: summary.bot.botName ?? summary.bot.botHandle ?? summary.bot.botId,
+          level: 'commands' as const,
+        }
+      : null
+  const agentSide = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
-    <div className={cn('ks-user', (entry.from || entry.kettu) && 'ks-user--agent', animation)}>
+    <div className={cn('ks-user', agentSide && 'ks-user--agent', animation)}>
       {attachments.length > 0 && (
         <div className="flex w-full justify-end pb-1">
           <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
@@ -109,6 +120,10 @@ export const UserEntry = memo(function UserEntry({
           <FromSessionCard from={entry.from}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
           </FromSessionCard>
+        ) : fallbackBot ? (
+          <FromBotCard bot={fallbackBot}>
+            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+          </FromBotCard>
         ) : entry.kettu ? (
           <KettuCard>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
@@ -124,7 +139,7 @@ export const UserEntry = memo(function UserEntry({
             )}
           </div>
         ))}
-      {command && !entry.from && !entry.kettu && <SentCommandNote command={command} />}
+      {command && !agentSide && <SentCommandNote command={command} />}
       {entry.attached?.map((attached) => (
         <AttachedNote key={attached.pluginId} attached={attached} />
       ))}

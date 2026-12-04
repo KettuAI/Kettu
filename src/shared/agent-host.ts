@@ -254,6 +254,7 @@ import type {
   CommandOrigin,
   StopReason,
   ThreadEntry,
+  ToolEntry,
   ToolKind,
   UserContent,
 } from './thread'
@@ -2063,6 +2064,11 @@ export interface HostContract {
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
   'bots.detachSession': { params: { sessionId: string }; result: { ok: boolean } }
+  /** Stops a Bot work session and copies its full conversation into a new user session in the project. */
+  'bots.copyAsMySession': {
+    params: { sessionId: string }
+    result: { session: SessionSummary; hostId: string | null }
+  }
   /** Lists all installed Bot channel plugins with shared config and live connection status. */
   'bots.channelsList': { params: void; result: BotChannelView[] }
   /** Updates host-level shared config (enabled, defaultBotId, ownerIds, group rules) for a channel plugin. */
@@ -2590,6 +2596,33 @@ export interface HostContract {
   'sessions.toolStop': {
     params: { sessionId: string; cascade?: boolean }
     result: RemoteToolStopResult
+  }
+  /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
+  'sessions.toolArchive': {
+    params: { sessionId: string; subSessions?: boolean }
+    result: void
+  }
+  /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */
+  'sessions.toolRename': {
+    params: { sessionId: string; title: string | null }
+    result: void
+  }
+  /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
+  'sessions.toolRespondPermission': {
+    params: {
+      sessionId: string
+      requestId: string
+      optionId?: string
+      note?: string
+      answers?: QuestionAnswer[]
+      values?: FormValues
+    }
+    result: { permissionResult: NonNullable<ToolEntry['permissionResult']> }
+  }
+  /** Copies a local Bot work session into a normal user session in the same project, stopping the original. */
+  'sessions.copyBotWork': {
+    params: { sessionId: string }
+    result: { session: SessionSummary }
   }
   // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
   'sessions.dispatchRemote': {
@@ -3526,6 +3559,10 @@ export const HOST_METHODS = [
   'sessions.toolSend',
   'sessions.botSend',
   'sessions.toolStop',
+  'sessions.toolArchive',
+  'sessions.toolRename',
+  'sessions.toolRespondPermission',
+  'sessions.copyBotWork',
   'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
@@ -3588,6 +3625,7 @@ export const HOST_METHODS = [
   'bots.checkFolder',
   'bots.handoff',
   'bots.detachSession',
+  'bots.copyAsMySession',
   'bots.channelsList',
   'bots.channelConfigure',
   'bots.channelBind',

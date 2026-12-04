@@ -44,7 +44,7 @@ export function botRowLine(bot: BotView, requests: readonly BotRequest[]): BotLi
   const workAsking = open.filter((r) => r.status === 'waiting_user' || r.status === 'failed')
   const waiting = newest(rows.filter((r) => r.status === 'waiting_user'))
   if (waiting || bot.needsYouCount > workAsking.length) {
-    return { kind: 'needs', title: waiting?.title ?? null }
+    return { kind: 'needs', title: waiting?.waitingTitle ?? waiting?.title ?? null }
   }
   const failed = newest(rows.filter((r) => r.status === 'failed'))
   if (failed) return { kind: 'failed', title: failed.title }

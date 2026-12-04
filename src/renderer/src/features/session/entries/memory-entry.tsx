@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import { Undo02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
 import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -141,7 +142,7 @@ export function MemoryStep({
       summary={entry.title}
       onActivate={open}
       trail={
-        entry.status === 'written' && entry.undo !== null ? (
+        entry.status === 'written' && entry.undo !== null && !isBotWorkSession(session) ? (
           <Button
             variant="quiet"
             size="xs"
