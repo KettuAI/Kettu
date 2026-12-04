@@ -1196,16 +1196,17 @@ describe('MCP tool exposure by session role', () => {
     expect(denied.result.isError).toBe(true)
     expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
 
-    // Bot 主对话：完整统一 SESSION_TOOLS + read_bot_work/管理类 BOT 工具，不再双轨暴露旧 Bot 派活工具
+    // Bot main chat: unified SESSION_TOOLS plus Bot management and 1-hop peer handoff tools.
     const botMain = await listAndCall('bot-main')
     expect(botMain.listed).toContain('list_targets')
     expect(botMain.listed).toContain('start_session')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('list_bots')
     expect(botMain.listed).toContain('request_bot_target_access')
-    expect(botMain.listed).not.toContain('handoff_to_bot')
+    expect(botMain.listed).toContain('handoff_to_bot')
+    expect(botMain.listed).toContain('create_bot')
 
-    // 派生子会话（叶子节点）：仅受控自管理会话工具，禁止再开子会话或调用任何 Bot 工具
+    // Derived child session (leaf): self-management session tools only, no Bot tools.
     const child = await listAndCall('derived-child')
     expect(child.listed).toContain('get_session')
     expect(child.listed).toContain('read_session_history')
@@ -1217,5 +1218,6 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('stop_session')
     expect(child.listed).not.toContain('list_bots')
     expect(child.listed).not.toContain('handoff_to_bot')
+    expect(child.listed).not.toContain('create_bot')
   })
 })
