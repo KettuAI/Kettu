@@ -152,13 +152,14 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const phone = usePhoneWindow()
-  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
   // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
   const botWork = isBotWorkSession(summary)
   // A Bot's page lists its work and memory too: before its main chat, and in it.
   const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
+  // Bot 主对话禁用悬浮看板，因此在侧边面板列表里始终允许作为标签打开。
+  const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
     terminal: terminal ? null : 'terminal',
@@ -301,7 +302,9 @@ export function startArtifact(panel: string, id: string): void {
 /** Opens the row: a new terminal or page, the devices tab's list, or the kind's one tab. */
 export function startSurface(panel: string, projectPath: string, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
-  const botWork = sessionId ? isBotWorkSession(useSessionsStore.getState().byId[sessionId]) : false
+  const summary = sessionId ? useSessionsStore.getState().byId[sessionId] : undefined
+  const botWork = isBotWorkSession(summary)
+  const botMain = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
   if (id === 'terminal') {
     if (botWork) return
     toggleTerminal(panel, true)
@@ -315,7 +318,8 @@ export function startSurface(panel: string, projectPath: string, id: SurfaceRowI
   } else if (id === 'sideChat') {
     if (sessionId && !botWork) openSideChat(sessionId)
   } else if (id === 'board') {
-    toggleBoard(panel, true)
+    if (botMain) toggleBoard(panel, true, { allowFloating: false })
+    else toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
 }
 

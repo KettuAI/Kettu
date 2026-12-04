@@ -565,9 +565,10 @@ function undockKindFromSaved(
   },
   kind: 'terminal' | 'board',
   onShown?: (panel: string) => void,
+  shouldUndock?: (panel: string) => boolean,
 ): void {
   for (const [panel, pane] of Object.entries(panels.sidePane)) {
-    if (pane !== kind) continue
+    if (pane !== kind || (shouldUndock && !shouldUndock(panel))) continue
     onShown?.(panel)
     const fallback = defaultFallbackExcluding(panels, panel, kind)
     if (!fallback) {
@@ -581,7 +582,7 @@ function undockKindFromSaved(
     }
   }
   for (const [panel, pane] of Object.entries(panels.sideLast)) {
-    if (pane === kind) delete panels.sideLast[panel]
+    if (pane === kind && (!shouldUndock || shouldUndock(panel))) delete panels.sideLast[panel]
   }
 }
 
@@ -654,12 +655,15 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
     }
   }
   const boardPlacement = readBoardPlacement(from.boardPlacement)
+  const seededBotPanels = readFlagMap(from.seededBotPanels)
+  const isSavedBotPanel = (panel: string) => isBotBoardPanel({ seededBotPanels, sideTabs }, panel)
   const floatingBoardOpen: Record<string, true> = {}
   // Legacy persisted `floatingBoardClosed` opt-out entries are ignored now that floating boards
   // start closed by default.
   if (from.floatingBoardOpen && typeof from.floatingBoardOpen === 'object') {
     for (const [panel, open] of Object.entries(from.floatingBoardOpen)) {
-      if (open === true) floatingBoardOpen[panel] = true
+      // Bot 主对话面板不支持悬浮看板，恢复时直接丢弃旧版本遗留的悬浮开启记录。
+      if (open === true && !isSavedBotPanel(panel)) floatingBoardOpen[panel] = true
     }
   }
   const panels = { sidePane, sideLast, sideTabs, sideOrder, sideDocs, sideDoc }
@@ -673,9 +677,14 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
   // Keep side and floating board state consistent if persisted state mixed them.
   if (boardPlacement === 'floating') {
-    undockKindFromSaved(panels, 'board', (panel) => {
-      floatingBoardOpen[panel] = true
-    })
+    undockKindFromSaved(
+      panels,
+      'board',
+      (panel) => {
+        floatingBoardOpen[panel] = true
+      },
+      (panel) => !isSavedBotPanel(panel),
+    )
   } else {
     for (const panel of Object.keys(floatingBoardOpen)) delete floatingBoardOpen[panel]
   }
@@ -922,10 +931,17 @@ export interface VisibleSidePaneOptions {
   terminalAllowed?: boolean
   /** Override for phone viewport detection (defaults to `isPhoneWindow()`). */
   phone?: boolean
+  /** 该面板是否为 Bot 主对话会话（禁用悬浮看板，看板始终停靠在侧边面板中）。 */
+  botMain?: boolean
 }
 
 export type SidePanelVisibilityState = Pick<ViewStore, 'sidePane'> &
-  Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement'>>
+  Partial<
+    Pick<
+      ViewStore,
+      'terminalPlacement' | 'boardPlacement' | 'botPagePanel' | 'seededBotPanels' | 'sideTabs'
+    >
+  >
 
 /**
  * The side pane kind currently visible for `panel`, accounting for bottom-docked terminals,
@@ -944,7 +960,17 @@ export function visibleSidePane(
   if (shown === 'terminal' && placement === 'bottom') return undefined
   if (
     shown === 'board' &&
-    isBoardFloatingNow({ boardPlacement: state.boardPlacement ?? 'side' }, panel, phone)
+    !options?.botMain &&
+    isBoardFloatingNow(
+      {
+        boardPlacement: state.boardPlacement ?? 'side',
+        botPagePanel: state.botPagePanel,
+        seededBotPanels: state.seededBotPanels,
+        sideTabs: state.sideTabs,
+      },
+      panel,
+      phone,
+    )
   ) {
     return undefined
   }
@@ -987,11 +1013,17 @@ function panePanelKey(
 
 function paneSidePanelInfo(
   state: Pick<ViewStore, 'projectPath' | 'sidePane'> &
-    Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement'>>,
+    Partial<
+      Pick<
+        ViewStore,
+        'terminalPlacement' | 'boardPlacement' | 'botPagePanel' | 'seededBotPanels' | 'sideTabs'
+      >
+    >,
   pane: Pane,
   options?: {
     projects?: readonly Project[]
     terminalAllowed?: (projectPath: string) => boolean
+    isBotMain?: (panel: string) => boolean
     phone?: boolean
     expectedPanel?: string
   },
@@ -1007,6 +1039,7 @@ function paneSidePanelInfo(
     remote,
     terminalAllowed,
     phone: options?.phone,
+    botMain: options?.isBotMain?.(panel),
   })
   return {
     panel,
@@ -1028,7 +1061,17 @@ export interface ResolvedSplitSidePanel {
 }
 
 export type SplitSidePanelState = Pick<ViewStore, 'layout' | 'projectPath' | 'sidePane'> &
-  Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement' | 'retainedSidePanel'>>
+  Partial<
+    Pick<
+      ViewStore,
+      | 'terminalPlacement'
+      | 'boardPlacement'
+      | 'retainedSidePanel'
+      | 'botPagePanel'
+      | 'seededBotPanels'
+      | 'sideTabs'
+    >
+  >
 
 /**
  * Resolves which split pane's side panel should be displayed.
@@ -1041,6 +1084,7 @@ export function resolveSplitSidePanel(
   options?: {
     projects?: readonly Project[]
     terminalAllowed?: (projectPath: string) => boolean
+    isBotMain?: (panel: string) => boolean
     compact?: boolean
     phone?: boolean
   },
@@ -1051,6 +1095,7 @@ export function resolveSplitSidePanel(
   const focusedInfo = paneSidePanelInfo(state, focused, {
     projects: options?.projects,
     terminalAllowed: options?.terminalAllowed,
+    isBotMain: options?.isBotMain,
     phone,
   })
   if (focusedInfo.open) {
@@ -1063,6 +1108,7 @@ export function resolveSplitSidePanel(
       const retainedInfo = paneSidePanelInfo(state, candidate, {
         projects: options?.projects,
         terminalAllowed: options?.terminalAllowed,
+        isBotMain: options?.isBotMain,
         phone,
         expectedPanel: retained.panel,
       })
@@ -2214,7 +2260,8 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
   useViewStore.setState((s) => {
     const shown = s.sidePane[panel] === pane
     const next = open ?? !shown
-    const dockedBoard = pane === 'board' && !isBoardFloatingNow(s, panel)
+    const dockedBoard =
+      pane === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     if (next === shown) {
       if (dockedBoard && isNewSessionPanel(panel) && s.boardDraftChoice[panel] !== next) {
         return { boardDraftChoice: { ...s.boardDraftChoice, [panel]: next } }
@@ -2238,7 +2285,8 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
 export function closeSidePanel(panel: string): void {
   useViewStore.setState((s) => {
     if (!s.sidePane[panel]) return s
-    const closingBoard = s.sidePane[panel] === 'board' && !isBoardFloatingNow(s, panel)
+    const closingBoard =
+      s.sidePane[panel] === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     return {
       ...closedPanel(s, panel),
       ...(closingBoard ? boardManualChange(s, panel, false) : {}),
@@ -2274,7 +2322,6 @@ function hasSidePanelState(
     | 'sideDoc'
     | 'sideFile'
     | 'bottomTerminalOpen'
-    | 'floatingBoardOpen'
   >,
   panel: string,
 ): boolean {
@@ -2286,8 +2333,7 @@ function hasSidePanelState(
     (s.sideDocs[panel]?.length ?? 0) > 0 ||
     panel in s.sideDoc ||
     panel in s.sideFile ||
-    s.bottomTerminalOpen[panel] === true ||
-    s.floatingBoardOpen[panel] === true
+    s.bottomTerminalOpen[panel] === true
   )
 }
 
@@ -2307,19 +2353,33 @@ export function seedBotSidePanel(
   { autoOpen }: { autoOpen: boolean },
 ): void {
   useViewStore.setState((s) => {
+    const draftPanel = botPanel(botId)
+    // 清理旧版本遗留的 Bot 悬浮看板开启状态，避免无法关闭的悬浮卡片残留。
+    const hadStaleFloating =
+      s.floatingBoardOpen[panel] === true || s.floatingBoardOpen[draftPanel] === true
+    const cleanFloating = (openMap: Record<string, true>) =>
+      withFloatingBoardOpen(withFloatingBoardOpen(openMap, panel, false), draftPanel, false)
+
     if (s.seededBotPanels[panel] === true) {
-      return s.seededBots[botId] === true ? s : { seededBots: withFlag(s.seededBots, botId, true) }
+      if (s.seededBots[botId] === true && !hadStaleFloating) return s
+      return {
+        ...(s.seededBots[botId] === true
+          ? {}
+          : { seededBots: withFlag(s.seededBots, botId, true) }),
+        ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
+      }
     }
 
-    const draftPanel = botPanel(botId)
     const isMainSession = panel !== draftPanel
     const panelHasState = hasSidePanelState(s, panel)
     const draftSeededOrUsed =
       s.seededBotPanels[draftPanel] === true || hasSidePanelState(s, draftPanel)
 
     if (isMainSession && !panelHasState && draftSeededOrUsed) {
+      const handedPanels = handPanel(s, draftPanel, panel)
       return {
-        ...handPanel(s, draftPanel, panel),
+        ...handedPanels,
+        floatingBoardOpen: cleanFloating(handedPanels.floatingBoardOpen),
         seededBotPanels: withFlag(withFlag(s.seededBotPanels, draftPanel, false), panel, true),
         seededBots: withFlag(s.seededBots, botId, true),
       }
@@ -2327,6 +2387,7 @@ export function seedBotSidePanel(
 
     if (panelHasState) {
       return {
+        ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
         seededBotPanels: withFlag(s.seededBotPanels, panel, true),
         seededBots: withFlag(s.seededBots, botId, true),
       }
@@ -2344,6 +2405,7 @@ export function seedBotSidePanel(
             ...clearedRetained(s, panel, true),
           }
         : {}),
+      ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
       sideTabs,
       seededBotPanels: withFlag(s.seededBotPanels, panel, true),
       seededBots: withFlag(s.seededBots, botId, true),
@@ -2365,7 +2427,8 @@ export function openSingleTab(
     const key = `${tab}:`
     const order = s.sideOrder[panel] ?? []
     const after = !alreadyOpen && fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
-    const dockedBoard = tab === 'board' && !isBoardFloatingNow(s, panel)
+    const dockedBoard =
+      tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     return {
       sidePane: withPane(s.sidePane, panel, tab),
       sideTabs: withTab(s.sideTabs, panel, tab),
@@ -2389,7 +2452,8 @@ export function removeSideTab(panel: string, tab: SingleTab): void {
     const kept = tabs.filter((other) => other !== tab)
     if (kept.length > 0) sideTabs[panel] = kept
     else delete sideTabs[panel]
-    const closingBoard = tab === 'board' && !isBoardFloatingNow(s, panel)
+    const closingBoard =
+      tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     return {
       sideTabs,
       ...(closingBoard ? boardManualChange(s, panel, false) : {}),
@@ -2398,8 +2462,12 @@ export function removeSideTab(panel: string, tab: SingleTab): void {
 }
 
 /** Selects a session's board tab or toggles its floating board rail when floating is active. */
-export function toggleBoard(sessionId: string, open?: boolean): void {
-  if (isBoardFloatingNow(useViewStore.getState(), sessionId)) {
+export function toggleBoard(
+  sessionId: string,
+  open?: boolean,
+  options?: { allowFloating?: boolean },
+): void {
+  if (options?.allowFloating !== false && isBoardFloatingNow(useViewStore.getState(), sessionId)) {
     useViewStore.setState((s) => {
       const currentlyOpen = s.floatingBoardOpen[sessionId] === true
       const next = open ?? !currentlyOpen
@@ -2832,7 +2900,10 @@ export function closeBottomTerminal(panel: string): void {
 function undockSidePaneKind(
   s: ViewStore,
   kind: 'terminal' | 'board',
-  options?: { fallbackPane?: (panel: string) => SidePanelFallback },
+  options?: {
+    fallbackPane?: (panel: string) => SidePanelFallback
+    shouldUndock?: (panel: string) => boolean
+  },
 ): {
   sidePane: Record<string, SidePane>
   sideLast: Record<string, SidePane>
@@ -2848,7 +2919,7 @@ function undockSidePaneKind(
   const undockedPanels: string[] = []
 
   for (const [panel, pane] of Object.entries(s.sidePane)) {
-    if (pane !== kind) continue
+    if (pane !== kind || (options?.shouldUndock && !options.shouldUndock(panel))) continue
     undockedPanels.push(panel)
     const fallback = options?.fallbackPane
       ? options.fallbackPane(panel)
@@ -2867,7 +2938,9 @@ function undockSidePaneKind(
   }
 
   for (const [panel, last] of Object.entries(sideLast)) {
-    if (last === kind) sideLast = withPane(sideLast, panel, null)
+    if (last === kind && (!options?.shouldUndock || options.shouldUndock(panel))) {
+      sideLast = withPane(sideLast, panel, null)
+    }
   }
 
   return { sidePane, sideLast, sideDoc, sidePaneMaximized, undockedPanels }
@@ -3049,16 +3122,31 @@ export function applyNewSessionBoardDefault(
   })
 }
 
+/** 判断该面板是否属于 Bot 页面或其主对话（Bot 主对话禁用悬浮看板，始终走侧边面板标签）。 */
+export function isBotBoardPanel(
+  state: Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
+  panel: string | null | undefined,
+): boolean {
+  if (!panel) return false
+  if (botOfPanel(panel) !== null) return true
+  if (state.botPagePanel?.panel === panel) return true
+  if (state.seededBotPanels?.[panel] === true) return true
+  const tabs = state.sideTabs?.[panel]
+  return !!tabs && (tabs.includes('botWork') || tabs.includes('botMemory'))
+}
+
 /**
  * Whether `panel` currently uses floating board layout (`boardPlacement === 'floating'` and non-phone
  * viewport). Narrow desktop stages remain floating as a cropped overlay instead of falling back to `'side'`.
+ * Bot 主对话面板始终停靠在侧边面板中，不使用悬浮看板。
  */
 export function isBoardFloatingNow(
-  state: Pick<ViewStore, 'boardPlacement'>,
-  _panel?: string | null,
+  state: Pick<ViewStore, 'boardPlacement'> &
+    Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
+  panel?: string | null,
   phone = isPhoneViewport(),
 ): boolean {
-  return state.boardPlacement === 'floating' && !phone
+  return state.boardPlacement === 'floating' && !phone && !isBotBoardPanel(state, panel)
 }
 
 /** Sets whether `panel` has its floating board rail open; the most recently changed comes last. */
@@ -3075,7 +3163,8 @@ function withFloatingBoardOpen(
 
 /** Whether the floating board rail is currently open for `panel`. */
 export function isFloatingBoardOpen(
-  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardOpen'>,
+  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardOpen'> &
+    Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
   panel: string | null | undefined,
   phone = isPhoneViewport(),
 ): boolean {
@@ -3089,7 +3178,8 @@ export function isFloatingBoardOpen(
  * stage is narrower than `MIN_FLOATING_BOARD_STAGE_PX`.
  */
 export function isBoardOverlayNow(
-  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'>,
+  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'> &
+    Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
   panel: string | null | undefined,
   phone = isPhoneViewport(),
 ): boolean {
@@ -3125,7 +3215,11 @@ export function setBoardPlacement(
     if (s.boardPlacement === placement) return s
 
     if (placement === 'floating') {
-      const undocked = undockSidePaneKind(s, 'board', options)
+      const undocked = undockSidePaneKind(s, 'board', {
+        ...options,
+        // Bot 主对话面板的看板保持停靠在侧边面板中，不迁移到悬浮看板。
+        shouldUndock: (panel) => !isBotBoardPanel(s, panel),
+      })
       let floatingBoardOpen: Record<string, true> = {}
       for (const panel of undocked.undockedPanels) {
         floatingBoardOpen = withFloatingBoardOpen(floatingBoardOpen, panel, true)

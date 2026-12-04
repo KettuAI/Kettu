@@ -14,6 +14,7 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, exactCount, tokens } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
@@ -39,7 +40,7 @@ export function ProjectCard({
   sessionId: string
   summary: SessionSummary
 }) {
-  const { t } = useTranslation('board')
+  const { t } = useTranslation(['board', 'bots'])
   const tokenUnit = useTokenUnit()
   const foldId = useId()
   const [open, setOpen] = useState(false)
@@ -61,6 +62,12 @@ export function ProjectCard({
     return () => clearTimeout(timer)
   }, [copied])
 
+  const isBotMain = summary.origin === 'bot_main'
+  const botRef = summary.bot
+  const botName = useBotsStore((s) =>
+    isBotMain && botRef ? s.byId[botRef.botId]?.name : undefined,
+  )
+  const resolvedBotName = (botName ?? botRef?.botName ?? '').trim()
   const project = useProjectsStore((s) => findProjectForSession(s.projects, summary))
   const workFolder = sessionFolder(summary)
   const hostId = hostOfPath(workFolder)
@@ -78,20 +85,27 @@ export function ProjectCard({
     !!project &&
     (projectFolders(project).length > 1 || project.path !== summary.projectPath)
 
-  const projectName =
-    summary.origin === 'bot_main'
-      ? t('project.isolatedWorkspace')
-      : summary.scratch
-        ? t('project.noProject')
-        : project
-          ? showFolder && folderName !== project.name
-            ? `${project.name} · ${folderName}`
-            : project.name
-          : folderName || rawPath
+  const projectName = isBotMain
+    ? resolvedBotName
+      ? t('bots:workbench.space', { name: resolvedBotName })
+      : t('project.isolatedWorkspace')
+    : summary.scratch
+      ? t('project.noProject')
+      : project
+        ? showFolder && folderName !== project.name
+          ? `${project.name} · ${folderName}`
+          : project.name
+        : folderName || rawPath
 
   const hostScope = hostId === null ? t('project.local') : hostInfo.name || hostId
-  const workspaceKind = summary.worktree ? t('project.worktree') : t('project.mainWorkspace')
-  const scopeText = `${hostScope} · ${workspaceKind}`
+  const workspaceKind = isBotMain
+    ? t('project.botSpace')
+    : summary.worktree
+      ? t('project.worktree')
+      : t('project.mainWorkspace')
+  // Bot 主对话不是 Git 仓库，收起态仅展示主机标签，避免误标为「主工作区」。
+  const scopeText = isBotMain ? hostScope : `${hostScope} · ${workspaceKind}`
+  const workspaceDetail = `${hostScope} · ${workspaceKind}`
 
   const branch = gitStatus?.head.branch ?? summary.worktree?.branch ?? summary.branch
   const ahead = gitStatus?.upstream?.ahead ?? gitStatus?.base?.ahead ?? 0
@@ -235,11 +249,13 @@ export function ProjectCard({
           </span>
         </div>
 
-        <div className="kb-proj-row2">
-          <span className="kb-proj__path" title={rawPath}>
-            {shortPath}
-          </span>
-        </div>
+        {!isBotMain && (
+          <div className="kb-proj-row2">
+            <span className="kb-proj__path" title={rawPath}>
+              {shortPath}
+            </span>
+          </div>
+        )}
       </button>
 
       <Fold id={foldId} open={open}>
@@ -250,7 +266,7 @@ export function ProjectCard({
               {rawPath}
             </dd>
             <dt>{t('project.workspace')}</dt>
-            <dd>{scopeText}</dd>
+            <dd>{workspaceDetail}</dd>
             {gitDetail && (
               <>
                 <dt>{t('project.gitStatus')}</dt>

@@ -685,7 +685,7 @@ export function BoardContent({
   }, [layout, syncFloatScrollState])
 
   if (layout === 'floating') {
-    if (!summary && empty) return null
+    if ((!summary && empty) || summary?.origin === 'bot_main') return null
     return (
       <aside
         className="kb-floating-rail"
