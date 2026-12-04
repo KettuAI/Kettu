@@ -238,37 +238,116 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return value === '' ? null : value
   }
 
-  /**
-   * Resolves the base ref for one repository inside a task folder: prefers `preferred`, then
-   * falls back to the repository's own default branch (`origin/HEAD`, current `HEAD` branch,
-   * or `HEAD` commit).
-   */
-  async function resolveRepoBase(
-    repo: string,
-    preferred: string,
-  ): Promise<{ base: string; baseOid: string }> {
-    const preferredOid = await resolveCommit(repo, preferred)
-    if (preferredOid !== null) return { base: preferred, baseOid: preferredOid }
+  async function isInsideWorkTree(cwd: string): Promise<boolean> {
+    const result = await git(cwd, ['rev-parse', '--is-inside-work-tree'])
+    return ok(result) && result.stdout.trim() === 'true'
+  }
 
-    const originHead = await symbolicRefShort(repo, 'refs/remotes/origin/HEAD')
-    if (originHead) {
-      const localName = originHead.startsWith('origin/')
-        ? originHead.slice('origin/'.length)
-        : originHead
-      const localOid = await resolveCommit(repo, localName)
-      if (localOid !== null) return { base: localName, baseOid: localOid }
-      const remoteOid = await resolveCommit(repo, originHead)
-      if (remoteOid !== null) return { base: originHead, baseOid: remoteOid }
+  async function pickLocalOrRemote(
+    repo: string,
+    branchName: string,
+    remote: string | null,
+  ): Promise<{ base: string; baseOid: string } | null> {
+    const localRef = `refs/heads/${branchName}`
+    const remoteRef = remote !== null ? `refs/remotes/${remote}/${branchName}` : null
+    const [localOid, remoteOid] = await Promise.all([
+      resolveCommit(repo, localRef),
+      remoteRef !== null ? resolveCommit(repo, remoteRef) : Promise.resolve(null),
+    ])
+    if (localOid !== null && remoteOid !== null && remote !== null) {
+      if (localOid === remoteOid) {
+        return { base: branchName, baseOid: localOid }
+      }
+      // Prefer the remote-tracking ref when the local default branch is stale behind it.
+      if (await isAncestor(repo, localOid, remoteOid).catch(() => false)) {
+        return { base: `${remote}/${branchName}`, baseOid: remoteOid }
+      }
+      // Keep unpushed local commits when the local default branch is strictly ahead of remote.
+      if (await isAncestor(repo, remoteOid, localOid).catch(() => false)) {
+        return { base: branchName, baseOid: localOid }
+      }
+      return { base: `${remote}/${branchName}`, baseOid: remoteOid }
+    }
+    if (remoteOid !== null && remote !== null) {
+      return { base: `${remote}/${branchName}`, baseOid: remoteOid }
+    }
+    if (localOid !== null) {
+      return { base: branchName, baseOid: localOid }
+    }
+    return null
+  }
+
+  /**
+   * Resolves a repository's default branch ref and commit: primary remote `HEAD`, then `main`,
+   * then `master`, falling back to current `HEAD` branch or commit. Returns `null` outside a
+   * committed Git repository.
+   */
+  async function resolveDefaultBase(
+    repo: string,
+  ): Promise<{ base: string; baseOid: string } | null> {
+    if (!(await isInsideWorkTree(repo))) return null
+
+    const remotesResult = await git(repo, ['remote'])
+    const remotes = ok(remotesResult)
+      ? remotesResult.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+      : []
+    const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0]! : null
+
+    if (remote !== null) {
+      const symResult = await git(repo, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`])
+      if (ok(symResult)) {
+        const target = symResult.stdout.trim()
+        const prefix = `refs/remotes/${remote}/`
+        if (target.startsWith(prefix)) {
+          const branchName = target.slice(prefix.length)
+          if (branchName !== '') {
+            const found = await pickLocalOrRemote(repo, branchName, remote)
+            if (found) return found
+          }
+        }
+      }
+    }
+
+    for (const candidate of ['main', 'master']) {
+      const found = await pickLocalOrRemote(repo, candidate, remote)
+      if (found) return found
     }
 
     const headBranch = await symbolicRefShort(repo, 'HEAD')
     if (headBranch) {
-      const branchOid = await resolveCommit(repo, headBranch)
+      const branchOid = await resolveCommit(repo, `refs/heads/${headBranch}`)
       if (branchOid !== null) return { base: headBranch, baseOid: branchOid }
     }
 
     const headOid = await resolveCommit(repo, 'HEAD')
     if (headOid !== null) return { base: 'HEAD', baseOid: headOid }
+
+    return null
+  }
+
+  async function defaultBase(projectPath: string): Promise<string | null> {
+    const resolved = await resolveDefaultBase(projectPath)
+    return resolved?.base ?? null
+  }
+
+  /**
+   * Resolves the base ref for one repository inside a task folder: prefers `preferred` when
+   * supplied, then falls back to the repository's own default branch.
+   */
+  async function resolveRepoBase(
+    repo: string,
+    preferred?: string,
+  ): Promise<{ base: string; baseOid: string }> {
+    if (preferred !== undefined) {
+      const preferredOid = await resolveCommit(repo, preferred)
+      if (preferredOid !== null) return { base: preferred, baseOid: preferredOid }
+    }
+
+    const resolved = await resolveDefaultBase(repo)
+    if (resolved !== null) return resolved
 
     throw invalidParams(t('worktree.repoUnborn', { path: repo }))
   }
@@ -287,9 +366,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   async function createSingle(request: WorktreeRequest): Promise<WorktreeRecord> {
     const project = request.projectPath
-    const baseOid = await resolveCommit(project, request.base)
-    if (baseOid === null)
-      throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
+    let base: string
+    let baseOid: string
+    if (request.base === undefined) {
+      const resolved = await resolveDefaultBase(project)
+      if (resolved === null) throw invalidParams(t('worktree.repoUnborn', { path: project }))
+      base = resolved.base
+      baseOid = resolved.baseOid
+    } else {
+      const resolvedOid = await resolveCommit(project, request.base)
+      if (resolvedOid === null)
+        throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
+      base = request.base
+      baseOid = resolvedOid
+    }
 
     const wanted = wantedBranch(request)
     const root = await rootFor(project, request.root)
@@ -309,7 +399,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         WORKTREE_ADD_TIMEOUT_MS,
       )
       if (!ok(result)) throw gitError('git worktree add', result)
-      return { path: await canonical(folder), branch, base: request.base, baseOid }
+      return { path: await canonical(folder), branch, base, baseOid }
     }
     throw new HostError(
       'conflict',
@@ -507,6 +597,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     // Probe each project repository to exclude unborn (no-commit) repositories.
     const probed = await mapLimit(canonicalProjectRepos, TASK_FOLDER_CONCURRENCY, async (repo) => {
       try {
+        if (request.base === undefined) {
+          return (await resolveDefaultBase(repo)) !== null ? repo : null
+        }
         const oid = await resolveCommit(repo, 'HEAD')
         return oid !== null ? repo : null
       } catch {
@@ -981,6 +1074,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   return {
     rootFor,
+    defaultBase,
     create,
     renameBranch,
     copyLocalFiles: (projectPath, worktreePath, extra) =>

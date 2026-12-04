@@ -56,6 +56,19 @@ export function scopeOfLevel(level: Exclude<BotGrantLevel, 'full'>): PermissionS
   return { level: scopeLevelOf(level), web: true }
 }
 
+/**
+ * Whether a Bot work session or Bot routine at `level` can change files in a project and
+ * therefore needs its own isolated Git worktree. Read-only work, work in the Bot's own
+ * workspace, and non-project extra folders run directly in their folder.
+ */
+export function botWorktreeForLevel(
+  level: BotGrantLevel,
+  options?: { workspace?: boolean; extraFolder?: boolean },
+): boolean {
+  if (options?.workspace || options?.extraFolder) return false
+  return level !== 'read'
+}
+
 function grantKey(grant: BotGrant): string {
   if (grant.kind === 'ssh') return `ssh:${grant.serverId}`
   const host = grant.hostId ?? ''

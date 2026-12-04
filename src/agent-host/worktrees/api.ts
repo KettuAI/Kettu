@@ -15,8 +15,8 @@ export interface WorktreeRequest {
   projectRoot?: string
   /** The host's chosen folder for worktrees, or null for the folder beside the project. */
   root: string | null
-  /** The ref to cut from, as the user or the caller named it. */
-  base: string
+  /** The ref to cut from, as the user or the caller named it; omitted cuts from the default branch. */
+  base?: string
   /** A branch name the user wrote, used as it is once it passes the checks. */
   branch?: string
   /** Explicit source repository roots selected for a multi-repository worktree. */
@@ -90,6 +90,11 @@ export interface CopyResult {
 export interface WorktreeGit {
   /** Where worktrees go for a project: `root`, or beside it, or `~/.kettu/worktrees`. */
   rootFor(projectPath: string, root: string | null): Promise<string>
+  /**
+   * Resolves the repository's default branch ref (preferring the primary remote's `HEAD`, then
+   * `main`, then `master`, falling back to `HEAD`), or `null` outside a committed Git repository.
+   */
+  defaultBase(projectPath: string): Promise<string | null>
   /** Creates the branch and the worktree; rejects with `invalid_params` on a bad name or base. */
   create(request: WorktreeRequest): Promise<WorktreeRecord>
   /**

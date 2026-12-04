@@ -6211,3 +6211,365 @@ describe('Bot main-chat work report metadata (#3904)', () => {
     })
   })
 })
+
+describe('Bot worktree allocation by permission level (#3902)', () => {
+  let tmpDir: string
+  const managers: BotManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3902-'))
+  })
+
+  afterEach(async () => {
+    for (const m of managers.splice(0)) await m.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('allocates worktrees for write-capable local/remote/channel dispatches and runs read-only, workspace, and extra folders directly', async () => {
+    const sessions = makeFakeSessionBridge()
+    const userDataDir = path.join(tmpDir, 'userdata')
+    const homeDir = path.join(tmpDir, 'home')
+    const extraDir = path.join(homeDir, 'notes')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+    const remoteCalls: BotRemoteCall[] = []
+    const remoteTargets: BotHostTarget[] = [
+      {
+        hostId: 'devbox',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [
+          { path: '/srv/api', name: 'api' },
+          { path: '/srv/readonly', name: 'readonly' },
+        ],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      projects: () => [
+        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/docs', name: 'docs', missing: false, lastOpenedAt: 1 },
+      ],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: `remote-${call.title}`, branch: call.worktree ? 'kettu/wt' : null },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    managers.push(manager)
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Dev Bot',
+      handle: 'dev',
+      agentId: 'codex',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+        { kind: 'folder', hostId: null, path: extraDir, level: 'write' },
+        { kind: 'project', hostId: 'devbox', path: '/srv/api', level: 'commands' },
+        { kind: 'project', hostId: 'devbox', path: '/srv/readonly', level: 'read' },
+      ],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 10 },
+    })
+
+    // 1. Main-chat write-capable dispatch gets a worktree even when worktree is omitted or false.
+    const writeReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix login',
+      prompt: 'Fix login bug',
+      worktree: false,
+    })
+    expect(writeReq.worktree).toBe(true)
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      projectPath: '/Users/dev/app',
+      level: 'full',
+      worktree: true,
+    })
+
+    // 2. Read-only project dispatch runs in the project folder even when caller passes worktree: true.
+    const readGrantReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/docs',
+      title: 'Inspect docs',
+      prompt: 'Summarize docs',
+      worktree: true,
+    })
+    expect(readGrantReq.worktree).toBe(false)
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      projectPath: '/Users/dev/docs',
+      level: 'read',
+      worktree: false,
+    })
+
+    // 3. Explicit level: 'read' on a write-granted project runs in the project folder.
+    const narrowedReadReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Review code',
+      prompt: 'Review changes',
+      level: 'read',
+      worktree: true,
+    })
+    expect(narrowedReadReq.worktree).toBe(false)
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      level: 'read',
+      worktree: false,
+    })
+
+    // 4. Bot workspace and extra folders never request a worktree.
+    const wsReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Draft notes',
+      prompt: 'Write draft',
+      worktree: true,
+    })
+    expect(wsReq.worktree).toBe(false)
+
+    const extraReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: extraDir,
+      title: 'Edit extra folder',
+      prompt: 'Update notes',
+      worktree: true,
+    })
+    expect(extraReq.worktree).toBe(false)
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      worktree: false,
+      registerProject: false,
+    })
+
+    // 5. External channel respects its entry ceiling: default read -> no worktree; write -> worktree.
+    const channelReadReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Channel read',
+      prompt: 'Answer question',
+      worktree: true,
+      source: {
+        kind: 'channel',
+        channelKey: 'plugin:tg:default',
+        channelTitle: 'Telegram',
+      },
+    })
+    expect(channelReadReq.level).toBe('read')
+    expect(channelReadReq.worktree).toBe(false)
+
+    await manager.bindChannel(bot.id, 'plugin:tg:writers', { enabled: true, maxLevel: 'write' })
+    const channelWriteReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Channel write',
+      prompt: 'Fix typo',
+      worktree: false,
+      source: {
+        kind: 'channel',
+        channelKey: 'plugin:tg:writers',
+        channelTitle: 'Telegram',
+      },
+    })
+    expect(channelWriteReq.level).toBe('write')
+    expect(channelWriteReq.worktree).toBe(true)
+
+    // 6. Remote dispatch sets worktree from permission level regardless of params.worktree.
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'devbox',
+      projectPath: '/srv/api',
+      title: 'Remote write',
+      prompt: 'Patch endpoint',
+      worktree: false,
+    })
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'devbox',
+      projectPath: '/srv/readonly',
+      title: 'Remote read',
+      prompt: 'Check status',
+      worktree: true,
+    })
+    const remoteDispatches = remoteCalls.filter(
+      (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+        c.kind === 'dispatch_session',
+    )
+    expect(remoteDispatches.find((c) => c.title === 'Remote write')?.worktree).toBe(true)
+    expect(remoteDispatches.find((c) => c.title === 'Remote read')?.worktree).toBe(false)
+
+    // 7. Offline request whose grant is downgraded to read before retry drops worktree.
+    remoteTargets[0]!.online = false
+    const heldReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'devbox',
+      projectPath: '/srv/api',
+      title: 'Downgraded remote',
+      prompt: 'Apply patch',
+    })
+    expect(heldReq.status).toBe('waiting_host')
+    expect(heldReq.worktree).toBe(true)
+
+    await manager.update(bot.id, {
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+        { kind: 'project', hostId: 'devbox', path: '/srv/api', level: 'read' },
+      ],
+    })
+    remoteTargets[0]!.online = true
+    const retried = await manager.retryPending(heldReq.id)
+    expect(retried.level).toBe('read')
+    expect(retried.worktree).toBe(false)
+    const downgradedCall = [...remoteCalls]
+      .reverse()
+      .find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session' && c.title === 'Downgraded remote',
+      )
+    expect(downgradedCall?.worktree).toBe(false)
+  })
+
+  it('decides Bot routine worktree from effective level and records worktree branch in ledger', async () => {
+    const sessions = makeFakeSessionBridge()
+    const userDataDir = path.join(tmpDir, 'userdata-rt')
+    const homeDir = path.join(tmpDir, 'home-rt')
+    const extraDir = path.join(homeDir, 'extra-logs')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      projects: () => [
+        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/docs', name: 'docs', missing: false, lastOpenedAt: 1 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    managers.push(manager)
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Routine Bot',
+      handle: 'routinebot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+        { kind: 'folder', hostId: null, path: extraDir, level: 'commands' },
+      ],
+    })
+
+    const makeRoutine = (overrides: {
+      id: string
+      name: string
+      projectPath: string | null
+      level: 'read' | 'edit' | 'commands'
+    }) =>
+      ({
+        id: overrides.id,
+        name: overrides.name,
+        prompt: 'Run task',
+        agentId: 'claude-code',
+        projectPath: overrides.projectPath,
+        options: [],
+        scope: { level: overrides.level, web: true },
+      }) as unknown as Parameters<BotManager['prepareRoutineRun']>[1]
+
+    // Write-capable project routine -> worktree: true.
+    const editProj = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r1', name: 'Fix lint', projectPath: '/Users/dev/app', level: 'edit' }),
+    )
+    expect(editProj).toMatchObject({ ok: true, worktree: true, scope: { level: 'edit' } })
+
+    // Read-only routine on write-granted project -> worktree: false.
+    const readProj = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r2', name: 'Audit', projectPath: '/Users/dev/app', level: 'read' }),
+    )
+    expect(readProj).toMatchObject({ ok: true, worktree: false, scope: { level: 'read' } })
+
+    // Write routine capped by read-only project grant -> worktree: false.
+    const cappedProj = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r3',
+        name: 'Docs edit',
+        projectPath: '/Users/dev/docs',
+        level: 'commands',
+      }),
+    )
+    expect(cappedProj).toMatchObject({ ok: true, worktree: false, scope: { level: 'read' } })
+
+    // Scratch routine (projectPath: null) -> worktree: false.
+    const scratchRoutine = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r4', name: 'Digest', projectPath: null, level: 'commands' }),
+    )
+    expect(scratchRoutine).toMatchObject({ ok: true, worktree: false })
+
+    // Extra-folder-only routine -> worktree: false.
+    const extraRoutine = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r5', name: 'Rotate logs', projectPath: extraDir, level: 'commands' }),
+    )
+    expect(extraRoutine).toMatchObject({ ok: true, worktree: false })
+
+    // recordRoutineRun preserves worktree and branch in the ledger.
+    const routine = makeRoutine({
+      id: 'r1',
+      name: 'Fix lint',
+      projectPath: '/Users/dev/app',
+      level: 'edit',
+    })
+    const run = {
+      id: 'run-wt-1',
+      status: 'running',
+      endedAt: null,
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run,
+      sessionId: 'sess-rt-wt',
+      projectPath: '/Users/dev/app',
+      scope: { level: 'edit', web: true },
+      agentId: 'claude-code',
+      worktree: true,
+      branch: 'kettu/fix-lint',
+    })
+    const recorded = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-rt-wt')
+    expect(recorded).toMatchObject({ worktree: true, branch: 'kettu/fix-lint' })
+  })
+})
