@@ -39,11 +39,36 @@ export interface AgyModeOptions {
   pending?: PendingConfig | null
 }
 
+type AgyModeKey = 'default' | 'acceptEdits' | 'auto' | 'plan' | 'fullAccess'
+
+const AGY_MODE_KEYS: Readonly<Record<string, AgyModeKey>> = {
+  default: 'default',
+  'accept-edits': 'acceptEdits',
+  acceptEdits: 'acceptEdits',
+  [AUTO_MODE]: 'auto',
+  plan: 'plan',
+  [FULL_ACCESS]: 'fullAccess',
+  'full-access': 'fullAccess',
+}
+
+function localizeModeChoice(
+  choice: NonNullable<ConfigOption['choices']>[number],
+): NonNullable<ConfigOption['choices']>[number] {
+  const key = Object.hasOwn(AGY_MODE_KEYS, choice.value) ? AGY_MODE_KEYS[choice.value] : undefined
+  if (!key) return choice
+  return {
+    ...choice,
+    name: t(`antigravity.mode.${key}.name`),
+    description: t(`antigravity.mode.${key}.description`),
+  }
+}
+
 /**
- * 按当前托管状态生成展示给界面的 agy 配置列表：
- * - 若底层支持完全访问，则在模式列表末尾附加完全访问选项；
- * - 若当前为完全访问或 Kettu 托管 Auto，覆盖展示值为对应模式，避免被底层 default 冲掉；
- * - 同步附加或清除挂起切换状态。
+ * Formats agy's config options for the UI according to the current managed mode state:
+ * - localizes known mode choices using `antigravity.mode.*` host translations;
+ * - inserts Kettu-managed Auto when agy omits it, and appends Full access when supported;
+ * - overrides the reported value when Full access or managed Auto is active;
+ * - attaches or clears any pending mode switch state.
  */
 export function withAgyModes(
   config: readonly ConfigOption[],
@@ -52,8 +77,10 @@ export function withAgyModes(
   const { full, managedAuto = false, includeFull = true, pending = null } = state
   return config.map((option) => {
     if (option.id !== MODE_OPTION || option.type !== 'select') return option
-    const choices = (option.choices ?? []).filter((choice) => choice.value !== FULL_ACCESS)
-    // 若 agy 本身未列出 auto（如企业账号或无终端沙箱环境），由 Kettu 托管补齐 auto 选项。
+    const choices = (option.choices ?? [])
+      .filter((choice) => choice.value !== FULL_ACCESS)
+      .map(localizeModeChoice)
+    // Add Kettu-managed Auto when agy omits it (e.g. enterprise accounts or no terminal sandbox).
     if (!choices.some((choice) => choice.value === AUTO_MODE)) {
       const insertAt = choices.findIndex((choice) => choice.value === 'plan')
       const autoChoice = {
