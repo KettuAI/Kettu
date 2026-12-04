@@ -834,6 +834,17 @@ export function useAgentsSection(): SectionDef {
       render: () => <LightModelChoice label={t('general.lightModel.name')} />,
     },
     {
+      id: 'localize-upstream-titles',
+      setting: 'general.localize-upstream-titles',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch
+          field="localizeUpstreamTitles"
+          label={t('general.localizeUpstreamTitles.name')}
+        />
+      ),
+    },
+    {
       id: 'thinking-translation-model',
       setting: 'general.thinking-translation-model',
       group: sessions,

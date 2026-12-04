@@ -92,6 +92,7 @@ export interface SettingsFile {
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
+    localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
     thinkingTranslationModel: ThinkingTranslationModel // replaced whole
   }
   thread: {
@@ -461,6 +462,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     agentPasswords: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
+    localizeUpstreamTitles: true,
     thinkingTranslationModel: { mode: 'follow' },
   },
   thread: {
@@ -672,6 +674,7 @@ export interface HostSettings {
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
+  localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
   computerUse: ComputerUseSettings

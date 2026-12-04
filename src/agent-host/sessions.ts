@@ -132,7 +132,7 @@ import {
   scopeOfLevel,
 } from '@shared/bot-grants'
 import type { PermissionScope } from '@shared/routines'
-import type { HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
   type MemoryAction,
@@ -510,7 +510,15 @@ import {
   type SessionWorkspace,
 } from './session-workspace'
 import { ToolActivity } from './session-activity'
-import { listedTitle, titleMessageText, writeBranchSlug, writeSessionTitle } from './session-titles'
+import {
+  expectsNonLatinScript,
+  listedTitle,
+  localizeSessionTitle,
+  shouldLocalizeUpstreamTitle,
+  titleMessageText,
+  writeBranchSlug,
+  writeSessionTitle,
+} from './session-titles'
 import {
   addTokenTotals,
   firstUserMessage,
@@ -1220,6 +1228,8 @@ interface Live {
   titleLanguage: string | null
   titleWriting: boolean
   titleFailedAt: number | null
+  /** Whether upstream English title localization has already been attempted for this session. */
+  titleLocalizationAttempted: boolean
   /** The second read of an agent's listed title, while it may still be writing it. */
   listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
@@ -7225,6 +7235,7 @@ export class SessionManager {
       titleLanguage: null,
       titleWriting: false,
       titleFailedAt: null,
+      titleLocalizationAttempted: false,
       listedTitleTimer: null,
       startValues: {},
       unansweredCancel: null,
@@ -7358,7 +7369,9 @@ export class SessionManager {
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.deps.settings().promptSuggestions ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
-      ...(record.customTitle !== undefined || record.titleSource === 'given'
+      ...(record.customTitle !== undefined ||
+      record.titleSource === 'given' ||
+      record.titleSource === 'written'
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
@@ -7921,7 +7934,7 @@ export class SessionManager {
     if (live.closing) return
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
-    const keepTitle = live.record.titleSource === 'given'
+    const keepTitle = live.record.titleSource === 'given' || live.record.titleSource === 'written'
     const patches =
       this.deps.toolSkills || keepTitle
         ? output.patches.flatMap((patch): Patch[] => {
@@ -8075,16 +8088,20 @@ export class SessionManager {
         this.deps.agents.setExtraUsage(agentId, effect.inUse)
         break
       case 'title': {
-        if (live.record.titleSource === 'given') break
+        if (live.record.titleSource === 'given' || live.record.titleSource === 'written') break
         if (effect.title === null) {
           delete live.record.titleSource
           const fallback = this.firstUserText(live)
           if (fallback) this.update(live, { title: fallback })
+          live.titlePrompt = null
+          live.titleLanguage = null
         } else {
           live.record.titleSource = 'agent'
+          live.titlePrompt = null
+          if (!live.replaying) {
+            this.maybeLocalizeUpstreamTitle(live, effect.title, live.titleLanguage)
+          }
         }
-        live.titlePrompt = null
-        live.titleLanguage = null
         this.persist(live)
         break
       }
@@ -13907,6 +13924,13 @@ export class SessionManager {
     }
     this.emit(live, [{ op: 'entry.add', entry }])
     this.keepOrigin(live, entry)
+    if (
+      live.record.titleSource === undefined &&
+      language !== undefined &&
+      live.titleLanguage === null
+    ) {
+      live.titleLanguage = language
+    }
     if (live.thread.session.title === null) {
       const title = fallbackTitle(content)
       if (title) {
@@ -14831,10 +14855,10 @@ export class SessionManager {
     try {
       const runtime = await this.deps.agents.ensureReady(agentId)
       if (this.stopped) return
-      // Only an agent that titles none has Kettu pay for one.
+      // Only an agent that titles none has Kettu pay for one; keep titleLanguage so an incoming
+      // upstream English title can still be localized into the sending client's UI language.
       if (runtime.init.capabilities.ownTitles !== null) {
         live.titlePrompt = null
-        live.titleLanguage = null
         return
       }
       const writer =
@@ -14909,6 +14933,91 @@ export class SessionManager {
     const current = this.live.get(live.id)
     const record = current?.record ?? this.records.get(live.id)
     if (!record || record.titleSource !== undefined) return
+    this.commitWrittenTitle(live, current, record, title)
+  }
+
+  /**
+   * On-demand asynchronous localization for an English upstream title pushed or listed by an
+   * own-titling agent when the target UI language is non-English. Runs at most once per live
+   * session and never overrides user or explicit given titles.
+   */
+  private maybeLocalizeUpstreamTitle(
+    live: Live,
+    upstreamTitle: string,
+    clientLanguage: string | null,
+  ): void {
+    if (this.stopped || live.replaying || live.titleLocalizationAttempted) return
+    const settings = this.deps.settings()
+    if (!settings.sessionTitles) return
+    if (!(settings.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles))
+      return
+    if (live.record.origin !== 'user') return
+    if (live.record.customTitle !== undefined || live.record.titleSource !== 'agent') return
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    if (!runtime || runtime.init.capabilities.ownTitles === null) return
+    const language = clientLanguage ?? this.hostTitleLanguage()
+    if (!shouldLocalizeUpstreamTitle(upstreamTitle, language)) return
+    live.titleLocalizationAttempted = true
+    void this.localizeUpstreamTitle(live, upstreamTitle, language)
+  }
+
+  /** Asks the configured lightweight model to localize an upstream title, keeping it on failure. */
+  private async localizeUpstreamTitle(
+    live: Live,
+    upstreamTitle: string,
+    language: string,
+  ): Promise<void> {
+    const { agentId } = live.record
+    const target = lightTarget(
+      this.deps.settings().lightModel,
+      agentId,
+      modelOf(live.thread.session.config),
+    )
+    if (!this.deps.agents.has(target.agentId) || this.deps.agents.isDisabled?.(target.agentId)) {
+      return
+    }
+    const existingRuntime = this.deps.agents.runtime(target.agentId)
+    if (existingRuntime && !existingRuntime.connection.hiddenSessions) return
+    const name = this.deps.agents.name(target.agentId)
+    try {
+      const writer = existingRuntime ?? (await this.deps.agents.ensureReady(target.agentId))
+      if (this.stopped || !writer.connection.hiddenSessions) return
+      await mkdir(this.deps.reportsDir, { recursive: true })
+      const localized = await localizeSessionTitle(writer, {
+        dir: this.deps.reportsDir,
+        model: target.model,
+        title: upstreamTitle,
+        language,
+        log: (line) => this.deps.diagnostics.log('warn', line),
+      })
+      if (this.stopped) return
+      const cleaned = titleWithoutAhead(localized).trim()
+      if (!cleaned) return
+      if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
+      if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language)) return
+      this.applyLocalizedTitle(live, cleaned)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `${name}: could not localize title of session ${live.id}: ${logText(error)}`,
+      )
+    }
+  }
+
+  /** Applies a localized display title over an upstream agent title, under user and given titles. */
+  private applyLocalizedTitle(live: Live, title: string): void {
+    const current = this.live.get(live.id)
+    const record = current?.record ?? this.records.get(live.id)
+    if (!record || record.customTitle !== undefined || record.titleSource !== 'agent') return
+    this.commitWrittenTitle(live, current, record, title)
+  }
+
+  private commitWrittenTitle(
+    live: Live,
+    current: Live | undefined,
+    record: SessionRecord,
+    title: string,
+  ): void {
     record.titleSource = 'written'
     if (current) {
       current.titlePrompt = null
@@ -16639,10 +16748,10 @@ export class SessionManager {
     if (title !== null) {
       live.record.titleSource = 'agent'
       live.titlePrompt = null
-      live.titleLanguage = null
       this.update(live, { title })
       this.persist(live)
       this.touch(live.id)
+      this.maybeLocalizeUpstreamTitle(live, title, live.titleLanguage)
       return
     }
     if (!retry) return

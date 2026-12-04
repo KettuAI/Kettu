@@ -320,6 +320,7 @@ const SECTION_FIELDS = {
     agentPasswords: isBoolean,
     documentProjectFiles: isBoolean,
     lightModel: isLightModel,
+    localizeUpstreamTitles: isBoolean,
     thinkingTranslationModel: isThinkingTranslationModel,
   },
   thread: {
@@ -2264,6 +2265,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     agentPasswords: settings.general.agentPasswords,
     documentProjectFiles: settings.general.documentProjectFiles,
     lightModel: structuredClone(settings.general.lightModel),
+    localizeUpstreamTitles: settings.general.localizeUpstreamTitles,
     thinkingTranslationModel: structuredClone(settings.general.thinkingTranslationModel),
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),

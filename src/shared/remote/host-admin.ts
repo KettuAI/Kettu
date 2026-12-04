@@ -66,6 +66,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'documentProjectFiles',
     'lightModel',
+    'localizeUpstreamTitles',
     'thinkingTranslationModel',
   ],
   agents: 'all',
@@ -115,6 +116,8 @@ export interface HostSettingsPart {
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
     defaultAgent?: SettingsFile['general']['defaultAgent']
+    /** Whether to localize upstream English titles for non-English UI; absent from older hosts. */
+    localizeUpstreamTitles?: SettingsFile['general']['localizeUpstreamTitles']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
   }
@@ -358,6 +361,8 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         lightModel: hostGeneral.lightModel
           ? structuredClone(hostGeneral.lightModel)
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),
+        localizeUpstreamTitles:
+          hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         thinkingTranslationModel: hostGeneral.thinkingTranslationModel
           ? structuredClone(hostGeneral.thinkingTranslationModel)
           : structuredClone(DEFAULT_SETTINGS.general.thinkingTranslationModel),

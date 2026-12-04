@@ -256,6 +256,25 @@ describe('find_settings', () => {
     expect(text(zh)).toContain(zhSettings.general.thinkingTranslationModel.name)
   })
 
+  it('finds and toggles general.localize-upstream-titles in English and Chinese (#3630)', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, {
+      query: 'localize upstream English titles',
+    })
+    expect(text(en)).toContain('general.localize-upstream-titles')
+    expect(text(en)).toContain(enSettings.general.localizeUpstreamTitles.name)
+    expect(text(en)).toContain('value: On')
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '自动本地化上游英文标题' })
+    expect(text(zh)).toContain('general.localize-upstream-titles')
+    expect(text(zh)).toContain(zhSettings.general.localizeUpstreamTitles.name)
+
+    const disabled = await change(tools, [{ id: 'general.localize-upstream-titles', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().general.localizeUpstreamTitles).toBe(false)
+  })
+
   it('finds and toggles general.web-link-previews in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })

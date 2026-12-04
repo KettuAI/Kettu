@@ -119,6 +119,11 @@
       "hiddenAgentsNote": "Only agents whose temporary sessions can be removed without leaving history appear here.",
       "hiddenAgentsList": "Not shown: {{agents}}"
     },
+    "localizeUpstreamTitles": {
+      "name": "Auto-localize upstream English titles",
+      "description": "In non-English interfaces, uses the lightweight model on demand to localize English session titles pushed by agents such as Antigravity, Claude Code, or OpenCode without overriding manual renames.",
+      "keywords": "title localize translate upstream English session light model Antigravity Claude Code OpenCode"
+    },
     "thinkingTranslationModel": {
       "name": "Thinking translation model",
       "description": "Model used to translate thinking summaries. Follows the lightweight task model by default.",
