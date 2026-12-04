@@ -138,7 +138,13 @@ import { t } from '../i18n'
 import { canonicalizePath, samePath } from '../paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
-import { BotChannelManager, type BotChannelPluginTransport } from './channels/manager'
+import {
+  BotChannelError,
+  BotChannelManager,
+  type BotChannelCredentials,
+  type BotChannelPluginTransport,
+  type LegacyChannelSettings,
+} from './channels/manager'
 import type { ChannelInboundMessage } from './channels/types'
 import {
   BotStorage,
@@ -399,6 +405,10 @@ export interface BotManagerDeps {
   agentOptions?(agentId: AgentId): AgentOptions | null
   sessions: BotSessionBridge
   channelPlugins?: BotChannelPluginTransport
+  /** Each Bot channel connection's credentials in the home computer's key store. */
+  channelCredentials?: BotChannelCredentials
+  /** What older channel plugin versions kept in their own settings, to hand to one Bot. */
+  legacyChannelSettings?: LegacyChannelSettings
   remote?(call: BotRemoteCall): Promise<BotRemoteAnswer>
   /** Notifies the host process when local Bots start or stop needing remote host/session events. */
   onRemoteEventsNeeded?(needed: boolean): void
@@ -718,6 +728,31 @@ const NO_CHANNEL_PLUGINS: BotChannelPluginTransport = {
   hook: async () => [],
 }
 
+/** Where no key store is given, as in tests: credentials last as long as the process. */
+function memoryCredentials(): BotChannelCredentials {
+  const held = new Map<string, Readonly<Record<string, string>>>()
+  return {
+    loaded: () => true,
+    get: (id) => held.get(id) ?? null,
+    set: async (id, values) => {
+      if (values) held.set(id, values)
+      else held.delete(id)
+    },
+  }
+}
+
+/** A channel error as the client is told it. */
+function channelError(error: unknown): unknown {
+  if (!(error instanceof BotChannelError)) return error
+  return new HostError(
+    error.code === 'unavailable' ? 'unavailable' : 'invalid_params',
+    error.message,
+    {
+      reason: error.code,
+    },
+  )
+}
+
 export class BotManager {
   private readonly storage: BotStorage
   readonly channels: BotChannelManager
@@ -807,12 +842,16 @@ export class BotManager {
       bots: () => [...this.bots.values()],
       botById: (botId) => this.bots.get(botId),
       plugins: deps.channelPlugins ?? NO_CHANNEL_PLUGINS,
+      credentials: deps.channelCredentials ?? memoryCredentials(),
+      ...(deps.legacyChannelSettings ? { legacy: deps.legacyChannelSettings } : {}),
+      enableChannel: async (botId, channelKey) => {
+        await this.emitBotChanged(
+          await this.setChannelBinding(botId, channelKey, { enabled: true }),
+        )
+      },
       onAuthorizedMessage: (msg) => this.handleExternalInbound(msg),
       onStatusCommand: (botId) => this.formatStatusCommand(botId),
       onStopCommand: (botId, threadId) => this.handleStopCommand(botId, threadId),
-      onNewTopicCommand: async (botId) => {
-        await this.resetMain(botId)
-      },
       onChannelsChanged: (channels) => this.deps.emit({ type: 'bot.channelsChanged', channels }),
       log: deps.log,
       now: deps.now,
@@ -2631,7 +2670,11 @@ export class BotManager {
     if (config.defaultBotId && !this.bots.has(config.defaultBotId)) {
       throw notFound(`Bot ${config.defaultBotId} not found`)
     }
-    return this.channels.configureChannel(channelKey, config)
+    try {
+      return await this.channels.configureChannel(channelKey, config)
+    } catch (error) {
+      throw channelError(error)
+    }
   }
 
   /** Updates a single Bot's binding (enabled, replyMode, scope, maxLevel) for an installed channel plugin. */
@@ -2651,6 +2694,19 @@ export class BotManager {
     ) {
       throw invalidParams('maxLevel must be read, write or commands')
     }
+    const next = await this.setChannelBinding(bot.id, channelKey, patch)
+    await this.channels.syncAll()
+    return this.emitBotChanged(next)
+  }
+
+  /** Writes a Bot's binding to a channel without resyncing the channels. */
+  private async setChannelBinding(
+    botId: string,
+    channelKey: string,
+    patch: Partial<BotChannelBinding>,
+  ): Promise<Bot> {
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
     const currentChannels = normalizeBotChannels(bot.channels)
     const prev = currentChannels[channelKey] ?? { enabled: false }
     currentChannels[channelKey] = {
@@ -2667,20 +2723,68 @@ export class BotManager {
     }
     await this.writeBot(bot.id, () => this.storage.saveBot(next, this.roles.get(bot.id) ?? ''))
     this.bots.set(bot.id, next)
+    return next
+  }
+
+  /**
+   * Runs a channel plugin's `botChannel.test` hook: on a Bot's own connection when `botId` is
+   * given, else on a shared app's settings.
+   */
+  async testChannel(
+    channelKey: string,
+    botId?: string | null,
+  ): Promise<{ ok: boolean; label?: string; error?: string; conflict?: boolean }> {
+    await this.load()
+    return this.channels.testChannel(channelKey, botId)
+  }
+
+  /** Starts a 5-minute 6-digit `/pair <code>` code for a Bot's own connection or a shared app. */
+  async startChannelPairing(channelKey: string, botId?: string | null): Promise<BotPairingCode> {
+    await this.load()
+    try {
+      return this.channels.startPairing(channelKey, botId)
+    } catch (error) {
+      throw channelError(error)
+    }
+  }
+
+  /** Connects a Bot's own bot or app to a chat channel and turns the channel on for it. */
+  async connectChannel(
+    botId: string,
+    channelKey: string,
+    credentials: Readonly<Record<string, unknown>>,
+  ): Promise<BotView> {
+    await this.load()
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    try {
+      await this.channels.connect(botId, channelKey, credentials)
+    } catch (error) {
+      throw channelError(error)
+    }
+    const next = await this.setChannelBinding(botId, channelKey, { enabled: true })
     await this.channels.syncAll()
     return this.emitBotChanged(next)
   }
 
-  /** Runs a channel plugin's `botChannel.test` hook to verify its configured credentials. */
-  async testChannel(channelKey: string): Promise<{ ok: boolean; label?: string; error?: string }> {
+  /** Disconnects a Bot's own bot or app, forgetting its credentials, and turns the channel off. */
+  async disconnectChannel(botId: string, channelKey: string): Promise<BotView> {
     await this.load()
-    return this.channels.testChannel(channelKey)
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    await this.channels.disconnect(botId, channelKey)
+    const next = await this.setChannelBinding(botId, channelKey, { enabled: false })
+    await this.channels.syncAll()
+    return this.emitBotChanged(next)
   }
 
-  /** Starts a 5-minute 6-digit `/pair <code>` owner verification window shared across all Bots. */
-  async startChannelPairing(channelKey: string): Promise<BotPairingCode> {
+  /** Unbinds an owner account from a Bot's own connection. */
+  async unbindChannelOwner(botId: string, channelKey: string, ownerId: string): Promise<void> {
     await this.load()
-    return this.channels.startPairing(channelKey)
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    try {
+      await this.channels.unbindOwner(botId, channelKey, ownerId)
+    } catch (error) {
+      throw channelError(error)
+    }
   }
 
   /** Uploads and attaches a custom avatar image for a Bot. */

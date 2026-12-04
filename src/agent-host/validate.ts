@@ -293,6 +293,14 @@ function optionalString(o: Fields, key: string, max: number): string | undefined
   return o[key] === undefined ? undefined : string(o, key, max)
 }
 
+function botChannelKeyField(o: Fields): string {
+  const channelKey = string(o, 'channelKey', 160)
+  if (!parseBotChannelKey(channelKey)) {
+    throw invalidParams('channelKey must be a plugin Bot channel key')
+  }
+  return channelKey
+}
+
 /** Optional usage drill-down filter: allows '' (unknown model / no project), rejects NUL. */
 function optionalUsageFilterValue(o: Fields, key: string, max: number): string | undefined {
   const value = o[key]
@@ -3971,19 +3979,44 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.channelTest': (params) => {
       const o = fields(params)
-      const channelKey = string(o, 'channelKey', 160)
-      if (!parseBotChannelKey(channelKey)) {
-        throw invalidParams('channelKey must be a plugin Bot channel key')
-      }
-      return { channelKey }
+      const botId = optionalString(o, 'botId', ID_CHARS)
+      return { channelKey: botChannelKeyField(o), ...(botId ? { botId } : {}) }
     },
     'bots.channelPairStart': (params) => {
       const o = fields(params)
-      const channelKey = string(o, 'channelKey', 160)
-      if (!parseBotChannelKey(channelKey)) {
-        throw invalidParams('channelKey must be a plugin Bot channel key')
+      const botId = optionalString(o, 'botId', ID_CHARS)
+      return { channelKey: botChannelKeyField(o), ...(botId ? { botId } : {}) }
+    },
+    'bots.channelConnect': (params) => {
+      const o = fields(params)
+      const raw = fields(o.credentials)
+      const entries = Object.entries(raw)
+      if (entries.length > 16) throw invalidParams('Too many credentials')
+      const credentials: Record<string, string> = {}
+      for (const [key, value] of entries) {
+        if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string') {
+          throw invalidParams('credentials must be texts by field key')
+        }
+        if (value.length > 4096) throw invalidParams(`${key} is too long`)
+        credentials[key] = value
       }
-      return { channelKey }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        credentials,
+      }
+    },
+    'bots.channelDisconnect': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), channelKey: botChannelKeyField(o) }
+    },
+    'bots.channelOwnerUnbind': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        ownerId: string(o, 'ownerId', 200),
+      }
     },
     'bots.webhookCreate': (params) => {
       const o = fields(params)

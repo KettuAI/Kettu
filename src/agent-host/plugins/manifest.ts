@@ -47,8 +47,10 @@ import {
   isBotChannelReplyMode,
   PLUGIN_BOT_CHANNEL_ID,
   PLUGIN_BOT_CHANNEL_LIMITS,
+  PLUGIN_BOT_CONNECTION_FIELD_TYPES,
   type BotChannelReplyMode,
   type PluginBotChannelCapabilities,
+  type PluginBotChannelConnectionDecl,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
 import { HostError } from '../errors'
@@ -115,7 +117,9 @@ const BOT_CHANNEL_FIELDS = new Set([
   'shortLabel',
   'capabilities',
   'howToAsk',
+  'connection',
 ])
+const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'])
 
 /** Kettu's entry of the manifest, at format 1. */
 export interface KettuEntry {
@@ -567,7 +571,7 @@ export function parseBotChannels(
     if (raw.capabilities !== undefined) {
       if (!isRecord(raw.capabilities)) throw badField(`${at}.capabilities`)
       const caps: PluginBotChannelCapabilities = {}
-      for (const flag of ['direct', 'group', 'pairing', 'scopes'] as const) {
+      for (const flag of ['direct', 'group', 'pairing', 'scopes', 'sharedApp'] as const) {
         if (raw.capabilities[flag] !== undefined) {
           if (typeof raw.capabilities[flag] !== 'boolean') {
             throw badField(`${at}.capabilities.${flag}`)
@@ -584,8 +588,48 @@ export function parseBotChannels(
       }
       decl.capabilities = caps
     }
+    if (raw.connection !== undefined) {
+      decl.connection = parseBotChannelConnection(raw.connection, `${at}.connection`, id, warnings)
+    }
     return decl
   })
+}
+
+/** What each Bot's own bot or app needs: its credential fields and whose ids its owners are. */
+function parseBotChannelConnection(
+  raw: unknown,
+  at: string,
+  channel: string,
+  warnings: string[],
+): PluginBotChannelConnectionDecl {
+  if (!isRecord(raw)) throw badField(at)
+  for (const key of Object.keys(raw)) {
+    if (!BOT_CONNECTION_FIELDS.has(key)) {
+      warnings.push(t('plugins.warn.channelField', { channel, field: key.slice(0, 100) }))
+    }
+  }
+  if (
+    !Array.isArray(raw.fields) ||
+    raw.fields.length > PLUGIN_BOT_CHANNEL_LIMITS.connectionFields
+  ) {
+    throw badField(`${at}.fields`)
+  }
+  const fields = settings(raw.fields, `${at}.fields`, warnings)
+  if (fields.length === 0) throw badField(`${at}.fields`)
+  fields.forEach((field, index) => {
+    if (!(PLUGIN_BOT_CONNECTION_FIELD_TYPES as readonly string[]).includes(field.type)) {
+      throw badField(`${at}.fields[${index}].type`)
+    }
+  })
+  if (raw.ownerIdentity !== 'platform' && raw.ownerIdentity !== 'connection') {
+    throw badField(`${at}.ownerIdentity`)
+  }
+  const decl: PluginBotChannelConnectionDecl = { fields, ownerIdentity: raw.ownerIdentity }
+  const noun = shortTexts(raw.noun, `${at}.noun`, PLUGIN_BOT_CHANNEL_LIMITS.noun)
+  if (Object.keys(noun).length > 0) decl.noun = noun
+  const help = shortTexts(raw.help, `${at}.help`, PLUGIN_BOT_CHANNEL_LIMITS.help)
+  if (Object.keys(help).length > 0) decl.help = help
+  return decl
 }
 
 const TOOL_ARGUMENT_TYPES = ['string', 'number', 'integer', 'boolean'] as const

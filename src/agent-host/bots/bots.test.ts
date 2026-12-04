@@ -5363,6 +5363,8 @@ describe('Bot folder work restart and dropped report guards (#3753)', () => {
               id: 'main',
               title: { en: 'Chat' },
               shortLabel: 'CH',
+              // A chat plugin without per-Bot connections does not run, so this one is a shared app.
+              capabilities: { sharedApp: true },
             },
             permissions: [],
             missingRequiredSettings: [],

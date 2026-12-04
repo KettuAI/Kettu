@@ -36,6 +36,8 @@ export interface PluginBotBridgeDeps {
   list(pluginId: string, rawOptions: unknown): unknown
   inbound(pluginId: string, rawMessage: unknown): Promise<unknown>
   channelStatus(pluginId: string, rawOptions: unknown): unknown
+  /** A connection's credentials, for the plugin whose channel the connection is on. */
+  credentials(pluginId: string, rawOptions: unknown): unknown
 }
 
 export interface PluginConnectorDeps {
@@ -85,6 +87,12 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       run: deps.bots
         ? ({ pluginId }, [options]) => deps.bots!.channelStatus(pluginId, options)
         : unavailable('bots.channelStatus'),
+    },
+    'bots.credentials': {
+      permission: 'bots.bridge',
+      run: deps.bots
+        ? ({ pluginId }, [options]) => deps.bots!.credentials(pluginId, options)
+        : unavailable('bots.credentials'),
     },
   }
   const connectorCalls: Record<string, PluginApiCall> = {

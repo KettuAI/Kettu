@@ -8,10 +8,12 @@ import type { Platform } from './platform'
 import {
   isBotChannelReplyMode,
   parseBotChannelKey,
+  type BotChannelMode,
+  type BotChannelOwnerIdentity,
   type BotChannelReplyMode,
   type PluginBotChannelCapabilities,
 } from './plugin-bot-channels'
-import type { PluginTexts } from './plugins'
+import type { PluginSetting, PluginTexts } from './plugins'
 import {
   isPermissionScope,
   isTimeLimit,
@@ -93,7 +95,7 @@ export interface BotChannelBinding {
 /** Per-Bot channel bindings keyed by `plugin:<pluginId>:<channelId>` (zero plaintext secrets). */
 export type BotChannelsConfig = Record<string, BotChannelBinding>
 
-/** Host-level shared configuration for one plugin Bot channel (persisted once across all Bots). */
+/** Host-level configuration of a shared-app channel (GitHub), persisted once across all Bots. */
 export interface BotChannelConfig {
   enabled: boolean
   /** Default Bot receiving messages that omit an explicit `@handle` or `/handle`. */
@@ -120,6 +122,52 @@ export interface BotPairingCode {
   expiresAt: number
 }
 
+/** An account paired as a Bot channel's owner: only its messages count as the user's own. */
+export interface BotChannelOwner {
+  /** The platform's sender id, which never changes. */
+  id: string
+  /** Shown only; never used to decide who may ask. */
+  label: string
+  pairedAt: number
+}
+
+/** Who a Bot's own bot or app is on its platform, from the plugin's test. */
+export interface BotChannelIdentity {
+  /** The platform's id for it: a Telegram bot's numeric id, a Feishu App ID. */
+  id: string
+  /** What people see, such as `@dev_kettu_bot` or the app's name. */
+  label: string
+}
+
+/** One Bot's own connection to a chat channel, as clients see it. */
+export interface BotChannelConnectionView {
+  id: string
+  botId: string
+  identity: BotChannelIdentity | null
+  /** The credentials that are not secrets (an App ID, an address), for display. */
+  fields: Record<string, string>
+  /** Keys of the credentials that are set; never their values. */
+  set: string[]
+  /** Whether it should run: its Bot is on and not paused, and the channel is on for it. */
+  active: boolean
+  state: BotChannelConnectionState
+  detail: string | null
+  /** The platform reported that this bot's messages are also taken somewhere else. */
+  conflict: boolean
+  connectedAt: number | null
+  /** Accounts that count as the user here; for a `platform` identity, shared by the channel. */
+  owners: BotChannelOwner[]
+  pairingCode: BotPairingCode | null
+}
+
+/** What a chat channel asks of each Bot's own bot or app. */
+export interface BotChannelConnectionSpec {
+  noun?: PluginTexts
+  help?: PluginTexts
+  fields: PluginSetting[]
+  ownerIdentity: BotChannelOwnerIdentity
+}
+
 /** Live snapshot of an installed Bot channel plugin broadcast to desktop and mobile clients. */
 export interface BotChannelView {
   /** Global channel key: `plugin:<pluginId>:<channelId>`. */
@@ -143,6 +191,24 @@ export interface BotChannelView {
   detail: string | null
   connectedAt: number | null
   pairingCode: BotPairingCode | null
+  /** Absent from hosts that predate per-Bot connections, which ran every channel shared. */
+  mode?: BotChannelMode
+  connection?: BotChannelConnectionSpec | null
+  /** Each Bot's own connection on a `connections` channel. */
+  connections?: BotChannelConnectionView[]
+}
+
+/** How a channel runs; a host that predates per-Bot connections ran every channel shared. */
+export function channelModeOf(channel: Pick<BotChannelView, 'mode'>): BotChannelMode {
+  return channel.mode ?? 'shared'
+}
+
+/** A Bot's own connection on a channel, if it has one. */
+export function botChannelConnection(
+  channel: Pick<BotChannelView, 'connections'>,
+  botId: string,
+): BotChannelConnectionView | null {
+  return channel.connections?.find((item) => item.botId === botId) ?? null
 }
 
 /** Target authorization mode controlling which computers and projects a Bot may dispatch to. */

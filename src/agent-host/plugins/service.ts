@@ -562,6 +562,11 @@ export class PluginsService {
     return effectiveSetting(setting, record.values[key])!
   }
 
+  /** What a plugin keeps in its settings record, declared now or not, its secrets aside. */
+  storedValues(id: string): Readonly<Record<string, unknown>> {
+    return this.data?.plugins[id]?.values ?? {}
+  }
+
   /** Whether the plugin declares a secret under this key. */
   declaresSecret(id: string, key: string): boolean {
     return (

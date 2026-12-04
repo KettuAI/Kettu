@@ -300,7 +300,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
     case 'bot.channelsChanged':
-      if (hostId === null) useBotsStore.getState().receiveChannels(event.channels)
+      useBotsStore.getState().receiveChannels(event.channels, hostId)
       return
     case 'bot.targetsChanged': {
       const bots = useBotsStore.getState()
