@@ -5,6 +5,7 @@ import path from 'node:path'
 import {
   isPinnedSessionSortMode,
   isSessionSortMode,
+  MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
   type AgentAccount,
   type AgentUpdate,
@@ -414,6 +415,7 @@ export interface ProjectsFile {
   noProjectSessionOrder?: string[]
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
+  pinnedProjectOrder?: string[]
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -1007,6 +1009,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   }
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
+  const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
   return {
     version: 1,
     projects,
@@ -1019,7 +1022,29 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       ? { pinnedSessionSort: data.pinnedSessionSort }
       : {}),
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
+    ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
   }
+}
+
+function parsePinnedProjectOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of value) {
+    if (
+      !isString(entry) ||
+      entry === '' ||
+      entry.length > MAX_WORKTREE_REPO_PATH_CHARS ||
+      entry.includes('\0') ||
+      seen.has(entry)
+    ) {
+      continue
+    }
+    seen.add(entry)
+    out.push(entry)
+    if (out.length >= MAX_PINNED_PROJECT_ORDER) break
+  }
+  return out
 }
 
 function parseSessionOrder(value: unknown): string[] {

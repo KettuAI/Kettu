@@ -6700,6 +6700,7 @@ export class AgentHost {
           projects.matchPrimary(path),
           before === null ? null : projects.matchPrimary(before),
         ),
+      'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
           projects.setPinnedSessionSort(sort, order)

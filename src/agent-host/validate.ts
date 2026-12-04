@@ -7,7 +7,9 @@ import {
   isPinnedSessionSortMode,
   isSessionSortMode,
   MAX_PINNED_MODELS,
+  MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
+  PINNED_NO_PROJECT_KEY,
   THOUGHT_TRANSLATE_MAX_CHARS,
   type AgentInstallMethod,
   type HostMethod,
@@ -2903,6 +2905,37 @@ export function createValidators(platform: Platform): Validators {
         path: absolutePath(o, 'path', platform),
         before: o.before === null ? null : absolutePath(o, 'before', platform),
       }
+    },
+    'projects.setPinnedOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_PROJECT_ORDER) {
+        throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+      }
+      const seen = new Set<string>()
+      const order: string[] = []
+      for (const entry of o.order) {
+        if (
+          typeof entry !== 'string' ||
+          entry.length === 0 ||
+          entry.length > PATH_CHARS ||
+          entry.includes('\0')
+        ) {
+          throw invalidParams('each order entry must be a valid pinned project key')
+        }
+        const valid =
+          entry === PINNED_NO_PROJECT_KEY ||
+          /^no-project:[0-9a-f]{32}$/.test(entry) ||
+          /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(entry) ||
+          isAbsolutePath(entry, platform)
+        if (!valid) {
+          throw invalidParams('each order entry must be an absolute path or pinned folder key')
+        }
+        if (!seen.has(entry)) {
+          seen.add(entry)
+          order.push(entry)
+        }
+      }
+      return { order }
     },
     'projects.setSessionSort': (params) => {
       const o = fields(params)
