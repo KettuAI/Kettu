@@ -177,7 +177,10 @@ function OverlayPage() {
   const active = control.kind === 'idle' ? null : control
   const agentName = state.agent?.name ?? t('agent')
   const scope = t(`scope.${state.scope}`)
-  const takeOver = () => overlay.request({ type: 'take-over' })
+  const readOnly = state.readOnly === true
+  const takeOver = () => {
+    if (!readOnly) overlay.request({ type: 'take-over' })
+  }
 
   return (
     <div
@@ -234,6 +237,7 @@ function OverlayPage() {
           agentName={agentName}
           scope={scope}
           leaving={bubble.leaving}
+          readOnly={readOnly}
           onTakeOver={takeOver}
           onDismiss={dismiss}
         />
@@ -248,9 +252,14 @@ function OverlayPage() {
               agentName={agentName}
               scope={scope}
               nudge={nudge}
+              readOnly={readOnly}
               onTakeOver={takeOver}
-              onHandBack={() => overlay.request({ type: 'hand-back' })}
-              onDone={() => overlay.request({ type: 'answer', outcome: 'done' })}
+              onHandBack={() => {
+                if (!readOnly) overlay.request({ type: 'hand-back' })
+              }}
+              onDone={() => {
+                if (!readOnly) overlay.request({ type: 'answer', outcome: 'done' })
+              }}
             />
           )}
         </AnimatePresence>

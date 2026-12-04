@@ -31,6 +31,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { isBotWorkSession } from '@shared/bots'
 import type { SurfaceControl } from '@shared/control'
 import type { AgentId } from '@shared/thread'
 import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
@@ -695,6 +696,9 @@ export function SurfaceTabs({
 }) {
   const { t } = useTranslation(['shell', 'terminal', 'browser', 'devices', 'common'])
   const sessionId = panelSession(panel)
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   const corneredArea = useCornered()
@@ -792,20 +796,23 @@ export function SurfaceTabs({
   // comments not sent yet.
   const requestClose = useCallback(
     (item: SurfaceItem) => {
+      if (readOnly && isSurfaceKind(item.kind)) return
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
       else if (item.kind === 'file' && asksBeforeClose(panel, projectPath, item.id)) return
       else if (item.kind !== 'artifact' || mayLeave(item.id)) close(item)
     },
-    [close, panel, projectPath],
+    [close, panel, projectPath, readOnly],
   )
 
   // Close others and Close to the right: `keep` takes the panel when the selected tab goes.
   const closeMany = useCallback(
     (targets: SurfaceItem[], keep: SurfaceItem) => {
       // Files with unsaved edits stay; each is closed on its own, which asks about it.
-      const going = targets.filter((item) =>
-        item.kind === 'artifact' ? mayLeave(item.id) : !(item.kind === 'file' && item.dot),
-      )
+      const going = targets.filter((item) => {
+        if (readOnly && isSurfaceKind(item.kind)) return false
+        return item.kind === 'artifact' ? mayLeave(item.id) : !(item.kind === 'file' && item.dot)
+      })
+      if (going.length === 0) return
       if (going.some((item) => item.selected)) selectSurface(panel, keep)
       let pagesLeft = browserTabs ?? 0
       for (const item of going.filter((other) => !endsRun(other))) {
@@ -814,7 +821,7 @@ export function SurfaceTabs({
       }
       setClosing((waiting) => [...waiting, ...going.filter(endsRun)])
     },
-    [panel, browserTabs, drop],
+    [panel, browserTabs, drop, readOnly],
   )
 
   // Mod+W closes the selected tab; in Files it closes the active file tab first, and in a split
@@ -851,13 +858,14 @@ export function SurfaceTabs({
             item.selected &&
             (item.kind !== 'terminal' || (focused ? item.id === focused : item.id !== right)),
         )
-        if (target) requestClose(target)
-        else leaveEmptySidePanel(panel)
+        if (target && !(readOnly && isSurfaceKind(target.kind))) requestClose(target)
+        else if (!target) leaveEmptySidePanel(panel)
       }),
-    [items, requestClose, panel, projectPath],
+    [items, readOnly, requestClose, panel, projectPath],
   )
 
   const newTerminal = () => {
+    if (readOnly) return
     toggleTerminal(panel, true)
     if (terminalInBottom) {
       void createTerminal(projectPath, panel)
@@ -871,6 +879,7 @@ export function SurfaceTabs({
   }
 
   const newTerminalInFolder = (option: TerminalFolderOption) => {
+    if (readOnly) return
     if (terminalInBottom) {
       void openTerminalForFolder(option, projectPath, panel)
       return
@@ -926,10 +935,13 @@ export function SurfaceTabs({
                 projectPath={projectPath}
                 item={item}
                 index={index}
+                readOnly={readOnly}
                 onSelect={() => selectSurface(panel, item)}
                 onClose={() => requestClose(item)}
                 onCloseOthers={
-                  items.length > 1
+                  items.some(
+                    (other) => other.key !== item.key && !(readOnly && isSurfaceKind(other.kind)),
+                  )
                     ? () =>
                         closeMany(
                           items.filter((other) => other.key !== item.key),
@@ -938,10 +950,14 @@ export function SurfaceTabs({
                     : null
                 }
                 onCloseRight={
-                  index < items.length - 1 ? () => closeMany(items.slice(index + 1), item) : null
+                  items.slice(index + 1).some((other) => !(readOnly && isSurfaceKind(other.kind)))
+                    ? () => closeMany(items.slice(index + 1), item)
+                    : null
                 }
                 onCloseAllTerminals={
-                  item.kind === 'terminal' ? () => void requestCloseAllTerminals(panel) : null
+                  !readOnly && item.kind === 'terminal'
+                    ? () => void requestCloseAllTerminals(panel)
+                    : null
                 }
                 onMoveTerminalToBottom={
                   item.kind === 'terminal' && !phone
@@ -1030,6 +1046,7 @@ function SurfaceTab({
   projectPath,
   item,
   index,
+  readOnly,
   onSelect,
   onClose,
   onCloseOthers,
@@ -1041,6 +1058,7 @@ function SurfaceTab({
   projectPath: string
   item: SurfaceItem
   index: number
+  readOnly: boolean
   onSelect: () => void
   onClose: () => void
   /** Null where the row has no other tab, or none after this one. */
@@ -1089,11 +1107,19 @@ function SurfaceTab({
     item.kind === 'devices'
       ? t('devices:actions.disconnect', { name: item.name })
       : t('browser:actions.closeTab', { name: item.name })
-  const mention = isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
+  const surfaceLocked = readOnly && isSurfaceKind(item.kind)
+  const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
+  const hasTopMenuActions =
+    (terminal && (!readOnly || !!onMoveTerminalToBottom)) ||
+    !!mention ||
+    (!readOnly && item.shared) ||
+    item.preview
+  const hasCloseMenuActions =
+    !surfaceLocked || !!onCloseOthers || !!onCloseRight || !!onCloseAllTerminals
 
   return (
     <ContextMenu
-      disabled={editing}
+      disabled={editing || (!hasTopMenuActions && !hasCloseMenuActions)}
       // The input waits for the menu to close: an open context menu holds the focus.
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
@@ -1120,8 +1146,10 @@ function SurfaceTab({
           aria-selected={item.selected}
           title={item.title}
           onClick={onSelect}
-          onDoubleClick={() => (terminal ? setEditing(true) : keepDoc(panel, item.key))}
-          onAuxClick={(event) => event.button === 1 && onClose()}
+          onDoubleClick={() =>
+            terminal ? !readOnly && setEditing(true) : keepDoc(panel, item.key)
+          }
+          onAuxClick={(event) => !surfaceLocked && event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
         >
@@ -1156,7 +1184,7 @@ function SurfaceTab({
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : (
+        ) : !surfaceLocked ? (
           <button
             type="button"
             aria-label={closeLabel}
@@ -1175,29 +1203,33 @@ function SurfaceTab({
           >
             <PaneIcon icon={Cancel01Icon} size={12} />
           </button>
-        )}
+        ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
         {terminal && (
           <>
-            <ContextMenuItem
-              onClick={() => {
-                renameAfterMenu.current = true
-              }}
-            >
-              <PaneIcon icon={PencilEdit02Icon} size={16} />
-              {t('terminal:tab.rename')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => {
-                // Splitting sets a new terminal beside this one; unsplitting starts nothing.
-                if (!split) onSelect()
-                void toggleSplit(projectPath, panel)
-              }}
-            >
-              <PaneIcon icon={Layout2ColumnIcon} size={16} />
-              {split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
-            </ContextMenuItem>
+            {!readOnly && (
+              <>
+                <ContextMenuItem
+                  onClick={() => {
+                    renameAfterMenu.current = true
+                  }}
+                >
+                  <PaneIcon icon={PencilEdit02Icon} size={16} />
+                  {t('terminal:tab.rename')}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onClick={() => {
+                    // Splitting sets a new terminal beside this one; unsplitting starts nothing.
+                    if (!split) onSelect()
+                    void toggleSplit(projectPath, panel)
+                  }}
+                >
+                  <PaneIcon icon={Layout2ColumnIcon} size={16} />
+                  {split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
+                </ContextMenuItem>
+              </>
+            )}
             {onMoveTerminalToBottom && (
               <ContextMenuItem onClick={onMoveTerminalToBottom}>
                 <PaneIcon icon={LayoutBottomIcon} size={16} />
@@ -1220,7 +1252,7 @@ function SurfaceTab({
             {t('shell:surfaces.reference')}
           </ContextMenuItem>
         )}
-        {item.shared && (
+        {!readOnly && item.shared && (
           <ContextMenuItem
             onClick={() => {
               const sessionId = terminal?.sessionId ?? panelSession(panel)
@@ -1242,19 +1274,25 @@ function SurfaceTab({
             {t('shell:surfaces.keep')}
           </ContextMenuItem>
         )}
-        {(terminal || mention || item.shared || item.preview) && <ContextMenuSeparator />}
-        <ContextMenuItem onClick={onClose}>
-          <PaneIcon icon={Cancel01Icon} size={16} />
-          {item.kind === 'devices' ? closeLabel : t('common:actions.close')}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!onCloseOthers} onClick={() => onCloseOthers?.()}>
-          <PaneIcon icon={CancelCircleIcon} size={16} />
-          {t('shell:surfaces.closeOthers')}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!onCloseRight} onClick={() => onCloseRight?.()}>
-          <PaneIcon icon={ArrowRight01Icon} size={16} />
-          {t('shell:surfaces.closeRight')}
-        </ContextMenuItem>
+        {hasTopMenuActions && hasCloseMenuActions && <ContextMenuSeparator />}
+        {!surfaceLocked && (
+          <ContextMenuItem onClick={onClose}>
+            <PaneIcon icon={Cancel01Icon} size={16} />
+            {item.kind === 'devices' ? closeLabel : t('common:actions.close')}
+          </ContextMenuItem>
+        )}
+        {(onCloseOthers || !surfaceLocked) && (
+          <ContextMenuItem disabled={!onCloseOthers} onClick={() => onCloseOthers?.()}>
+            <PaneIcon icon={CancelCircleIcon} size={16} />
+            {t('shell:surfaces.closeOthers')}
+          </ContextMenuItem>
+        )}
+        {(onCloseRight || !surfaceLocked) && (
+          <ContextMenuItem disabled={!onCloseRight} onClick={() => onCloseRight?.()}>
+            <PaneIcon icon={ArrowRight01Icon} size={16} />
+            {t('shell:surfaces.closeRight')}
+          </ContextMenuItem>
+        )}
         {onCloseAllTerminals && (
           <ContextMenuItem onClick={onCloseAllTerminals}>
             <PaneIcon icon={CancelCircleIcon} size={16} />

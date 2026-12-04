@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { isBotWorkSession } from '@shared/bots'
 import { computerControl, type ComputerAct } from '@shared/computer-use'
 import type { ComputerUseView } from '@shared/thread'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
@@ -205,16 +206,17 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const icon = useAppIcon(view?.appPath ?? null)
   const app = view?.app ?? null
   const paused = view?.control === 'you'
+  const readOnly = isBotWorkSession(summary)
   const controlAgent = useControlAgent(summary?.agentId ?? null, hostId)
   const { t: tc } = useTranslation('control')
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
-    if (!sessionId) return
+    if (!sessionId || readOnly) return
     setShowError(null)
     host(method, { sessionId }).catch((error: unknown) => setShowError(errorMessage(error)))
   }
 
   const stop = () => {
-    if (!sessionId) return
+    if (!sessionId || readOnly) return
     setShowError(null)
     host('computer.stop', { sessionId }).catch((error: unknown) =>
       setShowError(errorMessage(error)),
@@ -312,20 +314,24 @@ export default function ComputerPane({ panel }: { panel: string }) {
                   <PaneIcon icon={LinkSquare02Icon} />
                 </PanelButton>
               )}
-              <PanelButton
-                label={paused ? tc('actions.handBack') : tc('actions.takeOver')}
-                pressed={paused}
-                onClick={() => control(paused ? 'computer.handBack' : 'computer.takeOver')}
-              >
-                <PaneIcon icon={Cursor02Icon} />
-              </PanelButton>
-              <PanelButton
-                label={t('computerBar.stopLabel')}
-                className="kp-tool--stop"
-                onClick={stop}
-              >
-                <PaneIcon icon={StopIcon} />
-              </PanelButton>
+              {!readOnly && (
+                <>
+                  <PanelButton
+                    label={paused ? tc('actions.handBack') : tc('actions.takeOver')}
+                    pressed={paused}
+                    onClick={() => control(paused ? 'computer.handBack' : 'computer.takeOver')}
+                  >
+                    <PaneIcon icon={Cursor02Icon} />
+                  </PanelButton>
+                  <PanelButton
+                    label={t('computerBar.stopLabel')}
+                    className="kp-tool--stop"
+                    onClick={stop}
+                  >
+                    <PaneIcon icon={StopIcon} />
+                  </PanelButton>
+                </>
+              )}
             </>
           ) : undefined
         }
@@ -369,6 +375,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
                   agent={controlAgent}
                   agentName={agent}
                   scope={tc('scope.app')}
+                  readOnly={readOnly}
                   onTakeOver={() => control('computer.takeOver')}
                   onHandBack={() => control('computer.handBack')}
                   onDone={() => {}}

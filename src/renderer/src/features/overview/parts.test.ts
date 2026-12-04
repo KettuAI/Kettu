@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { pickupState } from '@renderer/features/session/new-session/picker'
-import { sessionTree } from '@renderer/stores/sessions'
+import { needsYouTree, overviewTree, sessionTree } from '@renderer/stores/sessions'
 import {
   childSessionState,
   countByState,
@@ -335,5 +335,71 @@ describe('waiting_background and background tasks in overview (#2855, #3756)', (
       ['Wait for Codex result', 'waiting'],
       ['Review changes', 'todo'],
     ])
+  })
+})
+
+describe('Bot work sessions in Overview and Needs You deduplication (#3901)', () => {
+  it('includes bot_work in overviewTree, distinguishes Bot-handled vs escalated waiting state, and deduplicates needsYouTree', () => {
+    const botMain = sessionSummary('bot-main-1', {
+      origin: 'bot_main',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Dev' },
+      updatedAt: 500,
+    })
+    const handledWork = sessionSummary('work-handling', {
+      origin: 'bot_work',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      bot: { botId: 'bot-1', role: 'work', botName: 'Dev' },
+      updatedAt: 400,
+    })
+    const escalatedWork = sessionSummary('work-escalated', {
+      origin: 'bot_work',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      bot: { botId: 'bot-1', role: 'work', botName: 'Dev' },
+      updatedAt: 300,
+    })
+    const failedWork = sessionSummary('work-failed', {
+      origin: 'bot_work',
+      status: 'failed',
+      attention: 'error',
+      permissionCount: 0,
+      bot: { botId: 'bot-1', role: 'work', botName: 'Dev' },
+      updatedAt: 200,
+    })
+
+    const byId = {
+      [botMain.id]: botMain,
+      [handledWork.id]: handledWork,
+      [escalatedWork.id]: escalatedWork,
+      [failedWork.id]: failedWork,
+    }
+
+    // Sidebar sessionTree hides bot_work, while overviewTree includes them.
+    expect(sessionTree(byId, '/repo')).toHaveLength(0)
+    const ovNodes = overviewTree(byId)
+    expect(ovNodes.map((n) => n.summary.id).sort()).toEqual([
+      'work-escalated',
+      'work-failed',
+      'work-handling',
+    ])
+
+    // In Overview, non-escalated awaiting_permission bot_work stays 'running'; escalated shows 'you'.
+    const rows = overviewRows({}, ovNodes, new Set(['work-escalated']))
+    expect(rows.map((r) => [r.key, r.state])).toEqual([
+      ['session:work-escalated', 'you'],
+      ['session:work-handling', 'running'],
+      ['session:work-failed', 'stopped'],
+    ])
+
+    // Needs You shows bot_main for escalated work permissions (not duplicate bot_work rows),
+    // while still surfacing failed bot_work.
+    const needsIds = needsYouTree(byId).map((n) => n.summary.id)
+    expect(needsIds).toContain('bot-main-1')
+    expect(needsIds).toContain('work-failed')
+    expect(needsIds).not.toContain('work-handling')
+    expect(needsIds).not.toContain('work-escalated')
   })
 })

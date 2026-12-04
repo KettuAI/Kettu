@@ -252,3 +252,75 @@ describe('sessionMenuGroups regenerateTitle item (#3827)', () => {
     )
   })
 })
+
+describe('sessionMenuGroups read-only Bot work sessions (#3901)', () => {
+  it('offers only read-only inspection actions and stop while running for bot_work sessions', () => {
+    const idleWork = { ...BASE_SUMMARY, origin: 'bot_work' as const, status: 'ready' as const }
+    const runningWork = { ...BASE_SUMMARY, origin: 'bot_work' as const, status: 'running' as const }
+    const failedWork = { ...BASE_SUMMARY, origin: 'bot_work' as const, status: 'failed' as const }
+
+    const forbidden = [
+      'rename',
+      'regenerateTitle',
+      'pin',
+      'unread',
+      'retry',
+      'fork',
+      'forkSame',
+      'newSubSession',
+      'openTerminal',
+      'closeTerminals',
+      'removeWorktree',
+      'archive',
+      'delete',
+      'copyResume',
+    ]
+
+    for (const place of ['row', 'more'] as const) {
+      const idleItems = sessionMenuGroups(idleWork, {
+        ...BASE_CONTEXT,
+        place,
+        hasTerminals: true,
+        worktree: true,
+        removeWorktree: true,
+        leave: place === 'more',
+      }).flat()
+      for (const item of forbidden) expect(idleItems).not.toContain(item)
+      expect(idleItems).toContain('copySessionId')
+      expect(idleItems).toContain('exportConversation')
+      expect(idleItems).toContain('showInFolder')
+      expect(idleItems).not.toContain('stop')
+
+      const runningItems = sessionMenuGroups(runningWork, { ...BASE_CONTEXT, place }).flat()
+      expect(runningItems).toContain('stop')
+      expect(runningItems[0]).not.toBe('stop')
+
+      const failedItems = sessionMenuGroups(failedWork, { ...BASE_CONTEXT, place }).flat()
+      expect(failedItems).not.toContain('retry')
+    }
+  })
+
+  it('excludes bot_work sessions from pin, archive, and delete in multi-select menus', () => {
+    const groups = multiSessionMenuGroups([
+      {
+        status: 'running',
+        parentId: null,
+        origin: 'bot_work',
+        attention: 'none',
+        pinnedAt: null,
+      },
+      {
+        status: 'running',
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        pinnedAt: null,
+      },
+    ])
+    const flat = groups.flat()
+    expect(flat).not.toContain('pin')
+    expect(flat).not.toContain('archive')
+    expect(flat).not.toContain('delete')
+    expect(flat).toContain('stop')
+  })
+})

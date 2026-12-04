@@ -9,6 +9,7 @@ export function firstWaiting(sessionId: string): string | null {
     const entry = state.byId[id]
     const waiting =
       (entry?.kind === 'tool' && !!entry.permission) ||
+      (entry?.kind === 'bot_work_request' && !!entry.permission) ||
       (entry?.kind === 'browser_origin' && entry.decision === null) ||
       (entry?.kind === 'device_access' && entry.decision === null) ||
       (entry?.kind === 'surface_access' && entry.decision === null) ||

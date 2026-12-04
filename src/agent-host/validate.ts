@@ -1510,6 +1510,26 @@ function sessionId(o: Fields): string {
   return string(o, 'sessionId', ID_CHARS)
 }
 
+function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
+  const o = fields(params)
+  const base = { sessionId: sessionId(o), requestId: string(o, 'requestId', ID_CHARS) }
+  const given = [o.optionId, o.answers, o.values].filter((value) => value !== undefined)
+  if (given.length !== 1) throw invalidParams('Give one of optionId, answers and values')
+  if (o.note !== undefined && o.optionId === undefined) {
+    throw invalidParams('note goes only with optionId')
+  }
+  if (o.optionId !== undefined) {
+    return {
+      ...base,
+      optionId: string(o, 'optionId', ID_CHARS),
+      ...(o.note === undefined ? {} : { note: noteText(o.note) }),
+    }
+  }
+  return o.answers !== undefined
+    ? { ...base, answers: questionAnswers(o.answers) }
+    : { ...base, values: formValues(o.values) }
+}
+
 function optionalFlag(o: Fields, key: string): boolean | undefined {
   const value = o[key]
   if (value !== undefined && typeof value !== 'boolean')
@@ -3523,6 +3543,17 @@ export function createValidators(platform: Platform): Validators {
         ...(o.cascade !== undefined ? { cascade: o.cascade } : {}),
       }
     },
+    'sessions.toolArchive': (params) => {
+      const o = fields(params)
+      const subSessions = optionalFlag(o, 'subSessions')
+      return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
+    },
+    'sessions.toolRename': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), title: o.title === null ? null : string(o, 'title', 200) }
+    },
+    'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
+    'sessions.copyBotWork': session,
     'sessions.dispatchRemote': (params) => {
       const o = fields(params)
       const originSessionId = string(o, 'originSessionId', ID_CHARS)
@@ -3894,6 +3925,7 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'bots.detachSession': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'bots.copyAsMySession': (params) => ({ sessionId: sessionId(fields(params)) }),
     'bots.channelsList': none,
     'bots.channelConfigure': (params) => {
       const o = fields(params)
@@ -4156,25 +4188,7 @@ export function createValidators(platform: Platform): Validators {
         ...(unread === undefined ? {} : { unread }),
       }
     },
-    'permissions.respond': (params) => {
-      const o = fields(params)
-      const base = { sessionId: sessionId(o), requestId: string(o, 'requestId', ID_CHARS) }
-      const given = [o.optionId, o.answers, o.values].filter((value) => value !== undefined)
-      if (given.length !== 1) throw invalidParams('Give one of optionId, answers and values')
-      if (o.note !== undefined && o.optionId === undefined) {
-        throw invalidParams('note goes only with optionId')
-      }
-      if (o.optionId !== undefined) {
-        return {
-          ...base,
-          optionId: string(o, 'optionId', ID_CHARS),
-          ...(o.note === undefined ? {} : { note: noteText(o.note) }),
-        }
-      }
-      return o.answers !== undefined
-        ? { ...base, answers: questionAnswers(o.answers) }
-        : { ...base, values: formValues(o.values) }
-    },
+    'permissions.respond': (params) => permissionResponseParams(params),
     'git.status': watching,
     'git.repositories': project,
     'git.unwatch': watching,

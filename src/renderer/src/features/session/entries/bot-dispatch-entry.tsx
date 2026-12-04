@@ -5,11 +5,12 @@
 import { memo, useState } from 'react'
 import {
   ArrowRight01Icon,
-  Cancel01Icon,
   ComputerIcon,
+  Copy01Icon,
   GitBranchIcon,
   LaptopIcon,
   PlayIcon,
+  StopIcon,
   Tick02Icon,
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
@@ -18,12 +19,14 @@ import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { CopyWorkSessionDialog } from '@renderer/features/bots/copy-work-session-dialog'
 import { SourceKindBadge } from '@renderer/features/bots/source-kind-badge'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 
@@ -39,10 +42,14 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const animation = useEntryAnimation(sessionId, entryId)
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
-  const detachSession = useBotsStore((s) => s.detachSession)
+  const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
+  const namesHosts = useNamesHosts()
   const [busy, setBusy] = useState(false)
+  const [copyOpen, setCopyOpen] = useState(false)
 
   if (!entry) return null
+  const showHost = namesHosts || entry.targetHostId !== null
+  const botName = bot?.name ?? t('work.botFallback')
 
   const badgeTone =
     entry.status === 'waiting_user'
@@ -79,19 +86,6 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     }
   }
 
-  const handleDetach = async () => {
-    if (!entry.sessionId) return
-    setBusy(true)
-    try {
-      const ok = await detachSession(entry.sessionId)
-      if (ok) toast(t('work.detachedToast'), undefined, { tone: 'success' })
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <div
       data-entry-id={entry.id}
@@ -109,18 +103,22 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5 text-caption text-tertiary">
             <SourceKindBadge kind={entry.sourceKind} label={entry.sourceLabel ?? undefined} />
-            <span className="inline-flex items-center gap-1 font-medium text-secondary">
-              {entry.targetHostId === null ? (
-                <Glyph
-                  icon={entry.targetPlatform === 'darwin' ? LaptopIcon : ComputerIcon}
-                  size={12}
-                />
-              ) : (
-                <HostIcon platform={entry.targetPlatform} className="size-3" />
-              )}
-              {entry.targetHostName}
-            </span>
-            <span>/</span>
+            {showHost && (
+              <>
+                <span className="inline-flex items-center gap-1 font-medium text-secondary">
+                  {entry.targetHostId === null ? (
+                    <Glyph
+                      icon={entry.targetPlatform === 'darwin' ? LaptopIcon : ComputerIcon}
+                      size={12}
+                    />
+                  ) : (
+                    <HostIcon platform={entry.targetPlatform} className="size-3" />
+                  )}
+                  {entry.targetHostName}
+                </span>
+                <span>/</span>
+              </>
+            )}
             <span className="font-medium text-primary">{entry.projectName}</span>
             <span>·</span>
             <span>
@@ -191,15 +189,16 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             <Glyph icon={ArrowRight01Icon} size={12} />
           </Button>
         )}
-        {entry.sessionId && entry.targetHostId === null && (
+        {entry.sessionId && (
           <Button
             type="button"
             variant="ghost"
             size="xs"
             disabled={busy}
-            onClick={() => void handleDetach()}
+            onClick={() => setCopyOpen(true)}
           >
-            {t('work.detachSession')}
+            <Glyph icon={Copy01Icon} size={12} />
+            {t('work.copyAsMySession')}
           </Button>
         )}
         {(entry.status === 'waiting_host' || entry.status === 'failed') && (
@@ -216,7 +215,8 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
         )}
         {(entry.status === 'waiting_host' ||
           entry.status === 'queued' ||
-          entry.status === 'running') && (
+          entry.status === 'running' ||
+          entry.status === 'waiting_user') && (
           <Button
             type="button"
             variant="ghost"
@@ -224,11 +224,21 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             disabled={busy}
             onClick={() => void handleCancel()}
           >
-            <Glyph icon={Cancel01Icon} size={12} />
-            {t('work.cancel')}
+            <Glyph icon={StopIcon} size={12} />
+            {t('work.stop')}
           </Button>
         )}
       </div>
+      {entry.sessionId && (
+        <CopyWorkSessionDialog
+          open={copyOpen}
+          onOpenChange={setCopyOpen}
+          sessionId={entry.sessionId}
+          botId={entry.botId}
+          botName={botName}
+          projectName={entry.projectName}
+        />
+      )}
     </div>
   )
 })

@@ -94,8 +94,24 @@ export function childSessionState(node: SessionNode): Exclude<OverviewState, 're
   return null
 }
 
-function sessionState(node: SessionNode): OverviewState | null {
+function sessionState(
+  node: SessionNode,
+  escalatedWorkIds?: ReadonlySet<string>,
+): OverviewState | null {
   const { summary } = node
+  if (summary.origin === 'bot_work') {
+    if (escalatedWorkIds ? escalatedWorkIds.has(summary.id) : node.permissionCount > 0) return 'you'
+    if (summary.attention === 'error' || summary.status === 'failed') return 'stopped'
+    const starting =
+      summary.status === 'starting' ||
+      node.children.some((c) => !c.summary.archivedAt && c.summary.status === 'starting')
+    if (node.running || starting || node.permissionCount > 0) return 'running'
+    if (sessionBackground(node) !== null) return 'waiting'
+    const unread =
+      summary.attention === 'unread' ||
+      node.children.some((c) => !c.summary.archivedAt && c.summary.attention === 'unread')
+    return unread ? 'ready' : null
+  }
   if (node.permissionCount > 0) return 'you'
   if (summary.attention === 'error' || summary.status === 'failed') return 'stopped'
   const starting =
@@ -113,6 +129,7 @@ function sessionState(node: SessionNode): OverviewState | null {
 export function overviewRows(
   tasks: Record<string, TaskSummary>,
   sessions: readonly SessionNode[],
+  escalatedWorkIds?: ReadonlySet<string>,
 ): OverviewRow[] {
   const rows: OverviewRow[] = []
   for (const task of Object.values(tasks)) {
@@ -129,7 +146,7 @@ export function overviewRows(
     })
   }
   for (const node of sessions) {
-    const state = sessionState(node)
+    const state = sessionState(node, escalatedWorkIds)
     if (!state) continue
     rows.push({
       kind: 'session',

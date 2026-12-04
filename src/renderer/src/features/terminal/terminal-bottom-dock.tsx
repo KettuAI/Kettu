@@ -28,6 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { isBotWorkSession } from '@shared/bots'
 import type { SurfaceControl } from '@shared/control'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
@@ -298,6 +299,10 @@ function TerminalBottomHeader({
   dockRef: RefObject<HTMLDivElement | null>
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
+  const sessionId = panelSession(panel)
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const items = useTerminalTabItems(panel, projectPath)
   const split = useTerminalsStore((s) => !!s.split[panel])
   const [closing, setClosing] = useState<TerminalTabItem[]>([])
@@ -350,6 +355,10 @@ function TerminalBottomHeader({
     () =>
       onAppEvent((event) => {
         if (event.kind !== 'close-bottom-terminal-tab') return
+        if (readOnly) {
+          closeBottomTerminal(panel)
+          return
+        }
         const terminals = useTerminalsStore.getState()
         const right = terminals.split[panel] ?? null
         const focused = terminals.focusedSide[panel] === 'right' && right ? right : null
@@ -359,10 +368,11 @@ function TerminalBottomHeader({
         if (target) requestClose(target)
         else closeBottomTerminal(panel)
       }),
-    [items, requestClose, panel],
+    [items, readOnly, requestClose, panel],
   )
 
   const newTerminal = () => {
+    if (readOnly) return
     const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
     void createTerminal(projectPath, panel).finally(() => {
       window.clearTimeout(slow)
@@ -371,6 +381,7 @@ function TerminalBottomHeader({
   }
 
   const newTerminalInFolder = (option: TerminalFolderOption) => {
+    if (readOnly) return
     const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
     void openTerminalForFolder(option, projectPath, panel).finally(() => {
       window.clearTimeout(slow)
@@ -411,6 +422,7 @@ function TerminalBottomHeader({
                 item={item}
                 index={index}
                 split={split}
+                readOnly={readOnly}
                 onSelect={() => showTerminal(panel, item.id)}
                 onClose={() => requestClose(item)}
                 onCloseOthers={
@@ -440,19 +452,23 @@ function TerminalBottomHeader({
             )}
           </div>
         </DragDropProvider>
-        <PanelButton
-          label={t('terminal:panel.newTerminal')}
-          shortcut={formatShortcut('Ctrl+Shift+`')}
-          size="icon-xs"
-          onClick={newTerminal}
-        >
-          <PaneIcon icon={PlusSignIcon} size={14} />
-        </PanelButton>
-        <TerminalFolderPicker projectPath={projectPath} onPick={newTerminalInFolder} />
+        {!readOnly && (
+          <>
+            <PanelButton
+              label={t('terminal:panel.newTerminal')}
+              shortcut={formatShortcut('Ctrl+Shift+`')}
+              size="icon-xs"
+              onClick={newTerminal}
+            >
+              <PaneIcon icon={PlusSignIcon} size={14} />
+            </PanelButton>
+            <TerminalFolderPicker projectPath={projectPath} onPick={newTerminalInFolder} />
+          </>
+        )}
       </div>
       <div className="kp-head__tools app-region-no-drag">
         {tight && <DockCountMenu items={items} onSelect={(item) => showTerminal(panel, item.id)} />}
-        {items.length > 0 && (
+        {!readOnly && items.length > 0 && (
           <PanelButton
             label={split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
             pressed={split}
@@ -498,6 +514,7 @@ function BottomTerminalTab({
   item,
   index,
   split,
+  readOnly,
   onSelect,
   onClose,
   onCloseOthers,
@@ -509,6 +526,7 @@ function BottomTerminalTab({
   item: TerminalTabItem
   index: number
   split: boolean
+  readOnly: boolean
   onSelect: () => void
   onClose: () => void
   onCloseOthers: (() => void) | null
@@ -572,8 +590,8 @@ function BottomTerminalTab({
           aria-selected={item.selected}
           title={item.title}
           onClick={onSelect}
-          onDoubleClick={() => setEditing(true)}
-          onAuxClick={(event) => event.button === 1 && onClose()}
+          onDoubleClick={() => !readOnly && setEditing(true)}
+          onAuxClick={(event) => !readOnly && event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
         >
@@ -602,7 +620,7 @@ function BottomTerminalTab({
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : (
+        ) : !readOnly ? (
           <button
             type="button"
             aria-label={closeLabel}
@@ -621,71 +639,79 @@ function BottomTerminalTab({
           >
             <PaneIcon icon={Cancel01Icon} size={12} />
           </button>
-        )}
+        ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem
-          onClick={() => {
-            renameAfterMenu.current = true
-          }}
-        >
-          <PaneIcon icon={PencilEdit02Icon} size={16} />
-          {t('terminal:tab.rename')}
-        </ContextMenuItem>
-        <ContextMenuItem
-          onClick={() => {
-            if (!split) onSelect()
-            void toggleSplit(projectPath, panel)
-          }}
-        >
-          <PaneIcon icon={Layout2ColumnIcon} size={16} />
-          {split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
-        </ContextMenuItem>
+        {!readOnly && (
+          <>
+            <ContextMenuItem
+              onClick={() => {
+                renameAfterMenu.current = true
+              }}
+            >
+              <PaneIcon icon={PencilEdit02Icon} size={16} />
+              {t('terminal:tab.rename')}
+            </ContextMenuItem>
+            <ContextMenuItem
+              onClick={() => {
+                if (!split) onSelect()
+                void toggleSplit(projectPath, panel)
+              }}
+            >
+              <PaneIcon icon={Layout2ColumnIcon} size={16} />
+              {split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
+            </ContextMenuItem>
+          </>
+        )}
         <ContextMenuItem onClick={() => moveTerminalPlacement('side', panel)}>
           <PaneIcon icon={LayoutRightIcon} size={16} />
           {t('terminal:panel.moveToSide')}
         </ContextMenuItem>
-        <ContextMenuItem
-          onClick={() =>
-            emitAppEvent({
-              kind: 'mention-into-composer',
-              draft: panelSession(panel) ?? NEW_SESSION_DRAFT,
-              mention: surfaceMention('terminal', item.id),
-            })
-          }
-        >
-          <PaneIcon icon={MessageAdd01Icon} size={16} />
-          {t('shell:surfaces.reference')}
-        </ContextMenuItem>
-        {item.shared && (
-          <ContextMenuItem
-            onClick={() => {
-              const sessionId = item.terminal.sessionId ?? panelSession(panel)
-              if (!sessionId) return
-              void host('terminals.revokeAccess', { sessionId, terminalId: item.id })
-            }}
-          >
-            <PaneIcon icon={UnavailableIcon} size={16} />
-            {t('shell:surfaces.stopSharing', { agent: item.agent })}
-          </ContextMenuItem>
+        {!readOnly && (
+          <>
+            <ContextMenuItem
+              onClick={() =>
+                emitAppEvent({
+                  kind: 'mention-into-composer',
+                  draft: panelSession(panel) ?? NEW_SESSION_DRAFT,
+                  mention: surfaceMention('terminal', item.id),
+                })
+              }
+            >
+              <PaneIcon icon={MessageAdd01Icon} size={16} />
+              {t('shell:surfaces.reference')}
+            </ContextMenuItem>
+            {item.shared && (
+              <ContextMenuItem
+                onClick={() => {
+                  const sessionId = item.terminal.sessionId ?? panelSession(panel)
+                  if (!sessionId) return
+                  void host('terminals.revokeAccess', { sessionId, terminalId: item.id })
+                }}
+              >
+                <PaneIcon icon={UnavailableIcon} size={16} />
+                {t('shell:surfaces.stopSharing', { agent: item.agent })}
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={onClose}>
+              <PaneIcon icon={Cancel01Icon} size={16} />
+              {t('common:actions.close')}
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!onCloseOthers} onClick={() => onCloseOthers?.()}>
+              <PaneIcon icon={CancelCircleIcon} size={16} />
+              {t('shell:surfaces.closeOthers')}
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!onCloseRight} onClick={() => onCloseRight?.()}>
+              <PaneIcon icon={ArrowRight01Icon} size={16} />
+              {t('shell:surfaces.closeRight')}
+            </ContextMenuItem>
+            <ContextMenuItem onClick={onCloseAll}>
+              <PaneIcon icon={CancelCircleIcon} size={16} />
+              {t('terminal:tab.closeAll')}
+            </ContextMenuItem>
+          </>
         )}
-        <ContextMenuSeparator />
-        <ContextMenuItem onClick={onClose}>
-          <PaneIcon icon={Cancel01Icon} size={16} />
-          {t('common:actions.close')}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!onCloseOthers} onClick={() => onCloseOthers?.()}>
-          <PaneIcon icon={CancelCircleIcon} size={16} />
-          {t('shell:surfaces.closeOthers')}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!onCloseRight} onClick={() => onCloseRight?.()}>
-          <PaneIcon icon={ArrowRight01Icon} size={16} />
-          {t('shell:surfaces.closeRight')}
-        </ContextMenuItem>
-        <ContextMenuItem onClick={onCloseAll}>
-          <PaneIcon icon={CancelCircleIcon} size={16} />
-          {t('terminal:tab.closeAll')}
-        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   )

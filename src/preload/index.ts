@@ -371,7 +371,7 @@ const api: KettuApi = {
     appIcon: (path) => invoke('computer:app-icon', path),
   },
   browser: {
-    show: (id, agent) => invoke('browser:show', id, agent),
+    show: (id, agent, readOnly = false) => invoke('browser:show', id, agent, Boolean(readOnly)),
     hide: (id) => invoke('browser:hide', id),
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),

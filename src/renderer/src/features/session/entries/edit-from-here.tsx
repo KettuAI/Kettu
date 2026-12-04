@@ -36,7 +36,11 @@ export function useEditable(sessionId: string, entryId: string): boolean {
         ? {
             agentId: session.agentId,
             projectPath: session.projectPath,
-            ok: session.origin !== 'subagent' && !session.noRewind && session.status !== 'starting',
+            ok:
+              session.origin !== 'subagent' &&
+              session.origin !== 'bot_work' &&
+              !session.noRewind &&
+              session.status !== 'starting',
           }
         : null
     }),

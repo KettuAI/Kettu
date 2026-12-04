@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
+import { emitAppEvent } from '@renderer/app/events'
 import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
@@ -10,9 +11,10 @@ import { stepTitle, stepWord, workflowTitle } from '@renderer/features/tasks/mod
 import { basename } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openSession, openTask } from '@renderer/stores/view'
+import { openBot, openSession, openTask } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import {
   frontStep,
@@ -135,7 +137,24 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       outputs,
       since: read?.turnStartedAt ?? summary.updatedAt,
       read,
-      open: () => openSession(summary.id, summary.projectPath),
+      open: () => {
+        if (summary.origin === 'bot_work' && row.state === 'you' && summary.bot?.botId) {
+          const botId = summary.bot.botId
+          const botsState = useBotsStore.getState()
+          const bot = botsState.byId[botId]
+          const req = Object.values(botsState.requestsById).find((r) => r.sessionId === summary.id)
+          openBot(botId)
+          const mainId = bot?.mainSessionId ?? null
+          const cardEntryId = req?.escalatedEntryId ?? null
+          if (mainId && cardEntryId) {
+            requestAnimationFrame(() =>
+              emitAppEvent({ kind: 'reveal-entry', sessionId: mainId, entryId: cardEntryId }),
+            )
+          }
+          return
+        }
+        openSession(summary.id, summary.projectPath)
+      },
     }
   }, [row, view, read, namesHosts, hostName, t, tt, ts])
 }

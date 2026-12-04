@@ -3,6 +3,7 @@ import { ComputerTerminal01Icon, PlusSignIcon } from '@hugeicons/core-free-icons
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { isBotWorkSession } from '@shared/bots'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -11,6 +12,7 @@ import {
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { layoutStorage } from '@renderer/lib/storage'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   createTerminal,
   focusTerminalSide,
@@ -19,6 +21,7 @@ import {
   type TerminalSide,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { panelSession } from '@renderer/stores/view'
 import { TerminalFolderPicker } from './terminal-folder-menu'
 import { openTerminalForFolder } from './terminal-folders'
 import { OwnerBar, PasswordStrip, TerminalControl } from './terminal-owner'
@@ -34,6 +37,10 @@ const RIGHT = 'terminal-right'
  */
 export function TerminalPanel({ projectPath, panel }: { projectPath: string; panel: string }) {
   const { t } = useTranslation(['terminal', 'common'])
+  const sessionId = panelSession(panel)
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
   const list = useTerminalsStore(useShallow((s) => terminalsOf(s.byId, panel, s.order[panel])))
   const activeId = useTerminalsStore((s) => s.active[panel])
   const rightId = useTerminalsStore((s) => s.split[panel] ?? null)
@@ -56,7 +63,10 @@ export function TerminalPanel({ projectPath, panel }: { projectPath: string; pan
     await start()
     setCreating(false)
   }
-  const newTerminal = () => void starting(() => createTerminal(projectPath, panel))
+  const newTerminal = () => {
+    if (readOnly) return
+    void starting(() => createTerminal(projectPath, panel))
+  }
 
   return (
     <PaneBody data-terminal-panel="">
@@ -101,19 +111,21 @@ export function TerminalPanel({ projectPath, panel }: { projectPath: string; pan
               icon={<PaneIcon icon={ComputerTerminal01Icon} size={20} />}
               title={t('panel.empty')}
             >
-              <div className="inline-flex items-center gap-1">
-                <button type="button" className="kp-btn" onClick={newTerminal}>
-                  <PaneIcon icon={PlusSignIcon} size={13} />
-                  {t('panel.newTerminal')}
-                </button>
-                <TerminalFolderPicker
-                  projectPath={projectPath}
-                  variant="button"
-                  onPick={(option) =>
-                    void starting(() => openTerminalForFolder(option, projectPath, panel))
-                  }
-                />
-              </div>
+              {!readOnly && (
+                <div className="inline-flex items-center gap-1">
+                  <button type="button" className="kp-btn" onClick={newTerminal}>
+                    <PaneIcon icon={PlusSignIcon} size={13} />
+                    {t('panel.newTerminal')}
+                  </button>
+                  <TerminalFolderPicker
+                    projectPath={projectPath}
+                    variant="button"
+                    onPick={(option) =>
+                      void starting(() => openTerminalForFolder(option, projectPath, panel))
+                    }
+                  />
+                </div>
+              )}
             </PaneEmpty>
           )
         )}
@@ -139,7 +151,11 @@ function TerminalSideView({
 }) {
   const focus = side ? () => focusTerminalSide(panel, side) : undefined
   const box = useRef<HTMLDivElement>(null)
-  const strip = terminal.waiting === 'password' && !terminal.stale
+  const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? panelSession(panel)
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(terminalSessionId ? s.byId[terminalSessionId] : undefined),
+  )
+  const strip = !readOnly && terminal.waiting === 'password' && !terminal.stale
   // The box reaches the sheet's lower corners on its outer sides, unless the strip lies under it.
   const lower = (outer: boolean) => (outer && !strip ? SHEET_INSIDE_RADIUS : '0')
   const radius = `0 0 ${lower(side !== 'left')} ${lower(side !== 'right')}`

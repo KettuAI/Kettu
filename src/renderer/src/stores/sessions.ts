@@ -847,7 +847,12 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
     (s) => listedOrigin(s) || s.origin === 'bot_work' || s.origin === 'bot_main',
     (s) => !s.archivedAt,
   )
-    .filter((node) => node.permissionCount > 0 || node.summary.attention === 'error')
+    .filter((node) => {
+      // Bot work session permissions are handled by the Bot or escalated into its main chat, so
+      // only escalated main chats (and failed work sessions) surface in Needs you.
+      if (node.summary.origin === 'bot_work') return node.summary.attention === 'error'
+      return node.permissionCount > 0 || node.summary.attention === 'error'
+    })
     // The row stands for the whole tree, so it shows what its sub-sessions wait for as its own.
     .map((node) => ({
       ...node,
@@ -872,6 +877,23 @@ export function liveTree(byId: Record<string, SessionSummary>): readonly Session
       (s) => !s.archivedAt,
     )
     liveTrees.set(byId, tree)
+  }
+  return tree
+}
+
+const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
+
+/** Every non-archived user session and Bot work session on any host, for the Overview page. */
+export function overviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
+  let tree = overviewTrees.get(byId)
+  if (!tree) {
+    tree = buildTree(
+      byId,
+      Object.values(byId),
+      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => !s.archivedAt,
+    )
+    overviewTrees.set(byId, tree)
   }
   return tree
 }

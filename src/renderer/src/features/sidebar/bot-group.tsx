@@ -166,12 +166,21 @@ function BotRow({
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
-  const current = useViewStore(
-    (s) =>
-      !s.settings.open &&
-      ((s.main.kind === 'bot' && s.main.botId === bot.id) ||
-        (s.main.kind === 'bot-edit' && s.main.botId === bot.id)),
+  const activeSessionId = useViewStore((s) =>
+    !s.settings.open && s.main.kind === 'session' ? s.main.sessionId : null,
   )
+  const viewingOwnWork = useSessionsStore((s) => {
+    if (!activeSessionId) return false
+    const active = s.byId[activeSessionId]
+    return active?.origin === 'bot_work' && active.bot?.botId === bot.id
+  })
+  const current =
+    useViewStore(
+      (s) =>
+        !s.settings.open &&
+        ((s.main.kind === 'bot' && s.main.botId === bot.id) ||
+          (s.main.kind === 'bot-edit' && s.main.botId === bot.id)),
+    ) || viewingOwnWork
   const viewing = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )

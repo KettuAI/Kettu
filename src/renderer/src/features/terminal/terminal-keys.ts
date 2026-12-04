@@ -24,6 +24,7 @@ export interface TerminalKeyActions {
   isMac: boolean
   ctrlCopyPaste(): boolean
   holdsInput(): boolean
+  readOnly?(): boolean
   hasSelection(): boolean
   getSelection(): string
   clearSelection(): void
@@ -61,6 +62,84 @@ export function createTerminalKeyController(actions: TerminalKeyActions): Termin
 
   return {
     handleKey(event: TerminalKeyEvent): boolean {
+      const readOnly = actions.readOnly?.() ?? false
+      if (readOnly) {
+        const isModifier =
+          event.key === 'Shift' ||
+          event.key === 'Control' ||
+          event.key === 'Alt' ||
+          event.key === 'Meta' ||
+          event.key === 'CapsLock' ||
+          event.key === 'Fn'
+        if (isModifier) return true
+        if (event.type !== 'keydown') return true
+        const mod = actions.isMac
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey
+        if (
+          actions.openSearch &&
+          event.code === 'KeyF' &&
+          !event.altKey &&
+          (actions.isMac
+            ? event.metaKey && !event.ctrlKey && !event.shiftKey
+            : event.ctrlKey && event.shiftKey && !event.metaKey)
+        ) {
+          event.preventDefault()
+          actions.openSearch()
+          return false
+        }
+        if (
+          actions.jumpCommand &&
+          (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+          !event.altKey &&
+          (actions.isMac
+            ? event.metaKey && !event.ctrlKey && !event.shiftKey
+            : event.ctrlKey && event.shiftKey && !event.metaKey)
+        ) {
+          const direction = event.key === 'ArrowUp' ? 'prev' : 'next'
+          if (actions.jumpCommand(direction)) {
+            event.preventDefault()
+            return false
+          }
+        }
+        if (actions.isMac && event.metaKey && !event.ctrlKey && !event.altKey) {
+          if (event.code === 'KeyV') {
+            event.preventDefault()
+            if (!event.repeat) actions.notifyHeld()
+            return false
+          }
+          return false
+        }
+        if (
+          !actions.isMac &&
+          event.ctrlKey &&
+          event.shiftKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          event.code === 'KeyC'
+        ) {
+          event.preventDefault()
+          actions.copy()
+          return false
+        }
+        if (
+          !actions.isMac &&
+          actions.ctrlCopyPaste() &&
+          mod &&
+          !event.shiftKey &&
+          !event.altKey &&
+          event.code === 'KeyC' &&
+          actions.hasSelection() &&
+          actions.getSelection().length > 0
+        ) {
+          event.preventDefault()
+          actions.copy()
+          actions.clearSelection()
+          return false
+        }
+        if (!event.repeat) actions.notifyHeld()
+        return false
+      }
       if (actions.holdsInput() && !passesHeld(event, actions.isMac)) {
         if (event.type === 'keydown' && !event.repeat) actions.notifyHeld()
         return false
@@ -154,7 +233,7 @@ export function createTerminalKeyController(actions: TerminalKeyActions): Termin
     },
 
     handlePaste(event: TerminalPasteEvent): boolean {
-      if (actions.holdsInput()) {
+      if (actions.holdsInput() || actions.readOnly?.()) {
         event.preventDefault()
         event.stopImmediatePropagation()
         actions.notifyHeld()

@@ -84,6 +84,7 @@ export function DeviceScreen({
   sessionId,
   control,
   agentName,
+  readOnly = false,
   onHeld,
   onTakeOver,
 }: {
@@ -93,6 +94,8 @@ export function DeviceScreen({
   /** Who uses it in a turn now; null when no turn does. */
   control: ActiveControl | null
   agentName: string
+  /** Watch-only Bot work session: keep the live screen stream but block all input. */
+  readOnly?: boolean
   /** Input the turn held back, for the pill to bob. */
   onHeld: () => void
   onTakeOver: () => void
@@ -100,11 +103,12 @@ export function DeviceScreen({
   const { t } = useTranslation('devices')
   const { t: tc } = useTranslation('control')
   const holds = control?.kind === 'agent'
+  const blocksInput = holds || readOnly
   const bubble = useHeldBubble()
   const { clear: clearBubble } = bubble
   useEffect(() => {
-    if (!holds) clearBubble()
-  }, [holds, clearBubble])
+    if (!blocksInput) clearBubble()
+  }, [blocksInput, clearBubble])
   const [acts, setActs] = useState<{ count: number; at: ControlPoint | null }>({
     count: 0,
     at: null,
@@ -396,7 +400,7 @@ export function DeviceScreen({
     if (event.metaKey || event.ctrlKey) return
     if (KEY_CODES.has(event.code)) {
       event.preventDefault()
-      if (holds) {
+      if (blocksInput) {
         if (!event.repeat) held(null)
         return
       }
@@ -406,14 +410,14 @@ export function DeviceScreen({
 
   const onKeyUp = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey) return
-    if (KEY_CODES.has(event.code) && !holds)
+    if (KEY_CODES.has(event.code) && !blocksInput)
       send(id, sessionId, { type: 'key', phase: 'up', code: event.code }, inputFailed)
   }
 
   const flushText = (): void => {
     const element = field.current
     if (!element || !element.value) return
-    if (holds) held(null)
+    if (blocksInput) held(null)
     else send(id, sessionId, { type: 'text', text: element.value }, inputFailed)
     element.value = ''
   }
@@ -473,7 +477,7 @@ export function DeviceScreen({
           focused={focused}
           agent={agent}
           onButton={(name, phase) => {
-            if (!holds) send(id, sessionId, { type: 'frameButton', name, phase }, inputFailed)
+            if (!blocksInput) send(id, sessionId, { type: 'frameButton', name, phase }, inputFailed)
             else if (phase === 'down') held(null)
           }}
         >
@@ -486,7 +490,7 @@ export function DeviceScreen({
             onPointerDown={(event) => {
               // The mouse down that follows would move focus off the keyboard field.
               event.preventDefault()
-              if (holds) {
+              if (blocksInput) {
                 if (event.button === 0) held(inRoom(event))
                 return
               }
@@ -497,7 +501,7 @@ export function DeviceScreen({
               field.current?.focus()
             }}
             onPointerMove={(event) => {
-              if (pointer.current?.id === event.pointerId) touch(event, 'move')
+              if (!blocksInput && pointer.current?.id === event.pointerId) touch(event, 'move')
             }}
             onPointerUp={(event) => {
               if (pointer.current?.id !== event.pointerId) return
@@ -510,6 +514,7 @@ export function DeviceScreen({
               pointer.current = null
             }}
             onWheel={(event) => {
+              if (blocksInput) return
               const { x, y } = point(event)
               send(
                 id,
@@ -534,13 +539,14 @@ export function DeviceScreen({
         {taps.map((tap) => (
           <span key={tap.id} aria-hidden className="kp-tap" style={{ left: tap.x, top: tap.y }} />
         ))}
-        {holds && bubble.bubble && (
+        {blocksInput && bubble.bubble && (
           <HeldBubble
             key={bubble.bubble.id}
             at={bubble.bubble.at}
             agentName={agentName}
             scope={tc('scope.device')}
             leaving={bubble.bubble.leaving}
+            readOnly={readOnly}
             onTakeOver={onTakeOver}
             onDismiss={bubble.dismiss}
           />
@@ -567,7 +573,7 @@ export function DeviceScreen({
         onPaste={(event) => {
           event.preventDefault()
           const text = event.clipboardData.getData('text/plain')
-          if (text && holds) held(null)
+          if (text && blocksInput) held(null)
           else if (text) send(id, sessionId, { type: 'text', text }, inputFailed)
         }}
       />

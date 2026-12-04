@@ -285,6 +285,8 @@ interface Browser {
   abortThaw: (() => void) | null
   /** The session's agent, as the pane names it, for the overlay's pill. */
   agent: ControlAgent | null
+  /** True when this browser belongs to a read-only Bot work session. */
+  readOnly: boolean
   /** Reported frame of the docked DevTools body slot below the page, or null when closed/detached. */
   devtoolsBounds: BrowserBounds | null
 }
@@ -513,7 +515,7 @@ export class BrowserViews {
       zoom: () => deps.settings?.().appearance.zoom ?? 1,
       request: (sessionId, request) => {
         if (request.type === 'wheel') this.wheel(sessionId, request)
-        else deps.overlayRequest?.(sessionId, request)
+        else if (!this.isReadOnly(sessionId)) deps.overlayRequest?.(sessionId, request)
       },
       key: (sessionId, input) => this.appKey(sessionId, input),
     })
@@ -564,9 +566,14 @@ export class BrowserViews {
     return this.origins.flush()
   }
 
-  show(sessionId: string, agent: ControlAgent | null = null): void {
+  isReadOnly(sessionId: string): boolean {
+    return this.browsers.get(sessionId)?.readOnly === true
+  }
+
+  show(sessionId: string, agent: ControlAgent | null = null, readOnly = false): void {
     const browser = this.browser(sessionId)
     browser.agent = agent
+    browser.readOnly = readOnly
     for (const other of this.browsers.values()) {
       if (other !== browser && other.shown) {
         other.shown = false
@@ -1888,6 +1895,7 @@ export class BrowserViews {
         frozenStill: null,
         abortThaw: null,
         agent: null,
+        readOnly: false,
         devtoolsBounds: null,
       }
       this.browsers.set(sessionId, browser)
@@ -3489,6 +3497,7 @@ export class BrowserViews {
    * the agent does not have it; then they nudge its pill instead. True when they may act.
    */
   paneControl(sessionId: string): boolean {
+    if (this.isReadOnly(sessionId)) return false
     const tab = this.selected(sessionId)
     if (!tab || !this.holdsInput(tab)) return true
     this.held(tab, null)
@@ -3500,6 +3509,7 @@ export class BrowserViews {
     sessionId: string,
     request: Extract<ControlOverlayRequest, { type: 'take-over' | 'hand-back' | 'answer' }>,
   ): void {
+    if (this.isReadOnly(sessionId)) return
     this.deps.overlayRequest?.(sessionId, request)
   }
 
@@ -3519,10 +3529,11 @@ export class BrowserViews {
     this.overlay.lookChanged()
   }
 
-  /** Whether the user's clicks and keys on a tab are held back now: only the agent's, in turn. */
+  /** Whether the user's clicks and keys on a tab are held back now: only the agent's, in turn, or read-only Bot work sessions. */
   private holdsInput(tab: Tab): boolean {
-    if (this.browsers.get(tab.sessionId)?.strip.agent !== tab.id) return false
     if (this.deps.isInjecting?.(tab.id)) return false
+    if (this.isReadOnly(tab.sessionId)) return true
+    if (this.browsers.get(tab.sessionId)?.strip.agent !== tab.id) return false
     return this.deps.control?.(tab.sessionId).kind === 'agent'
   }
 
@@ -3635,8 +3646,9 @@ export class BrowserViews {
         control,
         agent: browser!.agent,
         scope: 'tab',
-        layout: control.kind === 'agent' ? 'full' : 'pill',
+        layout: browser!.readOnly || control.kind === 'agent' ? 'full' : 'pill',
         radius: at.radius,
+        ...(browser!.readOnly ? { readOnly: true } : {}),
       })
       return
     }
