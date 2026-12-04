@@ -1,6 +1,6 @@
 // Inline controls for Settings > Agents > Bots.
 
-import { useState, type KeyboardEvent } from 'react'
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -9,6 +9,7 @@ import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { closeSettings, openBot, openBotEditor, openMarketplace } from '@renderer/stores/view'
 import { ControlError, SetButton, SetInput, SettingSwitch } from './controls'
+import { BlockLine } from './rows'
 import { useApply } from './use-apply'
 
 const BOT_CONCURRENT_MIN = 1
@@ -26,52 +27,65 @@ function parseConcurrent(text: string): number | null {
     : null
 }
 
-/** Entry row inside Settings > Agents > Bots so users can create or open Bots even with 0 Bots in sidebar (D7). */
-export function BotManageRow() {
+/** Entry row inside Settings > Agents > Bots so users can create, open, or extend Bots even when none exist yet. */
+export function BotManageRow({ text }: { text: ReactNode }) {
   const { t } = useTranslation('bots')
   const { hostId } = useHostScope()
   const byId = useBotsStore((s) => s.byId)
   const bots = hostId === null ? sortedBots(byId) : []
 
-  if (hostId !== null) return null
+  if (hostId !== null) {
+    return (
+      <div className="k-bots-manage">
+        <BlockLine text={text} />
+      </div>
+    )
+  }
+
+  const quickBots = bots.slice(0, 3)
 
   return (
-    <div className="flex flex-wrap items-center justify-end gap-1.5">
-      {bots.slice(0, 3).map((bot) => (
+    <div className="k-bots-manage">
+      <BlockLine text={text}>
         <SetButton
-          key={bot.id}
-          size="sm"
           variant="secondary"
+          icon={<Icon icon={PlugSocketIcon} size={14} />}
           onClick={() => {
             closeSettings()
-            openBot(bot.id)
+            openMarketplace({ tab: 'plugins' })
           }}
         >
-          <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={16} />
-          <span>{bot.name}</span>
+          {t('channels.managePlugins')}
         </SetButton>
-      ))}
-      <SetButton
-        size="sm"
-        variant="secondary"
-        icon={<Icon icon={PlugSocketIcon} size={13} />}
-        onClick={() => {
-          closeSettings()
-          openMarketplace({ tab: 'plugins' })
-        }}
-      >
-        {t('channels.managePlugins')}
-      </SetButton>
-      <SetButton
-        size="sm"
-        icon={<Icon icon={Add01Icon} size={13} />}
-        onClick={() => {
-          closeSettings()
-          openBotEditor(null)
-        }}
-      >
-        {t('newBot')}
-      </SetButton>
+        <SetButton
+          icon={<Icon icon={Add01Icon} size={14} />}
+          onClick={() => {
+            closeSettings()
+            openBotEditor(null)
+          }}
+        >
+          {t('newBot')}
+        </SetButton>
+      </BlockLine>
+      {quickBots.length > 0 && (
+        <div className="k-bots-manage__list">
+          {quickBots.map((bot) => (
+            <SetButton
+              key={bot.id}
+              size="sm"
+              variant="secondary"
+              className="k-bots-manage__bot"
+              icon={<BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
+              onClick={() => {
+                closeSettings()
+                openBot(bot.id)
+              }}
+            >
+              {bot.name}
+            </SetButton>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
