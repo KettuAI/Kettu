@@ -18,6 +18,7 @@ import {
   GLYPH_CANVAS,
   glyphSvg,
   PLAIN_APP_ICONS,
+  trayGlyphSvg,
 } from './fox.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
@@ -266,21 +267,19 @@ async function main() {
     writeFileSync(join(appIconsDir, `${variant}.ico`), ico(variantPngs))
   }
 
-  // The tray's images, read by src/main/tray.ts: the macOS menu bar's template images, shaded for a
-  // dark and a light ground, and the glyph in black and in white for Windows (.ico, filling the
-  // square) and Linux (PNG, padded on a 20 pt canvas). The icon is the same in every state.
+  // The tray's images, read by src/main/tray.ts, all from one map: the macOS menu bar's template
+  // image, and the glyph in black and in white for Windows (.ico, filling the square) and Linux
+  // (PNG, padded on a 20 pt canvas). The icon is the same in every state.
   const tray = join(root, 'resources', 'tray')
   rmSync(tray, { recursive: true, force: true })
   mkdirSync(tray, { recursive: true })
-  for (const ground of ['dark', 'light']) {
-    for (const [scale, suffix] of [
-      [1, ''],
-      [2, '@2x'],
-    ]) {
-      const size = GLYPH_CANVAS * scale
-      const png = await render(glyphSvg('menubar', { size, ground }), size, size)
-      writeFileSync(join(tray, `tray-menubar-on-${ground}${suffix}.png`), png)
-    }
+  for (const [scale, suffix] of [
+    [1, ''],
+    [2, '@2x'],
+  ]) {
+    const size = GLYPH_CANVAS * scale
+    const png = await render(trayGlyphSvg('menubar', { size }), size, size)
+    writeFileSync(join(tray, `tray-menubar${suffix}.png`), png)
   }
   for (const [name, color] of [
     ['black', '#000'],
@@ -289,7 +288,7 @@ async function main() {
     const file = `tray-${name}`
     const sizes = []
     for (const size of [16, 20, 24, 32, 40, 48]) {
-      sizes.push({ size, data: await render(glyphSvg('tray', { size, color }), size, size) })
+      sizes.push({ size, data: await render(trayGlyphSvg('tray', { size, color }), size, size) })
     }
     writeFileSync(join(tray, `${file}.ico`), ico(sizes))
     for (const [size, suffix] of [
@@ -298,7 +297,7 @@ async function main() {
     ]) {
       writeFileSync(
         join(tray, `${file}${suffix}.png`),
-        await render(glyphSvg('linux-tray', { size, color }), size, size),
+        await render(trayGlyphSvg('linux-tray', { size, color }), size, size),
       )
     }
   }

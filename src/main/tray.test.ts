@@ -220,6 +220,18 @@ describe('KettuTray click and menu behavior', () => {
     expect(hidePanel).toHaveBeenCalledTimes(3)
     expect(nativeTray!.popUpContextMenu).toHaveBeenCalledTimes(3)
   })
+
+  it('shows one template image on macOS whatever the system appearance', () => {
+    for (const style of ['', 'Dark']) {
+      state.trays.length = 0
+      state.appleInterfaceStyle = style
+      const { deps } = makeDeps({ platform: 'darwin', togglePanel: vi.fn(() => true) })
+      new KettuTray(deps).start()
+      expect(state.trays[0]!.image.path).toMatch(/tray-menubar\.png$/)
+    }
+    // The menu bar's ink follows the wallpaper, so the appearance has nothing to switch.
+    expect(state.subscribeNotification).not.toHaveBeenCalled()
+  })
 })
 
 const WIN_PERSONALIZE_KEY =
