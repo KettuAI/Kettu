@@ -132,6 +132,7 @@ describe('host-scoped session settings and cross-host defaultAgent (#3028)', () 
       'general.agent-passwords',
       'general.light-model',
       'general.localize-upstream-titles',
+      'general.session-title-constraints',
       'general.thinking-translation-model',
     ]
     for (const id of movedIds) {

@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import type { AgentConnection } from './connection'
 import {
   expectsNonLatinScript,
+  formatSessionTitleConstraintsClause,
   listedTitle,
   localizeSessionTitle,
   localizeSessionTitleInstruction,
+  sanitizeSessionTitleConstraints,
   sessionTitleInstruction,
   shouldLocalizeUpstreamTitle,
   writeBranchSlug,
@@ -210,5 +213,77 @@ describe('shouldLocalizeUpstreamTitle & localizeSessionTitle (#3630)', () => {
     expect(prompt).toContain('PR #3486')
     expect(localizeSessionTitleInstruction('ja')).toContain('Japanese (BCP 47 tag ja)')
     expect(removeHidden).toHaveBeenCalledWith('hidden-1', expect.any(Function))
+  })
+})
+
+describe('custom session title naming constraints (#3815)', () => {
+  it('keeps default prompts byte-for-byte unchanged when constraints are blank or whitespace-only', () => {
+    const baseSession = sessionTitleInstruction('zh-CN')
+    const baseLocalize = localizeSessionTitleInstruction('zh-CN')
+    for (const empty of [undefined, '', '   ', '\n\t\r  ', '\u0000\u001b']) {
+      expect(sanitizeSessionTitleConstraints(empty)).toBe('')
+      expect(formatSessionTitleConstraintsClause(empty)).toBe('')
+      expect(sessionTitleInstruction('zh-CN', empty)).toBe(baseSession)
+      expect(localizeSessionTitleInstruction('zh-CN', empty)).toBe(baseLocalize)
+    }
+  })
+
+  it('appends sanitized custom constraints before the final JSON contract for both generation and localization', async () => {
+    const constraint = '始终使用简体中文，12 字以内，保留英文技术词'
+    const { runtime: titleRuntime, collect: titleCollect } = makeRuntime('{"0":"修复 React 超时"}')
+    const generated = await writeSessionTitle(titleRuntime, {
+      dir: '/tmp/reports',
+      model: { small: true, model: 'gpt-5' },
+      language: 'zh-CN',
+      constraints: constraint,
+      message: [{ type: 'text', text: 'Fix React fetch timeout on login' }],
+      log: vi.fn(),
+    })
+    expect(generated).toBe('修复 React 超时')
+    const titlePrompt = titleCollect.mock.calls[0]![1] as string
+    const constraintIdx = titlePrompt.indexOf(JSON.stringify(constraint))
+    const jsonRuleIdx = titlePrompt.indexOf(
+      'Answer with only a JSON object that maps each id to its title.',
+    )
+    expect(constraintIdx).toBeGreaterThan(-1)
+    expect(jsonRuleIdx).toBeGreaterThan(constraintIdx)
+
+    const { runtime: locRuntime, collect: locCollect } = makeRuntime('{"0":"排查端口隔离"}')
+    const localized = await localizeSessionTitle(locRuntime, {
+      dir: '/tmp/reports',
+      model: { small: false, model: 'gpt-5-mini', pinned: true },
+      title: 'Debug port isolation',
+      language: 'zh-CN',
+      constraints: constraint,
+      log: vi.fn(),
+    })
+    expect(localized).toBe('排查端口隔离')
+    const locPrompt = locCollect.mock.calls[0]![1] as string
+    const locConstraintIdx = locPrompt.indexOf(JSON.stringify(constraint))
+    const locJsonRuleIdx = locPrompt.indexOf(
+      'Answer with only a JSON object that maps each id to its localized title.',
+    )
+    expect(locConstraintIdx).toBeGreaterThan(-1)
+    expect(locJsonRuleIdx).toBeGreaterThan(locConstraintIdx)
+  })
+
+  it('sanitizes control characters, collapses line breaks, escapes quotes, and caps length on code-point boundaries', () => {
+    const raw = '  Always use "Chinese"\n\t\r\u0000\u001b12 chars max\u2028with \\tech\\ terms  '
+    const clean = sanitizeSessionTitleConstraints(raw)
+    expect(clean).toBe('Always use "Chinese" 12 chars max with \\tech\\ terms')
+    expect(clean).not.toMatch(/[\p{Cc}\u2028\u2029]/u)
+
+    const instruction = sessionTitleInstruction('en', raw)
+    expect(instruction).toContain(JSON.stringify(clean))
+    expect(
+      instruction.endsWith('Answer with only a JSON object that maps each id to its title.'),
+    ).toBe(true)
+
+    // Surrogate pairs (emoji, UTF-16 length 2) must not be split when capping at the max length.
+    const withTrailingEmoji = `${'a'.repeat(MAX_SESSION_TITLE_CONSTRAINTS_CHARS - 1)}🚀extra`
+    const capped = sanitizeSessionTitleConstraints(withTrailingEmoji)
+    expect(capped.length).toBeLessThanOrEqual(MAX_SESSION_TITLE_CONSTRAINTS_CHARS)
+    expect(capped).toBe('a'.repeat(MAX_SESSION_TITLE_CONSTRAINTS_CHARS - 1))
+    expect([...capped].every((ch) => !/[\uD800-\uDFFF]/.test(ch))).toBe(true)
   })
 })

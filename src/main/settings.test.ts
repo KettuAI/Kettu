@@ -449,6 +449,56 @@ describe('upstream English title localization setting (#3630)', () => {
   })
 })
 
+describe('custom session title naming constraints setting (#3815)', () => {
+  const sample = '始终使用简体中文，12 字以内，保留英文技术词'
+
+  it('defaults to empty, persists valid constraints, and rejects invalid values', async () => {
+    expect(DEFAULT_SETTINGS.general.sessionTitleConstraints).toBe('')
+    expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe('')
+
+    await save({ version: 1, general: { sessionTitleConstraints: sample } })
+    expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe(sample)
+
+    await save({ version: 1, general: { sessionTitleConstraints: '' } })
+    expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe('')
+
+    for (const bad of [
+      null,
+      42,
+      true,
+      {},
+      ' padded ',
+      'line 1\nline 2',
+      'tab\there',
+      'null\u0000byte',
+      'x'.repeat(501),
+    ]) {
+      await save({ version: 1, general: { sessionTitleConstraints: bad } })
+      expect((await SettingsStore.load(dir)).get().general.sessionTitleConstraints).toBe('')
+      expect(() => validateSettingsPatch({ general: { sessionTitleConstraints: bad } })).toThrow()
+    }
+  })
+
+  it('syncs as a host setting and falls back cleanly for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { sessionTitleConstraints: sample } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.sessionTitleConstraints).toBe(sample)
+    expect(splitSettingsPatch({ general: { sessionTitleConstraints: sample } })).toEqual({
+      host: { general: { sessionTitleConstraints: sample } },
+      client: null,
+    })
+    expect(hostSettings(next, 'zh-CN').sessionTitleConstraints).toBe(sample)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.sessionTitleConstraints).toBe(sample)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.sessionTitleConstraints).toBe(sample)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.sessionTitleConstraints
+    expect(withHostSettings(next, olderPart).general.sessionTitleConstraints).toBe('')
+  })
+})
+
 describe('workflow default step agent (#3466)', () => {
   const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5' } as const
   const pinnedAdded = {

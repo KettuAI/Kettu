@@ -5738,6 +5738,10 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-input--wide.ui-sg-input {
   width: 260px;
 }
+:is(.kettu-settings, .kettu-sd) .k-input--full.ui-sg-input {
+  width: 100%;
+  height: 32px;
+}
 :is(.kettu-settings, .kettu-sd) .ui-sg-danger {
   height: 28px;
   padding: 0 10px;
