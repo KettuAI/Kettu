@@ -5,6 +5,7 @@ import { contrastRatio, MIN_CONTRAST, parseColor, type Rgba, type ThemeMode } fr
 
 interface OfficialPalette {
   'bg-app': string
+  'bg-raised'?: string
   'text-primary': string
   'text-secondary': string
   'text-tertiary': string
@@ -15,12 +16,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   catppuccin: {
     light: {
       'bg-app': '#eff1f5',
+      'bg-raised': '#ffffff',
       'text-primary': '#4c4f69',
       'text-secondary': '#55576f',
       'text-tertiary': '#5e6177',
     },
     dark: {
       'bg-app': '#1e1e2e',
+      'bg-raised': '#313244',
       'text-primary': '#cdd6f4',
       'text-secondary': '#bac2de',
       'text-tertiary': '#a6adc8',
@@ -29,12 +32,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   gruvbox: {
     light: {
       'bg-app': '#fbf1c7',
+      'bg-raised': '#fff9e6',
       'text-primary': '#3c3836',
       'text-secondary': '#504945',
       'text-tertiary': '#665c54',
     },
     dark: {
       'bg-app': '#282828',
+      'bg-raised': '#3c3836',
       'text-primary': '#ebdbb2',
       'text-secondary': '#d5c4a1',
       'text-tertiary': '#bdae93',
@@ -43,12 +48,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   nord: {
     light: {
       'bg-app': '#eceff4',
+      'bg-raised': '#ffffff',
       'text-primary': '#2e3440',
       'text-secondary': '#3b4252',
       'text-tertiary': '#4c566a',
     },
     dark: {
       'bg-app': '#2e3440',
+      'bg-raised': '#3b4252',
       'text-primary': '#eceff4',
       'text-secondary': '#d8dee9',
       'text-tertiary': '#aaafba',
@@ -57,12 +64,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   paper: {
     light: {
       'bg-app': '#fdfcf9',
+      'bg-raised': '#ffffff',
       'text-primary': '#1c1b18',
       'text-secondary': '#55534c',
       'text-tertiary': '#68655d',
     },
     dark: {
       'bg-app': '#1c1b18',
+      'bg-raised': '#2c2b27',
       'text-primary': '#eceae3',
       'text-secondary': '#bab7ad',
       'text-tertiary': '#9a978f',
@@ -71,12 +80,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   'rose-pine': {
     light: {
       'bg-app': '#faf4ed',
+      'bg-raised': '#fffaf3',
       'text-primary': '#464261',
       'text-secondary': '#605c79',
       'text-tertiary': '#6a6683',
     },
     dark: {
       'bg-app': '#191724',
+      'bg-raised': '#26233a',
       'text-primary': '#e0def4',
       'text-secondary': '#9692b0',
       'text-tertiary': '#908caa',
@@ -85,12 +96,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   solarized: {
     light: {
       'bg-app': '#fdf6e3',
+      'bg-raised': '#fffcf2',
       'text-primary': '#4c6168',
       'text-secondary': '#657b83',
       'text-tertiary': '#657b83',
     },
     dark: {
       'bg-app': '#002b36',
+      'bg-raised': '#073642',
       'text-primary': '#98a6a6',
       'text-secondary': '#839496',
       'text-tertiary': '#839496',
@@ -99,12 +112,14 @@ const OFFICIAL_THEMES: Record<string, Record<ThemeMode, OfficialPalette>> = {
   'tokyo-night': {
     light: {
       'bg-app': '#e6e7ed',
+      'bg-raised': '#f6f7fa',
       'text-primary': '#343b58',
       'text-secondary': '#474e6e',
       'text-tertiary': '#505673',
     },
     dark: {
       'bg-app': '#1a1b26',
+      'bg-raised': '#292e42',
       'text-primary': '#c0caf5',
       'text-secondary': '#a9b1d6',
       'text-tertiary': '#9aa5ce',
@@ -154,22 +169,49 @@ function findRule(rules: CssRule[], selector: string, atRule: string | null = nu
   return rule
 }
 
-function resolveColor(expr: string, tokens: Map<string, string>, depth = 0): Rgba {
+function splitTopLevelArgs(args: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < args.length; i++) {
+    const ch = args[i]
+    if (ch === '(') depth++
+    else if (ch === ')') depth--
+    else if (ch === ',' && depth === 0) {
+      parts.push(args.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(args.slice(start).trim())
+  return parts
+}
+
+function resolveColor(
+  expr: string,
+  tokens: Map<string, string>,
+  mode: ThemeMode = 'light',
+  depth = 0,
+): Rgba {
   if (depth > 16) throw new Error(`Circular token reference: ${expr}`)
   const trimmed = normalize(expr)
+  if (trimmed.startsWith('light-dark(') && trimmed.endsWith(')')) {
+    const [lightArg, darkArg] = splitTopLevelArgs(trimmed.slice('light-dark('.length, -1))
+    if (!lightArg || !darkArg) throw new Error(`Invalid light-dark() expression: ${trimmed}`)
+    return resolveColor(mode === 'dark' ? darkArg : lightArg, tokens, mode, depth + 1)
+  }
   const varRef = /^var\((--[\w-]+)\)$/.exec(trimmed)
   if (varRef) {
     const next = tokens.get(varRef[1]!)
     if (!next) throw new Error(`Unresolved CSS custom property: ${varRef[1]}`)
-    return resolveColor(next, tokens, depth + 1)
+    return resolveColor(next, tokens, mode, depth + 1)
   }
   const mix = /^color-mix\(\s*in srgb\s*,\s*(.+?)\s+(\d+(?:\.\d+)?)%\s*,\s*(.+?)\s*\)$/.exec(
     trimmed,
   )
   if (mix) {
-    const first = resolveColor(mix[1]!, tokens, depth + 1)
+    const first = resolveColor(mix[1]!, tokens, mode, depth + 1)
     const weight = Number(mix[2]!) / 100
-    const second = resolveColor(mix[3]!, tokens, depth + 1)
+    const second = resolveColor(mix[3]!, tokens, mode, depth + 1)
     const blend = (a: number, b: number) => a * weight + b * (1 - weight)
     return {
       r: blend(first.r, second.r),
@@ -181,6 +223,22 @@ function resolveColor(expr: string, tokens: Map<string, string>, depth = 0): Rgb
   const parsed = parseColor(trimmed)
   if (!parsed) throw new Error(`Unsupported color value: ${trimmed}`)
   return parsed
+}
+
+function compositeOver(fg: Rgba, bg: Rgba): Rgba {
+  const a = fg.a
+  return {
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+    a: 1,
+  }
+}
+
+function luminance(c: Rgba): number {
+  const linear = (channel: number) =>
+    channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
 }
 
 function readStyle(name: string): string {
@@ -350,6 +408,150 @@ describe('serif Chinese font fallbacks in globals.css', () => {
       expect(families, `${name} should not fall back to Platform Chinese`).not.toContain(
         'Platform Chinese',
       )
+    }
+  })
+})
+
+describe('segmented control visibility and selection contrast across themes', () => {
+  const tokenRules = parseRules(readStyle('tokens.css'))
+  const affectRules = parseRules(readStyle('affect.css'))
+
+  const lightBase = findRule(tokenRules, ":root, [data-theme='light']").declarations
+  const darkBase = findRule(tokenRules, "[data-theme='dark']").declarations
+  const installedBlock = findRule(
+    tokenRules,
+    ':root[data-installed-theme], [data-installed-theme] [data-theme]',
+  ).declarations
+  const sharedRoles = findRule(tokenRules, ':root, [data-theme]').declarations
+  const builtinSegc = findRule(affectRules, '.ui-segc.ui-segc').declarations
+  const installedSegc = findRule(affectRules, '[data-installed-theme] .ui-segc').declarations
+  const traySegc = findRule(affectRules, ".ui-segc[data-variant='tray']").declarations
+  const hoverOpt = findRule(
+    affectRules,
+    '.ui-segc.ui-segc .ui-segc__opt:not([data-active]):not(:disabled):hover',
+    '@media (hover: hover)',
+  ).declarations
+
+  it('maps segmented control surfaces and text roles cleanly without clobbering dark tokens', () => {
+    // Mode-specific segment tokens must not be overwritten by the later shared `:root, [data-theme]` rule.
+    expect(sharedRoles.has('--segment-track')).toBe(false)
+    expect(sharedRoles.has('--segment-thumb')).toBe(false)
+    expect(sharedRoles.get('--segment-ring')).toBe('var(--segment-thumb-shadow)')
+
+    expect(builtinSegc.get('--ui-segc-track')).toBe('var(--segment-track)')
+    expect(builtinSegc.get('--ui-segc-card')).toBe('var(--segment-thumb)')
+    expect(builtinSegc.get('--ui-segc-card-shadow')).toBe('var(--segment-thumb-shadow)')
+    expect(builtinSegc.get('--ui-segc-ink')).toBe('var(--segment-text-active)')
+    expect(builtinSegc.get('--ui-segc-text')).toBe('var(--segment-text)')
+    expect(builtinSegc.get('--ui-segc-hover-text')).toBe('var(--segment-text-hover)')
+    expect(traySegc.get('box-shadow')).toContain('var(--segment-track-border)')
+    expect(hoverOpt.get('color')).toBe('var(--ui-segc-hover-text)')
+
+    expect(installedSegc.get('--ui-segc-track')).toBe('var(--segment-track)')
+    expect(installedSegc.get('--ui-segc-card')).toBe('var(--segment-thumb)')
+    expect(installedSegc.get('--ui-segc-card-shadow')).toBe('var(--segment-thumb-shadow)')
+  })
+
+  it('gives dark and light built-in segmented controls strong pill-vs-track and active-vs-inactive contrast', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const tokens = new Map<string, string>([
+        ...lightBase,
+        ...(mode === 'dark' ? darkBase : []),
+        ...sharedRoles,
+        ...builtinSegc,
+      ])
+
+      const thumb = resolveColor('var(--ui-segc-card)', tokens, mode)
+      const activeText = resolveColor('var(--ui-segc-ink)', tokens, mode)
+      const hoverText = resolveColor('var(--ui-segc-hover-text)', tokens, mode)
+      const inactiveText = resolveColor('var(--ui-segc-text)', tokens, mode)
+
+      for (const hostToken of ['--bg-app', '--shell-card', '--bg-surface'] as const) {
+        const host = resolveColor(`var(${hostToken})`, tokens, mode)
+        const track = compositeOver(resolveColor('var(--ui-segc-track)', tokens, mode), host)
+
+        // Track is always recessed darker than its host surface, and the active pill sits brighter than the track.
+        expect(luminance(track), `${mode} ${hostToken}: recessed track`).toBeLessThan(
+          luminance(host),
+        )
+        expect(
+          luminance(thumb),
+          `${mode} ${hostToken}: active pill lighter than track`,
+        ).toBeGreaterThan(luminance(track))
+
+        if (mode === 'dark') {
+          expect(
+            contrastRatio(thumb, track),
+            `dark ${hostToken}: clear pill-vs-track contrast`,
+          ).toBeGreaterThanOrEqual(1.55)
+          expect(
+            luminance(thumb),
+            `dark ${hostToken}: active pill raised above host surface`,
+          ).toBeGreaterThan(luminance(host))
+        }
+
+        // Both inactive and active option labels stay WCAG AA legible, with a clear step from inactive -> hover -> active.
+        const inactiveOnTrack = contrastRatio(inactiveText, track)
+        const hoverOnTrack = contrastRatio(hoverText, track)
+        const activeOnThumb = contrastRatio(activeText, thumb)
+
+        expect(inactiveOnTrack, `${mode} ${hostToken}: inactive text AA`).toBeGreaterThanOrEqual(
+          MIN_CONTRAST,
+        )
+        expect(activeOnThumb, `${mode} ${hostToken}: active text AA`).toBeGreaterThanOrEqual(
+          MIN_CONTRAST,
+        )
+        expect(
+          hoverOnTrack,
+          `${mode} ${hostToken}: hover text stronger than inactive`,
+        ).toBeGreaterThan(inactiveOnTrack)
+
+        const activeComposite = compositeOver(activeText, thumb)
+        const inactiveComposite = compositeOver(inactiveText, track)
+        if (mode === 'dark') {
+          expect(luminance(activeComposite)).toBeGreaterThan(luminance(inactiveComposite) * 2)
+        } else {
+          expect(luminance(activeComposite)).toBeLessThan(luminance(inactiveComposite) * 0.5)
+        }
+      }
+    }
+  })
+
+  it('keeps dark-mode segmented controls clearly separated across all official installed themes', () => {
+    for (const [themeName, variants] of Object.entries(OFFICIAL_THEMES)) {
+      const palette = variants.dark
+      const tokens = new Map<string, string>([
+        ...lightBase,
+        ...darkBase,
+        ...sharedRoles,
+        ...installedBlock,
+        ['--bg-app', palette['bg-app']],
+        ['--bg-raised', palette['bg-raised']!],
+        ['--text-primary', palette['text-primary']],
+        ['--text-secondary', palette['text-secondary']],
+        ['--text-tertiary', palette['text-tertiary']],
+        ...installedSegc,
+      ])
+
+      const host = resolveColor('var(--bg-app)', tokens, 'dark')
+      const track = compositeOver(resolveColor('var(--ui-segc-track)', tokens, 'dark'), host)
+      const thumb = resolveColor('var(--ui-segc-card)', tokens, 'dark')
+      const activeText = resolveColor('var(--ui-segc-ink)', tokens, 'dark')
+      const inactiveText = resolveColor('var(--ui-segc-text)', tokens, 'dark')
+
+      expect(luminance(track), `${themeName} dark: recessed track`).toBeLessThan(luminance(host))
+      expect(
+        contrastRatio(thumb, track),
+        `${themeName} dark: pill-vs-track separation`,
+      ).toBeGreaterThanOrEqual(1.35)
+      expect(
+        contrastRatio(activeText, thumb),
+        `${themeName} dark: active text AA on pill`,
+      ).toBeGreaterThanOrEqual(MIN_CONTRAST)
+      expect(
+        contrastRatio(inactiveText, track),
+        `${themeName} dark: inactive text AA on track`,
+      ).toBeGreaterThanOrEqual(MIN_CONTRAST)
     }
   })
 })

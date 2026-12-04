@@ -27,6 +27,20 @@
   --bg-selected: rgb(0 0 0 / 6%);
   /* A selected row and the chosen segment: lifted toward the reader, never darker. */
   --bg-raised: #ffffff;
+  /* Segmented controls: recessed track with a raised cap for the active option. */
+  --segment-track: rgb(0 0 0 / 5.5%);
+  --segment-track-border: rgb(0 0 0 / 6%);
+  --segment-thumb: #ffffff;
+  --segment-thumb-border: rgb(0 0 0 / 8%);
+  --segment-thumb-highlight: transparent;
+  --segment-thumb-shadow:
+    0 0 0 0.5px var(--segment-thumb-border), 0 1px 2px rgb(0 0 0 / 8%), 0 1px 1px rgb(0 0 0 / 5%);
+  --segment-text: rgb(0 0 0 / 60%);
+  --segment-text-hover: rgb(0 0 0 / 80%);
+  --segment-text-active: rgb(0 0 0 / 92%);
+  --segment-icon: rgb(0 0 0 / 48%);
+  --segment-wash: rgb(0 0 0 / 3.5%);
+  --segment-fill: rgb(0 0 0 / 7%);
 
   --border-default: rgb(0 0 0 / 10%);
   --border-subtle: rgb(0 0 0 / 6%);
@@ -849,6 +863,21 @@
     --bg-hover: rgb(255 255 255 / 6%);
     --bg-selected: rgb(255 255 255 / 8%);
     --bg-raised: #2a2a2d;
+    /* Segmented controls: recessed well with an elevated cap so selection reads clearly in dark. */
+    --segment-track: rgb(0 0 0 / 32%);
+    --segment-track-border: rgb(255 255 255 / 9%);
+    --segment-thumb: #3f3f45;
+    --segment-thumb-border: rgb(255 255 255 / 18%);
+    --segment-thumb-highlight: rgb(255 255 255 / 12%);
+    --segment-thumb-shadow:
+      inset 0 0 0 1px var(--segment-thumb-border), inset 0 1px 0 var(--segment-thumb-highlight),
+      0 1px 2px rgb(0 0 0 / 50%);
+    --segment-text: rgb(255 255 255 / 58%);
+    --segment-text-hover: rgb(255 255 255 / 84%);
+    --segment-text-active: rgb(255 255 255 / 96%);
+    --segment-icon: rgb(255 255 255 / 50%);
+    --segment-wash: rgb(255 255 255 / 7%);
+    --segment-fill: rgb(255 255 255 / 14%);
 
     --border-default: rgb(255 255 255 / 12%);
     --border-subtle: rgb(255 255 255 / 8%);
@@ -1349,6 +1378,21 @@
   --bg-hover: rgb(255 255 255 / 6%);
   --bg-selected: rgb(255 255 255 / 8%);
   --bg-raised: #2a2a2d;
+  /* Segmented controls: recessed well with an elevated cap so selection reads clearly in dark. */
+  --segment-track: rgb(0 0 0 / 32%);
+  --segment-track-border: rgb(255 255 255 / 9%);
+  --segment-thumb: #3f3f45;
+  --segment-thumb-border: rgb(255 255 255 / 18%);
+  --segment-thumb-highlight: rgb(255 255 255 / 12%);
+  --segment-thumb-shadow:
+    inset 0 0 0 1px var(--segment-thumb-border), inset 0 1px 0 var(--segment-thumb-highlight),
+    0 1px 2px rgb(0 0 0 / 50%);
+  --segment-text: rgb(255 255 255 / 58%);
+  --segment-text-hover: rgb(255 255 255 / 84%);
+  --segment-text-active: rgb(255 255 255 / 96%);
+  --segment-icon: rgb(255 255 255 / 50%);
+  --segment-wash: rgb(255 255 255 / 7%);
+  --segment-fill: rgb(255 255 255 / 14%);
 
   --border-default: rgb(255 255 255 / 12%);
   --border-subtle: rgb(255 255 255 / 8%);
@@ -1978,6 +2022,24 @@
   --composer-waiting: var(--attention);
   --composer-waiting-dot: var(--attention-dot);
   --composer-waiting-halo: var(--attention-halo);
+
+  --segment-track: light-dark(var(--bg-hover), rgb(0 0 0 / 32%));
+  --segment-track-border: var(--border-subtle);
+  --segment-thumb: light-dark(
+    var(--bg-raised),
+    color-mix(in srgb, var(--bg-raised) 95%, var(--text-primary))
+  );
+  --segment-thumb-border: light-dark(var(--border-default), var(--border-strong));
+  --segment-thumb-highlight: light-dark(transparent, rgb(255 255 255 / 10%));
+  --segment-thumb-shadow:
+    inset 0 0 0 1px var(--segment-thumb-border), inset 0 1px 0 var(--segment-thumb-highlight),
+    var(--elevation-card);
+  --segment-text: var(--text-secondary);
+  --segment-text-hover: var(--text-primary);
+  --segment-text-active: var(--text-primary);
+  --segment-icon: var(--icon-default);
+  --segment-wash: var(--bg-hover);
+  --segment-fill: var(--bg-selected);
 }
 
 /* Roles built from the tokens above. They sit on every theme scope, so a subtree with a theme of
@@ -2039,8 +2101,6 @@
 
   /* Neutral fills of controls. */
   --tile: var(--bg-subtle);
-  --segment-track: var(--bg-subtle);
-  --segment-thumb: var(--bg-surface);
   --pressed: var(--bg-selected);
   --pressed-hover: color-mix(in srgb, var(--bg-selected), var(--fill-ink) 5%);
   /* The edge of the queued card right behind the front one, halfway there. */
@@ -2211,7 +2271,7 @@
     0 0 0 var(--hairline) color-mix(in srgb, var(--danger) 28%, transparent), var(--elevation-card);
   /* A selected row and the chosen segment, raised from what they sit on. */
   --raised-ring: 0 0 0 var(--hairline) var(--sheet-line), var(--elevation-raised);
-  --segment-ring: var(--raised-ring);
+  --segment-ring: var(--segment-thumb-shadow);
   --thumb-shadow: var(--elevation-thumb);
   /* A sheet's ring, and a raised row's, a shade fainter than the subtle line. */
   --sheet-line: color-mix(in srgb, var(--border-subtle) 87.5%, transparent);

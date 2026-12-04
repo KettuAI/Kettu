@@ -10483,9 +10483,9 @@ button.kettu-ctx__part-row:focus-visible {
   color: var(--composer-ink);
 }
 
-/* The built-in theme's menus, palettes and segmented controls draw the text of their items in the
-   primary text, the sidebar rows' color, like the shell's own menus. An installed theme's rules
-   below come later and win. */
+/* The built-in theme's menus and palettes draw the text of their items in the primary text, the
+   sidebar rows' color, like the shell's own menus. An installed theme's rules below come later
+   and win. */
 .ui-cmc.ui-cmc {
   --ui-cmc-ink: var(--shell-text);
 }
@@ -10498,8 +10498,34 @@ button.kettu-ctx__part-row:focus-visible {
 .ui-fmc.ui-fmc {
   --ui-fmc-ink: var(--shell-text);
 }
+/* Segmented controls map their track, thumb and text roles to Kettu's segment tokens so active
+   selection and interactive hover states remain clearly distinguished in both light and dark. */
 .ui-segc.ui-segc {
-  --ui-segc-text: var(--shell-text);
+  --ui-segc-ink: var(--segment-text-active);
+  --ui-segc-text: var(--segment-text);
+  --ui-segc-hover-text: var(--segment-text-hover);
+  --ui-segc-wash: var(--segment-wash);
+  --ui-segc-fill: var(--segment-fill);
+  --ui-segc-track: var(--segment-track);
+  --ui-segc-card: var(--segment-thumb);
+  --ui-segc-card-shadow: var(--segment-thumb-shadow);
+}
+.ui-segc[data-variant='tray'] {
+  box-shadow: inset 0 0 0 1px var(--segment-track-border);
+}
+.ui-segc.ui-segc .ui-segc__icon {
+  color: var(--segment-icon);
+}
+.ui-segc.ui-segc .ui-segc__opt[data-active] .ui-segc__icon {
+  color: var(--ui-segc-ink);
+}
+@media (hover: hover) {
+  .ui-segc.ui-segc .ui-segc__opt:not([data-active]):not(:disabled):hover {
+    color: var(--ui-segc-hover-text);
+  }
+  .ui-segc.ui-segc .ui-segc__opt:not([data-active]):not(:disabled):hover .ui-segc__icon {
+    color: var(--ui-segc-hover-text);
+  }
 }
 
 /* themes: under an installed theme (data-installed-theme on <html>, see tokens.css), affectUI's
@@ -10831,15 +10857,15 @@ button.kettu-ctx__part-row:focus-visible {
   --ui-pmc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
 }
 [data-installed-theme] .ui-segc {
-  --ui-segc-ink: var(--text-primary);
-  --ui-segc-text: var(--text-secondary);
-  --ui-segc-hover-text: var(--text-primary);
+  --ui-segc-ink: var(--segment-text-active);
+  --ui-segc-text: var(--segment-text);
+  --ui-segc-hover-text: var(--segment-text-hover);
   --ui-segc-line: var(--border-subtle);
-  --ui-segc-wash: var(--bg-hover);
-  --ui-segc-fill: var(--bg-selected);
-  --ui-segc-track: var(--bg-hover);
-  --ui-segc-card: var(--bg-raised);
-  --ui-segc-card-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
+  --ui-segc-wash: var(--segment-wash);
+  --ui-segc-fill: var(--segment-fill);
+  --ui-segc-track: var(--segment-track);
+  --ui-segc-card: var(--segment-thumb);
+  --ui-segc-card-shadow: var(--segment-thumb-shadow);
   --ui-segc-accent: var(--control-on);
   --ui-segc-accent-soft: var(--control-on-tint);
   --ui-segc-focus: var(--focus-ring-color);
