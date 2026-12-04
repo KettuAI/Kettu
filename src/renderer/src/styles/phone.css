@@ -55,6 +55,10 @@
   :root .kettu-settings.ui-as[data-ending-style] {
     transform: translateY(24px);
   }
+  :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-starting-style],
+  :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-ending-style] {
+    transform: none;
+  }
   :root .kettu-settings .kettu-settings__nav {
     flex: 1;
     width: auto;
@@ -129,6 +133,12 @@
   }
   :root .kettu-settings .k-about {
     flex-wrap: wrap;
+  }
+}
+@media (max-width: 719px) and (prefers-reduced-motion: reduce) {
+  :root .kettu-settings.ui-as[data-starting-style],
+  :root .kettu-settings.ui-as[data-ending-style] {
+    transform: none;
   }
 }
 
