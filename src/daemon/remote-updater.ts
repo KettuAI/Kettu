@@ -247,7 +247,7 @@ export class DaemonUpdater implements AdminUpdates {
       return this.startRemoteDownload(who)
     }
 
-    const requestId = this.status.requestId ?? randomUUID()
+    const requestId = randomUUID()
     const token = ++this.downloadToken
     this.clearIdleWatch()
     this.setStatus({

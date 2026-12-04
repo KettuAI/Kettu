@@ -83,6 +83,12 @@ const log = createLogger('updater')
 // electron-updater's code for an installer whose publisher is not the running app's.
 const INVALID_PUBLISHER = 'ERR_UPDATER_INVALID_SIGNATURE'
 
+function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: number } {
+  return busy.terminals > 0
+    ? { sessions: busy.waitableSessions, terminals: busy.terminals }
+    : { sessions: busy.waitableSessions }
+}
+
 function errorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
 }
@@ -350,6 +356,12 @@ export class Updater {
   private waitTimer: ReturnType<typeof setTimeout> | null = null
   /** Counts each wait and each end of one, so a look an earlier wait started stops. */
   private waitRun = 0
+  /** True while an idle-wait polling loop (`restartWhenIdle`) is actively running. */
+  private waitingForIdle = false
+  /** Request id whose `whenIdle` confirmation transitioned synchronously before QuitFlow resumed. */
+  private pendingWhenIdleRequestId: string | null = null
+  /** Request id whose pre-handoff `whenIdle` transition was cancelled before QuitFlow resumed. */
+  private cancelledWhenIdleRequestId: string | null = null
   /** Looks in a row that found no session or terminal to wait for. */
   private idlePolls = 0
   /**
@@ -568,7 +580,16 @@ export class Updater {
       return this.status
     }
     if (this.confirmation) {
-      this.deps.respondUpdateConfirmation?.(this.confirmation.requestId, 'cancel', by)
+      const pending = this.confirmation
+      const answered =
+        this.deps.respondUpdateConfirmation?.(pending.requestId, 'cancel', by) ?? false
+      if (answered) {
+        this.handleUpdateCancelled({
+          requestId: pending.requestId,
+          by,
+          code: 'user_cancelled',
+        })
+      }
       return this.status
     }
     if (this.status.restartWhenIdle) {
@@ -622,15 +643,40 @@ export class Updater {
     if (!pending.choices.includes(action)) {
       throw new Error(`Action "${action}" is not allowed for this update confirmation`)
     }
-    if (action === 'now') {
-      // Keep the transition smooth (awaiting_confirmation -> accepted -> restarting) without flashing back to ready.
-      this.acceptedPhase = true
-    }
     const answered =
       this.deps.respondUpdateConfirmation?.(requestId, action, initiator.kind) ?? false
     if (!answered) {
-      this.acceptedPhase = false
       throw new Error('No matching pending update confirmation')
+    }
+    // Clear the consumed confirmation and reflect the post-confirmation transition synchronously
+    // so the RPC reply never returns a stale `awaiting_confirmation` snapshot for a handled request.
+    this.confirmation = null
+    if (action === 'now') {
+      // Keep the transition smooth (awaiting_confirmation -> accepted -> restarting) without flashing back to ready.
+      this.acceptedPhase = true
+      this.outcome = null
+      this.publish()
+    } else if (action === 'whenIdle') {
+      this.acceptedPhase = false
+      this.outcome = null
+      this.activeInitiator = pending.initiator
+      this.activeRequestId = pending.requestId
+      if (this.status.state.kind === 'ready') {
+        this.pendingWhenIdleRequestId = pending.requestId
+        this.cancelledWhenIdleRequestId = null
+        this.publish({
+          ...this.status,
+          restartWhenIdle: waitBusyOf(pending.busy),
+        })
+      } else {
+        this.publish()
+      }
+    } else {
+      this.handleUpdateCancelled({
+        requestId: pending.requestId,
+        by: initiator.kind,
+        code: 'user_cancelled',
+      })
     }
     return this.status
   }
@@ -639,7 +685,16 @@ export class Updater {
   revokeRemoteDevice(deviceId: string): void {
     const pending = this.confirmation
     if (pending && pending.initiator.kind === 'remote' && pending.initiator.deviceId === deviceId) {
-      this.deps.cancelPendingUpdateConfirmation?.(pending.requestId, 'permission_revoked')
+      const cancelled =
+        this.deps.cancelPendingUpdateConfirmation?.(pending.requestId, 'permission_revoked') ??
+        false
+      if (cancelled) {
+        this.handleUpdateCancelled({
+          requestId: pending.requestId,
+          by: 'host',
+          code: 'permission_revoked',
+        })
+      }
     }
   }
 
@@ -648,6 +703,7 @@ export class Updater {
     if (confirmation) {
       this.acceptedPhase = false
       this.outcome = null
+      this.pendingWhenIdleRequestId = null
       this.confirmation = confirmation
       this.activeRequestId = confirmation.requestId
       this.activeInitiator = confirmation.initiator
@@ -665,6 +721,19 @@ export class Updater {
     by: 'local' | 'remote' | 'host'
     code: UpdateOutcomeCode
   }): void {
+    const targetRequestId = info.requestId ?? this.activeRequestId
+    if (
+      !this.acceptedPhase &&
+      !this.confirmation &&
+      !this.hostConfirmation &&
+      !this.restartingPhase &&
+      this.outcome?.kind === 'cancelled' &&
+      this.outcome.code === info.code &&
+      this.outcome.by === info.by &&
+      this.outcome.requestId === targetRequestId
+    ) {
+      return
+    }
     this.acceptedPhase = false
     this.confirmation = null
     this.hostConfirmation = null
@@ -672,7 +741,7 @@ export class Updater {
     this.outcome = {
       kind: 'cancelled',
       code: info.code,
-      requestId: info.requestId ?? this.activeRequestId,
+      requestId: targetRequestId,
       by: info.by,
       at: Date.now(),
     }
@@ -786,21 +855,32 @@ export class Updater {
     initialBusy?: UpdateBusySummary,
   ): Promise<void> {
     if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
-    if (this.status.restartWhenIdle) return
+    if (requestId && this.cancelledWhenIdleRequestId === requestId) {
+      this.cancelledWhenIdleRequestId = null
+      return
+    }
+    if (this.waitingForIdle) return
     log.info('The restart to update waits for the running work to finish')
+    this.waitingForIdle = true
+    this.pendingWhenIdleRequestId = null
     this.acceptedPhase = false
     this.confirmation = null
     this.outcome = null
     if (initiator) this.activeInitiator = initiator
     if (requestId) this.activeRequestId = requestId
     if (initialBusy) {
-      this.publish({
-        ...this.status,
-        restartWhenIdle: {
-          sessions: initialBusy.waitableSessions,
-          terminals: initialBusy.terminals,
-        },
-      })
+      const nextWait = waitBusyOf(initialBusy)
+      const currentWait = this.status.restartWhenIdle
+      if (
+        this.status.phase !== 'waiting_for_idle' ||
+        currentWait?.sessions !== nextWait.sessions ||
+        (currentWait?.terminals ?? 0) !== (nextWait.terminals ?? 0)
+      ) {
+        this.publish({
+          ...this.status,
+          restartWhenIdle: nextWait,
+        })
+      }
     }
     const run = ++this.waitRun
     this.idlePolls = 0
@@ -827,6 +907,11 @@ export class Updater {
 
   private stopWaiting(publishNow = true): void {
     this.waitRun++
+    this.waitingForIdle = false
+    if (this.pendingWhenIdleRequestId) {
+      this.cancelledWhenIdleRequestId = this.pendingWhenIdleRequestId
+      this.pendingWhenIdleRequestId = null
+    }
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     this.idlePolls = 0
@@ -862,14 +947,17 @@ export class Updater {
     if (this.idlePolls >= IDLE_POLLS) {
       // Wait-for-idle restarts only once running work finishes, so it never schedules post-update resume.
       const initiator = this.activeInitiator
-      const requestId = this.activeRequestId ?? undefined
+      const requestId = randomUUID()
       const started =
         initiator?.kind === 'remote'
           ? this.deps.requestRestart(true, false, { initiator, requestId })
           : this.deps.requestRestart(true, false)
       if (started) {
         log.info('The running work finished: restarting to update')
-        this.acceptedPhase = true
+        if (!this.confirmation) {
+          this.activeRequestId = requestId
+          this.acceptedPhase = true
+        }
         this.stopWaiting(false)
         this.publish()
         return

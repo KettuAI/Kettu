@@ -950,4 +950,120 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(h.shutDown).not.toHaveBeenCalled()
     expect(mockState.quit).not.toHaveBeenCalled()
   })
+
+  it('synchronously reflects consumed confirmation on updates.confirm and updates.cancel without returning stale awaiting_confirmation (#4008)', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = createHarness({ sessions: [BUSY_SESSION], terminals: [] })
+      await makeUpdateReady(h.updater)
+
+      // 1. Confirming `whenIdle` synchronously returns `waiting_for_idle` with confirmation cleared,
+      //    and rejects an immediate synchronous replay with `conflict`.
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req1 = h.updater.getStatus().confirmation!.requestId
+
+      const waitResp = await h.admin.answer(DEVICE_A, 'updates.confirm', {
+        requestId: req1,
+        action: 'whenIdle',
+      })
+      expect('result' in waitResp).toBe(true)
+      const waitStatus = (waitResp as { result: UpdateStatus }).result
+      expect(waitStatus.phase).toBe('waiting_for_idle')
+      expect(waitStatus.confirmation).toBeNull()
+      expect(waitStatus.restartWhenIdle).toEqual({ sessions: 1 })
+      expect(h.updater.getStatus().confirmation).toBeNull()
+
+      const immediateReplay = await h.admin.answer(DEVICE_A, 'updates.confirm', {
+        requestId: req1,
+        action: 'now',
+      })
+      expect(immediateReplay).toEqual({
+        error: { code: 'conflict', message: expect.any(String) },
+      })
+
+      // QuitFlow's microtask handoff still starts idle polling and restarts once idle.
+      await flushMicrotasks()
+      expect(h.updater.getStatus().phase).toBe('waiting_for_idle')
+
+      // Cancel while waiting, then verify `whenIdle` cancelled synchronously before QuitFlow resumes
+      // does not re-enter waiting once QuitFlow's microtask runs.
+      await h.admin.answer(DEVICE_A, 'updates.cancel', undefined)
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req2 = h.updater.getStatus().confirmation!.requestId
+      const syncWait = h.updater.confirm(req2, 'whenIdle', {
+        kind: 'remote',
+        deviceId: DEVICE_A,
+        deviceName: 'iPhone A',
+      })
+      expect(syncWait.phase).toBe('waiting_for_idle')
+      expect(syncWait.confirmation).toBeNull()
+      const syncCancelWait = h.updater.cancel('remote')
+      expect(syncCancelWait.phase).toBe('cancelled')
+      expect(syncCancelWait.restartWhenIdle).toBeNull()
+      await flushMicrotasks()
+      expect(h.updater.getStatus().phase).toBe('cancelled')
+      expect(h.updater.getStatus().restartWhenIdle).toBeNull()
+
+      // 2. Confirming `cancel` synchronously returns `cancelled` with confirmation cleared.
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req3 = h.updater.getStatus().confirmation!.requestId
+      const cancelResp = await h.admin.answer(DEVICE_A, 'updates.confirm', {
+        requestId: req3,
+        action: 'cancel',
+      })
+      expect('result' in cancelResp).toBe(true)
+      const cancelStatus = (cancelResp as { result: UpdateStatus }).result
+      expect(cancelStatus.phase).toBe('cancelled')
+      expect(cancelStatus.confirmation).toBeNull()
+      expect(cancelStatus.outcome).toMatchObject({
+        kind: 'cancelled',
+        code: 'user_cancelled',
+        requestId: req3,
+        by: 'remote',
+      })
+      const cancelledEventsBeforeFlush = h
+        .updateEvents()
+        .filter((s) => s.phase === 'cancelled' && s.outcome?.requestId === req3).length
+      await flushMicrotasks()
+      const cancelledEventsAfterFlush = h
+        .updateEvents()
+        .filter((s) => s.phase === 'cancelled' && s.outcome?.requestId === req3).length
+      expect(cancelledEventsAfterFlush).toBe(cancelledEventsBeforeFlush)
+
+      // 3. `updates.cancel` during `awaiting_confirmation` also clears confirmation synchronously.
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req4 = h.updater.getStatus().confirmation!.requestId
+      const directCancelResp = await h.admin.answer(DEVICE_A, 'updates.cancel', undefined)
+      expect('result' in directCancelResp).toBe(true)
+      const directCancelStatus = (directCancelResp as { result: UpdateStatus }).result
+      expect(directCancelStatus.phase).toBe('cancelled')
+      expect(directCancelStatus.confirmation).toBeNull()
+      expect(directCancelStatus.outcome?.requestId).toBe(req4)
+      await flushMicrotasks()
+
+      // 4. Confirming `now` synchronously returns `accepted` with confirmation cleared, then restarts.
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req5 = h.updater.getStatus().confirmation!.requestId
+      const nowResp = await h.admin.answer(DEVICE_A, 'updates.confirm', {
+        requestId: req5,
+        action: 'now',
+      })
+      expect('result' in nowResp).toBe(true)
+      const nowStatus = (nowResp as { result: UpdateStatus }).result
+      expect(nowStatus.phase).toBe('accepted')
+      expect(nowStatus.confirmation).toBeNull()
+      expect(h.updater.getStatus().confirmation).toBeNull()
+
+      await flushMicrotasks()
+      expect(h.shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
