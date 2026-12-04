@@ -9,6 +9,7 @@ import { DATA_ENV, logPath } from './paths'
 
 export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
 export const SYSTEMD_UNIT = 'kettu.service'
+const DEFAULT_LINGER_DIR = '/var/lib/systemd/linger'
 
 // launchd kills an agent 5 s after SIGTERM unless told otherwise; the daemon may take 6 s for a
 // host to stop and 2 s more to kill it, then lets the control socket go.
@@ -114,6 +115,8 @@ export interface ServiceDeps {
   dir?: string
   /** Base folder for Linux runtime directories (/run/user by default), for tests. */
   runtimeRoot?: string
+  /** Base folder for systemd linger marker files (/var/lib/systemd/linger by default), for tests. */
+  lingerDir?: string
 }
 
 export class ServiceError extends Error {
@@ -279,6 +282,14 @@ async function readOptionalFile(file: string): Promise<string | null> {
   }
 }
 
+async function isFile(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isFile()
+  } catch {
+    return false
+  }
+}
+
 async function isDirectory(target: string): Promise<boolean> {
   try {
     return (await stat(target)).isDirectory()
@@ -335,8 +346,28 @@ const BUS_CONNECT_ERROR =
 
 function systemdUserName(deps: ServiceDeps): string | null {
   const candidate = deps.username?.trim() || deps.env.USER?.trim() || deps.env.LOGNAME?.trim()
-  if (!candidate || candidate.startsWith('-') || /[\s@/]/.test(candidate)) return null
+  if (
+    !candidate ||
+    candidate === '.' ||
+    candidate === '..' ||
+    candidate.startsWith('-') ||
+    /[\s@/\\]/.test(candidate)
+  ) {
+    return null
+  }
   return candidate
+}
+
+async function isLingerEnabled(deps: ServiceDeps, username: string): Promise<boolean> {
+  const status = await deps.run('loginctl', ['show-user', username, '-p', 'Linger', '--value'])
+  if (status.code === 0) {
+    const value = status.stdout.trim().toLowerCase()
+    if (value === 'yes') return true
+    if (value === 'no') return false
+  }
+  // Fall back to systemd-logind's linger marker file when `loginctl show-user` cannot answer
+  // (for example, from a non-systemd cgroup or an older loginctl without --value).
+  return isFile(path.join(deps.lingerDir ?? DEFAULT_LINGER_DIR, username))
 }
 
 function isBusConnectionError(result: CommandResult): boolean {
@@ -489,17 +520,24 @@ export async function installService(
     throw error
   }
   // Without linger, systemd stops the user's services when their last session ends.
-  const linger = await deps.run('loginctl', ['enable-linger'])
-  const user = deps.username?.trim() || deps.env.USER || deps.env.LOGNAME || '$USER'
+  const username = systemdUserName(deps)
+  if (username && (await isLingerEnabled(deps, username))) {
+    return { file, log: null, warning: null }
+  }
+  // Pass the username explicitly so loginctl resolves the UID via NSS instead of requiring
+  // the caller's process to belong to a systemd-logind session cgroup (e.g. WSL2 terminals).
+  const lingerArgs = username ? ['enable-linger', username] : ['enable-linger']
+  const linger = await deps.run('loginctl', lingerArgs)
+  const userLabel = username ?? '$USER'
   return {
     file,
     log: null,
     warning:
       linger.code === 0
         ? null
-        : `${failure('loginctl enable-linger', linger).message}\n` +
+        : `${failure(`loginctl ${lingerArgs.join(' ')}`, linger).message}\n` +
           'The service stops when you log out until linger is on: ' +
-          `sudo loginctl enable-linger ${user}`,
+          `sudo loginctl enable-linger ${userLabel}`,
   }
 }
 
