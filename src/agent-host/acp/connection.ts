@@ -93,6 +93,7 @@ import {
   antigravityTierMultiple,
   antigravityTierSignIn,
 } from '../vendor-usage/antigravity'
+import { AcpMetrics } from './acp-metrics'
 import {
   GOOSE_SESSION_UPDATE,
   KNOWN_UPDATES,
@@ -673,8 +674,10 @@ export class AcpConnection implements AgentConnection {
   private readonly subagentParents = new Map<string, string>()
   /** Sub-agents opened again whose replay Kettu already shows. */
   private readonly muted = new Set<string>()
-  /** agy 会话的单步请求计时器，结合 transcript.jsonl 输出 TPS 与最近一次请求统计。 */
+  /** Per-step timing and transcript metrics reader for Antigravity (agy) sessions. */
   private readonly agyMetrics: AgyMetrics | null = null
+  /** Generic stream timing and token metrics tracker for all non-agy ACP harnesses. */
+  private readonly acpMetrics: AcpMetrics | null = null
   /** Detects when agy finished replying and is idle waiting on background work. */
   private agyWait: AgyBackgroundWait | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
@@ -914,6 +917,11 @@ export class AcpConnection implements AgentConnection {
         if (!ctx.method.startsWith('$/')) hooks.ignored(null, `notification ${ctx.method}`)
       })
     this.connection = app.connect(this.tap(transport.stream))
+    if (!this.agy) {
+      this.acpMetrics = new AcpMetrics({
+        target: (id) => this.targets.get(id),
+      })
+    }
     if (this.agy) {
       this.agyMetrics = new AgyMetrics(
         hooks.agyStepReader ?? agyStepReader(hooks.home, (id) => this.agyAppDataDirOf(id)),
@@ -1416,6 +1424,20 @@ export class AcpConnection implements AgentConnection {
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
       this.agyMetrics?.onUpdate(sessionId, update, replaying)
+      if (!replaying && this.acpMetrics) {
+        if (
+          update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk'
+        ) {
+          this.acpMetrics.onOutput(sessionId)
+        } else if (
+          update.sessionUpdate === 'tool_call' ||
+          update.sessionUpdate === 'tool_call_update'
+        ) {
+          const done = update.status === 'completed' || update.status === 'failed'
+          this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+        }
+      }
       return
     }
     const collector = this.collectors.get(sessionId)
@@ -1452,6 +1474,7 @@ export class AcpConnection implements AgentConnection {
     const tokens = chunkTokens(update)
     if (!tokens) return
     this.chunkUsage.set(sessionId, addTokenTotals(this.chunkUsage.get(sessionId) ?? null, tokens))
+    this.acpMetrics?.onStepTokens(sessionId, tokens)
   }
 
   /** Adds a model call of a goose turn in flight, each message once, never a replayed one's. */
@@ -1467,7 +1490,10 @@ export class AcpConnection implements AgentConnection {
       turn.ids.add(call.messageId)
     }
     const tokens = mapTokenTotals(call.usage)
-    if (tokens) turn.tokens = addTokenTotals(turn.tokens, tokens)
+    if (tokens) {
+      turn.tokens = addTokenTotals(turn.tokens, tokens)
+      this.acpMetrics?.onStepTokens(sessionId, tokens)
+    }
     this.gooseCalls.set(sessionId, turn)
   }
 
@@ -1516,6 +1542,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
     this.agyMetrics?.forget(sessionId)
+    this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agyWindows.delete(sessionId)
@@ -1555,6 +1582,7 @@ export class AcpConnection implements AgentConnection {
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
     this.agyMetrics?.stop()
+    this.acpMetrics?.stop()
     this.agyWait?.stop()
     this.ompWait?.stop()
     this.agyWindows.clear()
@@ -2197,6 +2225,7 @@ export class AcpConnection implements AgentConnection {
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
     this.agyMetrics?.forget(sessionId)
+    this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
@@ -2289,6 +2318,7 @@ export class AcpConnection implements AgentConnection {
     }
     try {
       await this.agyMetrics?.preparePrompt(sessionId)
+      this.acpMetrics?.onPromptStart(sessionId)
       for (;;) {
         let attempt: ChainAnswer
         try {
@@ -2457,6 +2487,7 @@ export class AcpConnection implements AgentConnection {
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
+    this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
     if (this.agy && result.stopReason === 'end_turn' && compactsAgy(this.version)) {
       if (ranCompact) this.showCompaction(sessionId)

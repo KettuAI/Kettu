@@ -45,13 +45,14 @@ interface Line {
   } | null
 }
 
-const wrote = (value: unknown): boolean =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0
+const tokenCount = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
 
 /**
- * The lifetime of what one transcript line's message wrote to the cache, the shorter one if it
- * wrote both, since the prefix after the shorter one's breakpoint is lost with it. Null for any
- * other line: one that wrote nothing, a subagent's, or one that does not parse.
+ * The lifetime of what one transcript line's message wrote to the cache. When a request writes
+ * both 5-minute and 1-hour breakpoints, the majority share determines the effective lifetime so
+ * a tiny 5m tail write does not mask a large 1h prefix cache. Null for any other line: one that
+ * wrote nothing, a subagent's, or one that does not parse.
  */
 export function cacheTtlOfLine(json: string): number | null {
   if (!json.includes(NEEDLE)) return null
@@ -64,9 +65,10 @@ export function cacheTtlOfLine(json: string): number | null {
   if (line?.type !== 'assistant' || line.isSidechain === true) return null
   const split = line.message?.usage?.cache_creation
   if (typeof split !== 'object' || split === null) return null
-  if (wrote(split.ephemeral_5m_input_tokens)) return 5 * MINUTE
-  if (wrote(split.ephemeral_1h_input_tokens)) return 60 * MINUTE
-  return null
+  const tokens5m = tokenCount(split.ephemeral_5m_input_tokens)
+  const tokens1h = tokenCount(split.ephemeral_1h_input_tokens)
+  if (tokens5m === 0 && tokens1h === 0) return null
+  return tokens1h > tokens5m ? 60 * MINUTE : 5 * MINUTE
 }
 
 function ttlOf(line: Buffer): number | null {

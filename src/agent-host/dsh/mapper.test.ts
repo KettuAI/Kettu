@@ -346,6 +346,12 @@ describe('dsh mapper', () => {
     )
     expect(thread.session.usage?.used).toBe(1542)
     expect(thread.session.usage?.pending).toBeUndefined()
+    expect(thread.session.lastRequest).toMatchObject({
+      input: 1200,
+      cacheRead: 300,
+      cacheWrite: null,
+      output: 42,
+    })
     expect(effects.some((effect) => effect.kind === 'request')).toBe(true)
 
     const countBefore = effects.length

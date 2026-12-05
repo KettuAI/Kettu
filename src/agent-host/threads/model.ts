@@ -6,6 +6,7 @@ import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import type { OutputSpeed, SpeedReading, SpeedSample, SpeedTotals } from '@shared/output-speed'
+import type { TurnCacheStep, TurnCacheTotals } from '@shared/prompt-cache'
 import {
   stripLegacyBotContextFromEntry,
   type AgentId,
@@ -45,6 +46,8 @@ export type StoredSession = Pick<
   speed: OutputSpeed | null
   /** The latest completed main-thread request, preserved for cache hit rate and usage details. */
   lastRequest: LastRequest | null
+  /** Cumulative prompt cache totals for the latest turn, preserved across restarts. */
+  turnCache?: TurnCacheTotals | null
 }
 
 export const EMPTY_SESSION: StoredSession = {
@@ -57,6 +60,7 @@ export const EMPTY_SESSION: StoredSession = {
   sideChat: null,
   speed: null,
   lastRequest: null,
+  turnCache: null,
 }
 
 export function storedSession(
@@ -92,6 +96,7 @@ export function storedSession(
         : null,
     speed: view.speed ?? null,
     lastRequest,
+    turnCache: view.turnCache ?? null,
   }
 }
 
@@ -105,6 +110,7 @@ export function changesStored(changes: Partial<SessionView>): boolean {
     'subagent' in changes ||
     'sideChat' in changes ||
     'speed' in changes ||
+    'turnCache' in changes ||
     // An in-flight request (`output === null`) is not persisted until it finishes.
     ('lastRequest' in changes && changes.lastRequest?.output !== null) ||
     // A read that starts or fails keeps the breakdown it had.
@@ -200,6 +206,24 @@ const isCompletedLastRequest = (value: unknown): value is LastRequest =>
   isFiniteNonNeg(value.output) &&
   isNullableFiniteNonNeg(value.ms)
 
+const isTurnCacheStep = (value: unknown): value is TurnCacheStep =>
+  isRecord(value) &&
+  isFiniteNonNeg(value.at) &&
+  isFiniteNonNeg(value.input) &&
+  isFiniteNonNeg(value.cacheRead) &&
+  isNullableFiniteNonNeg(value.cacheWrite)
+
+const isTurnCacheTotals = (value: unknown): value is TurnCacheTotals =>
+  isRecord(value) &&
+  (value.since === null || (typeof value.since === 'number' && Number.isFinite(value.since))) &&
+  isFiniteNonNeg(value.at) &&
+  isFiniteNonNeg(value.input) &&
+  isFiniteNonNeg(value.cacheRead) &&
+  isNullableFiniteNonNeg(value.cacheWrite) &&
+  isFinitePos(value.requests) &&
+  Number.isSafeInteger(value.requests) &&
+  (value.lastStep === undefined || isTurnCacheStep(value.lastStep))
+
 export function parseStoredSession(value: unknown): StoredSession | null {
   if (
     !isRecord(value) ||
@@ -226,6 +250,7 @@ export function parseStoredSession(value: unknown): StoredSession | null {
     // Absent from sessions stored before metrics were kept; damaged or in-flight ones are dropped.
     speed: isOutputSpeed(value.speed) ? value.speed : null,
     lastRequest: isCompletedLastRequest(value.lastRequest) ? value.lastRequest : null,
+    turnCache: isTurnCacheTotals(value.turnCache) ? value.turnCache : null,
   }
 }
 

@@ -1332,6 +1332,7 @@ export function Composer({
               <CacheButton
                 cache={timed}
                 lastRequest={session.lastRequest}
+                turnCache={session.turnCache}
                 running={activeRunning}
                 used={session.usage?.used ?? 0}
               />

@@ -2,6 +2,8 @@ import { DashboardSpeed02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   SPEED_RECENT,
+  displaySpeed,
+  endToEndSpeed,
   tokensPerSecond,
   type OutputSpeed,
   type SpeedTotals,
@@ -11,15 +13,16 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { exactCount, measure } from '@renderer/lib/format'
 
 /**
- * How fast the model writes, on the composer's tray: the latest timed request's tokens a second,
- * marked approximate when it was timed from sending the request. It opens the latest readings, the
- * first token and the turn's and session's averages. Absent until a request is timed.
+ * How fast the model writes, on the composer's tray: weighted average for the current turn
+ * (falling back to the latest timed request), rendered compactly without verbose units so it stays
+ * visible even when the side pane narrows the composer. Clicking opens its dedicated speed popover.
  */
 export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
   const { t } = useTranslation('composer')
   if (!speed) return null
-  const rate = measure(tokensPerSecond(speed.last.tokens, speed.last.ms))
-  const approx = speed.last.approx
+  const shown = displaySpeed(speed)
+  const rate = measure(shown.rate)
+  const approx = shown.approx
   return (
     <Popover>
       <PopoverTrigger
@@ -31,9 +34,11 @@ export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
           />
         }
       >
-        <Glyph icon={DashboardSpeed02Icon} size={14} />
-        <span className="tabular">
-          {t(approx ? 'usage.speed.rateApprox' : 'usage.speed.rate', { rate })}
+        <Glyph icon={DashboardSpeed02Icon} size={13} className="kettu-tray-speed__icon" />
+        <span className="tabular kettu-tray-speed__value">
+          {approx && <span className="kettu-tray-speed__approx">~</span>}
+          <span>{rate}</span>
+          <span className="kettu-tray-speed__unit">/s</span>
         </span>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
@@ -45,28 +50,38 @@ export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
 
 function SpeedPart({ speed }: { speed: OutputSpeed }) {
   const { t } = useTranslation('composer')
-  const { last, recent } = speed
-  const peak = Math.max(...recent.map((reading) => reading.rate))
+  const { last, recent, turn } = speed
+  const shown = displaySpeed(speed)
+  const lastRate = tokensPerSecond(last.tokens, last.ms)
+  const e2eRate = endToEndSpeed(last)
+  const peak = Math.max(1, ...recent.map((reading) => reading.rate))
   const average = (totals: SpeedTotals) =>
     t(totals.approx > 0 ? 'usage.speed.averageApprox' : 'usage.speed.average', {
       rate: measure(tokensPerSecond(totals.tokens, totals.ms)),
       count: totals.requests,
     })
+  const showLastRow = shown.scope === 'turn' && turn.requests > 1
   return (
     <div className="kettu-cache kettu-speed">
       <b>{t('usage.speed.title')}</b>
       <span className="kettu-speed__big tabular">
         <strong>
-          {last.approx && t('usage.speed.about')}
-          {measure(tokensPerSecond(last.tokens, last.ms))}
+          {shown.approx && t('usage.speed.about')}
+          {measure(shown.rate)}
         </strong>{' '}
         {t('usage.speed.unit')}
       </span>
       <span className="kettu-cache__line tabular">
-        {t(last.approx ? 'usage.speed.lastRequestSent' : 'usage.speed.lastRequest', {
-          tokens: exactCount(last.tokens),
-          seconds: measure(last.ms / 1000),
-        })}
+        {showLastRow
+          ? t(shown.approx ? 'usage.speed.turnSummaryApprox' : 'usage.speed.turnSummary', {
+              tokens: exactCount(turn.tokens),
+              seconds: measure(turn.ms / 1000),
+              count: turn.requests,
+            })
+          : t(last.approx ? 'usage.speed.lastRequestSent' : 'usage.speed.lastRequest', {
+              tokens: exactCount(last.tokens),
+              seconds: measure(last.ms / 1000),
+            })}
       </span>
       <span
         className="kettu-speed__bars"
@@ -90,6 +105,22 @@ function SpeedPart({ speed }: { speed: OutputSpeed }) {
           <>
             <dt>{t('usage.speed.firstToken')}</dt>
             <dd>{t('usage.speed.seconds', { seconds: measure(last.firstTokenMs / 1000) })}</dd>
+          </>
+        )}
+        {e2eRate !== null && (
+          <>
+            <dt>{t('usage.speed.endToEnd')}</dt>
+            <dd>{t('usage.speed.rate', { rate: measure(e2eRate) })}</dd>
+          </>
+        )}
+        {showLastRow && (
+          <>
+            <dt>{t('usage.speed.latestStep')}</dt>
+            <dd>
+              {t(last.approx ? 'usage.speed.rateApprox' : 'usage.speed.rate', {
+                rate: measure(lastRate),
+              })}
+            </dd>
           </>
         )}
         <dt>{t('usage.speed.turn')}</dt>
