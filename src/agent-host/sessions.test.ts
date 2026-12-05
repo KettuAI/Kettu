@@ -13534,3 +13534,142 @@ describe('listImportable cwd filtering (#4047) and Pi outside JSONL replay (#409
     }
   })
 })
+
+describe('worktree teardown releases closed shared-process sessions and supports EBUSY retry (#4066)', () => {
+  it('会话关闭后再移除工作树时定向补发 closeSession 释放共享后台句柄，EBUSY 失败后保持可重试并最终清理完成', async () => {
+    const repo = path.join(dir, 'repo-worktree-ebusy')
+    const wtPath = path.join(dir, 'repo-worktree-ebusy-worktrees', 'feat-cleanup')
+    await mkdir(repo, { recursive: true })
+    await mkdir(wtPath, { recursive: true })
+
+    const closedIds: string[] = []
+    let seq = 0
+    const conn = {
+      newSession: async () => ({ sessionId: `codex-thread-${++seq}`, config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async (id: string) => {
+        closedIds.push(id)
+      },
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Codex',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    let removeCalls = 0
+    const inspection = {
+      exists: true,
+      branchExists: true,
+      head: 'a'.repeat(40),
+      uncommitted: 0,
+      unpushed: 0,
+      merged: true,
+    }
+    const worktrees = {
+      create: async () => ({
+        path: wtPath,
+        branch: 'kettu/feat-cleanup',
+        base: 'main',
+        baseOid: 'a'.repeat(40),
+      }),
+      prepare: async (
+        _projectPath: string,
+        _worktree: unknown,
+        onState?: (next: { state: 'ready' }) => void,
+      ) => {
+        onState?.({ state: 'ready' })
+        return { state: 'ready' }
+      },
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: false,
+      }),
+      inspect: async () => inspection,
+      remove: async () => {
+        removeCalls += 1
+        if (removeCalls === 1) {
+          const err = new Error(
+            `EBUSY: resource busy or locked, rmdir '${wtPath}'`,
+          ) as NodeJS.ErrnoException
+          err.code = 'EBUSY'
+          throw err
+        }
+        return { branchDeleted: true }
+      },
+      stop: () => {},
+    }
+
+    const { sessions } = manager({}, { agents, worktrees: worktrees as never })
+    try {
+      // 同时存在另一个普通项目的活跃会话，验证不会被误关。
+      const otherSession = await sessions.create({ agentId: 'codex', projectPath: repo })
+      await sessions.open(otherSession.id)
+
+      const wtSession = await sessions.create({
+        agentId: 'codex',
+        projectPath: repo,
+        worktree: { base: 'main' },
+      })
+      await sessions.open(wtSession.id)
+      // 先发送一轮并归档/关闭工作树会话（使其脱离 this.live）。
+      await sessions.prompt(wtSession.id, [{ type: 'text', text: 'hello' }])
+      await sessions.archive(wtSession.id)
+      const countAfterArchive = closedIds.length
+
+      // 第一次移除工作树：应向已关闭的 wtSession 定向补发 closeSession；即使遇到 EBUSY 也不标记 removed。
+      await expect(sessions.removeWorktree(wtSession.id, 'delete', inspection)).rejects.toThrow(
+        /EBUSY/,
+      )
+      expect(closedIds.slice(countAfterArchive)).toEqual(['codex-thread-2'])
+      expect(sessions.summary(wtSession.id).worktree?.state).toBe('ready')
+      // 其他项目会话仍保持活跃，未被误关。
+      expect(closedIds).not.toContain('codex-thread-1')
+
+      // 第二次重试移除工作树：再次定向补发 closeSession 并顺利完成清理。
+      const finalSummary = await sessions.removeWorktree(wtSession.id, 'delete', inspection)
+      expect(closedIds.slice(countAfterArchive)).toEqual(['codex-thread-2', 'codex-thread-2'])
+      expect(finalSummary.worktree?.state).toBe('gone')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+})

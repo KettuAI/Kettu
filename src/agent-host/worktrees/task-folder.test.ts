@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -13,6 +23,7 @@ import { WorktreeManager } from './manager'
 import {
   computeTaskFolderLayout,
   lowestCommonAncestor,
+  removeContainerSafely,
   resolveAddedRepositoryPath,
   selectWorktreeRepositories,
 } from './task-folder'
@@ -645,5 +656,55 @@ describe('multi-repository task-folder worktrees', () => {
       isWorktreeFolderAllowed(taskRecord, '/work/ws-worktrees/app-feat-evil/app', 'darwin'),
     ).toBe(false)
     expect(isWorktreeFolderAllowed(taskRecord, '/etc', 'darwin')).toBe(false)
+  })
+
+  it('removeContainerSafely 遇到短暂 EBUSY 时按退避重试并在保留外部符号链接目标前提下删除容器 (#4066)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kettu-container-retry-'))
+    const outside = path.join(root, 'outside-secret.txt')
+    const container = path.join(root, 'task-container')
+    await writeFile(outside, 'must-keep', 'utf8')
+    await mkdir(container, { recursive: true })
+    await writeFile(path.join(container, 'inside.txt'), 'temp', 'utf8')
+    await symlink(outside, path.join(container, 'shared-link.txt'))
+
+    let attempts = 0
+    await removeContainerSafely(container, process.platform as Platform, {
+      retryDelaysMs: [1, 1, 1],
+      removeDir: async (target) => {
+        attempts += 1
+        if (attempts < 3) {
+          const err = new Error(
+            `EBUSY: resource busy or locked, rmdir '${target}'`,
+          ) as NodeJS.ErrnoException
+          err.code = 'EBUSY'
+          throw err
+        }
+        await rm(target, { recursive: true, force: true })
+      },
+    })
+
+    expect(attempts).toBe(3)
+    await expect(stat(container)).rejects.toThrow()
+    expect(await readFile(outside, 'utf8')).toBe('must-keep')
+
+    // 重试耗尽后应原样抛出 EBUSY，便于调用方保留可重试状态。
+    const locked = path.join(root, 'still-busy')
+    await mkdir(locked, { recursive: true })
+    let exhausted = 0
+    await expect(
+      removeContainerSafely(locked, process.platform as Platform, {
+        retryDelaysMs: [1, 1],
+        removeDir: async (target) => {
+          exhausted += 1
+          const err = new Error(
+            `EBUSY: resource busy or locked, rmdir '${target}'`,
+          ) as NodeJS.ErrnoException
+          err.code = 'EBUSY'
+          throw err
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'EBUSY' })
+    expect(exhausted).toBe(3)
+    await rm(root, { recursive: true, force: true })
   })
 })
