@@ -840,6 +840,8 @@ export interface AgentOptions {
   agentId: AgentId
   config: ConfigOption[] // from the agent's last `session/new`, at the agent's own values
   levels: Record<string, ConfigOption> // the `thought_level` option each model offered, by model
+  /** 已观测到不提供 `thought_level` 的模型值列表，避免回退显示默认模型的思考等级。 */
+  noLevels?: string[]
   remembered: Record<string, string | boolean> // the user's last values, by option id
   // The agent's own values in each folder, by `pathKey`, as its last `session/new` there gave them.
   defaults?: Record<string, Record<string, string | boolean>>

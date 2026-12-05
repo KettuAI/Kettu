@@ -730,4 +730,62 @@ describe('prepared session options across worktree switches and lifecycle', () =
     expect(useAgentOptionsStore.getState().prepared?.summary ?? null).toBeNull()
     expect(discardCalls).toEqual([])
   })
+
+  it('在预热会话切到无 thought_level 的模型并同步配置后，不因失效的 thought_level 拒绝阻断 settleOptions', async () => {
+    const modelOpt: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-neon',
+      choices: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      ],
+    }
+    const levelOpt: ConfigOption = {
+      id: 'thought_level',
+      name: 'Thinking Level',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    const orchConfig: ConfigOption[] = [{ ...modelOpt, value: 'gemini-pro-orchestrator-neon' }]
+    let rejectThought!: (err: Error) => void
+
+    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.prepare') {
+        return Promise.resolve(
+          preparedSummary('prep-agy-orch', 'antigravity', repo, [modelOpt, levelOpt], 1),
+        )
+      }
+      if (method === 'sessions.setConfigOption') {
+        if (params.optionId === 'thought_level') {
+          return new Promise<void>((_, reject) => {
+            rejectThought = reject
+          })
+        }
+        return Promise.resolve(undefined)
+      }
+      return Promise.resolve(undefined)
+    })
+
+    prepareFor({ hostId: null, agentId: 'antigravity', projectPath: repo, parentId: null })
+    await vi.waitFor(() =>
+      expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-agy-orch'),
+    )
+
+    // 先触发一个在途的 thought_level 修改，随后预热会话切到 Orchestrator 并同步为不含 thought_level 的配置。
+    setOption(null, 'antigravity', 'thought_level', 'medium')
+    await vi.waitFor(() => expect(rejectThought).toBeDefined())
+    receivePrepared(preparedSummary('prep-agy-orch', 'antigravity', repo, orchConfig, 1), null)
+    rejectThought(new Error('No config option thought_level'))
+
+    await expect(settleOptions(null, 'antigravity')).resolves.toBeUndefined()
+  })
 })

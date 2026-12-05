@@ -120,6 +120,7 @@ export function AgentMenu({
   agentId,
   onChoose,
   values,
+  liveConfig,
   onValues,
   folderless = false,
   hostId = null,
@@ -153,6 +154,8 @@ export function AgentMenu({
    * does; without them the menu shows and sets New session's picks.
    */
   values?: OptionValues
+  /** 已有会话的实时配置；当菜单展示该会话自身 Agent 时优先采用，避免缓存回退与真实会话状态脱节。 */
+  liveConfig?: readonly ConfigOption[]
   /** With `values`, each change to them; the caller saves it. */
   onValues?: (optionId: string, value: string | boolean) => void
   /** New session has no folder yet, so an agent shown with no options cached reads them once. */
@@ -195,17 +198,25 @@ export function AgentMenu({
   const rail = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<{ rail: number; height: number } | null>(null)
 
+  const liveOwn = liveConfig && liveConfig.length > 0 ? liveConfig : undefined
   const configs = useMemo(() => {
     const map = new Map<AgentId, ConfigOption[]>()
     for (const status of statuses) {
+      if (liveOwn && status.id === agentId) {
+        map.set(status.id, [...liveOwn])
+        continue
+      }
       const entry = entries[status.id]
       const live = preparedFor({ prepared }, hostId, status.id)?.summary?.prepared
       const own = values && status.id === agentId ? values : picksOf({ picks }, hostId, status.id)
-      if (live) map.set(status.id, preparedConfig(live.config, entry?.levels ?? {}, own))
-      else if (entry) map.set(status.id, startConfig(entry, own))
+      if (live) {
+        map.set(status.id, preparedConfig(live.config, entry?.levels ?? {}, own, entry?.noLevels))
+      } else if (entry) {
+        map.set(status.id, startConfig(entry, own))
+      }
     }
     return map
-  }, [statuses, entries, picks, prepared, values, agentId, hostId])
+  }, [statuses, entries, picks, prepared, values, liveOwn, agentId, hostId])
   const agents: MenuAgent[] = statuses.map((status) => {
     const model = configs.get(status.id)?.find((o) => o.category === 'model')
     const entry = entries[status.id]
@@ -354,7 +365,12 @@ export function AgentMenu({
               />
             }
           >
-            <ModelButtonLabel agentId={agentId} values={values} hostId={hostId} />
+            <ModelButtonLabel
+              agentId={agentId}
+              values={values}
+              liveConfig={liveOwn}
+              hostId={hostId}
+            />
           </ComboboxTrigger>
         ) : (
           <ComboboxTrigger
@@ -373,6 +389,7 @@ export function AgentMenu({
             <AgentButtonLabel
               agentId={agentId}
               values={values}
+              liveConfig={liveOwn}
               hostId={hostId}
               emptyLabel={emptyLabel}
             />
@@ -465,8 +482,20 @@ export function AgentMenu({
                     hostLabel={hostLabel}
                     config={shown ? (configs.get(shown) ?? null) : null}
                     loaded={loaded}
-                    opening={shownPrepared ? shownPrepared.opening : (firstRead?.reading ?? false)}
-                    failure={shownPrepared ? shownPrepared.error : (firstRead?.error ?? null)}
+                    opening={
+                      liveOwn && shown === agentId
+                        ? false
+                        : shownPrepared
+                          ? shownPrepared.opening
+                          : (firstRead?.reading ?? false)
+                    }
+                    failure={
+                      liveOwn && shown === agentId
+                        ? null
+                        : shownPrepared
+                          ? shownPrepared.error
+                          : (firstRead?.error ?? null)
+                    }
                     onRetry={
                       shownPrepared || !shown
                         ? retryPrepare
@@ -538,16 +567,19 @@ function firstShown(statuses: AgentStatus[], agentId: AgentId | null): AgentId |
 function AgentButtonLabel({
   agentId,
   values,
+  liveConfig,
   hostId,
   emptyLabel,
 }: {
   agentId: AgentId | null
   values?: OptionValues
+  liveConfig?: readonly ConfigOption[]
   hostId: string | null
   emptyLabel?: ReactNode
 }) {
   const { t } = useTranslation('session')
-  const config = useStartConfig(agentId, values, hostId)
+  const start = useStartConfig(agentId, values, hostId)
+  const config = liveConfig ?? start
   if (!agentId) {
     return (
       emptyLabel ?? (
@@ -582,14 +614,17 @@ function AgentButtonLabel({
 function ModelButtonLabel({
   agentId,
   values,
+  liveConfig,
   hostId,
 }: {
   agentId: AgentId | null
   values?: OptionValues
+  liveConfig?: readonly ConfigOption[]
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
-  const config = useStartConfig(agentId, values, hostId)
+  const start = useStartConfig(agentId, values, hostId)
+  const config = liveConfig ?? start
   const model = config?.find((o) => o.category === 'model')
   const effort = config?.find((o) => o.category === 'thought_level')
   const modelChoice = isSelect(model) ? shownChoice(model.choices, String(model.value)) : undefined
