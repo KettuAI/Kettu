@@ -141,9 +141,9 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .eslintcache
-          key: eslint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**') }}-${{ github.sha }}
+          key: eslint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**', 'tools/testing/projects.mjs') }}-${{ github.sha }}
           restore-keys: |
-            eslint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**') }}-
+            eslint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**', 'tools/testing/projects.mjs') }}-
       # Use content hashing for the cache because actions/checkout resets file mtimes, and spread
       # linting across all runner cores.
       - name: Run lint
@@ -151,6 +151,7 @@ jobs:
           pnpm exec eslint --cache --cache-strategy content --concurrency=auto .
           node tools/lint/css-colors.mjs
           node tools/lint/contrast.mjs
+          node tools/lint/test-hygiene.mjs
 
   test:
     name: Test (${{ matrix.shard }}/4)

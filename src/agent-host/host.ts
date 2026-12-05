@@ -560,6 +560,8 @@ export interface HostOptions {
   routineClock?: RoutineClock
   /** How long after an agent's traffic its process tree is listed again. */
   treeNoteMs?: number
+  /** How long a reached limit notice waits for a failed turn to merge with it. */
+  limitMergeMs?: number
   /** Lists and stops the agents' process trees; the system's tools by default. */
   processControl?: ProcessControl
   mirrorTraffic?: boolean
@@ -3743,8 +3745,9 @@ export class AgentHost {
   private limitsNoticed(status: AgentStatus): void {
     for (const notice of this.limitNotices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
-      if (notice.level === 'reached') setTimeout(() => this.sendLimitNotice(notice), LIMIT_MERGE_MS)
-      else this.sendLimitNotice(notice)
+      if (notice.level === 'reached') {
+        setTimeout(() => this.sendLimitNotice(notice), this.options.limitMergeMs ?? LIMIT_MERGE_MS)
+      } else this.sendLimitNotice(notice)
     }
   }
 

@@ -1,0 +1,734 @@
+// Consolidated plugin sessions, templates, mentions, and network proxy integration tests.
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { pluginStarter } from '@shared/plugins'
+import { startTestHost, type TestHost, type TestPort } from '../../testing/harness'
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { tempFolder } from '../../testing/temp'
+import type { AgentId } from '@shared/agents'
+import type { UserContent } from '@shared/thread'
+import { FakeAppServer, turn } from '../../testing/fake-app-server'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { Duplex } from 'node:stream'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+
+vi.setConfig({ testTimeout: 60_000 })
+
+describe('plugin-sessions', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  const PLUGIN = 'p0123456789ab'
+
+  async function started() {
+    const host = await startTestHost()
+    hosts.push(host)
+    const window = host.connect()
+    const id = await host.host.sessions.startFromPlugin(PLUGIN, {
+      prompt: 'Look at it',
+      projectPath: host.project,
+      agentId: 'fake-agent',
+      title: 'Looking',
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    return { host, window, id }
+  }
+
+  it("marks a session a plugin starts as the plugin's, in the plugin's own count", async () => {
+    const { host, id } = await started()
+    const sessions = host.host.sessions
+    expect(sessions.startedBy(pluginStarter(PLUGIN)).map((session) => session.id)).toEqual([id])
+    expect(sessions.startedBy(pluginStarter('p00000000000a'))).toEqual([])
+    expect(sessions.startedBy(PLUGIN)).toEqual([])
+  })
+
+  it('lets a plugin message the sessions it started and no other', async () => {
+    const { host, window, id } = await started()
+    const sessions = host.host.sessions
+    await expect(sessions.sendFromPlugin(PLUGIN, id, 'And the tests?')).resolves.toMatchObject({
+      delivered: 'sent',
+    })
+    await window.untilStatus(id, 'running')
+    await window.untilStatus(id, 'ready')
+
+    // Another plugin's session, one the user made and one that does not exist are all out of reach.
+    await expect(sessions.sendFromPlugin('p00000000000a', id, 'x')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    const user = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    await window.open(user.id)
+    await window.untilStatus(user.id, 'ready')
+    await expect(sessions.sendFromPlugin(PLUGIN, user.id, 'x')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    await expect(sessions.sendFromPlugin(PLUGIN, 'ghost', 'x')).rejects.toThrow()
+    expect(window.entries(user.id).some((entry) => entry.kind === 'user')).toBe(false)
+  })
+})
+
+describe('plugin-templates', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+
+  type Files = Record<string, string>
+
+  /** A plugin with no script that holds only the files it is given under `sh.kettu/templates`. */
+  async function writePlugin(dir: string, name: string, files: Files): Promise<string> {
+    const folder = path.join(dir, name)
+    await mkdir(folder, { recursive: true })
+    await writeFile(
+      path.join(folder, 'plugin.json'),
+      JSON.stringify({
+        $schema: SCHEMA,
+        name,
+        version: '1.0.0',
+        extensions: { 'sh.kettu': { format: 1 } },
+      }),
+    )
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(folder, file)), { recursive: true })
+      await writeFile(path.join(folder, file), text)
+    }
+    return folder
+  }
+
+  const WEEKLY = {
+    'sh.kettu/templates/weekly/template.json': JSON.stringify({
+      name: 'Weekly report',
+      description: 'A weekly status report',
+      type: 'document',
+      guidance: 'Fill each heading with what happened this week.',
+    }),
+    'sh.kettu/templates/weekly/document.md': '# Weekly report\n\n## Done\n\n## Next\n',
+    // A deck outline is only a description: the agent writes its files.
+    'sh.kettu/templates/outline.json': JSON.stringify({
+      name: 'Outline',
+      description: 'A short deck outline',
+      type: 'slides',
+    }),
+  }
+
+  const SNEAKY = {
+    // Code beside the content, a type of its own and a link out of the folder are all refused.
+    'sh.kettu/templates/with-code/template.json': JSON.stringify({
+      name: 'Code',
+      type: 'document',
+    }),
+    'sh.kettu/templates/with-code/document.md': '# Code\n',
+    'sh.kettu/templates/with-code/viewer.js': 'alert(1)',
+    'sh.kettu/templates/own-type/template.json': JSON.stringify({ name: 'Own', type: 'viewer' }),
+    'sh.kettu/templates/own-type/document.md': '# Own\n',
+  }
+
+  async function started() {
+    const host = await startTestHost({ pluginHost: true })
+    hosts.push(host)
+    const window = host.connect()
+    const install = async (folder: string): Promise<string> => {
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+      })
+      return (await window.request('plugins.install', { token: plan.token })).id
+    }
+    return { host, window, install }
+  }
+
+  /** What the fake agent's last reply said, after it called one of Kettu's tools as an agent does. */
+  async function viaAgent(
+    window: TestPort,
+    id: string,
+    tool: string,
+    args: Record<string, unknown> = {},
+  ): Promise<string> {
+    const before = window.entries(id).filter((entry) => entry.kind === 'agent').length
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: `/device ${tool} ${JSON.stringify(args)}` }],
+    })
+    await window.until(
+      () => window.entries(id).filter((entry) => entry.kind === 'agent').length > before,
+    )
+    await window.untilStatus(id, 'ready')
+    const last = window
+      .entries(id)
+      .filter((entry) => entry.kind === 'agent')
+      .at(-1)
+    return last?.kind === 'agent' ? last.markdown : ''
+  }
+
+  it("lists a plugin's templates beside the types, reads one and makes an artifact from it", async () => {
+    const { host, window, install } = await started()
+    const dir = await tempFolder('kettu-plugin-templates-')
+    const plugin = await install(await writePlugin(dir, 'acme', { ...WEEKLY, ...SNEAKY }))
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+
+    // Marked with the plugin, beside the built-in types; the ones that add code or a type are left out.
+    const listed = await viaAgent(window, id, 'list_artifact_types')
+    expect(listed).toContain('document:')
+    expect(listed).toContain('Template acme:weekly of the plugin acme, a document')
+    expect(listed).toContain('Template acme:outline of the plugin acme, a slides')
+    expect(listed).not.toContain('with-code')
+    expect(listed).not.toContain('own-type')
+
+    const read = await viaAgent(window, id, 'read_artifact_type', {
+      type: 'document',
+      template: 'acme:weekly',
+    })
+    expect(read).toContain('Fill each heading with what happened this week.')
+    expect(read).toContain('It begins from document.md')
+    expect(
+      await viaAgent(window, id, 'read_artifact_type', { type: 'slides', template: 'acme:weekly' }),
+    ).toContain('makes a document')
+
+    // From its starter files alone, and from them with one replaced.
+    const made = await viaAgent(window, id, 'create_artifact_from_type', {
+      type: 'document',
+      template: 'acme:weekly',
+      title: 'Week 12',
+    })
+    expect(made).toContain('from the document type and the template acme:weekly')
+    const first = /art_[0-9A-Z]{26}/.exec(made)?.[0]
+    if (!first) throw new Error(`No artifact in: ${made}`)
+    const text = async (artifact: string): Promise<string> => {
+      const { bytes } = await window.request('artifacts.file', {
+        id: artifact,
+        version: 1,
+        path: 'document.md',
+      })
+      return new TextDecoder().decode(bytes)
+    }
+    expect(await text(first)).toBe('# Weekly report\n\n## Done\n\n## Next\n')
+    expect((await window.request('artifacts.read', { id: first })).type).toEqual({
+      name: 'document',
+      format: 1,
+    })
+
+    const changed = await viaAgent(window, id, 'create_artifact_from_type', {
+      type: 'document',
+      template: 'acme:weekly',
+      title: 'Week 13',
+      files: [{ path: 'document.md', content: '# Week 13\n\n## Done\n\nShipped it.\n' }],
+    })
+    const second = /art_[0-9A-Z]{26}/.exec(changed)?.[0]
+    if (!second) throw new Error(`No artifact in: ${changed}`)
+    expect(await text(second)).toBe('# Week 13\n\n## Done\n\nShipped it.\n')
+
+    // A template that has no files of its own still wants the content from the agent.
+    expect(
+      await viaAgent(window, id, 'create_artifact_from_type', {
+        type: 'slides',
+        template: 'acme:outline',
+        title: 'Deck',
+      }),
+    ).toContain('slides.json is missing')
+    expect(
+      await viaAgent(window, id, 'create_artifact_from_type', {
+        type: 'document',
+        template: 'acme:with-code',
+        title: 'Nope',
+      }),
+    ).toContain('There is no template')
+
+    // A plugin turned off takes its templates with it, and back on they return.
+    await window.request('plugins.setEnabled', { pluginId: plugin, enabled: false })
+    expect(await viaAgent(window, id, 'list_artifact_types')).not.toContain('acme:weekly')
+    expect(
+      await viaAgent(window, id, 'create_artifact_from_type', {
+        type: 'document',
+        template: 'acme:weekly',
+        title: 'Week 14',
+      }),
+    ).toContain('There is no template')
+    await window.request('plugins.setEnabled', { pluginId: plugin, enabled: true })
+    expect(await viaAgent(window, id, 'list_artifact_types')).toContain('acme:weekly')
+  })
+})
+
+describe('plugin-mentions', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+
+  const SCRIPT = `
+  const issues = [
+    { id: 'T-1', title: 'Sync drops', subtitle: 'T-1', end: 'open', word: 'T-1' },
+    { id: 'T-2', title: 'Slow start', subtitle: 'T-2', end: 'closed', word: 'T-2' },
+    { id: 'T-9', title: 'Gone', subtitle: 'T-9', word: 'T-9' },
+  ]
+  kettu.on('mention.search', ({ query }) => ({
+    items: issues.filter((item) => item.title.toLowerCase().includes(query.toLowerCase())),
+  }))
+  kettu.on('mention.content', ({ item }) => {
+    if (item === 'T-9') throw new Error('The tracker has no T-9')
+    if (item.startsWith('big')) return { text: 'y'.repeat(16000) }
+    return { title: 'Issue ' + item, text: 'Body of ' + item }
+  })
+  kettu.on('link.card', ({ match }) => ({
+    label: match.key,
+    title: 'Issue ' + match.key,
+    badges: [{ text: 'open', tone: 'success' }],
+  }))
+  `
+
+  async function writeTracker(dir: string): Promise<string> {
+    const folder = path.join(dir, 'tracker')
+    await mkdir(path.join(folder, 'sh.kettu'), { recursive: true })
+    await writeFile(
+      path.join(folder, 'plugin.json'),
+      JSON.stringify({
+        $schema: SCHEMA,
+        name: 'tracker',
+        version: '1.0.0',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            permissions: ['prompt.attach', 'network:tracker.example.com'],
+            mentions: [{ id: 'issues', title: { en: 'Issues' }, icon: 'bug' }],
+            links: [{ id: 'issue', patterns: ['https://tracker.example.com/issues/{key}'] }],
+          },
+        },
+      }),
+    )
+    await writeFile(path.join(folder, 'sh.kettu', 'main.js'), SCRIPT)
+    return folder
+  }
+
+  async function started(options: { fakeAppServer?: FakeAppServer } = {}) {
+    const host = await startTestHost({ pluginHost: true, ...options })
+    hosts.push(host)
+    const window = host.connect()
+    const dir = await tempFolder('kettu-plugins-mentions-')
+    const folder = await writeTracker(dir)
+    const plan = await window.request('plugins.inspect', {
+      source: { kind: 'local', path: folder },
+    })
+    const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+    return { host, window, pluginId }
+  }
+
+  async function ready(window: TestPort, agentId: AgentId, project: string): Promise<string> {
+    const { id } = await window.request('sessions.create', { agentId, projectPath: project })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    return id
+  }
+
+  const mention = (pluginId: string, item: string, word: string, name: string): UserContent => ({
+    type: 'ref',
+    ref: { kind: 'plugin', pluginId, source: 'issues', item, word, name },
+  })
+
+  it('offers a plugin’s sources and cards to a window, and checks what it asks', async () => {
+    const { window, pluginId } = await started()
+    const { plugins } = await window.request('plugins.refs', undefined)
+    expect(plugins).toEqual([
+      expect.objectContaining({
+        pluginId,
+        title: 'tracker',
+        mentions: [{ id: 'issues', title: { en: 'Issues' }, icon: 'bug' }],
+        links: [{ id: 'issue', patterns: ['https://tracker.example.com/issues/{key}'] }],
+      }),
+    ])
+    expect(
+      await window.request('plugins.mentionSearch', { pluginId, source: 'issues', query: 'sync' }),
+    ).toEqual({
+      ok: true,
+      items: [{ id: 'T-1', title: 'Sync drops', subtitle: 'T-1', end: 'open', word: 'T-1' }],
+    })
+    expect(
+      await window.request('plugins.mentionSearch', { pluginId, source: 'nowhere', query: '' }),
+    ).toEqual({ ok: false, error: { code: 'not_found' } })
+    expect(
+      await window.request('plugins.linkCard', {
+        pluginId,
+        link: 'issue',
+        url: 'https://tracker.example.com/issues/T-7',
+      }),
+    ).toEqual({
+      ok: true,
+      card: { label: 'T-7', title: 'Issue T-7', badges: [{ text: 'open', tone: 'success' }] },
+    })
+    // An address the pattern does not name is never put to the script, whatever a window asks.
+    expect(
+      await window.request('plugins.linkCard', {
+        pluginId,
+        link: 'issue',
+        url: 'https://evil.example.net/issues/T-7',
+      }),
+    ).toEqual({ ok: false, error: { code: 'not_found' } })
+    await expect(
+      window.request('plugins.mentionSearch', { pluginId, source: 'Not An Id', query: '' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('gives the agent what a mentioned item adds, and says in the thread what was added and what was not', async () => {
+    const { host, window, pluginId } = await started()
+    const id = await ready(window, 'fake-agent', host.project)
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [
+        { type: 'text', text: 'Look at @T-1 and @T-9' },
+        mention(pluginId, 'T-1', 'T-1', 'Sync drops'),
+        mention(pluginId, 'T-9', 'T-9', 'Gone'),
+      ],
+    })
+    await window.untilStatus(id, 'running')
+    await window.untilStatus(id, 'ready')
+    expect(window.entries(id).find((entry) => entry.kind === 'user')).toMatchObject({
+      content: [
+        { type: 'text', text: 'Look at @T-1 and @T-9' },
+        { type: 'ref', ref: { kind: 'plugin', item: 'T-1' } },
+        { type: 'ref', ref: { kind: 'plugin', item: 'T-9' } },
+      ],
+      attached: [
+        {
+          pluginId,
+          plugin: 'tracker',
+          items: [
+            { title: 'Issue T-1', text: 'Body of T-1' },
+            { title: 'Gone', text: '', failed: 'failed', detail: 'The tracker has no T-9' },
+          ],
+        },
+      ],
+    })
+
+    // The fake agent recalls what it was sent: the text, then a block for each item.
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: '/recall' }],
+    })
+    await window.untilStatus(id, 'running')
+    await window.untilStatus(id, 'ready')
+    const recalled = window
+      .entries(id)
+      .flatMap((entry) => (entry.kind === 'agent' ? [entry.markdown] : []))
+      .find((markdown) => markdown.startsWith('Your last message was:'))
+    expect(recalled).toContain('Look at @T-1 and @T-9')
+    expect(recalled).toContain('[Added by the plugin "tracker": Issue T-1]\nBody of T-1')
+    expect(recalled).toContain(
+      '[The plugin "tracker" could not add Gone the user mentioned: it could not give it.]',
+    )
+  })
+
+  it('adds no more than a message may hold, and says so for what was left out', async () => {
+    const { host, window, pluginId } = await started()
+    const id = await ready(window, 'fake-agent', host.project)
+    const items = ['big-1', 'big-2', 'big-3', 'big-4']
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [
+        { type: 'text', text: items.map((item) => `@${item}`).join(' ') },
+        ...items.map((item) => mention(pluginId, item, item, item)),
+      ],
+    })
+    await window.untilStatus(id, 'running')
+    await window.untilStatus(id, 'ready')
+    const user = window.entries(id).find((entry) => entry.kind === 'user')
+    if (user?.kind !== 'user') throw new Error('No message')
+    const added = user.attached?.[0]?.items ?? []
+    expect(added.map((item) => item.failed)).toEqual([undefined, undefined, undefined, 'too_large'])
+    expect(added.reduce((sum, item) => sum + item.text.length, 0)).toBe(48_000)
+  })
+
+  it('refuses a message with more mentions than it may hold', async () => {
+    const { host, window, pluginId } = await started()
+    const id = await ready(window, 'fake-agent', host.project)
+    const many = Array.from({ length: 11 }, (_, i) =>
+      mention(pluginId, `T-${i}`, `T-${i}`, `T-${i}`),
+    )
+    await expect(
+      window.request('sessions.prompt', {
+        sessionId: id,
+        content: [{ type: 'text', text: 'All of them' }, ...many],
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('sends Codex what a mentioned item adds as a block after the message', async () => {
+    const server = new FakeAppServer()
+    const inputs: string[] = []
+    server.on('turn/start', (params, self) => {
+      for (const item of params.input as { text?: string }[]) inputs.push(item.text ?? '')
+      const started = turn(self.nextTurnId())
+      setTimeout(() => {
+        self.notify('turn/started', { threadId: 'thread-1', turn: started })
+        self.notify('turn/completed', { threadId: 'thread-1', turn: turn(started.id, 'completed') })
+      }, 0)
+      return { turn: started }
+    })
+    const { host, window, pluginId } = await started({ fakeAppServer: server })
+    const id = await ready(window, 'codex', host.project)
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'Fix @T-2' }, mention(pluginId, 'T-2', 'T-2', 'Slow start')],
+    })
+    await vi.waitFor(() =>
+      expect(inputs).toContain('[Added by the plugin "tracker": Issue T-2]\nBody of T-2'),
+    )
+    expect(inputs).toContain('Fix @T-2')
+    expect(inputs.indexOf('Fix @T-2')).toBeLessThan(
+      inputs.indexOf('[Added by the plugin "tracker": Issue T-2]\nBody of T-2'),
+    )
+    await vi.waitFor(() =>
+      expect(window.entries(id).find((entry) => entry.kind === 'user')).toMatchObject({
+        attached: [{ pluginId, items: [{ title: 'Issue T-2', text: 'Body of T-2' }] }],
+      }),
+    )
+  })
+})
+
+describe('plugin-network-proxy', () => {
+  const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+  const TARGET_HOST = 'api.proxy-only.invalid'
+
+  const SCRIPT = `
+  kettu.on('action.run', async ({ action }) => {
+    const urls = {
+      allowed: 'https://${TARGET_HOST}/v1/ping',
+      undeclared: 'https://evil.example.net/v1/ping',
+      loopback: 'https://127.0.0.1/admin',
+      internal: 'https://metadata.google.internal/computeMetadata/v1/',
+    }
+    try {
+      const res = await kettu.call('network.fetch', urls[action])
+      return { notice: 'status ' + res.status }
+    } catch (error) {
+      return { error: error && error.message ? error.message : String(error) }
+    }
+  })
+  `
+
+  async function writePlugin(dir: string): Promise<string> {
+    const folder = path.join(dir, 'proxy-probe')
+    await mkdir(path.join(folder, 'sh.kettu'), { recursive: true })
+    await writeFile(
+      path.join(folder, 'plugin.json'),
+      JSON.stringify({
+        $schema: SCHEMA,
+        name: 'proxy-probe',
+        version: '1.0.0',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            permissions: [`network:${TARGET_HOST}`, 'network:metadata.google.internal'],
+            actions: [
+              { id: 'allowed', title: { en: 'Allowed' } },
+              { id: 'undeclared', title: { en: 'Undeclared' } },
+              { id: 'loopback', title: { en: 'Loopback' } },
+              { id: 'internal', title: { en: 'Internal' } },
+            ],
+          },
+        },
+      }),
+    )
+    await writeFile(path.join(folder, 'sh.kettu', 'main.js'), SCRIPT)
+    return folder
+  }
+
+  function baseHostSettings(): HostSettings {
+    return {
+      locale: 'en',
+      agents: { 'fake-agent': { enabled: true } },
+      addedAgents: DEFAULT_SETTINGS.addedAgents,
+      disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      initialSetupDone: true,
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+  }
+
+  describe('plugin network.fetch proxy wiring in AgentHost', () => {
+    const hosts: TestHost[] = []
+    const servers: Server[] = []
+    const sockets = new Set<Duplex>()
+
+    afterEach(async () => {
+      for (const socket of sockets) socket.destroy()
+      sockets.clear()
+      await Promise.all(
+        servers
+          .splice(0)
+          .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+      )
+      for (const host of hosts.splice(0)) await host.stop()
+    })
+
+    async function startRefusingProxy(): Promise<{ url: string; tunnels: string[] }> {
+      const tunnels: string[] = []
+      const server = createServer((_req, res) => {
+        res.writeHead(405)
+        res.end()
+      })
+      server.on('connect', (req: IncomingMessage, socket: Duplex) => {
+        sockets.add(socket)
+        socket.on('close', () => sockets.delete(socket))
+        tunnels.push(req.url ?? '')
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+      })
+      servers.push(server)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const { port } = server.address() as AddressInfo
+      return { url: `http://127.0.0.1:${port}`, tunnels }
+    }
+
+    it('uses the environment proxy, applies live Settings › Advanced updates, honors NO_PROXY, and guards hosts', async () => {
+      const envProxy = await startRefusingProxy()
+      const customProxy = await startRefusingProxy()
+      const settings = baseHostSettings()
+      const testHost = await startTestHost({
+        pluginHost: true,
+        settings,
+        agentEnv: { HTTPS_PROXY: envProxy.url, https_proxy: envProxy.url },
+      })
+      hosts.push(testHost)
+
+      const window = testHost.connect()
+      const folder = await writePlugin(await tempFolder('kettu-plugin-proxy-'))
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+
+      const runError = async (actionId: string): Promise<string> => {
+        const answer = await window.request('plugins.actionRun', { pluginId, actionId })
+        expect(answer.ok, actionId).toBe(false)
+        return answer.ok ? '' : (answer.error.detail ?? answer.error.code)
+      }
+
+      // 1. Uses the environment proxy initially.
+      expect(await runError('allowed')).toMatch(/tunnel|403/i)
+      expect(envProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+      expect(customProxy.tunnels).toEqual([])
+
+      // 2. Live Settings › Advanced proxy update takes effect immediately for the next call.
+      await testHost.host.updateSettings({
+        ...settings,
+        proxy: { mode: 'custom', url: customProxy.url, noProxy: '' },
+      })
+      expect(await runError('allowed')).toMatch(/tunnel|403/i)
+      expect(envProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+      expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+
+      // 3. Undeclared domains, loopback IPs, and internal hosts never reach the proxy.
+      for (const actionId of ['undeclared', 'loopback', 'internal']) {
+        expect(await runError(actionId), actionId).toBeTruthy()
+      }
+      expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+
+      // 4. Adding the target host to NO_PROXY bypasses the proxy completely.
+      await testHost.host.updateSettings({
+        ...settings,
+        proxy: { mode: 'custom', url: customProxy.url, noProxy: TARGET_HOST },
+      })
+      const bypassed = await runError('allowed')
+      expect(bypassed).toBeTruthy()
+      expect(bypassed).not.toMatch(/tunnel/i)
+      expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+    })
+
+    it('routes plugin network.fetch through the OS system proxy when env has no proxy vars', async () => {
+      const systemProxy = await startRefusingProxy()
+      const customProxy = await startRefusingProxy()
+      let systemPac: string | null = `PROXY ${new URL(systemProxy.url).host}; DIRECT`
+      const settings = baseHostSettings()
+      const testHost = await startTestHost({
+        pluginHost: true,
+        settings,
+        agentEnv: {
+          HTTP_PROXY: '',
+          HTTPS_PROXY: '',
+          ALL_PROXY: '',
+          http_proxy: '',
+          https_proxy: '',
+          all_proxy: '',
+        },
+        resolveSystemProxy: async () => systemPac,
+      })
+      hosts.push(testHost)
+
+      const window = testHost.connect()
+      const folder = await writePlugin(await tempFolder('kettu-plugin-sysproxy-'))
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+
+      const runError = async (actionId: string): Promise<string> => {
+        const answer = await window.request('plugins.actionRun', { pluginId, actionId })
+        expect(answer.ok, actionId).toBe(false)
+        return answer.ok ? '' : (answer.error.detail ?? answer.error.code)
+      }
+
+      // 1. With no proxy env vars, plugin requests automatically use the OS system proxy.
+      const sysErr = await runError('allowed')
+      expect(sysErr).toMatch(/Proxy http:\/\/127\.0\.0\.1:\d+ could not reach/i)
+      expect(sysErr).toMatch(/tunnel|403/i)
+      expect(systemProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+      expect(customProxy.tunnels).toEqual([])
+
+      // 2. Switching to Settings › Advanced custom proxy overrides the OS system proxy.
+      await testHost.host.updateSettings({
+        ...settings,
+        proxy: { mode: 'custom', url: customProxy.url, noProxy: '' },
+      })
+      expect(await runError('allowed')).toMatch(/tunnel|403/i)
+      expect(systemProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+      expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+
+      // 3. Switching back to environment mode with DIRECT system proxy bypasses both proxies.
+      systemPac = 'DIRECT'
+      await testHost.host.updateSettings({
+        ...settings,
+        proxy: { mode: 'environment' },
+      })
+      const directErr = await runError('allowed')
+      expect(directErr).toContain(TARGET_HOST)
+      expect(directErr).toContain('Settings › Advanced')
+      expect(directErr).not.toMatch(/tunnel/i)
+      expect(systemProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+      expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+    })
+  })
+})

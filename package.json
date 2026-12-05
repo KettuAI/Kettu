@@ -32,7 +32,7 @@
     "typecheck:tools": "tsc -p tsconfig.tools.json",
     "typecheck:shared": "tsc -p src/shared/tsconfig.json",
     "typecheck:plugin-api": "tsc -p packages/plugin-api/tsconfig.json",
-    "lint": "eslint --cache . && node tools/lint/css-colors.mjs && node tools/lint/contrast.mjs",
+    "lint": "eslint --cache . && node tools/lint/css-colors.mjs && node tools/lint/contrast.mjs && node tools/lint/test-hygiene.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "package": "pnpm build && electron-builder --dir",
@@ -42,6 +42,9 @@
     "postinstall": "install-electron && node tools/install/app-deps.mjs",
     "fetch:cua-driver": "node tools/install/cua-driver.mjs",
     "test": "vitest run",
+    "test:unit": "vitest run --project unit --project isolated",
+    "test:integration": "vitest run --project integration",
+    "test:changed": "vitest run --changed",
     "test:watch": "vitest"
   },
   "dependencies": {
