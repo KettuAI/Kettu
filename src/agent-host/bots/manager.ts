@@ -26,6 +26,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  countsTowardBotDailyLimit,
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_SPACE_TEMP_KEEP_MS,
@@ -89,6 +90,7 @@ import {
   type BotChatStart,
   type BotChannelConfig,
   type BotChannelView,
+  type BotChangeFailReason,
   type BotChanges,
   type BotCheckFolderResult,
   type BotCreatedBy,
@@ -155,7 +157,12 @@ import {
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
-import { botDeliveryWaits, parseBotDelivery, type BotDeliveryAction } from '@shared/bot-delivery'
+import {
+  botDeliveryStuck,
+  botDeliveryWaits,
+  parseBotDelivery,
+  type BotDeliveryAction,
+} from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import type { ModeRank } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -216,6 +223,7 @@ import {
   deliveryContext,
   deliveryFromReport,
   deliveryNextText,
+  deliveryStopped,
   type BotDeliveryReport,
   type BotWorkChange,
 } from './delivery'
@@ -689,6 +697,7 @@ export type BotTargetAccessCardDraft = Pick<
   | 'alreadyAuthorizedHost'
   | 'requestedProjectPath'
   | 'requestedProjectName'
+  | 'requestedFolder'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
@@ -864,15 +873,36 @@ function assertBotAgentUsable(
   settings: HostSettings,
 ): void {
   if (settings.disabledAgents.includes(agentId)) {
-    throw invalidParams(`Agent ${agentId} is disabled in Settings.`)
+    throw botChangeError(
+      'agent_unusable',
+      invalidParams(`Agent ${agentId} is disabled in Settings.`),
+    )
   }
   if (settings.mcp.kettu.off.includes(agentId)) {
-    throw invalidParams(`Kettu MCP server is turned off for ${agentId}. Enable it to run a Bot.`)
+    throw botChangeError(
+      'agent_unusable',
+      invalidParams(`Kettu MCP server is turned off for ${agentId}. Enable it to run a Bot.`),
+    )
   }
   const status = agents.find((a) => a.id === agentId)
   if (status && status.capabilities.mcpHttp === false) {
-    throw invalidParams(`Agent ${status.name} does not support MCP over HTTP required by Bots.`)
+    throw botChangeError(
+      'agent_unusable',
+      invalidParams(`Agent ${status.name} does not support MCP over HTTP required by Bots.`),
+    )
   }
+}
+
+/** Tags a refused Bot change with why, so a change card can say it in the user's language. */
+function botChangeError(reason: BotChangeFailReason, error: HostError): HostError {
+  return new HostError(error.code, error.message, { reason })
+}
+
+function handleTaken(handle: string): HostError {
+  return new HostError('conflict', `A Bot with handle @${handle} already exists.`, {
+    reason: 'handle_taken' satisfies BotChangeFailReason,
+    handle,
+  })
 }
 
 function formatExternalReply(text: string | null, mode: BotChannelReplyLength): string {
@@ -2127,6 +2157,21 @@ export class BotManager {
     return this.chatLevelOf(bot, sessionId)
   }
 
+  /**
+   * The chat `sessionId` is, as the chat strip names it: the main chat, else the chat's own title;
+   * null when it is no chat of the Bot or has no title yet.
+   */
+  chatName(
+    botId: string,
+    sessionId: string,
+  ): { main: true } | { main: false; title: string } | null {
+    const bot = this.bots.get(botId)
+    const chat = bot ? botChatOfSession(bot, sessionId) : null
+    if (!chat) return null
+    if (chat.kind === 'main') return { main: true }
+    return chat.title ? { main: false, title: chat.title } : null
+  }
+
   /** A chat's level by its session; the main chat's when the session is not one of the chats. */
   private chatLevelOf(bot: Bot, sessionId: string | null | undefined): BotGrantLevel {
     const chat = botChatOfSession(bot, sessionId) ?? botChats(bot)[0]!
@@ -2579,6 +2624,16 @@ export class BotManager {
     await this.finishRequest(bot, request, prevStatus)
   }
 
+  /** Work of today that counts toward the daily limit, as `toView` shows it. */
+  private todayCount(botId: string, now: number): number {
+    let count = 0
+    for (const req of this.requests.values()) {
+      if (req.botId !== botId || !sameLocalDay(req.createdAt, now)) continue
+      if (countsTowardBotDailyLimit(req)) count++
+    }
+    return count
+  }
+
   /** Builds a client-facing BotView with live counts and channel states. */
   private async toView(bot: Bot): Promise<BotView> {
     const now = this.now()
@@ -2590,7 +2645,7 @@ export class BotManager {
       typeof bot.lastWorkAt === 'number' && bot.lastWorkAt > 0 ? bot.lastWorkAt : null
     for (const req of this.requests.values()) {
       if (req.botId !== bot.id) continue
-      if (sameLocalDay(req.createdAt, now)) todayCount++
+      if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
       if (
@@ -2923,21 +2978,41 @@ export class BotManager {
     return grants
   }
 
-  /** Creates a new Bot. */
-  async create(draft: BotDraft): Promise<BotView> {
+  /** Refuses what `create` would refuse, without creating anything. */
+  async checkCreate(draft: BotDraft): Promise<void> {
     await this.load()
+    this.validDraft(draft)
+  }
+
+  private validDraft(draft: BotDraft): { name: string; handle: string; grants: BotGrant[] } {
     const name = draft.name?.trim() ?? ''
     if (!name || name.length > BOT_NAME_CHARS) {
-      throw invalidParams(`Bot name must be 1 to ${BOT_NAME_CHARS} characters.`)
+      throw botChangeError(
+        'invalid_name',
+        invalidParams(`Bot name must be 1 to ${BOT_NAME_CHARS} characters.`),
+      )
     }
     const handle = (draft.handle?.trim() || slugifyBotHandle(name)).toLowerCase()
     if (!isBotHandle(handle)) {
-      throw invalidParams('Bot handle must start with a letter or digit and use a-z, 0-9, -, _.')
+      throw botChangeError(
+        'invalid_handle',
+        invalidParams('Bot handle must start with a letter or digit and use a-z, 0-9, -, _.'),
+      )
     }
     if (this.findByHandle(handle)) {
-      throw new HostError('conflict', `A Bot with handle @${handle} already exists.`)
+      throw handleTaken(handle)
     }
     assertBotAgentUsable(draft.agentId, this.deps.agents(), this.deps.settings())
+    // Without grants a new Bot gets what it always had: every project here, read-write files.
+    const fallback = grantsFromAuthorizedHosts(defaultBotAuthorizedHosts(), 'write')
+    const grants = this.grantsOfInput(draft, fallback) ?? fallback
+    return { name, handle, grants }
+  }
+
+  /** Creates a new Bot. */
+  async create(draft: BotDraft): Promise<BotView> {
+    await this.load()
+    const { name, handle, grants } = this.validDraft(draft)
 
     const description = (draft.description ?? '').trim().slice(0, BOT_DESCRIPTION_CHARS)
     const avatar = normalizeBotAvatar(draft.avatar) ?? {
@@ -2945,9 +3020,6 @@ export class BotManager {
       preset: 'fox' as const,
       palette: 'fox' as const,
     }
-    // Without grants a new Bot gets what it always had: every project here, read-write files.
-    const fallback = grantsFromAuthorizedHosts(defaultBotAuthorizedHosts(), 'write')
-    const grants = this.grantsOfInput(draft, fallback) ?? fallback
     const limits = normalizeBotLimits(draft.limits)
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
@@ -2987,53 +3059,67 @@ export class BotManager {
     return this.emitBotChanged(bot)
   }
 
-  /** Updates Bot settings or ROLE.md instructions. */
-  async update(botId: string, changes: BotChanges): Promise<BotView> {
+  /** Refuses what `update` would refuse, without changing anything. */
+  async checkUpdate(botId: string, changes: BotChanges): Promise<void> {
     await this.load()
     const current = this.bots.get(botId)
-    if (!current) throw notFound(`Bot ${botId} not found`)
+    if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+    this.validChanges(current, changes)
+  }
 
-    const next: Bot = { ...current }
+  private validChanges(current: Bot, changes: BotChanges): { grants: BotGrant[] | null } {
     if (changes.name !== undefined) {
       const name = changes.name.trim()
       if (!name || name.length > BOT_NAME_CHARS) {
-        throw invalidParams(`Bot name must be 1 to ${BOT_NAME_CHARS} characters.`)
+        throw botChangeError(
+          'invalid_name',
+          invalidParams(`Bot name must be 1 to ${BOT_NAME_CHARS} characters.`),
+        )
       }
-      next.name = name
     }
     if (changes.handle !== undefined) {
       const handle = changes.handle.trim().toLowerCase()
       if (!isBotHandle(handle)) {
-        throw invalidParams('Invalid Bot handle.')
+        throw botChangeError('invalid_handle', invalidParams('Invalid Bot handle.'))
       }
       const existing = this.findByHandle(handle)
-      if (existing && existing.id !== botId) {
-        throw new HostError('conflict', `A Bot with handle @${handle} already exists.`)
-      }
-      next.handle = handle
+      if (existing && existing.id !== current.id) throw handleTaken(handle)
     }
+    if (changes.avatar !== undefined && !normalizeBotAvatar(changes.avatar)) {
+      throw invalidParams('Invalid Bot avatar.')
+    }
+    if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
+      assertBotAgentUsable(changes.agentId, this.deps.agents(), this.deps.settings())
+    }
+    if (changes.chatLevel !== undefined && !isBotGrantLevel(changes.chatLevel)) {
+      throw invalidParams('Invalid chat level.')
+    }
+    return { grants: this.grantsOfInput(changes, current.grants) }
+  }
+
+  /** Updates Bot settings or ROLE.md instructions. */
+  async update(botId: string, changes: BotChanges): Promise<BotView> {
+    await this.load()
+    const current = this.bots.get(botId)
+    if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+    const { grants: nextGrants } = this.validChanges(current, changes)
+
+    const next: Bot = { ...current }
+    if (changes.name !== undefined) next.name = changes.name.trim()
+    if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
     if (changes.description !== undefined) {
       next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
     }
-    if (changes.avatar !== undefined) {
-      const avatar = normalizeBotAvatar(changes.avatar)
-      if (!avatar) throw invalidParams('Invalid Bot avatar.')
-      next.avatar = avatar
-    }
+    if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
     // The agent, model, effort and level are what new chats start on; open chats keep their own.
     if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
-      assertBotAgentUsable(changes.agentId, this.deps.agents(), this.deps.settings())
       next.agentId = changes.agentId
       if (changes.model === undefined) next.model = null
       if (changes.effort === undefined) next.effort = null
     }
     if (changes.model !== undefined) next.model = changes.model
     if (changes.effort !== undefined) next.effort = changes.effort
-    if (changes.chatLevel !== undefined) {
-      if (!isBotGrantLevel(changes.chatLevel)) throw invalidParams('Invalid chat level.')
-      next.chatLevel = changes.chatLevel
-    }
-    const nextGrants = this.grantsOfInput(changes, current.grants)
+    if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
     if (nextGrants !== null) next.grants = nextGrants
     if (changes.limits !== undefined) {
       next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
@@ -4485,6 +4571,8 @@ export class BotManager {
     reason: string
     /** Level the work needs; read-only when absent. */
     level?: BotGrantLevel
+    /** A plain folder, checked to exist and be safe, asked for as a folder grant. */
+    folder?: { path: string; name: string }
   }): Promise<
     | { kind: 'denied'; reason: string }
     | {
@@ -4510,6 +4598,37 @@ export class BotManager {
     }
 
     const grants = this.getTemporaryGrants(bot.id, params.sessionId)
+    if (params.folder) {
+      const had = grantLevelForTarget(
+        bot.grants,
+        grants,
+        { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
+        host.platform,
+      )
+      if (had !== null && grantLevelRank(had) >= grantLevelRank(wanted)) {
+        return { kind: 'already_authorized', host, projects: [params.folder] }
+      }
+      return {
+        kind: 'ask',
+        card: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          hostId: host.hostId,
+          hostName: host.name,
+          platform: host.platform,
+          online: host.online,
+          alreadyAuthorizedHost: false,
+          requestedProjectPath: params.folder.path,
+          requestedProjectName: params.folder.name,
+          requestedFolder: true,
+          availableProjects: [],
+          existingProjects: [],
+          reason: params.reason.trim().slice(0, 500),
+          level: wanted,
+        },
+      }
+    }
     const authorizedList = filterAuthorizedTargets(targetPolicy(bot), [host], grants)
     const existingAuthorizedHost = authorizedList[0]
     const permanentEntry = authorizedHostsFromGrants(bot.grants).find(
@@ -4608,6 +4727,8 @@ export class BotManager {
     level?: BotGrantLevel
     /** "Just this once" for one dispatch the caller makes next, so nothing is kept. */
     oneDispatch?: boolean
+    /** The plain folder the card asked for; the grant is that folder alone. */
+    folder?: { path: string; name: string }
   }): Promise<{
     host: BotHostTarget
     projectMode: BotHostProjectMode
@@ -4625,6 +4746,15 @@ export class BotManager {
           ? 'Local Home Host target is unavailable.'
           : `Remote computer "${params.hostId}" is not a paired host.`,
       )
+    }
+    if (params.folder) {
+      await this.applyFolderGrant(bot, host, params.folder, level, params)
+      return {
+        host,
+        projectMode: 'selected_projects',
+        unlockedProjects: [params.folder],
+        level,
+      }
     }
 
     let unlockedProjects: { path: string; name: string }[]
@@ -4710,6 +4840,61 @@ export class BotManager {
     }
   }
 
+  /** Adds a plain folder to the grants, or allows it for the session, never lowering a grant. */
+  private async applyFolderGrant(
+    bot: Bot,
+    host: BotHostTarget,
+    folder: { path: string; name: string },
+    level: BotGrantLevel,
+    params: {
+      sessionId: string
+      decision: 'allow_once' | 'allow_permanent'
+      oneDispatch?: boolean
+    },
+  ): Promise<void> {
+    if (params.decision === 'allow_permanent') {
+      const same = (path: string) =>
+        normalizeBotProjectPath(path, host.platform) ===
+        normalizeBotProjectPath(folder.path, host.platform)
+      const had = bot.grants.find(
+        (g) => g.kind === 'folder' && g.hostId === host.hostId && same(g.path),
+      )
+      const grant: BotGrant = {
+        kind: 'folder',
+        hostId: host.hostId,
+        hostName: host.name,
+        path: folder.path,
+        name: folder.name,
+        level:
+          had && had.kind !== 'ssh' && grantLevelRank(had.level) > grantLevelRank(level)
+            ? had.level
+            : level,
+      }
+      const grants = normalizeBotGrants([...bot.grants.filter((g) => g !== had), grant])
+      this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
+      const next: Bot = { ...bot, grants, updatedAt: this.now() }
+      await this.writeBot(bot.id, () => this.storage.saveBot(next, this.roles.get(bot.id) ?? ''))
+      this.bots.set(bot.id, next)
+      for (const sessionId of this.openChatSessions(next)) {
+        this.deps.sessions.markBotContextDirty?.(sessionId)
+      }
+      await this.emitBotChanged(next)
+      return
+    }
+    if (params.oneDispatch) return
+    const key = this.temporaryGrantKey(bot.id, params.sessionId)
+    this.temporaryGrants.set(key, [
+      ...(this.temporaryGrants.get(key) ?? []),
+      {
+        hostId: host.hostId,
+        projectMode: 'selected_projects',
+        projectPaths: [],
+        folderPaths: [folder.path],
+        level,
+      },
+    ])
+  }
+
   private homeDir(): string {
     return this.deps.homeDir ?? os.homedir()
   }
@@ -4729,7 +4914,7 @@ export class BotManager {
           isLocal ? { homeDir: this.homeDir(), userDataPath: this.deps.userDataPath } : undefined,
         )
         if (!safety.ok) {
-          throw invalidParams(safety.reason)
+          throw botChangeError('unsafe_folder', invalidParams(safety.reason))
         }
       }
     }
@@ -5950,6 +6135,73 @@ export class BotManager {
   }
 
   /**
+   * Starts work a Bot's chat or folder work asked for. A target with no grant asks the user first
+   * (a plain folder only once it exists and passes the folder checks); anything still refused comes
+   * back as a reason for the agent rather than an error.
+   */
+  async dispatchAsking(
+    params: Omit<DispatchParams, 'once'>,
+    sessionId: string,
+    ask: (target: {
+      hostId: string | null
+      projectPath: string
+      folder?: { path: string; name: string }
+    }) => Promise<
+      | { kind: 'granted'; level: BotGrantLevel; once: boolean }
+      | { kind: 'not_granted'; message: string; waiting: boolean }
+    >,
+  ): Promise<{ ok: true; request: BotRequest } | { ok: false; hostName: string; error: string }> {
+    const checked = await this.checkDispatchTarget({
+      botId: params.botId,
+      sessionId,
+      targetHostId: params.targetHostId,
+      projectPath: params.projectPath,
+    })
+    const hostName = checked.verdict.host?.name ?? ''
+    let once: BotGrantLevel | undefined
+    if (!checked.verdict.ok) {
+      const code = checked.verdict.code
+      if (
+        code !== 'host_unauthorized' &&
+        code !== 'project_unauthorized' &&
+        code !== 'project_unregistered'
+      ) {
+        return { ok: false, hostName, error: checked.verdict.reason }
+      }
+      let folder: { path: string; name: string } | undefined
+      if (code === 'project_unregistered') {
+        const found = await this.checkFolder({
+          hostId: params.targetHostId,
+          path: params.projectPath,
+        })
+        if (!found.ok) return { ok: false, hostName, error: found.reason }
+        folder = { path: found.path, name: found.name }
+      }
+      const answer = await ask({
+        hostId: params.targetHostId,
+        projectPath: params.projectPath,
+        ...(folder ? { folder } : {}),
+      })
+      if (answer.kind === 'not_granted') {
+        return {
+          ok: false,
+          hostName,
+          error: answer.waiting
+            ? `${answer.message} Call start_session again with the same arguments to keep waiting.`
+            : answer.message,
+        }
+      }
+      if (answer.once) once = answer.level
+    }
+    try {
+      return { ok: true, request: await this.dispatch({ ...params, ...(once ? { once } : {}) }) }
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+      throw error
+    }
+  }
+
+  /**
    * 6-step host dispatch pipeline:
    * 1. Validate -> 2. Deduplicate -> 3. Route & clamp scope -> 4. Guardrails (daily/quota/offline/concurrency)
    * -> 5. Local or cross-computer dispatch -> 6. Persist ledger & update main dispatch card.
@@ -6035,6 +6287,8 @@ export class BotManager {
               hostId: targetHostId,
               projectMode: 'selected_projects' as const,
               projectPaths: requestedPaths,
+              // The card may have been for a plain folder; it goes through the folder checks.
+              folderPaths: requestedPaths,
               level: params.once,
             },
           ]
@@ -6080,9 +6334,7 @@ export class BotManager {
 
     // Step 4: daily limit and 90% plan-quota safeguards.
     const now = this.now()
-    const todayCount = [...this.requests.values()].filter(
-      (r) => r.botId === bot.id && sameLocalDay(r.createdAt, now),
-    ).length
+    const todayCount = this.todayCount(bot.id, now)
     if (todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
@@ -6353,9 +6605,7 @@ export class BotManager {
   ): Promise<BotRequest> {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
-    const todayCount = [...this.requests.values()].filter(
-      (r) => r.botId === bot.id && sameLocalDay(r.createdAt, now),
-    ).length
+    const todayCount = this.todayCount(bot.id, now)
     if (todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
@@ -7302,6 +7552,7 @@ export class BotManager {
       endedAt: request.endedAt,
       error: request.error,
       updatedAt: request.updatedAt,
+      delivery: request.delivery,
     }
     const beforeCutAt = request.cutAt
     const beforeReconnectedAt = request.reconnectedAt
@@ -7312,6 +7563,12 @@ export class BotManager {
     request.error = null
     delete request.cutAt
     delete request.reconnectedAt
+    // A turn running again is not a turn that stopped short.
+    if (request.delivery?.stoppedAt !== undefined) {
+      const delivery = { ...request.delivery }
+      delete delivery.stoppedAt
+      request.delivery = delivery
+    }
     request.updatedAt = this.now()
     try {
       if (request.targetHostId === null) {
@@ -8143,7 +8400,7 @@ export class BotManager {
     let today = 0
     for (const req of this.requests.values()) {
       if (req.botId !== botId) continue
-      if (sameLocalDay(req.createdAt, now)) today++
+      if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) today++
       if (req.archivedAt !== null) continue
       if (req.status === 'waiting_user') waiting++
       if (BOT_WORKING_STATUSES.has(req.status)) active++
@@ -9852,6 +10109,7 @@ export class BotManager {
             }
             if (this.disposed || request.status !== 'delivered') return
             request.summary = summary
+            await this.markDeliveryStopped(bot, request)
           }
         }
       }
@@ -10048,6 +10306,7 @@ export class BotManager {
     }
     if (!checksPassed(report)) return CHECKS_FAILED_TEXT
     const change = (await this.deps.sessions.botWorkChange?.(sessionId)) ?? null
+    const waited = this.deliveryStuckWaits(request)
     const delivery = deliveryFromReport(previous, report, change, this.now())
     request.delivery = delivery
     request.updatedAt = this.now()
@@ -10055,7 +10314,45 @@ export class BotManager {
     this.syncDeliveryCard(bot, request)
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    this.noteDeliveryStuck(bot, request, waited)
     return deliveryNextText(delivery)
+  }
+
+  /**
+   * At the end of a work session's turn, a delivery whose rule's steps are not all done while its
+   * worktree still holds the change waits for the user. A local worktree left with nothing in it
+   * is left to the cleanup, which tells a merge.
+   */
+  private async markDeliveryStopped(bot: Bot, request: BotRequest): Promise<void> {
+    const delivery = request.delivery
+    if (!delivery || !request.sessionId) return
+    const stopped = deliveryStopped(delivery, this.now())
+    if (stopped !== delivery) {
+      const change =
+        request.targetHostId === null
+          ? await this.deps.sessions.botWorkChange?.(request.sessionId).catch(() => null)
+          : null
+      const holds = !change || change.files !== 0 || (change.uncommitted ?? 0) !== 0
+      if (holds && request.delivery === delivery) request.delivery = stopped
+    }
+    this.noteDeliveryStuck(bot, request, false)
+  }
+
+  /** Whether ended work's delivery waits for the user because its steps stopped short. */
+  private deliveryStuckWaits(request: BotRequest): boolean {
+    return request.status === 'delivered' && botDeliveryStuck(request.delivery) !== null
+  }
+
+  /** Says once, when ended work's delivery comes to wait for the user, that its steps stopped short. */
+  private noteDeliveryStuck(bot: Bot, request: BotRequest, waited: boolean): void {
+    if (waited || !this.deliveryStuckWaits(request)) return
+    this.notifyBot(
+      bot,
+      'waiting',
+      t('bot.work.deliveryStuckTitle', { bot: bot.name }),
+      t('bot.work.deliveryStuckBody', { title: request.title }),
+      this.chatSessionOfRequest(bot, request),
+    )
   }
 
   /**
@@ -10078,11 +10375,14 @@ export class BotManager {
     if (!remote || !latest || !bot) return
     const previous = latest.delivery
     if (previous?.choice === 'discard' || previous?.cleanedAt !== undefined) return
+    const waited = this.deliveryStuckWaits(latest)
     // Whether it is held, the user's choice and its cleanup stay as this computer has them.
     const reported = { ...remote }
     delete reported.held
     delete reported.choice
     delete reported.cleanedAt
+    // A newer report starts the steps afresh; this computer marks a turn that stopped short.
+    delete reported.stoppedAt
     latest.delivery = {
       ...reported,
       ...(previous?.held ? { held: true as const } : {}),
@@ -10093,6 +10393,7 @@ export class BotManager {
     this.syncDeliveryCard(bot, latest)
     this.emitRequest(latest)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    this.noteDeliveryStuck(bot, latest, waited)
   }
 
   /** Removes the worktree of work here or on another computer; `kept` when it could not. */

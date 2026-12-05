@@ -152,8 +152,15 @@ export function noticeOf(notice: AttentionNotice): void {
 
 function titleOf(notice: AttentionNotice): string {
   const summary = useSessionsStore.getState().byId[notice.sessionId]
-  const botName = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId]?.name : undefined
-  const raw = summary ? botSessionTitle(summary.bot, sessionTitle(summary), botName) : notice.title
+  const bot = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId] : undefined
+  // A Bot's chat reads as the chat strip names it, "Dev · Main chat"; work sessions keep theirs.
+  const chat = bot && summary ? botChatOfSession(bot, summary.id) : null
+  const title = !summary
+    ? ''
+    : chat?.kind === 'main'
+      ? i18n.t('bots:chats.main')
+      : chat?.title || sessionTitle(summary)
+  const raw = summary ? botSessionTitle(summary.bot, title, bot?.name) : notice.title
   return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
 }
 

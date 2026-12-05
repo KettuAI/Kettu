@@ -13,7 +13,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { Trans, useTranslation } from 'react-i18next'
-import { DEFAULT_BOT_LIMITS, botProjectBasename, type BotGrant, type BotLimits } from '@shared/bots'
+import {
+  BOT_NAME_CHARS,
+  DEFAULT_BOT_LIMITS,
+  botProjectBasename,
+  type BotGrant,
+  type BotLimits,
+} from '@shared/bots'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -102,6 +108,7 @@ function BotChangeCard({
   const isDelete = entry.action === 'delete'
   const title = t(`bots:changeCard.title_${entry.action}`)
   const confirmLabel = t(`bots:changeCard.confirm_${entry.action}`)
+  // A Bot's chat or work session asks as the Bot, any other session as its agent.
   const proposerName = proposerBot?.name ?? entry.proposer?.botName ?? asker
   const homeHostLabel = sessionHostName ?? selfName ?? t('bots:thisComputer')
   const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
@@ -247,9 +254,9 @@ function BotChangeCard({
           isDelete && 'ks-routine-card--danger',
         )}
         agent={{
-          name: isCreate ? proposerName : asker,
+          name: proposerName,
           avatar:
-            isCreate && entry.proposer?.botId && proposerAvatar ? (
+            entry.proposer?.botId && proposerAvatar ? (
               <BotAvatar
                 avatar={proposerAvatar}
                 name={proposerName}
@@ -306,7 +313,7 @@ function BotChangeCard({
                       ? 'changeCard.proposeDelete'
                       : 'changeCard.proposeUpdate'
                 }
-                values={{ proposer: isCreate ? proposerName : asker }}
+                values={{ proposer: proposerName }}
                 components={{ bold: <b /> }}
               />
             </span>
@@ -435,7 +442,12 @@ function BotChangeLine({ entry, className }: { entry: Entry; className?: string 
   const text = done
     ? t(`changeCard.done_${entry.action}`, { name: botName })
     : outcome.kind === 'failed'
-      ? t('changeCard.notDone_failed', { message: outcome.message })
+      ? outcome.reason
+        ? t(`changeCard.failed_${outcome.reason}`, {
+            handle: outcome.handle ?? entry.bot.handle,
+            max: BOT_NAME_CHARS,
+          })
+        : t('changeCard.notDone_failed', { message: outcome.message })
       : t(`changeCard.notDone_${outcome.kind}`, { name: botName })
 
   return (

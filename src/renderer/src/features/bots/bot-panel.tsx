@@ -1011,7 +1011,9 @@ function TaskRow({
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
   const choosing = outcome?.kind === 'choose'
   const title = choosing
-    ? t('delivery.waitsTitle', { project: request.projectName })
+    ? outcome.stuck
+      ? t('delivery.stuckTitle', { project: request.projectName })
+      : t('delivery.waitsTitle', { project: request.projectName })
     : request.title
 
   let mark: ReactNode = (
@@ -1338,7 +1340,11 @@ function DeliveryPill({ outcome }: { outcome: BotDeliveryOutcome }) {
         </Pill>
       )
     case 'choose':
-      return <Pill tone="attn">{t('delivery.outcome.choose')}</Pill>
+      return (
+        <Pill tone="attn">
+          {outcome.stuck ? t('delivery.outcome.stuck') : t('delivery.outcome.choose')}
+        </Pill>
+      )
     case 'discarded':
       return <Pill tone="line">{t('delivery.outcome.discarded')}</Pill>
     case 'delivering':

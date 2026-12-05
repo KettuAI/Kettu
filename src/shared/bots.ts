@@ -342,6 +342,8 @@ export interface BotTemporaryGrant {
   hostId: string | null
   projectMode: BotHostProjectMode
   projectPaths: string[]
+  /** Plain folders, not registered projects, allowed just this once. */
+  folderPaths?: string[]
   /** Level the user allowed; absent means read-only. */
   level?: BotGrantLevel
 }
@@ -1271,6 +1273,16 @@ export const BOT_TERMINAL_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
   'expired',
 ])
 
+/**
+ * Whether work counts toward its Bot's daily limit and today's count: work that ended without
+ * ever starting, such as work cancelled while it waited in line, does not.
+ */
+export function countsTowardBotDailyLimit(
+  request: Pick<BotRequest, 'startedAt' | 'status'>,
+): boolean {
+  return request.startedAt !== null || !BOT_TERMINAL_STATUSES.has(request.status)
+}
+
 /** All possible request origins for Bot dispatches and isolated external threads. */
 export type BotRequestSourceKind =
   'main' | 'mention' | 'handoff' | 'channel' | 'routine' | 'webhook'
@@ -1569,11 +1581,33 @@ export interface BotCardFields {
   keepSessions?: boolean
 }
 
+/** Why the host refused a Bot change, when it is one a card can word itself. */
+export type BotChangeFailReason =
+  | 'handle_taken'
+  | 'invalid_handle'
+  | 'invalid_name'
+  | 'agent_unusable'
+  | 'unsafe_folder'
+  | 'not_found'
+
+export const BOT_CHANGE_FAIL_REASONS: readonly BotChangeFailReason[] = [
+  'handle_taken',
+  'invalid_handle',
+  'invalid_name',
+  'agent_unusable',
+  'unsafe_folder',
+  'not_found',
+]
+
+export function isBotChangeFailReason(value: unknown): value is BotChangeFailReason {
+  return (BOT_CHANGE_FAIL_REASONS as readonly unknown[]).includes(value)
+}
+
 /** Outcome recorded on a Bot confirmation card. */
 export type BotChangeOutcome =
   | { kind: 'done'; botId: string; botName?: string }
   | { kind: 'declined' | 'expired' | 'ended' }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; reason?: BotChangeFailReason; handle?: string }
 
 /** Response payload for bots.list. */
 export interface BotList {
@@ -2998,12 +3032,17 @@ function buildEffectiveHostRules(
 
   if (grants) {
     for (const grant of grants) {
+      const folders: BotAuthorizedFolder[] = (grant.folderPaths ?? []).map((path) => ({
+        path,
+        access: (grant.level ?? 'read') === 'read' ? 'read' : 'write',
+      }))
       if (grant.projectMode === 'all_projects') {
-        addAll(grant.hostId)
+        addAll(grant.hostId, folders)
       } else {
         addSelected(
           grant.hostId,
           grant.projectPaths.map((p) => ({ path: p })),
+          folders,
         )
       }
     }

@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotRequest } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotDeliveryEntry, BotNoticeEntry, ThreadEntry } from '@shared/thread'
@@ -151,12 +152,14 @@ describe('delivering a Bot’s code change', () => {
   let sessions: ReturnType<typeof sessionBridge>
   let clock: number
   let fetched: string[]
+  let notices: { title: string; body: string }[]
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-delivery-'))
     sessions = sessionBridge()
     clock = Date.now()
     fetched = []
+    notices = []
     manager = new BotManager({
       userDataPath: dir,
       platform: 'darwin',
@@ -171,6 +174,7 @@ describe('delivering a Bot’s code change', () => {
       fetchProject: async (projectPath) => {
         fetched.push(projectPath)
       },
+      notify: ({ title, body }) => notices.push({ title, body }),
     })
     await manager.load()
   })
@@ -344,6 +348,107 @@ describe('delivering a Bot’s code change', () => {
     await expect(manager.deliveryAction(work.id, 'push_pr')).rejects.toMatchObject({
       code: 'conflict',
     })
+  })
+
+  it('waits for the user once a step fails, until a later report gets it through', async () => {
+    const work = await codeWork()
+    const rule = 'Merge into main'
+    const next = await manager.reportDelivery(work.sessionId!, {
+      summary: 's',
+      checks,
+      checksMs: null,
+      rule,
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'merge', state: 'failed', into: 'main' },
+      ],
+    })
+    expect(next).toMatch(/merge step failed/)
+    // Not told while its turn still runs: it may yet fix it.
+    expect(notices).toHaveLength(0)
+    sessions.answerRemove('kept')
+    await endTurn(work.sessionId!)
+    const stuck = await requestOf(work.id)
+    expect(botDeliveryStuck(stuck.delivery)).toMatchObject({
+      failed: true,
+      step: { kind: 'merge' },
+    })
+    expect(botDeliveryWaits(stuck.delivery)).toBe(true)
+    expect((await manager.get(work.botId)).needsYouCount).toBe(1)
+    expect(notices).toHaveLength(1)
+
+    await manager.sendToWorkSession(work.id, 'Try the merge again')
+    await manager.reportDelivery(work.sessionId!, {
+      summary: 's',
+      checks,
+      checksMs: null,
+      rule,
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'merge', state: 'done', into: 'main' },
+      ],
+    })
+    sessions.answerRemove('removed')
+    await endTurn(work.sessionId!)
+    const merged = await requestOf(work.id)
+    expect(botDeliveryStuck(merged.delivery)).toBeNull()
+    expect(botDeliveryMerged(merged.delivery)).toBe(true)
+    expect((await manager.get(work.botId)).needsYouCount).toBe(0)
+    expect(notices).toHaveLength(1)
+  })
+
+  it('waits for the user when its turn ends with steps of the rule left to do', async () => {
+    const work = await codeWork()
+    await manager.reportDelivery(work.sessionId!, {
+      summary: 's',
+      checks,
+      checksMs: null,
+      rule: 'Merge into dev',
+      steps: [
+        { kind: 'push', state: 'todo' },
+        { kind: 'merge', state: 'todo' },
+      ],
+    })
+    expect(botDeliveryWaits((await requestOf(work.id)).delivery)).toBe(false)
+    sessions.answerRemove('kept')
+    await endTurn(work.sessionId!)
+    const left = await requestOf(work.id)
+    expect(left.delivery?.stoppedAt).toBeDefined()
+    expect(botDeliveryStuck(left.delivery)).toMatchObject({
+      failed: false,
+      step: { kind: 'push' },
+    })
+    expect((await manager.get(work.botId)).needsYouCount).toBe(1)
+    expect(notices).toHaveLength(1)
+
+    // The user's pick sends the session on; it no longer waits while that runs.
+    const chosen = await manager.deliveryAction(work.id, 'merge')
+    expect(chosen.status).toBe('running')
+    expect(chosen.delivery?.stoppedAt).toBeUndefined()
+    expect(botDeliveryWaits(chosen.delivery)).toBe(false)
+    expect(sessions.sent.at(-1)?.text).toMatch(/merge this change into dev/)
+  })
+
+  it('does not wait at the end of a turn whose worktree holds nothing any more', async () => {
+    const work = await codeWork()
+    await manager.reportDelivery(work.sessionId!, {
+      summary: 's',
+      checks,
+      checksMs: null,
+      rule: 'Merge into dev',
+      steps: [{ kind: 'merge', state: 'todo' }],
+    })
+    vi.mocked(sessions.bridge.botWorkChange!).mockResolvedValueOnce({
+      base: 'dev',
+      added: 0,
+      removed: 0,
+      files: 0,
+      uncommitted: 0,
+    })
+    sessions.answerRemove('kept')
+    await endTurn(work.sessionId!)
+    expect(botDeliveryWaits((await requestOf(work.id)).delivery)).toBe(false)
+    expect(notices).toHaveLength(0)
   })
 
   it('removes the worktree of a change the user discards, and takes no other answer after', async () => {

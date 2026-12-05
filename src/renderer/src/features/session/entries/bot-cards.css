@@ -232,6 +232,10 @@
   background: var(--bg-subtle);
   color: var(--icon-default);
 }
+.ks-botdl__icon[data-stuck] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
 .ks-botdl__main {
   flex: 1;
   min-width: 0;
@@ -304,6 +308,9 @@
 .ks-botdl__rule b {
   font-weight: 500;
   color: var(--text-secondary);
+}
+.ks-botdl__rule[data-tone='danger'] {
+  color: var(--danger);
 }
 .ks-botdl__steps {
   display: flex;

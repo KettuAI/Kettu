@@ -2100,6 +2100,7 @@
     "setupCommand": "初始化命令最多 {{max}} 个字符"
   },
   "bot": {
+    "mainChat": "主对话",
     "export": {
       "chat": "对话",
       "you": "你",
@@ -2110,6 +2111,8 @@
     "work": {
       "startedTitle": "{{bot}} 开始了等待中的活",
       "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
+      "deliveryStuckTitle": "{{bot}} 的交付等你处理",
+      "deliveryStuckBody": "“{{title}}”没交付完，改动还在工作树里。",
       "expiredTitle": "{{bot}} 的活过期了",
       "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。",
       "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",

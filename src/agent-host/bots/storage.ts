@@ -302,6 +302,9 @@ function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
     hostId: typeof raw.hostId === 'string' ? raw.hostId : null,
     projectMode: raw.projectMode,
     projectPaths: stringList(raw.projectPaths),
+    ...(Array.isArray(raw.folderPaths) && raw.folderPaths.length > 0
+      ? { folderPaths: stringList(raw.folderPaths) }
+      : {}),
     ...(isBotGrantLevel(raw.level) ? { level: raw.level } : {}),
   }
 }

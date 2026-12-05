@@ -583,6 +583,18 @@
 .kbs-home > svg {
   flex: none;
 }
+/* The separator and the provenance stay together and never wrap to a line of their own: a long
+   session title ellipsizes in what is left of the facts line. */
+.kbs-provenance-part {
+  display: inline-flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.kbs-provenance-part > .kbn-ident__dot {
+  flex: none;
+}
 .kbs-provenance {
   min-width: 0;
   overflow: hidden;

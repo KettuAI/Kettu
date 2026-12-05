@@ -3,8 +3,10 @@
 import {
   botDeliveryMerged,
   botDeliveryPr,
+  botDeliveryStuck,
   botDeliveryWaits,
   type BotDelivery,
+  type BotDeliveryStuck,
 } from '@shared/bot-delivery'
 import {
   BOT_APPROVAL_EXPIRE_MS,
@@ -211,7 +213,8 @@ export function expiryHoursLeft(request: BotRequest, now: number): number | null
 export type BotDeliveryOutcome =
   | { kind: 'merged'; pr: number | null }
   | { kind: 'waitsMerge'; pr: number | null }
-  | { kind: 'choose' }
+  /** The user picks what happens: no rule for the project, or its steps stopped short. */
+  | { kind: 'choose'; stuck: BotDeliveryStuck | null }
   | { kind: 'discarded' }
   | { kind: 'delivering'; pr: number | null }
 
@@ -223,7 +226,7 @@ export function botDeliveryOutcome(
   const pr = botDeliveryPr(delivery)
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
-  if (botDeliveryWaits(delivery)) return { kind: 'choose' }
+  if (botDeliveryWaits(delivery)) return { kind: 'choose', stuck: botDeliveryStuck(delivery) }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   // A rule that stops before merging leaves the merge to the user.
   if (!steps.some((step) => step.kind === 'merge') && !steps.some((s) => s.state === 'running')) {

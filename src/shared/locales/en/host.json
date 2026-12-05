@@ -2112,6 +2112,7 @@
     "setupCommand": "setup must be null or a command of at most {{max}} characters"
   },
   "bot": {
+    "mainChat": "Main chat",
     "export": {
       "chat": "Chat",
       "you": "You",
@@ -2122,6 +2123,8 @@
     "work": {
       "startedTitle": "{{bot}} started waiting work",
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
+      "deliveryStuckTitle": "{{bot}}’s delivery needs you",
+      "deliveryStuckBody": "“{{title}}” did not finish delivering; the change is still in its worktree.",
       "expiredTitle": "{{bot}}’s work expired",
       "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired.",
       "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",

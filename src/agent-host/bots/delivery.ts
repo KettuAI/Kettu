@@ -7,6 +7,7 @@ import {
   BOT_DELIVERY_MAX_CHECKS,
   BOT_DELIVERY_RULE_CHARS,
   BOT_DELIVERY_SUMMARY_CHARS,
+  botDeliveryStuck,
   isBotDeliveryStepKind,
   orderedSteps,
   parseBotDeliveryCheck,
@@ -155,8 +156,19 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
   return { ...delivery, steps, cleanedAt: now }
 }
 
-/** The delivery once the user acted on its card. */
-export function deliveryAfterAction(delivery: BotDelivery, action: BotDeliveryAction): BotDelivery {
+/**
+ * The delivery once its work session's turn ended: marked stopped when steps of its rule are left,
+ * so it waits for the user.
+ */
+export function deliveryStopped(delivery: BotDelivery, now: number): BotDelivery {
+  const marked = { ...delivery, stoppedAt: now }
+  return botDeliveryStuck(marked) && !botDeliveryStuck(delivery) ? marked : delivery
+}
+
+/** The delivery once the user acted on its card; what the session does next starts afresh. */
+export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAction): BotDelivery {
+  const delivery = { ...current }
+  delete delivery.stoppedAt
   switch (action) {
     case 'hold':
       return { ...delivery, held: true }
@@ -208,6 +220,14 @@ export function deliveryNextText(delivery: BotDelivery): string {
       'Recorded. The role file says nothing about delivering this project, so leave the change ' +
       'committed in its worktree: do not push it, open no pull request and merge nothing. End ' +
       'your turn with a short note; the user picks what happens from the delivery card.'
+    )
+  }
+  const failed = botDeliveryStuck(delivery)
+  if (failed?.failed) {
+    return (
+      `Recorded. The ${failed.step.kind} step failed, so the delivery card now waits for the ` +
+      'user. If you can fix what failed, do it and report again; otherwise end your turn with a ' +
+      'short note on what failed.'
     )
   }
   const hold = delivery.held

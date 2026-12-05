@@ -190,7 +190,36 @@ describe('a delivered change', () => {
     const lists = botTaskLists([waits, chosen], NOW)
     expect(lists.you).toEqual([waits])
     expect(lists.today).toEqual([chosen])
-    expect(botDeliveryOutcome(waits.delivery)).toEqual({ kind: 'choose' })
+    expect(botDeliveryOutcome(waits.delivery)).toEqual({ kind: 'choose', stuck: null })
+  })
+
+  it('waits under Needs you once a step failed or its turn ended with steps left', () => {
+    const merge = { kind: 'merge' as const, state: 'failed' as const, into: 'main' }
+    const failed = req({
+      status: 'delivered',
+      endedAt: NOW - 1,
+      delivery: delivery({ steps: [{ kind: 'push', state: 'done' }, merge] }),
+    })
+    const left = req({
+      status: 'delivered',
+      endedAt: NOW - 1,
+      delivery: delivery({
+        steps: [
+          { kind: 'push', state: 'todo' },
+          { kind: 'merge', state: 'todo' },
+        ],
+        stoppedAt: NOW - 1,
+      }),
+    })
+    expect(botTaskLists([failed, left], NOW).you).toEqual([failed, left])
+    expect(botDeliveryOutcome(failed.delivery)).toEqual({
+      kind: 'choose',
+      stuck: { step: merge, failed: true },
+    })
+    expect(botDeliveryOutcome(left.delivery)).toMatchObject({
+      kind: 'choose',
+      stuck: { step: { kind: 'push' }, failed: false },
+    })
   })
 
   it('tells merged, open and discarded changes apart', () => {

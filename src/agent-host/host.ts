@@ -62,7 +62,6 @@ import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   lastTurnError,
-  type BotGrantLevel,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
@@ -1406,6 +1405,8 @@ export class AgentHost {
       },
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
+      checkCreate: (draft) => this.bots.checkCreate(draft),
+      checkUpdate: (botId, changes) => this.bots.checkUpdate(botId, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
@@ -2106,64 +2107,50 @@ export class AgentHost {
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
-          // An ungranted target asks the user with a grant card before anything starts.
-          let once: BotGrantLevel | undefined
-          const checked = await this.bots.checkDispatchTarget({
-            botId: params.botId,
-            sessionId: params.sourceSessionId,
-            targetHostId: params.hostId,
-            projectPath: params.projectPath,
-          })
-          if (
-            !checked.verdict.ok &&
-            (checked.verdict.code === 'host_unauthorized' ||
-              checked.verdict.code === 'project_unauthorized')
-          ) {
-            const answer = await this.botTools.requestForDispatch(
-              { sessionId: params.sourceSessionId, project: '' },
-              {
-                hostId: params.hostId,
-                projectPath: params.projectPath,
-                level: params.fromFolderWork
-                  ? this.bots.folderDispatchLevel(params.sourceSessionId)
-                  : this.bots.mainDispatchLevel(params.botId, params.sourceSessionId),
-                reason: t('bot.work.startAsk', { title: params.title }),
-              },
-            )
-            if (answer.kind === 'not_granted') {
-              return {
-                requestId: '',
-                sessionId: null,
-                status: 'failed' as const,
-                targetHostName: checked.verdict.host?.name ?? '',
-                projectName: params.projectPath,
-                branch: null,
-                error: answer.waiting
-                  ? `${answer.message} Call start_session again with the same arguments to keep waiting.`
-                  : answer.message,
-              }
+          const started = await this.bots.dispatchAsking(
+            {
+              botId: params.botId,
+              targetHostId: params.hostId,
+              projectPath: params.projectPath,
+              title: params.title,
+              prompt: params.prompt,
+              ...(params.agentId ? { agentId: params.agentId } : {}),
+              ...(params.model !== undefined ? { model: params.model } : {}),
+              ...(params.effort !== undefined ? { effort: params.effort } : {}),
+              ...(params.mode !== undefined ? { mode: params.mode } : {}),
+              ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+              worktree: params.worktree === true,
+              ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+              ...(params.after ? { after: params.after } : {}),
+              ...(params.fromFolderWork
+                ? { parentSessionId: params.sourceSessionId }
+                : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
+            },
+            params.sourceSessionId,
+            (ask) =>
+              this.botTools.requestForDispatch(
+                { sessionId: params.sourceSessionId, project: '' },
+                {
+                  ...ask,
+                  level: params.fromFolderWork
+                    ? this.bots.folderDispatchLevel(params.sourceSessionId)
+                    : this.bots.mainDispatchLevel(params.botId, params.sourceSessionId),
+                  reason: t('bot.work.startAsk', { title: params.title }),
+                },
+              ),
+          )
+          if (!started.ok) {
+            return {
+              requestId: '',
+              sessionId: null,
+              status: 'failed' as const,
+              targetHostName: started.hostName,
+              projectName: params.projectPath,
+              branch: null,
+              error: started.error,
             }
-            if (answer.once) once = answer.level
           }
-          const req = await this.bots.dispatch({
-            botId: params.botId,
-            targetHostId: params.hostId,
-            projectPath: params.projectPath,
-            title: params.title,
-            prompt: params.prompt,
-            ...(params.agentId ? { agentId: params.agentId } : {}),
-            ...(params.model !== undefined ? { model: params.model } : {}),
-            ...(params.effort !== undefined ? { effort: params.effort } : {}),
-            ...(params.mode !== undefined ? { mode: params.mode } : {}),
-            ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
-            ...(once ? { once } : {}),
-            worktree: params.worktree === true,
-            ...(params.retryOf ? { retryOf: params.retryOf } : {}),
-            ...(params.after ? { after: params.after } : {}),
-            ...(params.fromFolderWork
-              ? { parentSessionId: params.sourceSessionId }
-              : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
-          })
+          const req = started.request
           return {
             requestId: req.id,
             sessionId: req.sessionId,
@@ -2735,6 +2722,7 @@ export class AgentHost {
       botMainScope: (botId, agentId, sessionId) =>
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
+      botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),

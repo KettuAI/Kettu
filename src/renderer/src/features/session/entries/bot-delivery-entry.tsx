@@ -4,6 +4,7 @@
 
 import { memo, useState, type ReactNode } from 'react'
 import {
+  AlertCircleIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
@@ -19,8 +20,9 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
-import { botDeliveryMerged, botDeliveryWaits } from '@shared/bot-delivery'
+import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -52,6 +54,8 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const delivery = live ?? entry.delivery
   const empty = delivery.empty === true
   const waits = botDeliveryWaits(delivery)
+  // Steps that stopped short wait for the user's pick as a change without a rule does.
+  const stuck = botDeliveryStuck(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
@@ -79,12 +83,21 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
       className={cn('ks-botcard', className)}
     >
       <div className="ks-botdl__top">
-        <span className="ks-botdl__icon" data-quiet={discarded ? '' : undefined}>
-          <Glyph icon={discarded ? Delete02Icon : CheckmarkCircle02Icon} size={16} />
+        <span
+          className="ks-botdl__icon"
+          data-quiet={discarded ? '' : undefined}
+          data-stuck={stuck ? '' : undefined}
+        >
+          <Glyph
+            icon={discarded ? Delete02Icon : stuck ? AlertCircleIcon : CheckmarkCircle02Icon}
+            size={16}
+          />
         </span>
         <div className="ks-botdl__main">
           <div className="ks-botdl__title" dir="auto">
-            {t(empty ? 'delivery.titleEmpty' : 'delivery.title', { summary: delivery.summary })}
+            {t(empty ? 'delivery.titleEmpty' : stuck ? 'delivery.titleStuck' : 'delivery.title', {
+              summary: delivery.summary,
+            })}
           </div>
           <div className="ks-botdl__meta">
             <span className="truncate">{entry.projectName}</span>
@@ -162,6 +175,16 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
           )
         )}
         {delivery.steps.length > 0 && <Steps delivery={delivery} />}
+        {stuck && (
+          <div className="ks-botdl__rule" data-tone="danger">
+            <Glyph icon={AlertCircleIcon} size={13} />
+            <span className="min-w-0">
+              {t(stuck.failed ? 'delivery.stuckFailed' : 'delivery.stuckLeft', {
+                step: stepLabel(stuck.step, delivery, t),
+              })}
+            </span>
+          </div>
+        )}
       </div>
       <div className="ks-botdl__acts">
         {empty ? (
@@ -198,6 +221,12 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
         ) : waits ? (
           <>
             <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
+            {stuck && entry.sessionId && (
+              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                <Glyph icon={ViewIcon} size={14} />
+                {t('delivery.openSession')}
+              </Button>
+            )}
             <span className="grow" />
             <Button
               variant="destructive-outline"
@@ -246,7 +275,9 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
           </>
         )}
       </div>
-      {waits && <div className="ks-botdl__hint">{t('delivery.hint', { name: botName })}</div>}
+      {waits && !stuck && (
+        <div className="ks-botdl__hint">{t('delivery.hint', { name: botName })}</div>
+      )}
     </div>
   )
 }
@@ -261,28 +292,30 @@ function ViewChanges({ onClick, disabled }: { onClick: () => void; disabled: boo
   )
 }
 
+function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'bots'>): string {
+  switch (step.kind) {
+    case 'push':
+      return t('delivery.steps.push')
+    case 'pr':
+      return step.pr !== undefined
+        ? t('delivery.steps.prNumber', { number: step.pr })
+        : t('delivery.steps.pr')
+    case 'ci':
+      return step.state === 'running' && step.total !== undefined
+        ? t('delivery.steps.ciRunning', { passed: step.passed ?? 0, total: step.total })
+        : t('delivery.steps.ci')
+    case 'merge': {
+      const into = step.into ?? delivery.base
+      return into ? t('delivery.steps.mergeInto', { base: into }) : t('delivery.steps.merge')
+    }
+    case 'cleanup':
+      return t('delivery.steps.cleanup')
+  }
+}
+
 function Steps({ delivery }: { delivery: BotDelivery }) {
   const { t } = useTranslation('bots')
-  const label = (step: BotDeliveryStep): string => {
-    switch (step.kind) {
-      case 'push':
-        return t('delivery.steps.push')
-      case 'pr':
-        return step.pr !== undefined
-          ? t('delivery.steps.prNumber', { number: step.pr })
-          : t('delivery.steps.pr')
-      case 'ci':
-        return step.state === 'running' && step.total !== undefined
-          ? t('delivery.steps.ciRunning', { passed: step.passed ?? 0, total: step.total })
-          : t('delivery.steps.ci')
-      case 'merge': {
-        const into = step.into ?? delivery.base
-        return into ? t('delivery.steps.mergeInto', { base: into }) : t('delivery.steps.merge')
-      }
-      case 'cleanup':
-        return t('delivery.steps.cleanup')
-    }
-  }
+  const label = (step: BotDeliveryStep): string => stepLabel(step, delivery, t)
   const parts: ReactNode[] = []
   delivery.steps.forEach((step, index) => {
     if (index > 0) parts.push(<span key={`line-${step.kind}`} className="ks-botdl__line" />)
