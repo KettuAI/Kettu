@@ -3,15 +3,16 @@
 
 .ks-botcard {
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 11px;
   background: var(--bg-surface);
   box-shadow:
-    0 0 0 1px var(--border-subtle),
+    inset 0 0 0 1px var(--border-subtle),
     var(--elevation-card);
 }
 .ks-botcard[data-attn] {
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
+    inset 0 0 0 1px
+      color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
     var(--elevation-attention);
 }
 .ks-botcard__head {

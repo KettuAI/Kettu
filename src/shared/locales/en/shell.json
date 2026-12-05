@@ -137,6 +137,9 @@
       "artifact": "Artifact",
       "plugins": "Plugins",
       "artifacts": "Artifacts",
+      "botTasks": "Tasks",
+      "botMemory": "Memory",
+      "botWorkspace": "Workspace",
       "open": "Opened",
       "live": "In use",
       "off": {

@@ -206,7 +206,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
     const allBots = Object.values(byId)
     const target =
       allBots.find((bot) => (homes[bot.id] ?? null) === scope.hostId) ?? allBots[0] ?? null
-    if (target) openBotManage(target.id, 'entries')
+    if (target) openBotManage(target.id, 'triggers')
     else openBotEditor(null)
   }
   for (const botChannel of contents.botChannels ?? []) {
