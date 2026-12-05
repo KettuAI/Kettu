@@ -544,6 +544,8 @@ function cronOccurrences(
   let count = 0
   let first: ScheduledRun | null = null
   let last: ScheduledRun | null = null
+  let lastMiddleCivil: Civil | null = null
+  let endMatched = false
   for (let day = start; day <= end; day++) {
     const civil = civilOfDay(day)
     if (!dayMatches(cron, civil, day)) continue
@@ -553,10 +555,22 @@ function cronOccurrences(
         first ??= run
         last = run
         count += 1
+        if (day === end) endMatched = true
       }
     } else {
+      // 中间日全天都在 (floor, until] 内：保留计数快速路径，同时记录首个与最后一个匹配日，
+      // 防止跨日补跑静默返回 null 或 last 滞后导致后续重复计数。
+      if (first === null) {
+        const runs = candidateRuns(cron, civil, timeZone)
+        first = runs[0] ?? null
+      }
+      lastMiddleCivil = civil
       count += perDay
     }
+  }
+  if (!endMatched && lastMiddleCivil !== null) {
+    const runs = candidateRuns(cron, lastMiddleCivil, timeZone)
+    last = runs.at(-1) ?? last
   }
   if (!first || !last) return null
   return { first, last, count }
