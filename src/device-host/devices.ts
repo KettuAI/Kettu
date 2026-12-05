@@ -586,14 +586,14 @@ export class DeviceManager {
   }
 
   /**
-   * The user's input to the device, held back while a turn uses it unless it is scrolling; only
-   * Take over gives the user the device then. False when it was held back.
+   * 转发用户输入到设备：Agent 接管周期内拦截所有用户输入（包含滚动），仅用户点击接管后放行。
+   * 被拦截时返回 false。
    */
   input(id: DeviceId, input: DeviceInput, sessionId: string): boolean {
     this.checkHolder(id, sessionId)
     const live = this.live.get(id)
     if (!live) throw new DeviceError('unavailable', t('devices.notStreaming'))
-    if (this.controls.holdsInput(id) && input.type !== 'scroll') return false
+    if (this.controls.holdsInput(id)) return false
     live.driver.send(input)
     return true
   }

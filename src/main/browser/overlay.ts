@@ -1,7 +1,6 @@
-// The overlay over the shown page while a turn uses it: a transparent view of the app's own page,
-// stacked over the page's view. While the agent has the page it covers all of it, so the user's
-// clicks and keys stop there and only the wheel goes through; while the user has it, it covers
-// only the pill. Its page talks to main over its own channel and may call nothing else.
+// 页面接管遮罩层：叠放在被控网页 WebContentsView 之上的透明独立视图。
+// Agent 接管期间覆盖整个网页区域，彻底拦截用户的点击、滚动、触控与按键输入，防止误操作干扰 Agent；
+// 用户接管后仅收缩至胶囊区域，放行底层页面交互。该视图仅通过专属通道与主进程通信。
 
 import { join } from 'node:path'
 import { View, WebContentsView, type BrowserWindow, type Input, type Rectangle } from 'electron'
@@ -240,7 +239,17 @@ export class PageOverlay {
     this.view = view
     this.ready = false
     const contents = view.webContents
-    contents.on('did-navigate', () => contents.setZoomFactor(this.deps.zoom()))
+    // 禁止对透明遮罩层本身触发触控板双指捏合缩放，避免遮罩偏移或错位。
+    const disableVisualZoom = (): void => {
+      if (typeof contents.setVisualZoomLevelLimits === 'function') {
+        void contents.setVisualZoomLevelLimits(1, 1).catch(() => {})
+      }
+    }
+    disableVisualZoom()
+    contents.on('did-navigate', () => {
+      contents.setZoomFactor(this.deps.zoom())
+      disableVisualZoom()
+    })
     contents.on('will-navigate', (event) => event.preventDefault())
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     contents.on('render-process-gone', (_event, details) => {

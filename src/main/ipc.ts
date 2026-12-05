@@ -1363,8 +1363,7 @@ export function registerIpcHandlers({
   })
   handle('browser:stop', 1, (_, id) => {
     const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.stop(page)
+    if (browserViews.paneControl(page)) browserViews.stop(page)
   })
   handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
   handle('browser:page-size', 2, async (_, id, size) => {
