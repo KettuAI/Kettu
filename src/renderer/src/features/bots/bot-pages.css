@@ -1578,10 +1578,49 @@
 }
 
 /* ---------- Bot panel: Tasks, Memory and Space beside a Bot's chats ---------- */
+.kbw-page[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+.kbw-page[data-resizing] :is(iframe, webview) {
+  pointer-events: none;
+}
+.kbp-resizer {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  width: var(--sheet-gap);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+/* Extend the invisible hit target slightly over adjacent sheet borders for easy grabbing. */
+.kbp-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 -2px;
+}
+.kbp-resizer:hover::before {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kbp-resizer::before {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kbp-resizer::before {
+  transition: none;
+}
 .kbp-col {
+  --kbp-min: min(280px, calc((100% - var(--sheet-gap, 8px)) / 2));
   display: flex;
   flex: none;
-  width: 352px;
+  width: clamp(
+    var(--kbp-min),
+    var(--kbp-w, 352px),
+    max(var(--kbp-min), calc(100% - 360px - var(--sheet-gap, 8px)))
+  );
   min-width: 0;
 }
 /* The panel fills its column whatever the view holds, so it never changes width. */
