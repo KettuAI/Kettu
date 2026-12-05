@@ -163,6 +163,7 @@ import type {
   SshRolloutAnswer,
 } from './ssh/tools'
 import type { SshSessionMode } from './ssh/policy'
+import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
   buildGenUiFallbackMarkdown,
@@ -14168,17 +14169,8 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
-    const {
-      config,
-      commands,
-      usage,
-      context,
-      sideChat,
-      speed,
-      lastRequest,
-      turnCache,
-      subagent,
-    } = stored.session
+    const { config, commands, usage, context, sideChat, speed, lastRequest, turnCache, subagent } =
+      stored.session
     live.thread = {
       session: {
         ...live.thread.session,
@@ -20039,6 +20031,32 @@ export class SessionManager {
     }
     try {
       return await connection.taskOutput(live.record.acpSessionId, taskId)
+    } catch (error) {
+      throw agentError(error)
+    }
+  }
+
+  /** 按字节偏移分段读取后台任务完整运行日志；底层未实现 `taskLog` 时自动回退到 `taskOutput`。 */
+  async taskLog(
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ): Promise<import('@shared/agent-host').TaskLogResult> {
+    const { live, connection, task } = this.backgroundTask(sessionId, taskId)
+    if ((!connection.taskLog && !connection.taskOutput) || !backgroundTaskOutputReadable(task)) {
+      throw new HostError(
+        'restricted',
+        t('session.noBackgroundTaskOutput', { agent: this.deps.agents.name(live.record.agentId) }),
+      )
+    }
+    try {
+      if (connection.taskLog) {
+        return await connection.taskLog(live.record.acpSessionId, taskId, options)
+      }
+      const fallback = await connection.taskOutput!(live.record.acpSessionId, taskId)
+      return sliceTextAsTaskLog(fallback.output, options, {
+        truncatedPrefix: fallback.truncated,
+      })
     } catch (error) {
       throw agentError(error)
     }

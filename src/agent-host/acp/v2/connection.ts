@@ -1253,6 +1253,25 @@ export class AcpV2Connection implements AgentConnection {
     return { output: '', truncated: false }
   }
 
+  async taskLog(
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ): Promise<import('@shared/agent-host').TaskLogResult> {
+    if (taskId.startsWith('term:')) {
+      const terminalId = taskId.slice('term:'.length)
+      const slice = this.terminals.readLogSlice(sessionId, terminalId, options)
+      if (slice) return slice
+    }
+    return {
+      output: '',
+      startOffset: 0,
+      endOffset: 0,
+      totalBytes: 0,
+      hasEarlier: false,
+    }
+  }
+
   async setMode(sessionId: string, modeId: string): Promise<void> {
     // Dedicated `session/set_mode` was removed in v2; route to the mode config option instead.
     const config = this.targets.get(sessionId)?.context().thread.session.config ?? []

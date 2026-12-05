@@ -699,6 +699,12 @@ export interface AgentConnection {
   cancelTaskPrompt?(sessionId: string, taskId: string): string | null
   /** The end of a background task's output, at most 8 KiB. */
   taskOutput?(sessionId: string, taskId: string): Promise<{ output: string; truncated: boolean }>
+  /** 按字节偏移分段读取后台任务完整运行日志（用于居中日志弹窗的分页加载与 Live Tail）。 */
+  taskLog?(
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ): Promise<import('@shared/agent-host').TaskLogResult>
   /**
    * Answers a side question from the session's own conversation, beside its turn and without
    * adding to it. Absent where the agent has no side question of its own; rejects with

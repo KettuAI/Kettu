@@ -3374,6 +3374,26 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), taskId: string(o, 'taskId', ID_CHARS) }
     },
+    'sessions.taskLog': (params) => {
+      const o = fields(params)
+      const maxBytes =
+        o.maxBytes === undefined
+          ? undefined
+          : (() => {
+              const v = nonNegInt(o, 'maxBytes')
+              if (v < 1024 || v > 512 * 1024) {
+                throw invalidParams('maxBytes must be between 1024 and 524288')
+              }
+              return v
+            })()
+      const beforeOffset = o.beforeOffset === undefined ? undefined : nonNegInt(o, 'beforeOffset')
+      return {
+        sessionId: sessionId(o),
+        taskId: string(o, 'taskId', ID_CHARS),
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+        ...(beforeOffset !== undefined ? { beforeOffset } : {}),
+      }
+    },
     'sessions.retry': session,
     'sessions.cancelContinue': session,
     'sessions.resumeInterrupted': session,

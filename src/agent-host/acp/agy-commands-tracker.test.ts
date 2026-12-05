@@ -74,7 +74,7 @@ describe('AgyCommands tracker', () => {
         summary: null,
         entryId: 't:cmd-mon',
         stopCapability: 'process_tree',
-        outputReadable: false,
+        outputReadable: true,
         schedule: {
           mode: 'timeout',
           durationSeconds: 60,

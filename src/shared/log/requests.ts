@@ -73,6 +73,7 @@ const READS = new Set([
   'suggestions',
   'summary',
   'tabs',
+  'taskLog',
   'taskOutput',
   'tools',
   'total',

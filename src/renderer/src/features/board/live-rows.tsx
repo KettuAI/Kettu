@@ -168,10 +168,12 @@ export function TaskLive({
   sessionId,
   task,
   compact = false,
+  onOpenLogs,
 }: {
   sessionId: string
   task: BackgroundTaskView
   compact?: boolean
+  onOpenLogs?: (runId: string) => void
 }) {
   const { t } = useTranslation('board')
   const id = useId()
@@ -262,6 +264,8 @@ export function TaskLive({
     )
   }
 
+  const liveLine = !open && outputReadable && output.text ? lastLine(output.text) : null
+
   return (
     <div className="kb-item" data-open={open || undefined}>
       <StatusRow
@@ -289,12 +293,15 @@ export function TaskLive({
         label={label}
         labelTone={tone}
         subtitle={
-          one ? undefined : (
-            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">
-              {open
-                ? command
-                : ((outputReadable && output.text ? lastLine(output.text) : null) ?? command)}
-            </span>
+          one ? undefined : liveLine ? (
+            <>
+              <TurnDots phase="working" className="kb-sub-dots" />
+              <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono kb-sub-mono--live">
+                {liveLine}
+              </span>
+            </>
+          ) : (
+            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">{command}</span>
           )
         }
         trailing={renderTrailing()}
@@ -309,6 +316,7 @@ export function TaskLive({
           task={task}
           output={outputReadable ? output : null}
           onStop={capability !== 'none' ? stop : undefined}
+          onOpenLogs={onOpenLogs ? () => onOpenLogs(task.id) : undefined}
           stopping={stopping}
           requested={requested}
         />

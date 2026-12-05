@@ -7121,6 +7121,11 @@ export class AgentHost {
         return sessions.stopTask(sessionId, taskId)
       },
       'sessions.taskOutput': ({ sessionId, taskId }) => sessions.taskOutput(sessionId, taskId),
+      'sessions.taskLog': ({ sessionId, taskId, maxBytes, beforeOffset }) =>
+        sessions.taskLog(sessionId, taskId, {
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+          ...(beforeOffset !== undefined ? { beforeOffset } : {}),
+        }),
       'sessions.retry': ({ sessionId }, { portId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.retry(sessionId, portId)

@@ -2570,6 +2570,11 @@ export interface HostContract {
     params: { sessionId: string; taskId: string }
     result: { output: string; truncated: boolean }
   }
+  // 后台任务完整运行日志的分段读取接口（突破 8 KiB 限制，支持按字节偏移向前分页加载）。
+  'sessions.taskLog': {
+    params: { sessionId: string; taskId: string; maxBytes?: number; beforeOffset?: number }
+    result: TaskLogResult
+  }
   'sessions.retry': { params: { sessionId: string }; result: void }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
@@ -3670,6 +3675,7 @@ export const HOST_METHODS = [
   'host.load.unwatch',
   'sessions.stopTask',
   'sessions.taskOutput',
+  'sessions.taskLog',
   'sessions.sideAsk',
   'sessions.sideStop',
   'sessions.sideClear',
@@ -4134,6 +4140,21 @@ export type HostEvent =
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+
+/** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
+export interface TaskLogResult {
+  output: string
+  /** 当前片段在完整日志中的起始字节偏移（>= 0），用于继续向前分页加载。 */
+  startOffset: number
+  /** 当前片段在完整日志中的结束字节偏移。 */
+  endOffset: number
+  /** 日志总字节数。 */
+  totalBytes: number
+  /** 是否存在更早的未加载日志（`startOffset > 0` 或底层缓冲已截断）。 */
+  hasEarlier: boolean
+  /** 脱敏展示用的本地日志文件路径（可选，例如 `~/.gemini/.../task-88.log`）。 */
+  logPath?: string | null
+}
 
 export interface AgentsApi {
   request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
