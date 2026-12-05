@@ -2,6 +2,7 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 import { windowParts } from '@shared/plan-limits'
+import type { TokenUnit } from '@shared/settings'
 import { panelI18n, t } from './i18n'
 
 const MINUTE = 60_000
@@ -61,4 +62,44 @@ export function amountText(amount: number, currency: string): string {
   }
   const number = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(amount)
   return `${number} ${currency}`
+}
+
+const kmbCompact = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+})
+
+/** Compact token count respecting the user's `usage.tokenUnit` preference. */
+export function compactTokens(value: number, unit: TokenUnit = 'locale'): string {
+  if (value <= 0) return '0'
+  if (unit === 'kmb') return kmbCompact.format(value)
+  return new Intl.NumberFormat(locale(), {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  }).format(value)
+}
+
+/** Compact USD spend formatting for tray usage figures and agent rows. */
+export function usdText(value: number): string {
+  if (value > 0 && value < 0.01) return '<$0.01'
+  return new Intl.NumberFormat(locale(), {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: value >= 100 ? 0 : 2,
+    maximumFractionDigits: value >= 100 ? 1 : 2,
+  }).format(value)
+}
+
+/** Short weekday label for 7-day bar tooltips, such as "Mon" (localized via Intl). */
+export function weekdayLabel(dayStart: number): string {
+  return new Intl.DateTimeFormat(locale(), { weekday: 'short' }).format(dayStart)
+}
+
+/** Short clock hour label for today's bar tooltips, such as "08:00" or "8 AM". */
+export function hourBucketLabel(timestamp: number): string {
+  return new Intl.DateTimeFormat(locale(), {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(timestamp)
 }

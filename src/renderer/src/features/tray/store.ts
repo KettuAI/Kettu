@@ -11,8 +11,16 @@ import type { RemoteStatus } from '@shared/remote/status'
 import type { RoutineView } from '@shared/routines'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
-import type { TrayHostAgents, TrayPanelApi, TraySwitch, TraySwitchAction } from '@shared/tray'
-import { dueReads, withRun } from './model'
+import {
+  cloneTrayWidgets,
+  type TrayHostAgents,
+  type TrayPanelApi,
+  type TraySwitch,
+  type TraySwitchAction,
+  type TrayWidgetItem,
+} from '@shared/tray'
+import type { UsageScope, UsageStatus, UsageSummary } from '@shared/usage'
+import { dueReads, trayUsageBounds, withRun } from './model'
 
 export interface TrayState {
   /** The panel shows; while it is hidden nothing is followed and nothing is read. */
@@ -25,6 +33,10 @@ export interface TrayState {
   agents: AgentStatus[]
   hostAgents: TrayHostAgents[]
   routines: Record<string, RoutineView>
+  usageWeek: UsageSummary | null
+  usageTodayHours: UsageSummary | null
+  usageStatus: UsageStatus | null
+  usageLoading: boolean
   /** Remote access is starting again after a failure, until it next reports. */
   remoteRetrying: boolean
   /** The language the panel shows, once its strings are read. */
@@ -41,6 +53,10 @@ const INITIAL: TrayState = {
   agents: [],
   hostAgents: [],
   routines: {},
+  usageWeek: null,
+  usageTodayHours: null,
+  usageStatus: null,
+  usageLoading: false,
   remoteRetrying: false,
   language: null,
 }
@@ -62,6 +78,13 @@ export interface TrayController {
   open(): void
   close(): void
   toggle(which: TraySwitch, action: TraySwitchAction): void
+  saveWidgets(widgets: TrayWidgetItem[]): void
+  refreshUsage(): void
+}
+
+function hasUsageWidget(settings: SettingsFile | null): boolean {
+  const widgets = settings?.appearance?.trayWidgets
+  return Array.isArray(widgets) && widgets.some((w) => w.kind === 'usage')
 }
 
 export function trayController(
@@ -76,6 +99,7 @@ export function trayController(
   // Events that came while the host's lists were being read, applied over them once they arrive.
   let held: HostEvent[] | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let usageReadSeq = 0
 
   const set = (read: Read, patch: Partial<TrayState>): void => {
     changed.add(read)
@@ -114,6 +138,17 @@ export function trayController(
             routines: { ...state.routines, [routine.id]: withRun(routine, event.run) },
           })
         }
+        return
+      }
+      case 'usage.status': {
+        const prevScanning = Boolean(state.usageStatus?.scanning)
+        const nextScanning = Boolean(event.status.scanning)
+        store.setState({ usageStatus: event.status })
+        // Refresh usage figures right after a background log scan finishes.
+        if (prevScanning && !nextScanning && hasUsageWidget(store.getState().settings)) {
+          const current = opening
+          void readUsage(() => current === opening)
+        }
       }
     }
   }
@@ -143,6 +178,46 @@ export function trayController(
     }
   }
 
+  /** Reads today's hourly and 7-day usage summaries + scan status when the Usage widget is shown. */
+  async function readUsage(live: () => boolean): Promise<void> {
+    const seq = ++usageReadSeq
+    const settings = store.getState().settings
+    const scope: UsageScope = settings?.usage?.fromComputer === false ? 'kettu' : 'computer'
+    const bounds = trayUsageBounds(now())
+    if (!store.getState().usageWeek && !store.getState().usageTodayHours) {
+      store.setState({ usageLoading: true })
+    }
+    try {
+      const [status, week, todayHours] = await Promise.all([
+        api.agents.request('usage.status', undefined).catch(() => null),
+        api.agents.request('usage.summary', {
+          dayStarts: bounds.weekDays,
+          from: bounds.weekStart,
+          to: bounds.todayEnd,
+          scope,
+        }),
+        api.agents.request('usage.summary', {
+          dayStarts: bounds.todayHours,
+          from: bounds.todayStart,
+          to: bounds.todayEnd,
+          scope,
+        }),
+      ])
+      if (!live() || seq !== usageReadSeq) return
+      store.setState({
+        ...(status ? { usageStatus: status } : {}),
+        usageWeek: week,
+        usageTodayHours: todayHours,
+        usageLoading: false,
+      })
+    } catch (error) {
+      if (live() && seq === usageReadSeq) {
+        store.setState({ usageLoading: false })
+        console.warn('The menu bar panel could not read usage', error)
+      }
+    }
+  }
+
   /** Reads again the accounts whose limits are old, as far as main lets this opening. */
   async function readLimits(live: () => boolean): Promise<void> {
     const { agents, hostAgents } = store.getState()
@@ -168,7 +243,7 @@ export function trayController(
     const warn = (what: string) => (error: unknown) => {
       if (live()) console.warn(`The menu bar panel could not read ${what}`, error)
     }
-    void api.settings.get().then(
+    const settingsRead = api.settings.get().then(
       keep('settings', (settings) => ({ settings })),
       warn('settings'),
     )
@@ -188,8 +263,11 @@ export function trayController(
       keep('hostAgents', (hostAgents) => ({ hostAgents })),
       warn('other hosts'),
     )
-    const [read] = await Promise.all([readHost(live), others])
-    if (read && live()) await readLimits(live)
+    const [read] = await Promise.all([readHost(live), others, settingsRead])
+    if (!read || !live()) return
+    const followups: Promise<void>[] = [readLimits(live)]
+    if (hasUsageWidget(store.getState().settings)) followups.push(readUsage(live))
+    await Promise.all(followups)
   }
 
   function open(): void {
@@ -199,7 +277,14 @@ export function trayController(
     changed = new Set()
     store.setState({ shown: true })
     stops = [
-      api.settings.onChanged((settings) => set('settings', { settings })),
+      api.settings.onChanged((settings) => {
+        const hadUsage = hasUsageWidget(store.getState().settings)
+        const prevScope = store.getState().settings?.usage?.fromComputer
+        set('settings', { settings })
+        if (hasUsageWidget(settings) && (!hadUsage || prevScope !== settings.usage?.fromComputer)) {
+          void readUsage(live)
+        }
+      }),
       api.themes.onChanged((themes) => set('themes', { themes })),
       api.remote.onChanged((remote) => {
         if (retryTimer) clearTimeout(retryTimer)
@@ -214,7 +299,9 @@ export function trayController(
         store.setState({ connection })
         // A host that came back after a restart is read again; the first connection is read below.
         if (connection === 'connected' && before !== null && before !== 'connected') {
-          void readHost(live)
+          void readHost(live).then((ok) => {
+            if (ok && live() && hasUsageWidget(store.getState().settings)) void readUsage(live)
+          })
         }
       }),
     ]
@@ -228,7 +315,7 @@ export function trayController(
     stops = []
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
-    store.setState({ shown: false, connection: null, remoteRetrying: false })
+    store.setState({ shown: false, connection: null, remoteRetrying: false, usageLoading: false })
   }
 
   function toggle(which: TraySwitch, action: TraySwitchAction): void {
@@ -245,5 +332,34 @@ export function trayController(
       .catch((error: unknown) => console.warn(`Could not switch ${which}`, error))
   }
 
-  return { open, close, toggle }
+  function saveWidgets(widgets: TrayWidgetItem[]): void {
+    const nextWidgets = cloneTrayWidgets(widgets)
+    const current = store.getState().settings
+    const hadUsage = hasUsageWidget(current)
+    if (current) {
+      set('settings', {
+        settings: {
+          ...current,
+          appearance: {
+            ...current.appearance,
+            trayWidgets: nextWidgets,
+          },
+        },
+      })
+    }
+    const openId = opening
+    if (!hadUsage && nextWidgets.some((w) => w.kind === 'usage')) {
+      void readUsage(() => openId === opening)
+    }
+    api.tray
+      .saveWidgets(nextWidgets)
+      .catch((error: unknown) => console.warn('Could not save tray widgets', error))
+  }
+
+  function refreshUsage(): void {
+    const openId = opening
+    void readUsage(() => openId === opening)
+  }
+
+  return { open, close, toggle, saveWidgets, refreshUsage }
 }

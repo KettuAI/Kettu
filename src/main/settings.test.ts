@@ -2951,3 +2951,52 @@ describe('appearance.effortControl host sync', () => {
     }
   })
 })
+
+describe('appearance.trayWidgets setting', () => {
+  it('defaults to the standard widget layout, persists valid layouts, and sanitizes invalid entries', async () => {
+    const fresh = (await SettingsStore.load(dir)).get().appearance.trayWidgets
+    expect(fresh.map((item) => item.kind)).toEqual([
+      'new-session',
+      'remote',
+      'island',
+      'sound',
+      'usage',
+      'limits',
+    ])
+
+    const custom = [
+      { kind: 'new-session' as const, size: '2x1' as const },
+      { kind: 'open-kettu' as const, size: '2x1' as const },
+      { kind: 'usage' as const, size: '4x1' as const },
+    ]
+    const patch = validateSettingsPatch({ appearance: { trayWidgets: custom } })
+    expect(patch).toEqual({ appearance: { trayWidgets: custom } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.trayWidgets).toEqual(custom)
+
+    await save({
+      version: 1,
+      appearance: {
+        trayWidgets: [
+          { kind: 'usage', size: '1x1' },
+          { kind: 'unknown-widget', size: '2x1' },
+          { kind: 'remote', size: '2x1' },
+          { kind: 'remote', size: '1x1' },
+        ],
+      },
+    })
+    const loaded = (await SettingsStore.load(dir)).get().appearance.trayWidgets
+    expect(loaded).toEqual([
+      { kind: 'usage', size: '4x2' },
+      { kind: 'remote', size: '2x1' },
+    ])
+
+    for (const bad of ['compact', 123, null, {}, [{ kind: 'usage', size: '1x1' }]]) {
+      expect(() => validateSettingsPatch({ appearance: { trayWidgets: bad } })).toThrow()
+    }
+  })
+})

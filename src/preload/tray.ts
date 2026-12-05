@@ -69,6 +69,7 @@ const api: TrayPanelApi = {
     hide: () => send('tray:hide'),
     resize: (height) => send('tray:resize', height),
     toggle: (which, action) => invoke('tray:switch', which, action),
+    saveWidgets: (widgets) => invoke('tray:save-widgets', widgets),
     limitsDue: (keys) => invoke('tray:limits-due', keys),
     onShown: (listener) => onShown(() => listener()),
     onHidden: (listener) => {
