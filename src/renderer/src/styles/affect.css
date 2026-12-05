@@ -6918,10 +6918,24 @@ li[data-row-exit='dust'] > * {
   opacity: 1;
 }
 
-/* Appearance: the six selectable desktop app icons in a balanced three-column grid */
+/* Appearance: classic and origami desktop app icons in balanced three-column groups */
 :is(.kettu-settings, .kettu-sd) .k-app-icons-wrap {
   display: grid;
   gap: 10px;
+}
+:is(.kettu-settings, .kettu-sd) .k-app-icons-groups {
+  display: grid;
+  gap: 14px;
+}
+:is(.kettu-settings, .kettu-sd) .k-app-icons-group {
+  display: grid;
+  gap: 8px;
+}
+:is(.kettu-settings, .kettu-sd) .k-app-icons-group__label {
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--muted);
 }
 :is(.kettu-settings, .kettu-sd) .k-app-icons {
   display: grid;

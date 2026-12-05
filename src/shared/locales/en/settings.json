@@ -352,14 +352,27 @@
       "description": "Shown in the Dock and inside Kettu.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
       "descriptionLinux": "Shown on the taskbar, window and inside Kettu.",
-      "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets",
+      "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose",
+      "groups": {
+        "classic": "Classic",
+        "origami": "Origami"
+      },
       "options": {
         "kettu": "Kettu",
         "ink": "Ink",
         "paper": "Paper",
         "orange-flat": "Orange Flat",
         "ink-sheets": "Ink Sheets",
-        "paper-sheets": "Paper Sheets"
+        "paper-sheets": "Paper Sheets",
+        "origami-kettu": "Origami Kettu",
+        "origami-warm": "Origami Warm",
+        "origami-orange": "Origami Orange",
+        "origami-ink": "Origami Ink",
+        "origami-paper": "Origami Paper",
+        "origami-night": "Origami Night",
+        "origami-sage": "Origami Sage",
+        "origami-indigo": "Origami Indigo",
+        "origami-rose": "Origami Rose"
       }
     },
     "textSize": {

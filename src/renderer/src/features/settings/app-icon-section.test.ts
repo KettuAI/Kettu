@@ -128,17 +128,20 @@ describe('AppIconTiles', () => {
     updateMock.mockClear()
   })
 
-  it('renders all six app icons with labels, previews and selected state', () => {
-    mockAppIcon = 'ink-sheets'
+  it('renders all classic and origami app icons with group labels, previews and selected state', () => {
+    mockAppIcon = 'origami-kettu'
     const html = renderToStaticMarkup(createElement(AppIconTiles))
 
+    expect(html).toContain(enSettings.appearance.appIcon.groups.classic)
+    expect(html).toContain(enSettings.appearance.appIcon.groups.origami)
     for (const icon of APP_ICONS) {
+      const encodedSrc = appIconUrl(icon).replaceAll("'", '&#x27;')
       expect(html).toContain(`data-app-icon="${icon}"`)
       expect(html).toContain(enSettings.appearance.appIcon.options[icon])
-      expect(html).toContain(`src="${appIconUrl(icon)}"`)
+      expect(html).toContain(`src="${encodedSrc}"`)
     }
-    expect(html).toContain('data-selected="ink-sheets"')
-    expect(html).toContain('aria-pressed="true" data-value="ink-sheets"')
+    expect(html).toContain('data-selected="origami-kettu"')
+    expect(html).toContain('aria-pressed="true" data-value="origami-kettu"')
     expect(html).toContain('data-testid="check-icon"')
   })
 
@@ -149,9 +152,9 @@ describe('AppIconTiles', () => {
     capturedOnValueChange?.(['kettu'])
     expect(updateMock).not.toHaveBeenCalled()
 
-    capturedOnValueChange?.(['paper'])
+    capturedOnValueChange?.(['origami-indigo'])
     expect(updateMock).toHaveBeenCalledTimes(1)
-    expect(updateMock).toHaveBeenCalledWith({ appearance: { appIcon: 'paper' } })
+    expect(updateMock).toHaveBeenCalledWith({ appearance: { appIcon: 'origami-indigo' } })
   })
 
   it('hides the desktop app icon picker in the web client', () => {
@@ -198,7 +201,15 @@ describe('BrandIcon synchronization and bilingual labels', () => {
     expect(webHtml).toContain(`src="${appIconUrl('kettu')}"`)
   })
 
-  it('keeps English and Simplified Chinese labels aligned for all six icons', () => {
+  it('keeps English and Simplified Chinese labels aligned for all classic and origami icons', () => {
+    expect(enSettings.appearance.appIcon.groups).toEqual({
+      classic: 'Classic',
+      origami: 'Origami',
+    })
+    expect(zhSettings.appearance.appIcon.groups).toEqual({
+      classic: '经典',
+      origami: '折纸',
+    })
     expect(enSettings.appearance.appIcon.options).toEqual({
       kettu: 'Kettu',
       ink: 'Ink',
@@ -206,6 +217,15 @@ describe('BrandIcon synchronization and bilingual labels', () => {
       'orange-flat': 'Orange Flat',
       'ink-sheets': 'Ink Sheets',
       'paper-sheets': 'Paper Sheets',
+      'origami-kettu': 'Origami Kettu',
+      'origami-warm': 'Origami Warm',
+      'origami-orange': 'Origami Orange',
+      'origami-ink': 'Origami Ink',
+      'origami-paper': 'Origami Paper',
+      'origami-night': 'Origami Night',
+      'origami-sage': 'Origami Sage',
+      'origami-indigo': 'Origami Indigo',
+      'origami-rose': 'Origami Rose',
     })
     expect(zhSettings.appearance.appIcon.options).toEqual({
       kettu: 'Kettu',
@@ -214,6 +234,15 @@ describe('BrandIcon synchronization and bilingual labels', () => {
       'orange-flat': '扁平橙',
       'ink-sheets': '叠纸黑',
       'paper-sheets': '叠纸白',
+      'origami-kettu': '折纸橙',
+      'origami-warm': '折纸暖杏',
+      'origami-orange': '折纸白狐',
+      'origami-ink': '折纸墨黑',
+      'origami-paper': '折纸素纸',
+      'origami-night': '折纸雪夜',
+      'origami-sage': '折纸松青',
+      'origami-indigo': '折纸靛蓝',
+      'origami-rose': '折纸玫红',
     })
   })
 })

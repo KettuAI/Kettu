@@ -230,7 +230,252 @@ export const PLAIN_APP_ICONS = {
   'paper-sheets': { fox: INK, shade: 'light', tone: [0.2, 0.78, 0.775, 0.75] },
 }
 
-export const APP_ICON_VARIANTS = ['kettu', ...Object.keys(PLAIN_APP_ICONS)]
+const mirrorOrigamiPts = (pts) =>
+  pts
+    .trim()
+    .split(/\s+/)
+    .map((pair) => {
+      const [x, y] = pair.split(',').map(Number)
+      return `${+(100 - x).toFixed(2)},${y}`
+    })
+    .join(' ')
+
+// Fourteen handcrafted origami facets anchored on the official Kettu fox silhouette in 0..100 tile
+// space: faithful 7-part proportions with crisp paper ridges along the ears, forehead and cheeks.
+const ORIGAMI_FOX_POLYS = [
+  { tone: 'earInnerL', pts: '20.0,19.0 34.4,24.8 43.8,36.4 33.0,41.4' },
+  { tone: 'earOuterL', pts: '20.0,19.0 33.0,41.4 16.9,33.2' },
+  { tone: 'earOuterL2', pts: '16.9,33.2 33.0,41.4 22.4,51.0 18.0,43.2' },
+  { tone: 'earInnerR', pts: mirrorOrigamiPts('20.0,19.0 34.4,24.8 43.8,36.4 33.0,41.4') },
+  { tone: 'earOuterR', pts: mirrorOrigamiPts('20.0,19.0 33.0,41.4 16.9,33.2') },
+  { tone: 'earOuterR2', pts: mirrorOrigamiPts('16.9,33.2 33.0,41.4 22.4,51.0 18.0,43.2') },
+  {
+    tone: 'foreheadL',
+    pts: '23.2,50.0 33.0,41.4 42.8,36.6 50.0,35.6 50.0,55.0 39.0,55.2 31.5,49.8',
+  },
+  {
+    tone: 'foreheadR',
+    pts: mirrorOrigamiPts('23.2,50.0 33.0,41.4 42.8,36.6 50.0,35.6 50.0,55.0 39.0,55.2 31.5,49.8'),
+  },
+  { tone: 'foreheadLoL', pts: '39.0,55.2 50.0,55.0 50.0,79.6 45.8,65.8' },
+  { tone: 'foreheadLoR', pts: mirrorOrigamiPts('39.0,55.2 50.0,55.0 50.0,79.6 45.8,65.8') },
+  { tone: 'cheekL', pts: '17.8,55.6 23.2,49.6 31.5,49.8 39.0,55.2 45.8,65.8 50.0,79.6 32.5,63.2' },
+  {
+    tone: 'cheekL2',
+    pts: '17.8,55.6 32.5,63.2 50.0,79.6 50.0,81.1 47.4,79.9 42.2,74.6 30.5,64.8 20.4,59.0',
+  },
+  {
+    tone: 'cheekR',
+    pts: mirrorOrigamiPts('17.8,55.6 23.2,49.6 31.5,49.8 39.0,55.2 45.8,65.8 50.0,79.6 32.5,63.2'),
+  },
+  {
+    tone: 'cheekR2',
+    pts: mirrorOrigamiPts(
+      '17.8,55.6 32.5,63.2 50.0,79.6 50.0,81.1 47.4,79.9 42.2,74.6 30.5,64.8 20.4,59.0',
+    ),
+  },
+]
+
+// Nine curated origami app icon variants: three brand oranges, three classic dark/paper tones, and
+// three Bot paper palettes (sage, indigo, rose), each with calm 5-8% facet lighting.
+export const ORIGAMI_APP_ICONS = {
+  'origami-kettu': {
+    ground: '#fa5615',
+    sheets: ['#ff7d3b', '#e03e06'],
+    palette: {
+      foreheadL: '#ff7d33',
+      foreheadR: '#f25010',
+      foreheadLoL: '#ff6b21',
+      foreheadLoR: '#e6460b',
+      earInnerL: '#ff9248',
+      earInnerR: '#f2742b',
+      earOuterL: '#ffe9d2',
+      earOuterL2: '#ffdbba',
+      earOuterR: '#ffd6b4',
+      earOuterR2: '#fcc499',
+      cheekL: '#ffffff',
+      cheekL2: '#fff4ea',
+      cheekR: '#ffeadb',
+      cheekR2: '#fbdccb',
+      shadow: '#7a1800',
+      shadowOpacity: 0.2,
+    },
+  },
+  'origami-warm': {
+    ground: '#fff0e8',
+    palette: {
+      foreheadL: '#fb6c29',
+      foreheadR: '#fa5615',
+      foreheadLoL: '#fb5f1e',
+      foreheadLoR: '#e94f14',
+      earInnerL: '#fb7131',
+      earInnerR: '#fb6423',
+      earOuterL: '#fdb492',
+      earOuterL2: '#fda982',
+      earOuterR: '#fca075',
+      earOuterR2: '#fc9566',
+      cheekL: '#ffffff',
+      cheekL2: '#fff7f0',
+      cheekR: '#fbece0',
+      cheekR2: '#f5e1d1',
+      shadow: '#9a340b',
+      shadowOpacity: 0.11,
+    },
+  },
+  'origami-orange': {
+    ground: '#fa5615',
+    palette: {
+      foreheadL: '#ffe8d6',
+      foreheadR: '#fbd4b8',
+      foreheadLoL: '#fcdcbf',
+      foreheadLoR: '#f2c4a4',
+      earInnerL: '#f6c19c',
+      earInnerR: '#ecaf87',
+      earOuterL: '#ffffff',
+      earOuterL2: '#ffefe2',
+      earOuterR: '#fdece0',
+      earOuterR2: '#f5dac7',
+      cheekL: '#ffffff',
+      cheekL2: '#fff7f0',
+      cheekR: '#fceee4',
+      cheekR2: '#f5dfd0',
+      shadow: '#7a1800',
+      shadowOpacity: 0.18,
+    },
+  },
+  'origami-ink': {
+    ground: INK,
+    palette: {
+      foreheadL: '#ff7c38',
+      foreheadR: '#fa5615',
+      foreheadLoL: '#ff6a26',
+      foreheadLoR: '#e6480c',
+      earInnerL: '#ff944d',
+      earInnerR: '#f0762e',
+      earOuterL: '#ffe6ce',
+      earOuterL2: '#ffd9b8',
+      earOuterR: '#f8d1b2',
+      earOuterR2: '#f6bf99',
+      cheekL: '#fffaf5',
+      cheekL2: '#f5eae0',
+      cheekR: '#f3e5d8',
+      cheekR2: '#e8d6c6',
+      shadow: '#000000',
+      shadowOpacity: 0.32,
+    },
+  },
+  'origami-paper': {
+    ground: '#f2f0ea',
+    palette: {
+      foreheadL: '#595751',
+      foreheadR: '#464540',
+      foreheadLoL: '#4f4d48',
+      foreheadLoR: '#3c3b37',
+      earInnerL: '#706e67',
+      earInnerR: '#5e5c56',
+      earOuterL: '#c2bfb5',
+      earOuterL2: '#b0aca2',
+      earOuterR: '#aea99f',
+      earOuterR2: '#9c978d',
+      cheekL: '#ffffff',
+      cheekL2: '#f4f2ec',
+      cheekR: '#eae7df',
+      cheekR2: '#dfdcd2',
+      shadow: INK,
+      shadowOpacity: 0.13,
+    },
+  },
+  'origami-night': {
+    ground: '#1d253e',
+    palette: {
+      foreheadL: '#dce7fa',
+      foreheadR: '#c5d5f2',
+      foreheadLoL: '#cfe0f7',
+      foreheadLoR: '#b4c7ea',
+      earInnerL: '#b3c6e8',
+      earInnerR: '#9bb2dc',
+      earOuterL: '#ffffff',
+      earOuterL2: '#eef4fd',
+      earOuterR: '#ecf2fd',
+      earOuterR2: '#dce6f9',
+      cheekL: '#ffffff',
+      cheekL2: '#f2f6fe',
+      cheekR: '#e4ecfa',
+      cheekR2: '#d5e1f5',
+      shadow: '#080c18',
+      shadowOpacity: 0.3,
+    },
+  },
+  'origami-sage': {
+    ground: '#eaf4ee',
+    palette: {
+      foreheadL: '#3aae72',
+      foreheadR: '#2e9e64',
+      foreheadLoL: '#32a368',
+      foreheadLoR: '#258b56',
+      earInnerL: '#4fb880',
+      earInnerR: '#3ca76f',
+      earOuterL: '#bbe5ce',
+      earOuterL2: '#aadfc2',
+      earOuterR: '#a5d9bc',
+      earOuterR2: '#92d0ae',
+      cheekL: '#ffffff',
+      cheekL2: '#f4fbf7',
+      cheekR: '#e6f4ec',
+      cheekR2: '#d8ecdf',
+      shadow: '#0e4227',
+      shadowOpacity: 0.11,
+    },
+  },
+  'origami-indigo': {
+    ground: '#eef0ff',
+    palette: {
+      foreheadL: '#626eea',
+      foreheadR: '#4f5be6',
+      foreheadLoL: '#5662e6',
+      foreheadLoR: '#424dd4',
+      earInnerL: '#737eef',
+      earInnerR: '#5f6be8',
+      earOuterL: '#c5cbfa',
+      earOuterL2: '#b8bff8',
+      earOuterR: '#b0b8f5',
+      earOuterR2: '#a1aaf3',
+      cheekL: '#ffffff',
+      cheekL2: '#f5f6ff',
+      cheekR: '#e8ebff',
+      cheekR2: '#dce0fc',
+      shadow: '#171e66',
+      shadowOpacity: 0.11,
+    },
+  },
+  'origami-rose': {
+    ground: '#fdeef2',
+    palette: {
+      foreheadL: '#f0598a',
+      foreheadR: '#e8457a',
+      foreheadLoL: '#e94b7e',
+      foreheadLoR: '#d4366a',
+      earInnerL: '#f06a96',
+      earInnerR: '#e85686',
+      earOuterL: '#f8bdd0',
+      earOuterL2: '#f7b0c7',
+      earOuterR: '#f2a6bf',
+      earOuterR2: '#f098b5',
+      cheekL: '#ffffff',
+      cheekL2: '#fff5f8',
+      cheekR: '#fce6ed',
+      cheekR2: '#f7d7e1',
+      shadow: '#5c112b',
+      shadowOpacity: 0.11,
+    },
+  },
+}
+
+export const APP_ICON_VARIANTS = [
+  'kettu',
+  ...Object.keys(PLAIN_APP_ICONS),
+  ...Object.keys(ORIGAMI_APP_ICONS),
+]
 
 const round3 = (v) => +v.toFixed(3)
 
@@ -292,9 +537,49 @@ export function plainFoxSvg(variant, framing = 'tile') {
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${CANVAS}" height="${CANVAS}" viewBox="0 0 ${CANVAS} ${CANVAS}">${body}</svg>\n`
 }
 
-/** Any of the six app icons (`kettu` or one of the five plain variants) on the 1024 px canvas. */
+/** One of the nine origami app icons on the 1024 px canvas, in the `tile` or `square` framing. */
+export function origamiFoxSvg(variant, framing = 'tile') {
+  const spec = ORIGAMI_APP_ICONS[variant]
+  if (!spec) throw new Error(`Unknown origami app icon variant: ${variant}`)
+  if (!['tile', 'square'].includes(framing)) throw new Error(`Unknown framing: ${framing}`)
+  const tile = framing === 'tile'
+  const inset = tile ? TILE_INSET : 0
+  const scale = (CANVAS - 2 * inset) / TILE.size
+  const clipId = `origamiBadgeClip-${variant}`
+  const badgePath = `<path id="badge" d="${badge(tile)}"/>`
+  const sheets = spec.sheets
+    ? `<polygon points="0,0 100,0 100,22 0,34" fill="${spec.sheets[0]}" opacity="0.48"/>` +
+      `<polygon points="0,78 100,66 100,100 0,100" fill="${spec.sheets[1]}" opacity="0.48"/>`
+    : ''
+  const shadow =
+    `<g opacity="${spec.palette.shadowOpacity}" transform="translate(0 1.45)">` +
+    ORIGAMI_FOX_POLYS.map(
+      (poly) => `<polygon points="${poly.pts}" fill="${spec.palette.shadow}"/>`,
+    ).join('') +
+    '</g>'
+  const facets = ORIGAMI_FOX_POLYS.map((poly) => {
+    const color = spec.palette[poly.tone]
+    return `<polygon points="${poly.pts}" fill="${color}" stroke="${color}" stroke-width="0.38" stroke-linejoin="round"/>`
+  }).join('')
+  const unitScale = round3(TILE.size / 100)
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${CANVAS}" height="${CANVAS}" viewBox="0 0 ${CANVAS} ${CANVAS}">\n` +
+    `<defs>${badgePath}<clipPath id="${clipId}"><use xlink:href="#badge"/></clipPath></defs>\n` +
+    `<g transform="translate(${inset} ${inset}) scale(${+scale.toFixed(6)}) translate(${-TILE.x} ${-TILE.y})">\n` +
+    `<g clip-path="url(#${clipId})">\n` +
+    `<g transform="translate(${TILE.x} ${TILE.y}) scale(${unitScale})">\n` +
+    `<rect width="100" height="100" fill="${spec.ground}"/>${sheets}\n` +
+    `${shadow}\n` +
+    `${facets}\n` +
+    '</g>\n</g>\n</g>\n</svg>\n'
+  )
+}
+
+/** Any of the selectable app icons (`kettu`, plain, or origami) on the 1024 px canvas. */
 export function appIconSvg(variant = 'kettu', framing = 'tile') {
-  return variant === 'kettu' ? foxSvg(framing) : plainFoxSvg(variant, framing)
+  if (variant === 'kettu') return foxSvg(framing)
+  if (Object.hasOwn(ORIGAMI_APP_ICONS, variant)) return origamiFoxSvg(variant, framing)
+  return plainFoxSvg(variant, framing)
 }
 
 // The square around the fox in the drawing's coordinates, for the mark.

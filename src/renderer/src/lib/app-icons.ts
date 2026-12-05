@@ -1,6 +1,15 @@
 import inkSheetsUrl from '@renderer/assets/kettu-icon-ink-sheets.svg'
 import inkUrl from '@renderer/assets/kettu-icon-ink.svg'
 import orangeFlatUrl from '@renderer/assets/kettu-icon-orange-flat.svg'
+import origamiIndigoUrl from '@renderer/assets/kettu-icon-origami-indigo.svg'
+import origamiInkUrl from '@renderer/assets/kettu-icon-origami-ink.svg'
+import origamiKettuUrl from '@renderer/assets/kettu-icon-origami-kettu.svg'
+import origamiNightUrl from '@renderer/assets/kettu-icon-origami-night.svg'
+import origamiOrangeUrl from '@renderer/assets/kettu-icon-origami-orange.svg'
+import origamiPaperUrl from '@renderer/assets/kettu-icon-origami-paper.svg'
+import origamiRoseUrl from '@renderer/assets/kettu-icon-origami-rose.svg'
+import origamiSageUrl from '@renderer/assets/kettu-icon-origami-sage.svg'
+import origamiWarmUrl from '@renderer/assets/kettu-icon-origami-warm.svg'
 import paperSheetsUrl from '@renderer/assets/kettu-icon-paper-sheets.svg'
 import paperUrl from '@renderer/assets/kettu-icon-paper.svg'
 import kettuUrl from '@renderer/assets/kettu-icon.svg'
@@ -14,6 +23,15 @@ export const APP_ICON_URLS: Readonly<Record<AppIcon, string>> = {
   'orange-flat': orangeFlatUrl,
   'ink-sheets': inkSheetsUrl,
   'paper-sheets': paperSheetsUrl,
+  'origami-kettu': origamiKettuUrl,
+  'origami-warm': origamiWarmUrl,
+  'origami-orange': origamiOrangeUrl,
+  'origami-ink': origamiInkUrl,
+  'origami-paper': origamiPaperUrl,
+  'origami-night': origamiNightUrl,
+  'origami-sage': origamiSageUrl,
+  'origami-indigo': origamiIndigoUrl,
+  'origami-rose': origamiRoseUrl,
 }
 
 /** Resolves an icon id (or legacy `'default'`) to its preview URL, falling back to `kettu`. */
