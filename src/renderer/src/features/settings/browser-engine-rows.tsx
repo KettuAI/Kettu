@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import {
+  Cancel01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
   InformationCircleIcon,
@@ -15,11 +16,13 @@ import type {
   BrowserIdleDetachMode,
   ExternalBrowserStatus,
   ExternalDesktopBrowserId,
+  ExternalExtensionInstance,
   ExternalExtensionPingResult,
 } from '@shared/browser'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { useRefresh } from '@renderer/components/refresh'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -75,15 +78,121 @@ export function BrowserDefaultEngine({ label }: { label: string }) {
   )
 }
 
+function ExtensionProfileRow({
+  inst,
+  onSetDefault,
+}: {
+  inst: ExternalExtensionInstance
+  onSetDefault(instanceId: string): Promise<void>
+}) {
+  const { t } = useTranslation('settings')
+  const pingRefresh = useRefresh()
+  const [ping, setPing] = useState<{ result: ExternalExtensionPingResult; seq: number } | null>(
+    null,
+  )
+
+  const runPing = (): void => {
+    void pingRefresh
+      .run(() => window.kettu.browser.externalPingInstance(inst.instanceId))
+      .then((res) => {
+        setPing((prev) => ({ result: res, seq: (prev?.seq ?? 0) + 1 }))
+      })
+      .catch((error: unknown) => {
+        setPing((prev) => ({
+          result: { ok: false, error: error instanceof Error ? error.message : String(error) },
+          seq: (prev?.seq ?? 0) + 1,
+        }))
+      })
+  }
+
+  const turning = pingRefresh.phase === 'turning'
+  const showDone = pingRefresh.phase === 'done' && ping !== null
+  const buttonState = showDone ? (ping.result.ok ? 'ok' : 'err') : undefined
+  const buttonIcon = showDone ? (
+    <Icon icon={ping.result.ok ? Tick02Icon : Cancel01Icon} size={13} />
+  ) : undefined
+  const buttonLabel = showDone
+    ? ping.result.ok && ping.result.latencyMs !== undefined
+      ? t('browser.engine.pingOk', { ms: ping.result.latencyMs })
+      : t('browser.engine.pingFailed')
+    : t('browser.engine.ping')
+
+  return (
+    <div className="ui-sg-row">
+      <Thing
+        mark={<BrowserMark browser={toSignInBrowserId(inst.browserName)} size={20} />}
+        name={
+          <span className="k-ext-row-title">
+            <span className="truncate">
+              {inst.browserName} · {inst.profileName}
+            </span>
+            {inst.isDefault && (
+              <span className="k-ext-pill-badge">{t('browser.engine.defaultExternalTarget')}</span>
+            )}
+          </span>
+        }
+      >
+        <ItemLine>
+          <span className="k-ext-inline-meta">
+            <span className="k-ext-dot" data-live="true" />
+            <span>
+              {inst.activeTabs > 0
+                ? t('browser.engine.extensionConnectedMeta', {
+                    version: inst.extensionVersion,
+                    tabs: inst.activeTabs,
+                  })
+                : t('browser.engine.extensionConnectedIdleMeta', {
+                    version: inst.extensionVersion,
+                  })}
+              {ping && (
+                <>
+                  {' · '}
+                  <span
+                    key={ping.seq}
+                    className="k-ext-ping-meta"
+                    data-ok={ping.result.ok ? 'true' : 'false'}
+                    data-pending={turning ? 'true' : undefined}
+                    data-fresh={!turning ? 'true' : undefined}
+                  >
+                    {ping.result.ok && ping.result.latencyMs !== undefined
+                      ? t('browser.engine.pingOk', { ms: ping.result.latencyMs })
+                      : t('browser.engine.pingFailed')}
+                  </span>
+                </>
+              )}
+            </span>
+          </span>
+        </ItemLine>
+      </Thing>
+      <div className="k-ext-step__acts">
+        {!inst.isDefault && (
+          <SetButton variant="secondary" onClick={() => void onSetDefault(inst.instanceId)}>
+            {t('browser.engine.setDefault')}
+          </SetButton>
+        )}
+        <SetButton
+          variant="secondary"
+          className="k-ext-test-btn"
+          data-state={buttonState}
+          loading={turning}
+          icon={buttonIcon}
+          onClick={runPing}
+        >
+          {buttonLabel}
+        </SetButton>
+      </div>
+    </div>
+  )
+}
+
 export function BrowserExternalConnectionRow() {
   const { t } = useTranslation('settings')
   const mode = useBrowserSettings().defaultEngine
   const [status, setStatus] = useState<ExternalBrowserStatus | null>(null)
-  const [testing, setTesting] = useState(false)
-  const [registering, setRegistering] = useState(false)
+  const testRefresh = useRefresh()
+  const registerRefresh = useRefresh()
+  const recheckRefresh = useRefresh()
   const [copied, setCopied] = useState(false)
-  const [pingResult, setPingResult] = useState<Record<string, ExternalExtensionPingResult>>({})
-  const [pingingId, setPingingId] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -116,13 +225,11 @@ export function BrowserExternalConnectionRow() {
     }
   }, [])
 
-  const testNow = async (): Promise<void> => {
-    setTesting(true)
-    try {
-      setStatus(await window.kettu.browser.externalTest())
-    } finally {
-      setTesting(false)
-    }
+  const testNow = (): void => {
+    void testRefresh
+      .run(() => window.kettu.browser.externalTest())
+      .then((next) => setStatus(next))
+      .catch(() => {})
   }
 
   const disconnect = async (): Promise<void> => {
@@ -130,27 +237,22 @@ export function BrowserExternalConnectionRow() {
     await refresh()
   }
 
-  const registerHost = async (): Promise<void> => {
-    setRegistering(true)
-    try {
-      setStatus(await window.kettu.browser.externalRegisterHost())
-    } finally {
-      setRegistering(false)
-    }
+  const registerHost = (): void => {
+    void registerRefresh
+      .run(() => window.kettu.browser.externalRegisterHost())
+      .then((next) => setStatus(next))
+      .catch(() => {})
+  }
+
+  const recheckStatus = (): void => {
+    void recheckRefresh
+      .run(() => window.kettu.browser.externalStatus())
+      .then((next) => setStatus(next))
+      .catch(() => {})
   }
 
   const setDefaultInstance = async (instanceId: string): Promise<void> => {
     setStatus(await window.kettu.browser.externalSetDefaultInstance(instanceId))
-  }
-
-  const pingInstance = async (instanceId: string): Promise<void> => {
-    setPingingId(instanceId)
-    try {
-      const res = await window.kettu.browser.externalPingInstance(instanceId)
-      setPingResult((prev) => ({ ...prev, [instanceId]: res }))
-    } finally {
-      setPingingId(null)
-    }
   }
 
   const copyUrl = (): void => {
@@ -159,6 +261,9 @@ export function BrowserExternalConnectionRow() {
     setTimeout(() => setCopied(false), 1600)
   }
 
+  const testing = testRefresh.phase === 'turning'
+  const registering = registerRefresh.phase === 'turning'
+  const rechecking = recheckRefresh.phase === 'turning'
   const connected = status?.connected === true
   const readyPort = status?.port ?? null
   const extInstances = status?.extensionInstances ?? []
@@ -179,71 +284,13 @@ export function BrowserExternalConnectionRow() {
   return (
     <>
       {showExtension &&
-        extInstances.map((inst) => {
-          const ping = pingResult[inst.instanceId]
-          return (
-            <div key={inst.instanceId} className="ui-sg-row">
-              <Thing
-                mark={<BrowserMark browser={toSignInBrowserId(inst.browserName)} size={20} />}
-                name={
-                  <span className="k-ext-row-title">
-                    <span className="truncate">
-                      {inst.browserName} · {inst.profileName}
-                    </span>
-                    {inst.isDefault && (
-                      <span className="k-ext-pill-badge">
-                        {t('browser.engine.defaultExternalTarget')}
-                      </span>
-                    )}
-                  </span>
-                }
-              >
-                <ItemLine>
-                  <span className="k-ext-inline-meta">
-                    <span className="k-ext-dot" data-live="true" />
-                    <span>
-                      {inst.activeTabs > 0
-                        ? t('browser.engine.extensionConnectedMeta', {
-                            version: inst.extensionVersion,
-                            tabs: inst.activeTabs,
-                          })
-                        : t('browser.engine.extensionConnectedIdleMeta', {
-                            version: inst.extensionVersion,
-                          })}
-                    </span>
-                    {ping && (
-                      <span className="k-ext-ping-meta" data-ok={ping.ok || undefined}>
-                        ·{' '}
-                        {ping.ok && ping.latencyMs !== undefined
-                          ? t('browser.engine.pingOk', { ms: ping.latencyMs })
-                          : t('browser.engine.pingFailed')}
-                      </span>
-                    )}
-                  </span>
-                </ItemLine>
-              </Thing>
-              <div className="k-ext-step__acts">
-                {!inst.isDefault && (
-                  <SetButton
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => void setDefaultInstance(inst.instanceId)}
-                  >
-                    {t('browser.engine.setDefault')}
-                  </SetButton>
-                )}
-                <SetButton
-                  size="sm"
-                  variant="secondary"
-                  loading={pingingId === inst.instanceId}
-                  onClick={() => void pingInstance(inst.instanceId)}
-                >
-                  {t('browser.engine.ping')}
-                </SetButton>
-              </div>
-            </div>
-          )
-        })}
+        extInstances.map((inst) => (
+          <ExtensionProfileRow
+            key={inst.instanceId}
+            inst={inst}
+            onSetDefault={setDefaultInstance}
+          />
+        ))}
 
       {showExtension && extInstances.length === 0 && (
         <div className="ui-sg-row">
@@ -267,16 +314,11 @@ export function BrowserExternalConnectionRow() {
           </Thing>
           <div className="k-ext-step__acts">
             {!status?.nativeHostRegistered ? (
-              <SetButton
-                size="sm"
-                variant="secondary"
-                loading={registering}
-                onClick={() => void registerHost()}
-              >
+              <SetButton variant="secondary" loading={registering} onClick={registerHost}>
                 {t('browser.engine.registerHost')}
               </SetButton>
             ) : (
-              <SetButton size="sm" variant="secondary" onClick={() => void refresh()}>
+              <SetButton variant="secondary" loading={rechecking} onClick={recheckStatus}>
                 {t('browser.engine.recheck')}
               </SetButton>
             )}
@@ -310,16 +352,11 @@ export function BrowserExternalConnectionRow() {
                   <p>{t('browser.engine.step2Body')}</p>
                 </div>
                 <div className="k-ext-step__acts">
-                  <SetButton
-                    size="sm"
-                    variant="primary"
-                    loading={testing}
-                    onClick={() => void testNow()}
-                  >
+                  <SetButton variant="primary" loading={testing} onClick={testNow}>
                     {t('browser.engine.testConnection')}
                   </SetButton>
                   {connected && (
-                    <SetButton size="sm" variant="secondary" onClick={() => void disconnect()}>
+                    <SetButton variant="secondary" onClick={() => void disconnect()}>
                       {t('browser.engine.disconnect')}
                     </SetButton>
                   )}
@@ -351,10 +388,10 @@ export function BrowserExternalConnectionRow() {
                 </span>
               </span>
               <SetButton
-                size="sm"
                 variant="secondary"
+                loading={rechecking}
                 disabled={testing}
-                onClick={() => void refresh()}
+                onClick={recheckStatus}
               >
                 {t('browser.engine.recheck')}
               </SetButton>
