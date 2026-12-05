@@ -97,7 +97,12 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
+import {
+  lastTurnError,
+  type BotAccountContextData,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+} from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
@@ -1316,14 +1321,12 @@ async function start(): Promise<void> {
   }
   botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
     if (call.kind === 'account_context') {
-      const token = accountInUse() ? await account.currentToken().catch(() => null) : null
-      return {
-        ok: true,
-        data: {
-          hostId: hostName() || hostname(),
-          accessToken: token,
-        },
+      const current = accountInUse() ? await account.currentToken().catch(() => null) : null
+      const data: BotAccountContextData = {
+        hostId: hostName() || hostname(),
+        accessToken: current?.token ?? null,
       }
+      return { ok: true, data }
     }
     const open = new Set(hostSessions.openHosts())
     if (call.kind === 'list_targets') {
