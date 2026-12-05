@@ -1006,6 +1006,149 @@ export function BotEmptyComposer({
     )
   }
 
+  const composer = (
+    <div
+      className="kettu-composer kbw-composer"
+      data-composer=""
+      data-composer-session={draft}
+      data-variant="new"
+      data-locked={bot.paused || offline || undefined}
+    >
+      <ChatComposer
+        field={
+          <PromptBox
+            box={box}
+            agentId={start.agentId}
+            hostId={hostId}
+            agentName={botAgentName}
+            commands={commands}
+            placeholder={placeholder}
+            label={placeholder}
+            size={{
+              minHeight: 'calc(2 * var(--prose-size) + 14px)',
+              padding: '0',
+              lineHeight: 'calc(var(--prose-size) + 7px)',
+            }}
+            onKeyDown={onKeyDown}
+          />
+        }
+        onFieldFocus={box.focus}
+        addSections={add.sections.map((section) => ({
+          ...section,
+          rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
+        }))}
+        onAttach={(id) => {
+          if (!disabled) add.onAttach(id)
+        }}
+        addRequest={box.addRequest}
+        approvalModes={[]}
+        models={[]}
+        modelSlot={
+          <AgentModelPicker
+            hostId={hostId}
+            owner={bot.name}
+            value={start}
+            onChange={(next) => setStart((current) => ({ ...current, ...next }))}
+          />
+        }
+        voice={false}
+        send={
+          blocked && holdsMessage ? (
+            <Tooltip>
+              <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                <SendButton disabled label={t('workbench.send')} />
+              </TooltipTrigger>
+              <TooltipContent>{blocked}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <SendButton
+              disabled={!canSend}
+              busy={sending}
+              label={t('workbench.send')}
+              onClick={() => void submitFirstPrompt()}
+            />
+          )
+        }
+        labels={{
+          composer: placeholder,
+          add: tc('attachments.add'),
+          addMenu: tc('attachments.add'),
+          approvalMenu: tc('controls.permissionMode'),
+          selected: (label) => tc('controls.selected', { label }),
+          voiceInput: tc('controls.voiceInput'),
+          discardRecording: tc('controls.discardRecording'),
+          useRecording: tc('controls.useRecording'),
+        }}
+        foot={
+          <div className="ui-as-composer__tray kettu-tray">
+            <TrayStyles />
+            <span className="kettu-tray__group">
+              <HostChip hostId={hostId} />
+              <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+                <ProjectMark open />
+                <span className="kettu-tray-link__text">
+                  {t('workbench.space', { name: bot.name })}
+                </span>
+              </span>
+              <BotChatLevelMenu
+                botId={bot.id}
+                chatId={shownChat.id}
+                level={botChatLevel(bot, shownChat)}
+                ceiling={botChatCeiling(bot, shownChat)}
+                disabled={disabled}
+              />
+            </span>
+            {shownError && (
+              <p className="kettu-tray__error" role="alert" title={shownError}>
+                {shownError}
+              </p>
+            )}
+          </div>
+        }
+      />
+    </div>
+  )
+
+  if (!isMain) {
+    // A new chat keeps the composer where a session has it; what the chat shares sits above it.
+    return (
+      <div
+        data-bot-empty-drop-zone=""
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        {...drop.handlers}
+      >
+        <div className="kbw-chat-empty">
+          <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
+          <h2 className="kbw-chat-empty__title">{t('chats.emptyTitle')}</h2>
+          <p className="kbw-chat-empty__desc">{t('chats.emptyBody', { name: bot.name })}</p>
+          {!offline && (
+            <div className="kbw-chat-empty__chips">
+              {starters.map((starter) => (
+                <Button
+                  key={starter.text}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() => applyStarter(starter.text)}
+                >
+                  <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
+                  {starter.text}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div style={{ paddingRight: gutter }}>
+          <div className="px-8 pb-6">
+            <div className="kbw-chat-dock mx-auto w-full max-w-(--thread-column)">{composer}</div>
+          </div>
+        </div>
+        <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
+      </div>
+    )
+  }
+
   return (
     <div
       data-bot-empty-drop-zone=""
@@ -1014,151 +1157,44 @@ export function BotEmptyComposer({
     >
       <div className="kbw-empty">
         <div className="kbw-empty__inner">
-          {!isMain ? (
-            <div className="kbw-hero">
-              <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
-              <h2 className="kbw-hero__title">{t('chats.emptyTitle')}</h2>
-              <p className="kbw-hero__desc">{t('chats.emptyBody', { name: bot.name })}</p>
-            </div>
-          ) : (
-            <div className="kbw-hero">
-              <BotAvatar
-                avatar={bot.avatar}
-                name={bot.name}
-                botId={bot.id}
-                size={56}
-                status={bot.status}
-              />
-              <h2 className="kbw-hero__title">{bot.name}</h2>
-              {description && <p className="kbw-hero__desc">{description}</p>}
-              <div className="kbw-hero__meta">
-                <button
-                  type="button"
-                  className="kbw-hero__meta-link"
-                  onClick={() => openBotManage(bot.id, 'resources')}
-                >
-                  <Glyph icon={Folder01Icon} size={13} />
-                  <span>{grantsLabel}</span>
-                </button>
-                {highestGrant && (
-                  <>
-                    <span aria-hidden className="kbw-hero__meta-dot">
-                      ·
-                    </span>
-                    <span className="kbw-hero__meta-static">
-                      <Glyph icon={Shield01Icon} size={13} />
-                      <span>
-                        {t('workbench.maxGrantLevel', {
-                          level: t(`grants.levels.${highestGrant}`),
-                        })}
-                      </span>
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div
-            className="kettu-composer kbw-composer"
-            data-composer=""
-            data-composer-session={draft}
-            data-variant="new"
-            data-locked={bot.paused || offline || undefined}
-          >
-            <ChatComposer
-              field={
-                <PromptBox
-                  box={box}
-                  agentId={start.agentId}
-                  hostId={hostId}
-                  agentName={botAgentName}
-                  commands={commands}
-                  placeholder={placeholder}
-                  label={placeholder}
-                  size={{
-                    minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                    padding: '0',
-                    lineHeight: 'calc(var(--prose-size) + 7px)',
-                  }}
-                  onKeyDown={onKeyDown}
-                />
-              }
-              onFieldFocus={box.focus}
-              addSections={add.sections.map((section) => ({
-                ...section,
-                rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
-              }))}
-              onAttach={(id) => {
-                if (!disabled) add.onAttach(id)
-              }}
-              addRequest={box.addRequest}
-              approvalModes={[]}
-              models={[]}
-              modelSlot={
-                <AgentModelPicker
-                  hostId={hostId}
-                  owner={bot.name}
-                  value={start}
-                  onChange={(next) => setStart((current) => ({ ...current, ...next }))}
-                />
-              }
-              voice={false}
-              send={
-                blocked && holdsMessage ? (
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                      <SendButton disabled label={t('workbench.send')} />
-                    </TooltipTrigger>
-                    <TooltipContent>{blocked}</TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <SendButton
-                    disabled={!canSend}
-                    busy={sending}
-                    label={t('workbench.send')}
-                    onClick={() => void submitFirstPrompt()}
-                  />
-                )
-              }
-              labels={{
-                composer: placeholder,
-                add: tc('attachments.add'),
-                addMenu: tc('attachments.add'),
-                approvalMenu: tc('controls.permissionMode'),
-                selected: (label) => tc('controls.selected', { label }),
-                voiceInput: tc('controls.voiceInput'),
-                discardRecording: tc('controls.discardRecording'),
-                useRecording: tc('controls.useRecording'),
-              }}
-              foot={
-                <div className="ui-as-composer__tray kettu-tray">
-                  <TrayStyles />
-                  <span className="kettu-tray__group">
-                    <HostChip hostId={hostId} />
-                    <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                      <ProjectMark open />
-                      <span className="kettu-tray-link__text">
-                        {t('workbench.space', { name: bot.name })}
-                      </span>
-                    </span>
-                    <BotChatLevelMenu
-                      botId={bot.id}
-                      chatId={shownChat.id}
-                      level={botChatLevel(bot, shownChat)}
-                      ceiling={botChatCeiling(bot, shownChat)}
-                      disabled={disabled}
-                    />
-                  </span>
-                  {shownError && (
-                    <p className="kettu-tray__error" role="alert" title={shownError}>
-                      {shownError}
-                    </p>
-                  )}
-                </div>
-              }
+          <div className="kbw-hero">
+            <BotAvatar
+              avatar={bot.avatar}
+              name={bot.name}
+              botId={bot.id}
+              size={56}
+              status={bot.status}
             />
+            <h2 className="kbw-hero__title">{bot.name}</h2>
+            {description && <p className="kbw-hero__desc">{description}</p>}
+            <div className="kbw-hero__meta">
+              <button
+                type="button"
+                className="kbw-hero__meta-link"
+                onClick={() => openBotManage(bot.id, 'resources')}
+              >
+                <Glyph icon={Folder01Icon} size={13} />
+                <span>{grantsLabel}</span>
+              </button>
+              {highestGrant && (
+                <>
+                  <span aria-hidden className="kbw-hero__meta-dot">
+                    ·
+                  </span>
+                  <span className="kbw-hero__meta-static">
+                    <Glyph icon={Shield01Icon} size={13} />
+                    <span>
+                      {t('workbench.maxGrantLevel', {
+                        level: t(`grants.levels.${highestGrant}`),
+                      })}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
           </div>
+
+          {composer}
 
           {!offline && (
             <div className="kbw-starters">

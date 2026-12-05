@@ -625,6 +625,31 @@ function TaskGroups({
   )
 }
 
+/** The chat or entry a finished job came from, as the done list groups it by chat. */
+function doneSource(bot: BotView, request: BotRequest, t: T): { key: string; title: string } {
+  const source = request.source
+  if (source.kind === 'channel') {
+    const chat = botChats(bot).find(
+      (item) =>
+        !!item.channel &&
+        item.channel.channelKey === source.channelKey &&
+        item.channel.chatId === source.chatId,
+    )
+    if (chat) return { key: chat.id, title: chatName(chat, t) }
+    return {
+      key: `channel:${source.channelKey ?? ''}`,
+      title: source.channelTitle || t('sourceShort.channel'),
+    }
+  }
+  if (source.kind === 'routine') return { key: 'routine', title: t('record.sources.routine') }
+  if (source.kind === 'webhook') return { key: 'webhook', title: t('record.sources.webhook') }
+  if (source.kind === 'handoff') return { key: 'handoff', title: t('record.sources.handoff') }
+  if (source.kind === 'mention') return { key: 'mention', title: t('tasks.from.mention') }
+  const sessionId = botRequestChatSession(bot, request)
+  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
+  return chat ? { key: chat.id, title: chatName(chat, t) } : { key: 'main', title: t('chats.main') }
+}
+
 function DoneList({
   bot,
   requests,
@@ -642,6 +667,36 @@ function DoneList({
 }) {
   const { t } = useTranslation('bots')
   const week = useMemo(() => botDoneWeek(requests, now), [requests, now])
+  const [byChat, setByChat] = useState(false)
+  const groups = useMemo(() => {
+    if (!byChat) {
+      return week.days.map(({ day, requests: done }) => ({
+        key: String(day),
+        title: dayTitle(day, now, t),
+        requests: done,
+      }))
+    }
+    const bySource = new Map<string, { key: string; title: string; requests: BotRequest[] }>()
+    // The days come newest first, so each chat's group lists its jobs newest first too.
+    for (const request of week.days.flatMap((day) => day.requests)) {
+      const source = doneSource(bot, request, t)
+      const group = bySource.get(source.key)
+      if (group) group.requests.push(request)
+      else bySource.set(source.key, { ...source, requests: [request] })
+    }
+    return [...bySource.values()]
+  }, [bot, byChat, now, t, week.days])
+  const row = (request: BotRequest) => (
+    <TaskRow
+      key={request.id}
+      bot={bot}
+      request={request}
+      now={now}
+      offline={null}
+      onOpen={() => onOpen(request.id)}
+      actions={actions}
+    />
+  )
   return (
     <>
       <div className="kbp-back">
@@ -659,36 +714,26 @@ function DoneList({
               {t('tasks.groups.notDone')}
               <em>{week.notDone.length}</em>
             </div>
-            {week.notDone.map((request) => (
-              <TaskRow
-                key={request.id}
-                bot={bot}
-                request={request}
-                now={now}
-                offline={null}
-                onOpen={() => onOpen(request.id)}
-                actions={actions}
-              />
-            ))}
+            {week.notDone.map(row)}
           </div>
         )}
-        {week.days.map(({ day, requests: done }) => (
-          <div key={day} className="kbp-grp">
+        {groups.map((group, index) => (
+          <div key={group.key} className="kbp-grp">
             <div className="kbp-grp__h">
-              {dayTitle(day, now, t)}
-              <em>{done.length}</em>
+              <span className="min-w-0 truncate">{group.title}</span>
+              <em>{group.requests.length}</em>
+              {index === 0 && (
+                <button
+                  type="button"
+                  className="kbp-grp__end"
+                  aria-pressed={byChat}
+                  onClick={() => setByChat(!byChat)}
+                >
+                  {byChat ? t('tasks.byDay') : t('tasks.byChat')}
+                </button>
+              )}
             </div>
-            {done.map((request) => (
-              <TaskRow
-                key={request.id}
-                bot={bot}
-                request={request}
-                now={now}
-                offline={null}
-                onOpen={() => onOpen(request.id)}
-                actions={actions}
-              />
-            ))}
+            {group.requests.map(row)}
           </div>
         ))}
       </div>

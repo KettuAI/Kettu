@@ -1,6 +1,15 @@
 import { Shield01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { botChatCeiling, botChatLevel, botChatOfSession, type BotGrantLevel } from '@shared/bots'
+import { useShallow } from 'zustand/react/shallow'
+import type { TFunction } from 'i18next'
+import {
+  botChatCeiling,
+  botChatLevel,
+  botChatOfSession,
+  type BotGrant,
+  type BotGrantLevel,
+  type BotHostTarget,
+} from '@shared/bots'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -96,6 +105,30 @@ export function SessionPlace({
 
 const CHAT_LEVELS: readonly BotGrantLevel[] = ['read', 'write', 'commands', 'full']
 
+/** Grants the level note names before it folds the rest into a count. */
+const NOTE_GRANTS = 3
+
+/** The projects, folders and computers a Bot is granted, each with its level, for the level note. */
+function grantLevels(
+  grants: readonly BotGrant[],
+  targets: readonly BotHostTarget[],
+  t: TFunction<'bots'>,
+): string | null {
+  const places = grants.filter((grant) => grant.kind !== 'ssh')
+  if (places.length === 0) return null
+  const items = places.slice(0, NOTE_GRANTS).map((grant) => {
+    const host = targets.find((target) => target.hostId === grant.hostId)?.name
+    const name =
+      grant.kind === 'computer'
+        ? (host ?? grant.hostName ?? t('thisComputer'))
+        : (grant.name ?? grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path)
+    return t('chats.levelNoteItem', { name, level: t(`grants.levels.${grant.level}`) })
+  })
+  const more = places.length - items.length
+  if (more > 0) items.push(t('chats.levelNoteMore', { count: more }))
+  return items.join(t('chats.levelNoteSep'))
+}
+
 /**
  * The level one of a Bot's chats runs at in its own folder, on the tray after the folder, with a
  * menu to change it up to full access. In a project it never goes beyond the Bot's grants.
@@ -116,6 +149,17 @@ export function BotChatLevelMenu({
 }) {
   const { t } = useTranslation('bots')
   const setChatLevel = useBotsStore((s) => s.setChatLevel)
+  const grants = useBotsStore(
+    useShallow((s) => {
+      const list = s.byId[botId]?.grants
+      return Array.isArray(list) ? list : []
+    }),
+  )
+  // Targets name the Bot's computers only when they were read from its home computer.
+  const targets = useBotsStore(
+    useShallow((s) => (s.targetsHome === (s.homes[botId] ?? null) ? s.targets : [])),
+  )
+  const granted = grantLevels(grants, targets, t)
   const pick = (next: BotGrantLevel) => {
     if (next === level) return
     void setChatLevel(botId, chatId, next).catch((error: unknown) =>
@@ -158,7 +202,7 @@ export function BotChatLevelMenu({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <p className="px-2 pt-1 pb-1.5 text-[11.5px] leading-4 text-tertiary">
-          {t('chats.levelNote')}{' '}
+          {granted ? t('chats.levelNoteGrants', { list: granted }) : t('chats.levelNote')}{' '}
           <button
             type="button"
             className="text-secondary underline decoration-(--border-strong) underline-offset-2"

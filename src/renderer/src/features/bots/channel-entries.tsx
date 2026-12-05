@@ -70,12 +70,13 @@ import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
-import { useBotsStore } from '@renderer/stores/bots'
+import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openMarketplace } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
+import { botChannelTodayCount } from './bot-tasks'
 import { grantedProjects, isPrivateEntry, projectKey, usesChannel } from './channel-view'
 
 const LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
@@ -530,6 +531,10 @@ export function ChannelEntryPage({
   const [editing, setEditing] = useState(false)
   const [testing, setTesting] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  const now = useNow()
+  const takenToday = useBotsStore((s) =>
+    botChannelTodayCount(botChats(bot), requestsOfBot(s.requestsById, bot.id), channelKey, now),
+  )
 
   // Esc goes back to Entries first; capturing it keeps the settings' own Esc from leaving them.
   useEffect(() => {
@@ -613,11 +618,24 @@ export function ChannelEntryPage({
           <div className="kbc-hero__title">{name}</div>
           <div className="kbc-hero__line">
             {status}
-            {conn && pairs && (
+            {conn && pairs && conn.owners.length === 0 ? (
               <>
                 <span aria-hidden>·</span>
-                <span>{conn.owners.length > 0 ? t('channel.paired') : t('channel.notPaired')}</span>
+                <span>{t('channel.notPaired')}</span>
               </>
+            ) : takenToday > 0 ? (
+              <>
+                <span aria-hidden>·</span>
+                <span>{t('channel.takenToday', { count: takenToday })}</span>
+              </>
+            ) : (
+              conn &&
+              pairs && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{t('channel.paired')}</span>
+                </>
+              )
             )}
           </div>
         </div>

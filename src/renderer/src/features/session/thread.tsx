@@ -24,6 +24,7 @@ import {
 } from '@renderer/components/ui/message-scroller'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
@@ -1107,6 +1108,7 @@ export const Thread = memo(function Thread({
               onPointerLeave={onContentPointerLeave}
             >
               {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
+              {shownFrom === 0 && !hasOlder && <GroupChatIntro sessionId={sessionId} />}
               {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
               {items.slice(shownFrom).map((item, shownIndex) => {
                 const index = shownFrom + shownIndex

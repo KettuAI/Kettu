@@ -162,6 +162,8 @@ vi.mock('@renderer/stores/bots', () => ({
       requestsById: {},
       channels: [],
       targets: [],
+      targetsHome: null,
+      homes: {},
       avatars: {},
       sendMain: mockSendMain,
     }),

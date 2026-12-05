@@ -1,6 +1,6 @@
 // A job handed to a Bot, as two cards in the thread that handed it: the ticket when it goes out,
-// and what came back (the result, its files and how long it took). Both stand alone, so either can
-// give way to a shared receipt card later.
+// and what came back (the result, its files and how long it took). Both are drawn as the same cards
+// as a chat's receipts and notices.
 
 import {
   AlertCircleIcon,
@@ -22,6 +22,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { Markdown } from '../markdown'
 import { TurnDots } from '../turn-dots'
+import './bot-cards.css'
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|heic|avif)$/i
 
@@ -41,10 +42,10 @@ export function HandoffSentCard({
   const bot = useBotsStore((s) => s.byId[entry.botId])
   const name = bot?.name ?? entry.botName
   return (
-    <div data-entry-id={entry.id} data-bot-handoff="" className={cn('ks-hand-row', className)}>
+    <div data-entry-id={entry.id} data-bot-handoff="" className={cn('ks-botcard', className)}>
       <button
         type="button"
-        className="ks-hand-card ks-hand-ho"
+        className="ks-botho"
         aria-label={t('handoff.openBotNamed', { name })}
         onClick={() => openBot(entry.botId)}
       >
@@ -54,27 +55,27 @@ export function HandoffSentCard({
           botId={entry.botId}
           size={26}
         />
-        <span className="ks-hand-ho__main">
-          <span className="ks-hand-ho__title" title={entry.prompt}>
+        <span className="ks-botho__main">
+          <span className="ks-botho__title" title={entry.prompt}>
             {t('handoff.ticketTo')} <b>{name}</b>
             {t('handoff.ticketSep')}
             {entry.title}
           </span>
-          <span className="ks-hand-ho__meta">{t('handoff.ticketMeta')}</span>
+          <span className="ks-botho__meta">{t('handoff.ticketMeta')}</span>
         </span>
         {entry.status === 'completed' ? (
-          <span className="ks-hand-st ks-hand-st--done">
+          <span className="ks-botst" data-tone="done">
             <Glyph icon={Tick02Icon} size={13} />
             {t('handoff.ticketBack')}
           </span>
         ) : entry.status === 'failed' ? (
-          <span className="ks-hand-st ks-hand-st--fail">
+          <span className="ks-botst" data-tone="fail">
             <Glyph icon={AlertCircleIcon} size={13} />
             {t('handoff.ticketFailed')}
           </span>
         ) : (
-          <span className="ks-hand-st">
-            <TurnDots phase="working" className="size-3 shrink-0" />
+          <span className="ks-botst" data-tone="run">
+            <TurnDots phase="working" className="text-(--thread-fox)" />
             {t('handoff.ticketWorking')}
           </span>
         )}
@@ -113,8 +114,8 @@ export function HandoffResultCard({
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
   return (
-    <div className={cn('ks-hand-card ks-hand-back', className)} data-selectable="">
-      <div className="ks-hand-back__head">
+    <div className={cn('ks-botcard ks-botback', className)} data-selectable="">
+      <div className="ks-botback__head">
         <BotAvatar
           avatar={bot?.avatar ?? handoff.avatar ?? fallbackAvatar(name)}
           name={name}
@@ -122,43 +123,39 @@ export function HandoffResultCard({
           size={22}
         />
         <span className="min-w-0 truncate">
-          <button
-            type="button"
-            className="ks-hand-back__name"
-            onClick={() => openBot(handoff.botId)}
-          >
+          <button type="button" className="ks-botback__name" onClick={() => openBot(handoff.botId)}>
             {name}
           </button>{' '}
           {failed ? t('handoff.backFailed') : t('handoff.back')}
-          <span className="ks-hand-back__job">
+          <span className="ks-botback__job">
             {t('handoff.ticketSep')}
             {handoff.title}
           </span>
         </span>
         {handoff.tookMs > 0 && (
-          <span className="ks-hand-back__took">
+          <span className="ks-botback__took">
             {t('handoff.took', { time: runningFor(handoff.tookMs) })}
           </span>
         )}
       </div>
       {handoff.result ? (
-        <div className={cn('ks-hand-back__body', failed && 'ks-hand-back__body--failed')}>
+        <div className={cn('ks-botback__body', failed && 'ks-botback__body--failed')}>
           <Markdown markdown={handoff.result} />
         </div>
       ) : (
-        <p className="ks-hand-back__body ks-hand-back__body--none">{t('handoff.noResult')}</p>
+        <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
       )}
       {handoff.files && handoff.files.length > 0 && (
-        <div className="ks-hand-back__files">
+        <div className="ks-botback__files">
           {handoff.files.map((file) => (
             <button
               key={file.path}
               type="button"
-              className="ks-hand-file"
+              className="ks-botfile"
               title={t('handoff.revealFile', { name: file.name })}
               onClick={() => reveal(file)}
             >
-              <span className="ks-hand-file__ic" aria-hidden>
+              <span className="ks-botfile__ic" aria-hidden>
                 <Glyph icon={IMAGE.test(file.name) ? Image01Icon : File02Icon} size={13} />
               </span>
               <span className="truncate">{file.name}</span>
@@ -167,7 +164,7 @@ export function HandoffResultCard({
           ))}
         </div>
       )}
-      <div className="ks-hand-back__foot">
+      <div className="ks-botback__foot">
         <Glyph icon={SquareLock01Icon} size={11} />
         {sender
           ? t('handoff.privacy', { from: sender, name })
