@@ -2087,6 +2087,11 @@ export interface HostContract {
     params: { requestIds: string[] }
     result: { requests: BotRequest[] }
   }
+  /** 停止残余工作会话、清理未交付临时工作树并将任务彻底移出当前清单。 */
+  'bots.cleanupRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
   /** Restores previously dismissed Bot requests back into the Tasks panel. */
   'bots.unarchiveRequests': {
     params: { requestIds: string[] }
@@ -3779,6 +3784,7 @@ export const HOST_METHODS = [
   'bots.moveIn',
   'bots.archiveDone',
   'bots.archiveRequests',
+  'bots.cleanupRequests',
   'bots.unarchiveRequests',
   'bots.answerChange',
   'bots.dismissIdle',

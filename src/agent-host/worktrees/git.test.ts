@@ -525,4 +525,71 @@ describe('createWorktreeGit', () => {
       expect(entryB?.baseOid).toBe(oidB)
     })
   })
+
+  it('Git 登记和分支已移除但 Kettu 托管目录仍残留时，inspect 报告存在且 remove 可安全重试清理，同时保护外部无关目录 (#4066)', async () => {
+    const record = await create('leftover recovery')
+    // 模拟 Windows EBUSY 半完成态：Git 已注销登记并删掉分支，但磁盘上工作树目录与文件仍残留。
+    const savedPath = record.path
+    git(project, 'worktree', 'remove', '--force', savedPath)
+    git(project, 'branch', '-D', record.branch)
+    await mkdir(path.join(savedPath, 'node_modules'), { recursive: true })
+    await writeFile(path.join(savedPath, 'node_modules', 'pkg.json'), '{}')
+
+    const state = await worktrees.inspect(project, record)
+    expect(state).toMatchObject({ exists: true, branchExists: false, uncommitted: 0 })
+
+    const removed = await worktrees.remove(project, record, { branch: 'delete', expected: state })
+    expect(removed).toEqual({ branchDeleted: true })
+    expect(await isThere(savedPath)).toBe(false)
+
+    // 指向非 Kettu 托管目录的外部目录仍必须拒绝删除，防止误删。
+    const outside = path.join(dir, 'unrelated-outside-folder')
+    await mkdir(outside, { recursive: true })
+    await writeFile(path.join(outside, 'keep.txt'), 'safe')
+    const forged: WorktreeRecord = { ...record, path: outside }
+    const forgedState = await worktrees.inspect(project, forged)
+    expect(forgedState.exists).toBe(false)
+    await expect(
+      worktrees.remove(project, forged, {
+        branch: 'keep',
+        expected: { ...forgedState, exists: true },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(outside, 'keep.txt'))).toBe(true)
+  })
+
+  it('git worktree remove 遇到短暂 EBUSY 后自动退避重试成功 (#4066)', async () => {
+    const record = await create('retry busy')
+    const state = await worktrees.inspect(project, record)
+    let removeAttempts = 0
+    const retryableWorktrees = createWorktreeGit({
+      exec: async (cmd, args, opts) => {
+        if (cmd === 'git' && args.includes('worktree') && args.includes('remove')) {
+          removeAttempts += 1
+          if (removeAttempts < 3) {
+            return {
+              stdout: '',
+              stderr: "error: failed to delete '" + record.path + "': Permission denied",
+              code: 128,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+        }
+        return exec(cmd, args, opts)
+      },
+      platform: PLATFORM,
+      homeDir: path.join(dir, 'home'),
+      removeRetryDelaysMs: [1, 1, 1],
+    })
+
+    const result = await retryableWorktrees.remove(project, record, {
+      branch: 'delete',
+      expected: state,
+    })
+    expect(removeAttempts).toBe(3)
+    expect(result).toEqual({ branchDeleted: true })
+    expect(await isThere(record.path)).toBe(false)
+  })
 })

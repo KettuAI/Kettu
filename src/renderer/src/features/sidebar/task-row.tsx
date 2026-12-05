@@ -648,11 +648,15 @@ function StepRowItem({
           >
             <RowBody>
               <span className="ui-as-chat-row__logo relative">
-                {step.agentId ? (
-                  <AgentMark agent={step.agentId} size={14} hostId={hostId} />
-                ) : (
-                  <Glyph icon={UserIcon} size={14} />
-                )}
+                {(() => {
+                  // 优先读取实时会话的 agentId，确保步骤切换 Agent 接手后侧栏图标即时同步。
+                  const agentId = summary?.agentId ?? step.agentId
+                  return agentId ? (
+                    <AgentMark agent={agentId} size={14} hostId={hostId} />
+                  ) : (
+                    <Glyph icon={UserIcon} size={14} />
+                  )
+                })()}
               </span>
               <span className="ui-as-side__text" dir="auto">
                 {name}

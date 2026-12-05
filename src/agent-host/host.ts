@@ -560,6 +560,8 @@ export interface HostOptions {
   routineClock?: RoutineClock
   /** How long after an agent's traffic its process tree is listed again. */
   treeNoteMs?: number
+  /** How long a reached limit notice waits for a failed turn to merge with it. */
+  limitMergeMs?: number
   /** Lists and stops the agents' process trees; the system's tools by default. */
   processControl?: ProcessControl
   mirrorTraffic?: boolean
@@ -2700,6 +2702,10 @@ export class AgentHost {
             await this.env.ready()
             return this.env.agentEnv('claude-code')
           },
+          piEnv: async (agentId) => {
+            await this.env.ready()
+            return this.env.agentEnv(agentId)
+          },
           log,
         }),
       idleRelease: this.idleRelease,
@@ -2817,6 +2823,7 @@ export class AgentHost {
           this.browserTabs.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
           void this.bots.onMainSessionRemoved(sessionId)
+          void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
           this.sendFolders()
           this.scheduleActivity()
@@ -3742,8 +3749,9 @@ export class AgentHost {
   private limitsNoticed(status: AgentStatus): void {
     for (const notice of this.limitNotices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
-      if (notice.level === 'reached') setTimeout(() => this.sendLimitNotice(notice), LIMIT_MERGE_MS)
-      else this.sendLimitNotice(notice)
+      if (notice.level === 'reached') {
+        setTimeout(() => this.sendLimitNotice(notice), this.options.limitMergeMs ?? LIMIT_MERGE_MS)
+      } else this.sendLimitNotice(notice)
     }
   }
 
@@ -7505,6 +7513,7 @@ export class AgentHost {
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
+      'bots.cleanupRequests': ({ requestIds }) => this.bots.cleanupRequests(requestIds),
       'bots.unarchiveRequests': ({ requestIds }) => this.bots.unarchiveRequests(requestIds),
       'bots.answerChange': (
         { sessionId, entryId, decision, keepSessions, createdBotId },

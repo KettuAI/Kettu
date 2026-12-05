@@ -370,6 +370,8 @@ export interface HostClientOptions {
   regionsChanged?(hostId: string): void
   /** How often the network interfaces are read for a change; null reads them never. */
   networkCheckMs?: number | null
+  /** Delay before comparing alternate paths after a relay or address update. */
+  compareAfterMs?: number
   /** Local ports owned by Kettu itself that browser forwards must never bind directly. */
   isForwardPortReserved?(port: number): boolean
 }
@@ -1214,7 +1216,9 @@ class HostLink {
   /** The host's regions or this computer's legs to them changed: a session on the relay compares. */
   regionsChanged(): void {
     const session = this.session
-    if (session?.open && 'relay' in session.via) this.compareSoon(COMPARE_AFTER_MS)
+    if (session?.open && 'relay' in session.via) {
+      this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
+    }
   }
 
   /**
@@ -1469,7 +1473,9 @@ class HostLink {
     this.settleAside(resumed)
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
-    else if (this.host?.addresses.length) this.compareSoon(COMPARE_AFTER_MS)
+    else if (this.host?.addresses.length) {
+      this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
+    }
     // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
     if (this.client.needsDaemonAttach(welcome)) {
       if (!resumed) this.resetDaemonAttachBackoff()
@@ -1691,7 +1697,9 @@ class HostLink {
     })
     this.client.options.changed()
     // The host may have joined a network this computer is on.
-    if ('relay' in answered && addresses.length > 0) this.compareSoon(COMPARE_AFTER_MS)
+    if ('relay' in answered && addresses.length > 0) {
+      this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
+    }
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {

@@ -38,6 +38,7 @@ import {
   type BrowserViewport,
   type PageSize,
   type PanePageSizeMode,
+  type SessionBrowserEngine,
 } from '@shared/browser'
 import { onAppEvent } from '@renderer/app/events'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
@@ -72,6 +73,7 @@ import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
+import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
 import { BringSignInsOffer, SignInChip } from './sign-in-offer'
@@ -88,6 +90,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const { t } = useTranslation(['browser', 'common'])
   const sessionId = panelSession(panel)
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
+  const externalState = useBrowserStore((s) =>
+    sessionId ? s.externalBySession[sessionId] : undefined,
+  )
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
@@ -100,7 +105,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const agent = useControlAgent(agentId, hostId)
   const overlays = useOpenOverlays()
   const hasOpenOverlays = Object.keys(overlays).length > 0
-  const showsPage = !!state && !!(state.url || state.page)
+  const externalMode =
+    !readOnly && externalState !== undefined && externalState.engine !== 'builtin'
+  const showsPage = !externalMode && !!state && !!(state.url || state.page)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   // Root wrapper kept mounted across empty and active states so glide detection stays attached.
   const body = useRef<HTMLDivElement>(null)
@@ -147,6 +154,36 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   useEffect(() => {
     if (sessionId) useBrowserStore.getState().seen(sessionId)
   }, [sessionId, hidden])
+
+  // Sync the session's external browser snapshot on mount or session switch.
+  useEffect(() => {
+    if (!sessionId || readOnly) return
+    let active = true
+    void window.kettu.browser
+      .externalSessionState(sessionId)
+      .then((next) => {
+        if (active) useBrowserStore.getState().receiveExternal(next)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [sessionId, readOnly])
+
+  const switchEngine = useCallback(
+    (next: SessionBrowserEngine) => {
+      if (!sessionId || readOnly) return
+      void window.kettu.browser
+        .setSessionEngine(sessionId, next)
+        .then((updated) => {
+          useBrowserStore.getState().receiveExternal(updated)
+          if (next !== 'builtin') void window.kettu.browser.hide(sessionId)
+          else void window.kettu.browser.show(sessionId, agent, readOnly)
+        })
+        .catch(() => {})
+    },
+    [sessionId, readOnly, agent],
+  )
 
   const newTab = useCallback(() => {
     if (!sessionId || readOnly) return
@@ -216,6 +253,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     if (sessionId && !readOnly) void window.kettu.browser.navigate(sessionId, url)
   }
 
+  // 缓存上次上报给主进程的整数边界，避免同一帧内重复发送相同 IPC。
+  const lastReportedBounds = useRef<{
+    sessionId: string
+    x: number
+    y: number
+    width: number
+    height: number
+    radius: number
+  } | null>(null)
+
   // The page's frame, in the window's own pixels: the renderer's zoom scales CSS pixels. Main
   // rounds the page's corners as the frame's are, since nothing in the renderer can clip a view.
   const report = useCallback(() => {
@@ -231,13 +278,27 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     setFrameSize((last) =>
       last && last.width === width && last.height === height ? last : { width, height },
     )
-    void window.kettu.browser.setBounds(sessionId, {
+    const bounds = {
       x: Math.round(rect.left * zoom),
       y: Math.round(rect.top * zoom),
       width,
       height,
       radius: Math.round(radius * zoom),
-    })
+    }
+    const prev = lastReportedBounds.current
+    if (
+      prev &&
+      prev.sessionId === sessionId &&
+      prev.x === bounds.x &&
+      prev.y === bounds.y &&
+      prev.width === bounds.width &&
+      prev.height === bounds.height &&
+      prev.radius === bounds.radius
+    ) {
+      return
+    }
+    lastReportedBounds.current = { sessionId, ...bounds }
+    void window.kettu.browser.setBounds(sessionId, bounds)
   }, [sessionId, zoom])
 
   // An overlay that covers the page takes a still in its place: a web view is a native layer the
@@ -340,10 +401,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // and keeps it hidden while gliding so the native view never floats over the compositor slide.
   useEffect(() => {
     if (!sessionId) return
+    if (externalMode) {
+      void window.kettu.browser.hide(sessionId)
+      return
+    }
     const controller = attachBrowserGlideController({
       element: body.current,
       reportBounds: onReportBounds,
       show: () => {
+        lastReportedBounds.current = null
         freezeOp.current += 1
         frozenSession.current = null
         freezingSession.current = null
@@ -362,15 +428,28 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     return () => {
       controller.dispose()
     }
-  }, [sessionId, agent, readOnly])
+  }, [sessionId, agent, readOnly, externalMode])
 
   const frameChanged = useCallback(() => {
     report()
     checkCover()
   }, [report, checkCover])
 
-  // A notice, the address row or the origin card moves the page's frame without resizing it.
-  useLayoutEffect(frameChanged)
+  // 仅在可能改变页面槽位置或尺寸的布局状态变化时同步上报，避免 setFrameSize 引起无条件同步重入循环。
+  useLayoutEffect(frameChanged, [
+    frameChanged,
+    showsPage,
+    externalMode,
+    devtoolsDocked,
+    findOpen,
+    state?.annotating,
+    readOnly,
+    maximized,
+    state?.notice,
+    state?.originRequest,
+    state?.selected,
+    state?.viewport,
+  ])
 
   // The frame is another element once the pane has a page.
   useLayoutEffect(() => {
@@ -493,10 +572,24 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   return (
     <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
       <div ref={body} className="kp-body">
-        {/* A page without an address, such as a popup still at about:blank, is on screen too. */}
-        {state && (url || state.page) ? (
+        {externalMode && sessionId && externalState ? (
+          <ExternalBrowserPanel
+            sessionId={sessionId}
+            agentName={name}
+            state={externalState}
+            onSwitchEngine={switchEngine}
+          />
+        ) : state && (url || state.page) ? (
           <>
             <div className="kp-ctx kp-addr-row">
+              {!readOnly && sessionId && (
+                <BrowserEngineSwitcher
+                  engine="builtin"
+                  connected={externalState?.connected ?? false}
+                  browserName={externalState?.browserName ?? null}
+                  onSwitch={switchEngine}
+                />
+              )}
               {!readOnly && (
                 <>
                   <PanelButton
@@ -654,7 +747,12 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               onLayoutChanged={splitLayout.onLayoutChanged}
               className="kp-browser-split"
             >
-              <ResizablePanel id={PAGE_PANEL} minSize="120px" className="kp-browser-split__pane">
+              <ResizablePanel
+                id={PAGE_PANEL}
+                minSize="120px"
+                className="kp-browser-split__pane"
+                style={{ overflow: 'hidden' }}
+              >
                 {findOpen && sessionId && (
                   <BrowserFindBar
                     sessionId={sessionId}
@@ -691,6 +789,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     defaultSize="42%"
                     minSize="140px"
                     className="kp-browser-split__pane"
+                    style={{ overflow: 'hidden' }}
                   >
                     <BrowserDevToolsDock
                       sessionId={sessionId}
@@ -726,6 +825,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 </div>
               )}
               {sessionId && !readOnly && <BringSignInsOffer />}
+              {sessionId && !readOnly && (
+                <div className="mt-3 flex justify-center">
+                  <BrowserEngineSwitcher
+                    engine="builtin"
+                    connected={externalState?.connected ?? false}
+                    browserName={externalState?.browserName ?? null}
+                    onSwitch={switchEngine}
+                  />
+                </div>
+              )}
             </PaneEmpty>
             {/* Main keeps a closed page's view hidden, but still needs a place for the next one. */}
             <div ref={page} hidden />
@@ -958,7 +1067,10 @@ function FittedPage({
   const size = { width: viewport.width, height: viewport.height, percent }
   return (
     <>
-      <div className="kp-view__page" style={{ left, width, height }}>
+      <div
+        className="kp-view__page"
+        style={{ left, width, height, maxWidth: '100%', maxHeight: '100%' }}
+      >
         {still && <img src={still} alt="" aria-hidden className="kp-view__still" />}
       </div>
       {showSizeLine && (

@@ -16,12 +16,14 @@ import {
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotRequest,
   type BotWorkSessionState,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromSession } from '@shared/thread'
 import { MemoryService } from '../memory/service'
-import { BotManager, legacyView, type BotSessionBridge } from './manager'
+import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotStorage } from './storage'
 import {
   BotTools,
   CREATE_BOT,
@@ -8251,5 +8253,472 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       }),
     ])
     expect((await manager.get(chief.id)).handoffs).toEqual([])
+  })
+})
+
+describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状态重置', () => {
+  let tmpDir: string
+  let clock: number
+  const managers: BotManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-recovery-'))
+    clock = new Date(2026, 11, 5, 14, 0, 0).getTime()
+  })
+
+  afterEach(async () => {
+    for (const m of managers.splice(0)) await m.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function makeRecoveryManager(
+    sessions: ReturnType<typeof makeFakeSessionBridge>,
+    options: {
+      remote?: BotManagerDeps['remote']
+    } = {},
+  ): BotManager {
+    const manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Studio Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: true } }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: sessions.bridge,
+      ...(options.remote ? { remote: options.remote } : {}),
+      emit: () => {},
+      notify: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+    })
+    managers.push(manager)
+    return manager
+  }
+
+  it('无审批卡的中断待恢复任务支持原会话续跑，原会话失效时自动回退新建会话重启', async () => {
+    const sessions = makeFakeSessionBridge()
+    const states = new Map<string, BotWorkSessionState>()
+    sessions.bridge.workState = (id) => states.get(id) ?? null
+
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({ name: 'Ops', handle: 'ops-rec', agentId: 'claude-code' })
+    const storage = new BotStorage(tmpDir, () => {})
+    const interruptedAlive: BotRequest = {
+      id: 'req-int-alive',
+      botId: bot.id,
+      title: 'Continue alive job',
+      prompt: 'Continue alive job',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Studio Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-alive',
+      status: 'waiting_user',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: clock - 60_000,
+      updatedAt: clock - 30_000,
+      startedAt: clock - 50_000,
+      endedAt: null,
+      archivedAt: null,
+      interruptions: 3,
+    }
+    const interruptedGone: BotRequest = {
+      ...interruptedAlive,
+      id: 'req-int-gone',
+      title: 'Recreate missing job',
+      prompt: 'Recreate missing job',
+      sessionId: 'work-gone',
+    }
+    const timeoutGone: BotRequest = {
+      ...interruptedAlive,
+      id: 'req-timeout-gone',
+      title: 'Recreate timeout job',
+      prompt: 'Recreate timeout job',
+      status: 'approval_timeout',
+      sessionId: 'work-timeout-gone',
+      askedAt: clock - 3_600_000,
+      releasedAt: clock - 1_800_000,
+      waitingTitle: 'Allow bash',
+    }
+    await storage.saveRequests([interruptedAlive, interruptedGone, timeoutGone])
+    await setup.dispose()
+
+    states.set('work-alive', {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      workPending: false,
+      lastTurnEndedAt: clock - 40_000,
+      lastTurnReason: 'end_turn',
+      interrupted: { reason: 'restart', at: clock - 20_000 },
+    })
+
+    const manager = makeRecoveryManager(sessions)
+    await manager.load()
+
+    // 1. 原会话存活：直接向原会话发送续跑指令并恢复为 running
+    const resumed = await manager.retryPending('req-int-alive')
+    expect(resumed.status).toBe('running')
+    expect(resumed.sessionId).toBe('work-alive')
+    expect(sessions.sent.some((s) => s.sessionId === 'work-alive')).toBe(true)
+
+    // 2. 原会话已不存在：自动重建新会话启动
+    const restarted = await manager.retryPending('req-int-gone')
+    expect(restarted.status).toBe('running')
+    expect(restarted.sessionId).not.toBe('work-gone')
+    expect(restarted.sessionId).toBeTruthy()
+
+    // 3. approval_timeout 且原会话已丢失：自动回退重启新会话而非报错卡死
+    const restartedTimeout = await manager.retryPending('req-timeout-gone')
+    expect(restartedTimeout.status).toBe('running')
+    expect(restartedTimeout.sessionId).not.toBe('work-timeout-gone')
+    expect(restartedTimeout.releasedAt).toBeUndefined()
+    expect(restartedTimeout.waitingTitle).toBeNull()
+  })
+
+  it('自动续跑 sendMessage 失败时立即结算为 failed 并释放并发槽位，不再落入死锁 waiting_user', async () => {
+    const sessions = makeFakeSessionBridge()
+    sessions.bridge.workState = (id) =>
+      id === 'work-cut-fail'
+        ? {
+            status: 'ready',
+            permissionCount: 0,
+            error: null,
+            workPending: false,
+            lastTurnEndedAt: clock - 5_000,
+            lastTurnReason: 'end_turn',
+            interrupted: { reason: 'restart', at: clock - 2_000 },
+          }
+        : null
+
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({
+      name: 'Ops',
+      handle: 'ops-cut',
+      agentId: 'claude-code',
+      limits: { maxConcurrent: 1 },
+    })
+    const storage = new BotStorage(tmpDir, () => {})
+    await storage.saveRequests([
+      {
+        id: 'req-cut-fail',
+        botId: bot.id,
+        title: 'Interrupted job',
+        prompt: 'Interrupted job',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Studio Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'work-cut-fail',
+        status: 'running',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 60_000,
+        updatedAt: clock - 10_000,
+        startedAt: clock - 55_000,
+        endedAt: null,
+        archivedAt: null,
+      },
+      {
+        id: 'req-behind',
+        botId: bot.id,
+        title: 'Next queued job',
+        prompt: 'Next queued job',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Studio Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status: 'queued',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 5_000,
+        updatedAt: clock - 5_000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+      },
+    ])
+    await setup.dispose()
+
+    vi.mocked(sessions.bridge.sendMessage).mockImplementation(async (sessionId) => {
+      if (sessionId === 'work-cut-fail') throw new Error('Session transport closed')
+    })
+
+    const manager = makeRecoveryManager(sessions)
+    await manager.load()
+
+    await vi.waitFor(async () => {
+      const list = await manager.list()
+      const cut = list.requests.find((r) => r.id === 'req-cut-fail')
+      const next = list.requests.find((r) => r.id === 'req-behind')
+      expect(cut?.status).toBe('failed')
+      expect(cut?.error).toContain('Session transport closed')
+      expect(next?.status).toBe('running')
+    })
+  })
+
+  it('启动自愈未拉起会话的僵尸任务、本机删除会话与远端 not_found 自动结算，且未结束 turn 即 closed 判为 failed', async () => {
+    const sessions = makeFakeSessionBridge()
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({ name: 'Ops', handle: 'ops-zombie', agentId: 'claude-code' })
+    const storage = new BotStorage(tmpDir, () => {})
+    await storage.saveRequests([
+      {
+        id: 'req-zombie-received',
+        botId: bot.id,
+        title: 'Stuck in received',
+        prompt: 'Stuck in received',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Studio Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status: 'received',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 60_000,
+        updatedAt: clock - 60_000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+      },
+      {
+        id: 'req-remote-lost',
+        botId: bot.id,
+        title: 'Remote deleted session',
+        prompt: 'Remote deleted session',
+        source: { kind: 'main' },
+        targetHostId: 'remote-box',
+        targetHostName: 'Linux Box',
+        targetPlatform: 'linux',
+        projectPath: '/srv/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'work-remote-404',
+        status: 'running',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 60_000,
+        updatedAt: clock - 60_000,
+        startedAt: clock - 55_000,
+        endedAt: null,
+        archivedAt: null,
+      },
+    ])
+    await setup.dispose()
+
+    const manager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        if (call.kind === 'session_state' && call.sessionId === 'work-remote-404') {
+          return { ok: false, code: 'not_found', message: 'Session not found.' }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    await vi.waitFor(async () => {
+      const list = await manager.list()
+      const zombie = list.requests.find((r) => r.id === 'req-zombie-received')
+      const remoteLost = list.requests.find((r) => r.id === 'req-remote-lost')
+      expect(zombie?.status).toBe('failed')
+      expect(zombie?.error).toContain('before its work session started')
+      expect(remoteLost?.status).toBe('failed')
+      expect(remoteLost?.sessionId).toBeNull()
+      expect(remoteLost?.error).toContain('Work session no longer exists')
+    })
+
+    // 本机运行中任务被手动删除会话：立刻结算为 failed 并清空 sessionId
+    const localRun = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Local removed work',
+      prompt: 'Local removed work',
+    })
+    await manager.onLocalSessionRemoved(localRun.sessionId!)
+    const afterRemove = (await manager.list()).requests.find((r) => r.id === localRun.id)!
+    expect(afterRemove.status).toBe('failed')
+    expect(afterRemove.sessionId).toBeNull()
+    expect(afterRemove.error).toContain('Work session no longer exists')
+
+    // 未完成任何一轮（lastTurnEndedAt === null）就异常关闭：判为 failed，不误判 delivered
+    const closedEarly = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Closed before turn end',
+      prompt: 'Closed before turn end',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: closedEarly.sessionId!,
+      status: 'closed',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+    })
+    const afterClosed = (await manager.list()).requests.find((r) => r.id === closedEarly.id)!
+    expect(afterClosed.status).toBe('failed')
+    expect(afterClosed.error).toContain('closed before finishing')
+  })
+
+  it('允许对 expired 与 cancelled 重试，重启时彻底清空归档与脏字段，且跨天失败不计入 needsYouCount', async () => {
+    const sessions = makeFakeSessionBridge()
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({ name: 'Ops', handle: 'ops-retry', agentId: 'claude-code' })
+    const storage = new BotStorage(tmpDir, () => {})
+    const yesterday = clock - 24 * 60 * 60_000
+    await storage.saveRequests([
+      {
+        id: 'req-failed-yesterday',
+        botId: bot.id,
+        title: 'Old failure',
+        prompt: 'Old failure',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Studio Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'work-old-fail',
+        status: 'failed',
+        summary: null,
+        error: 'Old error',
+        dedupKey: null,
+        createdAt: yesterday - 10_000,
+        updatedAt: yesterday,
+        startedAt: yesterday - 5_000,
+        endedAt: yesterday,
+        archivedAt: null,
+      },
+      {
+        id: 'req-expired-archived',
+        botId: bot.id,
+        title: 'Expired job',
+        prompt: 'Expired job',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Studio Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'work-exp',
+        status: 'expired',
+        summary: 'stale summary',
+        error: 'No one answered within 24 hours.',
+        dedupKey: null,
+        createdAt: clock - 3_600_000,
+        updatedAt: clock - 1_000,
+        startedAt: clock - 3_500_000,
+        endedAt: clock - 1_000,
+        archivedAt: clock - 500,
+        waitingTitle: 'Old prompt',
+        escalatedEntryId: 'entry-old',
+        escalatedSessionId: 'sess-old',
+        waitsFor: 'req-failed-yesterday',
+        workedMs: 9_000,
+      },
+      {
+        id: 'req-cancelled-job',
+        botId: bot.id,
+        title: 'Cancelled job',
+        prompt: 'Cancelled job',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Studio Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'work-cancel',
+        status: 'cancelled',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 10_000,
+        updatedAt: clock - 2_000,
+        startedAt: clock - 8_000,
+        endedAt: clock - 2_000,
+        archivedAt: clock - 1_000,
+      },
+    ])
+    await setup.dispose()
+
+    const manager = makeRecoveryManager(sessions)
+    await manager.load()
+
+    // 跨天失败未归档不计入 needsYouCount，避免列表不显示却有幽灵红点。
+    expect((await manager.get(bot.id)).needsYouCount).toBe(0)
+
+    // expired（含 archivedAt / 脏字段 / waitsFor）允许手动重试，并彻底重置脏字段。
+    const retriedExpired = await manager.retryPending('req-expired-archived')
+    expect(retriedExpired.status).toBe('running')
+    expect(retriedExpired.archivedAt).toBeNull()
+    expect(retriedExpired.endedAt).toBeNull()
+    expect(retriedExpired.error).toBeNull()
+    expect(retriedExpired.summary).toBeNull()
+    expect(retriedExpired.waitingTitle).toBeNull()
+    expect(retriedExpired.escalatedEntryId).toBeNull()
+    expect(retriedExpired.escalatedSessionId).toBeNull()
+    expect(retriedExpired.waitsFor).toBeUndefined()
+    expect(retriedExpired.workedMs).toBeUndefined()
+
+    // cancelled 同样允许直接重试且清空 archivedAt。
+    const retriedCancelled = await manager.retryPending('req-cancelled-job')
+    expect(retriedCancelled.status).toBe('running')
+    expect(retriedCancelled.archivedAt).toBeNull()
   })
 })

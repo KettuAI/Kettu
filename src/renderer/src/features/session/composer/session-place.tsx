@@ -51,8 +51,6 @@ export function SessionPlace({
   const origin = useSessionsStore((s) => s.byId[sessionId]?.origin)
   const scratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
   const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
-  const botRef = useSessionsStore((s) => s.byId[sessionId]?.bot)
-  const botName = useBotsStore((s) => (botRef ? s.byId[botRef.botId]?.name : undefined))
   const projectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
   const project = useProjectsStore((s) =>
     findProjectForSession(s.projects, { projectPath, projectOwner }),
@@ -63,7 +61,7 @@ export function SessionPlace({
     !scratch && !!project && (projectFolders(project).length > 1 || project.path !== projectPath)
   const label =
     origin === 'bot_main'
-      ? t('bots:workbench.space', { name: botName ?? botRef?.botName ?? '' })
+      ? t('bots:workbench.space')
       : scratch
         ? t('place.noProject')
         : project

@@ -19,7 +19,12 @@ import type {
   BrowserFindResult,
   BrowserOriginDecision,
   BrowserState,
+  ExternalBrowserSessionState,
+  ExternalBrowserStatus,
+  ExternalChromeTabChoice,
+  ExternalExtensionPingResult,
   PanePageSizeMode,
+  SessionBrowserEngine,
 } from './browser'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
@@ -743,6 +748,56 @@ export interface IpcInvokeContract {
   'browser:load-site-icon': { args: [url: string]; result: void }
   /** A link in Kettu opened the address, in either place, so its site counts as opened. */
   'browser:site-opened': { args: [url: string]; result: void }
+  /** Probes installed desktop browsers and Chrome 144+ DevToolsActivePort readiness. */
+  'browser:external-status': { args: []; result: ExternalBrowserStatus }
+  /** Actively tests connecting to Chrome 144+ DevToolsActivePort (may prompt Chrome Allow). */
+  'browser:external-test': { args: []; result: ExternalBrowserStatus }
+  /** Disconnects the active external Chrome CDP WebSocket. */
+  'browser:external-disconnect': { args: []; result: void }
+  /** Reads the external browser session snapshot (engine, tabs, private count, control). */
+  'browser:external-session-state': {
+    args: [sessionId: string]
+    result: ExternalBrowserSessionState
+  }
+  /** Switches a session between built-in browser and external Chrome AutoConnect. */
+  'browser:set-session-engine': {
+    args: [sessionId: string, engine: SessionBrowserEngine]
+    result: ExternalBrowserSessionState
+  }
+  /** Lists open Chrome tabs for the user's own share-tab picker UI (never exposed to agents). */
+  'browser:external-chrome-tabs': {
+    args: [sessionId: string]
+    result: ExternalChromeTabChoice[]
+  }
+  /** Explicitly shares a user-opened Chrome tab with `sessionId`. */
+  'browser:external-share-tab': {
+    args: [sessionId: string, targetId: string]
+    result: ExternalBrowserSessionState
+  }
+  /** Revokes a previously shared user Chrome tab from `sessionId`. */
+  'browser:external-revoke-tab': {
+    args: [sessionId: string, targetId: string]
+    result: ExternalBrowserSessionState
+  }
+  /** Brings a Chrome tab to the foreground in desktop Chrome. */
+  'browser:external-focus-tab': { args: [targetId: string]; result: void }
+  /** Closes an agent-created Chrome tab (or unshares a user-shared one). */
+  'browser:external-close-tab': {
+    args: [sessionId: string, targetId: string]
+    result: ExternalBrowserSessionState
+  }
+  /** Syncs kettu-browser-host and registers Native Messaging manifests across Chromium browsers. */
+  'browser:external-register-host': { args: []; result: ExternalBrowserStatus }
+  /** Sets the default connected extension profile instance for external browser sessions. */
+  'browser:external-set-default-instance': {
+    args: [instanceId: string]
+    result: ExternalBrowserStatus
+  }
+  /** Pings a specific connected extension profile instance and measures latency. */
+  'browser:external-ping-instance': {
+    args: [instanceId: string]
+    result: ExternalExtensionPingResult
+  }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: TrayHostAgents[] }
   /** A switch tile's action in the menu bar panel. */
@@ -792,6 +847,8 @@ export interface IpcEventContract {
   /** Sent only to the page that pasted the link. */
   'hosts:pairing': HostPairingEvent
   'browser:state': BrowserState
+  /** Updated external browser state (tabs, connection, control, private count) for a session. */
+  'browser:external-state': ExternalBrowserSessionState
   /** An agent's first navigation opened a session's page, so the pane may show it. */
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
@@ -1437,6 +1494,37 @@ export interface KettuApi {
     onFindResult(listener: (event: BrowserFindResult) => void): () => void
     /** Console errors updated for a session's selected tab. */
     onConsoleErrors(listener: (event: BrowserConsoleErrorsEvent) => void): () => void
+    /** Probes installed Chromium browsers and Chrome 144+ DevToolsActivePort status. */
+    externalStatus(): Promise<ExternalBrowserStatus>
+    /** Actively connects to Chrome 144+ DevToolsActivePort and returns live status. */
+    externalTest(): Promise<ExternalBrowserStatus>
+    /** Disconnects the active external Chrome CDP WebSocket. */
+    externalDisconnect(): Promise<void>
+    /** Reads the current external browser state for `sessionId`. */
+    externalSessionState(sessionId: string): Promise<ExternalBrowserSessionState>
+    /** Switches a session between Kettu built-in and external Chrome AutoConnect. */
+    setSessionEngine(
+      sessionId: string,
+      engine: SessionBrowserEngine,
+    ): Promise<ExternalBrowserSessionState>
+    /** Lists open user Chrome tabs strictly for the user's share-tab picker UI. */
+    externalChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]>
+    /** Explicitly shares a user Chrome tab into `sessionId`. */
+    externalShareTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
+    /** Revokes a shared user Chrome tab from `sessionId`. */
+    externalRevokeTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
+    /** Focuses a Chrome tab inside the user's desktop Chrome window. */
+    externalFocusTab(targetId: string): Promise<void>
+    /** Closes a Kettu-created Chrome tab (or revokes a shared tab). */
+    externalCloseTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
+    /** Syncs kettu-browser-host and registers Native Messaging manifests across detected browsers. */
+    externalRegisterHost(): Promise<ExternalBrowserStatus>
+    /** Selects which connected browser extension profile is the default external target. */
+    externalSetDefaultInstance(instanceId: string): Promise<ExternalBrowserStatus>
+    /** Pings a connected browser extension profile instance. */
+    externalPingInstance(instanceId: string): Promise<ExternalExtensionPingResult>
+    /** Subscribes to external browser state updates for sessions. */
+    onExternalState(listener: (state: ExternalBrowserSessionState) => void): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {

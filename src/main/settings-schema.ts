@@ -3,6 +3,7 @@ import type { McpConfigSource } from '@shared/mcp-discovery'
 
 import { isStartMode, START_MODE_CHARS, takesStartMode } from '@shared/agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
+import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import {
   isNotificationSoundPreset,
   isNotificationSoundScenario,
@@ -381,6 +382,12 @@ const SECTION_FIELDS = {
     openLinksIn: oneOf('browser', 'session', 'ask'),
     alwaysOpenIn: isLinkSites,
     webLinkPreviews: isBoolean,
+  },
+  browser: {
+    defaultEngine: oneOf(...BROWSER_ENGINE_MODES),
+    isolateTabs: isBoolean,
+    autoTakeOverOnInteract: isBoolean,
+    idleDetach: oneOf(...BROWSER_IDLE_DETACH_MODES),
   },
   appearance: {
     theme: oneOf('system', 'light', 'dark'),

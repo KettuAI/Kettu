@@ -182,10 +182,11 @@ export const BROWSER_TOOLS: Tool[] = [
     name: 'browser_navigate',
     title: 'Navigate',
     description:
-      'Opens a URL in the browser, at a local dev server (localhost, 127.0.0.1, [::1], ' +
-      '*.localhost, *.test) or about:blank, and returns the page with a snapshot. Other sites ' +
-      'are the user’s to open. After you change a web page, open it here to check it before you ' +
-      'finish, without being asked: the user watches this browser.',
+      'Opens a URL in the session browser (Kettu built-in, or the user’s connected desktop ' +
+      'Chrome/Edge when Desktop extension or Chrome direct is active) and returns the page with ' +
+      'a snapshot. Local dev servers (localhost, 127.0.0.1, [::1], *.localhost, *.test) open ' +
+      'immediately; external sites ask the user to allow the origin once. After you change a web ' +
+      'page, open it here to check it before you finish.',
     inputSchema: object(
       {
         url: { type: 'string', maxLength: 8_192, description: 'An absolute http(s) address.' },

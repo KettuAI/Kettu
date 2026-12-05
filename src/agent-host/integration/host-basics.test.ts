@@ -1,0 +1,608 @@
+// Consolidated host startup, driver selection, sign-in, model refresh, and device delivery integration tests.
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFile, rm } from 'node:fs/promises'
+import path from 'node:path'
+import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import { startTestHost, type TestHost, TestPort } from '../testing/harness'
+import { tempFolder } from '../testing/temp'
+import { CLINE } from '../agents/cline'
+import { OPENCODE } from '../agents/opencode'
+import type { AgentConnection } from '../connection'
+import { driverOf, preferredProtocol, protocolFor } from '../drivers'
+import type { HostedDriver } from '../driver'
+import type { ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
+import { withFreshModels } from '../agent-options'
+import { randomBytes } from 'node:crypto'
+import type { PortDevice } from '@shared/remote/device'
+import { PortHub, type Handlers, type Validators } from '../rpc'
+import { FakeAppServer, turn } from '../testing/fake-app-server'
+
+vi.setConfig({ testTimeout: 60_000 })
+
+describe('sign-in', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  function piStatus(window: TestPort): AgentStatus | undefined {
+    return window.events.findLast(
+      (event): event is Extract<typeof event, { type: 'agent.status' }> =>
+        event.type === 'agent.status' && event.status.id === 'pi',
+    )?.status
+  }
+
+  it('asks an agent that reports no account again when a read after its sign-in is forced', async () => {
+    const marker = path.join(await tempFolder('kettu-sign-in-'), 'login')
+    // Pi, which reports no account: signed out until its provider is set up outside Kettu.
+    const host = await startTestHost({
+      fakeThroughRouter: { agentIds: ['pi'] },
+      agentEnv: { FAKE_AGENT_AUTH: 'required', FAKE_AGENT_LOGIN_MARKER: marker },
+    })
+    hosts.push(host)
+    const window = host.connect()
+
+    await window.request('agents.readFirstOptions', { agentId: 'pi' })
+    await window.until(() => piStatus(window)?.signIn === 'required')
+
+    // Set up in its terminal, which Kettu learns of only by asking the agent again.
+    await writeFile(marker, '')
+    await window.request('agents.refreshAccount', { agentId: 'pi', force: true })
+    expect(piStatus(window)?.signIn).toBe('signed-in')
+  })
+
+  it('keeps an agent that reports no account signed out while it still is', async () => {
+    const marker = path.join(await tempFolder('kettu-sign-in-'), 'login')
+    const host = await startTestHost({
+      fakeThroughRouter: { agentIds: ['pi'] },
+      agentEnv: { FAKE_AGENT_AUTH: 'required', FAKE_AGENT_LOGIN_MARKER: marker },
+    })
+    hosts.push(host)
+    const window = host.connect()
+
+    await window.request('agents.readFirstOptions', { agentId: 'pi' })
+    await window.until(() => piStatus(window)?.signIn === 'required')
+
+    await window.request('agents.refreshAccount', { agentId: 'pi', force: true })
+    expect(piStatus(window)?.signIn).toBe('required')
+  })
+})
+
+describe('drivers', () => {
+  describe('the preferred interface', () => {
+    it('runs a version it was checked on, and the later ones of that major version', () => {
+      expect(preferredProtocol(OPENCODE, '2.3.2', null, null)).toBe('opencode-server')
+      expect(preferredProtocol(OPENCODE, '2.4.1', null, null)).toBe('opencode-server')
+      expect(protocolFor(OPENCODE, {}, 'opencode-server')).toBe('opencode-server')
+      expect(driverOf(OPENCODE, {}, 'opencode-server').kind).toBe('hosted')
+    })
+
+    it('gives way to the harness’s protocol for a version it was not checked on, or not read', () => {
+      expect(preferredProtocol(OPENCODE, '2.0.32', null, null)).toBeNull()
+      expect(preferredProtocol(OPENCODE, '3.0.0', null, null)).toBeNull()
+      expect(preferredProtocol(OPENCODE, null, null, null)).toBeNull()
+      expect(protocolFor(OPENCODE, {}, null)).toBe('acp')
+      expect(driverOf(OPENCODE).kind).toBe('process')
+    })
+
+    it('gives way for a version the manifest holds back', () => {
+      const rule = { kettu: '*', broken: [], sha256: {}, fallback: '>=2.3.2 <2.3.4' }
+      expect(preferredProtocol(OPENCODE, '2.3.3', rule, null)).toBeNull()
+      expect(preferredProtocol(OPENCODE, '2.3.4', rule, null)).toBe('opencode-server')
+    })
+
+    it('runs a version past its range that the manifest lets through, unless it also holds it back', () => {
+      const rule = { kettu: '*', broken: [], sha256: {}, preferred: '3.0.0 || 3.0.1' }
+      expect(preferredProtocol(OPENCODE, '3.0.1', rule, null)).toBe('opencode-server')
+      expect(preferredProtocol(OPENCODE, '3.0.2', rule, null)).toBeNull()
+      expect(preferredProtocol(OPENCODE, '3.0.1', { ...rule, fallback: '3.0.1' }, null)).toBeNull()
+      expect(preferredProtocol(OPENCODE, '3.0.0', rule, '3.0.0')).toBeNull()
+    })
+
+    it('gives way for the version it failed to start on, until the program changes', () => {
+      expect(preferredProtocol(OPENCODE, '2.3.2', null, '2.3.2')).toBeNull()
+      expect(preferredProtocol(OPENCODE, '2.3.3', null, '2.3.2')).toBe('opencode-server')
+    })
+
+    it('is nothing for a harness with one interface', () => {
+      expect(
+        preferredProtocol({ ...OPENCODE, preferred: undefined }, '2.3.2', null, null),
+      ).toBeNull()
+    })
+  })
+
+  describe('a start over the preferred interface', () => {
+    let host: TestHost | null = null
+
+    afterEach(async () => {
+      await host?.stop()
+      host = null
+    })
+
+    it('goes by the version of Kettu’s own install for a harness it installs from npm', async () => {
+      expect(preferredProtocol(CLINE, '3.0.74', null, null)).toBe('cline-sdk')
+      expect(preferredProtocol(CLINE, '3.0.73', null, null)).toBeNull()
+      expect(preferredProtocol(CLINE, '3.1.0', null, null)).toBe('cline-sdk')
+      expect(preferredProtocol(CLINE, '4.0.0', null, null)).toBeNull()
+
+      let tries = 0
+      const failing: HostedDriver = {
+        kind: 'hosted',
+        connect: () => {
+          tries++
+          return {
+            closed: new Promise<void>(() => {}),
+            isClosed: false,
+            close: () => {},
+            initialize: () => Promise.reject(new Error('its SDK did not load')),
+          } as unknown as AgentConnection
+        },
+      }
+      host = await startTestHost({
+        fakeAs: ['cline'],
+        installedVersions: { cline: '3.0.74' },
+        drivers: { 'cline-sdk': failing },
+      })
+      const window = host.connect()
+      const { id } = await window.request('sessions.create', {
+        agentId: 'cline',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await window.untilStatus(id, 'ready')
+      // The launch named a version the SDK was checked on, so the start tried it first.
+      expect(tries).toBe(1)
+    })
+
+    it('falls back to the harness’s protocol when it fails, and the session opens all the same', async () => {
+      let tries = 0
+      const failing: HostedDriver = {
+        kind: 'hosted',
+        connect: () => {
+          tries++
+          let closed = false
+          return {
+            closed: new Promise<void>(() => {}),
+            get isClosed() {
+              return closed
+            },
+            close: () => {
+              closed = true
+            },
+            initialize: () => Promise.reject(new Error('its server did not start')),
+          } as unknown as AgentConnection
+        },
+      }
+      host = await startTestHost({
+        fakeAs: ['opencode'],
+        programVersions: { opencode: '2.3.2' },
+        drivers: { 'opencode-server': failing },
+      })
+      const window = host.connect()
+      const { id } = await window.request('sessions.create', {
+        agentId: 'opencode',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await window.untilStatus(id, 'ready')
+      expect(tries).toBe(1)
+
+      // The fake agent answers over ACP, as the harness's own protocol.
+      await window.request('sessions.prompt', {
+        sessionId: id,
+        content: [{ type: 'text', text: 'hello' }],
+      })
+      await window.until(() => window.entries(id).some((entry) => entry.kind === 'turn_end'))
+      expect(window.entries(id).some((entry) => entry.kind === 'agent')).toBe(true)
+    })
+  })
+})
+
+describe('model-refresh', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  const models = (host: TestHost, list: string[]): Promise<void> =>
+    writeFile(path.join(host.project, '.fake-agent.json'), JSON.stringify({ models: list }))
+
+  const modelOption = (window: TestPort, id: string): ConfigOption | undefined =>
+    window.thread(id).session.config.find((o) => o.category === 'model')
+
+  const listed = (window: TestPort, id: string): string[] =>
+    (modelOption(window, id)?.choices ?? []).map((c) => c.value)
+
+  /** A session that holds its agent and has been sent a message, so it is saved. */
+  async function session(window: TestPort, host: TestHost): Promise<string> {
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'hi' }],
+    })
+    await window.until(() => window.entries(id).some((e) => e.kind === 'agent'))
+    await window.untilStatus(id, 'ready')
+    return id
+  }
+
+  it('lists the models the agent offers now in a session opened before they changed', async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const window = host.connect()
+    await models(host, ['aurora', 'comet'])
+    const old = await session(window, host)
+    expect(listed(window, old)).toEqual(['swift', 'balanced', 'deep', 'aurora', 'comet'])
+
+    await models(host, ['aurora', 'borealis'])
+    const fresh = await session(window, host)
+    expect(listed(window, fresh)).toContain('borealis')
+    // The older session still has the list it started with, and refuses the new model.
+    expect(listed(window, old)).not.toContain('borealis')
+    await expect(
+      window.request('sessions.setConfigOption', {
+        sessionId: old,
+        optionId: 'model',
+        value: 'borealis',
+      }),
+    ).rejects.toThrow('not a choice')
+
+    await window.request('sessions.refreshModels', { sessionId: old })
+    await window.until(() => listed(window, old).includes('borealis'))
+    expect(listed(window, old)).toEqual(['swift', 'balanced', 'deep', 'aurora', 'borealis'])
+    expect(modelOption(window, old)?.value).toBe('balanced')
+
+    // Its agent process listed the new model only after the session attached again.
+    await window.request('sessions.setConfigOption', {
+      sessionId: old,
+      optionId: 'model',
+      value: 'borealis',
+    })
+    await window.until(() => modelOption(window, old)?.value === 'borealis')
+  })
+
+  it("keeps the session's own model listed when the agent no longer offers it", async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const window = host.connect()
+    await models(host, ['aurora', 'comet', 'dune'])
+    const id = await session(window, host)
+    await window.request('sessions.setConfigOption', {
+      sessionId: id,
+      optionId: 'model',
+      value: 'comet',
+    })
+    await window.until(() => modelOption(window, id)?.value === 'comet')
+
+    await models(host, ['aurora'])
+    await window.request('sessions.refreshModels', { sessionId: id })
+    await window.until(() => !listed(window, id).includes('dune'))
+    expect(listed(window, id)).toEqual(['swift', 'balanced', 'deep', 'aurora', 'comet'])
+    expect(modelOption(window, id)?.value).toBe('comet')
+  })
+
+  it('lists them in a session whose agent was let go, which then takes the new model', async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const window = host.connect()
+    await models(host, ['aurora'])
+    const id = await session(window, host)
+    await window.request('sessions.close', { sessionId: id })
+    await models(host, ['aurora', 'borealis'])
+    await window.open(id)
+    await window.untilStatus(id, 'closed')
+    expect(listed(window, id)).not.toContain('borealis')
+
+    await window.request('sessions.refreshModels', { sessionId: id })
+    await window.until(() => listed(window, id).includes('borealis'))
+    await window.request('sessions.setConfigOption', {
+      sessionId: id,
+      optionId: 'model',
+      value: 'borealis',
+    })
+    await window.until(() => modelOption(window, id)?.value === 'borealis')
+  })
+
+  it('changes nothing for a list that did not change', () => {
+    const option: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'a',
+      choices: [
+        { value: 'a', name: 'A' },
+        { value: 'b', name: 'B' },
+      ],
+    }
+    expect(withFreshModels([option], [{ ...option, value: 'b' }])).toBeNull()
+  })
+})
+
+describe('device-images', () => {
+  const hosts: TestHost[] = []
+  let dir: string | null = null
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    dir = null
+  })
+
+  const DEVICE = { id: 'a'.repeat(32), name: 'Phone' }
+
+  /** Every image ref a value holds. */
+  function imagesIn(
+    value: unknown,
+    found: Record<string, unknown>[] = [],
+  ): Record<string, unknown>[] {
+    if (Array.isArray(value)) for (const item of value) imagesIn(item, found)
+    else if (typeof value === 'object' && value !== null) {
+      const record = value as Record<string, unknown>
+      if (record.kind === 'image') found.push(record)
+      for (const item of Object.values(record)) imagesIn(item, found)
+    }
+    return found
+  }
+
+  function patchesOf(port: TestPort, sessionId: string): HostEvent[] {
+    return port.events.filter(
+      (event) => event.type === 'session.patches' && event.batch.sessionId === sessionId,
+    )
+  }
+
+  it('gives a device without image refs the bytes of a stored image, never its hash', async () => {
+    dir = await tempFolder('kettu-device-images-')
+    const first = await startTestHost({ userDataPath: dir, sessionTimings: { checkpointMs: 10 } })
+    hosts.push(first)
+    const window = first.connect()
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: first.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    // Large enough for the thread store to keep it apart, by hash.
+    const data = randomBytes(30_000).toString('base64')
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [
+        { type: 'text', text: '/error --silent' },
+        { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data } },
+      ],
+    })
+    await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed')
+    await window.until(() => window.events.some((event) => event.type === 'session.returned'))
+    await window.request('sessions.takeReturned', { sessionId: id })
+    await first.stop()
+    hosts.splice(0)
+
+    // After a restart the thread comes back from the store, its image by hash, and Retry sends the
+    // message again, which fails again and comes back to the device that sent it.
+    const second = await startTestHost({ userDataPath: dir, sessionTimings: { checkpointMs: 10 } })
+    hosts.push(second)
+    const phone = second.connect(DEVICE)
+    const opened = await phone.open(id)
+    expect(imagesIn(opened.entries).map((image) => image.data)).toEqual([data])
+    await phone.request('sessions.retry', { sessionId: id })
+    await phone.until(() => phone.events.some((event) => event.type === 'session.returned'))
+    const returned = await phone.request('sessions.takeReturned', { sessionId: id })
+
+    const images = [...imagesIn(returned), ...imagesIn(patchesOf(phone, id))]
+    expect(images.length).toBeGreaterThan(0)
+    for (const image of images)
+      expect(image).toEqual({ kind: 'image', mimeType: 'image/png', data })
+  })
+
+  it('names no stored image by hash to a device that did not say it reads them', async () => {
+    const hash = 'b'.repeat(64)
+    const stored = { kind: 'image', mimeType: 'image/png', blob: hash }
+    const message = [{ type: 'ref', ref: stored }]
+    const hub = new PortHub({
+      handlers: {
+        'sessions.takeReturned': () => [{ sessionId: 's', content: message }],
+      } as unknown as Handlers,
+      validators: { 'sessions.takeReturned': (params: unknown) => params } as unknown as Validators,
+      closed: () => {},
+      log: () => {},
+    })
+    const connect = (device: PortDevice | null) => {
+      const port = new TestPort()
+      hub.add(port, device)
+      return port
+    }
+    const window = connect(null)
+    const desktop = connect({ id: 'c'.repeat(32), name: 'Laptop', imageRefs: true })
+    const phone = connect(DEVICE)
+    const event: HostEvent = {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's',
+        seq: 1,
+        patches: [{ op: 'entry.add', entry: { kind: 'user', id: 'u', content: message } as never }],
+      },
+    }
+    hub.broadcast(event)
+    hub.send(['port-1', 'port-2', 'port-3'], event)
+    const answers = await Promise.all(
+      [window, desktop, phone].map((port) => port.request('sessions.takeReturned', {})),
+    )
+
+    for (const port of [window, desktop]) expect(imagesIn(port.events)).toEqual([stored, stored])
+    expect(imagesIn(phone.events)).toEqual([])
+    expect(JSON.stringify(phone.events)).not.toContain(hash)
+    expect(phone.events.map((sent) => JSON.stringify(sent))).toEqual(
+      Array(2).fill(
+        JSON.stringify(event).replace(
+          JSON.stringify(stored),
+          JSON.stringify({ kind: 'unsupported', label: 'image/png' }),
+        ),
+      ),
+    )
+    expect(imagesIn(answers[0])).toEqual([stored])
+    expect(imagesIn(answers[1])).toEqual([stored])
+    expect(answers[2]).toEqual([
+      {
+        sessionId: 's',
+        content: [{ type: 'ref', ref: { kind: 'unsupported', label: 'image/png' } }],
+      },
+    ])
+  })
+})
+
+describe('tool-output-append', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  const PROMPT = 'run build'
+
+  function receivedPatches(port: TestPort, sessionId: string): Patch[] {
+    return port.events.flatMap((event) =>
+      event.type === 'session.patches' && event.batch.sessionId === sessionId
+        ? event.batch.patches
+        : [],
+    )
+  }
+
+  describe('tool-output-append 能力协商与旧设备透明降级', () => {
+    it('桌面窗口与新设备收到增量 entry.appendOutput，旧设备自动降级为完整 entry.update 且最终状态一致', async () => {
+      const server = new FakeAppServer()
+      const started: { threadId?: string; turnId?: string } = {}
+      server.on('turn/start', (params, self) => {
+        const turnId = self.nextTurnId()
+        const input = params.input as { text?: string }[]
+        if (input[0]?.text === PROMPT) Object.assign(started, { threadId: params.threadId, turnId })
+        return { turn: turn(turnId) }
+      })
+
+      const host = await startTestHost({
+        fakeAppServer: server,
+        sessionTimings: { flushMs: 0 },
+      })
+      hosts.push(host)
+
+      const window = host.connect()
+      const modern = host.connect({
+        id: `${'0'.repeat(31)}1`,
+        name: 'New Phone',
+        toolOutputAppend: true,
+      })
+      const legacy = host.connect({
+        id: `${'0'.repeat(31)}2`,
+        name: 'Old Phone',
+      })
+
+      const { id } = await window.request('sessions.create', {
+        agentId: 'codex',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await modern.open(id)
+      await legacy.open(id)
+      await window.untilStatus(id, 'ready')
+
+      void window.request('sessions.prompt', {
+        sessionId: id,
+        content: [{ type: 'text', text: PROMPT }],
+      })
+      await vi.waitFor(() => expect(started.turnId).toBeDefined())
+
+      const item = {
+        type: 'commandExecution',
+        id: 'cmd1',
+        command: 'make',
+        cwd: host.project,
+        status: 'inProgress',
+        commandActions: [{ type: 'unknown', command: 'make' }],
+        aggregatedOutput: null,
+        exitCode: null,
+      }
+      server.notify('item/started', { ...started, item })
+      await Promise.all([
+        window.untilEntry(id, (e) => e.id === 't:cmd1'),
+        modern.untilEntry(id, (e) => e.id === 't:cmd1'),
+        legacy.untilEntry(id, (e) => e.id === 't:cmd1'),
+      ])
+
+      // 分两段推送流式命令输出，触发两批补丁下发
+      server.notify('item/commandExecution/outputDelta', {
+        ...started,
+        itemId: 'cmd1',
+        delta: 'line 1\n',
+      })
+      const hasLine1 = (e: ThreadEntry): boolean =>
+        e.id === 't:cmd1' &&
+        e.kind === 'tool' &&
+        e.content[0]?.type === 'markdown' &&
+        e.content[0].markdown.includes('line 1')
+      await Promise.all([
+        window.untilEntry(id, hasLine1),
+        modern.untilEntry(id, hasLine1),
+        legacy.untilEntry(id, hasLine1),
+      ])
+
+      server.notify('item/commandExecution/outputDelta', {
+        ...started,
+        itemId: 'cmd1',
+        delta: 'line 2\n',
+      })
+      const hasLine2 = (e: ThreadEntry): boolean =>
+        e.id === 't:cmd1' &&
+        e.kind === 'tool' &&
+        e.content[0]?.type === 'markdown' &&
+        e.content[0].markdown.includes('line 2')
+      await Promise.all([
+        window.untilEntry(id, hasLine2),
+        modern.untilEntry(id, hasLine2),
+        legacy.untilEntry(id, hasLine2),
+      ])
+
+      // 桌面窗口与支持新能力的设备收到 entry.appendOutput 增量补丁
+      expect(receivedPatches(window, id).filter((p) => p.op === 'entry.appendOutput')).toEqual([
+        { op: 'entry.appendOutput', id: 't:cmd1', text: 'line 1\n' },
+        { op: 'entry.appendOutput', id: 't:cmd1', text: 'line 2\n' },
+      ])
+      expect(receivedPatches(modern, id).filter((p) => p.op === 'entry.appendOutput')).toEqual([
+        { op: 'entry.appendOutput', id: 't:cmd1', text: 'line 1\n' },
+        { op: 'entry.appendOutput', id: 't:cmd1', text: 'line 2\n' },
+      ])
+
+      // 未声明能力的旧设备绝不收到 entry.appendOutput，而是收到降级后的 entry.update（且不含内部字段 trailingNewline）
+      const legacyPatches = receivedPatches(legacy, id)
+      expect(legacyPatches.some((p) => p.op === 'entry.appendOutput')).toBe(false)
+      const legacyUpdates = legacyPatches.filter(
+        (p) => p.op === 'entry.update' && p.id === 't:cmd1' && 'content' in p.changes,
+      )
+      expect(legacyUpdates.length).toBeGreaterThanOrEqual(2)
+      for (const patch of legacyUpdates) {
+        if (patch.op !== 'entry.update') continue
+        const content = (patch.changes as Partial<ToolEntry>).content
+        expect(content?.[0]).not.toHaveProperty('trailingNewline')
+      }
+
+      // 三端最终渲染的 markdown 完全一致
+      const expectedMarkdown = '```\nline 1\nline 2\n```'
+      for (const port of [window, modern, legacy]) {
+        const tool = port.entries(id).find((e) => e.id === 't:cmd1') as ToolEntry | undefined
+        expect(tool?.content[0]).toMatchObject({ type: 'markdown', markdown: expectedMarkdown })
+      }
+
+      server.notify('item/completed', {
+        ...started,
+        item: { ...item, status: 'completed', aggregatedOutput: 'line 1\nline 2\n', exitCode: 0 },
+      })
+      server.notify('turn/completed', { ...started, turn: turn(started.turnId!, 'completed') })
+      await window.untilStatus(id, 'ready')
+    })
+  })
+})

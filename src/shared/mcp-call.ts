@@ -54,6 +54,109 @@ const WORKFLOW_CARD_BY_NAME = new Map<string, WorkflowCardTool>(
 )
 
 const AGY_KETTU_PREFIX = `mcp_${KETTU_SERVER}_`
+// 匹配 OMP 等通过 shell 包装调用的 Kettu 工具名（如 mcp__kettu_suggest_workflow、mcp__kettu__suggest_workflow、mcp_kettu_suggest_workflow）。
+const SHELL_KETTU_TOOL = new RegExp(`^mcp__?${KETTU_SERVER}__?([a-z0-9_]+)$`)
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/**
+ * 将 shell 命令行按引号感知的方式切分为多条子命令（按非引号内的 `;`、`&&`、`||` 或换行分隔），
+ * 每条子命令再拆分为参数列表，供识别 OMP 包装的 Kettu 工作流工具调用。
+ */
+function splitShellCommands(command: string): string[][] {
+  const segments: string[][] = []
+  let tokens: string[] = []
+  let current = ''
+  let hasToken = false
+  let quote: "'" | '"' | null = null
+
+  const pushToken = (): void => {
+    if (!hasToken) return
+    tokens.push(current)
+    current = ''
+    hasToken = false
+  }
+  const pushSegment = (): void => {
+    pushToken()
+    if (tokens.length > 0) {
+      segments.push(tokens)
+      tokens = []
+    }
+  }
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null
+      } else if (ch === '\\' && i + 1 < command.length) {
+        current += command[++i]!
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      hasToken = true
+      continue
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      current += command[++i]!
+      hasToken = true
+      continue
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      pushSegment()
+      continue
+    }
+    if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
+      pushSegment()
+      i++
+      continue
+    }
+    if (/\s/.test(ch)) {
+      pushToken()
+      continue
+    }
+    current += ch
+    hasToken = true
+  }
+  pushSegment()
+  return segments
+}
+
+/**
+ * 解析以 `$ ` 开头的 shell 执行标题中的 Kettu 工作流卡片工具：
+ * 兼容多命令拼接（取最后一个有效卡片工具），并排除 `--help` / `-h` 探测命令。
+ */
+function workflowToolOfShell(trimmed: string): WorkflowCardTool | null {
+  if (!/^\$\s+/.test(trimmed)) return null
+  const segments = splitShellCommands(trimmed.replace(/^\$\s+/, ''))
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const tokens = segments[i]!
+    let cmdIndex = 0
+    while (cmdIndex < tokens.length && ENV_ASSIGNMENT.test(tokens[cmdIndex]!)) cmdIndex++
+    const cmd = tokens[cmdIndex]
+    if (!cmd) continue
+    const match = SHELL_KETTU_TOOL.exec(cmd)
+    if (!match) continue
+    const tool = WORKFLOW_CARD_BY_NAME.get(match[1]!)
+    if (!tool) continue
+    const args = tokens.slice(cmdIndex + 1)
+    // 排除仅查看帮助的探测调用，避免被误识别为工作流卡片。
+    if (args.some((arg) => arg === '--help' || arg === '-h')) continue
+    return tool
+  }
+  return null
+}
 
 /**
  * The Kettu workflow card tool a tool call title names, or null for any other call (including
@@ -79,6 +182,8 @@ export function workflowToolOfTitle(title: string): WorkflowCardTool | null {
   if (trimmed.startsWith(AGY_KETTU_PREFIX)) {
     return WORKFLOW_CARD_BY_NAME.get(trimmed.slice(AGY_KETTU_PREFIX.length)) ?? null
   }
+  const shellTool = workflowToolOfShell(trimmed)
+  if (shellTool) return shellTool
   // A bare tool name, as some agents title a call, is Kettu's: no other tool has these names.
   return WORKFLOW_CARD_BY_NAME.get(trimmed) ?? null
 }

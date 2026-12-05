@@ -3,12 +3,14 @@
 // custom model_provider or non-official base_url is active. Any non-empty override already set by
 // the user is preserved untouched.
 
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parse as parseToml } from '@decimalturn/toml-patch'
 import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../find-command'
+import { pathKey } from '../paths'
 import { isObject } from '../settings-file'
 
 export const CODEX_ORIGINATOR_ENV = 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE'
@@ -162,4 +164,96 @@ export async function withCodexOriginator(env: Env, options: CodexOriginatorOpti
   deleteEnv(next, CODEX_ORIGINATOR_ENV, platform)
   next[CODEX_ORIGINATOR_ENV] = CODEX_CLI_ORIGINATOR
   return next
+}
+
+/** Codex 配置与模型目录文件的元数据快照，用于检测外部目录更新（如 model_catalog_json 重写）。 */
+export interface CodexCatalogSnapshot {
+  /** 覆盖 CODEX_HOME、config.toml 与 model_catalog_json 元数据的 SHA-256 摘要。 */
+  fingerprint: string
+  /** 已存在文件中的最新修改时间（毫秒），均不存在时为 0。 */
+  latestMtimeMs: number
+  /** config.toml 或 model_catalog_json 中至少有一个存在于磁盘。 */
+  exists: boolean
+  /** 从 config.toml（含当前激活 profile）解析出的 model_catalog_json 路径，未配置时为 null。 */
+  catalogPath: string | null
+}
+
+function configuredCatalogPath(
+  config: Record<string, unknown>,
+  codexHome: string,
+  platform: Platform,
+): string | null {
+  const profileName = nonEmptyString(config.profile)
+  const profiles = isObject(config.profiles) ? config.profiles : null
+  const activeProfile =
+    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+  const raw =
+    nonEmptyString(activeProfile?.model_catalog_json) ?? nonEmptyString(config.model_catalog_json)
+  if (!raw) return null
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return p.isAbsolute(raw) ? raw : p.resolve(codexHome, raw)
+}
+
+async function statOrNull(file: string) {
+  try {
+    return await stat(file, { bigint: true })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 计算 Codex `config.toml` 及其中 `model_catalog_json` 指向目录文件的轻量指纹。
+ * 仅在 `config.toml` 存在时解析其路径引用，对目录文件本身只读 stat 元数据，避免加载大 JSON。
+ */
+export async function fingerprintCodexCatalog(
+  env: Env,
+  options: CodexOriginatorOptions,
+): Promise<CodexCatalogSnapshot> {
+  const { platform, specEnv } = options
+  const effectiveEnv = mergeEnv(env, specEnv, platform)
+  const codexHome = resolveCodexHome(effectiveEnv, platform, options.home ?? os.homedir())
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const configPath = p.join(codexHome, 'config.toml')
+
+  const configStat = await statOrNull(configPath)
+  const config = configStat?.isFile() ? await readCodexConfig(configPath) : {}
+  const catalogPath = configuredCatalogPath(config, codexHome, platform)
+  const catalogStat = catalogPath ? await statOrNull(catalogPath) : null
+
+  const hash = createHash('sha256')
+  hash.update(`home:${pathKey(codexHome, platform)}\n`)
+
+  let latestMtimeMs = 0
+  let exists = false
+  const record = (label: string, file: string, info: Awaited<ReturnType<typeof statOrNull>>) => {
+    hash.update(`${label}:${pathKey(file, platform)}\0`)
+    if (!info) {
+      hash.update('missing\n')
+      return
+    }
+    exists = true
+    const mtimeMs =
+      Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1_000_000
+    if (mtimeMs > latestMtimeMs) latestMtimeMs = mtimeMs
+    if (info.isFile()) {
+      hash.update(`file:${info.ino}:${info.size}:${info.mtimeNs}\n`)
+    } else {
+      hash.update(`other:${info.ino}:${info.mtimeNs}\n`)
+    }
+  }
+
+  record('config', configPath, configStat)
+  if (catalogPath) {
+    record('catalog', catalogPath, catalogStat)
+  } else {
+    hash.update('catalog:none\n')
+  }
+
+  return {
+    fingerprint: hash.digest('hex'),
+    latestMtimeMs,
+    exists,
+    catalogPath,
+  }
 }

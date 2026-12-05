@@ -12,7 +12,14 @@ export type PendingTool = Pick<
 
 /** A request in a session's thread that waits for the user. */
 export type PendingRequest =
-  | { kind: 'tool'; entryId: string; tool: PendingTool; permission: PendingPermission }
+  | {
+      kind: 'tool'
+      entryId: string
+      tool: PendingTool
+      permission: PendingPermission
+      /** 来源工作会话 ID（仅 `bot_work_request` 上报条目携带，用于展示相对路径）。 */
+      workSessionId?: string
+    }
   | { kind: 'origin'; entryId: string; origin: string }
   | { kind: 'app'; entryId: string; app: string }
   | { kind: 'setup'; entryId: string }
@@ -27,6 +34,22 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
     case 'tool':
       return entry.permission
         ? { kind: 'tool', entryId: entry.id, tool: entry, permission: entry.permission }
+        : null
+    case 'bot_work_request':
+      // Bot 工作会话上报到主对话的权限/提问/计划/表单请求，复用工具审批模型并通过主对话 sessionId 转发应答。
+      return entry.permission
+        ? {
+            kind: 'tool',
+            entryId: entry.id,
+            tool: {
+              toolKind: entry.toolKind,
+              title: entry.toolTitle,
+              locations: entry.locations,
+              ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
+            },
+            permission: entry.permission,
+            workSessionId: entry.workSessionId,
+          }
         : null
     case 'browser_origin':
       return entry.decision === null

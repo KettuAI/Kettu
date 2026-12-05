@@ -370,7 +370,9 @@ export function collectBoardStatus({
   for (const url of outputs?.references ?? []) add(url, null)
 
   const entries: BoardStatusEntry[] = []
-  const fallbackBase = summary?.updatedAt ?? 0
+  // 尚未从 GitHub 拉到时间戳的引用使用与会话活跃时间无关的固定低权重（按首次出现顺序递减），
+  // 避免每次发送普通消息更新 summary.updatedAt 时触发状态列表重排并挤出前 8 条。
+  const fallbackBase = seen.size
 
   for (const [key, { ref, summaryPr, order }] of seen) {
     const pr =
@@ -388,13 +390,14 @@ export function collectBoardStatus({
           ? classifyIssue(issue)
           : classifyPullRequest(null, summaryPr)
 
+    const fallbackAt = Math.max(0, fallbackBase - order)
     const updatedAt = pr
-      ? pr.updatedAt || pr.mergedAt || pr.closedAt || pr.createdAt || fallbackBase - order
+      ? pr.updatedAt || pr.mergedAt || pr.closedAt || pr.createdAt || fallbackAt
       : issue
-        ? issue.closedAt || issue.createdAt || fallbackBase - order
+        ? issue.closedAt || issue.createdAt || fallbackAt
         : stack
-          ? stack.updatedAt || stack.createdAt || fallbackBase - order
-          : fallbackBase - order
+          ? stack.updatedAt || stack.createdAt || fallbackAt
+          : fallbackAt
 
     entries.push({
       key,

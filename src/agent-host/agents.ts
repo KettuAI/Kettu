@@ -187,7 +187,11 @@ import {
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
 import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './codebuddy/user-settings'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
-import { withCodexOriginator } from './codex/originator'
+import {
+  fingerprintCodexCatalog,
+  withCodexOriginator,
+  type CodexCatalogSnapshot,
+} from './codex/originator'
 import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
@@ -623,6 +627,14 @@ interface OpenCodeConfigCheck {
   probeKey: string
 }
 
+interface CodexConfigCheck {
+  snapshot: CodexCatalogSnapshot
+  optionsChanged: boolean
+  runtimeStale: boolean
+  stale: boolean
+  probeKey: string
+}
+
 /** One agent: its process, sign-in, account and limits, on its harness's shared state. */
 class Slot {
   state: AgentState = 'available'
@@ -709,6 +721,18 @@ class Slot {
   openCodeProbedFingerprint: string | null = null
   /** Pending idle restart/refresh flush scheduled after active OpenCode sessions end. */
   openCodeIdleFlush: Promise<void> | null = null
+  /** 已反映在缓存模型列表中的 Codex 配置与 model_catalog_json 指纹。 */
+  codexOptionsFingerprint: string | null = null
+  /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
+  codexRuntimeFingerprint: string | null = null
+  /** 外部目录变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
+  codexRestartPending = false
+  /** 标记 Codex 缓存模型列表已脏，需要在空闲重启后重新读取。 */
+  codexOptionsDirty = false
+  /** 忙碌期间已探测过的 Codex 指纹，避免在无法重启前重复触发无效刷新。 */
+  codexProbedFingerprint: string | null = null
+  /** 繁忙会话全部空闲后触发的 Codex 延迟重启与刷新任务。 */
+  codexIdleFlush: Promise<void> | null = null
   /** Its sessions opening now, each settled once its start has. */
   openings = new Set<Promise<void>>()
   /** The removal of the hidden session that read the options, once its `session/new` answered. */
@@ -1875,6 +1899,14 @@ export class AgentManager {
             platform: this.deps.platform,
           })
         : null
+    const codexStartSnapshot =
+      slot.def.id === 'codex'
+        ? await fingerprintCodexCatalog(env, {
+            platform: this.deps.platform,
+            home: this.openCodeHome(openCodeStartEnv),
+            specEnv: spec.env,
+          })
+        : null
     const { launched, connection } = this.connect(slot, spec, env, folderConfigOff)
     void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
 
@@ -1935,6 +1967,11 @@ export class AgentManager {
         slot.openCodeRuntimeProjectFingerprints.clear()
         slot.openCodeRestartPending = false
         slot.openCodeProbedFingerprint = null
+      }
+      if (codexStartSnapshot) {
+        slot.codexRuntimeFingerprint = codexStartSnapshot.fingerprint
+        slot.codexRestartPending = false
+        slot.codexProbedFingerprint = null
       }
       slot.state = 'ready'
       slot.detail = null
@@ -2177,6 +2214,7 @@ export class AgentManager {
     slot.launched = null
     slot.runtime = null
     this.clearOpenCodeRuntimeState(slot)
+    this.clearCodexRuntimeState(slot)
     this.emitProcesses()
     if (slot.intentionalStop || slot.starting) {
       // A stop we asked for, or a start that failed and reports itself.
@@ -4463,6 +4501,11 @@ export class AgentManager {
       this.scheduleOpenCodePendingFlush(slot)
       return
     }
+    const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    if (busy === 0 && slot.codexRestartPending && !this.stopped) {
+      this.scheduleCodexPendingFlush(slot)
+      return
+    }
     if (live > 0 || !slot.runtime) {
       if (slot.idleTimer) {
         clearTimeout(slot.idleTimer)
@@ -4487,6 +4530,10 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot) return
     this.scheduleDeferredLimitsFlush(slot)
+    const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    if (busy === 0 && slot.codexRestartPending && !this.stopped) {
+      this.scheduleCodexPendingFlush(slot)
+    }
   }
 
   async stop(agentId: AgentId): Promise<void> {
@@ -4549,6 +4596,7 @@ export class AgentManager {
     slot.launched = null
     slot.runtime = null
     this.clearOpenCodeRuntimeState(slot)
+    this.clearCodexRuntimeState(slot)
     this.givenUp.set(launched, slot)
     this.emitProcesses()
     void this.reapTree(slot, launched)
@@ -6162,6 +6210,7 @@ export class AgentManager {
     const prevDetail = slot.detail
     const prevFailures = [...slot.failures]
     let openCodeCheck: OpenCodeConfigCheck | null = null
+    let codexCheck: CodexConfigCheck | null = null
     let shouldStart = start
     let autoStartedForConfig = false
     try {
@@ -6174,12 +6223,23 @@ export class AgentManager {
             autoStartedForConfig = !start
           }
         }
+      } else if (slot.def.id === 'codex') {
+        codexCheck = await this.inspectCodexConfig(slot)
+        if (codexCheck.stale) {
+          await this.reconcileCodexRuntime(slot, codexCheck)
+          if (!slot.runtime && (await this.canStartOpenCodeForRefresh(slot))) {
+            shouldStart = true
+            autoStartedForConfig = !start
+          }
+        }
       }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) return null
       const config = await this.readInHiddenSession(slot, runtime, log, folder)
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
+      } else if (slot.def.id === 'codex' && config && config.length > 0) {
+        this.recordCodexOptionsObserved(slot, codexCheck)
       }
       return config
     } catch (error) {
@@ -6226,17 +6286,30 @@ export class AgentManager {
     const agentId = slot.id
     const wasKnown = this.hooks.optionsKnown(agentId)
     let openCodeCheck: OpenCodeConfigCheck | null = null
+    let codexCheck: CodexConfigCheck | null = null
     if (slot.def.id === 'opencode') {
       openCodeCheck = await this.inspectOpenCodeConfig(slot, undefined)
       if (openCodeCheck.stale) {
         await this.reconcileOpenCodeRuntime(slot, undefined, openCodeCheck)
+      }
+    } else if (slot.def.id === 'codex') {
+      codexCheck = await this.inspectCodexConfig(slot)
+      if (codexCheck.stale) {
+        await this.reconcileCodexRuntime(slot, codexCheck)
       }
     }
     const runtime = await this.ensureReady(agentId)
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
-    if (!wasKnown && this.hooks.optionsKnown(agentId) && !openCodeCheck?.stale) return
+    if (
+      !wasKnown &&
+      this.hooks.optionsKnown(agentId) &&
+      !openCodeCheck?.stale &&
+      !codexCheck?.stale
+    ) {
+      return
+    }
     if (slot.signIn === 'required' || !runtime.connection.unpromptedSessions) return
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
@@ -6261,6 +6334,8 @@ export class AgentManager {
     }
     if (slot.def.id === 'opencode' && read.length > 0) {
       this.recordOpenCodeOptionsObserved(slot, undefined, openCodeCheck)
+    } else if (slot.def.id === 'codex' && read.length > 0) {
+      this.recordCodexOptionsObserved(slot, codexCheck)
     }
   }
 
@@ -6321,9 +6396,23 @@ export class AgentManager {
    */
   async hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
     const slot = this.slots.get(agentId)
-    if (!slot || slot.def.id !== 'opencode') return false
+    if (!slot || (slot.def.id !== 'opencode' && slot.def.id !== 'codex')) return false
     if (this.stopped || this.isDisabled(agentId) || slot.signIn === 'required') return false
     if (slot.state === 'failed') return false
+    if (slot.def.id === 'codex') {
+      if (!slot.runtime) {
+        if (slot.h.detection === null) await this.detectAll()
+        if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
+        if (!this.hooks.optionsKnown(agentId) && !slot.codexOptionsDirty) return false
+      }
+      const check = await this.inspectCodexConfig(slot)
+      if (!check.stale) return false
+      const busyCount = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+      if (slot.runtime && busyCount > 0 && slot.codexProbedFingerprint === check.probeKey) {
+        return false
+      }
+      return true
+    }
     if (!slot.runtime) {
       if (slot.h.detection === null) await this.detectAll()
       if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
@@ -6339,13 +6428,14 @@ export class AgentManager {
   }
 
   /**
-   * Triggers a non-blocking options refresh for any OpenCode slot whose configuration files
-   * changed since its options were cached. Safe to call from `agents.list` and `agents.options`.
+   * Triggers a non-blocking options refresh for any OpenCode or Codex slot whose configuration
+   * files changed since its options were cached. Safe to call from `agents.list` and
+   * `agents.options`.
    */
   async refreshStaleConfigOptions(): Promise<void> {
     if (this.stopped) return
     for (const slot of this.slots.values()) {
-      if (slot.def.id !== 'opencode') continue
+      if (slot.def.id !== 'opencode' && slot.def.id !== 'codex') continue
       if (slot.optionsRun || slot.firstOptionsRun) continue
       if (await this.hasStaleConfigOptions(slot.id)) {
         void this.readOptions(slot.id)
@@ -6360,18 +6450,34 @@ export class AgentManager {
    */
   async syncExternalConfig(agentId: AgentId, folder?: string): Promise<boolean> {
     const slot = this.slots.get(agentId)
-    if (!slot || slot.def.id !== 'opencode') return false
+    if (!slot || (slot.def.id !== 'opencode' && slot.def.id !== 'codex')) return false
     if (this.stopped || this.isDisabled(agentId) || slot.signIn === 'required') return false
+    if (slot.def.id === 'codex') {
+      const check = await this.inspectCodexConfig(slot)
+      if (!check.stale) return false
+      await this.reconcileCodexRuntime(slot, check)
+      return true
+    }
     const check = await this.inspectOpenCodeConfig(slot, folder)
     if (!check.stale) return false
     await this.reconcileOpenCodeRuntime(slot, folder, check)
     return true
   }
 
-  /** Records the current OpenCode config fingerprint once fresh session options are observed. */
+  /** Records the current external config fingerprint once fresh session options are observed. */
   async noteOptionsObserved(agentId: AgentId, folder?: string): Promise<void> {
     const slot = this.slots.get(agentId)
-    if (!slot || slot.def.id !== 'opencode') return
+    if (!slot || (slot.def.id !== 'opencode' && slot.def.id !== 'codex')) return
+    if (slot.def.id === 'codex') {
+      const check = await this.inspectCodexConfig(slot)
+      if (slot.codexRestartPending || (slot.runtime && check.runtimeStale)) {
+        slot.codexRestartPending = true
+        slot.codexProbedFingerprint = check.probeKey
+        return
+      }
+      this.recordCodexOptionsObserved(slot, check)
+      return
+    }
     const check = await this.inspectOpenCodeConfig(slot, folder)
     if (slot.openCodeRestartPending || (slot.runtime && check.runtimeStale)) {
       slot.openCodeRestartPending = true
@@ -6424,6 +6530,12 @@ export class AgentManager {
     slot.openCodeRuntimeProjectFingerprints.clear()
     slot.openCodeRestartPending = false
     slot.openCodeProbedFingerprint = null
+  }
+
+  private clearCodexRuntimeState(slot: Slot): void {
+    slot.codexRuntimeFingerprint = null
+    slot.codexRestartPending = false
+    slot.codexProbedFingerprint = null
   }
 
   private openCodeHome(env: Env): string {
@@ -6611,6 +6723,118 @@ export class AgentManager {
         }
       } finally {
         slot.openCodeIdleFlush = null
+      }
+    })()
+  }
+
+  private async inspectCodexConfig(slot: Slot): Promise<CodexConfigCheck> {
+    const env = this.openCodeEnv(slot)
+    const snapshot = await fingerprintCodexCatalog(env, {
+      platform: this.deps.platform,
+      home: this.openCodeHome(env),
+    })
+    const meta = this.hooks.optionsMeta?.(slot.id) ?? null
+
+    let optionsChanged = false
+    if (slot.codexOptionsFingerprint !== null) {
+      optionsChanged = snapshot.fingerprint !== slot.codexOptionsFingerprint
+    } else if (meta) {
+      if (meta.configFingerprint !== null) {
+        optionsChanged = snapshot.fingerprint !== meta.configFingerprint
+        if (!optionsChanged) slot.codexOptionsFingerprint = snapshot.fingerprint
+      } else if (meta.observedAt > 0) {
+        optionsChanged = snapshot.exists && snapshot.latestMtimeMs > meta.observedAt
+        if (!optionsChanged) {
+          slot.codexOptionsFingerprint = snapshot.fingerprint
+          this.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
+        }
+      } else {
+        slot.codexOptionsFingerprint = snapshot.fingerprint
+      }
+    } else if (this.hooks.optionsKnown(slot.id)) {
+      slot.codexOptionsFingerprint = snapshot.fingerprint
+    }
+
+    let runtimeStale = false
+    if (slot.runtime) {
+      const runtimeChanged =
+        slot.codexRuntimeFingerprint !== null &&
+        snapshot.fingerprint !== slot.codexRuntimeFingerprint
+      runtimeStale = slot.codexRestartPending || slot.codexOptionsDirty || runtimeChanged
+    }
+
+    const stale = optionsChanged || runtimeStale || slot.codexOptionsDirty
+    return {
+      snapshot,
+      optionsChanged,
+      runtimeStale,
+      stale,
+      probeKey: snapshot.fingerprint,
+    }
+  }
+
+  private async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
+    if (!slot.runtime || !check.runtimeStale) return
+    const busyCount = (this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id)
+    if (busyCount === 0) {
+      // 无正在执行的回合/审批/后台任务：优雅释放空闲会话与 prepared 草稿后停止旧 app-server，
+      // 以便拉起新进程加载最新的 model_catalog_json。
+      if (this.hooks.liveSessions(slot.id) > 0) {
+        await this.hooks.accountChanged(slot.id)
+      }
+      if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+        await this.hooks.dropPrepared(slot.id)
+      }
+      if (this.hooks.liveSessions(slot.id) === 0) {
+        await this.stopProcess(slot)
+        return
+      }
+    }
+    // 仍有忙碌会话：绝不打断正在进行的对话，待其全部空闲后再自动重启并刷新模型列表。
+    slot.codexRestartPending = true
+  }
+
+  private recordCodexOptionsObserved(slot: Slot, check: CodexConfigCheck | null): void {
+    if (slot.def.id !== 'codex') return
+    if (check && slot.codexRestartPending) {
+      slot.codexProbedFingerprint = check.probeKey
+      return
+    }
+    const observedFp = slot.codexRuntimeFingerprint ?? check?.snapshot.fingerprint ?? null
+    if (observedFp !== null) {
+      slot.codexOptionsFingerprint = observedFp
+      this.hooks.optionsFingerprintSeen?.(slot.id, observedFp)
+    }
+    slot.codexOptionsDirty = false
+    slot.codexProbedFingerprint = null
+  }
+
+  private scheduleCodexPendingFlush(slot: Slot): void {
+    if (slot.codexIdleFlush || this.stopped) return
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer)
+      slot.idleTimer = null
+    }
+    slot.codexIdleFlush = (async () => {
+      try {
+        if (this.stopped || !slot.codexRestartPending) return
+        if ((this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id) > 0) return
+        if (this.hooks.liveSessions(slot.id) > 0) {
+          await this.hooks.accountChanged(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+          await this.hooks.dropPrepared(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) > 0) return
+        slot.codexOptionsDirty = true
+        if (slot.runtime) await this.stopProcess(slot)
+        if (this.stopped || this.isDisabled(slot.id) || slot.signIn === 'required') return
+        if (this.hooks.liveSessions(slot.id) > 0) return
+        if (this.hooks.optionsKnown(slot.id) || slot.codexOptionsDirty) {
+          await this.readOptions(slot.id)
+        }
+      } finally {
+        slot.codexIdleFlush = null
       }
     })()
   }
