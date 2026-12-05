@@ -62,6 +62,7 @@ describe('BotWorkbench native shell & design system alignment', () => {
   it('shows Tasks, Memory and Space in a Bot panel of its own beside the chat', () => {
     expect(workbench).toContain('<BotPanel bot={bot}')
     expect(panel).toContain('export function BotPanel')
+    expect(panel).toContain("className={cn('kp-pane', SHEET)}")
     expect(panel).toContain('<SegmentedControl')
     expect(panelViews).toContain('export function BotMemoryView')
     expect(panelViews).toContain('export function BotSpaceView')

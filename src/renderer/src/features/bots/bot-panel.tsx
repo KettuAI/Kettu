@@ -56,10 +56,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PanelButton, PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
+import { SHEET } from '@renderer/features/shell/sheet'
 import { basename, clockTime, monthDay, shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import {
   setBotPanelOpen,
@@ -212,7 +214,7 @@ export function BotPanel({
   }
 
   return (
-    <div className="kp-pane relative overflow-clip rounded-card border border-(--border-subtle) bg-app">
+    <div className={cn('kp-pane', SHEET)}>
       <div className="kp-head kbp-head app-region-drag">
         <div className="kp-head__main">
           <span className="kbp-title">{names[view]}</span>
