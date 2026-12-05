@@ -348,6 +348,12 @@ export interface TaskSessionHooks {
   turnLimit(sessionId: string, limit: StepLimit | null): void
   /** A request waits for the user in the session, or the last was answered. */
   waiting(sessionId: string, waiting: boolean): void
+  /** 步骤会话通过接手切换为新 Agent 时触发，同步更新轮次执行者。 */
+  sessionAgentChanged?(
+    sessionId: string,
+    agentId: AgentId,
+    options: Record<string, string | boolean>,
+  ): void
   sessionGone(sessionId: string): void
   /** The session works for its step now, so its requests are answered in the step's scope. */
   working(sessionId: string): boolean
@@ -1995,6 +2001,32 @@ export class TaskEngine implements TaskSessionHooks {
       })
     })
     this.deferredChecks.add(handle)
+  }
+
+  sessionAgentChanged(
+    sessionId: string,
+    agentId: AgentId,
+    options: Record<string, string | boolean>,
+  ): void {
+    void this.locked(() => {
+      const found = this.roundOfSession(sessionId)
+      if (!found) return
+      const { task, round } = found
+      // 已结束的轮次保留其完成时的执行者，仅对尚未结束（含执行中、等待或卡住）的轮次同步切换。
+      if (!LIVE.has(round.state)) return
+      const nextPick = this.deps.pickOf(agentId, options)
+      const nextBy: StepPick = {
+        ...nextPick,
+        ...(round.by?.host ? { host: round.by.host } : {}),
+        ...(round.by?.project !== undefined ? { project: round.by.project } : {}),
+      }
+      const byChanged = !samePick(round.by, nextBy)
+      const limitCleared = round.limited != null && round.limited.agentId !== agentId
+      if (!byChanged && !limitCleared) return
+      round.by = nextBy
+      if (limitCleared) round.limited = null
+      this.save(task)
+    })
   }
 
   sessionGone(sessionId: string): void {

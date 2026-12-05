@@ -2967,4 +2967,59 @@ steps:
       stuck: { reason: 'no_report' },
     })
   })
+
+  it('步骤会话切换 Agent 接手时同步更新 round.by、清除旧 Agent 限额且不影响已完成轮次', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sessionId = h.sessionOf(task.id, 'split')
+
+    // 模拟原 Agent（claude-code）在执行中触发额度限额。
+    const resetsAt = Date.now() + 60_000
+    h.engine.turnLimit(sessionId, { continuesAt: resetsAt })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      by: { agentId: 'claude-code' },
+    })
+    expect(h.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: { kind: 'limit', agentId: 'claude-code', resetsAt },
+      },
+    ])
+
+    // 切换由 codex 接手，应更新 round.by、TaskSummary 的 step.agentId 并清除过时的限额。
+    h.engine.sessionAgentChanged(sessionId, 'codex', { model: 'gpt', effort: 'high' })
+    await h.settle()
+
+    const updated = h.engine.get(task.id)
+    expect(updated.rounds[0]).toMatchObject({
+      by: { agentId: 'codex', model: 'gpt', effort: 'high' },
+    })
+    expect(updated.needs).toEqual([])
+    const summary = h.engine.list().find((item) => item.id === task.id)
+    expect(summary?.steps.find((s) => s.id === 'split')?.agentId).toBe('codex')
+    expect(summary?.agents).toContain('codex')
+
+    // 完成该步骤并挑完下游执行者使其进入 done 后，再触发切换不应篡改已完成轮次的历史执行者。
+    const report = await h.engine.report(sessionId, {
+      outcome: 'done',
+      note: 'done',
+      artifactId: null,
+    })
+    expect(report.accepted).toBe(true)
+    const picked = await h.engine.pick(sessionId, [
+      { step: 'front', agent: 'codex', model: 'gpt', effort: null, reason: 'next' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'next' },
+    ])
+    expect(picked.accepted).toBe(true)
+    await h.settle()
+    h.engine.sessionAgentChanged(sessionId, 'claude-code', { model: 'sonnet' })
+    await h.settle()
+
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'done',
+      by: { agentId: 'codex', model: 'gpt', effort: 'high' },
+    })
+  })
 })

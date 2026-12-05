@@ -360,7 +360,8 @@ function MainAreaContent() {
   if (main.kind === 'task') {
     const page = (
       <Suspense fallback={<PageSheet>{null}</PageSheet>}>
-        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow ?? true} />
+        {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
+        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
       </Suspense>
     )
     // The documents its steps hand in open beside it, in a side panel of its own.
