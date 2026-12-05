@@ -1,4 +1,12 @@
-import { useId, type ReactNode } from 'react'
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BoardSectionId } from '@shared/board'
@@ -34,6 +42,10 @@ export interface BoardSectionProps {
   drawerContent?: ReactNode
   /** 用于从侧边栏链接跳转时滚动定位到该分区的 ref 回调。 */
   sectionRef?: (element: HTMLElement | null) => void
+  /** 窄窗叠层模式下由水填充算法分配的最大高度（px）；为 null/undefined 时自然展开。 */
+  overlayMaxHeight?: number | null
+  /** 供外层窄窗高度分配逻辑监听分区内容真实高度变化的 ref 回调。 */
+  bodyContentRef?: (element: HTMLDivElement | null) => void
   /** 仅展示单个分区时禁用拖拽排序。 */
   sortableDisabled?: boolean
 }
@@ -60,16 +72,46 @@ export function BoardSection({
   children,
   drawerContent,
   sectionRef,
+  overlayMaxHeight = null,
+  bodyContentRef,
   sortableDisabled = false,
 }: BoardSectionProps) {
   const { t } = useTranslation('board')
   const drawerId = useId()
+  const bodyScrollRef = useRef<HTMLDivElement>(null)
+  const [bodyHasMore, setBodyHasMore] = useState(false)
   const hasDrawer =
     remainingCount > 0 && drawerContent !== undefined && onToggleDrawer !== undefined
+  const bodyScrollable = open && overlayMaxHeight != null
+
+  const syncBodyHasMore = useCallback(() => {
+    const el = bodyScrollRef.current
+    if (!el || !bodyScrollable) {
+      setBodyHasMore(false)
+      return
+    }
+    const next = el.scrollHeight - el.clientHeight - el.scrollTop > 8
+    setBodyHasMore((prev) => (prev === next ? prev : next))
+  }, [bodyScrollable])
+
+  useLayoutEffect(() => {
+    syncBodyHasMore()
+    if (!bodyScrollable) return
+    const el = bodyScrollRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncBodyHasMore)
+    observer.observe(el)
+    if (el.firstElementChild) observer.observe(el.firstElementChild)
+    return () => observer.disconnect()
+  }, [bodyScrollable, overlayMaxHeight, syncBodyHasMore])
 
   const drawerTitle = remainingHasFailure
     ? t('section.drawerTitleFailed', { count: remainingCount, section: title })
     : t('section.drawerTitle', { count: remainingCount, section: title })
+
+  const sectionStyle = bodyScrollable
+    ? ({ '--kb-sec-max-h': `${overlayMaxHeight}px` } as CSSProperties)
+    : undefined
 
   return (
     <SortableGroup
@@ -85,6 +127,9 @@ export function BoardSection({
           className="kb-sec"
           data-section={id}
           data-open={open}
+          data-body-scroll={bodyScrollable ? 'true' : undefined}
+          data-body-has-more={bodyScrollable && bodyHasMore ? 'true' : undefined}
+          style={sectionStyle}
           aria-label={title}
         >
           <div className="kb-sec-top">
@@ -120,34 +165,41 @@ export function BoardSection({
           </div>
 
           <div className="kb-sec-fold">
-            <div>
-              <div className="kb-sec-body">
-                {children}
-                {hasDrawer && (
-                  <div className="kb-more-block">
-                    <button
-                      type="button"
-                      className="kb-sec-more"
-                      aria-expanded={drawerOpen}
-                      aria-controls={drawerId}
-                      title={drawerTitle}
-                      onClick={onToggleDrawer}
-                    >
-                      {remainingHasFailure && (
-                        <span className="kb-sec-more__dot" title={t('section.hasFailed')} />
-                      )}
-                      <span className="kb-sec-more__label">
-                        {moreLabel ?? t('section.moreEnded')}
-                      </span>
-                      <span className="kb-sec-more__count">· {remainingCount}</span>
-                      <PaneIcon icon={ArrowDown01Icon} size={11} className="kb-sec-more__chev" />
-                    </button>
-                    <Fold id={drawerId} open={drawerOpen}>
-                      <div className="kb-more-drawer">{drawerContent}</div>
-                    </Fold>
-                  </div>
-                )}
+            <div className="kb-sec-fold-inner">
+              <div
+                ref={bodyScrollRef}
+                className="kb-sec-body"
+                onScroll={bodyScrollable ? syncBodyHasMore : undefined}
+              >
+                <div ref={bodyContentRef} className="kb-sec-body-content">
+                  {children}
+                  {hasDrawer && (
+                    <div className="kb-more-block">
+                      <button
+                        type="button"
+                        className="kb-sec-more"
+                        aria-expanded={drawerOpen}
+                        aria-controls={drawerId}
+                        title={drawerTitle}
+                        onClick={onToggleDrawer}
+                      >
+                        {remainingHasFailure && (
+                          <span className="kb-sec-more__dot" title={t('section.hasFailed')} />
+                        )}
+                        <span className="kb-sec-more__label">
+                          {moreLabel ?? t('section.moreEnded')}
+                        </span>
+                        <span className="kb-sec-more__count">· {remainingCount}</span>
+                        <PaneIcon icon={ArrowDown01Icon} size={11} className="kb-sec-more__chev" />
+                      </button>
+                      <Fold id={drawerId} open={drawerOpen}>
+                        <div className="kb-more-drawer">{drawerContent}</div>
+                      </Fold>
+                    </div>
+                  )}
+                </div>
               </div>
+              {bodyScrollable && <div aria-hidden className="kb-sec-inner-fade" />}
             </div>
           </div>
         </section>
