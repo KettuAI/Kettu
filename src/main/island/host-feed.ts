@@ -214,7 +214,8 @@ export class HostFeed {
   }
 
   private follow(summary: SessionSummary): void {
-    const count = summary.permissionCount
+    // Bot 工作会话只读不可直接审批，跳过拉取其待审批列表，统一从 bot_main 读取上报卡片。
+    const count = summary.origin === 'bot_work' ? 0 : summary.permissionCount
     if (count === 0) {
       this.readAt.delete(summary.id)
       if (this.requests.delete(summary.id)) this.deps.changed()

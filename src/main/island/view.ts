@@ -190,7 +190,7 @@ function clip(text: string): string {
 
 /** A file as the project names it, or as it is when it lies outside. */
 function shownPath(path: string, projectPath: string): string {
-  if (!isAbsolute(path)) return path
+  if (!isAbsolute(path) || !projectPath) return path
   const inside = relative(projectPath, path)
   return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path
 }
@@ -527,9 +527,15 @@ function buildRow(
   const agentName = agent?.name ?? summary.agentId
   let line: string
   switch (status) {
-    case 'waiting':
-      line = waitingLine(requests?.requests[0], summary.projectPath)
+    case 'waiting': {
+      const first = requests?.requests[0]
+      const requestProject =
+        first?.kind === 'tool' && first.workSessionId
+          ? (state.sessions.get(first.workSessionId)?.projectPath ?? summary.projectPath)
+          : summary.projectPath
+      line = waitingLine(first, requestProject)
       break
+    }
     case 'running':
       line = runningLine(summary)
       break
@@ -684,11 +690,15 @@ export function buildView(
     // An offline host's requests cannot be answered until it is back.
     if (!waiting || state.host?.offline) continue
     for (const pending of waiting.requests) {
+      const requestProject =
+        pending.kind === 'tool' && pending.workSessionId
+          ? (state.sessions.get(pending.workSessionId)?.projectPath ?? summary.projectPath)
+          : summary.projectPath
       const built = buildRequest(
         pending,
         summary.id,
         row.key,
-        summary.projectPath,
+        requestProject,
         waiting.askedAt[pending.entryId] ?? null,
       )
       requests.push(built.request)
