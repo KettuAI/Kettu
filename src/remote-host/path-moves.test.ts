@@ -103,7 +103,7 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
         server.accept(
           socket.url.startsWith(HK.replace('https', 'wss'))
             ? transport
-            : late(transport, 100, sendsLate),
+            : late(transport, 35, sendsLate),
           'relay',
         ),
       ),
@@ -176,6 +176,7 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     },
     timeoutMs: 5000,
     networkCheckMs: null,
+    compareAfterMs: 50,
   })
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
@@ -258,7 +259,7 @@ describe('a device moving its session between paths', () => {
     { timeout: 60_000 },
     async () => {
       // The relay is far both ways, so its standby notice comes well after the direct welcome.
-      const t = await setup({ sendsLate: 300 })
+      const t = await setup({ sendsLate: 120 })
       t.client.start()
       await expect.poll(t.via, { timeout: 15_000 }).toBe('relay')
 
@@ -368,7 +369,7 @@ describe("the web client's link moving between relay regions", () => {
           if (key === 'fast' && !fastUp) throw new Error('The region is down')
           dials[key]++
           const [deviceEnd, hostEnd] = memoryTransports()
-          server.accept(key === 'slow' ? late(hostEnd, 100) : hostEnd, 'relay')
+          server.accept(key === 'slow' ? late(hostEnd, 35) : hostEnd, 'relay')
           return deviceEnd
         },
       })
@@ -461,7 +462,7 @@ describe("the web client's link moving between relay regions", () => {
         onMessage: (listener) => {
           let queue = Promise.resolve()
           return transport.onMessage((message) => {
-            const wait = jitter.on && ++jitter.heard % 2 === 0 ? 150 : 0
+            const wait = jitter.on && ++jitter.heard % 2 === 0 ? 80 : 0
             if (wait > 0) jitter.slow++
             queue = queue
               .then(() => new Promise<void>((done) => setTimeout(done, wait)))
@@ -507,12 +508,12 @@ describe("the web client's link moving between relay regions", () => {
       const dialed = tries.other
       const compared = (): number => tries.other - dialed
       // A few quick pings first, so the route has a median to be slower than.
-      await new Promise((done) => setTimeout(done, 1_200))
+      await new Promise((done) => setTimeout(done, 320))
 
       // However many come back slow, the routes are compared once within the gap.
       jitter.on = true
       await expect.poll(() => jitter.slow, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
-      await new Promise((done) => setTimeout(done, 300))
+      await new Promise((done) => setTimeout(done, 150))
       expect(compared()).toBe(1)
 
       // Coming to the front compares at once, however soon after the last comparison.
