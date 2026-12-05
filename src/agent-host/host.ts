@@ -2817,6 +2817,7 @@ export class AgentHost {
           this.browserTabs.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
           void this.bots.onMainSessionRemoved(sessionId)
+          void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
           this.sendFolders()
           this.scheduleActivity()
@@ -7505,6 +7506,7 @@ export class AgentHost {
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
+      'bots.cleanupRequests': ({ requestIds }) => this.bots.cleanupRequests(requestIds),
       'bots.unarchiveRequests': ({ requestIds }) => this.bots.unarchiveRequests(requestIds),
       'bots.answerChange': (
         { sessionId, entryId, decision, keepSessions, createdBotId },

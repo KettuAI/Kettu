@@ -493,6 +493,52 @@ describe('useBotsStore.archiveRequests & unarchiveRequests', () => {
     hostMock.mockClear()
     expect(await useBotsStore.getState().archiveRequests('bot-store-1', [])).toEqual([])
     expect(await useBotsStore.getState().unarchiveRequests('bot-store-1', [])).toEqual([])
+    expect(await useBotsStore.getState().cleanupRequests('bot-store-1', [])).toEqual([])
     expect(hostMock).not.toHaveBeenCalled()
+  })
+
+  it('通过 bots.cleanupRequests 一站式清理任务并同步本地状态', async () => {
+    const req: BotRequest = {
+      id: 'req-clean-1',
+      botId: 'bot-store-1',
+      title: 'Fix webhook 502',
+      prompt: 'Fix webhook 502',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Studio Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/work/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: true,
+      branch: 'bot/fix-502',
+      sessionId: 'work-clean-1',
+      status: 'running',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 100,
+      updatedAt: 200,
+      startedAt: 110,
+      endedAt: null,
+      archivedAt: null,
+    }
+    useBotsStore.getState().receiveRequest(req, null)
+
+    const cleanedReq: BotRequest = {
+      ...req,
+      status: 'cancelled',
+      endedAt: 600,
+      archivedAt: 600,
+    }
+    hostMock.mockResolvedValueOnce({ requests: [cleanedReq] })
+    const cleaned = await useBotsStore.getState().cleanupRequests('bot-store-1', ['req-clean-1'])
+    expect(hostMock).toHaveBeenCalledWith('bots.cleanupRequests', {
+      requestIds: ['req-clean-1'],
+    })
+    expect(cleaned).toEqual([cleanedReq])
+    expect(useBotsStore.getState().requestsById['req-clean-1']).toEqual(cleanedReq)
   })
 })

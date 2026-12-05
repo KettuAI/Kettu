@@ -250,7 +250,222 @@ describe('BotManager archiveRequests & unarchiveRequests', () => {
     expect(validators['bots.unarchiveRequests']({ requestIds: ['req-1'] })).toEqual({
       requestIds: ['req-1'],
     })
+    expect(validators['bots.cleanupRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
+      requestIds: ['req-1', 'req-2'],
+    })
     expect(() => validators['bots.archiveRequests']({ requestIds: [''] })).toThrow()
     expect(() => validators['bots.unarchiveRequests']({ requestIds: 'bad' })).toThrow()
+    expect(() => validators['bots.cleanupRequests']({ requestIds: [''] })).toThrow()
+    expect(() => validators['bots.cleanupRequests']({ requestIds: 'bad' })).toThrow()
+  })
+
+  it('一站式清理活动/失败/待交付任务：停会话、删未交付工作树、归档并释放并发槽位，但保护已合并成果', async () => {
+    const stopSession = vi.fn(async () => {})
+    const removeBotWorktree = vi.fn<
+      (sessionId: string, why: 'merged' | 'discarded') => Promise<'removed' | 'kept' | 'gone'>
+    >(async () => 'removed')
+    const remoteCalls: unknown[] = []
+    const createWorkSession = vi.fn(async () => ({
+      sessionId: 'work-queued-started',
+      branch: null,
+    }))
+
+    function makeFullManager(): BotManager {
+      const sessions: BotSessionBridge = {
+        createMainSession: vi.fn(async () => ({ sessionId: 'main-1' })),
+        createWorkSession,
+        sendMessage: vi.fn(async () => {}),
+        readLatestReply: vi.fn(async () => 'Done'),
+        archiveSession,
+        deleteSession: vi.fn(async () => {}),
+        stopSession,
+        removeBotWorktree,
+        countBotWorkSessions: () => 0,
+        countBotMainSessions: () => 1,
+        isBotMainNonEmpty: () => true,
+        isSessionRunning: () => false,
+        isSessionInFront: () => false,
+        markRead: vi.fn(),
+        upsertReceiptJob: vi.fn(),
+        addHandoffEntry: vi.fn(() => 'handoff-1'),
+        updateHandoffEntry: vi.fn(),
+      }
+      const deps: BotManagerDeps = {
+        userDataPath: root,
+        platform: 'darwin',
+        hostName: () => 'Studio Mac',
+        settings: () => makeSettings(),
+        projects: () => [{ path: '/tmp/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+        agents: () => [fakeAgent()],
+        sessions,
+        remote: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'work_delivery') return { ok: true, data: { result: 'removed' } }
+          return { ok: true, data: null }
+        },
+        emit: () => {},
+        notify: () => {},
+        reportDebounceMs: 10,
+        log: () => {},
+        now: () => clock,
+      }
+      const manager = new BotManager(deps)
+      managers.push(manager)
+      return manager
+    }
+
+    const setup = makeFullManager()
+    const bot = await setup.create({
+      name: 'Dev',
+      handle: 'dev-clean',
+      agentId: 'claude-code',
+      limits: { maxConcurrent: 1 },
+    })
+
+    const awaitingDelivery: BotDelivery = {
+      summary: 'Ready',
+      checks: [],
+      checksMs: null,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: clock,
+    }
+    const mergedDelivery: BotDelivery = {
+      ...awaitingDelivery,
+      rule: 'Merge into dev',
+      steps: [
+        { kind: 'pr', state: 'done', pr: 99 },
+        { kind: 'merge', state: 'done' },
+      ],
+    }
+
+    const storage = new BotStorage(root, () => {})
+    await storage.saveRequests([
+      makeRequest(bot.id, {
+        id: 'req-run-wt',
+        status: 'running',
+        worktree: true,
+        branch: 'bot/run-wt',
+        sessionId: 'work-run-wt',
+        endedAt: null,
+        error: null,
+      }),
+      makeRequest(bot.id, {
+        id: 'req-queued-next',
+        status: 'queued',
+        sessionId: null,
+        createdAt: clock - 5_000,
+        updatedAt: clock - 5_000,
+        startedAt: null,
+        endedAt: null,
+        error: null,
+      }),
+      makeRequest(bot.id, {
+        id: 'req-fail-wt',
+        status: 'failed',
+        worktree: true,
+        branch: 'bot/fail-wt',
+        sessionId: 'work-fail-wt',
+      }),
+      makeRequest(bot.id, {
+        id: 'req-choose',
+        status: 'delivered',
+        worktree: true,
+        branch: 'bot/choose-wt',
+        sessionId: 'work-choose',
+        error: null,
+        delivery: awaitingDelivery,
+      }),
+      makeRequest(bot.id, {
+        id: 'req-merged',
+        status: 'delivered',
+        worktree: true,
+        branch: 'bot/merged-wt',
+        sessionId: 'work-merged',
+        error: null,
+        delivery: mergedDelivery,
+      }),
+      makeRequest(bot.id, {
+        id: 'req-remote',
+        status: 'running',
+        targetHostId: 'remote-1',
+        targetHostName: 'Linux Box',
+        worktree: true,
+        branch: 'bot/remote-wt',
+        sessionId: 'work-remote',
+        endedAt: null,
+        error: null,
+      }),
+    ])
+    await setup.dispose()
+
+    const manager = makeFullManager()
+    const res = await manager.cleanupRequests([
+      'req-run-wt',
+      'req-fail-wt',
+      'req-choose',
+      'req-merged',
+      'req-remote',
+    ])
+
+    const byId = new Map(res.requests.map((r) => [r.id, r]))
+    // 1. 活动任务：停止会话 + 强制 discarded 删工作树 + 归档会话 + 置 cancelled & archivedAt
+    expect(byId.get('req-run-wt')?.status).toBe('cancelled')
+    expect(byId.get('req-run-wt')?.archivedAt).toBe(clock)
+    expect(stopSession).toHaveBeenCalledWith('work-run-wt')
+    expect(removeBotWorktree).toHaveBeenCalledWith('work-run-wt', 'discarded')
+    expect(archiveSession).toHaveBeenCalledWith('work-run-wt')
+
+    // 2. 失败残留工作树任务：保留 failed 状态，但强制 discarded 删工作树并归档会话
+    expect(byId.get('req-fail-wt')?.status).toBe('failed')
+    expect(byId.get('req-fail-wt')?.archivedAt).toBe(clock)
+    expect(removeBotWorktree).toHaveBeenCalledWith('work-fail-wt', 'discarded')
+    expect(archiveSession).toHaveBeenCalledWith('work-fail-wt')
+
+    // 3. 待交付决策任务：强制 discarded 删工作树、同步交付选择为 discard 并写 cleanedAt
+    expect(byId.get('req-choose')?.delivery?.choice).toBe('discard')
+    expect(byId.get('req-choose')?.delivery?.cleanedAt).toBe(clock)
+    expect(removeBotWorktree).toHaveBeenCalledWith('work-choose', 'discarded')
+    expect(archiveSession).toHaveBeenCalledWith('work-choose')
+
+    // 4. 已合并任务：仅归档移出，绝不误删工作树、不改 status、不归档会话
+    expect(byId.get('req-merged')?.status).toBe('delivered')
+    expect(byId.get('req-merged')?.archivedAt).toBe(clock)
+    expect(removeBotWorktree).not.toHaveBeenCalledWith('work-merged', expect.anything())
+    expect(archiveSession).not.toHaveBeenCalledWith('work-merged')
+
+    // 5. 远端任务：远端 stop_session + work_delivery(clean/discarded) + archive_session
+    expect(byId.get('req-remote')?.status).toBe('cancelled')
+    expect(byId.get('req-remote')?.archivedAt).toBe(clock)
+    expect(remoteCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'stop_session',
+          hostId: 'remote-1',
+          sessionId: 'work-remote',
+        }),
+        expect.objectContaining({
+          kind: 'work_delivery',
+          hostId: 'remote-1',
+          sessionId: 'work-remote',
+          op: 'clean',
+          why: 'discarded',
+        }),
+        expect.objectContaining({
+          kind: 'archive_session',
+          hostId: 'remote-1',
+          sessionId: 'work-remote',
+        }),
+      ]),
+    )
+
+    // 6. 释放并发槽位后，队列中的下一条任务应自动拉起执行
+    await vi.waitFor(() => {
+      expect(createWorkSession).toHaveBeenCalled()
+    })
   })
 })
