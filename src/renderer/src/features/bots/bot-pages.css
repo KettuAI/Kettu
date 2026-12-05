@@ -858,7 +858,7 @@
   }
 }
 
-/* Empty Bot start screen: focused 600px column that shrinks cleanly when the side panel opens. */
+/* Bot 首次空态页：对齐普通新建会话（.ui-as-start）的 672px 居中宽度，并在侧边栏展开时平滑收缩。 */
 .kbw-empty {
   display: flex;
   flex: 1;
@@ -873,7 +873,7 @@
   flex-direction: column;
   align-items: center;
   width: 100%;
-  max-width: var(--bot-empty-composer-w, 600px);
+  max-width: var(--bot-empty-composer-w, 672px);
 }
 .kbw-hero {
   display: flex;
@@ -941,7 +941,7 @@
 }
 .kbw-composer {
   width: 100%;
-  max-width: var(--bot-empty-composer-w, 600px);
+  max-width: var(--bot-empty-composer-w, 672px);
 }
 /* A new chat's composer takes the session column, not the main chat's narrower width. */
 .kbw-chat-dock .kbw-composer {
@@ -1023,7 +1023,7 @@
   justify-content: center;
   gap: 4px 6px;
   width: 100%;
-  max-width: var(--bot-empty-composer-w, 600px);
+  max-width: var(--bot-empty-composer-w, 672px);
   margin-top: 14px;
 }
 .kbw-starter {
