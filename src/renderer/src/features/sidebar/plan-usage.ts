@@ -50,12 +50,13 @@ export function countdown(ms: number): string | null {
 }
 
 /**
- * When a plan window resets, worded the same on every surface: the time left within a day,
- * "Resets in 3h 26m", else when, "Resets Sat 5:00 AM".
+ * 格式化配额窗口的重置时间：24 小时内显示剩余倒计时（如 "Resets in 3h 26m"），
+ * 超过 24 小时显示具体重置时刻（如 "Resets Sat 5:00 AM"）；重置时间已过时返回 null，避免误显过去的时刻。
  */
-export function planReset(at: number, now = Date.now()): string {
+export function planReset(at: number, now = Date.now()): string | null {
   const left = at - now
-  return left > 0 && left < DAY
+  if (left <= 0) return null
+  return left < DAY
     ? i18n.t('planReset.in', { time: countdown(left) })
     : i18n.t('planReset.at', { time: resetTime(at, now) })
 }
