@@ -56,6 +56,30 @@
     "subWorking": "{{count}} working",
     "newOn": "New Bot…",
     "assign": "Give {{name}} a job",
+    "activeNow": "Active",
+    "density": {
+      "compact": "Compact (S)",
+      "comfortable": "Comfortable (M)",
+      "detailed": "Detailed (L)"
+    },
+    "densityToggle": "Bot list size: {{mode}} · Click to switch",
+    "switchDensityTo": "Switch size to {{mode}}",
+    "chatCount_one": "{{count}} chat",
+    "chatCount_other": "{{count}} chats",
+    "toggleChats": "Show or hide {{count}} chats of {{name}}",
+    "expandChats": "Show chats",
+    "collapseChats": "Hide chats",
+    "moreChats_one": "+{{count}} more chat…",
+    "moreChats_other": "+{{count}} more chats…",
+    "scope": {
+      "projects_one": "{{count}} project",
+      "projects_other": "{{count}} projects",
+      "hosts_one": "{{count}} computer",
+      "hosts_other": "{{count}} computers",
+      "servers_one": "{{count}} server",
+      "servers_other": "{{count}} servers",
+      "workspace": "Own space"
+    },
     "line": {
       "needsYou": "Needs you",
       "failed": "Failed",
@@ -69,6 +93,8 @@
       "finishing_other": "stops after {{count}} jobs",
       "offline": "{{host}} offline",
       "private": "Private · only you",
+      "roleTag": "Role",
+      "emptyHint": "@{{handle}} · Ready to chat",
       "idle": "Idle"
     }
   },

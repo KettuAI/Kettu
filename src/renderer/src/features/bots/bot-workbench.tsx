@@ -526,10 +526,12 @@ function useNewChat(botId: string): { busy: boolean; open: () => void } {
 /** How many chats the strip shows beside the main one; the rest are under All. */
 const STRIP_CHATS = 4
 
-/** What one chat is doing, for its mark on the strip and its line under All. */
+/** 单个对话的实时状态，用于对话条与全部对话菜单中的状态标与说明。 */
 interface ChatState {
   running: boolean
   waiting: boolean
+  /** 该对话存在未读回复（由其对应会话的 unread 注意力标记推导）。 */
+  unread: boolean
   /** A request waiting for the user, its title. */
   waitingTitle: string | null
   working: number
@@ -559,6 +561,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
           summary?.status === 'starting' ||
           summary?.status === 'awaiting_permission',
         waiting: (summary?.permissionCount ?? 0) > 0,
+        unread: summary?.attention === 'unread',
         waitingTitle: null,
         working: 0,
         queued: 0,
@@ -980,6 +983,7 @@ function ChatChip({
             chat={chat}
             isDefault={isDefault}
             state={state}
+            selected={selected}
             mark={
               chat.channel && (
                 <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
@@ -1070,14 +1074,16 @@ function ChannelChatMark({ botId, channelKey }: { botId: string; channelKey: str
   return <ChannelMark channel={useChannelView(botId, channelKey)} size={13} />
 }
 
-/** 对话前导标记：默认对话展示低调 Home01Icon，外部渠道展示渠道标，同时保留运行九点阵与等待提示点。 */
+/** 对话前导标记：默认对话展示低调 Home01Icon，外部渠道展示渠道标，同时保留运行九点阵、等待橙点与未读蓝点。 */
 function ChatLead({
   isDefault = false,
+  selected = false,
   state,
   mark,
 }: {
   chat: BotChat
   isDefault?: boolean
+  selected?: boolean
   state: ChatState | undefined
   mark?: ReactNode
 }) {
@@ -1088,6 +1094,8 @@ function ChatLead({
         <span aria-hidden className="kbw-chat__dot" />
       ) : state?.running || (state?.working ?? 0) > 0 ? (
         <TurnDots phase="working" />
+      ) : !selected && state?.unread ? (
+        <span aria-hidden className="kbw-chat__unread" />
       ) : null}
     </>
   )
@@ -1191,6 +1199,7 @@ function AllChatsMenu({
                     <ChatLead
                       chat={chat}
                       isDefault={chat.id === defaultChatId}
+                      selected={chat.id === shown.id}
                       state={states[chat.id]}
                     />
                   )}

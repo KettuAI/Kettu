@@ -56,6 +56,30 @@
     "subWorking": "{{count}} 个会话处理中",
     "newOn": "新建 Bot…",
     "assign": "交代给 {{name}}",
+    "activeNow": "进行中",
+    "density": {
+      "compact": "紧凑 (S)",
+      "comfortable": "舒适 (M)",
+      "detailed": "详览 (L)"
+    },
+    "densityToggle": "Bot 卡片缩放：{{mode}} · 点击切换",
+    "switchDensityTo": "切换卡片缩放为 {{mode}}",
+    "chatCount_one": "{{count}} 对话",
+    "chatCount_other": "{{count}} 对话",
+    "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",
+    "expandChats": "展开对话列表",
+    "collapseChats": "收起对话列表",
+    "moreChats_one": "还有 {{count}} 个对话…",
+    "moreChats_other": "还有 {{count}} 个对话…",
+    "scope": {
+      "projects_one": "{{count}} 项目",
+      "projects_other": "{{count}} 项目",
+      "hosts_one": "{{count}} 台电脑",
+      "hosts_other": "{{count}} 台电脑",
+      "servers_one": "{{count}} 台服务器",
+      "servers_other": "{{count}} 台服务器",
+      "workspace": "个人空间"
+    },
     "line": {
       "needsYou": "等你",
       "failed": "失败",
@@ -69,6 +93,8 @@
       "finishing_other": "{{count}} 件做完就停",
       "offline": "{{host}} 离线",
       "private": "私密 · 只有你",
+      "roleTag": "职责",
+      "emptyHint": "@{{handle}} · 随时开始对话",
       "idle": "空闲"
     }
   },

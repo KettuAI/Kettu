@@ -1,8 +1,10 @@
 import type { TFunction } from 'i18next'
 import { describe, expect, it } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
 import {
   DEFAULT_BOT_CHANNEL_CONFIG,
   type BotChannelView,
+  type BotChat,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
@@ -11,9 +13,20 @@ import {
   reconcileBotChannelGrace,
   type BotChannelGraceMap,
 } from '@renderer/stores/bots'
+import type { SessionNode } from '@renderer/stores/sessions'
 import { SEARCH_ACTIONS } from '../search/search-model'
 import { botSidebarIndicator, botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
-import { botRowLine } from './bot-row-line'
+import {
+  botIdleSummary,
+  botLastActivityAt,
+  botRowLine,
+  botScopeSummary,
+  botStatus,
+  botUnreadState,
+  formatBotModelShort,
+  readBotSidebarDensity,
+  sortBotSidebarChats,
+} from './bot-row-line'
 
 function sampleBot(overrides: Partial<BotView> = {}): BotView {
   return {
@@ -425,5 +438,192 @@ describe('bot sidebar unread indicator and priority (#3473)', () => {
       kind: 'needs',
       title: 'Deploy checkout service',
     })
+  })
+})
+
+function sampleSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: 'sess_1',
+    agentId: 'claude-code',
+    projectPath: '/repo/app',
+    scratch: false,
+    title: 'Main chat',
+    status: 'ready',
+    attention: 'none',
+    permissionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    parentId: null,
+    origin: 'bot_main',
+    routine: null,
+    description: null,
+    missing: false,
+    branch: null,
+    pr: null,
+    cache: null,
+    model: null,
+    pinnedAt: null,
+    archivedAt: null,
+    acpSessionId: null,
+    ...overrides,
+  }
+}
+
+function sampleChat(overrides: Partial<BotChat> = {}): BotChat {
+  return {
+    id: 'chat_main',
+    kind: 'main',
+    title: 'Main chat',
+    sessionId: 'sess_main',
+    archived: false,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  }
+}
+
+describe('Bot 侧边栏方案 A 卡片模型与未读彻底消除', () => {
+  it('即使存在未点开的 bot_work 历史未读会话，也不再将侧边栏 Bot 蓝点锁死', () => {
+    const bot = sampleBot({ id: 'bot_1', unread: false })
+    const unreadWorkNode: SessionNode = {
+      summary: sampleSession({
+        id: 'work_1',
+        origin: 'bot_work',
+        attention: 'unread',
+      }),
+      children: [],
+      subagents: [],
+      own: { permissionCount: 0, running: false },
+      permissionCount: 0,
+      running: false,
+    }
+    const viewingUnread = botUnreadState(bot, [sampleChat()], {}, true)
+    expect(viewingUnread.hasUnread).toBe(false)
+    expect(botStatus(bot, [unreadWorkNode], viewingUnread, false).unread).toBe(false)
+
+    // 即使不在查看该 Bot，只要 Bot 自身和开放对话都已读，bot_work 也不会制造幽灵蓝点。
+    const awayUnread = botUnreadState(bot, [sampleChat()], {}, false)
+    expect(awayUnread.hasUnread).toBe(false)
+    expect(botStatus(bot, [unreadWorkNode], awayUnread, false).unread).toBe(false)
+  })
+
+  it('精确追踪多对话未读，并在离开后聚合、查看时抑制卡片蓝点', () => {
+    const chats = [
+      sampleChat({ id: 'c_main', sessionId: 's_main', updatedAt: 1_000 }),
+      sampleChat({
+        id: 'c_new',
+        kind: 'user',
+        title: 'New chat',
+        sessionId: 's_new',
+        updatedAt: 3_000,
+      }),
+    ]
+    const byId: Record<string, SessionSummary> = {
+      s_main: sampleSession({ id: 's_main', attention: 'none', updatedAt: 1_000 }),
+      s_new: sampleSession({ id: 's_new', attention: 'unread', updatedAt: 5_000 }),
+    }
+    const notViewing = botUnreadState(sampleBot({ unread: false }), chats, byId, false)
+    expect(notViewing.hasUnread).toBe(true)
+    expect(notViewing.latestUnreadChatId).toBe('c_new')
+    expect([...notViewing.unreadChatIds]).toEqual(['c_new'])
+
+    // 正在查看该 Bot 时卡片本身不滞留蓝点，但仍保留未读对话集合供展开子列表精确标点。
+    const whileViewing = botUnreadState(sampleBot({ unread: true }), chats, byId, true)
+    expect(whileViewing.hasUnread).toBe(false)
+    expect([...whileViewing.unreadChatIds]).toEqual(['c_new'])
+  })
+
+  it('空闲摘要优先展示最新回复摘要，其次完成任务、职责首句、私密标记与 handle 兜底', () => {
+    const chat = sampleChat({ sessionId: 's_main', updatedAt: 5_000 })
+    const withReply = botIdleSummary(
+      sampleBot({ description: '负责发布' }),
+      [chat],
+      {
+        s_main: sampleSession({
+          id: 's_main',
+          lastTurn: { reason: 'end_turn', endedAt: 6_000, summary: '  测试用 Bot\n已创建完成  ' },
+        }),
+      },
+      [],
+    )
+    expect(withReply).toEqual({ kind: 'preview', text: '测试用 Bot 已创建完成' })
+
+    const withRole = botIdleSummary(
+      sampleBot({ roleMarkdown: '# 职责\n负责端到端回归测试。详细说明' }),
+      [sampleChat({ sessionId: null })],
+      {},
+      [],
+    )
+    expect(withRole).toEqual({ kind: 'role', text: '职责' })
+
+    const withDesc = botIdleSummary(
+      sampleBot({ description: '负责日常巡检' }),
+      [sampleChat({ sessionId: null })],
+      {},
+      [],
+    )
+    expect(withDesc).toEqual({ kind: 'role', text: '负责日常巡检' })
+
+    const empty = botIdleSummary(
+      sampleBot({ handle: 'test', description: '', roleMarkdown: '' }),
+      [],
+      {},
+      [],
+    )
+    expect(empty).toEqual({ kind: 'empty', handle: 'test' })
+  })
+
+  it('正确计算最近活动时间、排序对话、缩短模型名、归类授权范围与校验密度档位', () => {
+    const chats = [
+      sampleChat({ id: 'c_old', kind: 'user', sessionId: 's_old', updatedAt: 200 }),
+      sampleChat({ id: 'c_default', kind: 'main', sessionId: 's_def', updatedAt: 150 }),
+      sampleChat({ id: 'c_new', kind: 'user', sessionId: 's_new', updatedAt: 900 }),
+    ]
+    const bot = sampleBot({
+      id: 'b1',
+      defaultChatId: 'c_default',
+      chats,
+      createdAt: 100,
+      grants: [
+        { kind: 'project', hostId: null, path: '/a', level: 'write' },
+        { kind: 'folder', hostId: null, path: '/b', level: 'read' },
+      ],
+    })
+    const byId: Record<string, SessionSummary> = {
+      s_new: sampleSession({
+        id: 's_new',
+        updatedAt: 1_200,
+        lastTurn: { reason: 'end_turn', endedAt: 1_500 },
+      }),
+    }
+
+    expect(botLastActivityAt(bot, chats, byId, [])).toBe(1_500)
+    expect(sortBotSidebarChats(bot, chats, byId).map((c) => c.id)).toEqual([
+      'c_default',
+      'c_new',
+      'c_old',
+    ])
+
+    expect(
+      formatBotModelShort('claude-code', 'claude-opus-4-6', 'Claude Code', [
+        { value: 'claude-opus-4-6', name: 'Claude Opus 4.6 (1M context)' },
+      ]),
+    ).toBe('Opus 4.6')
+    expect(formatBotModelShort('codex', 'openai/gpt-5.4', 'Codex', [])).toBe('gpt-5.4')
+    expect(formatBotModelShort('claude-code', null, 'Claude Code', [])).toBe('Claude Code')
+
+    expect(botScopeSummary(bot)).toEqual({ kind: 'projects', count: 2 })
+    expect(
+      botScopeSummary(
+        sampleBot({
+          grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+        }),
+      ),
+    ).toEqual({ kind: 'hosts', count: 1 })
+    expect(botScopeSummary(sampleBot({ grants: [] }))).toEqual({ kind: 'workspace' })
+
+    expect(readBotSidebarDensity('compact')).toBe('compact')
+    expect(readBotSidebarDensity('detailed')).toBe('detailed')
+    expect(readBotSidebarDensity('unknown')).toBe('comfortable')
   })
 })

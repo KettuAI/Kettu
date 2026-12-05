@@ -13,7 +13,7 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, type FigureState } from './bot-figure'
 
-export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 26 | 28 | 32 | 36 | 40 | 44 | 56 | 64
+export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -151,7 +151,7 @@ export function BotAvatar({
   }, [botId, avatar, imageDataUrl, cachedUrl, ensureAvatarLoaded])
 
   const figureState = useFigureState(status)
-  const { radius, fontSize } = boxGeometry(size)
+  const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
   // Older hosts still send the ids from before the animals.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
@@ -175,7 +175,13 @@ export function BotAvatar({
   return (
     <span
       className={cn('relative inline-flex shrink-0 select-none', className)}
-      style={{ width: size, height: size }}
+      style={
+        {
+          '--bot-avatar-base': `${size}px`,
+          width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+          height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+        } as CSSProperties
+      }
     >
       <span
         className={cn(
@@ -186,7 +192,7 @@ export function BotAvatar({
         )}
         style={{
           ...paletteStyle,
-          borderRadius: radius,
+          borderRadius: `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
         }}
       >
         {avatar.kind === 'image' && resolvedImage ? (
