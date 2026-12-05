@@ -20769,18 +20769,21 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
-    // 受控会话（首轮定时任务、Bot 工作会话及 Bot 主会话专属工作域）在各自 scope 内自动放行；
-    // 超出边界的路径或命令一律等待用户显式审批。
+    // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
+    // scope; anything outside it waits for the user.
     const scopeActive =
       live.routineScope !== null && (live.record.origin !== 'routine' || !live.routineTurnEnded)
     if (scopeActive) {
       const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
-        // A Bot's sessions, and its turn in one of the user's own, run within the Bot's level.
+        // A Bot's sessions, and its turn in one of the user's own, run within the Bot's level;
+        // a task's sessions, AutoFix's included, within the task's.
         const by =
           live.record.origin === 'bot_work' || live.record.origin === 'bot_main' || live.botTurn
             ? 'bot'
-            : 'routine'
+            : live.record.origin === 'task'
+              ? 'task'
+              : 'routine'
         this.emit(live, [
           {
             op: 'entry.update',
@@ -20855,7 +20858,7 @@ export class SessionManager {
           changes: {
             permission: null,
             permissionResult: deny
-              ? { optionId: deny.id, kind: 'reject_once', by: 'routine' }
+              ? { optionId: deny.id, kind: 'reject_once', by: 'task' }
               : 'cancelled',
           },
         },
