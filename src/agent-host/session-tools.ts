@@ -1,6 +1,6 @@
-// 统一会话与跨主机调度 MCP 工具（SESSION_TOOLS）：
-// 原地支持本机同项目、本机跨项目、已配对跨主机（含 Full access 继承）以及协同任意已有会话，
-// 并供普通会话与 Bot 主对话共同复用，同时守住最大跳数 = 1 与并发/日上限防跑飞底线。
+// The session tools (SESSION_TOOLS) for ordinary sessions and a Bot's main chat: start and work
+// with sessions in this project, another local project or a paired host, within a depth of one
+// and the concurrent and daily limits.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
@@ -127,7 +127,7 @@ export interface ToolSession {
   routineAllowSubsessions?: boolean
 }
 
-/** Bot 主对话复用统一 start_session 时挂接 Bot 队列/离线 Pending/工作台账的桥接接口。 */
+/** What start_session returns for a Bot, whose work goes through its queue and work record. */
 export interface BotDispatchBridgeResult {
   requestId: string
   sessionId: string | null
@@ -145,7 +145,7 @@ export interface SessionToolsDeps {
   info(sessionId: string): ToolSession | null
   /** The project's top-level sessions and their sub-sessions, newest first. */
   list(projectPath: string): ToolSession[]
-  /** 列出本机全部项目的普通会话（支持跨项目 list_sessions 与已有会话协同）。 */
+  /** Ordinary sessions of every local project, for list_sessions across projects. */
   listAll?(): ToolSession[]
   /** The latest agent message, whole, from memory or the stored thread. */
   lastReply(sessionId: string): Promise<string | null>
@@ -171,9 +171,9 @@ export interface SessionToolsDeps {
       report: boolean
       /** The role it starts as, by its reference. */
       role?: string
-      /** 可选目标项目绝对路径，或 null 表示无项目临时目录。 */
+      /** Absolute project path, or null for a scratch folder. */
       projectPath?: string | null
-      /** 可选：是否在独立 git worktree 中启动。 */
+      /** Start in a worktree of its own. */
       worktree?: boolean
     },
   ): Promise<string>
@@ -270,9 +270,9 @@ export interface SessionToolsDeps {
    * resolved in the caller's working folder; falls back to `defaultMode(harness)`.
    */
   defaultMode?(agentId: AgentId, callerId: string): Promise<string | null>
-  /** 统一跨主机调度内核；存在时启用跨主机目标发现、新建与协同会话。 */
+  /** Cross-host dispatch; without it only the local host is a target. */
   dispatcher?: SessionDispatcher
-  /** 返回 Bot 主对话或工作会话所属的 Bot ID，普通会话返回 null。 */
+  /** The Bot a main chat or work session belongs to; null for any other session. */
   botIdOfSession?(sessionId: string): string | null
   /**
    * Whether a Bot work session works in the Bot's own folder rather than a project; such a session
@@ -416,7 +416,7 @@ export function canTarget(
 }
 
 /**
- * 判断 `target` 是否是 `callerId` 的祖先会话（防止子会话反过来停止或破坏自己的父会话）。
+ * Whether `targetId` is an ancestor of `callerId`, so a sub-session cannot stop its parent.
  */
 export function isAncestorOf(
   callerId: string,
@@ -443,8 +443,8 @@ export function isAncestorOf(
 }
 
 /**
- * 判断 `callerId` 是否可停止目标会话：
- * 禁止停止自己或自身祖先会话，也禁止停止 Bot 主对话；可停止自己派出的子树以及协同中的普通会话。
+ * Whether `callerId` may stop the target: never itself, an ancestor or a Bot's main chat; its own
+ * subtree and other sessions it works with are fine.
  */
 export function canStop(
   target: Pick<ToolSession, 'id' | 'startedBy' | 'parentId' | 'origin'>,
@@ -1136,7 +1136,7 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
   full: 'full access',
 }
 
-/** 派生子会话（叶子节点）允许使用的受控自管理会话工具集合。 */
+/** The self-management tools a started (leaf) sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
   HISTORY_TOOL,
@@ -1654,7 +1654,7 @@ export class SessionTools {
     }
   }
 
-  /** 解析可选 host 参数；返回 null 代表本机，返回 HostBridgeTarget 代表已配对远程主机。 */
+  /** Resolves the optional host argument: null for the local host, else a paired host. */
   private async resolveRemoteHost(
     host: string | null | undefined,
     requireOnline = true,
@@ -1684,7 +1684,7 @@ export class SessionTools {
     return resolved
   }
 
-  /** 本机查找目标会话：支持任意项目已有会话，不再硬锁到调用者同一项目。 */
+  /** Finds a local target session in any project, not only the caller's. */
   private localTarget(caller: Caller, sessionId: string | undefined): ToolSession {
     const id = sessionId ?? caller.sessionId
     const session = this.deps.info(id)
@@ -2154,7 +2154,7 @@ export class SessionTools {
     }
     const info = this.deps.info(caller.sessionId)
     if (!info || info.startedBy !== null) return 'cross-scope'
-    // 主人顶层会话跨项目/跨主机默认允许继承有效权限（含 Full access）。
+    // The user's top-level session passes its mode on across projects and hosts, Full access too.
     return info.origin === undefined || info.origin === 'user' ? 'same-scope' : 'cross-scope'
   }
 
@@ -2665,7 +2665,8 @@ export class SessionTools {
       throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
     }
 
-    // 防跨机环路套娃底线：派生子会话禁止再开下一跳；Bot 工作会话仅允许同机同项目开本地子会话。
+    // A started session may not start another, which rules out loops across hosts; a Bot work
+    // session may start only a local sub-session in its own project.
     if (callerInfo.origin === 'bot_work') {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
@@ -2713,7 +2714,7 @@ export class SessionTools {
       })
     }
 
-    // 本机启动（同项目或本机跨项目）。
+    // Local start, in this project or another local one.
     let targetProjectPath: string | null | undefined = undefined
     if (projectParam !== undefined) {
       if (projectParam === null) {
@@ -3013,7 +3014,7 @@ export class SessionTools {
     })
   }
 
-  /** 在已配对远程主机上启动新会话（支持 Full access 继承、显式指定、worktree 与自动回报）。 */
+  /** Starts a session on a paired host, with an inherited or named mode, a worktree and a report. */
   private async startRemote(
     caller: Caller,
     callerInfo: ToolSession,
@@ -3258,7 +3259,7 @@ export class SessionTools {
       : this.picked(agentId, carried, pick)
   }
 
-  /** 分页读取本会话或本机/已配对远端主机的任意已有会话历史。 */
+  /** Reads a page of history of the caller or any session on this or a paired host. */
   private async history(caller: Caller, o: Args): Promise<CallToolResult> {
     const before =
       o.before_turn === undefined || o.before_turn === null

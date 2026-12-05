@@ -373,11 +373,11 @@ interface HandoffsEnvelope {
 export const MAX_HANDOFF_HISTORY = 300
 
 const MAX_STORED_REQUESTS = 500
-/** 工作域递归统计总字节数时的最大目录深度，防止异常深层嵌套或符号链接环。 */
+/** How deep the workspace size walk goes, against runaway nesting or link loops. */
 const MAX_WORKSPACE_WALK_DEPTH = 32
-/** 探测二进制 NUL 字节时检查的最大前缀字节数（与 git 一致）。 */
+/** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
-/** 常见二进制扩展名集合：直接标记为二进制文件，跳过文本解码。 */
+/** Extensions taken as binary without decoding the file. */
 const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
   '.png',
   '.jpg',
@@ -432,7 +432,7 @@ const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
   '.a',
 ])
 
-/** 校验并拆分相对 workspace 路径，拒绝绝对路径、NUL 字符与任何 `..` 穿越段。 */
+/** Splits a workspace-relative path, rejecting absolute paths, NUL and any `..` segment. */
 function splitWorkspaceRelPath(relPath: string | undefined, platform: Platform): string[] {
   if (relPath === undefined || relPath === '') return []
   if (relPath.includes('\0')) throw invalidParams('path contains a NUL character')
@@ -449,17 +449,15 @@ function splitWorkspaceRelPath(relPath: string | undefined, platform: Platform):
   return segments
 }
 
-/** 判定绝对路径是否等于或在工作域真实根目录之内。 */
 function withinWorkspaceRoot(candidate: string, rootReal: string, platform: Platform): boolean {
   return samePath(candidate, rootReal, platform) || isInside(candidate, rootReal, platform)
 }
 
-/** 将相对路径段格式化为标准正斜杠路径（根目录为 ""）。 */
+/** Segments as a forward-slash path; "" for the root. */
 function toPosixRelPath(segments: readonly string[]): string {
   return segments.join('/')
 }
 
-/** 按文件夹优先、同类型按名称不区分大小写排序。 */
 /** A directory's entries inside a workspace, links out of it left out, folders first. */
 async function listWorkspaceDir(
   targetReal: string,
@@ -543,7 +541,7 @@ function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): nu
   )
 }
 
-/** 递归统计工作域普通文件总字节数（不跟随软链接，严守目录边界）。 */
+/** Total bytes of the workspace's regular files; links are not followed. */
 async function sumWorkspaceBytes(dir: string, depth = 0): Promise<number> {
   if (depth > MAX_WORKSPACE_WALK_DEPTH) return 0
   let entries
@@ -563,14 +561,14 @@ async function sumWorkspaceBytes(dir: string, depth = 0): Promise<number> {
         const info = await lstat(full)
         if (info.isFile()) total += info.size
       } catch {
-        // 忽略并发删除的文件
+        // Deleted meanwhile.
       }
     }
   }
   return total
 }
 
-/** 统计文件夹内未逃逸出工作域的直接子项数量。 */
+/** A folder's direct children, links that leave the workspace not counted. */
 async function countDirectWorkspaceItems(
   dir: string,
   rootReal: string,
@@ -592,7 +590,7 @@ async function countDirectWorkspaceItems(
       const targetReal = await realpath(path.join(dir, entry.name))
       if (withinWorkspaceRoot(targetReal, rootReal, platform)) count++
     } catch {
-      // 跳过悬空或越界的软链接
+      // Dangling link.
     }
   }
   return count
@@ -1190,8 +1188,8 @@ export class BotStorage {
   }
 
   /**
-   * 校验并将工作域内的相对路径解析为真实绝对路径：
-   * 先通过词法 `path.resolve` 防越界，再通过 `realpath` 杜绝软链接逃逸。
+   * Resolves a workspace-relative path to its real path: checked lexically first, then again after
+   * `realpath`, so no link leads out of the workspace.
    */
   private async resolveExistingWorkspaceTarget(
     botId: string,
@@ -1223,7 +1221,7 @@ export class BotStorage {
     return { rootReal, targetReal, relPosix: toPosixRelPath(segments) }
   }
 
-  /** 列出 Bot 专属工作域下指定相对目录的条目并统计整个工作域的总大小。 */
+  /** Lists one folder of the Bot's workspace, with the size of the whole workspace. */
   async listWorkspace(
     botId: string,
     relPath: string | undefined,
@@ -1251,7 +1249,7 @@ export class BotStorage {
     }
   }
 
-  /** 读取 Bot 专属工作域中单个文本文件的内容（上限 512 KB，自动识别二进制文件）。 */
+  /** Reads one text file of the workspace, up to 512 KB; binary files are only reported. */
   async readWorkspaceFile(
     botId: string,
     relPath: string,
@@ -1304,9 +1302,8 @@ export class BotStorage {
   }
 
   /**
-   * 清理 Bot 专属工作域：
-   * - 指定 `relPath` 时安全删除该文件/目录（软链接仅删链接自身，绝不越界跟随删除）；
-   * - 省略 `relPath` 时清空 `workspace/` 根下所有条目但保留 `workspace/` 目录本身。
+   * Deletes `relPath` in the workspace, a link itself rather than what it points to, or without
+   * `relPath` empties `workspace/` while keeping the folder.
    */
   async cleanWorkspace(
     botId: string,
@@ -1332,7 +1329,7 @@ export class BotStorage {
     if (!isInside(candidate, rootReal, platform)) {
       throw invalidParams('Path escapes Bot workspace')
     }
-    // 校验父目录的真实路径，防止经由父级软链接逃逸到外部删除文件
+    // A linked parent folder must not lead the delete out of the workspace.
     let parentReal: string
     try {
       parentReal = await realpath(path.dirname(candidate))
@@ -1367,7 +1364,7 @@ export class BotStorage {
     return { removed: 1 }
   }
 
-  /** 解析并校验 `bots.workspaceReveal` 的宿主机绝对路径及是否为目录。 */
+  /** The checked absolute path `bots.workspaceReveal` opens, and whether it is a folder. */
   async resolveWorkspaceRevealTarget(
     botId: string,
     relPath: string | undefined,

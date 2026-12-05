@@ -99,7 +99,7 @@ export const BOT_CHANGE_WAIT_MS = 10 * 60_000
 
 const NAMES = new Set<string>(BOT_TOOL_NAMES)
 
-/** 普通顶层会话可见的 Bot 工具：只包含发现、移交和受确认卡保护的生命周期管理，严禁暴露内部派活工具。 */
+/** A top-level session's Bot tools: listing, hand-off and card-confirmed changes, no work tools. */
 const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   HANDOFF_TO_BOT,
@@ -121,7 +121,7 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   DELETE_BOT,
 ])
 
-/** Bot 工作会话可见的最小 Bot 工具集合。 */
+/** The few Bot tools a Bot work session gets. */
 const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   READ_BOT_WORK,
@@ -143,14 +143,14 @@ export function isBotToolName(name: string): boolean {
   return NAMES.has(name)
 }
 
-/** 按会话身份裁剪应暴露的 Bot MCP 工具，彻底消除工具混发与越权调用。 */
+/** The Bot tools a session gets for its role, so none sees tools beyond it. */
 export function botToolsForRole(params: {
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
   isDerived: boolean
 }): Tool[] {
   const { origin, isDerived } = params
   if (origin === null) {
-    // 无具体会话上下文（如 Marketplace 工具清单展示）返回收口后的公开工具集合。
+    // Without a session, as on the Marketplace's tool list: the public tools.
     return BOT_TOOLS.filter(
       (tool) => USER_SESSION_BOT_TOOLS.has(tool.name) || tool.name === READ_BOT_WORK,
     )
@@ -167,7 +167,7 @@ export function botToolsForRole(params: {
   return BOT_TOOLS.filter((tool) => USER_SESSION_BOT_TOOLS.has(tool.name))
 }
 
-/** 判断某个会话身份是否有权调用指定 Bot 工具（在 tools/call 处做二次强制校验）。 */
+/** Whether a session may call a Bot tool, checked again at tools/call. */
 export function isBotToolAllowedForRole(
   name: string,
   params: {

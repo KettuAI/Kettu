@@ -1,25 +1,25 @@
-// 通用跨会话与跨主机调度协议：定义主机桥接调用、远端目标与目录快照、
-// 远端会话检查与分页历史结构，以及主机侧统一跨机委派参数。
+// Cross-session and cross-host dispatch types: bridge calls between the agent host and main,
+// remote targets and catalogs, remote session reads and manual delegation parameters.
 
 import type { SessionSummary } from './agent-host'
 import type { AgentId, HarnessId } from './agents'
 import type { Platform } from './platform'
 import type { FromSession, SessionStatus, UserContent } from './thread'
 
-/** 跨主机派生来源标识，用于在目标机强制执行最大跳数 = 1 防套娃约束。 */
+/** The session on another host that started this one, so the target allows no further hop. */
 export interface RemoteStarterRef {
   hostId: string
   hostName?: string
   sessionId: string
 }
 
-/** 跨主机目标视图中展示的项目摘要。 */
+/** A project in the cross-host target list. */
 export interface HostTargetProject {
   path: string
   name: string
 }
 
-/** 跨主机目标视图中展示的 Agent 摘要。 */
+/** An agent in the cross-host target list. */
 export interface HostTargetAgent {
   id: AgentId
   name: string
@@ -30,9 +30,9 @@ export interface HostTargetAgent {
   mcp: boolean
 }
 
-/** 本机或已配对远程主机的统一目标快照（已配对主机默认透明互通）。 */
+/** The local host or a paired host as a dispatch target; paired hosts are open to each other. */
 export interface HostBridgeTarget {
-  /** 远程主机 ID；null 表示本机。 */
+  /** Null for the local host. */
   hostId: string | null
   name: string
   platform: Platform
@@ -47,7 +47,7 @@ export interface HostBridgeTarget {
   } | null
 }
 
-/** 远端主机的可用 Agent 目录与选项缓存，供跨机 list_agents 与 start_session 校验使用。 */
+/** A remote host's agent with its cached options, for cross-host list_agents and start_session. */
 export interface RemoteAgentCatalogEntry {
   id: AgentId
   name: string
@@ -69,7 +69,7 @@ export interface RemoteAgentCatalogEntry {
   serviceTierOptionType?: 'select' | 'boolean'
 }
 
-/** 远端主机的角色目录条目。 */
+/** A role in a remote host's catalog. */
 export interface RemoteRoleEntry {
   id: string
   name: string
@@ -79,19 +79,19 @@ export interface RemoteRoleEntry {
   effort?: string
 }
 
-/** `sessions.toolCatalog` 返回的远端主机 Agent 与角色目录。 */
+/** A remote host's agents and roles, from `sessions.toolCatalog`. */
 export interface RemoteAgentCatalog {
   agents: RemoteAgentCatalogEntry[]
   roles: RemoteRoleEntry[]
 }
 
-/** 模式或选项展示对。 */
+/** A mode or option with its display name. */
 export interface RemoteToolOption {
   id: string
   name: string
 }
 
-/** `sessions.toolInspect` 返回的单会话详情与最新完整回复。 */
+/** One session's details and full latest reply, from `sessions.toolInspect`. */
 export interface RemoteSessionInspect {
   summary: SessionSummary
   lastReply: string | null
@@ -103,7 +103,7 @@ export interface RemoteSessionInspect {
   held: boolean
 }
 
-/** `sessions.toolHistory` 返回的已格式化单轮历史。 */
+/** One formatted turn of history, from `sessions.toolHistory`. */
 export interface RemoteHistoryTurn {
   number: number
   agentId: AgentId
@@ -111,13 +111,13 @@ export interface RemoteHistoryTurn {
   text: string
 }
 
-/** `sessions.toolSend` 返回的跨会话投递结果。 */
+/** How a cross-session message was delivered, from `sessions.toolSend`. */
 export interface RemoteToolDelivery {
   delivered: 'sent' | 'queued' | 'steered' | 'interrupted'
   reason?: string
 }
 
-/** `sessions.toolStop` 返回的停止子会话与级联结果。 */
+/** What `sessions.toolStop` stopped, cascade included. */
 export interface RemoteToolStopResult {
   stoppedTurn: boolean
   clearedQueue: number
@@ -127,37 +127,37 @@ export interface RemoteToolStopResult {
   alreadyIdle: boolean
 }
 
-/** `sessions.dispatchRemote` 的主机侧统一跨机委派参数（收编原前端手动跨机委派）。 */
+/** Parameters of `sessions.dispatchRemote`, manual cross-host delegation run on the host. */
 export interface RemoteDispatchParams {
   originSessionId: string
-  /** 目标主机 ID；null 表示本机（用于跨项目或远程源会话委派回本机）。 */
+  /** Null for the local host: another local project, or back from a remote origin session. */
   targetHostId: string | null
   targetHostName?: string
   targetHostPlatform?: Platform
-  /** 目标主机上的项目绝对路径，或 null 表示无项目临时目录。 */
+  /** Absolute project path on the target host, or null for a scratch folder. */
   targetProjectPath: string | null
   targetProjectName?: string | null
   targetAgentId: AgentId
   targetAgentName?: string
-  /** 简短任务描述（用于源会话卡片预览）。 */
+  /** Short task text previewed on the origin session's card. */
   taskText: string
-  /** 完整发送给目标会话的首条提示词。 */
+  /** The full first prompt sent to the target session. */
   promptText: string
-  /** 可选目标权限模式（支持完整 4 档，含 Full access）。 */
+  /** Any of the four permission modes, Full access included. */
   mode?: string
-  /** 可选：是否在目标 Git 仓库上新建独立 worktree。 */
+  /** Start the target session in a worktree of its own. */
   worktree?: boolean
-  /** 可选：客户端界面语言标签。 */
+  /** The client's interface language tag. */
   language?: string
 }
 
-/** `sessions.dispatchRemote` 返回结果。 */
+/** Result of `sessions.dispatchRemote`. */
 export interface RemoteDispatchResult {
   delegationId: string
   summary: SessionSummary
 }
 
-/** 远端创建会话时透传的通用参数子集。 */
+/** The session create parameters passed through to a remote host. */
 export interface HostBridgeCreateSessionParams {
   agentId: AgentId
   projectPath: string | null
@@ -171,7 +171,7 @@ export interface HostBridgeCreateSessionParams {
   remoteStartedBy?: RemoteStarterRef
 }
 
-/** AgentHost 向主进程/宿主机发起的通用跨机桥调用。 */
+/** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
   | { kind: 'list_targets' }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId }
@@ -191,12 +191,12 @@ export type HostBridgeCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }
   | { kind: 'rename_session'; hostId: string; sessionId: string; title: string }
 
-/** 主进程/宿主机返回给 AgentHost 的通用跨机桥应答。 */
+/** The answer to a cross-host bridge call. */
 export type HostBridgeAnswer =
   | { ok: true; data: unknown }
   | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
 
-/** 主进程向 AgentHost 推送的通用跨机生命周期与会话状态事件。 */
+/** Remote host lifecycle and session events pushed to the agent host. */
 export type HostBridgeEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
@@ -207,7 +207,7 @@ export type HostBridgeEvent =
     }
   | { kind: 'session_removed'; hostId: string; sessionId: string }
 
-/** 跨机会话状态快捷映射，用于判断是否仍处于活跃运行态。 */
+/** Statuses in which a dispatched session still counts as running. */
 export const ACTIVE_DISPATCH_STATUSES: ReadonlySet<SessionStatus> = new Set([
   'starting',
   'running',

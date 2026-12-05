@@ -399,7 +399,7 @@ describe('BotManager & BotTools', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  it('支持自由选择任意启用且支持 MCP 的 Harness，并拒绝重复 handle 与无 MCP 的 Harness', async () => {
+  it('creates a Bot on any enabled harness with MCP, refusing a taken handle or a harness without MCP', async () => {
     const bot = await manager.create({
       name: '研发管家',
       handle: 'dev',
@@ -429,7 +429,7 @@ describe('BotManager & BotTools', () => {
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
   })
 
-  it('实现 6 步管线：去重、并发排队、离线待办落盘、上线自动开始与合并回报', async () => {
+  it('dedupes, queues, keeps work for an offline host, starts it on reconnect and merges reports', async () => {
     const bot = await manager.create({
       name: '管家',
       handle: 'mgr',
@@ -573,7 +573,7 @@ describe('BotManager & BotTools', () => {
     expect(remoteCalls.some((call) => call.kind === 'delete_session')).toBe(false)
   })
 
-  it('受控 MCP 工具 create_bot / update_bot / delete_bot 强制弹出确认卡片且单次限提议 1 个', async () => {
+  it('makes create_bot, update_bot and delete_bot wait for a confirmation card, one proposal at a time', async () => {
     let pendingResolve: ((answer: BotAnswer) => void) | null = null
     const asks: BotAsk[] = []
     const settled: Array<{ entryId: string; kind: string }> = []
@@ -727,7 +727,7 @@ describe('BotManager & BotTools', () => {
     expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
   })
 
-  it('支持第 3 层 Bot 记忆读写、索引生成与撤销回滚', async () => {
+  it("reads and writes a Bot's memory layer, builds its index and undoes a save", async () => {
     const memory = new MemoryService({
       root: path.join(tmpDir, 'memory'),
       log: () => {},
@@ -1211,7 +1211,7 @@ describe('BotManager & BotTools', () => {
     }
   })
 
-  it('支持 Bot 专属 workspace 的列举、文本/二进制/截断读取、清理、定位及防穿越与防软链接逃逸', async () => {
+  it("lists, reads, cleans and reveals a Bot's workspace, refusing traversal and links out of it", async () => {
     const bot = await manager.create({
       name: '文件管家',
       handle: 'filer',
@@ -1232,11 +1232,11 @@ describe('BotManager & BotTools', () => {
       'utf8',
     )
     await writeFile(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET', 'utf8')
-    // 构造指向工作域外部文件和外部目录的软链接
+    // Links to a file and a folder outside the workspace.
     await symlink(path.join(outsideDir, 'secret.txt'), path.join(workspaceRoot, 'escape-file.txt'))
     await symlink(outsideDir, path.join(workspaceRoot, 'escape-dir'))
 
-    // 1. workspaceList：文件夹优先、忽略逃逸软链接、递归总字节数准确
+    // 1. workspaceList: folders first, links out left out, every byte counted.
     const rootList = await manager.listWorkspace(bot.id)
     expect(rootList.botId).toBe(bot.id)
     const canonicalWorkspace = await realpath(path.join(tmpDir, 'bots', bot.id, 'workspace'))
@@ -1261,7 +1261,7 @@ describe('BotManager & BotTools', () => {
     expect(rootList.entries[0]?.size).toBe(0)
     expect(rootList.totalBytes).toBeGreaterThan(BOT_WORKSPACE_READ_MAX_BYTES)
 
-    // 子目录列出
+    // A subfolder.
     const subList = await manager.listWorkspace(bot.id, 'inbox')
     expect(subList.currentPath).toBe('inbox')
     expect(subList.entries.map((e) => `${e.kind}:${e.path}`)).toEqual([
@@ -1269,7 +1269,7 @@ describe('BotManager & BotTools', () => {
       'file:inbox/todo.txt',
     ])
 
-    // 2. workspaceRead：普通 UTF-8 文本、超 512KB 截断、二进制后缀、NUL 字节
+    // 2. workspaceRead: UTF-8 text, truncation past 512 KB, a binary extension and a NUL byte.
     const note = await manager.readWorkspaceFile(bot.id, 'notes.md')
     expect(note).toMatchObject({
       path: 'notes.md',
@@ -1289,7 +1289,7 @@ describe('BotManager & BotTools', () => {
     const nul = await manager.readWorkspaceFile(bot.id, 'nul.dat')
     expect(nul).toMatchObject({ path: 'nul.dat', content: '', binary: true, truncated: false })
 
-    // 3. 路径穿越与软链接逃逸全部被严密拒绝
+    // 3. Traversal and links out of the workspace are refused.
     await expect(manager.listWorkspace(bot.id, '..')).rejects.toThrow(/workspace|"\.\."/i)
     await expect(manager.readWorkspaceFile(bot.id, '../bot.json')).rejects.toThrow(
       /workspace|"\.\."/i,
@@ -1302,7 +1302,7 @@ describe('BotManager & BotTools', () => {
     )
     expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
 
-    // 4. workspaceReveal：目录与文件分别传参；无回调时安全返回 { ok: false }
+    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback.
     expect(await manager.revealWorkspace(bot.id)).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(true)
     expect(await manager.revealWorkspace(bot.id, 'notes.md')).toEqual({ ok: true })
@@ -1326,7 +1326,8 @@ describe('BotManager & BotTools', () => {
       await headlessManager.dispose()
     }
 
-    // 5. workspaceClean：删除单条软链接只删链接本身绝不伤及外部文件；删除单文件与清空根目录保留 workspace/ 本身
+    // 5. workspaceClean: removing a link leaves its target alone; removing a file or emptying the
+    // root keeps workspace/ itself.
     expect(await manager.cleanWorkspace(bot.id, 'escape-dir')).toEqual({ removed: 1 })
     expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
 
