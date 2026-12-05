@@ -91,7 +91,13 @@ import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult 
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { AgentId, HarnessId } from './thread'
-import type { TrayHostAgents, TraySwitch, TraySwitchAction, TrayTarget } from './tray'
+import type {
+  TrayHostAgents,
+  TraySwitch,
+  TraySwitchAction,
+  TrayTarget,
+  TrayWidgetItem,
+} from './tray'
 import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
 
 /** Optional configuration passed when creating an added agent. */
@@ -739,8 +745,10 @@ export interface IpcInvokeContract {
   'browser:site-opened': { args: [url: string]; result: void }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: TrayHostAgents[] }
-  /** A switch's round button in the menu bar panel. */
+  /** A switch tile's action in the menu bar panel. */
   'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
+  /** Saves the menu bar panel's customized widgets to settings. */
+  'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
   /** Of the accounts the panel finds old, the keys it may read now. */
   'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }

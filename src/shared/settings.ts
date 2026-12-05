@@ -14,6 +14,7 @@ import type { DirectAddress } from './remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
 import type { AgentId, HarnessId } from './thread'
+import { cloneTrayWidgets, DEFAULT_TRAY_WIDGETS, type TrayWidgetItem } from './tray-widgets'
 import type { UserFonts } from './user-fonts'
 import {
   DEFAULT_WORKING_STEPS,
@@ -184,6 +185,7 @@ export interface SettingsFile {
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
+    trayWidgets: TrayWidgetItem[] // menu bar panel widgets in order with sizes; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
     effortControl: EffortControl // how the model and agent menus show the effort levels
   }
@@ -543,6 +545,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     closeSidePanelWithLastTab: false,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
+    trayWidgets: cloneTrayWidgets(DEFAULT_TRAY_WIDGETS),
     fonts: {},
     effortControl: 'segments',
   },

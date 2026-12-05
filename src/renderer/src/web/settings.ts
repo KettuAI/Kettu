@@ -23,6 +23,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { readTrayWidgets } from '@shared/tray-widgets'
 import type { LinkState } from '@shared/remote/link'
 
 const KEY = 'kettu.settings'
@@ -236,6 +237,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
+    trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
   }
   next.usage = {
     ...next.usage,

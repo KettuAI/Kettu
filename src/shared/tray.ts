@@ -11,19 +11,22 @@ import type {
 } from './agent-host'
 import type { IpcEventChannel, KettuApi } from './ipc'
 import type { AgentId, HarnessId } from './thread'
+import type { TrayWidgetItem } from './tray-widgets'
+
+export * from './tray-widgets'
 
 /** The sidebar's pages the panel opens, in no order of their own: the sidebar's order wins. */
 export const TRAY_PAGES = ['usage', 'routines', 'artifacts', 'marketplace'] as const
 
 export type TrayPage = (typeof TRAY_PAGES)[number]
 
-/** The switches on the panel's tiles, each with the Settings row its label opens. */
-export const TRAY_SWITCHES = ['remote', 'island'] as const
+/** The switches and quick settings on the panel's tiles, each with the Settings row it opens. */
+export const TRAY_SWITCHES = ['remote', 'island', 'sound', 'prevent-sleep', 'theme'] as const
 
 export type TraySwitch = (typeof TRAY_SWITCHES)[number]
 
-/** What a switch's round button does: turn it on or off, or start it again after it failed. */
-export type TraySwitchAction = 'on' | 'off' | 'retry'
+/** What a switch tile's click does: turn it on or off, retry after failure, or cycle modes. */
+export type TraySwitchAction = 'on' | 'off' | 'retry' | 'cycle'
 
 /** Where the panel sends the user: a place in the main window, which comes forward for it. */
 export type TrayTarget =
@@ -50,11 +53,11 @@ export function isTraySwitch(value: unknown): value is TraySwitch {
 }
 
 export function isTraySwitchAction(value: unknown): value is TraySwitchAction {
-  return value === 'on' || value === 'off' || value === 'retry'
+  return value === 'on' || value === 'off' || value === 'retry' || value === 'cycle'
 }
 
 /** The panel's height in CSS pixels, which main keeps within these bounds. */
-export const TRAY_PANEL_HEIGHT = { min: 120, max: 720 }
+export const TRAY_PANEL_HEIGHT = { min: 120, max: 820 }
 
 /** An account's limits are read again from a panel opening only once they are this old. */
 export const TRAY_LIMITS_STALE_MS = 5 * 60_000
@@ -71,6 +74,8 @@ export const TRAY_HOST_METHODS = [
   'agents.list',
   'agents.refreshLimits',
   'routines.list',
+  'usage.summary',
+  'usage.status',
 ] as const satisfies readonly HostMethod[]
 
 export type TrayHostMethod = (typeof TRAY_HOST_METHODS)[number]
@@ -85,6 +90,7 @@ export const TRAY_HOST_EVENTS = [
   'routine.changed',
   'routine.removed',
   'routine.run',
+  'usage.status',
 ] as const satisfies readonly HostEvent['type'][]
 
 /** The broadcasts the panel's page takes while it shows; none while it is hidden. */
@@ -132,8 +138,10 @@ export interface TrayPanelApi {
     hide(): void
     /** The page's height, which the window takes. */
     resize(height: number): void
-    /** A switch's round button; the result arrives in the switch's own status. */
+    /** A switch tile's action; the result arrives in the switch's own status or settings. */
     toggle(which: TraySwitch, action: TraySwitchAction): Promise<void>
+    /** Saves the panel's customized widget order and sizes to settings. */
+    saveWidgets(widgets: TrayWidgetItem[]): Promise<void>
     /**
      * Of the accounts whose limits are old, the keys this opening may read: each at most once
      * every `TRAY_LIMITS_STALE_MS` across openings, which main counts.

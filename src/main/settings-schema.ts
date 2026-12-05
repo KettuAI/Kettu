@@ -88,6 +88,7 @@ import {
   DEFAULT_BOT_GLOBAL_SETTINGS,
 } from '@shared/bots'
 import { MAX_REGIONS } from '@shared/remote/relay'
+import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
 import {
   isRegionId,
   parseRelayPreference,
@@ -312,9 +313,19 @@ const isSidebarOrder: Check = (value, path) =>
     ? null
     : `"${path}" must list each of ${PAGES_LIST} once`
 
+/** Menu bar panel widgets: valid { kind, size } items, each kind at most once. */
+const isTrayWidgets: Check = (value, path) =>
+  isTrayWidgetList(value)
+    ? null
+    : `"${path}" must list valid tray widgets as { kind, size }, each kind at most once`
+
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
-  appearance: { sidebarOrder: readSidebarOrder, sidebarHidden: readSidebarPages },
+  appearance: {
+    sidebarOrder: readSidebarOrder,
+    sidebarHidden: readSidebarPages,
+    trayWidgets: readTrayWidgets,
+  },
 }
 
 /** Null, or an absolute path on this computer that has no NUL. */
@@ -386,6 +397,7 @@ const SECTION_FIELDS = {
     closeSidePanelWithLastTab: isBoolean,
     sidebarOrder: isSidebarOrder,
     sidebarHidden: isSidebarPages,
+    trayWidgets: isTrayWidgets,
     fonts: isUserFonts,
     effortControl: oneOf(...EFFORT_CONTROLS),
   },
