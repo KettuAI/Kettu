@@ -1012,6 +1012,8 @@
     "space": "Space",
     "open": "Open Bot panel",
     "close": "Close Bot panel",
+    "resize": "Resize Bot panel",
+    "resizeHint": "Drag to resize. Double-click to reset width.",
     "tasksWaiting_one": "{{count}} waiting for you",
     "tasksWaiting_other": "{{count}} waiting for you",
     "memoryWaiting_one": "{{count}} waiting for your OK",

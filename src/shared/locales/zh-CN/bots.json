@@ -1012,6 +1012,8 @@
     "space": "空间",
     "open": "打开 Bot 面板",
     "close": "收起 Bot 面板",
+    "resize": "调整 Bot 面板宽度",
+    "resizeHint": "拖动以调整宽度，双击恢复默认。",
     "tasksWaiting_one": "{{count}} 件等你",
     "tasksWaiting_other": "{{count}} 件等你",
     "memoryWaiting_one": "{{count}} 条等你点头",

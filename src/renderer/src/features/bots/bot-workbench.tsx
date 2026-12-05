@@ -143,6 +143,7 @@ import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { useBotChannels } from './bot-page-model'
 import { BotPanel, BotPanelOpenButton } from './bot-panel'
+import { ResizableBotPanel } from './bot-panel-resizer'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
@@ -242,6 +243,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }, [focusHere, panel])
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const pageRef = useRef<HTMLDivElement>(null)
 
   // Before any chat has a session, the side panel works in the Bot's own folder.
   const placeSummary = mainSummary ?? chatSummary
@@ -403,15 +405,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const overlayShown =
     (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null && !recordShown
   const page = (
-    <div className="relative flex h-full min-w-0">
+    <div ref={pageRef} className="kbw-page relative flex h-full min-w-0">
       {chatSheet}
       {panelShown && (
-        <>
-          <span aria-hidden className="w-(--sheet-gap) shrink-0" />
-          <div className="kbp-col">
-            <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
-          </div>
-        </>
+        <ResizableBotPanel containerRef={pageRef}>
+          <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
+        </ResizableBotPanel>
       )}
       {overlayShown && (
         <div className="kbp-col kbp-col--overlay">
