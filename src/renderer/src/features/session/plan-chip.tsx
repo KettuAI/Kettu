@@ -37,6 +37,11 @@ import { openSession } from '@renderer/stores/view'
 import { stepTime } from './plan-times'
 import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
 import {
+  useSessionPlanState,
+  type SessionPlanState,
+  type SessionPlanTone,
+} from './session-header-hooks'
+import {
   progressOf,
   readSubagent,
   useSubagentDigests,
@@ -51,7 +56,7 @@ const noSubscribe = () => () => {}
 const noTime = () => 0
 
 /** The plan's own turn running, that turn waiting for the user, or no longer its turn. */
-type Tone = 'running' | 'waiting' | 'ended'
+type Tone = SessionPlanTone
 
 type SubagentDisplayTone = 'running' | 'waiting' | 'background' | 'failed' | 'done'
 
@@ -94,54 +99,142 @@ function subagentElapsedMs(
  * step it is; pointing or clicking opens the step list where steps linked to subagents or child
  * sessions jump directly to them. It leaves once every step is done and its turn ended.
  */
-export function PlanChip({ sessionId, status }: { sessionId: string; status: SessionStatus }) {
+export function PlanChip({
+  sessionId,
+  status,
+  planState: providedState,
+}: {
+  sessionId: string
+  status: SessionStatus
+  planState?: SessionPlanState | null
+}) {
   const reduceMotion = useReducedMotion()
-  const plan = useThreadsStore((s) => {
-    const replica = s.replicas[sessionId]
-    const state = replica?.state
-    if (!state) return null
-    for (let i = state.order.length - 1; i >= 0; i--) {
-      const entry = state.byId[state.order[i]!]
-      if (entry?.kind === 'plan') return entry
-    }
-    // The latest plan lies on a page not loaded yet.
-    return replica.plan
-  })
-  // A prompt after the plan started a turn the plan is no part of.
-  const ownTurn = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
-    if (!state) return false
-    for (let i = state.order.length - 1; i >= 0; i--) {
-      const entry = state.byId[state.order[i]!]
-      if (entry?.kind === 'plan') return true
-      if (entry?.kind === 'user' && !entry.steered) return false
-    }
-    return false
-  })
-  const waitingBackground = useThreadsStore(
-    (s) => s.replicas[sessionId]?.state?.session.waitingBackground === true,
-  )
-  const items = plan && plan.items.length > 0 ? plan.items : null
-  const running =
-    ownTurn && ((status === 'running' && !waitingBackground) || status === 'awaiting_permission')
-  const allDone = !!items && items.every((item) => item.status === 'completed')
-  const tone: Tone = !running ? 'ended' : status === 'awaiting_permission' ? 'waiting' : 'running'
+  const ownState = useSessionPlanState(sessionId, status, providedState === undefined)
+  const state = providedState !== undefined ? providedState : ownState
 
   return (
     <AnimatePresence initial={false}>
-      {plan && items && (!allDone || running) && (
+      {state && (
         <motion.div
           key="plan"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: reduceMotion ? 0 : 0.2, ease: EASE_OUT_QUART }}
-          className="app-region-no-drag flex min-w-0 shrink-1000 items-center"
+          className="app-region-no-drag flex min-w-0 shrink-0 items-center"
         >
-          <Chip key={sessionId} sessionId={sessionId} plan={plan} items={items} tone={tone} />
+          <Chip
+            key={sessionId}
+            sessionId={sessionId}
+            plan={state.plan}
+            items={state.items}
+            tone={state.tone}
+          />
         </motion.div>
       )}
     </AnimatePresence>
+  )
+}
+
+/** Standalone plan step list wired to the live session stores, shared with the header overflow popover. */
+export function PlanChipPopoverContent({
+  sessionId,
+  state,
+  open,
+  onClose,
+}: {
+  sessionId: string
+  state: SessionPlanState
+  open: boolean
+  onClose: () => void
+}) {
+  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const { items, plan, tone } = state
+
+  const hasExplicitLinks = useMemo(
+    () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
+    [items],
+  )
+  const referencedIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (hasExplicitLinks) {
+      for (const item of items) {
+        for (const id of item.sessionIds ?? []) ids.add(id)
+      }
+    } else {
+      for (const id of collectPlanTurnChildIds(plan, threadState)) ids.add(id)
+    }
+    return [...ids]
+  }, [hasExplicitLinks, items, plan, threadState])
+
+  const relevantSummaries = useSessionsStore(
+    useShallow((s): readonly SessionSummary[] => {
+      if (hasExplicitLinks) {
+        const out: SessionSummary[] = []
+        for (const id of referencedIds) {
+          const summary = s.byId[id]
+          if (summary) out.push(summary)
+        }
+        return out.length > 0 ? out : EMPTY_SUMMARIES
+      }
+      const seen = new Set<string>()
+      const out: SessionSummary[] = []
+      for (const id of referencedIds) {
+        const summary = s.byId[id]
+        if (summary) {
+          seen.add(summary.id)
+          out.push(summary)
+        }
+      }
+      if (out.length === 0) {
+        for (const summary of childSummaries(s.byId, sessionId)) {
+          if (!summary.prepared && !seen.has(summary.id)) {
+            seen.add(summary.id)
+            out.push(summary)
+          }
+        }
+      }
+      return out.length > 0 ? out : EMPTY_SUMMARIES
+    }),
+  )
+
+  const sessionsById = useMemo(() => {
+    const out: Record<string, SessionSummary> = {}
+    for (const summary of relevantSummaries) out[summary.id] = summary
+    return out
+  }, [relevantSummaries])
+
+  const stepTimes = useMemo(
+    () => items.map((item, i) => stepTime(sessionId, item, i)),
+    [sessionId, items],
+  )
+
+  const stepSessions = useMemo(
+    () =>
+      resolvePlanStepSessions({
+        plan,
+        threadState,
+        sessionsById,
+        parentSessionId: sessionId,
+        stepTimes,
+      }),
+    [plan, threadState, sessionsById, sessionId, stepTimes],
+  )
+
+  return (
+    <PlanPopoverBody
+      items={items}
+      stepTimes={stepTimes}
+      stepSessions={stepSessions}
+      parentAgentId={parentAgentId}
+      tone={tone}
+      open={open}
+      onOpenSubagent={(child) => {
+        onClose()
+        openSession(child.id, child.projectPath)
+      }}
+    />
   )
 }
 
@@ -254,8 +347,8 @@ function Chip({
     <>
       <PlanRing items={items} />
       {text && (
-        // The step's text gives way first: it shrinks, then hides in a narrow bar.
-        <span className="ks-chip__text @max-[48rem]/top-bar:hidden">
+        // The step's text hides once the bar enters compact tiers, leaving the ring and count.
+        <span className="ks-chip__text ks-plan-chip__text">
           <AnimatePresence initial={false} mode="popLayout">
             <motion.span
               key={text}
@@ -270,7 +363,7 @@ function Chip({
           </AnimatePresence>
         </span>
       )}
-      <span aria-hidden className="ks-chip__dim tabular @max-[40rem]/top-bar:hidden">
+      <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
         {t('planChip.count', { step, total })}
       </span>
     </>
@@ -698,7 +791,7 @@ function SubagentStepRow({
 }
 
 /** A segment per step, clockwise from the top; past twelve steps they join into one ring. */
-function PlanRing({ items }: { items: PlanItem[] }) {
+export function PlanRing({ items }: { items: PlanItem[] }) {
   const count = items.length
   const gap = count > 12 ? 0 : 0.18
   return (

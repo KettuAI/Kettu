@@ -189,12 +189,16 @@ export function SessionFamilyMenu({
         ) : (
           <AgentMark agent={parent.agentId} size={14} hostId={hostOfSession(parent)} />
         )}
-        <span className="max-w-28 truncate">{parentTitle}</span>
-        <TriggerActivityDot activity={family.activity} />
-        <span aria-hidden className="ks-family-trigger__count tabular">
-          {family.members.length}
+        <span className="ks-crumb__label max-w-28 truncate">{parentTitle}</span>
+        <span className="ks-crumb__label inline-flex items-center gap-1.5">
+          <TriggerActivityDot activity={family.activity} />
+          <span aria-hidden className="ks-family-trigger__count tabular">
+            {family.members.length}
+          </span>
         </span>
-        <Icon icon={ArrowDown01Icon} size={12} />
+        <span aria-hidden className="ks-crumb__label inline-flex items-center">
+          <Icon icon={ArrowDown01Icon} size={12} />
+        </span>
       </Button>
     ) : (
       <button
@@ -209,14 +213,25 @@ export function SessionFamilyMenu({
           triggerSummary.tone === 'subagents' && 'ks-family-chip--quiet',
         )}
       >
-        <TriggerActivityDot activity={triggerSummary.childActivity} />
-        <span className="ks-chip__text">{chipText}</span>
+        {hasActiveChipTone ? (
+          <TriggerActivityDot activity={triggerSummary.childActivity} />
+        ) : (
+          <span aria-hidden className="ks-chip__compact-icon">
+            <Icon icon={AiChat02Icon} size={13} />
+          </span>
+        )}
+        <span className="ks-chip__text ks-chip__full">{chipText}</span>
+        <span aria-hidden className="ks-chip__num ks-chip__short tabular">
+          {triggerSummary.primaryCount}
+        </span>
         {triggerSummary.showSubduedTotal && (
-          <span aria-hidden className="ks-family-chip__total tabular">
+          <span aria-hidden className="ks-family-chip__total ks-chip__full tabular">
             {triggerSummary.totalCount}
           </span>
         )}
-        <Icon icon={ArrowDown01Icon} size={12} />
+        <span aria-hidden className="ks-chip__chev">
+          <Icon icon={ArrowDown01Icon} size={12} />
+        </span>
       </button>
     )
 

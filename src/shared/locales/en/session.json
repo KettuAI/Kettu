@@ -2655,5 +2655,14 @@
     "direct": "From {{channel}} · {{time}}",
     "group": "From {{channel}} · {{chat}} · {{time}}",
     "quoted": "Replying to {{author}}: {{text}}"
+  },
+  "headerOverflow": {
+    "trigger_one": "1 more session detail",
+    "trigger_other": "{{count}} more session details",
+    "title": "More session context",
+    "count_one": "1 item",
+    "count_other": "{{count}} items",
+    "back": "Back",
+    "viewers": "Also viewing"
   }
 }
