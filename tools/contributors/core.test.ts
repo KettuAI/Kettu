@@ -4,6 +4,7 @@ import {
   assertSafeContributorUpdate,
   calculateContributionScore,
   classifyContribution,
+  DEFAULT_ECOSYSTEM_REPOS,
   END_MARKER,
   extractClosingIssueNumbers,
   extractExistingContributorLogins,
@@ -12,8 +13,11 @@ import {
   githubAvatarUrl,
   isExcludedUser,
   normalizeGitHubAvatarUrl,
+  parseRepoList,
   renderAvatarWall,
+  renderContributorsBlock,
   renderReleaseNotesTemplate,
+  selectOrgPublicRepos,
   START_MARKER,
   updateReadmeContent,
 } from './core.mjs'
@@ -37,6 +41,8 @@ describe('contributor eligibility and sorting', () => {
     expect(isExcludedUser({ login: 'kettu-planner', type: 'User' })).toBe(true)
     expect(isExcludedUser({ login: 'kettu-reviewer', type: 'User' })).toBe(true)
     expect(isExcludedUser({ login: 'kettu-ops', type: 'User' })).toBe(true)
+    expect(isExcludedUser({ login: 'kettu-community', type: 'User' })).toBe(true)
+    expect(isExcludedUser({ login: 'kettu-community[bot]', type: 'Bot' })).toBe(true)
     expect(isExcludedUser({ login: 'dependabot[bot]', type: 'Bot' })).toBe(true)
     expect(isExcludedUser({ login: 'some-app[bot]', type: 'User' })).toBe(true)
     expect(isExcludedUser({ login: 'some-bot', type: 'Bot' })).toBe(true)
@@ -467,6 +473,83 @@ describe('README contributors wall rendering and idempotent updates', () => {
         items: [],
       }),
     ).not.toThrow()
+  })
+
+  it('discovers public ecosystem repos cleanly and merges multi-repo contributors', () => {
+    // 解析逗号分隔仓库清单并大小写不敏感去重
+    expect(parseRepoList('KettuAI/Kettu, KettuAI/ios, kettuai/ios, KettuAI/android')).toEqual([
+      'KettuAI/Kettu',
+      'KettuAI/ios',
+      'KettuAI/android',
+    ])
+    expect(() => parseRepoList('invalid-repo-slug')).toThrow(/Invalid repository slug/)
+
+    // 自动发现组织公开仓库时排除私有/归档/Fork/.github/无 Issue 仓库，并保留主仓置顶与新仓库自动纳入
+    const selected = selectOrgPublicRepos([
+      { full_name: 'KettuAI/.github', name: '.github', private: false, has_issues: false },
+      { full_name: 'KettuAI/legacy-archive', name: 'legacy-archive', archived: true },
+      { full_name: 'KettuAI/private-repo', name: 'private-repo', private: true },
+      { full_name: 'KettuAI/some-fork', name: 'some-fork', fork: true },
+      { full_name: 'KettuAI/ios', name: 'ios', private: false, has_issues: true },
+      { full_name: 'KettuAI/android', name: 'android', private: false, has_issues: true },
+      { full_name: 'KettuAI/cli', name: 'cli', private: false, has_issues: true },
+    ])
+    expect(selected[0]).toBe('KettuAI/Kettu')
+    for (const baseRepo of DEFAULT_ECOSYSTEM_REPOS) {
+      expect(selected).toContain(baseRepo)
+    }
+    expect(selected).toContain('KettuAI/cli')
+    expect(selected).not.toContain('KettuAI/.github')
+    expect(selected).not.toContain('KettuAI/legacy-archive')
+    expect(selected).not.toContain('KettuAI/private-repo')
+    expect(selected).not.toContain('KettuAI/some-fork')
+
+    // 跨仓库聚合：仅在 iOS / Android 提交 Issue 的用户会被纳入，且跨主仓与鸿蒙仓的贡献会统一累加
+    const aggregated = aggregateContributors(
+      [
+        // 主仓库 Issue
+        {
+          number: 100,
+          state: 'closed',
+          state_reason: 'completed',
+          user: { login: 'Ariember', type: 'User' },
+        },
+        // 鸿蒙仓库 PR（同编号跨仓不冲突，均正常累计）
+        {
+          number: 100,
+          state: 'closed',
+          user: { login: 'Ariember', type: 'User' },
+          pull_request: { merged_at: '2026-12-01T00:00:00Z' },
+        },
+        // 仅在 Android 仓库提交的 Issue
+        {
+          number: 12,
+          state: 'closed',
+          state_reason: 'completed',
+          user: { login: 'chiamsun', type: 'User' },
+        },
+        // 仅在 iOS 仓库提交的 Issue
+        {
+          number: 8,
+          state: 'open',
+          labels: [],
+          user: { login: 'abarto666', type: 'User' },
+        },
+      ],
+      {
+        commitContributors: [{ login: 'Ariember', type: 'User', contributions: 39 }],
+      },
+    )
+
+    expect(aggregated.map((c) => [c.login, c.score])).toEqual([
+      ['Ariember', 46], // 39 commits + 1 PR (5) + 1 completed issue (2)
+      ['chiamsun', 2],
+      ['abarto666', 1],
+    ])
+
+    // 验证双语区块引导语包含多端公开仓库说明
+    expect(renderContributorsBlock(aggregated, 'zh-CN')).toContain('iOS、Android、鸿蒙')
+    expect(renderContributorsBlock(aggregated, 'en')).toContain('iOS, Android, HarmonyOS')
   })
 })
 
