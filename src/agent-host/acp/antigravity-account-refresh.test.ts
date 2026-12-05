@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
-import { antigravityTokenFile } from '../antigravity-token'
+import { antigravityTokenFile, antigravityUsageProbeHome } from '../antigravity-token'
 import type { AgentConnection, AgentInit, ConnectionHooks } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
@@ -246,10 +246,12 @@ async function setupAntigravityHarness(options: {
         aborted: false,
       }
     }
-    const isWork = programOpts.env.HOME === workFolder || programOpts.env.USERPROFILE === workFolder
+    const workProbe = antigravityUsageProbeHome(workFolder, platform)
+    const calledHome = programOpts.env.HOME ?? programOpts.env.USERPROFILE
+    const isWork = calledHome === workProbe || calledHome === workFolder
     const current = isWork ? activeWork : activeDefault
     if (options.writeLogOnUsage) {
-      const targetHome = isWork ? workFolder : root
+      const targetHome = isWork ? (calledHome ?? workFolder) : root
       const stamp = nextLogStamp()
       await writeLogEntry(targetHome, `cli-${stamp.file}.log`, current.email, {
         glogTime: stamp.glog,

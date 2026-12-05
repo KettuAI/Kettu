@@ -4,17 +4,25 @@
 // print mode opens a browser to sign in while `agy usage --json` prints a sign-in error, so any
 // auth prompt aborts the process immediately and surfaces `auth_required`.
 
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
-import { isAgyTokenRefreshFailure } from './antigravity-token'
+import {
+  antigravityTokenFile,
+  antigravityUsageProbeHome,
+  isAgyTokenRefreshFailure,
+  writeAgyTokenFile,
+} from './antigravity-token'
 import { AgentRequestError } from './connection'
 import { findCommand, isExecutableFile, type Env } from './find-command'
 import { t } from './i18n'
 import { AGY_CLI } from './installed-cli'
+import { withHome } from './shell-env'
 import type { VendorUsage } from './vendor-usage/common'
 import {
   ANTIGRAVITY_USAGE_SUBCOMMAND_VERSION,
+  antigravityAuthStateFile,
   parseAntigravityUsage,
   replyError,
 } from './vendor-usage/antigravity'
@@ -62,6 +70,11 @@ export interface AntigravityUsageDeps {
   timeoutMs: number
   /** Detected `agy` CLI version, when known; versions below 1.5.22 skip `agy usage --json`. */
   version?: string | null
+  /**
+   * 独立文件 Token 账号的根目录。传入后会在不含 `conversations/` 的专用探针目录内执行
+   * `agy usage --json`，避免与活跃会话争抢目录触发上游 antigravity-cli#1884。
+   */
+  isolatedTokenHome?: string | null
   /** Runs the program; tests pass their own stub. */
   run?: (options: ProgramOptions) => Promise<ProgramRun>
   /** Checks whether a candidate executable exists on disk; tests pass their own stub. */
@@ -177,21 +190,83 @@ async function runUsageInvocation(
 }
 
 /**
+ * 为独立文件 Token 账号准备不含 `conversations/` 的隔离探针 HOME 目录：
+ * - 执行前同步当前 OAuth Token 文件与认证状态，确保不触碰活跃会话目录；
+ * - 执行结束后若 `agy` 刷新了 OAuth Token 且原账号未被切换，则原子回写原文件；
+ * - 无论成功或失败均立刻清理临时 Token 副本，避免长期留存多余凭证文件。
+ */
+async function withIsolatedProbeHome<T>(
+  deps: AntigravityUsageDeps,
+  baseEnv: Env,
+  runWithEnv: (env: Env) => Promise<T>,
+): Promise<T> {
+  const ownHome = deps.isolatedTokenHome
+  if (!ownHome) return runWithEnv(baseEnv)
+
+  const p = deps.platform === 'win32' ? path.win32 : path.posix
+  const sourceTokenPath = antigravityTokenFile(ownHome, deps.platform)
+  let originalToken: string
+  try {
+    originalToken = await readFile(sourceTokenPath, 'utf8')
+  } catch {
+    throw new AgentRequestError(
+      'auth_required',
+      t('agent.antigravitySignedOut', { agent: deps.name }),
+    )
+  }
+
+  const probeHome = antigravityUsageProbeHome(ownHome, deps.platform)
+  const probeCliDir = p.join(probeHome, '.gemini', 'antigravity-cli')
+  const probeTokenPath = antigravityTokenFile(probeHome, deps.platform)
+  const sourceAuthState = antigravityAuthStateFile(ownHome)
+  const probeAuthState = antigravityAuthStateFile(probeHome)
+
+  await mkdir(probeCliDir, { recursive: true, mode: 0o700 })
+  // 清理任何意外残留的 conversations 目录，彻底杜绝上游启动恢复逻辑干扰在线会话。
+  await rm(p.join(probeCliDir, 'conversations'), { recursive: true, force: true }).catch(() => {})
+  await writeFile(probeTokenPath, originalToken, { encoding: 'utf8', mode: 0o600 })
+
+  const authStateText = await readFile(sourceAuthState, 'utf8').catch(() => null)
+  if (authStateText !== null) {
+    await mkdir(p.dirname(probeAuthState), { recursive: true, mode: 0o700 })
+    await writeFile(probeAuthState, authStateText, { encoding: 'utf8', mode: 0o600 })
+  } else {
+    await rm(probeAuthState, { force: true }).catch(() => {})
+  }
+
+  const probeEnv = withHome(baseEnv, probeHome, deps.platform)
+  try {
+    return await runWithEnv(probeEnv)
+  } finally {
+    const updatedToken = await readFile(probeTokenPath, 'utf8').catch(() => null)
+    await rm(probeTokenPath, { force: true }).catch(() => {})
+    if (updatedToken !== null && updatedToken !== originalToken) {
+      const currentSource = await readFile(sourceTokenPath, 'utf8').catch(() => null)
+      if (currentSource === originalToken) {
+        await writeAgyTokenFile(ownHome, updatedToken, deps.platform).catch(() => {})
+      }
+    }
+  }
+}
+
+/**
  * Runs `agy usage --json` (falling back to `agy -p "/usage" --output-format json` on older CLI
  * versions without the `usage` subcommand) and returns the parsed JSON payload.
  */
 async function askUsage(deps: AntigravityUsageDeps): Promise<unknown> {
   const program = await resolveProgram(deps)
-  const env = pollEnv(deps.env, deps.platform)
-  if (shouldPreferUsageSubcommand(deps.version)) {
-    const attempt = await runUsageInvocation(deps, program, env, USAGE_SUBCOMMAND_ARGS, true)
-    if (attempt.ok) return attempt.payload
-  }
-  const fallback = await runUsageInvocation(deps, program, env, PRINT_USAGE_ARGS, false)
-  if (!fallback.ok) {
-    throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
-  }
-  return fallback.payload
+  const baseEnv = pollEnv(deps.env, deps.platform)
+  return withIsolatedProbeHome(deps, baseEnv, async (env) => {
+    if (shouldPreferUsageSubcommand(deps.version)) {
+      const attempt = await runUsageInvocation(deps, program, env, USAGE_SUBCOMMAND_ARGS, true)
+      if (attempt.ok) return attempt.payload
+    }
+    const fallback = await runUsageInvocation(deps, program, env, PRINT_USAGE_ARGS, false)
+    if (!fallback.ok) {
+      throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
+    }
+    return fallback.payload
+  })
 }
 
 /**
