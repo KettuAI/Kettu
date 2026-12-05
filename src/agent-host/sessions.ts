@@ -26641,6 +26641,10 @@ function unmetValues(
     }
     const known = own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
     if (!known) continue
+    // Per-model capability options (`thought_level` and `model_config`) are legitimately omitted
+    // by models that do not support them (e.g. Antigravity Orchestrator or Codex models without
+    // speed tiers); skip them here just as `adoptPrepared` and `create` do.
+    if (known.category === 'thought_level' || known.category === 'model_config') continue
     if (isInactiveWhenMissing(known, value)) continue
     out.push({
       reason: 'not_offered',

@@ -1111,8 +1111,8 @@
         "refused": "{{agent}} did not accept {{option}} {{wanted}}, so it starts with {{actual}}.",
         "replaced": "{{agent}}'s default {{option}} changed to {{actual}} outside Kettu, so it starts with that instead of {{wanted}}."
       },
-      "noOption": "{{agent}} has no {{option}} option now, so {{wanted}} is not used.",
-      "noSwitch": "{{agent}} has no {{option}} option now, so it cannot be turned on.",
+      "noOption": "{{agent}} does not support {{option}} for the current selection, so {{wanted}} is ignored.",
+      "noSwitch": "{{agent}} does not support {{option}} for the current selection, so it cannot be turned on.",
       "switchOff": "{{agent}} starts with {{option}} off, not on.",
       "switchOn": "{{agent}} starts with {{option}} on, not off."
     },
