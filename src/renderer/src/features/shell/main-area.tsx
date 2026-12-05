@@ -272,10 +272,14 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={main.routineId ?? `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}`}
+            key={
+              main.routineId ??
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}`
+            }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
+            botId={main.botId ?? null}
           />
         </Suspense>
       </PageSheet>

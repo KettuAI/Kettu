@@ -2127,7 +2127,8 @@
       "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",
       "queueFull": "{{name}}’s line is full ({{max}} waiting), so this was not taken. Try again later.",
       "queueExpiredBody": "“{{title}}” waited in line for 24 hours without its turn, so it expired.",
-      "queueExpiredError": "Waited in line for 24 hours without its turn."
+      "queueExpiredError": "Waited in line for 24 hours without its turn.",
+      "startAsk": "Start “{{title}}”"
     },
     "channel": {
       "notInstalled": "This channel plugin is not installed or is turned off.",
@@ -2166,9 +2167,8 @@
         "answered": "This reply was already answered.",
         "waitingTitle": "Reply waiting for you to send · {{chat}}",
         "statusTitle": "{{name}}’s status",
-        "stoppedTitle": "{{name}} stopped",
-        "stopped": "Stopped what this chat was doing.",
-        "stoppedWork": "Stopped “{{title}}”.",
+        "stopped": "{{name}} stopped what this chat was doing.",
+        "stoppedWork": "{{name}} stopped “{{title}}”.",
         "nothingRunning": "Nothing is running right now.",
         "status": {
           "gone": "This Bot is gone.",

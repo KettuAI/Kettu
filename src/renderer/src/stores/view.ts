@@ -82,6 +82,8 @@ type PageView =
       routineId: string | null
       example?: RoutineExampleId
       duplicate?: RoutineDuplicateDraft
+      /** The Bot New routine starts named, when it opened from that Bot's settings. */
+      botId?: string
     }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
@@ -1634,7 +1636,13 @@ export function openRoutine(
     replace = false,
     example,
     duplicate,
-  }: { replace?: boolean; example?: RoutineExampleId; duplicate?: RoutineDuplicateDraft } = {},
+    botId,
+  }: {
+    replace?: boolean
+    example?: RoutineExampleId
+    duplicate?: RoutineDuplicateDraft
+    botId?: string
+  } = {},
 ): void {
   const open = () =>
     useViewStore.setState((s) => ({
@@ -1643,6 +1651,7 @@ export function openRoutine(
         routineId,
         ...(example ? { example } : {}),
         ...(duplicate ? { duplicate } : {}),
+        ...(botId ? { botId } : {}),
       },
       settings: { ...s.settings, open: false },
     }))

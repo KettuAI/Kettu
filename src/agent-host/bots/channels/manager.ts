@@ -1711,7 +1711,7 @@ export class BotChannelManager {
         threadId: m.threadId,
         isDirect: m.isDirect,
       })
-      await reply(stopText, 'done', t('bot.channel.reply.stoppedTitle', { name: bot.name }))
+      await reply(stopText, 'done')
       return { accepted: true, action: 'command', botId: bot.id }
     }
     if (cmd?.kind === 'new') {

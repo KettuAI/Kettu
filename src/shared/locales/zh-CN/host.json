@@ -2115,7 +2115,8 @@
       "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",
       "queueFull": "{{name}} 排满了（{{max}} 件在排队），这件没收下，稍后再来。",
       "queueExpiredBody": "「{{title}}」排了 24 小时还没轮到，已过期。",
-      "queueExpiredError": "排了 24 小时还没轮到"
+      "queueExpiredError": "排了 24 小时还没轮到",
+      "startAsk": "开始「{{title}}」"
     },
     "channel": {
       "notInstalled": "这个渠道插件没装，或者关着。",
@@ -2154,9 +2155,8 @@
         "answered": "这条回帖已经处理过了。",
         "waitingTitle": "回帖等你发出 · {{chat}}",
         "statusTitle": "{{name}} 的状态",
-        "stoppedTitle": "{{name}} 停下了",
-        "stopped": "停下了这段对话正在做的事。",
-        "stoppedWork": "停下了「{{title}}」。",
+        "stopped": "{{name}} 停下了这段对话正在做的事",
+        "stoppedWork": "{{name}} 停下了「{{title}}」",
         "nothingRunning": "现在没有在做的事。",
         "status": {
           "gone": "这个 Bot 已经没了。",

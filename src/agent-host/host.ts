@@ -2125,7 +2125,7 @@ export class AgentHost {
                 level: params.fromFolderWork
                   ? this.bots.folderDispatchLevel(params.sourceSessionId)
                   : this.bots.mainDispatchLevel(params.botId, params.sourceSessionId),
-                reason: `Start "${params.title}"`,
+                reason: t('bot.work.startAsk', { title: params.title }),
               },
             )
             if (answer.kind === 'not_granted') {

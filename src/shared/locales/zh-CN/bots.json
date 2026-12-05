@@ -2,8 +2,6 @@
   "title": "Bots",
   "newBot": "新建 Bot",
   "editBot": "编辑 Bot",
-  "deleteSessionsNotice_one": "它的对话会删掉；它在项目里开的工作会话留下，变成普通会话。",
-  "deleteSessionsNotice_other": "它的对话会删掉；它在项目里开的工作会话留下，变成普通会话。",
   "delete": {
     "title": "删除 {{name}}？",
     "lede": "删了找不回来。",
@@ -123,9 +121,9 @@
   },
   "channels": {
     "managePlugins": "渠道插件",
-    "routineAssignTitle": "指派给 Bot（可选）",
-    "routineAssignHint": "绑定后将继承该 Bot 的角色规范与权限上限，运行记录归属 Bot 子树，失败时自动推送 IM 告警。",
-    "routineAssignNone": "不绑定 Bot（独立运行）"
+    "routineAssignTitle": "由 Bot 来做",
+    "routineAssignHint": "到点的运行是这个 Bot 的一段会话，带着它的人格、记忆和授权；级别是 Bot 的授权，可以在这里收窄。运行记录留在这个定时任务下，也进 Bot 的任务。",
+    "routineAssignNone": "不用 Bot"
   },
   "channel": {
     "noun": "机器人",
@@ -408,7 +406,8 @@
     "title_delete": "删除 Bot",
     "title_role_edit": "修改 Bot 职责",
     "proposeCreate": "<bold>{{proposer}}</bold> 想要<bold>新建一个 Bot</bold>",
-    "who": "{{agent}} 提议执行以下 Bot 变更",
+    "proposeUpdate": "<bold>{{proposer}}</bold> 想要<bold>修改这个 Bot</bold>",
+    "proposeDelete": "<bold>{{proposer}}</bold> 想要<bold>删除这个 Bot</bold>",
     "confirm_create": "新建",
     "confirm_update": "确认修改",
     "confirm_delete": "确认删除",
@@ -427,24 +426,22 @@
     "openBot": "打开 Bot",
     "fieldName": "名称",
     "fieldHandle": "代号",
-    "fieldAgent": "驱动 Harness",
+    "fieldDescription": "简介",
     "fieldAgentShort": "智能体",
     "fieldResources": "资源",
     "fieldEntries": "入口",
-    "fieldScope": "权限上限",
-    "fieldLimits": "运行限额",
-    "fieldTargets": "受管项目",
-    "fieldRole": "职责（ROLE.md）",
+    "fieldLimits": "限额",
+    "limitsValue": "同时 {{concurrent}} · 每天 {{daily}} · 时长 {{minutes}} 分钟",
     "fieldRoleShort": "职责",
+    "roleLines_one": "ROLE.md · {{count}} 行",
+    "roleLines_other": "ROLE.md · {{count}} 行",
     "livesOn": "住在 {{host}}",
     "noneYet": "暂未开启",
-    "proposerLacks": "{{name}} 没有这项",
-    "targetsCount": "已选 {{count}} 个项目",
-    "targetsHostsCount": "{{hosts}} 台电脑 · {{projects}} 个项目",
-    "targetsHostsFoldersCount": "{{hosts}} 台电脑 · {{projects}} 个项目 · {{folders}} 个目录",
-    "targetsNone": "未选择项目",
-    "targetsLocal": "仅本机（全部项目）",
-    "targetsAll": "全部已配对电脑"
+    "noGrants": "还没有授权",
+    "empty": "无",
+    "grantAdded": "+ {{grant}}",
+    "deleteWhat": "它的对话、记忆、空间和入口会删掉；它在项目里开的工作会话留下，变成普通会话。",
+    "proposerLacks": "{{name}} 没有这项"
   },
   "targetAccess": {
     "decline": "拒绝",
@@ -478,6 +475,7 @@
   },
   "event": {
     "paused": "你暂停了 <b>{{name}}</b> · {{time}}",
+    "resumed": "你恢复了 <b>{{name}}</b> · {{time}}",
     "lastSyncToday": "最后同步：今天 {{time}}",
     "lastSync": "最后同步：{{time}}"
   },
@@ -987,7 +985,8 @@
       "mention": "被提及",
       "handoff": "{{name}} 交来",
       "handoffAny": "别的 Bot 交来",
-      "routine": "定时任务"
+      "routine": "定时任务",
+      "routineNamed": "定时任务「{{name}}」"
     },
     "space": "{{name}} 的空间",
     "timeout": "审批超时",
@@ -1072,6 +1071,7 @@
       "done": "做完",
       "failed": "没做成",
       "stopped": "已停止",
+      "cancelled": "已取消",
       "expired": "过期"
     },
     "afterPrevious": "等上一件做完"
@@ -1088,11 +1088,13 @@
   },
   "delivery": {
     "title": "改好了：{{summary}}",
+    "titleEmpty": "做完了：{{summary}}",
     "files_one": "{{count}} 个文件",
     "files_other": "{{count}} 个文件",
     "checkCount": "{{name}} {{count}} 个",
     "rule": "按 <b>ROLE.md</b>：{{rule}}",
     "noRule": "你没交代 {{project}} 怎么交付，改动先留在工作树里，没推送",
+    "nothing": "没有改动，没什么要交付",
     "hint": "想以后都一样？跟 {{name}} 说一句，或者写进 ROLE.md。",
     "viewChanges": "看改动",
     "openSession": "打开会话",

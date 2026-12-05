@@ -427,7 +427,7 @@ export interface BotSessionBridge {
   /** Adds Kettu's line for something the user did to the Bot, such as pausing it, to a chat. */
   addBotEvent?(
     sessionId: string,
-    event: { botId: string; botName: string; event: 'paused'; at: number },
+    event: { botId: string; botName: string; event: 'paused' | 'resumed'; at: number },
   ): void | Promise<void>
   /** Re-evaluates idle-release timers for a local session after Bot work state changes. */
   refreshRelease?(sessionId: string): void
@@ -3031,16 +3031,16 @@ export class BotManager {
     if (next.paused && !current.paused) {
       // What came while it was paused before is old news once it is paused again.
       this.pausedCalls.delete(botId)
-      if (next.mainSessionId) {
-        void Promise.resolve(
-          this.deps.sessions.addBotEvent?.(next.mainSessionId, {
-            botId,
-            botName: next.name,
-            event: 'paused',
-            at: next.updatedAt,
-          }),
-        ).catch(() => {})
-      }
+    }
+    if (Boolean(next.paused) !== Boolean(current.paused) && next.mainSessionId) {
+      void Promise.resolve(
+        this.deps.sessions.addBotEvent?.(next.mainSessionId, {
+          botId,
+          botName: next.name,
+          event: next.paused ? 'paused' : 'resumed',
+          at: next.updatedAt,
+        }),
+      ).catch(() => {})
     }
     if (changes.roleMarkdown !== undefined || nextGrants !== null) {
       for (const sessionId of this.openChatSessions(next)) {
@@ -4369,14 +4369,64 @@ export class BotManager {
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const grants = this.getTemporaryGrants(bot.id, params.sessionId)
-    const verdict = resolveAuthorizedTarget(
-      targetPolicy(bot),
+    const verdict = await this.authorizeTarget(
+      bot,
       params.targetHostId,
       params.projectPath,
       allTargets,
       grants,
     )
     return { bot, allTargets, verdict }
+  }
+
+  /**
+   * A path on this computer as its projects hold it, through symlinks such as macOS's `/tmp`.
+   * Another computer's path, or one that does not exist, stays as given.
+   */
+  private async canonicalTarget(targetHostId: string | null, projectPath: string): Promise<string> {
+    const typed = projectPath.trim()
+    if (targetHostId !== null) return typed
+    return canonicalizePath(typed, this.deps.platform, realpath).catch(() => typed)
+  }
+
+  /** The path as typed and, when it differs, as this computer resolves it. */
+  private async targetPaths(targetHostId: string | null, projectPath: string): Promise<string[]> {
+    const typed = projectPath.trim()
+    const canonical = await this.canonicalTarget(targetHostId, typed)
+    return canonical === typed ? [typed] : [canonical, typed]
+  }
+
+  /**
+   * Checks a target through symlinks first, as registered projects are kept, then as typed, as an
+   * older grant may hold it; a refusal names the resolved path.
+   */
+  private async authorizeTarget(
+    bot: Bot,
+    targetHostId: string | null,
+    projectPath: string,
+    allTargets: readonly BotHostTarget[],
+    grants?: readonly BotTemporaryGrant[],
+  ): Promise<AuthorizedBotTargetResult> {
+    const [first, ...rest] = await this.targetPaths(targetHostId, projectPath)
+    const verdict = resolveAuthorizedTarget(
+      targetPolicy(bot),
+      targetHostId,
+      first!,
+      allTargets,
+      grants,
+    )
+    if (verdict.ok) return verdict
+    for (const path of rest) {
+      const typed = resolveAuthorizedTarget(
+        targetPolicy(bot),
+        targetHostId,
+        path,
+        allTargets,
+        grants,
+      )
+      if (typed.ok) return typed
+    }
+    return verdict
   }
 
   /** Prepares the local UI authorization card draft for an unassigned host or project request. */
@@ -4439,11 +4489,15 @@ export class BotManager {
     const cleanReq = params.projectPath?.trim() || null
     let matchedRequested: { path: string; name: string } | null = null
     if (cleanReq) {
-      const wantKey = normalizeBotProjectPath(cleanReq, host.platform)
+      const wantKeys = (await this.targetPaths(host.hostId, cleanReq)).map((p) =>
+        normalizeBotProjectPath(p, host.platform),
+      )
       matchedRequested =
-        host.projects.find(
-          (proj) => normalizeBotProjectPath(proj.path, host.platform) === wantKey,
-        ) ??
+        wantKeys
+          .map((key) =>
+            host.projects.find((proj) => normalizeBotProjectPath(proj.path, host.platform) === key),
+          )
+          .find((proj) => proj !== undefined) ??
         host.projects.find(
           (proj) =>
             proj.name.toLowerCase() === cleanReq.toLowerCase() ||
@@ -4530,8 +4584,12 @@ export class BotManager {
     if (params.projectMode === 'all_projects') {
       unlockedProjects = [...host.projects]
     } else {
+      const wanted = await Promise.all(
+        params.projectPaths.map((p) => this.targetPaths(host.hostId, p)),
+      )
       const wantKeys = new Set(
-        params.projectPaths
+        wanted
+          .flat()
           .map((p) => normalizeBotProjectPath(p, host.platform))
           .filter((k) => k.length > 0),
       )
@@ -5436,8 +5494,9 @@ export class BotManager {
       : sourceWorkRequest
         ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
         : callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null)
-    const botSessionId = await this.ensureMainSession(bot.id, params.text)
     const title = botHandoffTitle(params.title, params.text)
+    // A chat this hand-off opens is named for the job, as its notices are.
+    const botSessionId = await this.ensureMainSession(bot.id, title)
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
         botId: bot.id,
@@ -5752,6 +5811,7 @@ export class BotManager {
       return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before)
     }
     const targetHostId = params.targetHostId ?? null
+    const requestedPaths = await this.targetPaths(targetHostId, params.projectPath)
     const allTargets = await this.discoverAllTargets()
     const freshBot = this.bots.get(bot.id) ?? bot
     const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
@@ -5762,19 +5822,20 @@ export class BotManager {
             {
               hostId: targetHostId,
               projectMode: 'selected_projects' as const,
-              projectPaths: [params.projectPath],
+              projectPaths: requestedPaths,
               level: params.once,
             },
           ]
         : []),
     ]
-    const authorized = this.assertAuthorizedTarget(
+    const authorized = await this.authorizeTarget(
       freshBot,
       targetHostId,
       params.projectPath,
       allTargets,
       temporary,
     )
+    if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
     const isExtraFolder = authorized.source === 'extra_folder'
     const folderAccess: BotFolderAccess | undefined = isExtraFolder
       ? (authorized.folderAccess ?? 'read')
@@ -6705,6 +6766,7 @@ export class BotManager {
       }
     }
     await this.persistRequests()
+    if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
     if (bot) {
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
@@ -7883,7 +7945,7 @@ export class BotManager {
     const chat = botChannelChat(bot, where)
     if (chat?.sessionId && this.deps.sessions.isSessionRunning(chat.sessionId)) {
       await this.deps.sessions.cancelSession?.(chat.sessionId).catch(() => {})
-      return t('bot.channel.reply.stopped')
+      return t('bot.channel.reply.stopped', { name: bot.name })
     }
     if (!where.isDirect) {
       const threadKey = where.threadId ?? `${where.channelKey}:${where.chatId}`
@@ -7898,7 +7960,7 @@ export class BotManager {
       )
       if (active) {
         await this.cancelRequest(active.id)
-        return t('bot.channel.reply.stoppedWork', { title: active.title })
+        return t('bot.channel.reply.stoppedWork', { name: bot.name, title: active.title })
       }
     }
     return t('bot.channel.reply.nothingRunning')
@@ -9579,6 +9641,7 @@ export class BotManager {
     }
     if (request.status === 'cancelled' && prevStatus !== 'cancelled') {
       await this.persistRequests()
+      if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
@@ -9610,6 +9673,7 @@ export class BotManager {
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     if (request.delivery) void this.cleanUpDelivery(request)
+    else if (request.worktree) void this.cleanUpUndelivered(request)
     const latestBot = this.bots.get(request.botId)
     if (
       latestBot &&
@@ -9897,6 +9961,25 @@ export class BotManager {
       if (bot) this.syncDeliveryCard(bot, latest)
       this.emitRequest(latest)
       if (bot) await this.emitBotChanged(bot)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    } finally {
+      this.deliveryCleaning.delete(request.id)
+    }
+  }
+
+  /**
+   * Removes the worktree of ended work that reported no delivery once nothing in it is left to
+   * keep: no commit outside its base and no uncommitted file. One holding a change stays.
+   */
+  private async cleanUpUndelivered(request: BotRequest): Promise<void> {
+    if (!request.sessionId || this.deliveryCleaning.has(request.id)) return
+    this.deliveryCleaning.add(request.id)
+    try {
+      await this.removeWorkWorktree(request, 'merged')
     } catch (error) {
       this.deps.log(
         'warn',

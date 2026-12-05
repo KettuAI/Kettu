@@ -50,6 +50,7 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const act = useBotsStore((s) => s.deliveryAction)
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
+  const empty = delivery.empty === true
   const waits = botDeliveryWaits(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
@@ -83,7 +84,7 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
         </span>
         <div className="ks-botdl__main">
           <div className="ks-botdl__title" dir="auto">
-            {t('delivery.title', { summary: delivery.summary })}
+            {t(empty ? 'delivery.titleEmpty' : 'delivery.title', { summary: delivery.summary })}
           </div>
           <div className="ks-botdl__meta">
             <span className="truncate">{entry.projectName}</span>
@@ -133,7 +134,12 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
         </div>
       )}
       <div className="ks-botdl__route">
-        {delivery.rule !== null ? (
+        {empty ? (
+          <div className="ks-botdl__rule">
+            <Glyph icon={InformationCircleIcon} size={13} />
+            <span className="min-w-0">{t('delivery.nothing')}</span>
+          </div>
+        ) : delivery.rule !== null ? (
           <div className="ks-botdl__rule">
             <Glyph icon={File02Icon} size={13} />
             <span className="min-w-0" dir="auto">
@@ -158,7 +164,20 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
         {delivery.steps.length > 0 && <Steps delivery={delivery} />}
       </div>
       <div className="ks-botdl__acts">
-        {settled ? (
+        {empty ? (
+          <>
+            {delivery.cleanedAt !== undefined && (
+              <span className="ks-botdl__note">{t('delivery.cleaned')}</span>
+            )}
+            <span className="grow" />
+            {entry.sessionId && (
+              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                <Glyph icon={ViewIcon} size={14} />
+                {t('delivery.openSession')}
+              </Button>
+            )}
+          </>
+        ) : settled ? (
           <>
             <span className="ks-botdl__note">
               {merged || discarded ? <Glyph icon={Tick02Icon} size={13} /> : null}

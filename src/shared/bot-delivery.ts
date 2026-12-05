@@ -53,6 +53,8 @@ export interface BotDelivery {
   choice?: BotDeliveryChoice
   /** When Kettu removed its worktree, after a merge or a discard. */
   cleanedAt?: number
+  /** The work left no change in its worktree, so there is nothing to deliver. */
+  empty?: true
   reportedAt: number
 }
 
@@ -144,6 +146,7 @@ export function parseBotDelivery(raw: unknown): BotDelivery | null {
     ...(o.held === true ? { held: true as const } : {}),
     ...(isBotDeliveryChoice(o.choice) ? { choice: o.choice } : {}),
     ...(typeof o.cleanedAt === 'number' ? { cleanedAt: o.cleanedAt } : {}),
+    ...(o.empty === true ? { empty: true as const } : {}),
     reportedAt: o.reportedAt,
   }
 }
@@ -165,6 +168,7 @@ export function orderedSteps(steps: readonly BotDeliveryStep[]): BotDeliveryStep
 export function botDeliveryWaits(delivery: BotDelivery | null | undefined): boolean {
   return (
     !!delivery &&
+    delivery.empty !== true &&
     delivery.rule === null &&
     delivery.choice === undefined &&
     delivery.cleanedAt === undefined

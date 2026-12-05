@@ -1297,6 +1297,8 @@ interface Live {
     from?: FromSession
     device?: FromDevice
     kettu?: true
+    /** The user's own message (typed or from a paired device), so its turn is a user turn. */
+    user?: true
     portId?: string
   } | null
   /** A first message that waits for its worktree's preparation, which sends it. */
@@ -5933,7 +5935,7 @@ export class SessionManager {
   /** Adds Kettu's line for something the user did to a Bot, such as pausing it, to its chat. */
   async addBotEvent(
     sessionId: string,
-    event: { botId: string; botName: string; event: 'paused'; at: number },
+    event: { botId: string; botName: string; event: 'paused' | 'resumed'; at: number },
   ): Promise<void> {
     const record = this.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -6113,6 +6115,7 @@ export class SessionManager {
     added: number | null
     removed: number | null
     files: number | null
+    uncommitted: number | null
   } | null> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
@@ -6121,7 +6124,7 @@ export class SessionManager {
     const cwd = worktree.cwd ?? worktree.path
     let base = worktree.base
     if (!git || (worktree.repositories && worktree.repositories.length > 0)) {
-      return { base, added: null, removed: null, files: null }
+      return { base, added: null, removed: null, files: null, uncommitted: null }
     }
     try {
       const status = await git.status(cwd)
@@ -6134,13 +6137,20 @@ export class SessionManager {
         added += file.insertions ?? 0
         removed += file.deletions ?? 0
       }
-      return { base, added, removed, files: context.files.length }
+      const { staged, unstaged, untracked, conflicted } = status.changes
+      return {
+        base,
+        added,
+        removed,
+        files: context.files.length,
+        uncommitted: status.stale ? null : staged + unstaged + untracked + conflicted,
+      }
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
         `Could not read the change of ${sessionId}: ${(error as Error).message}`,
       )
-      return { base, added: null, removed: null, files: null }
+      return { base, added: null, removed: null, files: null, uncommitted: null }
     }
   }
 
@@ -10148,6 +10158,10 @@ export class SessionManager {
         prompt,
         device: params.device,
         language: params.language,
+        user:
+          params.from === undefined &&
+          params.startedBy === undefined &&
+          params.remoteStartedBy === undefined,
         ...(preparedCandidate.explicit ? {} : { options: params.options }),
       })
       if (adopted) return adopted
@@ -10290,6 +10304,11 @@ export class SessionManager {
         ),
         ...(from ? { from } : {}),
         ...(params.device ? { device: params.device } : {}),
+        ...(from === undefined &&
+        params.startedBy === undefined &&
+        params.remoteStartedBy === undefined
+          ? { user: true as const }
+          : {}),
         ...(portId === undefined ? {} : { portId }),
       }
       if (commandTools && commandRun) this.noteCommandTools(live, commandRun.name, commandTools)
@@ -11172,6 +11191,8 @@ export class SessionManager {
     prompt: UserContent[] | undefined
     device?: FromDevice
     language?: string
+    /** The prompt is the user's own message, not another session's or a plugin's. */
+    user: boolean
     options?: Record<string, string | boolean>
   }): Promise<SessionSummary | null> {
     const asked = this.live.get(params.preparedId)
@@ -11294,6 +11315,7 @@ export class SessionManager {
           content: prompt,
           entryId,
           ...(params.device ? { device: params.device } : {}),
+          ...(params.user ? { user: true as const } : {}),
           portId,
         }
       } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
@@ -11315,6 +11337,7 @@ export class SessionManager {
           held: true,
         })
         if (!notice) {
+          this.markFirstTurn(live, params.user)
           this.startTurn(live, prompt, now, entryId, portId)
         } else {
           this.emit(live, [
@@ -11343,6 +11366,7 @@ export class SessionManager {
           this.persist(live)
         }
       } else {
+        this.markFirstTurn(live, params.user)
         this.startTurn(live, prompt, now, entryId, portId)
       }
     }
@@ -11499,7 +11523,7 @@ export class SessionManager {
       this.touch(live.id)
       const first = live.first
       live.first = null
-      if (first) this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
+      if (first) this.startFirst(live, first)
       return
     }
     // Scoped sessions (routines and Bot work sessions) start in their asking mode before anything is sent.
@@ -11549,7 +11573,7 @@ export class SessionManager {
       held: true,
     })
     if (!notice) {
-      this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
+      this.startFirst(live, first)
       return
     }
     this.emit(live, [
@@ -14869,6 +14893,17 @@ export class SessionManager {
         },
       },
     ])
+  }
+
+  /** A new session's first turn is a user turn when it is the user's own message, as a send is. */
+  private markFirstTurn(live: Live, user: boolean): void {
+    live.userTurn = user
+    if (user) this.deps.onUserPrompt?.(live.id)
+  }
+
+  private startFirst(live: Live, first: NonNullable<Live['first']>): void {
+    this.markFirstTurn(live, first.user === true)
+    this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
   }
 
   /** Sends a prompt; `kettu` when Kettu sends it itself, as a step's reminder. */
@@ -24386,7 +24421,7 @@ export class SessionManager {
       const first = live.heldFirst
       live.heldFirst = null
       if (first && canSend(live.thread.session.status)) {
-        this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
+        this.startFirst(live, first)
       } else {
         this.drainQueue(live)
       }
