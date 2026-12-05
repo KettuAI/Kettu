@@ -32,12 +32,15 @@ import {
 } from '@renderer/features/marketplace/mcp-tool-changes'
 import type { LastRequest } from '@shared/model-requests'
 import {
+  authoritativeExpiry,
   cacheHitOf,
   knownExpiry,
+  turnCacheHitOf,
   type CacheExpiry,
   type CacheHit,
   type CachePhase,
   type KnownExpiry,
+  type TurnCacheTotals,
 } from '@shared/prompt-cache'
 import type { AgentId, SessionUsage } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
@@ -177,19 +180,23 @@ export function Ring({
 }
 
 /**
- * The prompt cache on the composer's tray: shows the latest request's cache hit rate alongside
- * the TTL countdown (or expired state) whenever the cache lifetime is known, or whichever of the
- * two is available. Clicking opens the matching breakdown popover.
+ * The prompt cache on the composer's tray: shows cumulative turn cache hit rate (falling back to
+ * the latest request) alongside an authoritative TTL countdown when the agent reports one. Estimated
+ * provider retention minimums stay inside the popover instead of putting a misleading stopwatch on
+ * the tray. Clicking opens its dedicated prompt cache popover.
  */
 export function CacheButton({
   cache,
   lastRequest,
+  turnCache,
   running,
   used,
 }: {
   cache: CacheExpiry | null
-  /** Latest main-thread request, used for real hit rate alongside or without a TTL countdown. */
+  /** Latest main-thread request, used as fallback and single-step comparison inside the popover. */
   lastRequest?: LastRequest | null
+  /** Cumulative prompt cache totals across requests in the current or latest turn. */
+  turnCache?: TurnCacheTotals | null
   /** A turn runs, which keeps the cache in use, so the time is not a warning yet. */
   running: boolean
   /** The context the next message reads again once the cache has expired. */
@@ -197,23 +204,30 @@ export function CacheButton({
 }) {
   const { t } = useTranslation('composer')
   const timed = knownExpiry(cache)
-  const phase = useCachePhase(timed)
-  const time = useCacheLeft(timed?.expiresAt ?? null, cacheCountdown, true)
-  const hit = cacheHitOf(lastRequest)
-  if (timed && phase) {
+  const authoritative = authoritativeExpiry(cache)
+  const trayTimed = authoritative ?? (!lastRequest && !turnCache ? timed : null)
+  const phase = useCachePhase(trayTimed)
+  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, true)
+  const turnHit = turnCacheHitOf(turnCache)
+  const lastHit = cacheHitOf(lastRequest)
+  const hit = turnHit ?? lastHit
+  const isTurnAggregate = turnHit !== null && turnHit.requests > 1
+  const singleStepHit = isTurnAggregate ? lastHit : null
+
+  if (trayTimed && phase) {
     const expired = phase === 'expired'
     const warn = phase === 'ending' && !running
     const ttlState = expired ? 'expired' : warn ? 'warn' : 'ok'
-    const countdownText = timed.estimate ? t('usage.cache.aboutShort', { time }) : (time ?? '')
+    const countdownText = trayTimed.estimate ? t('usage.cache.aboutShort', { time }) : (time ?? '')
     const accessibleStatus = expired
-      ? t(timed.estimate ? 'usage.cache.likelyExpired' : 'usage.cache.expired')
-      : timed.estimate
+      ? t(trayTimed.estimate ? 'usage.cache.likelyExpired' : 'usage.cache.expired')
+      : trayTimed.estimate
         ? t('usage.cache.about', { time })
         : (time ?? '')
 
     if (hit) {
       const percent = Math.round(hit.share * 100)
-      const ttlLabel = expired ? t('usage.cache.expired') : countdownText
+      const ttlLabel = expired ? t('usage.cache.expiredShort') : countdownText
       return (
         <Popover>
           <PopoverTrigger
@@ -232,33 +246,34 @@ export function CacheButton({
               />
             }
           >
-            <span className="tabular kettu-tray-cache__hit">
-              <Trans
-                t={t}
-                i18nKey="usage.cache.hitShort"
-                values={{ percent }}
-                components={{ word: <span className="kettu-tray-meter__word" /> }}
-              />
-            </span>
+            <Glyph icon={Database02Icon} size={13} className="kettu-tray-cache__db" />
+            <span className="tabular kettu-tray-cache__hit">{`${percent}%`}</span>
             <span aria-hidden className="kettu-tray-cache__sep">
               ·
             </span>
             <span className="kettu-tray-cache__ttl" data-state={ttlState}>
               {!expired && (
-                <Glyph icon={Timer02Icon} size={13} className="kettu-tray-cache__icon" />
+                <Glyph icon={Timer02Icon} size={12} className="kettu-tray-cache__icon" />
               )}
               <span className="tabular kettu-tray-cache__label">{ttlLabel}</span>
             </span>
           </PopoverTrigger>
           <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
-            <CachePart cache={timed} phase={phase} used={used} hit={hit} />
+            <CachePart
+              cache={trayTimed}
+              phase={phase}
+              used={used}
+              hit={hit}
+              lastHit={singleStepHit}
+              turnRequests={turnHit?.requests ?? 1}
+            />
           </PopoverContent>
         </Popover>
       )
     }
 
     const ttlLabel = expired
-      ? t(timed.estimate ? 'usage.cache.likelyExpired' : 'usage.cache.expired')
+      ? t(trayTimed.estimate ? 'usage.cache.likelyExpired' : 'usage.cache.expired')
       : countdownText
     return (
       <Popover>
@@ -275,12 +290,19 @@ export function CacheButton({
           }
         >
           <span className="kettu-tray-cache__ttl" data-state={ttlState}>
-            <Glyph icon={Timer02Icon} size={14} className="kettu-tray-cache__icon" />
+            <Glyph icon={Timer02Icon} size={13} className="kettu-tray-cache__icon" />
             <span className="tabular kettu-tray-cache__label">{ttlLabel}</span>
           </span>
         </PopoverTrigger>
         <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
-          <CachePart cache={timed} phase={phase} used={used} hit={null} />
+          <CachePart
+            cache={trayTimed}
+            phase={phase}
+            used={used}
+            hit={null}
+            lastHit={null}
+            turnRequests={1}
+          />
         </PopoverContent>
       </Popover>
     )
@@ -298,18 +320,16 @@ export function CacheButton({
           />
         }
       >
-        <Glyph icon={Database02Icon} size={14} className="kettu-tray-cache__icon" />
-        <span className="tabular kettu-tray-cache__hit kettu-tray-cache__label">
-          <Trans
-            t={t}
-            i18nKey="usage.cache.hitShort"
-            values={{ percent }}
-            components={{ word: <span className="kettu-tray-meter__word" /> }}
-          />
-        </span>
+        <Glyph icon={Database02Icon} size={13} className="kettu-tray-cache__db" />
+        <span className="tabular kettu-tray-cache__hit kettu-tray-cache__label">{`${percent}%`}</span>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
-        <CacheHitPart hit={hit} />
+        <CacheHitPart
+          hit={hit}
+          lastHit={singleStepHit}
+          turnRequests={turnHit?.requests ?? 1}
+          estimate={timed}
+        />
       </PopoverContent>
     </Popover>
   )
@@ -332,16 +352,33 @@ function CacheArc({ share }: { share: number }) {
   )
 }
 
-function CacheHitRows({ hit, showPercent = false }: { hit: CacheHit; showPercent?: boolean }) {
+function CacheHitRows({
+  hit,
+  lastHit = null,
+  turnRequests = 1,
+  showPercent = false,
+}: {
+  hit: CacheHit
+  lastHit?: CacheHit | null
+  turnRequests?: number
+  showPercent?: boolean
+}) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
   const percent = Math.round(hit.share * 100)
+  const lastPercent = lastHit ? Math.round(lastHit.share * 100) : null
   return (
     <dl className="kettu-cache__rows tabular">
       {showPercent && (
         <>
-          <dt>{t('usage.cache.lastHit')}</dt>
+          <dt>{t(turnRequests > 1 ? 'usage.cache.turnHit' : 'usage.cache.lastHit')}</dt>
           <dd>{`${percent}%`}</dd>
+        </>
+      )}
+      {lastPercent !== null && (
+        <>
+          <dt>{t('usage.cache.lastStepHit')}</dt>
+          <dd>{`${lastPercent}%`}</dd>
         </>
       )}
       <dt>{t('usage.context.cacheRead')}</dt>
@@ -364,11 +401,15 @@ function CachePart({
   phase,
   used,
   hit,
+  lastHit,
+  turnRequests,
 }: {
   cache: KnownExpiry
   phase: CachePhase
   used: number
   hit: CacheHit | null
+  lastHit: CacheHit | null
+  turnRequests: number
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
@@ -394,7 +435,9 @@ function CachePart({
           />
         )}
       </span>
-      {hit && <CacheHitRows hit={hit} showPercent />}
+      {hit && (
+        <CacheHitRows hit={hit} lastHit={lastHit} turnRequests={turnRequests} showPercent />
+      )}
       <span className="kettu-cache__note">
         {expired
           ? t(cache.estimate ? 'usage.cache.ifExpired' : 'usage.cache.costExpired', {
@@ -421,11 +464,28 @@ function CachePart({
   )
 }
 
-/** Real cache hit rate and token breakdown from the latest request when no fixed TTL exists. */
-function CacheHitPart({ hit }: { hit: CacheHit }) {
+/** Real cache hit rate and token breakdown when no authoritative countdown is shown on the tray. */
+function CacheHitPart({
+  hit,
+  lastHit,
+  turnRequests,
+  estimate,
+}: {
+  hit: CacheHit
+  lastHit: CacheHit | null
+  turnRequests: number
+  /** Documented provider minimum retention, shown inside the popover without a tray stopwatch. */
+  estimate: KnownExpiry | null
+}) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
   const percent = Math.round(hit.share * 100)
+  const estimateHours = estimate ? estimate.ttl % HOUR === 0 : false
+  const estimateCount = estimate
+    ? estimateHours
+      ? estimate.ttl / HOUR
+      : Math.round(estimate.ttl / MINUTE)
+    : 0
   return (
     <div className="kettu-cache">
       <CacheArc share={hit.share} />
@@ -433,20 +493,32 @@ function CacheHitPart({ hit }: { hit: CacheHit }) {
       <span className="kettu-cache__line tabular">
         <Trans
           t={t}
-          i18nKey="usage.cache.hitLine"
+          i18nKey={turnRequests > 1 ? 'usage.cache.turnHitLine' : 'usage.cache.hitLine'}
           values={{
             percent,
             cached: tokens(hit.cacheRead, tokenUnit),
             total: tokens(hit.totalInput, tokenUnit),
+            count: turnRequests,
           }}
           components={{ hit: <b /> }}
         />
       </span>
-      <CacheHitRows hit={hit} />
-      <span className="kettu-cache__note">{t('usage.cache.dynamicNote')}</span>
+      <CacheHitRows hit={hit} lastHit={lastHit} turnRequests={turnRequests} />
+      <span className="kettu-cache__note">
+        {t(estimate ? 'usage.cache.estimateNote' : 'usage.cache.dynamicNote')}
+      </span>
       <span className="kettu-cache__foot tabular">
         <span>{t('usage.cache.lastRequest', { time: clockTime(hit.at) })}</span>
-        <span>{t('usage.cache.dynamicLifetime')}</span>
+        <span>
+          {estimate
+            ? t(
+                estimateHours
+                  ? 'usage.cache.estimateLastsHours'
+                  : 'usage.cache.estimateLastsMinutes',
+                { count: estimateCount },
+              )
+            : t('usage.cache.dynamicLifetime')}
+        </span>
       </span>
     </div>
   )
@@ -586,12 +658,7 @@ export function ContextButton({
               <MeterRing share={share} level={METER[tone]} />
               <span className="tabular kettu-tray-meter__percent">
                 {!pending && read?.error && '≈'}
-                <Trans
-                  t={t}
-                  i18nKey={pending ? 'usage.contextPendingShort' : 'usage.contextShort'}
-                  values={{ percent }}
-                  components={{ word: <span className="kettu-tray-meter__word" /> }}
-                />
+                {pending ? '—' : `${percent}%`}
               </span>
             </>
           )}

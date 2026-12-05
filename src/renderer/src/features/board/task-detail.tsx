@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy01Icon, Message01Icon, StopIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowExpand01Icon,
+  ArrowUpRight01Icon,
+  Copy01Icon,
+  Message01Icon,
+  StopIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { backgroundTaskStopCapability, type BackgroundTaskView } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
@@ -8,16 +15,31 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import type { TaskOutput } from './use-task-output'
 
+/** 超过该长度或多行的命令默认折叠为 2 行，将可视区重心留给实时输出预览。 */
+const LONG_COMMAND_CHARS = 72
+
+function countLines(text: string): number {
+  if (!text) return 0
+  const trimmed = text.endsWith('\n') ? text.slice(0, -1) : text
+  if (!trimmed) return 0
+  let count = 1
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed.charCodeAt(i) === 10) count++
+  }
+  return count
+}
+
 /**
- * 原地展开的后台任务详情面板：
- * - 支持实时输出的任务展示命令（按需）+ 尾部输出 + 停止与复制按钮；
- * - 无实时输出的任务（如进程树托管命令、定时任务或协议受限任务）同样展示完整命令、停止路径说明与操作按钮。
+ * 原地展开的后台任务详情面板（Layer 1）：
+ * - 支持实时输出的任务展示精简可展开命令 + 可点击实时输出预览盒（点击直达居中完整日志弹窗）+ 操作按钮；
+ * - 无实时输出的任务（如定时任务或协议受限任务）展示完整命令、停止路径说明，并同样支持点进弹窗查看元信息。
  */
 export function TaskDetail({
   task,
   output,
   command = false,
   onStop,
+  onOpenLogs,
   stopping = false,
   requested = false,
 }: {
@@ -25,6 +47,7 @@ export function TaskDetail({
   output: TaskOutput | null
   command?: boolean
   onStop?: () => void
+  onOpenLogs?: () => void
   stopping?: boolean
   requested?: boolean
 }) {
@@ -35,10 +58,13 @@ export function TaskDetail({
   // 用户未向上滚离底部时保持自动跟随最新输出。
   const atEnd = useRef(true)
   const [copied, setCopied] = useState(false)
+  const [cmdExpanded, setCmdExpanded] = useState(false)
   const text = output?.text ?? null
   const commandText = task.command ?? task.title
-  const copySource = output ? text : commandText
-  const showCommand = command || !output
+  const copySource = output && text ? text : commandText
+  const showCommand = command || !output || Boolean(task.command)
+  const isLongCommand = commandText.length > LONG_COMMAND_CHARS || commandText.includes('\n')
+  const shouldClampCommand = Boolean(output) && isLongCommand && !cmdExpanded
 
   useEffect(() => {
     const element = pre.current
@@ -50,9 +76,6 @@ export function TaskDetail({
     return () => clearTimeout(timer)
   }, [copied])
 
-  const notes = [output?.truncated && t('detail.truncated'), live && t('detail.refreshed')].filter(
-    Boolean,
-  )
   const commandLabel =
     task.schedule?.mode === 'timer'
       ? 'detail.timer'
@@ -75,22 +98,75 @@ export function TaskDetail({
 
   const canStopAction = live && onStop !== undefined && capability !== 'none'
   const isAskAgent = capability === 'ask_agent'
+  const lineCount = text ? countLines(text) : 0
+
+  const handleOpenPreviewBox = () => {
+    if (!onOpenLogs) return
+    // 用户在预览框内拖拽划词复制时，不误触打开弹窗。
+    const selection = window.getSelection()?.toString()
+    if (selection && selection.length > 0) return
+    onOpenLogs()
+  }
 
   return (
     <div className="kb-detail" data-selectable="">
       {showCommand && (
-        <>
-          <span className="kb-detail__label">{t(commandLabel)}</span>
-          <pre className="kb-detail__command">{commandText}</pre>
-        </>
+        <div className="kb-detail-cmd">
+          <div className="kb-detail__head">
+            <span className="kb-detail__label">{t(commandLabel)}</span>
+            {output && isLongCommand && (
+              <button
+                type="button"
+                className="kb-detail__toggle"
+                onClick={() => setCmdExpanded((prev) => !prev)}
+              >
+                {t(cmdExpanded ? 'actions.collapseCommand' : 'actions.expandCommand')}
+              </button>
+            )}
+          </div>
+          <pre
+            className={
+              shouldClampCommand
+                ? 'kb-detail__command kb-detail__command--clamped'
+                : 'kb-detail__command'
+            }
+          >
+            {commandText}
+          </pre>
+        </div>
       )}
       {output && (
-        <>
-          <span className="kb-detail__label">{t('detail.output')}</span>
+        <div
+          className={onOpenLogs ? 'kb-log-box kb-log-box--clickable' : 'kb-log-box'}
+          role={onOpenLogs ? 'button' : undefined}
+          tabIndex={onOpenLogs ? 0 : undefined}
+          aria-label={onOpenLogs ? t('actions.fullLog') : undefined}
+          onClick={handleOpenPreviewBox}
+          onKeyDown={(event) => {
+            if (!onOpenLogs) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onOpenLogs()
+            }
+          }}
+        >
+          <div className="kb-log-box__bar">
+            <span className="kb-log-box__live">
+              {live && <TurnDots phase="working" className="kb-log-dots" />}
+              <span>{t('detail.output')}</span>
+              {live && <span className="kb-log-box__interval">· {t('detail.liveInterval')}</span>}
+            </span>
+            {onOpenLogs && (
+              <span className="kb-log-box__expand">
+                <span>{t('actions.expandLog')}</span>
+                <PaneIcon icon={ArrowUpRight01Icon} size={11} />
+              </span>
+            )}
+          </div>
           {text ? (
             <pre
               ref={pre}
-              className="kb-detail__output"
+              className="kb-log-box__pre"
               onScroll={(event) => {
                 const { scrollTop, clientHeight, scrollHeight } = event.currentTarget
                 atEnd.current = scrollHeight - scrollTop - clientHeight < 8
@@ -99,19 +175,44 @@ export function TaskDetail({
               <Printed text={text.replace(/\n$/, '')} />
             </pre>
           ) : (
-            text === '' && <p className="kb-detail__none">{t('detail.noOutput')}</p>
+            <p className="kb-log-box__empty">
+              {text === ''
+                ? t('detail.noOutput')
+                : live
+                  ? t('detail.refreshed')
+                  : t('detail.noOutput')}
+            </p>
           )}
           {output.error && (
-            <p role="alert" className="kb-detail__error">
+            <p role="alert" className="kb-log-box__error">
               {t('detail.readFailed', { error: output.error })}
             </p>
           )}
-          {notes.length > 0 && <p className="kb-detail__note">{notes.join(' ')}</p>}
-        </>
+          <div className="kb-log-box__foot tabular">
+            <span>
+              {lineCount > 0
+                ? output.truncated
+                  ? `${t('detail.linesCount', { count: lineCount })} · ${t('detail.truncated')}`
+                  : t('detail.linesCount', { count: lineCount })
+                : live
+                  ? t('detail.refreshed')
+                  : t('detail.noOutput')}
+            </span>
+            {live && capability === 'process_tree' && (
+              <span>{t('detail.stopViaProcessTreeShort')}</span>
+            )}
+          </div>
+        </div>
       )}
       {capabilityNote && <p className="kb-detail__note">{capabilityNote}</p>}
-      {(canStopAction || Boolean(copySource)) && (
+      {(onOpenLogs !== undefined || canStopAction || Boolean(copySource)) && (
         <div className="kb-detail__acts">
+          {onOpenLogs && (
+            <Button variant="default" size="xs" onClick={onOpenLogs}>
+              <PaneIcon icon={ArrowExpand01Icon} size={12} />
+              {t('actions.fullLog')}
+            </Button>
+          )}
           {canStopAction && (
             <Button
               variant={isAskAgent ? 'outline' : 'destructive-tint'}
@@ -140,7 +241,7 @@ export function TaskDetail({
             }}
           >
             <PaneIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />
-            {t(copied ? 'actions.copied' : output ? 'actions.copy' : 'actions.copyCommand')}
+            {t(copied ? 'actions.copied' : output && text ? 'actions.copy' : 'actions.copyCommand')}
           </Button>
         </div>
       )}

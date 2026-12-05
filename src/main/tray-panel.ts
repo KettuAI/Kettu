@@ -12,6 +12,7 @@ import {
   type TraySwitch,
   type TraySwitchAction,
   type TrayTarget,
+  type TrayWidgetItem,
 } from '@shared/tray'
 import { limitBroadcasts, sendCommand } from './events'
 import { createLogger } from './log'
@@ -69,10 +70,13 @@ const PAGE_COMMANDS = {
   marketplace: 'open-marketplace',
 } as const
 
-const SETTING_ROWS = {
+const SETTING_ROWS: Record<TraySwitch, { section: string; row: string }> = {
   remote: { section: 'remote', row: 'remote' },
   island: { section: 'notifications', row: 'island' },
-} as const
+  sound: { section: 'notifications', row: 'sound' },
+  'prevent-sleep': { section: 'remote', row: 'prevent-sleep' },
+  theme: { section: 'appearance', row: 'theme' },
+}
 
 /** Brings the main window forward at `target`. */
 export function openTrayTarget(target: OpenTarget): void {
@@ -102,8 +106,10 @@ export interface TrayPanelDeps {
   /** Brings the main window forward at `target`. */
   open(target: TrayTarget): void
   quit(): void
-  /** A switch's round button: turns it on or off, or starts it again after it failed. */
+  /** A switch tile's click: turns it on or off, retries after failure, or cycles modes. */
   toggle(which: TraySwitch, action: TraySwitchAction): void
+  /** Saves the panel's customized widget list to settings. */
+  saveWidgets?(widgets: TrayWidgetItem[]): void
   /** The panel hid or its window closed: what main follows for it stops until it shows again. */
   onHidden?(): void
 }
@@ -170,6 +176,10 @@ export class TrayPanel {
 
   switchTile(which: TraySwitch, action: TraySwitchAction): void {
     this.deps.toggle(which, action)
+  }
+
+  saveWidgets(widgets: TrayWidgetItem[]): void {
+    this.deps.saveWidgets?.(widgets)
   }
 
   /** Of the accounts the page finds old, those it may read now; see `LimitReads`. */

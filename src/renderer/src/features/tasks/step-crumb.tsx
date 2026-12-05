@@ -59,7 +59,7 @@ export function TaskCrumbLink({ task }: { task: TaskSummary }) {
           }
         >
           <TaskRing task={task} size={15} />
-          <span className="max-w-40 truncate">{task.title}</span>
+          <span className="ks-crumb__label max-w-40 truncate">{task.title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
@@ -77,8 +77,11 @@ export function StepRoundBadge({ summary }: { summary: SessionSummary }) {
   const round = sessionRound(view, summary.id)
   if (!round || round.n < 2) return null
   return (
-    <span className="h-5 shrink-0 rounded-md bg-(--shell-chip) px-1.5 text-[11.5px] leading-5 text-(--shell-muted)">
-      {t('round', { n: round.n })}
+    <span className="ks-round-badge h-5 shrink-0 rounded-md bg-(--shell-chip) px-1.5 text-[11.5px] leading-5 text-(--shell-muted)">
+      <span className="ks-round-badge__full">{t('round', { n: round.n })}</span>
+      <span aria-hidden className="ks-round-badge__short tabular">
+        R{round.n}
+      </span>
     </span>
   )
 }

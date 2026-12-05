@@ -18,16 +18,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
-import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { hostOfSession } from '@renderer/stores/sessions'
 import {
-  branchSwitchBlockReason,
   fetchSessionBranches,
   formatBranchTime,
-  supportsNativeBranches,
   switchSessionBranch,
   type BranchSwitchBlockReason,
 } from './branch-navigator-model'
+import { useBranchNavigatorState, type BranchNavigatorState } from './session-header-hooks'
 
 /** Max visual nesting depth for indentation inside the branch list. */
 const MAX_INDENT_DEPTH = 4
@@ -58,49 +55,21 @@ export function BranchNavigator({
   summary,
   session,
   archived,
+  state: providedState,
 }: {
   summary: SessionSummary
   session: SessionView | undefined
   archived: boolean
+  state?: BranchNavigatorState
 }) {
   const { t } = useTranslation('session')
-  const hostId = hostOfSession(summary)
-  const agent = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
-  const supported = supportsNativeBranches(agent, summary)
+  const ownState = useBranchNavigatorState(summary, session, archived, providedState === undefined)
+  const branchState = providedState ?? ownState
   const [open, setOpen] = useState(false)
-  const [cached, setCached] = useState<{
-    sessionId: string
-    data: SessionBranchesResult
-  } | null>(null)
 
-  const blocked = branchSwitchBlockReason(session, summary, archived)
-  const acpSessionId = session?.acpSessionId ?? null
-  const status = session?.status ?? summary.status
-  const refreshKey = `${summary.id}:${summary.updatedAt}:${acpSessionId ?? ''}:${status}`
+  if (!branchState.supported) return null
 
-  // Keep the header chip count fresh as turns complete, without polling while idle.
-  useEffect(() => {
-    if (!supported) return
-    if (status === 'starting') return
-    let cancelled = false
-    void fetchSessionBranches(summary)
-      .then((data) => {
-        if (!cancelled) setCached({ sessionId: summary.id, data })
-      })
-      .catch(() => {
-        // Opening the popover surfaces load errors cleanly; background count stays quiet.
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `refreshKey` tracks the relevant session changes
-  }, [supported, refreshKey])
-
-  if (!supported) return null
-
-  const data = cached?.sessionId === summary.id ? cached.data : null
-  const branchCount = data?.branchCount ?? 0
-  const hasBranches = data?.hasBranches === true
+  const { data, branchCount, hasBranches, blocked, setData } = branchState
   const tooltipText =
     blocked !== null
       ? blockedMessage(t, blocked)
@@ -124,11 +93,18 @@ export function BranchNavigator({
                 >
                   <Icon icon={GitBranchIcon} size={13} />
                   {hasBranches && (
-                    <span className="ks-chip__text tabular">
-                      {t('branches.triggerCount', { count: branchCount })}
-                    </span>
+                    <>
+                      <span className="ks-chip__text ks-chip__full tabular">
+                        {t('branches.triggerCount', { count: branchCount })}
+                      </span>
+                      <span aria-hidden className="ks-chip__num ks-chip__short tabular">
+                        {branchCount}
+                      </span>
+                    </>
                   )}
-                  <Icon icon={ArrowDown01Icon} size={12} />
+                  <span aria-hidden className="ks-chip__chev">
+                    <Icon icon={ArrowDown01Icon} size={12} />
+                  </span>
                 </button>
               }
             />
@@ -146,7 +122,7 @@ export function BranchNavigator({
             summary={summary}
             initialData={data}
             blocked={blocked}
-            onUpdated={(next) => setCached({ sessionId: summary.id, data: next })}
+            onUpdated={setData}
             onClose={() => setOpen(false)}
           />
         )}

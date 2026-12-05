@@ -6,13 +6,15 @@
     "title": "Remote access",
     "off": "Off",
     "starting": "Starting…",
-    "devices_one": "On · {{count}} device",
-    "devices_other": "On · {{count}} devices",
+    "online_one": "On · {{count}} online",
+    "online_other": "On · {{count}} online",
+    "devices_one": "{{count}} device",
+    "devices_other": "{{count}} devices",
     "noDevices": "On · no devices",
     "connecting": "Connecting…",
     "relayFailed": "Relay unreachable",
     "conflict": "Identity in use",
-    "failed": "Couldn’t start",
+    "failed": "Failed · Retry",
     "hint": {
       "off": "Remote access is off. Turn it on to reach this computer from your phone or another computer.",
       "starting": "Starting remote access…",
@@ -23,7 +25,7 @@
       "connecting": "Connecting to the Kettu relay…",
       "relayFailed": "Cannot reach the Kettu relay. Devices on your own network can still connect directly. Kettu keeps trying.",
       "conflict": "Another copy of Kettu signs in to the relay as this computer, as one started from a copied data folder. Quit it, then retry.",
-      "failed": "Remote access could not start: the system could not unlock this computer’s key. Click the button to try again."
+      "failed": "Remote access could not start: the system could not unlock this computer’s key. Click to try again."
     },
     "turnOn": "Turn remote access on",
     "turnOff": "Turn remote access off",
@@ -45,18 +47,77 @@
     "retry": "Start the Dynamic Island again",
     "openSettings": "Open Dynamic Island settings"
   },
+  "sound": {
+    "title": "Sound",
+    "short": "Sound",
+    "on": "On",
+    "muted": "Muted"
+  },
+  "awake": {
+    "title": "Keep awake",
+    "mode": {
+      "off": "Off",
+      "ac": "On AC",
+      "always": "Always"
+    },
+    "short": {
+      "off": "Awake",
+      "ac": "AC",
+      "always": "Always"
+    }
+  },
+  "theme": {
+    "title": "Appearance",
+    "mode": {
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark"
+    },
+    "short": {
+      "system": "Auto",
+      "light": "Light",
+      "dark": "Dark"
+    }
+  },
   "pages": {
     "label": "Pages",
     "usage": "Usage",
     "routines": "Routines",
     "artifacts": "Artifacts",
-    "marketplace": "Marketplace"
+    "marketplace": "Market"
   },
   "routineSignal": {
     "waiting_one": "Routines, {{count}} waits for you",
     "waiting_other": "Routines, {{count}} wait for you",
     "failed": "Routines, a run failed",
     "unread": "Routines, new results"
+  },
+  "routines": {
+    "waiting_one": "{{count}} waiting",
+    "waiting_other": "{{count}} waiting",
+    "running": "Running",
+    "failed_one": "{{count}} failed",
+    "failed_other": "{{count}} failed",
+    "active_one": "{{count}} active",
+    "active_other": "{{count}} active",
+    "next": "Next {{time}}",
+    "noneScheduled": "No schedule"
+  },
+  "usage": {
+    "title": "Usage",
+    "today": "Today",
+    "week": "7d",
+    "scanning": "Scanning logs…",
+    "tokensToday": "tokens · Today",
+    "tokensOnly": "tokens",
+    "unpricedHint": "Unpriced local or custom models",
+    "turns_one": "{{count}} turn",
+    "turns_other": "{{count}} turns",
+    "cachePct": "{{percent}}% cache",
+    "emptyTitle": "No usage recorded today",
+    "emptyWeekTitle": "No usage in the last 7 days",
+    "emptySub": "Start a session or import local agent logs",
+    "open": "Open"
   },
   "limits": {
     "title": "Plan limits",
@@ -69,7 +130,81 @@
     "in": "in {{duration}}",
     "more": "{{count}} more accounts",
     "seeUsage": "See Usage",
-    "openUsage": "Click to open Usage"
+    "openUsage": "Click to open Usage",
+    "emptyTitle": "No plan limits yet",
+    "emptySub": "Sign in to an agent to see plan windows"
+  },
+  "widgets": {
+    "newSessionShort": "New",
+    "remoteShort": "Remote",
+    "islandShort": "Island",
+    "retryShort": "Retry",
+    "sizeBars": "Bars",
+    "openSetting": "Open {{name}} settings"
+  },
+  "catalog": {
+    "new-session": {
+      "name": "New session",
+      "desc": "Start a new session (⌘N)"
+    },
+    "open-kettu": {
+      "name": "Open Kettu",
+      "desc": "Bring the main window forward (⌘O)"
+    },
+    "pages": {
+      "name": "Quick pages",
+      "desc": "Usage, Routines, Artifacts & Market"
+    },
+    "remote": {
+      "name": "Remote access",
+      "desc": "Toggle remote access & online count"
+    },
+    "island": {
+      "name": "Dynamic Island",
+      "desc": "Toggle macOS notch notifications"
+    },
+    "sound": {
+      "name": "Sound",
+      "desc": "Mute or unmute notification sounds"
+    },
+    "prevent-sleep": {
+      "name": "Keep awake",
+      "desc": "Prevent idle sleep (Off / AC / Always)"
+    },
+    "theme": {
+      "name": "Appearance",
+      "desc": "Cycle System, Light and Dark"
+    },
+    "usage": {
+      "name": "Usage",
+      "desc": "Spend, activity bars & agent breakdown"
+    },
+    "limits": {
+      "name": "Plan limits",
+      "desc": "Account windows as rings, bars or strip"
+    },
+    "routines": {
+      "name": "Routines",
+      "desc": "Running state, approvals & next run"
+    }
+  },
+  "edit": {
+    "button": "Edit",
+    "add": "Add",
+    "close": "Close",
+    "reset": "Reset",
+    "done": "Done",
+    "remove": "Remove widget",
+    "resize": "Resize to {{size}}",
+    "presets": "Presets",
+    "preset": {
+      "balanced": "Balanced",
+      "compact": "Compact",
+      "power": "Power"
+    },
+    "allPlaced": "All widgets are on your panel",
+    "emptyGrid": "Click + Add below to place widgets",
+    "addWidget": "Add {{name}}"
   },
   "window": {
     "five_hour": "5-hour",
@@ -105,5 +240,6 @@
     "restart": "Restart"
   },
   "settings": "Settings…",
-  "quit": "Quit Kettu"
+  "quit": "Quit Kettu",
+  "quitShort": "Quit"
 }

@@ -2,7 +2,14 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } 
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
-import { botChatOfSession, parseLeadingBotMention } from '@shared/bots'
+import {
+  botChatCeiling,
+  botChatOfSession,
+  isBotDefaultChat,
+  isBotOutsideChat,
+  parseLeadingBotMention,
+} from '@shared/bots'
+import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
@@ -47,7 +54,7 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import { artifactShown, useViewStore } from '@renderer/stores/view'
+import { artifactShown, openBotManage, useViewStore } from '@renderer/stores/view'
 import { askSide, openSideChat, sideQuestionOf } from '@renderer/stores/side-chat'
 import {
   commentsOf,
@@ -91,7 +98,7 @@ import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { CACHE_NOTICE_MIN_TOKENS, CacheDropNotice, CacheNotice } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
-import { BotSessionLevelMenu, SessionPlace } from './session-place'
+import { SessionPlace } from './session-place'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
@@ -484,7 +491,50 @@ export function Composer({
       },
     )
   }
-  const modeControl = useModeControl(mode, set)
+  const ownBot = isBotMain && session.bot ? botsById[session.bot.botId] : undefined
+  const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
+  const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
+  // Bot 对话复用原生权限模式选择器；外部群聊按入口上限置灰，并在菜单底部提示资源/入口护栏。
+  const botCeiling = ownBot ? botChatCeiling(ownBot, botChat) : 'full'
+  const botOutside = isBotOutsideChat(botChat)
+  const modeAgentId = pending?.agentId ?? session.agentId
+  const botModeOptions =
+    isBotMain && ownBot
+      ? {
+          ...(botCeiling !== 'full'
+            ? {
+                isDisabled: (choice: string) =>
+                  !botModeAllowedByCeiling(modeAgentId, choice, botCeiling),
+              }
+            : {}),
+          foot: botOutside ? (
+            <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+              {tBots('chats.modeNoteGroup', { level: tBots(`grants.levels.${botCeiling}`) })}{' '}
+              <button
+                type="button"
+                className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+                onClick={() => openBotManage(ownBot.id, 'entries')}
+              >
+                {tBots('chats.modeNoteGroupLink')}
+              </button>
+              {tBots('chats.modeNoteEnd')}
+            </span>
+          ) : (
+            <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+              {tBots('chats.modeNote')}{' '}
+              <button
+                type="button"
+                className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+                onClick={() => openBotManage(ownBot.id, 'resources')}
+              >
+                {tBots('chats.modeNoteLink')}
+              </button>
+              {tBots('chats.modeNoteEnd')}
+            </span>
+          ),
+        }
+      : undefined
+  const modeControl = useModeControl(mode, set, botModeOptions)
 
   // A session shown, started or done with its turn focuses its composer, in the pane in focus
   // only, when the focus is nowhere else, as after New session's composer gave way to it.
@@ -781,8 +831,7 @@ export function Composer({
   // Shift+Tab steps through the permission modes and Alt+E through the effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
     if (category === 'mode') {
-      // A Bot chat's level stands for its mode, chosen on the tray's level menu.
-      if (!mode || isBotMain) return false
+      if (!mode) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
     }
     const option = config.find((o) => o.category === category && o.type === 'select')
@@ -899,12 +948,9 @@ export function Composer({
   }
 
   // The idle line, which the agent's guess at the next message takes the place of.
-  const ownBot = isBotMain && session.bot ? botsById[session.bot.botId] : undefined
-  const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
-  const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
   const idleLine = !isBotMain
     ? t('prompt.placeholder.ask')
-    : botChat && botChat.kind !== 'main'
+    : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
       ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
           title: botChat.title || sessionTitle(session),
         })
@@ -1197,7 +1243,7 @@ export function Composer({
         onAttach={add.onAttach}
         addDisabled={add.disabled}
         addRequest={box.addRequest}
-        {...(isBotMain ? { approvalModes: [] } : modeControl)}
+        {...modeControl}
         start={
           !starting && (
             <>
@@ -1267,11 +1313,7 @@ export function Composer({
             {!hideTrayPlace && (
               <span className="kettu-tray__group">
                 <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
-                {isBotMain ? (
-                  <BotSessionLevelMenu sessionId={sessionId} />
-                ) : (
-                  <BranchTrayLink projectPath={folder} sessionId={sessionId} />
-                )}
+                {!isBotMain && <BranchTrayLink projectPath={folder} sessionId={sessionId} />}
               </span>
             )}
             {shownError && (
@@ -1290,6 +1332,7 @@ export function Composer({
               <CacheButton
                 cache={timed}
                 lastRequest={session.lastRequest}
+                turnCache={session.turnCache}
                 running={activeRunning}
                 used={session.usage?.used ?? 0}
               />

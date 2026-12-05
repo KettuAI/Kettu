@@ -572,18 +572,30 @@ function showFront(again = false): void {
     shownSessions = key
     void host('sessions.show', { sessionIds }).catch(() => {})
   }
+  const shownChatUnread =
+    activeBotId !== null &&
+    botMainSessionId !== null &&
+    useSessionsStore.getState().byId[botMainSessionId]?.attention === 'unread'
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
   if (
     activeBotId !== shownBot ||
     botHome !== shownBotHost ||
     botMainSessionId !== shownBotChat ||
     botUnreadWhileShown ||
+    shownChatUnread ||
     again
   ) {
     shownBot = activeBotId
     shownBotChat = botMainSessionId
     if (activeBotId !== null) {
       botsState.clearUnreadLocal(activeBotId)
+    }
+    // 同步乐观清除当前已打开 Bot 对话会话的本地未读态，避免往返主机期间蓝点闪烁或残留。
+    if (activeBotId !== null && botMainSessionId !== null) {
+      const currentSummary = useSessionsStore.getState().byId[botMainSessionId]
+      if (currentSummary?.attention === 'unread') {
+        useSessionsStore.getState().upsert({ ...currentSummary, attention: 'none' })
+      }
     }
     // The Bot's home host hears it is shown; the one that showed another hears none is now.
     if (botHome !== shownBotHost) {

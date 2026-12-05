@@ -8,6 +8,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { BackgroundTaskSchedule, BackgroundTaskView } from '@shared/thread'
+import { extractAgyTaskLogPath } from './agy-task-log'
 import { commandEnding, fromAgy } from './agy-tools'
 
 /** Maximum characters kept for a schedule prompt used as a task title. */
@@ -50,6 +51,8 @@ interface TrackedTask {
   schedule?: BackgroundTaskSchedule
   /** agy background task id (e.g. `<conversationId>/task-169`), once observed. */
   taskId: string | null
+  /** 已观测或解析到的本地后台任务日志文件路径（`.system_generated/tasks/task-<N>.log`）。 */
+  logPath: string | null
   /** Expiration timer for one-shot `schedule` timers so expired countdowns never linger. */
   expiryTimer: ReturnType<typeof setTimeout> | null
 }
@@ -324,6 +327,7 @@ export class AgyCommands {
           shownInWait: this.waiting,
           schedule: parsedSchedule.schedule,
           taskId: null,
+          logPath: null,
           expiryTimer: null,
         }
         this.calls.set(update.toolCallId, known)
@@ -357,6 +361,7 @@ export class AgyCommands {
               }
             : {}),
           taskId: null,
+          logPath: null,
           expiryTimer: null,
         }
         this.calls.set(update.toolCallId, known)
@@ -364,16 +369,17 @@ export class AgyCommands {
       }
     }
 
+    const text = updateTexts(update)
     const extractedTaskId = extractTaskId(update)
     if (extractedTaskId && !known.taskId) known.taskId = extractedTaskId
+    const extractedLogPath = extractAgyTaskLogPath(text)
+    if (extractedLogPath && !known.logPath) known.logPath = extractedLogPath
 
     const status = fromAgy(update).status
     if (!status) return false
 
     const wasVisible = known.carried || known.shownInWait
     if (status === known.call && !created) return false
-
-    const text = updateTexts(update)
 
     if (known.entryKind === 'schedule') {
       return this.updateScheduleStatus(known, status, text, now, wasVisible)
@@ -547,12 +553,12 @@ export class AgyCommands {
         summary: task.summary,
         entryId: `t:${task.toolCallId}`,
         stopCapability: task.entryKind === 'command' ? 'process_tree' : 'ask_agent',
-        outputReadable: false,
+        outputReadable: task.entryKind === 'command',
         ...(task.schedule ? { schedule: { ...task.schedule } } : {}),
       }))
   }
 
-  /** 读取单个已追踪任务的内部元数据，供进程树停止或取消提示构造使用。 */
+  /** 读取单个已追踪任务的内部元数据，供进程树停止、日志读取或取消提示构造使用。 */
   inspect(id: string): {
     entryKind: EntryKind
     command: string
@@ -560,6 +566,7 @@ export class AgyCommands {
     status: BackgroundTaskView['status']
     startedAt: number
     taskId: string | null
+    logPath: string | null
     schedule?: BackgroundTaskSchedule
   } | null {
     const task = this.calls.get(id)
@@ -571,8 +578,15 @@ export class AgyCommands {
       status: task.status,
       startedAt: task.startedAt,
       taskId: task.taskId,
+      logPath: task.logPath,
       ...(task.schedule ? { schedule: { ...task.schedule } } : {}),
     }
+  }
+
+  /** 缓存经 transcript 兜底定位后的本地日志路径，避免后续轮询重复扫描 transcript。 */
+  setResolvedLogPath(id: string, logPath: string): void {
+    const task = this.calls.get(id)
+    if (task && !task.logPath) task.logPath = logPath
   }
 
   /** 当宿主通过进程树主动终止了某条后台命令后，立即同步本地状态以便刷新看板。 */

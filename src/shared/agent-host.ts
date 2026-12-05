@@ -2038,8 +2038,14 @@ export interface HostContract {
     }
     result: { sessionId: string; bot: BotView }
   }
-  /** Archives a chat other than the main one; the work it handed out reports to the main chat. */
+  /** 归档任意对话（含默认对话）；未完成工作回报自动迁往新默认对话。 */
   'bots.archiveChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** 永久删除任意对话（活跃或已归档），不影响 Bot 记忆、空间与运行中的工作会话。 */
+  'bots.deleteChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** 重命名 Bot 对话并同步对应会话标题。 */
+  'bots.renameChat': { params: { botId: string; chatId: string; title: string }; result: BotView }
+  /** 将指定未归档个人对话设为默认对话（接收 @mention 与后台回报）。 */
+  'bots.setDefaultChat': { params: { botId: string; chatId: string }; result: BotView }
   'bots.restoreChat': { params: { botId: string; chatId: string }; result: BotView }
   /** Sets one chat's level; the Bot's default for new chats stays as it is. */
   'bots.setChatLevel': {
@@ -2076,6 +2082,16 @@ export interface HostContract {
   // From the computer a Bot moves away from: takes the Bot in here.
   'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
+  /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
+  'bots.archiveRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
+  /** Restores previously dismissed Bot requests back into the Tasks panel. */
+  'bots.unarchiveRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
   'bots.answerChange': {
     params: {
       sessionId: string
@@ -2553,6 +2569,11 @@ export interface HostContract {
   'sessions.taskOutput': {
     params: { sessionId: string; taskId: string }
     result: { output: string; truncated: boolean }
+  }
+  // 后台任务完整运行日志的分段读取接口（突破 8 KiB 限制，支持按字节偏移向前分页加载）。
+  'sessions.taskLog': {
+    params: { sessionId: string; taskId: string; maxBytes?: number; beforeOffset?: number }
+    result: TaskLogResult
   }
   'sessions.retry': { params: { sessionId: string }; result: void }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
@@ -3654,6 +3675,7 @@ export const HOST_METHODS = [
   'host.load.unwatch',
   'sessions.stopTask',
   'sessions.taskOutput',
+  'sessions.taskLog',
   'sessions.sideAsk',
   'sessions.sideStop',
   'sessions.sideClear',
@@ -3742,6 +3764,9 @@ export const HOST_METHODS = [
   'bots.newChat',
   'bots.sendChat',
   'bots.archiveChat',
+  'bots.deleteChat',
+  'bots.renameChat',
+  'bots.setDefaultChat',
   'bots.restoreChat',
   'bots.setChatLevel',
   'bots.dispatch',
@@ -3753,6 +3778,8 @@ export const HOST_METHODS = [
   'bots.moveHome',
   'bots.moveIn',
   'bots.archiveDone',
+  'bots.archiveRequests',
+  'bots.unarchiveRequests',
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
@@ -4113,6 +4140,21 @@ export type HostEvent =
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+
+/** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
+export interface TaskLogResult {
+  output: string
+  /** 当前片段在完整日志中的起始字节偏移（>= 0），用于继续向前分页加载。 */
+  startOffset: number
+  /** 当前片段在完整日志中的结束字节偏移。 */
+  endOffset: number
+  /** 日志总字节数。 */
+  totalBytes: number
+  /** 是否存在更早的未加载日志（`startOffset > 0` 或底层缓冲已截断）。 */
+  hasEarlier: boolean
+  /** 脱敏展示用的本地日志文件路径（可选，例如 `~/.gemini/.../task-88.log`）。 */
+  logPath?: string | null
+}
 
 export interface AgentsApi {
   request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>

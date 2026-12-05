@@ -44,6 +44,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   stopTask?: Optional<'stopTask'>
   cancelTaskPrompt?: Optional<'cancelTaskPrompt'>
   taskOutput?: Optional<'taskOutput'>
+  taskLog?: Optional<'taskLog'>
   sideQuestion?: Optional<'sideQuestion'>
   injectHistory?: Optional<'injectHistory'>
   answerQuestion?: Optional<'answerQuestion'>
@@ -84,6 +85,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
       this.cancelTaskPrompt = (id, ...a) => this.of(id).cancelTaskPrompt!(id, ...a)
     }
     if (held.taskOutput) this.taskOutput = (id, ...a) => this.of(id).taskOutput!(id, ...a)
+    if (held.taskLog) this.taskLog = (id, ...a) => this.of(id).taskLog!(id, ...a)
     if (held.sideQuestion) this.sideQuestion = (id, ...a) => this.of(id).sideQuestion!(id, ...a)
     if (held.injectHistory) this.injectHistory = (id, ...a) => this.of(id).injectHistory!(id, ...a)
     if (held.readContext) this.readContext = (id, ...a) => this.of(id).readContext!(id, ...a)

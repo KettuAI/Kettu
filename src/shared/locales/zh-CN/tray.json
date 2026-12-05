@@ -6,12 +6,13 @@
     "title": "远程访问",
     "off": "已关闭",
     "starting": "正在打开…",
-    "devices_other": "已打开 · {{count}} 台设备",
-    "noDevices": "已打开 · 没有设备",
+    "online_other": "{{count}} 台在线",
+    "devices_other": "{{count}} 台设备",
+    "noDevices": "已打开 · 无设备",
     "connecting": "正在连接…",
     "relayFailed": "连不上中继",
     "conflict": "身份被占用",
-    "failed": "没能打开",
+    "failed": "失败 · 重试",
     "hint": {
       "off": "远程访问已关闭。打开后，可以从手机或另一台电脑连到这台电脑。",
       "starting": "正在打开远程访问…",
@@ -21,7 +22,7 @@
       "connecting": "正在连接 Kettu 中继…",
       "relayFailed": "连不上 Kettu 中继。自己网络里的设备仍可直连。Kettu 会继续重试。",
       "conflict": "另一份 Kettu 正以这台电脑的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
-      "failed": "远程访问没能打开：系统没能解开这台电脑的密钥。点按钮重试。"
+      "failed": "远程访问没能打开：系统没能解开这台电脑的密钥。点按重试。"
     },
     "turnOn": "打开远程访问",
     "turnOff": "关闭远程访问",
@@ -43,6 +44,38 @@
     "retry": "重新启动灵动岛",
     "openSettings": "打开灵动岛设置"
   },
+  "sound": {
+    "title": "提示音",
+    "short": "提示音",
+    "on": "已开启",
+    "muted": "已静音"
+  },
+  "awake": {
+    "title": "防止休眠",
+    "mode": {
+      "off": "已关闭",
+      "ac": "接通电源时",
+      "always": "始终保持"
+    },
+    "short": {
+      "off": "防休眠",
+      "ac": "充电",
+      "always": "常亮"
+    }
+  },
+  "theme": {
+    "title": "外观",
+    "mode": {
+      "system": "跟随系统",
+      "light": "浅色",
+      "dark": "深色"
+    },
+    "short": {
+      "system": "自动",
+      "light": "浅色",
+      "dark": "深色"
+    }
+  },
   "pages": {
     "label": "页面",
     "usage": "用量",
@@ -55,6 +88,29 @@
     "failed": "定时任务，有一次运行失败",
     "unread": "定时任务，有新结果"
   },
+  "routines": {
+    "waiting_other": "{{count}} 待审批",
+    "running": "运行中",
+    "failed_other": "{{count}} 失败",
+    "active_other": "{{count}} 启用",
+    "next": "下次 {{time}}",
+    "noneScheduled": "暂无排程"
+  },
+  "usage": {
+    "title": "用量",
+    "today": "今日",
+    "week": "7 天",
+    "scanning": "正在扫描日志…",
+    "tokensToday": "tokens · 今日",
+    "tokensOnly": "tokens",
+    "unpricedHint": "本地或未定价模型",
+    "turns_other": "{{count}} 轮",
+    "cachePct": "{{percent}}% 缓存",
+    "emptyTitle": "今日暂无用量记录",
+    "emptyWeekTitle": "近 7 天暂无用量记录",
+    "emptySub": "发起会话或导入本地 Agent 日志",
+    "open": "打开"
+  },
   "limits": {
     "title": "套餐限额",
     "updated": "{{ago}}更新",
@@ -66,7 +122,81 @@
     "in": "{{duration}}后",
     "more": "还有 {{count}} 个账号",
     "seeUsage": "查看用量",
-    "openUsage": "点按打开用量"
+    "openUsage": "点按打开用量",
+    "emptyTitle": "暂无套餐限额",
+    "emptySub": "登录任意 Agent 账号后即可查看额度"
+  },
+  "widgets": {
+    "newSessionShort": "新建",
+    "remoteShort": "远程",
+    "islandShort": "灵动岛",
+    "retryShort": "重试",
+    "sizeBars": "条形",
+    "openSetting": "打开{{name}}设置"
+  },
+  "catalog": {
+    "new-session": {
+      "name": "新建会话",
+      "desc": "打开主窗口并新建会话 (⌘N)"
+    },
+    "open-kettu": {
+      "name": "打开 Kettu",
+      "desc": "快速唤起主窗口 (⌘O)"
+    },
+    "pages": {
+      "name": "常用页面",
+      "desc": "用量、定时任务、产物与市场"
+    },
+    "remote": {
+      "name": "远程访问",
+      "desc": "开关远程访问并显示在线设备数"
+    },
+    "island": {
+      "name": "灵动岛",
+      "desc": "开关 macOS 顶部灵动岛通知"
+    },
+    "sound": {
+      "name": "提示音",
+      "desc": "一键开启或静音通知提示音"
+    },
+    "prevent-sleep": {
+      "name": "防止休眠",
+      "desc": "切换不休眠模式（关 / 充电 / 始终）"
+    },
+    "theme": {
+      "name": "外观",
+      "desc": "切换跟随系统、浅色或深色"
+    },
+    "usage": {
+      "name": "用量明细",
+      "desc": "费用、微柱趋势与 Agent 拆解"
+    },
+    "limits": {
+      "name": "套餐限额",
+      "desc": "支持圆环、扁平标尺条与摘要条"
+    },
+    "routines": {
+      "name": "定时任务",
+      "desc": "运行态、待审批数与下次排程"
+    }
+  },
+  "edit": {
+    "button": "编辑",
+    "add": "添加",
+    "close": "收起",
+    "reset": "重置",
+    "done": "完成",
+    "remove": "移除组件",
+    "resize": "切换为 {{size}}",
+    "presets": "预设",
+    "preset": {
+      "balanced": "标准",
+      "compact": "极简",
+      "power": "重度"
+    },
+    "allPlaced": "所有小组件均已添加到面板",
+    "emptyGrid": "点下方「+ 添加」放置小组件",
+    "addWidget": "添加{{name}}"
   },
   "window": {
     "five_hour": "5 小时",
@@ -102,5 +232,6 @@
     "restart": "重启"
   },
   "settings": "设置…",
-  "quit": "退出 Kettu"
+  "quit": "退出 Kettu",
+  "quitShort": "退出"
 }

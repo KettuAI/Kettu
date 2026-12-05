@@ -483,6 +483,8 @@ export interface SessionRecord {
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
   sessionAlwaysAllow?: true
+  /** 标记用户在个人 Bot 对话中已自由选用原生权限模式，恢复会话时不再被旧作用域覆盖。 */
+  botModeChosen?: true
   /** The user's mode a Bot's turn lowered, put back once that turn ends. */
   botTurnRestore?: BotTurnRestore
   /**
@@ -1596,6 +1598,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...routineRefOf(item.routine),
       ...taskRefOf(item.task),
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
+      ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }

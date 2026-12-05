@@ -1872,7 +1872,7 @@ describe("agy's commands that outlive their turn", () => {
         summary: null,
         entryId: 't:call-1',
         stopCapability: 'process_tree',
-        outputReadable: false,
+        outputReadable: true,
       },
     ])
     expect(thread.last('backgroundRunning')).toMatchObject({ running: true, listed: false })
@@ -3462,6 +3462,55 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     agy.connection.close()
   })
 
+  it('keeps interleaved thought chunks from splitting the reply or flushing the trailing suggestion marker', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('summarize'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+
+    for (const part of [
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Planning ' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Answer part 1' } },
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'more details.' } },
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: ' part 2.\n<!--ket' },
+      },
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' final check.' } },
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'tu-next: Check tests-->' },
+      },
+    ]) {
+      await agy.notify(part)
+      for (const md of agentMarkdowns(base)) {
+        expect(md).not.toContain('<!--')
+        expect(md).not.toContain('kettu-next')
+      }
+    }
+
+    agy.end()
+    const result = await turn
+    expect(
+      base
+        .entries()
+        .map((entry) =>
+          entry.kind === 'thought' || entry.kind === 'agent'
+            ? [entry.kind, entry.markdown]
+            : [entry.kind, entry.id],
+        ),
+    ).toEqual([
+      ['thought', 'Planning more details. final check.'],
+      ['agent', 'Answer part 1 part 2.'],
+    ])
+    expect(result.markerSuggestion).toEqual({ text: 'Check tests', status: 'hit' })
+    agy.connection.close()
+  })
+
   it('flushes non-marker held text and discards partial markers without suggestions on cancel or error', async () => {
     const agy = markerAgy()
     await agy.connection.initialize('1.0.0')
@@ -4569,7 +4618,7 @@ describe("agy's steered /compact and error notices", () => {
         id: 'bg-dev-1',
         status: 'running',
         stopCapability: 'process_tree',
-        outputReadable: false,
+        outputReadable: true,
       },
     ])
 
@@ -4587,5 +4636,94 @@ describe("agy's steered /compact and error notices", () => {
       },
     ])
     connection.close()
+  })
+
+  it('reads live and paginated agy background command logs from .system_generated/tasks via taskOutput and taskLog', async () => {
+    const fs = await import('node:fs/promises')
+    const os = await import('node:os')
+    const path = await import('node:path')
+    const { pathToFileURL } = await import('node:url')
+    const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-agy-conn-log-'))
+    let logFile = ''
+
+    try {
+      const { connection } = connect(
+        '1.5.18',
+        async (client, sessionId) => {
+          const tasksDir = path.join(
+            fakeHome,
+            '.gemini',
+            'antigravity-cli',
+            'brain',
+            sessionId,
+            '.system_generated',
+            'tasks',
+          )
+          await fs.mkdir(tasksDir, { recursive: true })
+          logFile = path.join(tasksDir, 'task-88.log')
+          const lines = Array.from(
+            { length: 90 },
+            (_, i) => `CompileSwift normal arm64 File${String(i + 1).padStart(3, '0')}.swift\n`,
+          ).join('')
+          await fs.writeFile(logFile, lines, 'utf8')
+
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'watch-build-1',
+              name: 'run_command',
+              title: 'Run run_command',
+              status: 'in_progress',
+              rawInput: {
+                CommandLine: 'xcodebuild -scheme Kettu build',
+                toolSummary: 'Build Kettu Release',
+                NotificationTimeoutSeconds: 120,
+                WaitMsBeforeAsync: 500,
+              },
+              content: [
+                {
+                  type: 'content',
+                  content: {
+                    type: 'text',
+                    text: `Tool is running as a background task with task id: ${sessionId}/task-88\nTask logs are available at: ${pathToFileURL(logFile).href}`,
+                  },
+                },
+              ],
+            } as unknown as SessionUpdate),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        { home: fakeHome },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      connection.register(sessionId, base.target)
+
+      await connection.prompt(sessionId, text('build release'))
+
+      const tail = await connection.taskLog!(sessionId, 'watch-build-1', { maxBytes: 1024 })
+      expect(tail.hasEarlier).toBe(true)
+      expect(tail.output).toContain('File090.swift')
+      expect(tail.logPath).toContain('task-88.log')
+
+      const earlier = await connection.taskLog!(sessionId, 'watch-build-1', {
+        maxBytes: 1024,
+        beforeOffset: tail.startOffset,
+      })
+      expect(earlier.endOffset).toBe(tail.startOffset)
+      expect(earlier.output).toContain('CompileSwift normal arm64')
+
+      const preview = await connection.taskOutput!(sessionId, 'watch-build-1')
+      expect(preview.output).toContain('File090.swift')
+
+      connection.close()
+    } finally {
+      await fs.rm(fakeHome, { recursive: true, force: true })
+    }
   })
 })

@@ -80,33 +80,46 @@
   --hud-key: rgb(255 255 255 / 14%);
   --hud-key-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 18%), 0 1px 0 rgb(0 0 0 / 25%);
   --hud-countdown: rgb(91 154 255 / 42%);
-  /* The menu bar panel on the system's popover material: its ground with a lit top edge, its
-     platters, a cell under the pointer, a switch's round button, and the tooltip's drop. With
-     reduce transparency the ground is opaque and the platters solid with a hairline. */
-  --tray-ground: color-mix(in srgb, var(--bg-surface) 40%, transparent);
-  --tray-ground-solid: var(--bg-subtle);
-  --tray-ground-edge: inset 0 0.5px 0 rgb(255 255 255 / 70%);
-  --tray-platter: color-mix(in srgb, var(--bg-surface) 76%, transparent);
-  --tray-platter-hover: color-mix(in srgb, var(--bg-surface) 96%, transparent);
-  --tray-platter-press: color-mix(in srgb, var(--bg-surface) 60%, transparent);
-  --tray-platter-solid: var(--bg-surface);
-  --tray-platter-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 92%), 0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 2px rgb(0 0 0 / 5%);
-  --tray-platter-solid-ring: 0 0 0 0.5px var(--border-default);
-  --tray-cell-hover: rgb(0 0 0 / 5%);
-  --tray-disc: rgb(0 0 0 / 5.5%);
-  --tray-disc-ring: inset 0 0 0 0.5px rgb(0 0 0 / 4%);
-  --tray-disc-on: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--shell-accent), #ffffff 14%),
-    var(--shell-accent)
-  );
-  --tray-disc-on-ring:
-    inset 0 0.5px 0 rgb(255 255 255 / 35%),
-    0 1px 2px color-mix(in srgb, var(--shell-accent) 35%, transparent);
-  --tray-disc-on-ink: #ffffff;
-  --tray-badge-ring: var(--bg-surface);
-  --tray-tip-shadow: 0 6px 18px rgb(0 0 0 / 22%);
+  /* The menu bar panel: F4 Kettu Ice Flat snowfield palette for customizable widgets, switches,
+     built-in Add drawer, live-squeeze drag ghost and tooltips. */
+  --tray-sheet: #ffffff;
+  --tray-hairline: rgb(20 26 51 / 8.5%);
+  --tray-divider: rgb(20 26 51 / 7%);
+  --tray-tile-bg: #f3f6fa;
+  --tray-tile-hover: #eaeff6;
+  --tray-tile-press: #e1e9f3;
+  --tray-tile-on-bg: #e8f0fe;
+  --tray-tile-on-hover: #dde9fd;
+  --tray-tile-on-press: #d2e2fc;
+  --tray-warn-bg: #fef5e5;
+  --tray-warn-hover: #fcecd1;
+  --tray-warn-ink: #b4690e;
+  --tray-danger-bg: #fdeeee;
+  --tray-danger-hover: #fbdede;
+  --tray-ink: #141a33;
+  --tray-ink-2: rgb(20 26 51 / 70%);
+  --tray-ink-3: rgb(20 26 51 / 50%);
+  --tray-on-solid: #ffffff;
+  --tray-accent: #2f6fe4;
+  --tray-accent-soft: rgb(47 111 228 / 12%);
+  --tray-fox: #f2581b;
+  --tray-fox-soft: rgb(242 88 27 / 11%);
+  --tray-bar-idle: rgb(20 26 51 / 12%);
+  --tray-bar-peak: #f2581b;
+  --tray-pos: #1f9d63;
+  --tray-danger: #d8423b;
+  --tray-drawer-bg: #f7f9fc;
+  --tray-badge-ring: #f3f6fa;
+  --tray-skel-a: rgb(20 26 51 / 6%);
+  --tray-skel-b: rgb(20 26 51 / 11%);
+  --tray-tip-bg: #141a33;
+  --tray-tip-ink: #f2f5fc;
+  --tray-tip-border: rgb(255 255 255 / 14%);
+  --tray-tip-shadow: 0 12px 28px rgb(10 14 30 / 32%);
+  --tray-remove-bg: rgb(20 26 51 / 14%);
+  --tray-gear-hover: rgb(20 26 51 / 8%);
+  --tray-resize-shadow: 0 1px 3px rgb(20 26 51 / 12%);
+  --tray-ghost-shadow: 0 14px 28px -6px rgb(20 26 51 / 28%);
 
   /* The sidebar rows' color (--shell-row) as it shows on the page: every primary text. */
   --text-primary: #383838;
@@ -161,6 +174,17 @@
   --bot-avatar-cyan-fg: #146375;
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
+  /* 侧边栏 Bot 卡片轻边界与标签令牌（方案 A）。 */
+  --bot-card-bg: rgb(255 255 255 / 72%);
+  --bot-card-active: #ffffff;
+  --bot-card-border: rgb(0 0 0 / 6.5%);
+  --bot-card-active-border: rgb(0 0 0 / 11%);
+  --bot-pill-bg: rgb(0 0 0 / 4.5%);
+  /* Bot Tasks bottom not-done dock surface, scrim and upward sheet shadow. */
+  --bot-dock-bg: #fafafa;
+  --bot-dock-bg-hover: #f3f3f5;
+  --bot-dock-scrim: rgb(0 0 0 / 5%);
+  --bot-dock-shadow: 0 -8px 22px rgb(0 0 0 / 7%), 0 -1px 0 var(--border-default);
   /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
      facets mix with (features/bots/bot-figure.css). The same in every theme. */
   --bot-avatar-fox-paper: #fa5615;
@@ -929,29 +953,44 @@
     --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
     --hud-bg: rgb(52 52 56 / 72%);
     --hud-edge: rgb(255 255 255 / 10%);
-    --tray-ground: rgb(30 30 32 / 55%);
-    --tray-ground-solid: rgb(36 36 38);
-    --tray-ground-edge: inset 0 0.5px 0 rgb(255 255 255 / 14%);
-    --tray-platter: rgb(255 255 255 / 7%);
-    --tray-platter-hover: rgb(255 255 255 / 12%);
-    --tray-platter-press: rgb(255 255 255 / 5%);
-    --tray-platter-solid: rgb(255 255 255 / 9%);
-    --tray-platter-shadow: inset 0 0.5px 0 rgb(255 255 255 / 15%), 0 0 0 0.5px rgb(0 0 0 / 35%);
-    --tray-platter-solid-ring: 0 0 0 0.5px rgb(255 255 255 / 10%);
-    --tray-cell-hover: rgb(255 255 255 / 8%);
-    --tray-disc: rgb(255 255 255 / 10%);
-    --tray-disc-ring: inset 0 0.5px 0 rgb(255 255 255 / 10%);
-    --tray-disc-on: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--shell-accent), #ffffff 14%),
-      var(--shell-accent)
-    );
-    --tray-disc-on-ring:
-      inset 0 0.5px 0 rgb(255 255 255 / 35%),
-      0 1px 2px color-mix(in srgb, var(--shell-accent) 35%, transparent);
-    --tray-disc-on-ink: #ffffff;
-    --tray-badge-ring: rgb(44 44 46);
-    --tray-tip-shadow: 0 6px 18px rgb(0 0 0 / 45%);
+    --tray-sheet: #10152b;
+    --tray-hairline: rgb(232 238 250 / 10%);
+    --tray-divider: rgb(232 238 250 / 8.5%);
+    --tray-tile-bg: #182040;
+    --tray-tile-hover: #1e284e;
+    --tray-tile-press: #24305c;
+    --tray-tile-on-bg: #1f2e5e;
+    --tray-tile-on-hover: #26376e;
+    --tray-tile-on-press: #2c407d;
+    --tray-warn-bg: rgb(245 158 11 / 14%);
+    --tray-warn-hover: rgb(245 158 11 / 20%);
+    --tray-warn-ink: #fbbf24;
+    --tray-danger-bg: rgb(240 110 103 / 14%);
+    --tray-danger-hover: rgb(240 110 103 / 20%);
+    --tray-ink: #f2f5fc;
+    --tray-ink-2: rgb(232 238 250 / 74%);
+    --tray-ink-3: rgb(232 238 250 / 52%);
+    --tray-on-solid: #ffffff;
+    --tray-accent: #6b9bff;
+    --tray-accent-soft: rgb(107 155 255 / 18%);
+    --tray-fox: #ff6b2c;
+    --tray-fox-soft: rgb(255 107 44 / 18%);
+    --tray-bar-idle: rgb(232 238 250 / 16%);
+    --tray-bar-peak: #ff6b2c;
+    --tray-pos: #3fbf86;
+    --tray-danger: #f06e67;
+    --tray-drawer-bg: #141b36;
+    --tray-badge-ring: #182040;
+    --tray-skel-a: rgb(232 238 250 / 8%);
+    --tray-skel-b: rgb(232 238 250 / 15%);
+    --tray-tip-bg: #080c1c;
+    --tray-tip-ink: #f2f5fc;
+    --tray-tip-border: rgb(255 255 255 / 14%);
+    --tray-tip-shadow: 0 12px 28px rgb(0 0 0 / 52%);
+    --tray-remove-bg: rgb(232 238 250 / 16%);
+    --tray-gear-hover: rgb(232 238 250 / 12%);
+    --tray-resize-shadow: 0 1px 3px rgb(0 0 0 / 40%);
+    --tray-ghost-shadow: 0 14px 28px -6px rgb(0 0 0 / 56%);
 
     --text-primary: #d0d0d0;
     --fill-ink: #e6e6e7;
@@ -1000,6 +1039,15 @@
     --bot-avatar-cyan-fg: #72cfe0;
     --bot-avatar-plum-bg: #2c2136;
     --bot-avatar-plum-fg: #cca2f0;
+    --bot-card-bg: rgb(255 255 255 / 3%);
+    --bot-card-active: rgb(255 255 255 / 7.5%);
+    --bot-card-border: rgb(255 255 255 / 7%);
+    --bot-card-active-border: rgb(255 255 255 / 13%);
+    --bot-pill-bg: rgb(255 255 255 / 6.5%);
+    --bot-dock-bg: #19191c;
+    --bot-dock-bg-hover: #202024;
+    --bot-dock-scrim: rgb(0 0 0 / 32%);
+    --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
     --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
     --info: #aeb6c1;
     --warning: #d9b463;
@@ -1463,29 +1511,44 @@
   --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
   --hud-bg: rgb(52 52 56 / 72%);
   --hud-edge: rgb(255 255 255 / 10%);
-  --tray-ground: rgb(30 30 32 / 55%);
-  --tray-ground-solid: rgb(36 36 38);
-  --tray-ground-edge: inset 0 0.5px 0 rgb(255 255 255 / 14%);
-  --tray-platter: rgb(255 255 255 / 7%);
-  --tray-platter-hover: rgb(255 255 255 / 12%);
-  --tray-platter-press: rgb(255 255 255 / 5%);
-  --tray-platter-solid: rgb(255 255 255 / 9%);
-  --tray-platter-shadow: inset 0 0.5px 0 rgb(255 255 255 / 15%), 0 0 0 0.5px rgb(0 0 0 / 35%);
-  --tray-platter-solid-ring: 0 0 0 0.5px rgb(255 255 255 / 10%);
-  --tray-cell-hover: rgb(255 255 255 / 8%);
-  --tray-disc: rgb(255 255 255 / 10%);
-  --tray-disc-ring: inset 0 0.5px 0 rgb(255 255 255 / 10%);
-  --tray-disc-on: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--shell-accent), #ffffff 14%),
-    var(--shell-accent)
-  );
-  --tray-disc-on-ring:
-    inset 0 0.5px 0 rgb(255 255 255 / 35%),
-    0 1px 2px color-mix(in srgb, var(--shell-accent) 35%, transparent);
-  --tray-disc-on-ink: #ffffff;
-  --tray-badge-ring: rgb(44 44 46);
-  --tray-tip-shadow: 0 6px 18px rgb(0 0 0 / 45%);
+  --tray-sheet: #10152b;
+  --tray-hairline: rgb(232 238 250 / 10%);
+  --tray-divider: rgb(232 238 250 / 8.5%);
+  --tray-tile-bg: #182040;
+  --tray-tile-hover: #1e284e;
+  --tray-tile-press: #24305c;
+  --tray-tile-on-bg: #1f2e5e;
+  --tray-tile-on-hover: #26376e;
+  --tray-tile-on-press: #2c407d;
+  --tray-warn-bg: rgb(245 158 11 / 14%);
+  --tray-warn-hover: rgb(245 158 11 / 20%);
+  --tray-warn-ink: #fbbf24;
+  --tray-danger-bg: rgb(240 110 103 / 14%);
+  --tray-danger-hover: rgb(240 110 103 / 20%);
+  --tray-ink: #f2f5fc;
+  --tray-ink-2: rgb(232 238 250 / 74%);
+  --tray-ink-3: rgb(232 238 250 / 52%);
+  --tray-on-solid: #ffffff;
+  --tray-accent: #6b9bff;
+  --tray-accent-soft: rgb(107 155 255 / 18%);
+  --tray-fox: #ff6b2c;
+  --tray-fox-soft: rgb(255 107 44 / 18%);
+  --tray-bar-idle: rgb(232 238 250 / 16%);
+  --tray-bar-peak: #ff6b2c;
+  --tray-pos: #3fbf86;
+  --tray-danger: #f06e67;
+  --tray-drawer-bg: #141b36;
+  --tray-badge-ring: #182040;
+  --tray-skel-a: rgb(232 238 250 / 8%);
+  --tray-skel-b: rgb(232 238 250 / 15%);
+  --tray-tip-bg: #080c1c;
+  --tray-tip-ink: #f2f5fc;
+  --tray-tip-border: rgb(255 255 255 / 14%);
+  --tray-tip-shadow: 0 12px 28px rgb(0 0 0 / 52%);
+  --tray-remove-bg: rgb(232 238 250 / 16%);
+  --tray-gear-hover: rgb(232 238 250 / 12%);
+  --tray-resize-shadow: 0 1px 3px rgb(0 0 0 / 40%);
+  --tray-ghost-shadow: 0 14px 28px -6px rgb(0 0 0 / 56%);
 
   --text-primary: #d0d0d0;
   --fill-ink: #e6e6e7;
@@ -1534,6 +1597,15 @@
   --bot-avatar-cyan-fg: #72cfe0;
   --bot-avatar-plum-bg: #2c2136;
   --bot-avatar-plum-fg: #cca2f0;
+  --bot-card-bg: rgb(255 255 255 / 3%);
+  --bot-card-active: rgb(255 255 255 / 7.5%);
+  --bot-card-border: rgb(255 255 255 / 7%);
+  --bot-card-active-border: rgb(255 255 255 / 13%);
+  --bot-pill-bg: rgb(255 255 255 / 6.5%);
+  --bot-dock-bg: #19191c;
+  --bot-dock-bg-hover: #202024;
+  --bot-dock-scrim: rgb(0 0 0 / 32%);
+  --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   --info: #aeb6c1;
   --warning: #d9b463;

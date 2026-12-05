@@ -417,12 +417,27 @@ async function start(): Promise<void> {
             if (which === 'island') {
               if (action === 'retry') island.retry()
               else settings.update({ notifications: { island: action === 'on' } })
+            } else if (which === 'sound') {
+              settings.update({ notifications: { sound: action === 'on' } })
+            } else if (which === 'prevent-sleep') {
+              const order = ['off', 'ac', 'always'] as const
+              const current = settings.get().remote.preventSleep
+              const next = order[(order.indexOf(current) + 1) % order.length]!
+              settings.update({ remote: { preventSleep: next } })
+            } else if (which === 'theme') {
+              const order = ['system', 'light', 'dark'] as const
+              const current = settings.get().appearance.theme
+              const next = order[(order.indexOf(current) + 1) % order.length]!
+              settings.update({ appearance: { theme: next } })
             } else if (action === 'retry') {
               // Applying the setting again reads the key anew, which is what failed.
               void remoteHost.setEnabled(settings.get().remote.enabled)
             } else {
               settings.update({ remote: { enabled: action === 'on' } })
             }
+          },
+          saveWidgets: (widgets) => {
+            settings.update({ appearance: { trayWidgets: widgets } })
           },
           onHidden: () => trayHostAgents?.deactivate(),
         })

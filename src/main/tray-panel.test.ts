@@ -73,14 +73,16 @@ const ICON = { x: 700, y: 0, width: 24, height: 24 }
 
 function makePanel() {
   const onHidden = vi.fn()
+  const saveWidgets = vi.fn()
   const panel = new TrayPanel({
     systemLocale: 'en',
     open: vi.fn(),
     quit: vi.fn(),
     toggle: vi.fn(),
+    saveWidgets,
     onHidden,
   })
-  return { panel, onHidden }
+  return { panel, onHidden, saveWidgets }
 }
 
 /** Opens the panel and lets its page say its height, as a page that started does. */
@@ -178,5 +180,14 @@ describe('TrayPanel', () => {
     window.webContents.send.mockClear()
     panel.sendHostAgents([])
     expect(window.webContents.send).not.toHaveBeenCalled()
+  })
+
+  it('forwards customized widget lists to deps without hiding the panel', () => {
+    const { panel, saveWidgets } = makePanel()
+    const window = open(panel)
+    const next = [{ kind: 'new-session' as const, size: '4x1' as const }]
+    panel.saveWidgets(next)
+    expect(saveWidgets).toHaveBeenCalledWith(next)
+    expect(window.isVisible()).toBe(true)
   })
 })

@@ -10,7 +10,12 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
-import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import {
+  addSpeedSample,
+  buildSpeedSample,
+  latestTime,
+  timeRequest,
+} from '@shared/output-speed'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
 import {
@@ -741,17 +746,19 @@ export class AgyMetrics {
     const nativeStreamMs =
       typeof step.streamingMs === 'number' && step.streamingMs > 0 ? step.streamingMs : null
     const nativeTtftMs = typeof step.ttftMs === 'number' && step.ttftMs >= 0 ? step.ttftMs : null
+    const nativeTotalMs = nativeStreamMs !== null ? (nativeTtftMs ?? 0) + nativeStreamMs : null
+    const observedTotalMs =
+      sentAt !== null && snapshot.endedAt >= sentAt ? snapshot.endedAt - sentAt : null
     const sample =
       nativeStreamMs !== null && step.output > 0
-        ? {
+        ? buildSpeedSample({
             tokens: step.output,
-            ms: nativeStreamMs,
-            approx: false,
+            streamMs: nativeStreamMs,
             firstTokenMs: nativeTtftMs,
-          }
+            totalMs: nativeTotalMs ?? observedTotalMs,
+          })
         : timeRequest(step.output, sentAt, snapshot.firstOutputAt, snapshot.endedAt)
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
-    const nativeTotalMs = nativeStreamMs !== null ? (nativeTtftMs ?? 0) + nativeStreamMs : null
     const lastRequest: LastRequest = {
       at: sentAt ?? step.createdAt ?? snapshot.endedAt,
       input: step.input,

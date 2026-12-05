@@ -3,33 +3,70 @@ import {
   Add01Icon,
   Archive01Icon,
   ArrowDown01Icon,
+  Cancel01Icon,
   Clock01Icon,
+  Delete02Icon,
   Folder01Icon,
   Home01Icon,
   Note01Icon,
+  PencilEdit01Icon,
   Settings02Icon,
   Shield01Icon,
   SparklesIcon,
   SquareLock01Icon,
   Task01Icon,
+  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { isFullAccessMode } from '@shared/agents'
 import { highestGrantLevel } from '@shared/bot-grants'
 import {
   BOT_WORKING_STATUSES,
   botChatCeiling,
   botChatLevel,
   botChats,
+  botDefaultChat,
   botRequestChatSession,
+  isBotDefaultCandidate,
+  isBotDefaultChat,
+  isBotOutsideChat,
   isBotPrivate,
   type BotChat,
+  type BotGrantLevel,
   type BotView,
 } from '@shared/bots'
+import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { pluginText } from '@shared/plugins'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import {
   DropdownMenu,
@@ -43,6 +80,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
@@ -52,12 +90,16 @@ import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
 import { botDraftId, hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
+import type { SelectOption } from '@renderer/features/session/composer/levels'
+import { useModeControl } from '@renderer/features/session/composer/mode-control'
+import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
 import { SendButton } from '@renderer/features/session/composer/send-button'
-import { BotChatLevelMenu } from '@renderer/features/session/composer/session-place'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
+import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import {
   ColumnScroller,
   FirstMessage,
@@ -79,6 +121,7 @@ import { onHost } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -100,6 +143,7 @@ import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { useBotChannels } from './bot-page-model'
 import { BotPanel, BotPanelOpenButton } from './bot-panel'
+import { ResizableBotPanel } from './bot-panel-resizer'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
@@ -199,6 +243,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }, [focusHere, panel])
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const pageRef = useRef<HTMLDivElement>(null)
 
   // Before any chat has a session, the side panel works in the Bot's own folder.
   const placeSummary = mainSummary ?? chatSummary
@@ -251,7 +296,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       settingsShown={settingsPage !== null}
     />
   )
-  const strip = <ChatStrip bot={bot} chats={openChats} shown={chat} />
+  const archivedCount = chats.length - openChats.length
+  const strip = (
+    <ChatStrip bot={bot} chats={openChats} shown={chat} hasArchived={archivedCount > 0} />
+  )
   const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} />
   const awayBar = offline ? (
     <BotLockedComposer placeholder={t('state.offlineComposer', { host: hostName })} />
@@ -318,6 +366,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           key={`${bot.id}:${chat.id}`}
           bot={bot}
           chat={chat}
+          soleEmpty={openChats.length <= 1 && chat.sessionId === null}
           offline={offline}
           homeName={hostName}
           hostId={homeHostId}
@@ -356,15 +405,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const overlayShown =
     (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null && !recordShown
   const page = (
-    <div className="relative flex h-full min-w-0">
+    <div ref={pageRef} className="kbw-page relative flex h-full min-w-0">
       {chatSheet}
       {panelShown && (
-        <>
-          <span aria-hidden className="w-(--sheet-gap) shrink-0" />
-          <div className="kbp-col">
-            <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
-          </div>
-        </>
+        <ResizableBotPanel containerRef={pageRef}>
+          <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
+        </ResizableBotPanel>
       )}
       {overlayShown && (
         <div className="kbp-col kbp-col--overlay">
@@ -480,10 +526,12 @@ function useNewChat(botId: string): { busy: boolean; open: () => void } {
 /** How many chats the strip shows beside the main one; the rest are under All. */
 const STRIP_CHATS = 4
 
-/** What one chat is doing, for its mark on the strip and its line under All. */
+/** 单个对话的实时状态，用于对话条与全部对话菜单中的状态标与说明。 */
 interface ChatState {
   running: boolean
   waiting: boolean
+  /** 该对话存在未读回复（由其对应会话的 unread 注意力标记推导）。 */
+  unread: boolean
   /** A request waiting for the user, its title. */
   waitingTitle: string | null
   working: number
@@ -513,6 +561,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
           summary?.status === 'starting' ||
           summary?.status === 'awaiting_permission',
         waiting: (summary?.permissionCount ?? 0) > 0,
+        unread: summary?.attention === 'unread',
         waitingTitle: null,
         working: 0,
         queued: 0,
@@ -541,20 +590,44 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
   }, [bot, chats, summaries, requests])
 }
 
-/** A chat's name: the main chat's, else its own or its session's title. */
+/** 按对话自身标题或对应会话标题解析展示名称（所有对话平权，不再硬编码「主对话」）。 */
+function chatTitleText(
+  chat: BotChat,
+  summary: { title?: string | null } | undefined,
+  untitled: string,
+): string {
+  return (
+    chat.title || (summary ? sessionTitle(summary as Parameters<typeof sessionTitle>[0]) : untitled)
+  )
+}
+
+/** 响应式读取单个对话的真实展示标题。 */
 function useChatTitle(chat: BotChat): string {
   const { t } = useTranslation('bots')
   const summary = useSessionsStore((s) => (chat.sessionId ? s.byId[chat.sessionId] : undefined))
-  if (chat.kind === 'main') return t('chats.main')
-  return chat.title || (summary ? sessionTitle(summary) : t('chats.untitled'))
+  return chatTitleText(chat, summary, t('chats.untitled'))
+}
+
+/** 判断某对话当前是否空闲（无运行、无等待、无进行中或排队任务），可用于批量归档。 */
+function isIdleChat(state: ChatState | undefined): boolean {
+  if (!state) return true
+  return !state.running && !state.waiting && state.working === 0 && state.queued === 0
 }
 
 /**
- * The chats under the Bot's top bar once there is more than one: the main chat, the most recent
- * others with their running dots or the needs-you dot, `+` for a new chat and All with the rest.
+ * 对话条：只要存在多于一个对话、单个已发消息的对话、或存在已归档对话时即显示；
+ * 仅在全新空白对话（且无归档记录）时隐藏，保持 0 噪音欢迎页。
  */
-function ChatStrip(props: { bot: BotView; chats: readonly BotChat[]; shown: BotChat }) {
-  return props.chats.length < 2 ? null : <ChatStripRow {...props} />
+function ChatStrip(props: {
+  bot: BotView
+  chats: readonly BotChat[]
+  shown: BotChat
+  hasArchived: boolean
+}) {
+  if (props.chats.length < 2 && props.chats[0]?.sessionId === null && !props.hasArchived) {
+    return null
+  }
+  return <ChatStripRow bot={props.bot} chats={props.chats} shown={props.shown} />
 }
 
 function ChatStripRow({
@@ -568,82 +641,431 @@ function ChatStripRow({
 }) {
   const { t } = useTranslation('bots')
   const showChat = useBotsStore((s) => s.showChat)
+  const archiveChat = useBotsStore((s) => s.archiveChat)
+  const restoreChat = useBotsStore((s) => s.restoreChat)
+  const deleteChat = useBotsStore((s) => s.deleteChat)
+  const renameChat = useBotsStore((s) => s.renameChat)
+  const setDefaultChat = useBotsStore((s) => s.setDefaultChat)
   const newChat = useNewChat(bot.id)
   const states = useChatStates(bot, chats)
-  const [main, ...others] = chats
+
+  const [renameTarget, setRenameTarget] = useState<BotChat | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renaming, setRenaming] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
+  const [deleting, setDeleting] = useState(false)
+
+  const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
+  const titleOf = (target: BotChat): string => {
+    const summary = target.sessionId
+      ? useSessionsStore.getState().byId[target.sessionId]
+      : undefined
+    return chatTitleText(target, summary, t('chats.untitled'))
+  }
+
+  const handleArchive = async (target: BotChat) => {
+    const wasDefault = isBotDefaultChat(bot, target)
+    const isEmpty = target.sessionId === null
+    const title = titleOf(target)
+    try {
+      const updated = await archiveChat(bot.id, target.id)
+      // 空对话直接静默关闭，避免多余弹窗干扰。
+      if (isEmpty) return
+      const nextDefault = wasDefault ? botDefaultChat(updated) : null
+      const message =
+        wasDefault && nextDefault && nextDefault.sessionId !== null
+          ? t('chats.archivedDefaultToast', { title, next: titleOf(nextDefault) })
+          : t('chats.archivedToast', { title })
+      toast(
+        message,
+        {
+          label: t('chats.archivedUndo'),
+          icon: Undo02Icon,
+          onClick: () => void restoreChat(bot.id, target.id).catch(fail),
+        },
+        { icon: Archive01Icon },
+      )
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  const handleSetDefault = async (target: BotChat) => {
+    const title = titleOf(target)
+    try {
+      await setDefaultChat(bot.id, target.id)
+      toast(t('chats.setDefaultDone', { title }), undefined, { icon: Home01Icon })
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  const handleArchiveOthers = async (keep: BotChat) => {
+    const targets = chats.filter((item) => item.id !== keep.id && isIdleChat(states[item.id]))
+    if (targets.length === 0) return
+    let archivedCount = 0
+    try {
+      for (const item of targets) {
+        await archiveChat(bot.id, item.id)
+        archivedCount++
+      }
+      if (archivedCount > 0) {
+        toast(t('chats.archivedOthersToast', { count: archivedCount }), undefined, {
+          icon: Archive01Icon,
+        })
+      }
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  const openRename = (target: BotChat) => {
+    setRenameTarget(target)
+    setRenameDraft(titleOf(target))
+  }
+
+  const submitRename = async () => {
+    if (!renameTarget || renaming) return
+    const nextTitle = renameDraft.trim()
+    if (!nextTitle) return
+    setRenaming(true)
+    try {
+      await renameChat(bot.id, renameTarget.id, nextTitle)
+      setRenameTarget(null)
+    } catch (error) {
+      fail(error)
+    } finally {
+      setRenaming(false)
+    }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return
+    const target = deleteTarget
+    const wasDefault = !target.archived && isBotDefaultChat(bot, target)
+    const title = titleOf(target)
+    setDeleting(true)
+    try {
+      const updated = await deleteChat(bot.id, target.id)
+      setDeleteTarget(null)
+      const nextDefault = wasDefault ? botDefaultChat(updated) : null
+      const message =
+        wasDefault && nextDefault && nextDefault.sessionId !== null
+          ? t('chats.deletedDefaultToast', { title, next: titleOf(nextDefault) })
+          : t('chats.deletedToast', { title })
+      toast(message)
+    } catch (error) {
+      fail(error)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const defaultChat = botDefaultChat(bot)
+  const lead = defaultChat && chats.some((c) => c.id === defaultChat.id) ? defaultChat : chats[0]!
+  const others = chats.filter((chat) => chat.id !== lead.id)
   const recent = [...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0))
   let strip = recent.slice(0, STRIP_CHATS)
-  if (shown.kind !== 'main' && !strip.some((chat) => chat.id === shown.id)) {
+  if (shown.id !== lead.id && !strip.some((chat) => chat.id === shown.id)) {
     strip = [...strip.slice(0, STRIP_CHATS - 1), shown]
   }
+  const visibleChats = [lead, ...strip]
+
   return (
-    <div className="kbw-chats" role="tablist" aria-label={t('chats.strip')}>
-      {[main!, ...strip].map((chat) => (
-        <ChatChip
-          key={chat.id}
-          chat={chat}
-          botId={bot.id}
-          state={states[chat.id]}
-          selected={chat.id === shown.id}
-          onSelect={() => {
-            closeBotManage()
-            showChat(bot.id, chat.id)
-          }}
-        />
-      ))}
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              className="kbw-chats__add"
-              aria-label={t('newChat')}
-              disabled={newChat.busy}
-              onClick={newChat.open}
+    <>
+      <div className="kbw-chats" role="tablist" aria-label={t('chats.strip')}>
+        {visibleChats.map((chat) => {
+          const otherIdleCount = chats.filter(
+            (item) => item.id !== chat.id && isIdleChat(states[item.id]),
+          ).length
+          return (
+            <ChatChip
+              key={chat.id}
+              chat={chat}
+              bot={bot}
+              state={states[chat.id]}
+              selected={chat.id === shown.id}
+              isDefault={defaultChat?.id === chat.id}
+              canDismiss={chat.sessionId !== null || chats.length > 1}
+              otherIdleCount={otherIdleCount}
+              onSelect={() => {
+                closeBotManage()
+                showChat(bot.id, chat.id)
+              }}
+              onArchive={() => void handleArchive(chat)}
+              onRename={() => openRename(chat)}
+              onSetDefault={() => void handleSetDefault(chat)}
+              onRequestDelete={() => setDeleteTarget(chat)}
+              onArchiveOthers={() => void handleArchiveOthers(chat)}
             />
-          }
-        >
-          <Glyph icon={Add01Icon} size={15} />
-        </TooltipTrigger>
-        <TooltipContent>{t('newChat')}</TooltipContent>
-      </Tooltip>
-      <AllChatsMenu bot={bot} chats={chats} shown={shown} states={states} />
-    </div>
+          )
+        })}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                className="kbw-chats__add"
+                aria-label={t('newChat')}
+                disabled={newChat.busy}
+                onClick={newChat.open}
+              />
+            }
+          >
+            <Glyph icon={Add01Icon} size={15} />
+          </TooltipTrigger>
+          <TooltipContent>{t('newChat')}</TooltipContent>
+        </Tooltip>
+        <AllChatsMenu
+          bot={bot}
+          chats={chats}
+          shown={shown}
+          states={states}
+          defaultChatId={defaultChat?.id ?? null}
+          onArchive={(target) => void handleArchive(target)}
+          onRequestDelete={(target) => setDeleteTarget(target)}
+        />
+      </div>
+
+      {/* 重命名对话弹窗 */}
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !renaming) setRenameTarget(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-[380px]">
+          <DialogHeader>
+            <DialogTitle>{t('chats.renameTitle')}</DialogTitle>
+          </DialogHeader>
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitRename()
+            }}
+          >
+            <Input
+              autoFocus
+              value={renameDraft}
+              placeholder={t('chats.renamePlaceholder')}
+              maxLength={120}
+              disabled={renaming}
+              onChange={(event) => setRenameDraft(event.target.value)}
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="dialog"
+                disabled={renaming}
+                onClick={() => setRenameTarget(null)}
+              >
+                {t('chats.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="dialog"
+                disabled={renaming || renameDraft.trim().length === 0}
+              >
+                {t('chats.renameSave')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* 永久删除对话确认弹窗（提供「改为归档」安全降级选项） */}
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null)
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('chats.deleteBody', { name: bot.name })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
+            {deleteTarget && !deleteTarget.archived && (
+              <Button
+                type="button"
+                variant="outline"
+                size="dialog"
+                disabled={deleting}
+                onClick={() => {
+                  const target = deleteTarget
+                  setDeleteTarget(null)
+                  void handleArchive(target)
+                }}
+              >
+                {t('chats.deleteInsteadArchive')}
+              </Button>
+            )}
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void confirmDelete()}
+            >
+              {t('chats.deleteConfirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   )
 }
 
 function ChatChip({
   chat,
-  botId,
+  bot,
   state,
   selected,
+  isDefault,
+  canDismiss,
+  otherIdleCount,
   onSelect,
+  onArchive,
+  onRename,
+  onSetDefault,
+  onRequestDelete,
+  onArchiveOthers,
 }: {
   chat: BotChat
-  botId: string
+  bot: BotView
   state: ChatState | undefined
   selected: boolean
+  isDefault: boolean
+  canDismiss: boolean
+  otherIdleCount: number
   onSelect: () => void
+  onArchive: () => void
+  onRename: () => void
+  onSetDefault: () => void
+  onRequestDelete: () => void
+  onArchiveOthers: () => void
 }) {
+  const { t } = useTranslation('bots')
   const title = useChatTitle(chat)
+  const isEmpty = chat.sessionId === null
+  const canSetDefault = !isDefault && isBotDefaultCandidate(chat)
+  const actionLabel = isEmpty ? t('chats.closeEmpty') : t('chats.archiveThis')
+
   return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={selected}
-      className="kbw-chat"
-      title={title}
-      onClick={onSelect}
-    >
-      <ChatLead
-        chat={chat}
-        state={state}
-        mark={
-          chat.channel && <ChannelChatMark botId={botId} channelKey={chat.channel.channelKey} />
+    <ContextMenu>
+      <ContextMenuTrigger
+        render={
+          <div
+            className="kbw-chat"
+            data-selected={selected ? '' : undefined}
+            data-default={isDefault ? '' : undefined}
+            data-dismissable={canDismiss ? '' : undefined}
+          />
         }
-      />
-      <span className="kbw-chat__t">{title}</span>
-    </button>
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={selected}
+          className="kbw-chat__btn"
+          title={
+            isDefault ? `${title} · ${t('chats.defaultTooltip', { handle: bot.handle })}` : title
+          }
+          onClick={onSelect}
+        >
+          <ChatLead
+            chat={chat}
+            isDefault={isDefault}
+            state={state}
+            selected={selected}
+            mark={
+              chat.channel && (
+                <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
+              )
+            }
+          />
+          <span className="kbw-chat__t">{title}</span>
+        </button>
+        {canDismiss && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="kbw-chat__action"
+                  aria-label={actionLabel}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onArchive()
+                  }}
+                />
+              }
+            >
+              <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={12} />
+            </TooltipTrigger>
+            <TooltipContent>{actionLabel}</TooltipContent>
+          </Tooltip>
+        )}
+      </ContextMenuTrigger>
+      <ContextMenuContent side="bottom" align="start" sideOffset={4} className="w-[232px]">
+        <ContextMenuGroup>
+          <ContextMenuLabel className="flex h-auto flex-col items-start gap-0.5 py-1.5">
+            <span className="max-w-full truncate text-[12.5px] font-medium text-primary">
+              {title}
+            </span>
+            {isDefault && (
+              <span className="text-[11px] font-normal text-tertiary">
+                {t('chats.defaultSubtitle', { handle: bot.handle })}
+              </span>
+            )}
+          </ContextMenuLabel>
+        </ContextMenuGroup>
+        <ContextMenuSeparator />
+        {isEmpty ? (
+          <ContextMenuItem disabled={!canDismiss} onClick={onArchive}>
+            <Glyph icon={Cancel01Icon} size={14} />
+            <span>{t('chats.closeEmpty')}</span>
+          </ContextMenuItem>
+        ) : (
+          <>
+            <ContextMenuItem onClick={onRename}>
+              <Glyph icon={PencilEdit01Icon} size={14} />
+              <span>{t('chats.rename')}</span>
+            </ContextMenuItem>
+            {canSetDefault && (
+              <ContextMenuItem onClick={onSetDefault}>
+                <Glyph icon={Home01Icon} size={14} />
+                <span>{t('chats.setDefault')}</span>
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={onArchive}>
+              <Glyph icon={Archive01Icon} size={14} />
+              <span>{t('chats.archiveThis')}</span>
+            </ContextMenuItem>
+            <ContextMenuItem variant="destructive" onClick={onRequestDelete}>
+              <Glyph icon={Delete02Icon} size={14} />
+              <span>{t('chats.deleteMenu')}</span>
+            </ContextMenuItem>
+          </>
+        )}
+        {otherIdleCount > 0 && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={onArchiveOthers}>
+              <Glyph icon={Archive01Icon} size={14} />
+              <span>{t('chats.archiveOthers', { count: otherIdleCount })}</span>
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 
@@ -652,24 +1074,28 @@ function ChannelChatMark({ botId, channelKey }: { botId: string; channelKey: str
   return <ChannelMark channel={useChannelView(botId, channelKey)} size={13} />
 }
 
-/** A chat's leading mark: home for the main chat, then its own mark and what it is doing. */
+/** 对话前导标记：默认对话展示低调 Home01Icon，外部渠道展示渠道标，同时保留运行九点阵、等待橙点与未读蓝点。 */
 function ChatLead({
-  chat,
+  isDefault = false,
+  selected = false,
   state,
   mark,
 }: {
   chat: BotChat
+  isDefault?: boolean
+  selected?: boolean
   state: ChatState | undefined
   mark?: ReactNode
 }) {
-  if (chat.kind === 'main') return <Glyph icon={Home01Icon} size={13} />
   return (
     <>
-      {mark}
+      {isDefault ? <Glyph icon={Home01Icon} size={13} /> : mark}
       {state?.waiting ? (
         <span aria-hidden className="kbw-chat__dot" />
       ) : state?.running || (state?.working ?? 0) > 0 ? (
         <TurnDots phase="working" />
+      ) : !selected && state?.unread ? (
+        <span aria-hidden className="kbw-chat__unread" />
       ) : null}
     </>
   )
@@ -681,16 +1107,21 @@ function AllChatsMenu({
   chats,
   shown,
   states,
+  defaultChatId,
+  onArchive,
+  onRequestDelete,
 }: {
   bot: BotView
   chats: readonly BotChat[]
   shown: BotChat
   states: Record<string, ChatState>
+  defaultChatId: string | null
+  onArchive: (chat: BotChat) => void
+  onRequestDelete: (chat: BotChat) => void
 }) {
   const { t, i18n } = useTranslation('bots')
   const channels = useBotChannels(bot.id)
   const showChat = useBotsStore((s) => s.showChat)
-  const archiveChat = useBotsStore((s) => s.archiveChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const archived = useMemo(
     () =>
@@ -700,16 +1131,19 @@ function AllChatsMenu({
     [bot],
   )
   const now = useNow()
-  const [main, ...others] = chats
+  const lead = chats.find((chat) => chat.id === defaultChatId) ?? chats[0]!
+  const others = chats.filter((chat) => chat.id !== lead.id)
   const ordered = [
-    main!,
+    lead,
     ...[...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0)),
   ]
   const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const describe = (chat: BotChat): string => {
-    if (chat.kind === 'main') return t('chats.mainHint', { handle: bot.handle })
     const state = states[chat.id]
     const busy = state && (state.waiting || state.running || state.working > 0 || state.queued > 0)
+    if (chat.id === defaultChatId && !busy) {
+      return t('chats.mainHint', { handle: bot.handle })
+    }
     if (chat.channel && !busy) {
       if (chat.channel.direct) return t('chats.channelDirectHint')
       const channel = channels.find((item) => item.channelKey === chat.channel!.channelKey)
@@ -730,6 +1164,8 @@ function AllChatsMenu({
     if (state.queued > 0) return t('chats.queued', { count: state.queued })
     return t('chats.idle')
   }
+  const shownCanDismiss = shown.sessionId !== null || chats.length > 1
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<button type="button" className="kbw-chats__end" />}>
@@ -737,48 +1173,87 @@ function AllChatsMenu({
         <span>{t('chats.all', { count: chats.length })}</span>
         <Glyph icon={ArrowDown01Icon} size={12} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={6} className="w-[330px]">
+      <DropdownMenuContent align="end" sideOffset={6} className="w-[340px]">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-1.5">
             <span>{t('chats.menuTitle', { name: bot.name })}</span>
             <span className="ml-auto font-normal">{t('chats.sharedMemory')}</span>
           </DropdownMenuLabel>
-          {ordered.map((chat) => (
-            <DropdownMenuItem
-              key={chat.id}
-              className={cn(chat.id === shown.id && 'bg-(--bg-selected)')}
-              onClick={() => {
-                closeBotManage()
-                showChat(bot.id, chat.id)
-              }}
-            >
-              <span className="grid w-4 shrink-0 place-items-center text-tertiary">
-                {chat.channel ? (
-                  <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
-                ) : (
-                  <ChatLead chat={chat} state={states[chat.id]} />
-                )}
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <ChatMenuTitle chat={chat} />
-                <span className="truncate text-[11.5px] text-tertiary">{describe(chat)}</span>
-              </div>
-              <span
-                className="shrink-0 text-[11.5px] text-tertiary tabular-nums"
-                title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
+          {ordered.map((chat) => {
+            const isEmpty = chat.sessionId === null
+            const canDismiss = !isEmpty || chats.length > 1
+            const rowActionLabel = isEmpty ? t('chats.closeEmpty') : t('chats.archiveThis')
+            return (
+              <DropdownMenuItem
+                key={chat.id}
+                className={cn('group/chat-row', chat.id === shown.id && 'bg-(--bg-selected)')}
+                onClick={() => {
+                  closeBotManage()
+                  showChat(bot.id, chat.id)
+                }}
               >
-                {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
-              </span>
-            </DropdownMenuItem>
-          ))}
+                <span className="grid w-4 shrink-0 place-items-center text-tertiary">
+                  {chat.channel ? (
+                    <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
+                  ) : (
+                    <ChatLead
+                      chat={chat}
+                      isDefault={chat.id === defaultChatId}
+                      selected={chat.id === shown.id}
+                      state={states[chat.id]}
+                    />
+                  )}
+                </span>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <ChatMenuTitle chat={chat} />
+                  <span className="truncate text-[11.5px] text-tertiary">{describe(chat)}</span>
+                </div>
+                <span
+                  className={cn(
+                    'shrink-0 text-[11.5px] text-tertiary tabular-nums',
+                    canDismiss && 'group-hover/chat-row:hidden group-focus-within/chat-row:hidden',
+                  )}
+                  title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
+                >
+                  {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
+                </span>
+                {canDismiss && (
+                  <button
+                    type="button"
+                    aria-label={rowActionLabel}
+                    title={rowActionLabel}
+                    className="hidden size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-(--bg-hover) hover:text-primary group-hover/chat-row:grid group-focus-within/chat-row:grid"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onArchive(chat)
+                    }}
+                  >
+                    <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={13} />
+                  </button>
+                )}
+              </DropdownMenuItem>
+            )
+          })}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        {shown.kind !== 'main' && (
-          <DropdownMenuItem onClick={() => void archiveChat(bot.id, shown.id).catch(fail)}>
+        {shownCanDismiss && (
+          <DropdownMenuItem onClick={() => onArchive(shown)}>
             <span className="grid w-4 shrink-0 place-items-center text-(--icon-default)">
-              <Glyph icon={Archive01Icon} size={14} />
+              <Glyph icon={shown.sessionId === null ? Cancel01Icon : Archive01Icon} size={14} />
             </span>
-            <span className="min-w-0 flex-1 truncate">{t('chats.archive')}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {shown.sessionId === null ? t('chats.closeEmpty') : t('chats.archiveThis')}
+            </span>
+          </DropdownMenuItem>
+        )}
+        {shown.sessionId !== null && (
+          <DropdownMenuItem variant="destructive" onClick={() => onRequestDelete(shown)}>
+            <span className="grid w-4 shrink-0 place-items-center">
+              <Glyph icon={Delete02Icon} size={14} />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{t('chats.deleteMenu')}</span>
           </DropdownMenuItem>
         )}
         <DropdownMenuSub>
@@ -789,10 +1264,11 @@ function AllChatsMenu({
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
             <span className="text-[11.5px] text-tertiary tabular-nums">{archived.length}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-72">
+          <DropdownMenuSubContent className="w-76">
             {archived.map((chat) => (
               <DropdownMenuItem
                 key={chat.id}
+                className="group/archived-row"
                 onClick={() => {
                   closeBotManage()
                   void restoreChat(bot.id, chat.id).catch(fail)
@@ -803,11 +1279,25 @@ function AllChatsMenu({
                   <span className="truncate text-[11.5px] text-tertiary">{t('chats.restore')}</span>
                 </div>
                 <span
-                  className="shrink-0 text-[11.5px] text-tertiary tabular-nums"
+                  className="shrink-0 text-[11.5px] text-tertiary tabular-nums group-hover/archived-row:hidden group-focus-within/archived-row:hidden"
                   title={fullTime(chat.updatedAt)}
                 >
                   {mediumAgo(chat.updatedAt, now)}
                 </span>
+                <button
+                  type="button"
+                  aria-label={t('chats.deleteAction')}
+                  title={t('chats.deleteAction')}
+                  className="hidden size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-(--bg-hover) hover:text-destructive group-hover/archived-row:grid group-focus-within/archived-row:grid"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    onRequestDelete(chat)
+                  }}
+                >
+                  <Glyph icon={Delete02Icon} size={13} />
+                </button>
               </DropdownMenuItem>
             ))}
           </DropdownMenuSubContent>
@@ -825,21 +1315,39 @@ function ChatMenuTitle({ chat }: { chat: BotChat }) {
   return <span className="truncate text-primary">{title}</span>
 }
 
+/** 依据 Bot 对话预设级别，为未启动会话挑选与后端一致的默认原生权限模式值。 */
+function defaultBotEmptyMode(
+  choices: readonly SelectOption['choices'][number][],
+  level: BotGrantLevel,
+): string | null {
+  const findBy = (pred: (value: string) => boolean): string | null =>
+    choices.find((choice) => pred(choice.value))?.value ?? null
+  if (level === 'full') return findBy((v) => isFullAccessMode(v))
+  if (level === 'commands') return findBy((v) => v === 'auto' || v === 'agent')
+  if (level === 'write') {
+    return findBy((v) => v === 'accept-edits' || v === 'acceptEdits' || v === 'workspace-write')
+  }
+  return findBy((v) => v === 'default' || v === 'read-only' || v === 'ask')
+}
+
 /**
  * The composer before a chat's first message creates its session, on the same Chat Composer,
- * prompt box, attachments and `+` menu as New session, with the chat's place and level on its
- * tray. The agent, model and effort it starts on are this chat's own, picked here, the Bot's
- * defaults until changed.
+ * prompt box, attachments, native permission mode and `+` menu as New session. The agent, model,
+ * effort and permission mode it starts on are this chat's own, picked here, the Bot's defaults
+ * until changed.
  */
 export function BotEmptyComposer({
   bot,
   chat,
+  soleEmpty,
   offline = false,
   homeName = '',
   hostId = null,
 }: {
   bot: BotView
   chat?: BotChat
+  /** 仅存在单一未启动对话时展示居中的 Bot 欢迎页；多对话场景下展示顶部提示+底部停靠输入框。 */
+  soleEmpty?: boolean
   offline?: boolean
   /** The home computer's name, for what the box says while it is offline. */
   homeName?: string
@@ -849,10 +1357,13 @@ export function BotEmptyComposer({
   const { t: tc } = useTranslation('composer')
   const shownChat = chat ?? botChats(bot)[0]!
   const isMain = shownChat.kind === 'main'
+  const showHero = soleEmpty ?? isMain
   const sendMain = useBotsStore((s) => s.sendMain)
   const sendChat = useBotsStore((s) => s.sendChat)
   const storePending = useBotsStore((s) =>
-    isMain ? (s.pendingMain?.[bot.id] ?? null) : (s.pendingChat?.[shownChat.id] ?? null),
+    isMain
+      ? (s.pendingMain?.[bot.id] ?? s.pendingChat?.[shownChat.id] ?? null)
+      : (s.pendingChat?.[shownChat.id] ?? null),
   )
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const gutter = useScrollbarGutter()
@@ -866,13 +1377,77 @@ export function BotEmptyComposer({
     agentId: BotView['agentId']
     model: string | null
     effort: string | null
-  }>({ agentId: bot.agentId, model: bot.model, effort: bot.effort })
+    mode: string | null
+  }>({ agentId: bot.agentId, model: bot.model, effort: bot.effort, mode: null })
   const sendingRef = useRef(false)
   const chatKey = `${bot.id}:${shownChat.id}`
   const draft = isMain ? botDraftId(bot.id) : botDraftId(chatKey)
   const activePending = (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
   const disabled = bot.paused || offline || sending || activePending !== null
   const botAgentName = agentName(start.agentId, hostId)
+
+  // 读取当前选中智能体的首启配置，在首条消息发出前即展示原生 Permission Mode 选择器。
+  const startEntry = useAgentOptionsStore((s) => optionsOn(s, hostId)[start.agentId])
+  const startKnown = !!startEntry && !startEntry.provisional
+  useEffect(() => {
+    if (!startKnown) void readFirstOptions(hostId, start.agentId)
+  }, [hostId, start.agentId, startKnown])
+  const startCfg = useStartConfig(start.agentId, undefined, hostId)
+  const rawMode = useMemo(
+    () => startCfg?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o)),
+    [startCfg],
+  )
+  const chatLevel = botChatLevel(bot, shownChat)
+  const chatCeiling = botChatCeiling(bot, shownChat)
+  const chatOutside = isBotOutsideChat(shownChat)
+  const emptyMode = useMemo<SelectOption | undefined>(() => {
+    if (!rawMode) return undefined
+    const chosen =
+      start.mode && rawMode.choices.some((choice) => choice.value === start.mode)
+        ? start.mode
+        : (defaultBotEmptyMode(rawMode.choices, chatLevel) ?? String(rawMode.value))
+    return { ...rawMode, value: chosen }
+  }, [rawMode, start.mode, chatLevel])
+  const modeControl = useModeControl(
+    emptyMode,
+    (_optionId, next) => {
+      if (typeof next === 'string') setStart((current) => ({ ...current, mode: next }))
+      return Promise.resolve(true)
+    },
+    {
+      ...(chatCeiling !== 'full'
+        ? {
+            isDisabled: (choice: string) =>
+              !botModeAllowedByCeiling(start.agentId, choice, chatCeiling),
+          }
+        : {}),
+      foot: chatOutside ? (
+        <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+          {t('chats.modeNoteGroup', { level: t(`grants.levels.${chatCeiling}`) })}{' '}
+          <button
+            type="button"
+            className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+            onClick={() => openBotManage(bot.id, 'entries')}
+          >
+            {t('chats.modeNoteGroupLink')}
+          </button>
+          {t('chats.modeNoteEnd')}
+        </span>
+      ) : (
+        <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+          {t('chats.modeNote')}{' '}
+          <button
+            type="button"
+            className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+            onClick={() => openBotManage(bot.id, 'resources')}
+          >
+            {t('chats.modeNoteLink')}
+          </button>
+          {t('chats.modeNoteEnd')}
+        </span>
+      ),
+    },
+  )
 
   const drop = useFileDrop(bot.paused || offline ? null : draft, sending || activePending !== null)
   const box = usePromptBox({
@@ -909,10 +1484,18 @@ export function BotEmptyComposer({
     sendingRef.current = true
     setSending(true)
     setPendingPrompt({ key: chatKey, content, startedAt: Date.now() })
-    // Only what differs from the Bot's defaults is sent; the defaults stay as they are.
+    // 仅发送相对 Bot 默认配置发生变化的项（含用户手动切换的原生权限模式）。
     const picked =
-      start.agentId !== bot.agentId || start.model !== bot.model || start.effort !== bot.effort
-        ? start
+      start.agentId !== bot.agentId ||
+      start.model !== bot.model ||
+      start.effort !== bot.effort ||
+      start.mode !== null
+        ? {
+            agentId: start.agentId,
+            model: start.model,
+            effort: start.effort,
+            ...(start.mode !== null ? { mode: start.mode } : {}),
+          }
         : undefined
     try {
       if (isMain) {
@@ -944,6 +1527,16 @@ export function BotEmptyComposer({
     box.error ?? (held && !held.adding ? held.message : null) ?? blockedEnter.refused
 
   const onKeyDown = (event: globalThis.KeyboardEvent) => {
+    if (
+      onCycleKeys(event, (category) =>
+        category === 'mode' && !disabled && modeControl.onApprovalCycle
+          ? modeControl.onApprovalCycle()
+          : false,
+      )
+    ) {
+      event.preventDefault()
+      return
+    }
     if (event.key !== 'Enter') return
     if (event.isComposing || event.keyCode === 229) return
     const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
@@ -963,7 +1556,7 @@ export function BotEmptyComposer({
     ? t('state.offlineComposer', { host: homeName })
     : bot.paused
       ? t('state.pausedComposer', { name: bot.name })
-      : isMain
+      : showHero
         ? t('page.placeholder', { name: bot.name })
         : t('chats.placeholderNew')
   const description = (bot.description ?? '').trim()
@@ -977,7 +1570,7 @@ export function BotEmptyComposer({
         ? t('workbench.authorizedProjectCount', { count: grantCount })
         : t('workbench.grantsCount', { count: grantCount })
   const highestGrant = highestGrantLevel(grants)
-  const starters = isMain
+  const starters = showHero
     ? [
         { text: t('workbench.starter1'), icon: SparklesIcon },
         { text: t('workbench.starter2'), icon: Task01Icon },
@@ -1041,14 +1634,20 @@ export function BotEmptyComposer({
           if (!disabled) add.onAttach(id)
         }}
         addRequest={box.addRequest}
-        approvalModes={[]}
+        {...(disabled ? { approvalModes: [] } : modeControl)}
         models={[]}
         modelSlot={
           <AgentModelPicker
             hostId={hostId}
             owner={bot.name}
-            value={start}
-            onChange={(next) => setStart((current) => ({ ...current, ...next }))}
+            value={{ agentId: start.agentId, model: start.model, effort: start.effort }}
+            onChange={(next) =>
+              setStart((current) => ({
+                ...current,
+                ...next,
+                mode: next.agentId !== current.agentId ? null : current.mode,
+              }))
+            }
           />
         }
         voice={false}
@@ -1090,13 +1689,6 @@ export function BotEmptyComposer({
                   {t('workbench.space', { name: bot.name })}
                 </span>
               </span>
-              <BotChatLevelMenu
-                botId={bot.id}
-                chatId={shownChat.id}
-                level={botChatLevel(bot, shownChat)}
-                ceiling={botChatCeiling(bot, shownChat)}
-                disabled={disabled}
-              />
             </span>
             {shownError && (
               <p className="kettu-tray__error" role="alert" title={shownError}>
@@ -1109,7 +1701,7 @@ export function BotEmptyComposer({
     </div>
   )
 
-  if (!isMain) {
+  if (!showHero) {
     // A new chat keeps the composer where a session has it; what the chat shares sits above it.
     return (
       <div

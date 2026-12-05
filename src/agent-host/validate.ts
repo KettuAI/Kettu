@@ -57,6 +57,7 @@ import {
   isBotUnassignedTargetPolicy,
   normalizeBotChannelConfig,
   BOT_CHANNEL_REPLY_CHARS,
+  BOT_CHAT_TITLE_CHARS,
   normalizeBotChannels,
   parseBotChannelProject,
   normalizeBotCreatedBy,
@@ -1340,7 +1341,7 @@ function botGrants(value: unknown): BotGrant[] {
 function botChatStart(value: unknown): BotChatStart {
   const o = fields(value)
   for (const key of Object.keys(o)) {
-    if (key !== 'agentId' && key !== 'model' && key !== 'effort') {
+    if (key !== 'agentId' && key !== 'model' && key !== 'effort' && key !== 'mode') {
       throw invalidParams(`Unknown chat start option "${key}"`)
     }
   }
@@ -1350,6 +1351,7 @@ function botChatStart(value: unknown): BotChatStart {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.mode === undefined ? {} : { mode: o.mode === null ? null : string(o, 'mode', 200) }),
   }
 }
 
@@ -3372,6 +3374,26 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), taskId: string(o, 'taskId', ID_CHARS) }
     },
+    'sessions.taskLog': (params) => {
+      const o = fields(params)
+      const maxBytes =
+        o.maxBytes === undefined
+          ? undefined
+          : (() => {
+              const v = nonNegInt(o, 'maxBytes')
+              if (v < 1024 || v > 512 * 1024) {
+                throw invalidParams('maxBytes must be between 1024 and 524288')
+              }
+              return v
+            })()
+      const beforeOffset = o.beforeOffset === undefined ? undefined : nonNegInt(o, 'beforeOffset')
+      return {
+        sessionId: sessionId(o),
+        taskId: string(o, 'taskId', ID_CHARS),
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+        ...(beforeOffset !== undefined ? { beforeOffset } : {}),
+      }
+    },
     'sessions.retry': session,
     'sessions.cancelContinue': session,
     'sessions.resumeInterrupted': session,
@@ -3938,6 +3960,22 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
     },
+    'bots.deleteChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.renameChat': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        chatId: string(o, 'chatId', ID_CHARS),
+        title: typeof o.title === 'string' ? o.title.trim().slice(0, BOT_CHAT_TITLE_CHARS) : '',
+      }
+    },
+    'bots.setDefaultChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
     'bots.restoreChat': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
@@ -3998,6 +4036,34 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.moveIn': (params) => botMoveBundle(params),
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.archiveRequests': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
+        throw invalidParams('requestIds must be an array of at most 200 request IDs')
+      }
+      const requestIds: string[] = []
+      for (const item of o.requestIds) {
+        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('Each requestId must be a non-empty string')
+        }
+        requestIds.push(item.trim())
+      }
+      return { requestIds }
+    },
+    'bots.unarchiveRequests': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
+        throw invalidParams('requestIds must be an array of at most 200 request IDs')
+      }
+      const requestIds: string[] = []
+      for (const item of o.requestIds) {
+        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('Each requestId must be a non-empty string')
+        }
+        requestIds.push(item.trim())
+      }
+      return { requestIds }
+    },
     'bots.answerChange': (params) => {
       const o = fields(params)
       if (o.decision !== 'confirm' && o.decision !== 'decline') {

@@ -1,17 +1,40 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { ComposerMode } from '@renderer/components/affect/chat-composer'
+import type { ChatComposerProps, ComposerMode } from '@renderer/components/affect/chat-composer'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
 import { MODE_GLYPH, modeLook, nextMode } from './modes'
 import { useSelectPick, type Select } from './use-pick'
 
+/** 权限模式下拉菜单的可选扩展配置（如 Bot 外部入口上限禁用与底部说明）。 */
+export interface ModeControlOptions {
+  /** 返回 true 时禁用对应模式项（不可点选、不参与 Shift+Tab 循环）。 */
+  isDisabled?: (value: string) => boolean
+  /** 权限模式菜单底部的说明或设置跳转注脚。 */
+  foot?: ReactNode
+}
+
+export type ModeControlProps = Pick<
+  ChatComposerProps,
+  | 'approval'
+  | 'approvalModes'
+  | 'approvalWidth'
+  | 'approvalHead'
+  | 'approvalFoot'
+  | 'onApprovalChange'
+  | 'onApprovalCycle'
+>
+
 /**
  * The permission mode as the Chat Composer's approval button and menu: each mode with its icon and
  * what it does, Full access in red, the number keys and the note that Shift+Tab cycles them.
  */
-export function useModeControl(option: SelectOption | undefined, onSelect: Select) {
+export function useModeControl(
+  option: SelectOption | undefined,
+  onSelect: Select,
+  options?: ModeControlOptions,
+): ModeControlProps {
   const { t } = useTranslation('composer')
   const [value, pick] = useSelectPick(option, onSelect)
   // Tracks rapid Shift+Tab presses before React commits the updated selection value.
@@ -35,8 +58,11 @@ export function useModeControl(option: SelectOption | undefined, onSelect: Selec
         ? t('controls.modePendingBackgroundShort')
         : t('controls.modePendingTurnShort')
     : null
+  const isDisabled = options?.isDisabled
+  const enabledChoices = option.choices.filter((choice) => !isDisabled?.(choice.value))
   const approvalModes: ComposerMode[] = option.choices.map((choice, index) => {
     const look = modeLook(choice.value)
+    const disabled = isDisabled?.(choice.value) === true
     const description =
       pending && choice.value === pending.value && pendingHint
         ? choice.description
@@ -49,15 +75,16 @@ export function useModeControl(option: SelectOption | undefined, onSelect: Selec
       description,
       icon: <Glyph icon={MODE_GLYPH[look]} />,
       ...(look === 'full' ? { tone: 'alert' as const } : {}),
-      ...(index < 9 ? { shortcut: String(index + 1) } : {}),
+      ...(disabled ? { disabled: true } : index < 9 ? { shortcut: String(index + 1) } : {}),
     }
   })
   const onApprovalChange = (next: string) => {
+    if (isDisabled?.(next)) return
     stepped.current = null
     pick(next)
   }
   const onApprovalCycle =
-    option.choices.length > 1
+    enabledChoices.length > 1
       ? () => {
           const current =
             stepped.current &&
@@ -65,7 +92,7 @@ export function useModeControl(option: SelectOption | undefined, onSelect: Selec
             stepped.current.from === reported
               ? stepped.current.to
               : reported
-          const next = nextMode(option.choices, current)
+          const next = nextMode(enabledChoices, current)
           if (next === undefined || next === current) return true
           stepped.current = { optionId: option.id, from: reported, to: next }
           pick(next)
@@ -79,13 +106,14 @@ export function useModeControl(option: SelectOption | undefined, onSelect: Selec
     approvalHead: (
       <>
         <span className="kettu-mode-title">{t('controls.permissionMode')}</span>
-        {option.choices.length > 1 && (
+        {enabledChoices.length > 1 && (
           <span className="kettu-menu-keys">
             {formatShortcut('Shift')} {formatShortcut('Tab')} {t('controls.cyclesModes')}
           </span>
         )}
       </>
     ),
+    ...(options?.foot ? { approvalFoot: options.foot } : {}),
     onApprovalChange,
     onApprovalCycle,
   }

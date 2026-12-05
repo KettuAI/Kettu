@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeCacheTtl, claudeProjectFolder } from './prompt-cache'
+import { cacheTtlOfLine, claudeCacheTtl, claudeProjectFolder } from './prompt-cache'
 
 const SESSION = '1d61fb20-3e0a-46cb-9d74-8ff5ec57682a'
 const HOUR = 60 * 60_000
@@ -64,5 +64,16 @@ describe('claudeCacheTtl', () => {
     await transcript(path.join(home, '.claude'), wrote({ ephemeral_1h_input_tokens: 9 }))
 
     await expect(reader()('codex', cwd, SESSION, null)).resolves.toBeNull()
+  })
+
+  it('uses majority share when both 1h and 5m cache writes appear on the same line', () => {
+    // A small 5m tail write alongside a large 1h prefix must keep the 1h lifetime.
+    expect(
+      cacheTtlOfLine(wrote({ ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 120_000 })),
+    ).toBe(HOUR)
+    // When 5m is the majority (or equal), 5m wins.
+    expect(
+      cacheTtlOfLine(wrote({ ephemeral_5m_input_tokens: 5_000, ephemeral_1h_input_tokens: 1_000 })),
+    ).toBe(5 * 60_000)
   })
 })

@@ -45,17 +45,24 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).toContain('openBotManage(bot.id)')
   })
 
-  it('puts the Bot folder and level on the bot_main tray, with no projects chip', () => {
+  it('uses native permission mode in composer and empty composer instead of tray level menus', () => {
     expect(composer).not.toContain('BotProjectsChip')
     expect(composer).toContain('const hideTrayPlace = floatingBoardVisible')
-    expect(composer).toContain('<BotSessionLevelMenu sessionId={sessionId} />')
-    expect(workbench).toContain('<BotChatLevelMenu')
+    expect(composer).not.toContain('<BotSessionLevelMenu')
+    expect(composer).toContain('useModeControl(mode, set, botModeOptions)')
+    expect(composer).toContain('{...modeControl}')
+    expect(workbench).not.toContain('<BotChatLevelMenu')
+    expect(workbench).toContain('useModeControl(')
+    expect(workbench).toContain('<ContextMenu>')
+    expect(workbench).toContain('isBotDefaultChat(')
+    expect(workbench).toContain('AlertDialog')
     expect(workbench).not.toContain('BotProjectsChip')
   })
 
   it('shows Tasks, Memory and Space in a Bot panel of its own beside the chat', () => {
     expect(workbench).toContain('<BotPanel bot={bot}')
     expect(panel).toContain('export function BotPanel')
+    expect(panel).toContain("className={cn('kp-pane', SHEET)}")
     expect(panel).toContain('<SegmentedControl')
     expect(panelViews).toContain('export function BotMemoryView')
     expect(panelViews).toContain('export function BotSpaceView')

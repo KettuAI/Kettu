@@ -1,0 +1,1023 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowDown01Icon,
+  ArrowDown02Icon,
+  ArrowUp01Icon,
+  Cancel01Icon,
+  Clock01Icon,
+  ComputerTerminal01Icon,
+  Copy01Icon,
+  Download01Icon,
+  File02Icon,
+  InformationCircleIcon,
+  Message01Icon,
+  RefreshIcon,
+  Search01Icon,
+  SidebarRightIcon,
+  StopIcon,
+  TextWrapIcon,
+  Tick02Icon,
+  Timer02Icon,
+  ViewIcon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { Button } from '@renderer/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { ansiRuns } from '@renderer/features/session/entries/shell'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { shortDuration } from '@renderer/lib/format'
+import { revealMessage } from '@renderer/stores/reveal'
+import { lastLine } from './board-model'
+import {
+  classifyLogLine,
+  formatByteSize,
+  stripAnsi,
+  type CommandRunKind,
+  type LogLineLevel,
+  type SessionCommandRun,
+} from './command-runs-model'
+import { Clock } from './row-parts'
+import { useStopTask } from './use-stop-task'
+import { useCommandLog } from './use-task-log'
+
+type RunListFilter = 'all' | 'live' | 'failed'
+
+const ANSI_TONE_CLASS = {
+  red: 'kl-ansi-red',
+  green: 'kl-ansi-green',
+  dim: 'kl-ansi-dim',
+  bold: 'kl-ansi-bold',
+} as const
+
+interface RenderedLogLine {
+  lineNumber: number
+  raw: string
+  plain: string
+  level: LogLineLevel
+}
+
+function runIcon(run: SessionCommandRun) {
+  if (run.kind === 'timer') return Timer02Icon
+  if (run.kind === 'cron') return Clock01Icon
+  if (run.status === 'running') {
+    return run.kind === 'monitor' ? ViewIcon : ComputerTerminal01Icon
+  }
+  if (run.status === 'failed') return Cancel01Icon
+  if (run.status === 'stopped') return StopIcon
+  return Tick02Icon
+}
+
+function runTone(run: SessionCommandRun): 'info' | 'success' | 'danger' | 'draft' {
+  if (run.isSchedule) return 'info'
+  if (run.status === 'running') return run.kind === 'monitor' ? 'info' : 'success'
+  if (run.status === 'failed') return 'danger'
+  if (run.status === 'stopped') return 'draft'
+  return 'success'
+}
+
+function formatClockTime(timestampMs: number | null): string | null {
+  if (timestampMs === null || !Number.isFinite(timestampMs)) return null
+  const date = new Date(timestampMs)
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  const ss = String(date.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+function safeDownloadFilename(run: SessionCommandRun): string {
+  const slug = run.title
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  return `${slug || run.id}.log`
+}
+
+function scheduleModeLabel(kind: CommandRunKind): string {
+  return kind === 'cron' ? 'Recurring cron' : 'One-shot timer'
+}
+
+/** 将带 ANSI 转义的单行文本同时渲染色彩与搜索高亮，并标注全局匹配序号以支持上下跳转。 */
+function LogLineText({
+  raw,
+  query,
+  matchStartIndex,
+  activeMatchIndex,
+}: {
+  raw: string
+  query: string
+  matchStartIndex: number
+  activeMatchIndex: number
+}) {
+  const runs = ansiRuns(raw)
+  if (!query) {
+    if (runs.length === 0) return ' '
+    return runs.map((run, idx) =>
+      run.tone ? (
+        <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
+          {run.text}
+        </span>
+      ) : (
+        run.text
+      ),
+    )
+  }
+
+  const lowerQuery = query.toLowerCase()
+  const qLen = query.length
+  let cursor = matchStartIndex
+
+  const renderHighlighted = (segment: string, keyPrefix: string) => {
+    const lower = segment.toLowerCase()
+    const parts: React.ReactNode[] = []
+    let pos = 0
+    let hit = lower.indexOf(lowerQuery, pos)
+    while (hit !== -1) {
+      if (hit > pos) parts.push(segment.slice(pos, hit))
+      const idx = cursor++
+      const isCur = idx === activeMatchIndex
+      parts.push(
+        <mark
+          key={`${keyPrefix}-m-${idx}`}
+          data-match-idx={idx}
+          className={isCur ? 'kl-hit kl-hit--cur' : 'kl-hit'}
+        >
+          {segment.slice(hit, hit + qLen)}
+        </mark>,
+      )
+      pos = hit + qLen
+      hit = lower.indexOf(lowerQuery, pos)
+    }
+    if (pos < segment.length) parts.push(segment.slice(pos))
+    return parts
+  }
+
+  return runs.map((run, idx) => {
+    const content = renderHighlighted(run.text, String(idx))
+    return run.tone ? (
+      <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
+        {content}
+      </span>
+    ) : (
+      <span key={idx}>{content}</span>
+    )
+  })
+}
+
+function countOccurrences(haystackLower: string, needleLower: string): number {
+  if (!needleLower) return 0
+  let count = 0
+  let pos = haystackLower.indexOf(needleLower, 0)
+  while (pos !== -1) {
+    count++
+    pos = haystackLower.indexOf(needleLower, pos + needleLower.length)
+  }
+  return count
+}
+
+/**
+ * 居中两栏完整运行记录弹窗（Layer 2）：
+ * - 左栏（可折叠）：聚合当前会话全部命令运行记录（含后台任务与对话流内所有 shell 命令），支持 All/Live/Failed 与 ↑↓ 切换；
+ * - 右栏：完整分页日志检视器，默认开启自动换行（Wrap），支持 ⌘F 搜索高亮、警告/错误过滤、Live tail 跟随、定位回对话与导出 .log。
+ */
+export function CommandLogsDialog({
+  sessionId,
+  runs,
+  openRunId,
+  onOpenChange,
+  onSelectRun,
+}: {
+  sessionId: string
+  runs: readonly SessionCommandRun[]
+  openRunId: string | null
+  onOpenChange: (open: boolean) => void
+  onSelectRun: (runId: string) => void
+}) {
+  const { t } = useTranslation('board')
+  const open = openRunId !== null
+
+  const [railCollapsed, setRailCollapsed] = useState(false)
+  const [listFilter, setListFilter] = useState<RunListFilter>('all')
+  const [cmdExpanded, setCmdExpanded] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeMatch, setActiveMatch] = useState(0)
+  const [onlyIssues, setOnlyIssues] = useState(false)
+  // 默认开启自动换行，避免长编译报错被右边缘截断（用户可一键切换横向滚动）。
+  const [wrapLines, setWrapLines] = useState(true)
+  const [followLive, setFollowLive] = useState(true)
+  const [pausedAtLineCount, setPausedAtLineCount] = useState<number | null>(null)
+  const [copiedKey, setCopiedKey] = useState<'cmd' | 'log' | 'path' | null>(null)
+  const [seenRunId, setSeenRunId] = useState<string | null>(openRunId)
+
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
+
+  const liveCount = useMemo(() => runs.filter((run) => run.status === 'running').length, [runs])
+  const failedCount = useMemo(() => runs.filter((run) => run.status === 'failed').length, [runs])
+
+  const filteredRuns = useMemo(() => {
+    if (listFilter === 'live') return runs.filter((run) => run.status === 'running')
+    if (listFilter === 'failed') return runs.filter((run) => run.status === 'failed')
+    return runs
+  }, [runs, listFilter])
+
+  const selectedRun = useMemo(() => {
+    if (!openRunId) return null
+    return runs.find((run) => run.id === openRunId) ?? filteredRuns[0] ?? runs[0] ?? null
+  }, [openRunId, runs, filteredRuns])
+
+  const log = useCommandLog(sessionId, selectedRun, open)
+  const {
+    stop,
+    stopping,
+    requested,
+    error: stopError,
+  } = useStopTask(sessionId, selectedRun?.taskId ?? '')
+
+  // 切换选中记录时在 render 阶段同步重置瞬态状态（保留用户对 Wrap 与左栏折叠的偏好）。
+  const selectedId = selectedRun?.id ?? null
+  if (selectedId !== seenRunId) {
+    setSeenRunId(selectedId)
+    setCmdExpanded(false)
+    setSearchQuery('')
+    setActiveMatch(0)
+    setOnlyIssues(false)
+    setFollowLive(true)
+    setPausedAtLineCount(null)
+  }
+
+  useEffect(() => {
+    if (!copiedKey) return
+    const timer = setTimeout(() => setCopiedKey(null), 1500)
+    return () => clearTimeout(timer)
+  }, [copiedKey])
+
+  const parsedLines = useMemo<RenderedLogLine[]>(() => {
+    if (!log.text) return []
+    const trimmed = log.text.endsWith('\n') ? log.text.slice(0, -1) : log.text
+    if (!trimmed) return []
+    return trimmed.split('\n').map((raw, idx) => ({
+      lineNumber: idx + 1,
+      raw,
+      plain: stripAnsi(raw),
+      level: classifyLogLine(raw),
+    }))
+  }, [log.text])
+
+  const issueCount = useMemo(
+    () => parsedLines.filter((line) => line.level === 'error' || line.level === 'warn').length,
+    [parsedLines],
+  )
+
+  const visibleLines = useMemo(
+    () =>
+      onlyIssues
+        ? parsedLines.filter((line) => line.level === 'error' || line.level === 'warn')
+        : parsedLines,
+    [parsedLines, onlyIssues],
+  )
+
+  const trimmedQuery = searchQuery.trim()
+  const { lineMatchOffsets, totalMatches } = useMemo(() => {
+    if (!trimmedQuery) return { lineMatchOffsets: [] as number[], totalMatches: 0 }
+    const needle = trimmedQuery.toLowerCase()
+    const offsets: number[] = []
+    let total = 0
+    for (const line of visibleLines) {
+      offsets.push(total)
+      total += countOccurrences(line.plain.toLowerCase(), needle)
+    }
+    return { lineMatchOffsets: offsets, totalMatches: total }
+  }, [visibleLines, trimmedQuery])
+
+  const clampedMatch = totalMatches > 0 ? activeMatch % totalMatches : 0
+  const unseenCount =
+    !followLive && selectedRun?.status === 'running' && pausedAtLineCount !== null
+      ? Math.max(0, parsedLines.length - pausedAtLineCount)
+      : 0
+
+  // 运行中日志追加时自动跟随滚底。
+  useEffect(() => {
+    if (!open || !selectedRun || selectedRun.isSchedule) return
+    const el = viewportRef.current
+    if (!el) return
+    if (selectedRun.status === 'running' && followLive && !trimmedQuery) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [parsedLines.length, open, selectedRun, followLive, trimmedQuery])
+
+  const scrollToMatch = useCallback((matchIndex: number) => {
+    requestAnimationFrame(() => {
+      const target = viewportRef.current?.querySelector<HTMLElement>(
+        `mark[data-match-idx="${matchIndex}"]`,
+      )
+      target?.scrollIntoView({ block: 'center' })
+    })
+  }, [])
+
+  const stepMatch = useCallback(
+    (delta: number) => {
+      if (totalMatches === 0) return
+      const next = (clampedMatch + delta + totalMatches) % totalMatches
+      setActiveMatch(next)
+      scrollToMatch(next)
+    },
+    [clampedMatch, totalMatches, scrollToMatch],
+  )
+
+  // 弹窗内部键盘快捷键：⌘F 搜索、↑↓ 切换记录。
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        if (selectedRun?.isSchedule) return
+        event.preventDefault()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+        return
+      }
+      if (
+        (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+        document.activeElement !== searchInputRef.current &&
+        filteredRuns.length > 1
+      ) {
+        event.preventDefault()
+        const cur = filteredRuns.findIndex((run) => run.id === selectedRun?.id)
+        const start = cur >= 0 ? cur : 0
+        const next =
+          event.key === 'ArrowDown'
+            ? (start + 1) % filteredRuns.length
+            : (start - 1 + filteredRuns.length) % filteredRuns.length
+        const target = filteredRuns[next]
+        if (target) onSelectRun(target.id)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, filteredRuns, selectedRun, onSelectRun])
+
+  const handleLocateInChat = () => {
+    if (!selectedRun?.entryId) return
+    revealMessage({ sessionId, entryId: selectedRun.entryId, pos: null })
+    onOpenChange(false)
+  }
+
+  const handleCopyText = (key: 'cmd' | 'log' | 'path', value: string | null) => {
+    if (!value) return
+    void navigator.clipboard.writeText(value).then(() => setCopiedKey(key))
+  }
+
+  const handleDownloadLog = () => {
+    if (!selectedRun || !log.text) return
+    const blob = new Blob([log.text], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = safeDownloadFilename(selectedRun)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleViewportScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    if (!selectedRun || selectedRun.status !== 'running' || selectedRun.isSchedule) return
+    const { scrollTop, clientHeight, scrollHeight } = event.currentTarget
+    const atBottom = scrollHeight - scrollTop - clientHeight < 14
+    if (!atBottom && followLive) {
+      setFollowLive(false)
+      setPausedAtLineCount(parsedLines.length)
+    } else if (atBottom && !followLive) {
+      setFollowLive(true)
+      setPausedAtLineCount(null)
+    }
+  }
+
+  const runningRuns = filteredRuns.filter((run) => run.status === 'running')
+  const endedRuns = filteredRuns.filter((run) => run.status !== 'running')
+
+  const statusPillLabel = (run: SessionCommandRun): string => {
+    if (run.kind === 'timer') return t('logs.statusTimer')
+    if (run.kind === 'cron') return t('logs.statusCron')
+    if (run.status === 'running') {
+      return run.kind === 'monitor' ? t('status.terminal.watching') : t('status.terminal.running')
+    }
+    if (run.status === 'failed') {
+      return run.exitCode !== null
+        ? t('detail.exit', { code: run.exitCode })
+        : t('logs.statusFailed')
+    }
+    if (run.status === 'stopped') return t('logs.statusStopped')
+    return run.exitCode !== null ? t('detail.exit', { code: run.exitCode }) : t('logs.statusDone')
+  }
+
+  const runSourceLabel = (run: SessionCommandRun): string => {
+    if (run.isSchedule) return t('logs.sourceSchedule')
+    if (run.isBackground) return t('logs.sourceBackground')
+    return t('logs.sourceCommand')
+  }
+
+  const renderRunItem = (run: SessionCommandRun) => {
+    const tone = runTone(run)
+    const isSelected = run.id === selectedRun?.id
+    const subtitle = run.isSchedule
+      ? run.command
+      : ((run.entryOutput ? lastLine(run.entryOutput) : null) ?? run.command)
+    const isLive = run.status === 'running'
+    const metricText = isLive
+      ? null
+      : run.status === 'failed' && run.exitCode !== null
+        ? `exit ${run.exitCode}`
+        : run.durationMs !== null
+          ? shortDuration(run.durationMs)
+          : run.status === 'stopped'
+            ? t('logs.statusStopped')
+            : null
+
+    return (
+      <button
+        key={run.id}
+        type="button"
+        className="kl-run-item"
+        data-selected={isSelected || undefined}
+        onClick={() => onSelectRun(run.id)}
+      >
+        <span className={`kl-run-item__icon kb-mark kb-mark--${tone}`}>
+          <PaneIcon icon={runIcon(run)} size={13} />
+        </span>
+        <div className="kl-run-item__top">
+          <span className="kl-run-item__title">{run.title}</span>
+          <span
+            className={
+              run.status === 'failed'
+                ? 'kl-run-item__meta kl-run-item__meta--danger tabular'
+                : 'kl-run-item__meta tabular'
+            }
+          >
+            {isLive && <TurnDots phase="working" className="kl-inline-dots" />}
+            {isLive && run.startedAt !== null ? <Clock since={run.startedAt} /> : metricText}
+          </span>
+        </div>
+        <div className="kl-run-item__sub">{subtitle}</div>
+      </button>
+    )
+  }
+
+  const canStopSelected =
+    selectedRun !== null &&
+    selectedRun.status === 'running' &&
+    selectedRun.taskId !== undefined &&
+    selectedRun.stopCapability !== 'none'
+  const isAskAgent = selectedRun?.stopCapability === 'ask_agent'
+  const hasLogContent = parsedLines.length > 0
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent showCloseButton={false} className="kl-dialog">
+        <div className="kl-modal">
+          {/* 左栏：当前会话全部命令运行记录 */}
+          <aside className="kl-rail" data-collapsed={railCollapsed || undefined}>
+            <div className="kl-rail-head">
+              <div className="kl-rail-title">
+                <DialogTitle className="kl-dialog-title">{t('logs.title')}</DialogTitle>
+                <span className="kl-count-pill tabular">{runs.length}</span>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                title={t('logs.collapseList')}
+                aria-label={t('logs.collapseList')}
+                onClick={() => setRailCollapsed(true)}
+              >
+                <PaneIcon icon={SidebarRightIcon} size={14} />
+              </Button>
+            </div>
+            <div className="kl-seg-wrap">
+              <div className="kl-seg" role="tablist" aria-label={t('logs.title')}>
+                {(
+                  [
+                    ['all', t('logs.filterAll'), runs.length],
+                    ['live', t('logs.filterLive'), liveCount],
+                    ['failed', t('logs.filterFailed'), failedCount],
+                  ] as const
+                ).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={listFilter === key}
+                    className="kl-seg-btn"
+                    data-active={listFilter === key || undefined}
+                    onClick={() => setListFilter(key)}
+                  >
+                    <span>{label}</span>
+                    <span className="kl-seg-num tabular">{count}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="kl-list">
+              {filteredRuns.length === 0 ? (
+                <p className="kl-list-empty">{t('logs.emptyRuns')}</p>
+              ) : (
+                <>
+                  {runningRuns.length > 0 && (
+                    <>
+                      <div className="kl-group-label">{t('logs.groupRunning')}</div>
+                      {runningRuns.map(renderRunItem)}
+                    </>
+                  )}
+                  {endedRuns.length > 0 && (
+                    <>
+                      <div className="kl-group-label">{t('logs.groupEnded')}</div>
+                      {endedRuns.map(renderRunItem)}
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </aside>
+
+          {/* 右栏：选中命令的完整日志检视器 */}
+          <section className="kl-main">
+            {selectedRun ? (
+              <>
+                <div className="kl-header">
+                  <div className="kl-header-top">
+                    {railCollapsed && (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        title={t('logs.expandList')}
+                        aria-label={t('logs.expandList')}
+                        onClick={() => setRailCollapsed(false)}
+                      >
+                        <PaneIcon icon={SidebarRightIcon} size={14} />
+                      </Button>
+                    )}
+                    <span className={`kb-mark kb-mark--${runTone(selectedRun)}`}>
+                      <PaneIcon icon={runIcon(selectedRun)} size={13} />
+                    </span>
+                    <span className="kl-header-title" title={selectedRun.title}>
+                      {selectedRun.title}
+                    </span>
+                    <span className={`kl-status-pill kl-status-pill--${runTone(selectedRun)}`}>
+                      {selectedRun.status === 'running' && (
+                        <TurnDots phase="working" className="kl-inline-dots" />
+                      )}
+                      <span>{statusPillLabel(selectedRun)}</span>
+                    </span>
+                    <div className="kl-header-acts">
+                      {selectedRun.entryId && (
+                        <Button variant="outline" size="xs" onClick={handleLocateInChat}>
+                          <PaneIcon icon={Message01Icon} size={12} />
+                          {t('actions.locateInChat')}
+                        </Button>
+                      )}
+                      {canStopSelected && (
+                        <Button
+                          variant={isAskAgent ? 'outline' : 'destructive-tint'}
+                          size="xs"
+                          disabled={stopping}
+                          onClick={stop}
+                        >
+                          {stopping ? (
+                            <TurnDots phase="working" className="kl-inline-dots" />
+                          ) : (
+                            <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={12} />
+                          )}
+                          {stopping
+                            ? t(isAskAgent ? 'actions.requestingCancel' : 'actions.stopping')
+                            : isAskAgent
+                              ? t(requested ? 'actions.cancelRequested' : 'actions.requestCancel')
+                              : t('actions.stop')}
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('logs.keyClose')}
+                        onClick={() => onOpenChange(false)}
+                      >
+                        <PaneIcon icon={Cancel01Icon} size={15} />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* 命令条 */}
+                  <div className="kl-cmd-strip">
+                    <button
+                      type="button"
+                      className={cmdExpanded ? 'kl-cmd-code kl-cmd-code--expanded' : 'kl-cmd-code'}
+                      title={t(cmdExpanded ? 'actions.collapseCommand' : 'actions.expandCommand')}
+                      onClick={() => setCmdExpanded((prev) => !prev)}
+                    >
+                      {selectedRun.command}
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="kl-cmd-copy"
+                      onClick={() => handleCopyText('cmd', selectedRun.command)}
+                    >
+                      <PaneIcon icon={copiedKey === 'cmd' ? Tick02Icon : Copy01Icon} size={12} />
+                      {t(copiedKey === 'cmd' ? 'actions.copied' : 'actions.copyCommand')}
+                    </Button>
+                  </div>
+
+                  {/* 元信息条 */}
+                  <div className="kl-meta-strip">
+                    <span className="kl-meta-kv">
+                      <span>{t('logs.metaSource')}:</span>
+                      <code>{runSourceLabel(selectedRun)}</code>
+                    </span>
+                    {formatClockTime(selectedRun.startedAt) && (
+                      <span className="kl-meta-kv">
+                        <span>{t('logs.metaStarted')}:</span>
+                        <code className="tabular">{formatClockTime(selectedRun.startedAt)}</code>
+                      </span>
+                    )}
+                    {(selectedRun.status === 'running' && selectedRun.startedAt !== null) ||
+                    selectedRun.durationMs !== null ? (
+                      <span className="kl-meta-kv">
+                        <span>{t('logs.metaDuration')}:</span>
+                        <code className="tabular">
+                          {selectedRun.status === 'running' && selectedRun.startedAt !== null ? (
+                            <Clock since={selectedRun.startedAt} />
+                          ) : (
+                            shortDuration(selectedRun.durationMs!)
+                          )}
+                        </code>
+                      </span>
+                    ) : null}
+                    {!selectedRun.isSchedule && (
+                      <span className="kl-meta-kv">
+                        <span>{t('logs.metaSize')}:</span>
+                        <code className="tabular">
+                          {t('detail.linesCount', { count: parsedLines.length })} ·{' '}
+                          {formatByteSize(log.totalBytes)}
+                        </code>
+                      </span>
+                    )}
+                  </div>
+                  {stopError && (
+                    <p role="alert" className="kl-inline-err">
+                      {stopError}
+                    </p>
+                  )}
+                </div>
+
+                {/* 日志工具栏（调度类无日志任务隐藏） */}
+                {!selectedRun.isSchedule && (
+                  <div className="kl-toolbar">
+                    <div className="kl-search">
+                      <PaneIcon icon={Search01Icon} size={13} className="kl-search__icon" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={searchQuery}
+                        placeholder={t('logs.searchPlaceholder')}
+                        onChange={(event) => {
+                          setSearchQuery(event.target.value)
+                          setActiveMatch(0)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            stepMatch(event.shiftKey ? -1 : 1)
+                          }
+                        }}
+                      />
+                      {trimmedQuery !== '' && (
+                        <>
+                          <span className="kl-search-count tabular">
+                            {totalMatches > 0 ? `${clampedMatch + 1}/${totalMatches}` : '0/0'}
+                          </span>
+                          <div className="kl-search-nav">
+                            <button
+                              type="button"
+                              className="kl-mini-icon"
+                              title={t('logs.prevMatch')}
+                              aria-label={t('logs.prevMatch')}
+                              onClick={() => stepMatch(-1)}
+                            >
+                              <PaneIcon icon={ArrowUp01Icon} size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="kl-mini-icon"
+                              title={t('logs.nextMatch')}
+                              aria-label={t('logs.nextMatch')}
+                              onClick={() => stepMatch(1)}
+                            >
+                              <PaneIcon icon={ArrowDown01Icon} size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="kl-mini-icon"
+                              title={t('logs.clearSearch')}
+                              aria-label={t('logs.clearSearch')}
+                              onClick={() => {
+                                setSearchQuery('')
+                                setActiveMatch(0)
+                              }}
+                            >
+                              <PaneIcon icon={Cancel01Icon} size={11} />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="kl-filter-pills">
+                      <button
+                        type="button"
+                        className="kl-fpill"
+                        data-active={!onlyIssues || undefined}
+                        onClick={() => setOnlyIssues(false)}
+                      >
+                        {t('logs.levelAll')}
+                      </button>
+                      <button
+                        type="button"
+                        className="kl-fpill kl-fpill--danger"
+                        data-active={onlyIssues || undefined}
+                        onClick={() => setOnlyIssues((prev) => !prev)}
+                      >
+                        <span className="kl-fpill-dot" />
+                        <span>
+                          {t('logs.levelIssues')} ({issueCount})
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="kl-tool-right">
+                      <button
+                        type="button"
+                        className="kl-tool-btn"
+                        data-active={wrapLines || undefined}
+                        title={t('logs.wrapHint')}
+                        onClick={() => setWrapLines((prev) => !prev)}
+                      >
+                        <PaneIcon icon={TextWrapIcon} size={13} />
+                        <span>{t('logs.wrap')}</span>
+                      </button>
+                      {selectedRun.status === 'running' && (
+                        <button
+                          type="button"
+                          className="kl-tool-btn"
+                          data-active={followLive || undefined}
+                          title={t('logs.liveTailHint')}
+                          onClick={() => {
+                            const next = !followLive
+                            setFollowLive(next)
+                            if (next) {
+                              setPausedAtLineCount(null)
+                              if (viewportRef.current) {
+                                viewportRef.current.scrollTop = viewportRef.current.scrollHeight
+                              }
+                            } else {
+                              setPausedAtLineCount(parsedLines.length)
+                            }
+                          }}
+                        >
+                          <PaneIcon icon={ArrowDown02Icon} size={13} />
+                          <span>{t('logs.liveTail')}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="kl-tool-btn"
+                        disabled={!hasLogContent}
+                        onClick={() => handleCopyText('log', log.text)}
+                      >
+                        <PaneIcon icon={copiedKey === 'log' ? Tick02Icon : Copy01Icon} size={13} />
+                        <span>{t(copiedKey === 'log' ? 'actions.copied' : 'logs.copyLog')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="kl-tool-btn kl-tool-btn--icon"
+                        disabled={!hasLogContent}
+                        title={t('logs.downloadLog')}
+                        aria-label={t('logs.downloadLog')}
+                        onClick={handleDownloadLog}
+                      >
+                        <PaneIcon icon={Download01Icon} size={13} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 日志主体或边界空态 */}
+                <div className="kl-viewport-wrap">
+                  <div
+                    ref={viewportRef}
+                    className="kl-viewport"
+                    data-wrap={wrapLines || undefined}
+                    data-selectable=""
+                    onScroll={handleViewportScroll}
+                  >
+                    {selectedRun.isSchedule ? (
+                      <div className="kl-empty">
+                        <div className="kl-empty-icon">
+                          <PaneIcon icon={runIcon(selectedRun)} size={20} />
+                        </div>
+                        <div className="kl-empty-title">{t('logs.noLogTitle')}</div>
+                        <p className="kl-empty-desc">{t('logs.noLogScheduleDesc')}</p>
+                        <dl className="kl-empty-meta">
+                          <dt>{t('logs.scheduleMode')}</dt>
+                          <dd>{scheduleModeLabel(selectedRun.kind)}</dd>
+                          {selectedRun.schedule?.durationSeconds !== undefined && (
+                            <>
+                              <dt>{t('logs.scheduleDuration')}</dt>
+                              <dd>{shortDuration(selectedRun.schedule.durationSeconds * 1000)}</dd>
+                            </>
+                          )}
+                          {selectedRun.schedule?.cron && (
+                            <>
+                              <dt>{t('logs.scheduleCron')}</dt>
+                              <dd>{selectedRun.schedule.cron}</dd>
+                            </>
+                          )}
+                          {selectedRun.schedule?.condition && (
+                            <>
+                              <dt>{t('logs.scheduleCondition')}</dt>
+                              <dd>{selectedRun.schedule.condition}</dd>
+                            </>
+                          )}
+                          {selectedRun.summary && (
+                            <>
+                              <dt>{t('logs.scheduleOutcome')}</dt>
+                              <dd>{selectedRun.summary}</dd>
+                            </>
+                          )}
+                        </dl>
+                        <div className="kl-empty-acts">
+                          {selectedRun.entryId && (
+                            <Button variant="default" size="sm" onClick={handleLocateInChat}>
+                              <PaneIcon icon={Message01Icon} size={13} />
+                              {t('actions.locateInChat')}
+                            </Button>
+                          )}
+                          {canStopSelected && (
+                            <Button variant="outline" size="sm" disabled={stopping} onClick={stop}>
+                              {stopping ? (
+                                <TurnDots phase="working" className="kl-inline-dots" />
+                              ) : (
+                                <PaneIcon icon={Message01Icon} size={13} />
+                              )}
+                              {stopping
+                                ? t('actions.requestingCancel')
+                                : t(
+                                    requested ? 'actions.cancelRequested' : 'actions.requestCancel',
+                                  )}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ) : log.loading ? (
+                      <div className="kl-empty">
+                        <TurnDots phase="working" />
+                        <p className="kl-empty-desc">{t('detail.refreshed')}</p>
+                      </div>
+                    ) : log.error && !hasLogContent ? (
+                      <div className="kl-empty">
+                        <p role="alert" className="kl-inline-err">
+                          {t('detail.readFailed', { error: log.error })}
+                        </p>
+                      </div>
+                    ) : !hasLogContent ? (
+                      <div className="kl-empty">
+                        <div className="kl-empty-icon">
+                          <PaneIcon icon={ComputerTerminal01Icon} size={18} />
+                        </div>
+                        <p className="kl-empty-desc">{t('logs.noLogOutputDesc')}</p>
+                      </div>
+                    ) : (
+                      <>
+                        {log.hasEarlier && (
+                          <div className="kl-earlier-bar">
+                            <span>
+                              {log.startOffset > 0
+                                ? t('logs.showingRange', {
+                                    shown: formatByteSize(
+                                      Math.max(0, log.totalBytes - log.startOffset),
+                                    ),
+                                    total: formatByteSize(log.totalBytes),
+                                  })
+                                : t('logs.showingTailOnly')}
+                            </span>
+                            {log.startOffset > 0 && (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={log.loadingEarlier}
+                                onClick={log.loadEarlier}
+                              >
+                                {log.loadingEarlier ? (
+                                  <TurnDots phase="working" className="kl-inline-dots" />
+                                ) : (
+                                  <PaneIcon icon={RefreshIcon} size={11} />
+                                )}
+                                {t(log.loadingEarlier ? 'logs.loadingEarlier' : 'logs.loadEarlier')}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                        <div className="kl-log-table">
+                          {visibleLines.map((line, idx) => (
+                            <div
+                              key={line.lineNumber}
+                              className="kl-log-line"
+                              data-level={line.level}
+                            >
+                              <span className="kl-ln tabular">{line.lineNumber}</span>
+                              <span className="kl-lt">
+                                <LogLineText
+                                  raw={line.raw}
+                                  query={trimmedQuery}
+                                  matchStartIndex={lineMatchOffsets[idx] ?? 0}
+                                  activeMatchIndex={clampedMatch}
+                                />
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* 上滚暂停跟随时浮出「回到底部实时输出」胶囊 */}
+                  {!selectedRun.isSchedule && selectedRun.status === 'running' && !followLive && (
+                    <button
+                      type="button"
+                      className="kl-jump-live"
+                      onClick={() => {
+                        setFollowLive(true)
+                        setPausedAtLineCount(null)
+                        if (viewportRef.current) {
+                          viewportRef.current.scrollTop = viewportRef.current.scrollHeight
+                        }
+                      }}
+                    >
+                      <PaneIcon icon={ArrowDown02Icon} size={12} />
+                      <span>
+                        {unseenCount > 0
+                          ? `${t('logs.jumpToLive')} · +${unseenCount}`
+                          : t('logs.jumpToLive')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* 底部状态栏 */}
+                <div className="kl-footer">
+                  <button
+                    type="button"
+                    className="kl-log-path"
+                    disabled={!log.logPath}
+                    title={log.logPath ? t('logs.copyPath') : undefined}
+                    onClick={() => handleCopyText('path', log.logPath)}
+                  >
+                    <PaneIcon
+                      icon={
+                        copiedKey === 'path'
+                          ? Tick02Icon
+                          : log.logPath
+                            ? File02Icon
+                            : InformationCircleIcon
+                      }
+                      size={12}
+                    />
+                    <span>
+                      {copiedKey === 'path'
+                        ? t('actions.copied')
+                        : (log.logPath ??
+                          `${runSourceLabel(selectedRun)} · ${t('logs.noLocalFile')}`)}
+                    </span>
+                  </button>
+                  <div className="kl-keys">
+                    <span>
+                      <kbd className="kl-kbd">⌘F</kbd> {t('logs.keySearch')}
+                    </span>
+                    <span>
+                      <kbd className="kl-kbd">↑↓</kbd> {t('logs.keySwitch')}
+                    </span>
+                    <span>
+                      <kbd className="kl-kbd">Esc</kbd> {t('logs.keyClose')}
+                    </span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="kl-empty">
+                <p className="kl-empty-desc">{t('logs.emptyRuns')}</p>
+              </div>
+            )}
+          </section>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

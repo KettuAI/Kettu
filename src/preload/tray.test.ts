@@ -102,4 +102,14 @@ describe('tray preload contract', () => {
     }
     expect(hiddenCalls).toBe(1)
   })
+
+  it('wires tray.saveWidgets to the tray:save-widgets channel', async () => {
+    const items = [
+      { kind: 'new-session' as const, size: '4x1' as const },
+      { kind: 'usage' as const, size: '2x2' as const },
+    ]
+    ipcInvoke.mockResolvedValueOnce(undefined)
+    await expect(exposed.api!.tray.saveWidgets(items)).resolves.toBeUndefined()
+    expect(ipcInvoke).toHaveBeenCalledWith('tray:save-widgets', items)
+  })
 })
