@@ -309,7 +309,7 @@ function BotRowSub({ bot, line, away }: { bot: BotView; line: BotLine; away: boo
   const withMark = (mark: ReactNode, text: string) => (
     <span key={`m${parts.length}`} className="kettu-bot-row__part kettu-bot-row__marked">
       <span className="kettu-bot-row__mark">{mark}</span>
-      {text}
+      <span className="kettu-bot-row__marked-text">{text}</span>
     </span>
   )
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
