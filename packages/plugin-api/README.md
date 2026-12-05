@@ -16,7 +16,7 @@ permission fails with an error that names it.
 | Permission                          | Risk    | Calls                                                                                                                      |
 | ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
 | none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `status.set` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch` for that host, or any host under `<d>`                                                                     |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch` and `network.download` for that host, or any host under `<d>`                                              |
 | `sessions.summary`                  | normal  | `sessions.list`                                                                                                            |
 | `sessions.content`                  | high    | `sessions.read`                                                                                                            |
 | `sessions.start`                    | high    | `sessions.start`, `sessions.send`                                                                                          |
@@ -57,6 +57,16 @@ removed with the plugin.
 The sandbox has no source of randomness but `Math.random`, which is no good for a secret.
 `random.bytes(length)` gives 1 to 256 bytes from the system's cryptographic source as lowercase
 hex, so `2 * length` characters, and needs no permission.
+
+## Downloads
+
+`network.fetch` hands back at most 256 KB of text. For a file, such as a photo a chat message
+brings, `network.download(url, init)` sends a GET to an address `network.fetch` could reach and
+keeps the body, up to 10 MB, on the host: the script gets `{ status, headers, file }`, with
+`file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle }` in the `files` of
+`bots.inbound`. A handle works once, for the plugin that downloaded it, for 5 minutes or until its
+script is unloaded, and a plugin holds at most 10 such files, 64 MB in all. Small files may still
+go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one call carries.
 
 ## When a script runs
 

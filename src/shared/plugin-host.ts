@@ -10,6 +10,9 @@ export const PLUGIN_CALL_DEADLINE_MS = 2000
 export const PLUGIN_BEFORE_SEND_DEADLINE_MS = 500
 /** How long a call may wait for the plugin's answer, across everything the plugin awaits. */
 export const PLUGIN_ANSWER_TIMEOUT_MS = 30_000
+/** How long `network.download` waits for the response when its `timeoutMs` is left out. */
+export const PLUGIN_DOWNLOAD_TIMEOUT_MS = 60_000
+const PLUGIN_NETWORK_WAIT_MAX_MS = 65_000
 export const PLUGIN_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 // Below the stack the engine's own WebAssembly instance has, which a deeper script would overflow.
 export const PLUGIN_STACK_LIMIT_BYTES = 256 * 1024
@@ -161,3 +164,21 @@ export type PluginHostToMain =
   | { type: 'plugin-host:ready' }
   | { type: 'plugin-host:pong'; id: number }
   | { type: 'plugin-host:stopped' }
+
+/**
+ * How long the hosts wait for a host function a plugin called: a network call that asks for a
+ * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s.
+ */
+export function pluginCallWaitMs(name: string, args: readonly unknown[]): number {
+  if (name !== 'network.fetch' && name !== 'network.download') return PLUGIN_ANSWER_TIMEOUT_MS
+  const init = args[1]
+  const asked =
+    typeof init === 'object' && init !== null ? (init as { timeoutMs?: unknown }).timeoutMs : null
+  const timeout =
+    typeof asked === 'number' && Number.isFinite(asked) && asked > 0
+      ? asked
+      : name === 'network.download'
+        ? PLUGIN_DOWNLOAD_TIMEOUT_MS
+        : 0
+  return Math.min(PLUGIN_NETWORK_WAIT_MAX_MS, Math.max(PLUGIN_ANSWER_TIMEOUT_MS, timeout + 5_000))
+}
