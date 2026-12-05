@@ -662,6 +662,58 @@ describe('Bot channels with a connection per Bot', () => {
     expect(botChannelMode(decl)).toBe('connections')
   })
 
+  it('reads field titles, descriptions and option titles written by language', () => {
+    const decl = channel({
+      fields: [
+        {
+          key: 'domain',
+          type: 'select',
+          title: { en: 'Service region', 'zh-CN': '服务区域' },
+          description: { en: 'Feishu or Lark.', 'zh-CN': '飞书或 Lark。' },
+          default: 'feishu',
+          options: [
+            { value: 'feishu', title: { en: 'Feishu (CN)', 'zh-CN': '飞书（国内）' } },
+            { value: 'lark', title: 'Lark (Global)' },
+          ],
+        },
+        { key: 'appSecret', type: 'secret', title: { 'zh-CN': '应用密钥' }, required: true },
+      ],
+      ownerIdentity: 'connection',
+    })
+    expect(decl.connection?.fields).toEqual([
+      {
+        key: 'domain',
+        type: 'select',
+        title: 'Service region',
+        titles: { en: 'Service region', 'zh-CN': '服务区域' },
+        description: 'Feishu or Lark.',
+        descriptions: { en: 'Feishu or Lark.', 'zh-CN': '飞书或 Lark。' },
+        default: 'feishu',
+        options: [
+          {
+            value: 'feishu',
+            title: 'Feishu (CN)',
+            titles: { en: 'Feishu (CN)', 'zh-CN': '飞书（国内）' },
+          },
+          { value: 'lark', title: 'Lark (Global)' },
+        ],
+      },
+      {
+        key: 'appSecret',
+        type: 'secret',
+        title: '应用密钥',
+        titles: { 'zh-CN': '应用密钥' },
+        required: true,
+      },
+    ])
+  })
+
+  it("keeps a plugin's own settings to one text", () => {
+    expect(() =>
+      read(kettu({ settings: [{ key: 'a', type: 'string', title: { en: 'A', 'zh-CN': '甲' } }] })),
+    ).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
+  })
+
   it.each([
     ['no fields', { fields: [], ownerIdentity: 'platform' }],
     [
@@ -671,6 +723,17 @@ describe('Bot channels with a connection per Bot', () => {
     [
       'an unknown owner identity',
       { fields: [{ key: 'k', type: 'secret', title: 'K' }], ownerIdentity: 'everyone' },
+    ],
+    [
+      'a title in an unknown language tag',
+      {
+        fields: [{ key: 'k', type: 'secret', title: { 'not a tag': 'K' } }],
+        ownerIdentity: 'platform',
+      },
+    ],
+    [
+      'a title with no text',
+      { fields: [{ key: 'k', type: 'secret', title: { en: ' ' } }], ownerIdentity: 'platform' },
     ],
   ])('refuses %s', (_, connection) => {
     expect(() => channel(connection)).toThrow()

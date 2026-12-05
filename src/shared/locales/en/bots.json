@@ -70,7 +70,8 @@
       "finishing_one": "stops after {{count}} job",
       "finishing_other": "stops after {{count}} jobs",
       "offline": "{{host}} offline",
-      "private": "Private · only you"
+      "private": "Private · only you",
+      "idle": "Idle"
     }
   },
   "status": {

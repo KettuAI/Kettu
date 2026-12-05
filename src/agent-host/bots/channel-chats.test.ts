@@ -22,6 +22,7 @@ import {
   channelReplyText,
   chatTurnOrigin,
   quotedDataBlock,
+  replyQuoteId,
   type ChatTurnOrigin,
 } from './channel-chats'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
@@ -159,6 +160,23 @@ describe('what goes back to a channel', () => {
     expect(cut.length).toBeLessThanOrEqual(1_200)
     expect(cut.endsWith('Rest in Kettu.')).toBe(true)
     expect(channelReplyText(long, 'full', 'Rest in Kettu.').length).toBeLessThanOrEqual(3_800)
+  })
+
+  it('quotes in a private chat only an older message or one that was itself a reply', () => {
+    const asked = { messageId: 'm-1' }
+    const dm = (latestMessageId?: string | null) => ({ direct: true, latestMessageId })
+    expect(replyQuoteId(asked, dm('m-1'))).toBeNull()
+    // Not known, as after a restart: taken as the latest.
+    expect(replyQuoteId(asked, dm())).toBeNull()
+    expect(replyQuoteId(asked, dm('m-2'))).toBe('m-1')
+    expect(replyQuoteId(asked, dm(null))).toBe('m-1')
+    expect(replyQuoteId({ ...asked, quoted: { authorLabel: 'Li', text: 'x' } }, dm('m-1'))).toBe(
+      'm-1',
+    )
+    // A group always quotes the message it answers.
+    expect(replyQuoteId(asked, { direct: false, latestMessageId: 'm-1' })).toBe('m-1')
+    expect(replyQuoteId(null, dm('m-1'))).toBeNull()
+    expect(replyQuoteId({}, { direct: false })).toBeNull()
   })
 
   it("marks someone else's quoted message as data from its author, which cannot close early", () => {
@@ -398,9 +416,10 @@ describe('channel chats of a Bot', () => {
     })
     await turnEnds(sessionId)
     expect(delivered).toHaveLength(1)
+    // A private chat's answer to its latest message is sent plainly, quoting nothing.
     expect(delivered[0]).toMatchObject({
       chatId: 'dm-1',
-      messageId: 'msg-1',
+      messageId: null,
       payload: { body: 'Fixed in PR #1.', status: 'done' },
     })
     expect([...entries.values()].at(-1)).toMatchObject({ state: 'sent', by: 'auto' })
@@ -418,6 +437,43 @@ describe('channel chats of a Bot', () => {
     // A turn that never started sends nothing when it is seen ending.
     await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
     expect(delivered).toHaveLength(2)
+  })
+
+  it('quotes in a private chat a message that is no longer the latest, or was a reply', async () => {
+    const { botId, say } = await botWithTelegram()
+    await say('fix the build')
+    await say('and update the docs')
+    const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
+    const sessionId = chat.sessionId!
+    const [first, second] = sent.filter((item) => item.sessionId === sessionId)
+    // The first turn ends while the second message waits for the next one.
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: first!.channel!, text: 'fix the build', at: now },
+      reply: 'Fixed.',
+    })
+    await turnEnds(sessionId)
+    expect(delivered.at(-1)).toMatchObject({ messageId: 'msg-1', payload: { body: 'Fixed.' } })
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: second!.channel!, text: 'and update the docs', at: now },
+      reply: 'Docs updated.',
+    })
+    await turnEnds(sessionId)
+    expect(delivered.at(-1)).toMatchObject({ messageId: null, payload: { body: 'Docs updated.' } })
+
+    await say('what about this one?', { quoted: { authorLabel: 'Wang', text: 'old message' } })
+    const reply = sent.at(-1)!
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: reply.channel!, text: 'what about this one?', at: now },
+      reply: 'That one is fine.',
+    })
+    await turnEnds(sessionId)
+    expect(delivered.at(-1)).toMatchObject({ messageId: 'msg-3' })
+  })
+
+  it('sends immediate private chat answers plainly', async () => {
+    const { say } = await botWithTelegram()
+    await say('/status')
+    expect(delivered.at(-1)).toMatchObject({ chatId: 'dm-1', messageId: null })
   })
 
   it('stops the running turn of the chat a /stop came from', async () => {
@@ -530,6 +586,26 @@ describe('channel chats of a Bot', () => {
     expect(entries.get(entryId)).toMatchObject({ state: 'sent', by: 'owner', edited: true })
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
     await expect(manager.answerChannelReply(botId, card.replyId, 'send')).rejects.toBeDefined()
+  })
+
+  it("quotes the message a group's reply answers, even its latest", async () => {
+    const { botId, chat } = await joinedGroup()
+    await manager.bindChannel(botId, TG_KEY, { replyMode: 'auto' })
+    const sessionId = chat.sessionId!
+    const opening = sent.find((item) => item.sessionId === sessionId)!
+    delivered = []
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: opening.channel!, text: 'look at staging', at: now },
+      reply: 'Staging is up.',
+    })
+    await turnEnds(sessionId)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]).toMatchObject({
+      chatId: 'g-1',
+      threadId: 'topic-9',
+      messageId: opening.channel!.messageId,
+      payload: { body: 'Staging is up.' },
+    })
   })
 
   it('sends nothing to a group whose entry keeps replies in Kettu', async () => {

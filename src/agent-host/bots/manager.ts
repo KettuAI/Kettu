@@ -199,7 +199,7 @@ import {
   type LegacyChannelSettings,
 } from './channels/manager'
 import type { ChannelInboundMessage, ChannelReplyTarget } from './channels/types'
-import { channelReplyText, type ChatTurnOrigin } from './channel-chats'
+import { channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -1092,6 +1092,11 @@ export class BotManager {
   private readonly chatTurnArmed = new WatchedSet<string>(() => this.saveRuntimeSoon())
   /** Chat sessions whose channel was told this turn that it waits for the owner. */
   private readonly chatWaitNoticed = new WatchedSet<string>(() => this.saveRuntimeSoon())
+  /**
+   * The platform id of the latest message each private chat took, by chat id, so a reply to an
+   * older one quotes it. Not kept across restarts: a reply then quotes only a reply.
+   */
+  private readonly chatLatestMessage = new Map<string, string | null>()
   /** Ephemeral in-memory "Allow once" grants keyed by `${botId}::${sessionId}` (never persisted). */
   private readonly temporaryGrants = new WatchedMap<string, BotTemporaryGrant[]>(() =>
     this.saveRuntimeSoon(),
@@ -8057,6 +8062,7 @@ export class BotManager {
             }
           : {}),
       }
+      if (message.isDirect) this.chatLatestMessage.set(chat.id, message.messageId ?? null)
       await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: message.text }], {
         channel,
       })
@@ -8601,7 +8607,10 @@ export class BotManager {
     })
   }
 
-  /** Where a channel chat's reply goes: quoting the message it answers, in its forum topic. */
+  /**
+   * Where a channel chat's reply goes: in its forum topic, quoting the message it answers in a
+   * group, and in a private chat only when that message is not the latest or was itself a reply.
+   */
   private channelTarget(
     bot: Bot,
     chat: BotChat,
@@ -8615,7 +8624,10 @@ export class BotManager {
       channelKey: channel.channelKey,
       chatId: channel.chatId,
       threadId: channel.direct ? null : ((from ? from.topicId : channel.topicId) ?? null),
-      messageId: from?.messageId ?? null,
+      messageId: replyQuoteId(from, {
+        direct: channel.direct === true,
+        latestMessageId: this.chatLatestMessage.get(chat.id),
+      }),
       deliveryId: from?.deliveryId ?? from?.messageId ?? null,
       ...(length ? { replyMode: length } : {}),
     }

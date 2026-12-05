@@ -305,7 +305,8 @@ function ChatFilter({
   onChange: (sessionId: string | null) => void
 }) {
   const { t } = useTranslation('bots')
-  const shown = chats.find((chat) => chat.sessionId === value)
+  // A chat with no session yet, such as an unused main chat, must not match All chats' null.
+  const shown = value === null ? undefined : chats.find((chat) => chat.sessionId === value)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger

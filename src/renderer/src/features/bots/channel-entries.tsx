@@ -30,7 +30,13 @@ import {
   type BotPairingCode,
   type BotView,
 } from '@shared/bots'
-import { pluginText, type PluginTexts } from '@shared/plugins'
+import {
+  pluginText,
+  settingDescription,
+  settingTitle,
+  type PluginSetting,
+  type PluginTexts,
+} from '@shared/plugins'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -109,6 +115,9 @@ function useWords() {
     /** What the plugin calls a Bot's own bot or app: a bot, a Feishu app, a bridge. */
     noun: (channel: BotChannelView) => text(channel.connection?.noun) || t('channel.noun'),
     help: (channel: BotChannelView) => text(channel.connection?.help),
+    /** A connection field's (or a select option's) title in the language shown. */
+    field: (field: Pick<PluginSetting, 'title' | 'titles'>) => settingTitle(field, i18n.language),
+    fieldHint: (field: PluginSetting) => settingDescription(field, i18n.language),
     /** A handle as it is, a name in quotes. */
     shown: (conn: BotChannelConnectionView) =>
       !conn.identity
@@ -454,7 +463,7 @@ function ChannelPicker({
           <Icon icon={Add01Icon} size={15} />
           {t('channel.add')}
         </button>
-        <Popover open={open} onClose={() => setOpen(false)} side="top" className="kbc-pop">
+        <Popover open={open} onClose={() => setOpen(false)} className="ui-as-menu kbc-pop">
           <div role="menu" aria-label={t('channel.pickTitle')}>
             <div className="kbc-pop__h">
               {t('channel.pickTitle')}
@@ -536,7 +545,7 @@ export function ChannelEntryPage({
   homeName: string
   onBack: () => void
 }) {
-  const { t, title, noun, help, shown } = useWords()
+  const { t, title, noun, help, shown, field: fieldTitle } = useWords()
   const channel = useBotChannels(bot.id).find((item) => item.channelKey === channelKey)
   const bindChannel = useBotsStore((s) => s.bindChannel)
   const testChannel = useBotsStore((s) => s.testChannel)
@@ -689,7 +698,7 @@ export function ChannelEntryPage({
                 {!conn
                   ? t('channel.connectEllipsis')
                   : fields.length === 1
-                    ? t('channel.changeField', { field: fields[0]!.title })
+                    ? t('channel.changeField', { field: fieldTitle(fields[0]!) })
                     : t('channel.changeCredentials')}
               </SetButton>
             </LeadRow>
@@ -812,7 +821,7 @@ function ConnectionFacts({
   conn: BotChannelConnectionView
   homeName: string
 }) {
-  const { t } = useTranslation('bots')
+  const { t, i18n } = useTranslation('bots')
   const shownFields = (channel.connection?.fields ?? []).filter(
     (field) => field.type !== 'secret' && field.type !== 'select' && conn.fields[field.key],
   )
@@ -820,7 +829,8 @@ function ConnectionFacts({
     <>
       {shownFields.map((field) => (
         <span key={field.key}>
-          {field.title} <span className="kbc-mono">{conn.fields[field.key]}</span>
+          {settingTitle(field, i18n.language)}{' '}
+          <span className="kbc-mono">{conn.fields[field.key]}</span>
           {' · '}
         </span>
       ))}
@@ -1035,7 +1045,7 @@ function CredentialsDialog({
   homeName: string
   onClose: () => void
 }) {
-  const { t, title, noun, help } = useWords()
+  const { t, title, noun, help, field: fieldTitle, fieldHint } = useWords()
   const connectChannel = useBotsStore((s) => s.connectChannel)
   const fields = channel.connection?.fields ?? []
   const baseId = useId()
@@ -1096,17 +1106,17 @@ function CredentialsDialog({
           return (
             <SettingsField
               key={field.key}
-              label={field.title}
+              label={fieldTitle(field)}
               htmlFor={field.type === 'select' ? undefined : id}
-              hint={secretKept ? t('channel.secretKept') : field.description}
+              hint={secretKept ? t('channel.secretKept') : fieldHint(field) || undefined}
             >
               {field.type === 'select' ? (
                 <SettingSelect
-                  label={field.title}
+                  label={fieldTitle(field)}
                   value={values[field.key] ?? ''}
                   options={(field.options ?? []).map((option) => ({
                     value: option.value,
-                    label: option.title,
+                    label: fieldTitle(option),
                   }))}
                   onChange={set}
                 />

@@ -34,8 +34,9 @@ import {
   type BotChannelReplyMode,
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
-import { pluginText, type PluginSetting } from '@shared/plugins'
+import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { t } from '../../i18n'
+import { replyQuoteId } from '../channel-chats'
 import type { InstalledBotChannel } from '../../plugins/service'
 import { writeFileAtomic, type LogFn } from '../../storage'
 import {
@@ -1508,8 +1509,12 @@ export class BotChannelManager {
     this.deps.onGroupsChanged?.(botId)
   }
 
-  /** A reply to the message `m` on the channel, quoting it and in its forum topic. */
+  /**
+   * A reply to the message `m` on the channel, in its forum topic: quoting it in a group, and in a
+   * private chat only when it was itself a reply. An acknowledgement names the message it reacts to.
+   */
   private replyOn(botId: string, channelKey: string, m: InboundFields): ReplyFn {
+    const quote = replyQuoteId(m, { direct: m.isDirect, latestMessageId: m.messageId })
     return (body, status, title) =>
       this.sendReply(
         {
@@ -1517,7 +1522,7 @@ export class BotChannelManager {
           channelKey,
           chatId: m.chatId,
           threadId: m.threadId,
-          messageId: m.messageId,
+          messageId: status === 'accepted' ? m.messageId : quote,
           deliveryId: m.deliveryId,
         },
         { ...(title ? { title } : {}), body, status },
@@ -1926,6 +1931,7 @@ export class BotChannelManager {
   ): Record<string, string> {
     const out: Record<string, string> = {}
     for (const field of spec.fields) {
+      const name = settingTitle(field, this.deps.locale())
       const given = raw[field.key]
       let value: string | undefined
       if (given === undefined || given === null || given === '') {
@@ -1936,25 +1942,22 @@ export class BotChannelManager {
       } else if (typeof given === 'string') {
         value = given.trim()
       } else {
-        throw new BotChannelError('invalid', t('bot.channel.badField', { field: field.title }))
+        throw new BotChannelError('invalid', t('bot.channel.badField', { field: name }))
       }
       if (value === undefined || value === '') {
         if (field.required) {
-          throw new BotChannelError(
-            'invalid',
-            t('bot.channel.missingField', { field: field.title }),
-          )
+          throw new BotChannelError('invalid', t('bot.channel.missingField', { field: name }))
         }
         continue
       }
       if (value.length > MAX_CREDENTIAL_CHARS || /[\r\n\0]/.test(value)) {
-        throw new BotChannelError('invalid', t('bot.channel.badField', { field: field.title }))
+        throw new BotChannelError('invalid', t('bot.channel.badField', { field: name }))
       }
       if (field.type === 'url' && !customUrlOrigin(value)) {
-        throw new BotChannelError('invalid', t('bot.channel.badField', { field: field.title }))
+        throw new BotChannelError('invalid', t('bot.channel.badField', { field: name }))
       }
       if (field.type === 'select' && !(field.options ?? []).some((o) => o.value === value)) {
-        throw new BotChannelError('invalid', t('bot.channel.badField', { field: field.title }))
+        throw new BotChannelError('invalid', t('bot.channel.badField', { field: name }))
       }
       out[field.key] = value
     }
