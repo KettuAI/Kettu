@@ -146,6 +146,36 @@ export interface CacheHit {
   share: number
 }
 
+/** Last step folded into `TurnCacheTotals`, used to replace incremental updates for the same request. */
+export interface TurnCacheStep {
+  at: number
+  input: number
+  cacheRead: number
+  cacheWrite: number | null
+}
+
+/**
+ * Cumulative main-thread prompt cache totals across requests in a single turn. Aggregating across
+ * the whole turn exposes cold initial steps that a last-request-only reading hides behind a late
+ * tool-call hit.
+ */
+export interface TurnCacheTotals {
+  /** Session `turnStartedAt` this accumulator belongs to. */
+  since: number | null
+  /** Timestamp of the latest request folded into these totals. */
+  at: number
+  /** Sum of uncached input tokens across requests in the turn. */
+  input: number
+  /** Sum of cache-read tokens across requests in the turn. */
+  cacheRead: number
+  /** Sum of cache-write tokens across requests in the turn, or null when unreported. */
+  cacheWrite: number | null
+  /** Distinct model requests folded into this turn. */
+  requests: number
+  /** Latest folded step so in-flight patches for the same `at` replace instead of double-counting. */
+  lastStep?: TurnCacheStep
+}
+
 export type CachePhase = 'warm' | 'ending' | 'expired'
 
 /** The cache's last minutes, when the session page warns: five of an hour, one of less. */
@@ -169,6 +199,7 @@ function providerOf(
 ): string | null {
   const harness = harnessOf(agentId)
   if (harness === 'claude-code') {
+    if (account?.kind === 'gateway') return null
     return model === null || isClaudeModel(model) || isClaudeCodeAlias(model) ? 'anthropic' : null
   }
   if (harness === 'codex') {
@@ -184,14 +215,13 @@ function providerOf(
   return provider === 'openai-codex' ? 'openai' : provider
 }
 
-/** Cache hit breakdown from a completed request, or null when the request reports none. */
+/**
+ * Cache hit breakdown from a main-thread request, or null when the request lacks reliable input
+ * and cache-read counts. Works both for in-flight requests once input counts arrive (preventing
+ * tray flicker during streaming) and completed requests.
+ */
 export function cacheHitOf(lastRequest: LastRequest | null | undefined): CacheHit | null {
-  if (
-    !lastRequest ||
-    lastRequest.output === null ||
-    lastRequest.input === null ||
-    lastRequest.cacheRead === null
-  ) {
+  if (!lastRequest || lastRequest.input === null || lastRequest.cacheRead === null) {
     return null
   }
   const cacheWrite = lastRequest.cacheWrite
@@ -204,6 +234,90 @@ export function cacheHitOf(lastRequest: LastRequest | null | undefined): CacheHi
     uncachedInput: lastRequest.input,
     totalInput,
     share: lastRequest.cacheRead / totalInput,
+  }
+}
+
+/**
+ * Folds a main-thread request into the turn's cumulative cache totals, replacing the previous
+ * contribution when an incremental update arrives for the same request (`at`). Returns null when
+ * the request carries no usable cache-read count.
+ */
+export function addTurnCacheSample(
+  previous: TurnCacheTotals | null | undefined,
+  request: LastRequest | null | undefined,
+  turnSince: number | null,
+): TurnCacheTotals | null {
+  const hit = cacheHitOf(request)
+  if (!hit || !request) return null
+  const step: TurnCacheStep = {
+    at: request.at,
+    input: hit.uncachedInput,
+    cacheRead: hit.cacheRead,
+    cacheWrite: hit.cacheWrite,
+  }
+  const sameTurn = previous !== null && previous !== undefined && previous.since === turnSince
+  if (!sameTurn) {
+    return {
+      since: turnSince,
+      at: step.at,
+      input: step.input,
+      cacheRead: step.cacheRead,
+      cacheWrite: step.cacheWrite,
+      requests: 1,
+      lastStep: step,
+    }
+  }
+  if (previous.lastStep && previous.lastStep.at === step.at) {
+    const baseInput = Math.max(0, previous.input - previous.lastStep.input)
+    const baseRead = Math.max(0, previous.cacheRead - previous.lastStep.cacheRead)
+    const baseWrite =
+      previous.cacheWrite !== null
+        ? Math.max(0, previous.cacheWrite - (previous.lastStep.cacheWrite ?? 0))
+        : null
+    const nextWrite =
+      baseWrite === null && step.cacheWrite === null
+        ? null
+        : (baseWrite ?? 0) + (step.cacheWrite ?? 0)
+    return {
+      since: turnSince,
+      at: step.at,
+      input: baseInput + step.input,
+      cacheRead: baseRead + step.cacheRead,
+      cacheWrite: nextWrite,
+      requests: previous.requests,
+      lastStep: step,
+    }
+  }
+  const nextWrite =
+    previous.cacheWrite === null && step.cacheWrite === null
+      ? null
+      : (previous.cacheWrite ?? 0) + (step.cacheWrite ?? 0)
+  return {
+    since: turnSince,
+    at: step.at,
+    input: previous.input + step.input,
+    cacheRead: previous.cacheRead + step.cacheRead,
+    cacheWrite: nextWrite,
+    requests: previous.requests + 1,
+    lastStep: step,
+  }
+}
+
+/** Cumulative cache hit breakdown for the active/latest turn, or null when empty. */
+export function turnCacheHitOf(
+  turnCache: TurnCacheTotals | null | undefined,
+): (CacheHit & { requests: number }) | null {
+  if (!turnCache || turnCache.requests <= 0) return null
+  const totalInput = turnCache.input + turnCache.cacheRead + (turnCache.cacheWrite ?? 0)
+  if (totalInput <= 0) return null
+  return {
+    at: turnCache.at,
+    cacheRead: turnCache.cacheRead,
+    cacheWrite: turnCache.cacheWrite,
+    uncachedInput: turnCache.input,
+    totalInput,
+    share: turnCache.cacheRead / totalInput,
+    requests: turnCache.requests,
   }
 }
 
@@ -238,6 +352,15 @@ export function cacheExpiry(
 export function knownExpiry(expiry: CacheExpiry | null): KnownExpiry | null {
   if (!expiry || expiry.ttl === null || expiry.expiresAt === null) return null
   return { ...expiry, ttl: expiry.ttl, expiresAt: expiry.expiresAt }
+}
+
+/**
+ * Only returns a known expiry when backed by an authoritative agent-reported TTL (`estimate: false`),
+ * used by the composer tray so estimated provider minimums do not display a misleading live stopwatch.
+ */
+export function authoritativeExpiry(expiry: CacheExpiry | null): KnownExpiry | null {
+  const known = knownExpiry(expiry)
+  return known && !known.estimate ? known : null
 }
 
 /** `ending` is the cache's `endingWindow`. */

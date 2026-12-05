@@ -8504,19 +8504,23 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-as-composer__tray.kettu-tray {
   height: 36px;
 }
-/* Short of room, the host and then the project keep only their marks, and the branch shortens. */
+/* Short of room, lower-priority labels step back first while keeping every core metric readable:
+   local host text -> branch name -> remote host text -> compact metrics (/s unit & non-warning TTL)
+   -> project text (only below 300 px). Speed and cache buttons are never hidden via display:none. */
 .kettu-tray-link--host {
   flex: none;
 }
 .kettu-tray-link--project {
   flex-shrink: 2;
+  max-width: 170px;
 }
-@container kettu-tray (inline-size < 520px) {
-  .kettu-tray-link--host {
-    padding-right: 7px;
+@container kettu-tray (inline-size < 580px) {
+  /* Local host shrinks to its platform mark first; remote host names stay visible longer. */
+  .kettu-tray-link--host:not([data-remote]) {
+    padding-inline: 6px;
   }
-  /* Still read out, and in the tooltip. */
-  .kettu-tray-link--host > .kettu-tray-link__text {
+  /* Still read out by screen readers and shown in the tooltip. */
+  .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -8525,12 +8529,19 @@ body[data-composer-menu-open] .kettu-toasts {
     white-space: nowrap;
   }
 }
-@container kettu-tray (inline-size < 420px) {
-  .kettu-tray-link--project {
-    flex: none;
-    padding-right: 7px;
+@container kettu-tray (inline-size < 500px) {
+  .kettu-branch__name {
+    display: none;
   }
-  .kettu-tray-link--project > .kettu-tray-link__text {
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) .kettu-tray-cache__icon {
+    display: none;
+  }
+}
+@container kettu-tray (inline-size < 480px) {
+  .kettu-tray-link--host[data-remote] {
+    padding-inline: 6px;
+  }
+  .kettu-tray-link--host[data-remote] > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -8560,61 +8571,61 @@ body[data-composer-menu-open] .kettu-toasts {
     padding-inline: 8px;
   }
 }
-/* Narrower still, the right side gives way and the host, project and branch stay: the branch's
-   name, the meter words, the expired TTL suffix, the speed, then the links tighten, the cache
-   icon and secondary metric, the context's percent and last the cache chip itself. */
-@container kettu-tray (inline-size < 480px) {
-  .kettu-branch__name {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 460px) {
-  .kettu-tray-meter__word {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 420px) {
+@container kettu-tray (inline-size < 360px) {
   .kettu-tray-link--cache:not([data-combined])[data-expired] .kettu-tray-cache__label,
   .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__sep,
   .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__ttl {
     display: none;
   }
 }
-@container kettu-tray (inline-size < 410px) {
-  .kettu-tray-link--speed {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 340px) {
+@container kettu-tray (inline-size < 350px) {
+  /* Split-pane narrow mode (~310 px): drop secondary units and tighten gaps so speed, cache hit,
+     context percent, and project name all remain readable on one row without dropping any item. */
   .kettu-tray .ui-as-tray-link,
   .kettu-tray .ui-as-tray-link.kettu-tray-link--cache[data-combined] {
-    padding-inline: 5px;
+    padding-inline: 4px;
+    gap: 3px;
+    font-size: 11.5px;
   }
   .kettu-tray .kettu-tray__group {
-    gap: 0;
+    gap: 1px;
   }
-  .kettu-tray-link--cache[data-combined] .kettu-tray-cache__icon {
+  .kettu-tray-link--project {
+    max-width: 72px;
+  }
+  .kettu-tray-speed__unit {
+    display: none;
+  }
+  .kettu-branch__dim {
+    display: none;
+  }
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__sep,
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__ttl {
     display: none;
   }
 }
 @container kettu-tray (inline-size < 300px) {
-  .kettu-tray-link--cache:not([data-expired]) .kettu-tray-cache__icon {
-    display: none;
+  /* Only below 300 px does the project chip fold its label into the tooltip, keeping its mark. */
+  .kettu-tray-link--project {
+    flex: none;
+    padding-inline: 5px;
   }
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__sep,
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__ttl,
+  .kettu-tray-link--project > .kettu-tray-link__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__db,
   .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__hit,
   .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__sep {
     display: none;
   }
 }
-@container kettu-tray (inline-size < 270px) {
+@container kettu-tray (inline-size < 240px) {
   .kettu-tray-meter__percent {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 230px) {
-  .kettu-tray-link--cache {
     display: none;
   }
 }
@@ -8644,15 +8655,23 @@ body[data-composer-menu-open] .kettu-toasts {
   color: var(--ink);
 }
 .ui-as-tray-link:is(.kettu-tray-link--meter, .kettu-tray-link--agent) {
-  gap: 6px;
+  gap: 4px;
 }
 .ui-as-tray-link.kettu-tray-link--meter {
   flex-shrink: 0;
+  padding-inline: 6px;
   white-space: nowrap;
 }
 .ui-as-tray-link.kettu-tray-link--cache[data-combined] {
-  gap: 5px;
-  padding-inline: 8px;
+  gap: 4px;
+  padding-inline: 6px;
+}
+.kettu-tray-speed__value {
+  display: inline-flex;
+  align-items: baseline;
+}
+.kettu-tray-cache__db {
+  flex: none;
 }
 .kettu-tray-cache__hit {
   color: var(--text-secondary);

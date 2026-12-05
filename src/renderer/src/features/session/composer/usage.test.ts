@@ -366,6 +366,9 @@ vi.mock('@renderer/stores/view', () => ({
 }))
 
 import { CacheButton, ContextButton, PlanPart } from './usage'
+import { SpeedButton } from './speed'
+import type { OutputSpeed } from '@shared/output-speed'
+import type { TurnCacheTotals } from '@shared/prompt-cache'
 
 // Minimal DOM harness so React 19 `createRoot` interaction tests run directly in Node.
 class FakeNodeBase {
@@ -2151,6 +2154,7 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
   function renderCache(props: {
     cache: CacheExpiry | null
     lastRequest?: LastRequest | null
+    turnCache?: TurnCacheTotals | null
     running?: boolean
     used?: number
   }): string {
@@ -2158,6 +2162,7 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
       createElement(CacheButton, {
         cache: props.cache,
         lastRequest: props.lastRequest ?? null,
+        turnCache: props.turnCache ?? null,
         running: props.running ?? false,
         used: props.used ?? 40_000,
       }),
@@ -2235,7 +2240,7 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
     expect(expiredHtml).toContain('Last hit')
   })
 
-  it('shows hit rate + TTL for Pi and all TTL models, and hit-only for dynamic cache models', () => {
+  it('shows hit-only on tray for estimated TTL models (keeping estimate inside popover) and dynamic cache models', () => {
     const usageWithCache: SessionUsage = {
       used: 40_000,
       size: 200_000,
@@ -2247,28 +2252,29 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
       { id: 'model', name: 'Model', category: 'model' as const, type: 'select' as const, value },
     ]
 
-    // Pi Anthropic (5m estimated TTL) -> combined hit + compact estimated countdown.
+    // Pi Anthropic (5m estimated TTL) -> clean hit-only on tray (no fake stopwatch), estimate note inside popover.
     const piAnthropic = cacheExpiry(
       { agentId: 'pi', config: modelConfig('anthropic/claude-sonnet-4-6'), usage: usageWithCache },
       null,
     )
     const piAnthropicHtml = renderCache({ cache: piAnthropic, lastRequest: SAMPLE_REQUEST })
-    expect(piAnthropicHtml).toContain('data-combined=""')
+    expect(piAnthropicHtml).not.toContain('data-combined=""')
     expect(piAnthropicHtml).toContain('86%')
-    expect(piAnthropicHtml).toContain('~4m 12s')
-    expect(piAnthropicHtml).toContain('aria-label="Prompt cache: 86% hit, about 4m 12s"')
+    expect(piAnthropicHtml).not.toContain('~4m 12s')
+    expect(piAnthropicHtml).toContain('Lasts about 5 min')
+    expect(piAnthropicHtml).toContain('aria-label="Prompt cache: 86% hit"')
 
-    // Pi OpenAI Codex GPT-5.5 (30m estimated TTL) -> combined hit + ~29m 12s countdown.
+    // Pi OpenAI Codex GPT-5.5 (30m estimated TTL) -> clean hit-only on tray, 30 min estimate inside popover.
     const piCodex = cacheExpiry(
       { agentId: 'pi', config: modelConfig('openai-codex/gpt-5.5'), usage: usageWithCache },
       null,
     )
     const piCodexHtml = renderCache({ cache: piCodex, lastRequest: SAMPLE_REQUEST })
-    expect(piCodexHtml).toContain('data-combined=""')
+    expect(piCodexHtml).not.toContain('data-combined=""')
     expect(piCodexHtml).toContain('86%')
-    expect(piCodexHtml).toContain('~29m 12s')
+    expect(piCodexHtml).toContain('Lasts about 30 min')
 
-    // Expired estimated TTL retains hit rate with compact "Expired" on tray and "Probably expired" in popover/aria.
+    // Codex with estimated TTL keeps tray hit-only instead of showing "Expired" guesses.
     const expiredEstimated = cacheExpiry(
       {
         agentId: 'codex',
@@ -2281,26 +2287,29 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
       cache: expiredEstimated,
       lastRequest: SAMPLE_REQUEST,
     })
-    expect(expiredEstimatedHtml).toContain('data-combined=""')
+    expect(expiredEstimatedHtml).not.toContain('data-combined=""')
     expect(expiredEstimatedHtml).toContain('86%')
-    expect(expiredEstimatedHtml).toContain('kettu-tray-cache__label">Expired<')
-    expect(expiredEstimatedHtml).toContain('aria-label="Prompt cache: 86% hit, Probably expired"')
-    expect(expiredEstimatedHtml).toContain('Probably expired')
+    expect(expiredEstimatedHtml).toContain('Lasts about 5 min')
 
-    // Antigravity Claude & OpenCode OpenAI both render combined hit + TTL.
+    // Antigravity Claude & OpenCode OpenAI also keep estimated retention inside popover only.
     const agyClaude = cacheExpiry(
       { agentId: 'antigravity', config: modelConfig('claude-sonnet-5-5'), usage: usageWithCache },
       null,
     )
-    expect(renderCache({ cache: agyClaude, lastRequest: SAMPLE_REQUEST })).toContain('~4m 12s')
+    const agyClaudeHtml = renderCache({ cache: agyClaude, lastRequest: SAMPLE_REQUEST })
+    expect(agyClaudeHtml).toContain('86%')
+    expect(agyClaudeHtml).toContain('Lasts about 5 min')
+    expect(agyClaudeHtml).not.toContain('~4m 12s')
 
     const opencodeOpenAi = cacheExpiry(
       { agentId: 'opencode', config: modelConfig('openai/gpt-5.4'), usage: usageWithCache },
       null,
     )
-    expect(renderCache({ cache: opencodeOpenAi, lastRequest: SAMPLE_REQUEST })).toContain('~4m 12s')
+    const opencodeOpenAiHtml = renderCache({ cache: opencodeOpenAi, lastRequest: SAMPLE_REQUEST })
+    expect(opencodeOpenAiHtml).toContain('86%')
+    expect(opencodeOpenAiHtml).toContain('Lasts about 5 min')
 
-    // Pi non-TTL provider (Google Gemini) falls back cleanly to hit-only dynamic cache display.
+    // Pi non-TTL provider (Google Gemini) renders hit-only dynamic cache display.
     const piGemini = cacheExpiry(
       { agentId: 'pi', config: modelConfig('google/gemini-2.5-pro'), usage: usageWithCache },
       null,
@@ -2312,11 +2321,35 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
     expect(piGeminiHtml).toContain('aria-label="Prompt cache: 86% hit"')
   })
 
-  it('falls back cleanly to TTL-only while a request is in flight without completed hit counts', () => {
-    const inFlight: LastRequest = {
+  it('prefers cumulative turnCache on tray while showing single-step comparison inside popover', () => {
+    const turnCache: TurnCacheTotals = {
+      since: 1_699_999_900_000,
+      at: SAMPLE_REQUEST.at,
+      input: 40_800,
+      cacheRead: 39_200,
+      cacheWrite: 0,
+      requests: 2,
+    }
+    const html = renderCache({ cache: null, lastRequest: SAMPLE_REQUEST, turnCache })
+    // Turn cumulative hit is 49% (39.2k / 80k), while lastRequest single-step is 86%.
+    expect(html).toContain('49%')
+    expect(html).toContain('Last request')
+    expect(html).toContain('86%')
+  })
+
+  it('keeps hit rate visible during in-flight streaming once input counts arrive, and falls back to TTL-only when input is missing', () => {
+    const inFlightWithInput: LastRequest = {
       at: mockNow,
       input: 1_000,
       cacheRead: 9_000,
+      cacheWrite: null,
+      output: null,
+      ms: null,
+    }
+    const inFlightNoInput: LastRequest = {
+      at: mockNow,
+      input: null,
+      cacheRead: null,
       cacheWrite: null,
       output: null,
       ms: null,
@@ -2327,14 +2360,39 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
       expiresAt: mockNow + 252_000,
       estimate: false,
     }
-    const html = renderCache({ cache, lastRequest: inFlight })
-    expect(html).not.toContain('data-combined=""')
-    expect(html).toContain('kettu-tray-cache__icon')
-    expect(html).toContain('4m 12s')
-    expect(html).not.toContain('Last hit')
+    const streamingHtml = renderCache({ cache, lastRequest: inFlightWithInput })
+    expect(streamingHtml).toContain('data-combined=""')
+    expect(streamingHtml).toContain('90%')
+    expect(streamingHtml).toContain('4m 12s')
+
+    const missingInputHtml = renderCache({ cache, lastRequest: inFlightNoInput })
+    expect(missingInputHtml).not.toContain('data-combined=""')
+    expect(missingInputHtml).toContain('kettu-tray-cache__icon')
+    expect(missingInputHtml).toContain('4m 12s')
+    expect(missingInputHtml).not.toContain('Last hit')
   })
 
-  it('defines light/dark token colors, warning highlight, and narrow-window non-wrapping rules in affect.css', () => {
+  it('renders compact SpeedButton with turn-weighted average, end-to-end throughput, and droppable /s unit', () => {
+    const speed: OutputSpeed = {
+      last: { tokens: 200, ms: 1_000, approx: false, firstTokenMs: 1_000 },
+      recent: [
+        { rate: 100, approx: false },
+        { rate: 200, approx: false },
+      ],
+      turn: { since: 10, tokens: 600, ms: 5_000, requests: 2, approx: 0 },
+      session: { tokens: 600, ms: 5_000, requests: 2, approx: 0 },
+    }
+    const html = renderToStaticMarkup(createElement(SpeedButton, { speed }))
+    // Primary headline & button show weighted turn average (120/s), with /s wrapped for narrow hiding.
+    expect(html).toContain('120')
+    expect(html).toContain('kettu-tray-speed__unit">/s<')
+    // Dedicated speed popover shows end-to-end throughput (200 tok / 2s = 100 tok/s) and latest step (200 tok/s).
+    expect(html).toContain('End-to-end')
+    expect(html).toContain('100 tok/s')
+    expect(html).toContain('200 tok/s')
+  })
+
+  it('defines light/dark token colors, warning highlight, and lossless progressive tray rules in affect.css', () => {
     const css = readFileSync(
       path.resolve(import.meta.dirname, '../../../styles/affect.css'),
       'utf8',
@@ -2350,5 +2408,9 @@ describe('CacheButton tray hit rate and TTL 3-state display (#3560)', () => {
     expect(css).toContain(
       ".kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__hit",
     )
+    // Lossless narrow tray: drops low-priority unit/text instead of display:none on speed or cache buttons.
+    expect(css).toContain('.kettu-tray-speed__unit')
+    expect(css).not.toMatch(/\.kettu-tray-link--speed\s*\{\s*display:\s*none/)
+    expect(css).not.toMatch(/\.kettu-tray-link--cache\s*\{\s*display:\s*none/)
   })
 })

@@ -26,7 +26,7 @@ import { parseBotDelivery, type BotDelivery } from './bot-delivery'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
-import type { PromptCacheDrop } from './prompt-cache'
+import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
 import type {
   HighRiskMatch,
   SshAccessLevel,
@@ -165,6 +165,8 @@ export interface SessionView {
   speed?: OutputSpeed
   /** Latest main-thread request, used for real cache hit rate and usage details. */
   lastRequest?: LastRequest | null
+  /** Cumulative prompt cache totals across requests in the current or latest turn. */
+  turnCache?: TurnCacheTotals | null
   /**
    * Ephemeral: measured prompt cache hit drop after the latest completed turn, compared against
    * the prior comparable baseline; null once the next turn starts or when no drop occurred.

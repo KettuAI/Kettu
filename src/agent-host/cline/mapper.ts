@@ -684,14 +684,23 @@ export class SessionMapper {
         ? { cache: { read: usage.cacheReadTokens ?? 0, written: usage.cacheWriteTokens ?? 0 } }
         : {}),
     })
-    const sample = timeRequest(
-      usage.outputTokens + (usage.reasoningTokenCount ?? 0),
-      latestTime(this.sentAt, session.turnStartedAt),
-      this.firstOutputAt,
-      ctx.now,
-    )
+    const sentAt = latestTime(this.sentAt, session.turnStartedAt)
+    const generated = usage.outputTokens + (usage.reasoningTokenCount ?? 0)
+    const sample = timeRequest(generated, sentAt, this.firstOutputAt, ctx.now)
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
-    if (speed) out.patches.push({ op: 'session.update', changes: { speed } })
+    const totals = tokenTotals(usage)
+    const lastRequest = {
+      at: sentAt ?? ctx.now,
+      input: totals.input,
+      cacheRead: totals.cacheRead,
+      cacheWrite: totals.cacheWrite,
+      output: generated,
+      ms: sentAt !== null && ctx.now >= sentAt ? ctx.now - sentAt : null,
+    }
+    out.patches.push({
+      op: 'session.update',
+      changes: { ...(speed ? { speed } : {}), lastRequest },
+    })
   }
 
   private notice(

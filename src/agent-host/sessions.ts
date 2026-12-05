@@ -597,12 +597,14 @@ import {
 } from './threads/model'
 import {
   CACHE_NOTICE_MIN_TOKENS,
+  addTurnCacheSample,
   cacheExpiry,
   cacheHitOf,
   cacheSampleOf,
   detectCacheDrop,
   knownExpiry,
   type CacheSample,
+  type TurnCacheTotals,
 } from '@shared/prompt-cache'
 import { turnPhase } from '@shared/turn-phase'
 import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
@@ -3153,7 +3155,27 @@ export class SessionManager {
     let plan = false
     let activity = false
     let becameNonEmpty = false
-    for (const patch of patches) {
+    for (const rawPatch of patches) {
+      let patch = rawPatch
+      if (
+        patch.op === 'session.update' &&
+        'lastRequest' in patch.changes &&
+        !('turnCache' in patch.changes)
+      ) {
+        const nextReq = patch.changes.lastRequest
+        if (nextReq === null || nextReq === undefined) {
+          patch = { ...patch, changes: { ...patch.changes, turnCache: null } }
+        } else {
+          const nextTurnCache = addTurnCacheSample(
+            live.thread.session.turnCache,
+            nextReq,
+            live.thread.session.turnStartedAt,
+          )
+          if (nextTurnCache) {
+            patch = { ...patch, changes: { ...patch.changes, turnCache: nextTurnCache } }
+          }
+        }
+      }
       if (patch.op === 'thread.reset') {
         const keeper = new ReplayKeeper(live.thread)
         live.keeper = keeper.empty ? null : keeper
@@ -8072,7 +8094,7 @@ export class SessionManager {
             subagent,
             ...storedContext(page.session.context),
             ...storedSide(view, page.session.sideChat),
-            ...storedMetrics(page.session.speed, page.session.lastRequest),
+            ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
           }
         : view,
       entries: page ? page.entries.map(settled) : [],
@@ -14146,8 +14168,17 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
-    const { config, commands, usage, context, sideChat, speed, lastRequest, subagent } =
-      stored.session
+    const {
+      config,
+      commands,
+      usage,
+      context,
+      sideChat,
+      speed,
+      lastRequest,
+      turnCache,
+      subagent,
+    } = stored.session
     live.thread = {
       session: {
         ...live.thread.session,
@@ -14157,7 +14188,7 @@ export class SessionManager {
         ...(subagent ? { subagent } : {}),
         ...storedContext(context),
         ...storedSide(live.thread.session, sideChat),
-        ...storedMetrics(speed, lastRequest),
+        ...storedMetrics(speed, lastRequest, turnCache),
       },
       order,
       byId,
@@ -15345,6 +15376,7 @@ export class SessionManager {
       // Speed is the old agent's model; the new one may not be timed at all.
       speed: undefined,
       lastRequest: undefined,
+      turnCache: undefined,
       cacheDrop: null,
       suggestion: null,
       extensionUi: null,
@@ -26255,10 +26287,12 @@ function storedContext(breakdown: ContextBreakdown | null): Pick<SessionView, 'c
 function storedMetrics(
   speed: OutputSpeed | null,
   lastRequest: SessionLastRequest | null,
-): Pick<SessionView, 'speed' | 'lastRequest'> {
+  turnCache: TurnCacheTotals | null = null,
+): Pick<SessionView, 'speed' | 'lastRequest' | 'turnCache'> {
   return {
     ...(speed ? { speed } : {}),
     ...(lastRequest ? { lastRequest } : {}),
+    ...(turnCache ? { turnCache } : {}),
   }
 }
 
