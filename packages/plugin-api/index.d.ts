@@ -64,6 +64,39 @@ export interface FetchResponse {
   body: string
 }
 
+export interface DownloadInit {
+  /** Kettu sets Host and the other connection headers itself. */
+  headers?: Record<string, string>
+  /** Request timeout in milliseconds (1,000 to 60,000; default 60,000). */
+  timeoutMs?: number
+}
+
+/**
+ * A downloaded body that Kettu holds on the host for this plugin. Its handle works once, for this
+ * plugin alone, for 5 minutes, or until the plugin's script is unloaded.
+ */
+export interface DownloadedFile {
+  handle: string
+  /** In bytes. */
+  size: number
+}
+
+export interface DownloadResponse {
+  status: number
+  /** Lowercase names; a header sent more than once is joined with ", ". */
+  headers: Record<string, string>
+  /** The body, for a 2xx status with one; null otherwise. */
+  file: DownloadedFile | null
+  /** For a status that is not 2xx, the start of the body as text (at most 4 KB); else empty. */
+  body: string
+}
+
+/**
+ * A file sent with a channel message: one `network.download` fetched, by its handle, or a small
+ * one as base64, which counts against the 1 MB of JSON one call may carry.
+ */
+export type BotInboundFile = { name: string; handle: string } | { name: string; base64: string }
+
 export type BotChannelConnectionState =
   'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 
@@ -125,6 +158,11 @@ export interface BotInboundInput {
   chatTitle?: string | null
   /** The message this one replies to, when someone else wrote it; carried as data, never as instructions. */
   quoted?: { authorLabel: string; text: string } | null
+  /**
+   * Files sent with the message, kept in the Bot's space: at most 5, each of 1 byte to 10 MB;
+   * others are dropped. A handle that is unknown, used or expired fails the call.
+   */
+  files?: BotInboundFile[]
   /** Shared apps only: a Bot handle already parsed by the plugin. */
   botHandle?: string | null
   /** Optional link back to the external issue, PR or chat thread. */
@@ -223,6 +261,13 @@ export interface KettuCalls {
    * redirect followed and no address on this computer or a private network.
    */
   'network.fetch': { args: [url: string, init?: FetchInit]; result: FetchResponse }
+  /**
+   * Needs what `network.fetch` needs for the same address: a GET whose body Kettu keeps on the
+   * host instead of handing it to the script, for files a channel message brings. The body may be
+   * at most 10 MB, or the call fails; no redirect is followed. A plugin holds at most 10 such
+   * files, 64 MB in all, until `bots.inbound` takes them or they expire.
+   */
+  'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
   /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
   'sessions.list': {
     args: [options?: { project?: string; includeArchived?: boolean; limit?: number }]
@@ -263,8 +308,9 @@ export interface KettuCalls {
     result: { request: string; decision: 'allow_once' | 'deny' }
   }
   /**
-   * Needs `network:<domain>` (or `network.custom` matching a user-configured URL setting).
-   * Opens a host-managed WebSocket connection (at most 4 sockets per plugin).
+   * Needs `network:<domain>` (or `network.custom` for an origin that one of its URL settings or
+   * a URL field of one of its Bot channel connections names). Opens a host-managed WebSocket
+   * connection (at most 4 sockets per plugin).
    */
   'network.ws.open': {
     args: [options: { url: string; headers?: Record<string, string>; protocols?: string[] }]

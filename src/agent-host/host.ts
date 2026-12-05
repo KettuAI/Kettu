@@ -295,12 +295,14 @@ import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
+import { PluginFiles } from './plugin-runtime/files'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
   createCustomHttpTransport,
   createHttpsTransport,
+  type BinaryHttpTransport,
   type HttpTransport,
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
@@ -915,6 +917,11 @@ export class AgentHost {
   private readonly pluginTransport: HttpTransport
   /** The transport behind `network.custom` origins explicitly entered in a plugin's URL settings. */
   private readonly pluginCustomTransport: HttpTransport
+  /** The same two for bodies read as bytes: link card images and `network.download`. */
+  private readonly pluginBinaryTransport: BinaryHttpTransport
+  private readonly pluginCustomBinaryTransport: BinaryHttpTransport
+  /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
+  private readonly pluginFiles = new PluginFiles()
   /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
   private readonly cardImages: CardImageProxy
   /** Automatic Open Graph / meta preview service for ordinary public web links. */
@@ -959,13 +966,11 @@ export class AgentHost {
           this.pluginChannels.answer(pluginId, request, decision, from),
       },
       transport: (request) => this.pluginTransport(request),
-      customOrigins: (pluginId) => [
-        ...new Set([
-          ...this.plugins.customOrigins(pluginId),
-          ...this.bots.channels.connectionOrigins(pluginId),
-        ]),
-      ],
+      customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       customTransport: (request) => this.pluginCustomTransport(request),
+      files: this.pluginFiles,
+      binaryTransport: (request) => this.pluginBinaryTransport(request),
+      customBinaryTransport: (request) => this.pluginCustomBinaryTransport(request),
       ws: new Proxy({} as PluginWebSockets, {
         get: (_, prop) => {
           const target = this.pluginWebSockets as unknown as Record<PropertyKey, unknown>
@@ -1000,7 +1005,10 @@ export class AgentHost {
     }),
     onStatus: (statuses) => {
       for (const st of statuses) {
-        if (st.state !== 'active') this.pluginWebSockets.closeAll(st.id)
+        if (st.state !== 'active') {
+          this.pluginWebSockets.closeAll(st.id)
+          this.pluginFiles.clear(st.id)
+        }
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1127,11 +1135,13 @@ export class AgentHost {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
+    this.pluginBinaryTransport = pluginBinaryTransport
     const pluginCustomBinaryTransport = createCustomBinaryTransport({
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
+    this.pluginCustomBinaryTransport = pluginCustomBinaryTransport
     const publicWebTransport = createBinaryHttpsTransport({
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
@@ -1159,7 +1169,7 @@ export class AgentHost {
           )
         })
       },
-      customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
+      customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
@@ -5298,11 +5308,25 @@ export class AgentHost {
     return this.plugins.view(pluginId)
   }
 
+  /**
+   * The origins outside its `network:` domains a plugin with `network.custom` may reach: those its
+   * URL settings and its Bot channel connections name.
+   */
+  private pluginNetworkOrigins(pluginId: string): string[] {
+    return [
+      ...new Set([
+        ...this.plugins.customOrigins(pluginId),
+        ...this.bots.channels.connectionOrigins(pluginId),
+      ]),
+    ]
+  }
+
   /** A removed plugin takes what it kept: its secrets and its storage. */
   private pluginRemoved(pluginId: string): void {
     this.pluginStorage.forget(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
+    this.pluginFiles.clear(pluginId)
     if (this.pluginSecrets[pluginId] === undefined) return
     this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
       writeLog(
@@ -6545,6 +6569,7 @@ export class AgentHost {
       await this.bots.dispose()
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
+      this.pluginFiles.dispose()
       this.sessions.shutdown()
       this.idleRelease.stop()
       this.plugins.stop()

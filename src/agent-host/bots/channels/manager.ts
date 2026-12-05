@@ -269,23 +269,32 @@ function withoutFiles(m: InboundFields): InboundFields {
   return rest
 }
 
+/** A file's bytes as a plugin sent them in base64; null when it is not base64 or too large. */
+function base64File(raw: unknown): Uint8Array | null {
+  // Base64 of the largest file allowed, and nothing that is not base64.
+  if (typeof raw !== 'string' || raw.length > Math.ceil(CHANNEL_INBOUND_FILE_MAX_BYTES / 3) * 4) {
+    return null
+  }
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(raw)) return null
+  return new Uint8Array(Buffer.from(raw, 'base64'))
+}
+
 /**
- * The files a plugin sent with a message, as base64; ones that cannot be read or are too large
- * are dropped, and at most a few are taken.
+ * The files a plugin sent with a message: as base64, or as the bytes the plugin API took for the
+ * handles of what the plugin downloaded. Ones that cannot be read or are too large are dropped,
+ * and at most a few are taken.
  */
 function parseInboundFiles(raw: unknown): ChannelInboundFile[] {
   if (!Array.isArray(raw)) return []
   const files: ChannelInboundFile[] = []
   for (const item of raw) {
     if (files.length >= CHANNEL_INBOUND_MAX_FILES) break
-    if (!isRecord(item) || typeof item.base64 !== 'string') continue
+    if (!isRecord(item)) continue
     const name = shortString(item.name, 200)
-    // Base64 of the largest file allowed, and nothing that is not base64.
-    if (!name || item.base64.length > Math.ceil(CHANNEL_INBOUND_FILE_MAX_BYTES / 3) * 4) continue
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(item.base64)) continue
-    const bytes = Buffer.from(item.base64, 'base64')
+    const bytes = item.bytes instanceof Uint8Array ? item.bytes : base64File(item.base64)
+    if (!name || !bytes) continue
     if (bytes.byteLength === 0 || bytes.byteLength > CHANNEL_INBOUND_FILE_MAX_BYTES) continue
-    files.push({ name, bytes: new Uint8Array(bytes) })
+    files.push({ name, bytes })
   }
   return files
 }

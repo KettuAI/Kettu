@@ -7,7 +7,7 @@ import { writeLog } from '@shared/log/process-log'
 import {
   isPluginId,
   isPluginScript,
-  PLUGIN_ANSWER_TIMEOUT_MS,
+  pluginCallWaitMs,
   PluginRequestError,
   type AgentToPluginHost,
   type MainToPluginHost,
@@ -159,14 +159,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
       if (!to) return Promise.reject(new Error('The host function cannot be reached'))
       return new Promise((resolve, reject) => {
         const callId = nextForward++
-        // Allow long-polling `network.fetch` calls with explicit `timeoutMs` up to 65 s.
-        let timeoutMs = PLUGIN_ANSWER_TIMEOUT_MS
-        if (name === 'network.fetch' && typeof args[1] === 'object' && args[1] !== null) {
-          const asked = (args[1] as { timeoutMs?: unknown }).timeoutMs
-          if (typeof asked === 'number' && Number.isFinite(asked) && asked > 0) {
-            timeoutMs = Math.min(65_000, Math.max(PLUGIN_ANSWER_TIMEOUT_MS, asked + 5_000))
-          }
-        }
+        const timeoutMs = pluginCallWaitMs(name, args)
         const timer = setTimeout(() => {
           forwarded.delete(callId)
           reject(new Error(`"${name}" did not answer`))

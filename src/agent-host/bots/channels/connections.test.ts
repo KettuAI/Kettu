@@ -1,11 +1,14 @@
 // Per-Bot channel connections: each Bot's own bot or app routes only to that Bot, pairing codes
 // are per connection and expire or wear out, Telegram owners are known on every bot, a bot used
-// by one Bot is refused for another, and the shared credential of older plugins moves to one Bot.
+// by one Bot is refused for another, the shared credential of older plugins moves to one Bot, and
+// a connection's endpoint and the files its plugin downloads serve that plugin alone.
 
+import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import WebSocket from 'ws'
 import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import {
   botChannelKey,
@@ -14,6 +17,9 @@ import {
 } from '@shared/plugin-bot-channels'
 import type { PluginSetting } from '@shared/plugins'
 import type { InstalledBotChannel } from '../../plugins/service'
+import { PluginFiles } from '../../plugin-runtime/files'
+import { createPluginApi, type PluginApiDeps } from '../../plugin-runtime/functions'
+import { PluginWebSockets } from '../../plugin-runtime/ws'
 import {
   BotChannelManager,
   PAIRING_TRIES,
@@ -644,6 +650,122 @@ describe('Per-Bot channel connections', () => {
       keysLoaded = true
       await manager.syncAll()
       expect(store.get(connectionOf(TG_KEY, 'bot-dev')!.id)).toEqual({ botToken: '999:legacy' })
+    })
+  })
+
+  describe('what a connection lets its plugin reach and bring', () => {
+    const BR = 'p555555555555'
+    const BR_KEY = botChannelKey(BR, 'custom')
+    const bridge = channel(BR, {
+      id: 'custom',
+      title: { en: 'Bridge' },
+      shortLabel: 'API',
+      capabilities: { direct: true, group: true, pairing: true },
+      connection: {
+        fields: [
+          { key: 'appId', type: 'string', title: 'Bridge id', required: true },
+          { key: 'endpoint', type: 'url', title: 'Endpoint', required: true },
+        ],
+        ownerIdentity: 'connection',
+      },
+    })
+
+    class FakeSocket extends EventEmitter {
+      readyState: number = WebSocket.CONNECTING
+      send() {}
+      close() {}
+      terminate() {}
+    }
+
+    it("opens WebSockets to its own connections' endpoints and nowhere else", async () => {
+      installed = [telegram, feishu, bridge]
+      bots = bots.map((b) => ({ ...b, channels: { ...b.channels, [BR_KEY]: on } }))
+      await manager.connect('bot-dev', BR_KEY, {
+        appId: 'one',
+        endpoint: 'http://127.0.0.1:8787/base',
+      })
+      expect(manager.connectionOrigins(BR)).toEqual(['http://127.0.0.1:8787'])
+      expect(manager.connectionOrigins(TG)).toEqual([])
+
+      const sockets = new PluginWebSockets({
+        deliver: () => {},
+        customOrigins: (id) => manager.connectionOrigins(id),
+        env: () => ({}),
+        createSocket: () => new FakeSocket() as unknown as WebSocket,
+      })
+      const open = (
+        pluginId: string,
+        url: string,
+        permissions = ['bots.bridge', 'network.custom'],
+      ) => sockets.open(pluginId, permissions, { url })
+
+      expect(open(BR, 'ws://127.0.0.1:8787/ws').id).toMatch(/^ws_/)
+      expect(() => open(BR, 'ws://127.0.0.1:8788/ws')).toThrow()
+      expect(() => open(BR, 'ws://localhost:8787/ws')).toThrow()
+      // The origin needs network.custom, and belongs to this plugin's connections alone.
+      expect(() => open(BR, 'ws://127.0.0.1:8787/ws', ['bots.bridge'])).toThrow()
+      expect(() => open(TG, 'ws://127.0.0.1:8787/ws')).toThrow()
+
+      await manager.disconnect('bot-dev', BR_KEY)
+      expect(() => open(BR, 'ws://127.0.0.1:8787/ws')).toThrow()
+      sockets.dispose()
+    })
+
+    it("brings a file the plugin downloaded into the Bot's chat by its handle", async () => {
+      const files = new PluginFiles()
+      const photo = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+      const calls = createPluginApi({
+        locale: () => 'en',
+        colorMode: () => null,
+        sessions: {} as PluginApiDeps['sessions'],
+        own: {} as PluginApiDeps['own'],
+        channels: { answer: async () => ({ request: '', decision: 'deny' }) },
+        files,
+        binaryTransport: async () => ({
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+          body: Buffer.from(photo),
+        }),
+        bots: {
+          list: (id, options) => manager.handlePluginList(id, options),
+          inbound: (id, raw) => manager.handlePluginInbound(id, raw),
+          channelStatus: (id, options) => manager.handlePluginStatus(id, options),
+          credentials: (id, options) => manager.handlePluginCredentials(id, options),
+        },
+      })
+      const call = async (name: string, permissions: string[], args: unknown[]) =>
+        calls[name]!.run({ pluginId: TG, permissions }, args)
+
+      const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+      await pairOwner('bot-dev')
+      const downloaded = (await call(
+        'network.download',
+        ['network:api.telegram.org'],
+        ['https://api.telegram.org/file/bot111:aaa/photos/file_1.jpg'],
+      )) as { file: { handle: string; size: number } }
+      expect(downloaded.file.size).toBe(4)
+
+      const res = await call(
+        'bots.inbound',
+        ['bots.bridge'],
+        [
+          {
+            ...message(devId, {}),
+            dedupId: 'm-photo',
+            text: '',
+            files: [
+              { name: 'photo.jpg', handle: downloaded.file.handle },
+              { name: 'note.txt', base64: 'aGk=' },
+            ],
+          },
+        ],
+      )
+      expect(res).toEqual({ accepted: true, action: 'routed', botId: 'bot-dev' })
+      expect(inbound.at(-1)?.files).toEqual([
+        { name: 'photo.jpg', bytes: photo },
+        { name: 'note.txt', bytes: new Uint8Array([0x68, 0x69]) },
+      ])
+      files.dispose()
     })
   })
 })
