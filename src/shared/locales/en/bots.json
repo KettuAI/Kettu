@@ -476,7 +476,9 @@
     "askRowRead": "Allow reading {{name}}"
   },
   "event": {
-    "paused": "You paused <b>{{name}}</b> · {{time}}"
+    "paused": "You paused <b>{{name}}</b> · {{time}}",
+    "lastSyncToday": "Last synced today at {{time}}",
+    "lastSync": "Last synced {{time}}"
   },
   "handoff": {
     "banner": "Routing to {{name}} (@{{handle}}) with context from this session",
@@ -967,6 +969,11 @@
     "expiresIn_one": "slot freed in {{count}} min",
     "expiresIn_other": "slot freed in {{count}} min",
     "queuedAt": "Slots full · #{{position}}",
+    "afterPrevious": "After the previous job",
+    "fasterThanLast_one": "{{count}} min faster than last time",
+    "fasterThanLast_other": "{{count}} min faster than last time",
+    "slowerThanLast_one": "{{count}} min slower than last time",
+    "slowerThanLast_other": "{{count}} min slower than last time",
     "hoursLeft_one": "{{count}} h left",
     "hoursLeft_other": "{{count}} h left",
     "minutes_one": "{{count}} min",
@@ -1019,6 +1026,7 @@
       "selfCheck": "Self-check",
       "deliver": "Deliver",
       "waitingAnswer": "Waiting for your answer",
+      "waitingFor": "Starts once “{{title}}” is done",
       "deliverTo": "Results go back to {{chat}}"
     },
     "pausedReply": "{{name}} is paused",
@@ -1062,7 +1070,8 @@
       "failed": "Not done",
       "stopped": "Stopped",
       "expired": "Expired"
-    }
+    },
+    "afterPrevious": "starts after the previous job"
   },
   "notice": {
     "fromChannel": "{{channel}} started work",

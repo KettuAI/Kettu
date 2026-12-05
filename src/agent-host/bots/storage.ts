@@ -810,6 +810,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.supersededBy === 'string' && o.supersededBy.length > 0
       ? { supersededBy: o.supersededBy }
       : {}),
+    ...(typeof o.waitsFor === 'string' && o.waitsFor.length > 0 ? { waitsFor: o.waitsFor } : {}),
     ...(delivery ? { delivery } : {}),
   }
 }

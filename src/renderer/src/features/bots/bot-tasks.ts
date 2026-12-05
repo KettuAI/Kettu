@@ -286,6 +286,34 @@ export function botWorkedMs(request: BotRequest): number {
   return Math.max(0, (request.endedAt ?? request.updatedAt) - request.startedAt)
 }
 
+/** What makes runs the same kind of work: the same Routine or webhook entry, in the same place. */
+function repeatKey(request: BotRequest): string | null {
+  const place = `${request.targetHostId ?? ''}\0${request.projectPath}`
+  const { kind, routineId, webhookId } = request.source
+  if (kind === 'routine' && routineId) return `routine\0${routineId}\0${place}`
+  if (kind === 'webhook' && webhookId) return `webhook\0${webhookId}\0${place}`
+  return null
+}
+
+/**
+ * The last run done before this one of the same kind, for comparing how long it took; null for
+ * work that has no runs of its kind, such as what a chat handed out.
+ */
+export function botLastLikeRun(
+  requests: readonly BotRequest[],
+  request: BotRequest,
+): BotRequest | null {
+  const key = repeatKey(request)
+  if (key === null) return null
+  let last: BotRequest | null = null
+  for (const other of requests) {
+    if (other.id === request.id || other.status !== 'delivered' || other.supersededBy) continue
+    if (other.createdAt >= request.createdAt || repeatKey(other) !== key) continue
+    if (!last || other.createdAt > last.createdAt) last = other
+  }
+  return last
+}
+
 /**
  * The work record: every job the Bot took, archived ones too, each task once as its latest
  * attempt, by the day it came in, newest first.

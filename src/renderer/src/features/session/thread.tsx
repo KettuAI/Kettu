@@ -24,6 +24,7 @@ import {
 } from '@renderer/components/ui/message-scroller'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -1145,6 +1146,7 @@ export const Thread = memo(function Thread({
                   />
                 )
               })}
+              <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}
                 viewport={viewport}

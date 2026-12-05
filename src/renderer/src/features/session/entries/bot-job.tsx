@@ -96,6 +96,7 @@ export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJ
   const bot = useBotsStore((s) => s.byId[botId])
   const place = job.workspace ? t('tasks.space', { name: bot?.name ?? '' }) : job.projectName
   const level = job.level ? t(`grants.levels.${job.level}`) : null
+  const waiting = job.status === 'queued' && Boolean(request ? request.waitsFor : job.waitsFor)
   return (
     <button
       type="button"
@@ -130,6 +131,12 @@ export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJ
               <span>{level}</span>
             </>
           ) : null}
+          {waiting && (
+            <>
+              <span className="ks-botsep">·</span>
+              <span className="ks-botrow__shrink">{t('receipt.afterPrevious')}</span>
+            </>
+          )}
         </span>
       </span>
       <span className="ks-botrow__end">

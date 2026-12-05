@@ -135,6 +135,8 @@ export interface BotDispatchBridgeResult {
   projectName: string
   branch: string | null
   error: string | null
+  /** The earlier work it waits for while queued. */
+  waitsFor?: string | null
 }
 
 export interface SessionToolsDeps {
@@ -318,6 +320,8 @@ export interface SessionToolsDeps {
     fromFolderWork?: true
     /** An earlier request this work redoes. */
     retryOf?: string
+    /** Earlier work that must be done before this work starts. */
+    after?: string
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }
@@ -658,6 +662,10 @@ const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
 const RETRY_OF: Schema = {
   type: 'string',
   description: 'Bot work: request id this redoes; older tries are superseded',
+}
+const AFTER: Schema = {
+  type: 'string',
+  description: 'Bot work: request id that must be done first; waits queued till then',
 }
 const REPORT: Schema = {
   type: 'boolean',
@@ -1001,6 +1009,7 @@ export const SESSION_TOOLS: Tool[] = [
         role: ROLE,
         report: REPORT,
         retry_of: RETRY_OF,
+        after: AFTER,
       },
       ['prompt'],
     ),
@@ -1381,6 +1390,15 @@ function retryOfArg(o: Args): string | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
     throw invalid('retry_of must be a request id, as read_bot_work gives it.')
+  }
+  return value
+}
+
+function afterArg(o: Args): string | undefined {
+  const value = o.after
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
+    throw invalid('after must be a request id, as start_session or read_bot_work gives it.')
   }
   return value
 }
@@ -2577,6 +2595,7 @@ export class SessionTools {
     const projectParam = projectTargetArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
+    const after = afterArg(o)
 
     const callerInfo = this.deps.info(caller.sessionId)
     if (!callerInfo) throw notFound(caller.sessionId)
@@ -2626,10 +2645,14 @@ export class SessionTools {
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
         ...(retryOf ? { retryOf } : {}),
+        ...(after ? { after } : {}),
       })
     }
     if (retryOf) {
       throw new SessionToolError('invalid', 'retry_of applies only to work a Bot starts.')
+    }
+    if (after) {
+      throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
     }
 
     // 防跨机环路套娃底线：派生子会话禁止再开下一跳；Bot 工作会话仅允许同机同项目开本地子会话。
@@ -2864,6 +2887,7 @@ export class SessionTools {
       worktree: boolean
       fromFolderWork?: true
       retryOf?: string
+      after?: string
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -2936,6 +2960,7 @@ export class SessionTools {
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+      ...(params.after ? { after: params.after } : {}),
     })
     if (outcome.status === 'failed') {
       throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')
@@ -2945,9 +2970,11 @@ export class SessionTools {
     const message =
       outcome.status === 'waiting_host'
         ? `Target computer "${outcome.targetHostName}" is offline. Saved locally as pending request ${outcome.requestId}; the user will be prompted once it returns online.`
-        : outcome.status === 'queued'
-          ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
-          : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
+        : outcome.status === 'queued' && outcome.waitsFor
+          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
+          : outcome.status === 'queued'
+            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
+            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
     return result(message, {
       id: sessionId,
       request_id: outcome.requestId,

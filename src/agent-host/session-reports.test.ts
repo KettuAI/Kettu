@@ -170,6 +170,38 @@ it('reports whether deliverBotReport queued or dropped a report at the limit or 
   ).resolves.toBe(false)
 })
 
+it('marks a Bot report shown without waking the agent as kept by the host across a replay', async () => {
+  const host = await startTestHost()
+  hosts.push(host)
+  const window = host.connect()
+  const { id: sessionId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+
+  const from = {
+    sessionId: 'main-ops',
+    title: 'Ops',
+    ended: { agent: 'Ops', stopReason: 'end_turn' as const, completedAt: Date.now() },
+    handoff: {
+      id: 'ho-1',
+      botId: 'bot_ops',
+      name: 'Ops',
+      title: 'Rotate the logs',
+      status: 'completed' as const,
+      result: 'Rotated.',
+      tookMs: 60_000,
+    },
+  }
+  await host.host.sessions.showBotReport(sessionId, 'Kettu: the work you handed is done.', from)
+  await window.untilEntry(sessionId, isReport)
+  const shown = window.entries(sessionId).find(isReport)
+  expect(shown).toMatchObject({ kind: 'user', shown: true, from: { handoff: { id: 'ho-1' } } })
+  expect(window.thread(sessionId).session.status).toBe('ready')
+})
+
 describe('turnRoundOf', () => {
   const user = (
     id: string,

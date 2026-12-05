@@ -850,6 +850,11 @@ export type ThreadEntry =
       agentRef?: string
       /** What plugins attached to the message before it went to the agent; the text stays as written. */
       attached?: PluginAttached[]
+      /**
+       * Set for a message only shown to the user, which never went to the agent, such as a Bot's
+       * report while reports are paused: the agent's replay never sends it, so the host keeps it.
+       */
+      shown?: true
     }
   | {
       kind: 'agent'
@@ -1839,6 +1844,8 @@ export interface BotReceiptJob {
   level?: BotGrantLevel
   sessionId: string | null
   status: BotRequestStatus
+  /** Set while it waits queued for earlier work of the Bot to be done. */
+  waitsFor?: string
 }
 
 /**

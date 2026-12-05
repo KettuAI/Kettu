@@ -357,6 +357,12 @@ function deviceLabel(device?: FromDevice, fallbackHost = 'This computer'): strin
 
 type BotSshContext = BotSshGrants | null
 
+/**
+ * The vault as one session's tools see it: the `servers` it may name, and `routes`, every server,
+ * which the route to one of them may pass through as a jump host without being named itself.
+ */
+type SessionVault = SshVaultSnapshot & { routes: readonly ManagedSshServer[] }
+
 const BOT_ASK_HINT =
   ' If it is a server the Bot has no grant for, call ssh_request_access to ask the user.'
 
@@ -438,8 +444,8 @@ export class SshTools {
   }
 
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
-    let snap = this.deps.vault()
-    if (!snap.enabled) {
+    const vault = this.deps.vault()
+    if (!vault.enabled) {
       return failed('Managed SSH servers are currently disabled on this host.')
     }
     const args =
@@ -447,13 +453,14 @@ export class SshTools {
         ? (rawArgs as Record<string, unknown>)
         : {}
 
+    let snap: SessionVault = { ...vault, routes: vault.servers }
     const bot = this.deps.botGrants?.(caller.sessionId) ?? null
     if (bot) {
       // A Bot asks for a server it has no grant for; otherwise it sees only its granted servers,
-      // at its grant's level, with no lease card.
+      // at its grant's level, with no lease card. A jump host on the way to one stays a route.
       if (name === SSH_REQUEST_ACCESS) return this.handleBotRequestAccess(args, caller, snap, bot)
       const granted = new Set(bot.servers.map((g) => g.serverId))
-      snap = { ...snap, servers: snap.servers.filter((s) => granted.has(s.id)) }
+      snap = { ...snap, servers: vault.servers.filter((s) => granted.has(s.id)) }
     }
     switch (name) {
       case SSH_LIST_SERVERS:
@@ -472,7 +479,7 @@ export class SshTools {
   private handleList(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshContext,
   ): CallToolResult {
     const groupFilter = typeof args.group === 'string' ? args.group.trim().toLowerCase() : ''
@@ -522,7 +529,7 @@ export class SshTools {
   private async handleBotRequestAccess(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshGrants,
   ): Promise<CallToolResult> {
     const selectors = Array.isArray(args.servers)
@@ -635,7 +642,7 @@ export class SshTools {
   private async handleRequestAccess(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
   ): Promise<CallToolResult> {
     const selectors = Array.isArray(args.servers)
       ? args.servers.filter((v): v is string => typeof v === 'string')
@@ -695,7 +702,7 @@ export class SshTools {
       .join(',')}:${reason}`
     return this.runSegmentedJob(jobKey, async () => {
       const asked = this.deps.askAccess(caller.sessionId, {
-        targets: toEntryTargets(matched, snap.servers),
+        targets: toEntryTargets(matched, snap.routes),
         ...(groupLabels.length === 1 ? { groupLabel: groupLabels[0] } : {}),
         requestedLevel,
         reason,
@@ -769,7 +776,7 @@ export class SshTools {
   private async handleReadFile(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshContext,
   ): Promise<CallToolResult> {
     const alias = typeof args.server === 'string' ? args.server.trim() : ''
@@ -802,7 +809,7 @@ export class SshTools {
       const result = await this.pool.readFile({
         sessionId: caller.sessionId,
         server,
-        allServers: snap.servers,
+        allServers: snap.routes,
         credentials: snap.credentials,
         secrets: this.deps.secrets(),
         remotePath,
@@ -847,7 +854,7 @@ export class SshTools {
   private async handleExec(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshContext,
   ): Promise<CallToolResult> {
     const selectors = Array.isArray(args.servers)
@@ -925,7 +932,7 @@ export class SshTools {
     }
 
     const draft: SshExecAskDraft = {
-      targets: toEntryTargets(matched, snap.servers),
+      targets: toEntryTargets(matched, snap.routes),
       command,
       ...(cwd ? { cwd } : {}),
       hasProduction: policy.hasProduction,
@@ -1093,7 +1100,7 @@ export class SshTools {
     servers: readonly ManagedSshServer[]
     priorNodes?: readonly SshExecNodeOutcome[]
     startedAt?: number
-    snap: SshVaultSnapshot
+    snap: SessionVault
     command: string
     cwd?: string
     timeoutSec: number
@@ -1226,7 +1233,7 @@ export class SshTools {
     sessionId: string
     agentName: string
     server: ManagedSshServer
-    snap: SshVaultSnapshot
+    snap: SessionVault
     command: string
     cwd?: string
     timeoutSec: number
@@ -1237,7 +1244,7 @@ export class SshTools {
       const out = await this.pool.exec({
         sessionId: options.sessionId,
         server: options.server,
-        allServers: options.snap.servers,
+        allServers: options.snap.routes,
         credentials: options.snap.credentials,
         secrets: this.deps.secrets(),
         command: options.command,
