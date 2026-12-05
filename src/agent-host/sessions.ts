@@ -22125,7 +22125,13 @@ export class SessionManager {
     if (!live.connection && live.thread.session.status !== 'closed') return
     if (live.modelsRead) return live.modelsRead
     const readAt = live.modelsReadAt
-    if (readAt !== null && this.now() - readAt < MODELS_FRESH_MS) return
+    if (
+      readAt !== null &&
+      this.now() - readAt < MODELS_FRESH_MS &&
+      !(await this.deps.agents.hasStaleConfigOptions?.(live.record.agentId, workDir(live.record)))
+    ) {
+      return
+    }
     live.modelsRead = this.readModels(live).finally(() => {
       live.modelsRead = null
     })
@@ -22134,12 +22140,23 @@ export class SessionManager {
 
   private async readModels(live: Live): Promise<void> {
     const fresh = await this.deps.agents.readConfig(live.record.agentId, workDir(live.record))
-    live.modelsReadAt = this.now()
-    if (!fresh || live.closing || this.live.get(live.id) !== live) return
-    const read = withFreshModels(live.thread.session.config, fresh)
+    if (!fresh) {
+      live.modelsReadAt = this.now()
+      return
+    }
+    let target: Live | null = live
+    if (live.closing || this.live.get(live.id) !== live) {
+      // 外部配置/目录变更可能触发优雅释放与后台进程重启，若记录仍在则恢复视图并推送新模型列表。
+      if (!this.records.has(live.id) || this.records.get(live.id)?.archivedAt !== undefined) return
+      target = await this.revive(live.id).catch(() => null)
+      if (!target || target.closing) return
+    }
+    target.modelsReadAt = this.now()
+    const read = withFreshModels(target.thread.session.config, fresh)
     if (!read) return
-    for (const model of read.added) live.refreshedModels.add(model)
-    this.update(live, { config: read.config })
+    for (const model of read.added) target.refreshedModels.add(model)
+    this.update(target, { config: read.config })
+    if (!target.connection && target.saved) this.persist(target)
   }
 
   /** Whether `value` is a model that a read again added to what the session's process listed. */
