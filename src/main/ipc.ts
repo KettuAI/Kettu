@@ -105,6 +105,7 @@ import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
+import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
@@ -181,6 +182,7 @@ export interface IpcDeps {
   quit: QuitFlow
   reports: Reports
   island: Pick<IslandBridge, 'state' | 'retry'>
+  nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
 }
 
@@ -661,6 +663,7 @@ export function registerIpcHandlers({
   quit,
   reports,
   island,
+  nativePlugins,
   onPageVisibility,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
@@ -923,6 +926,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  registerNativePluginIpc(handle, nativePlugins)
 
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())

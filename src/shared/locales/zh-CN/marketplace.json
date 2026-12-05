@@ -1711,5 +1711,90 @@
       "syncActive": "已生效",
       "syncRowDesc": "Claude Code、Codex、OpenCode 与 Pi 会话会自动加载你在 Kettu 中启用的技能。"
     }
+  },
+  "nativePlugins": {
+    "backLabel": "已安装 · 插件",
+    "tag": "原生 · {{platform}}",
+    "official": "官方",
+    "install": "安装",
+    "reinstall": "重新安装",
+    "downloading": "正在下载… {{percent}}%",
+    "verifying": "正在校验 SHA-256 与签名…",
+    "restart": "重启",
+    "retry": "重试",
+    "uninstall": "卸载…",
+    "uninstallHint": "卸载将从本机彻底删除 {{size}} 原生二进制文件，并自动恢复系统通知。",
+    "uninstallHintGeneric": "卸载将停止原生进程并从本机彻底删除 {{size}} 二进制文件。",
+    "state": {
+      "running": "正在内置显示器上运行",
+      "runningGeneric": "正在本机运行",
+      "starting": "正在启动…",
+      "off": "已关闭",
+      "notInstalled": "未安装",
+      "failed": "已停止"
+    },
+    "failure": {
+      "crashedTitle": "因连续崩溃已自动停用",
+      "crashedBody": "该原生插件在 1 分钟内连续异常退出 3 次，Kettu 已自动将其停用并恢复系统通知兜底，不影响主程序使用。",
+      "protocolTitle": "本地 IPC 协议版本不匹配",
+      "protocolBody": "已安装的原生二进制与当前 Kettu 协议版本不一致，请重新安装以获取匹配版本。",
+      "missingTitle": "受管原生二进制缺失",
+      "missingBody": "磁盘上未找到该插件的可执行文件，重新安装即可恢复；在此期间系统通知照常生效。",
+      "untrustedTitle": "签名或完整性校验未通过",
+      "untrustedBody": "该二进制未通过 Ed25519 签名或 SHA-256 哈希核验，Kettu 已严格拒绝执行。",
+      "installErrorTitle": "安装失败"
+    },
+    "sections": {
+      "settings": "设置",
+      "where": "出现在哪",
+      "permissions": "原生进程与权限"
+    },
+    "badge": {
+      "active": "运行中",
+      "off": "已关闭",
+      "automatic": "自动",
+      "notarized": "Apple 公证",
+      "sha256Verified": "SHA-256 已校验",
+      "builtin": "内建行为"
+    },
+    "islandSettings": {
+      "replaceNotifications": "运行中自动替代系统通知",
+      "replaceNotificationsDesc": "灵动岛运行时不再重复弹出 macOS 系统通知横幅；关闭或卸载后自动恢复系统通知。",
+      "remoteHosts": "包含已配对的远程主机",
+      "remoteHostsDesc": "与本机一样实时展示其他已连电脑的待审批请求与会话进度。",
+      "updateAlerts": "应用更新提醒",
+      "updateAlertsDesc": "Kettu 新版本就绪或需要手动更新时短暂展开提醒。",
+      "quotaAlerts": "套餐额度预警",
+      "quotaAlertsDesc": "套餐窗口达到 90%、用尽或重置时短暂展开提醒。",
+      "stuckThreshold": "工具卡住阈值",
+      "stuckThresholdDesc": "工具调用长时间无输出时在灵动岛上标出卡住状态。",
+      "stuckMinutes": "{{minutes}} 分钟"
+    },
+    "side": {
+      "runtimeTier": "运行档位",
+      "runtimeTierValue": "Tier 3 · 客户端原生插件",
+      "scope": "生效范围",
+      "scopeValue": "本机（{{platform}}）",
+      "publisher": "发布者",
+      "version": "版本",
+      "versionSynced": "{{version}}（随 Kettu 同步）",
+      "diskSize": "磁盘占用",
+      "signing": "代码签名",
+      "license": "开源协议",
+      "verification": "完整性校验",
+      "verified": "SHA-256 已通过"
+    },
+    "remove": {
+      "title": "卸载 {{name}}？",
+      "bodyIsland": "卸载会立即停止灵动岛进程，从本机彻底删除 {{size}} 原生二进制文件，并自动恢复 macOS 系统通知。",
+      "bodyGeneric": "卸载会立即停止 {{name}} 进程，并从本机彻底删除 {{size}} 原生二进制文件。",
+      "confirm": "确认卸载"
+    },
+    "toast": {
+      "installed": "{{name}} 已安装并启用",
+      "uninstalled": "{{name}} 已卸载并清理本机二进制",
+      "restarted": "{{name}} 已重启",
+      "failed": "操作失败：{{error}}"
+    }
   }
 }

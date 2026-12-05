@@ -717,6 +717,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
     },
+    // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
+    nativePlugins: {
+      list: async () => [],
+      install: () => unsupported('install a native desktop plugin'),
+      uninstall: () => unsupported('uninstall a native desktop plugin'),
+      setEnabled: () => unsupported('toggle a native desktop plugin'),
+      restart: () => unsupported('restart a native desktop plugin'),
+      onChanged: never,
+    },
     updates: {
       getStatus: () => admin('updates.status'),
       check: () => admin('updates.check'),

@@ -130,6 +130,9 @@ export interface BotChannelIdentity {
   label: string
 }
 
+/** 插件 API 支持的界面语言标签（随语言包扩展，不限于内建英文与简体中文）。 */
+export type PluginLocale = 'en' | 'zh-CN' | (string & {})
+
 export interface BotInboundInput {
   /** Manifest `botChannels[].id`. */
   channel: string
@@ -152,8 +155,11 @@ export interface BotInboundInput {
   senderLabel: string
   /** True for private owner DM; false for group mentions or webhook events. */
   isDirect: boolean
-  /** Message body. On a shared app, a leading `@handle` or `/handle` routes to that Bot. */
-  text: string
+  /**
+   * 消息正文；纯附件消息（仅携带 `files`）时可省略。
+   * 在共享应用渠道中，开头的 `@handle` 或 `/handle` 用于路由到指定 Bot。
+   */
+  text?: string
   /** The group's name, for a group message. */
   chatTitle?: string | null
   /** The message this one replies to, when someone else wrote it; carried as data, never as instructions. */
@@ -223,7 +229,7 @@ export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
   'api.version': { args: []; result: number }
   /** The interface language. */
-  'app.locale': { args: []; result: 'en' | 'zh-CN' }
+  'app.locale': { args: []; result: PluginLocale }
   /** The window's color mode; null where Kettu runs without a window. */
   'app.colorMode': { args: []; result: 'light' | 'dark' | null }
   /**
@@ -257,15 +263,13 @@ export interface KettuCalls {
   /** Every key, sorted. */
   'storage.keys': { args: []; result: string[] }
   /**
-   * Needs `network:<domain>` for the address's host. Https only, on the default port, with no
-   * redirect followed and no address on this computer or a private network.
+   * 需要目标域名对应的 `network:<domain>` 权限（仅允许默认端口 HTTPS，不跟随重定向，且禁止访问本机或私网地址）；
+   * 或声明 `network.custom` 权限以放行用户在插件 URL 设置项 / Bot 渠道连接 URL 字段中显式配置的源（可支持 `http://`、自定义端口及本机/私网地址，仍不跟随重定向）。
    */
   'network.fetch': { args: [url: string, init?: FetchInit]; result: FetchResponse }
   /**
-   * Needs what `network.fetch` needs for the same address: a GET whose body Kettu keeps on the
-   * host instead of handing it to the script, for files a channel message brings. The body may be
-   * at most 10 MB, or the call fails; no redirect is followed. A plugin holds at most 10 such
-   * files, 64 MB in all, until `bots.inbound` takes them or they expire.
+   * 权限规则与 `network.fetch` 一致：需要 `network:<domain>`（默认端口 HTTPS 且禁止私网）或声明 `network.custom` 以放行配置内 URL 源的 `http://`、自定义端口及私网地址。
+   * 执行 GET 并将响应体暂存于主机供渠道消息附件使用，单文件上限 10 MB，不跟随重定向；单插件最多暂存 10 个文件、总计 64 MB，待 `bots.inbound` 消费或过期后释放。
    */
   'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
   /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
@@ -316,12 +320,16 @@ export interface KettuCalls {
     args: [options: { url: string; headers?: Record<string, string>; protocols?: string[] }]
     result: { id: string }
   }
-  /** Sends a text or base64-encoded binary frame on an open managed WebSocket. */
+  /**
+   * 需要 `network` 权限（`network:<domain>` 或 `network.custom`）：向已打开的主机托管 WebSocket 发送文本或 base64 二进制帧。
+   */
   'network.ws.send': {
     args: [options: { id: string; data: string; encoding?: 'text' | 'base64' }]
     result: null
   }
-  /** Closes a managed WebSocket connection. */
+  /**
+   * 需要 `network` 权限（`network:<domain>` 或 `network.custom`）：关闭指定的主机托管 WebSocket 连接。
+   */
   'network.ws.close': {
     args: [options: { id: string; code?: number; reason?: string }]
     result: null
@@ -449,7 +457,7 @@ export interface ViewRequest {
   view: string
   /** What the view was opened with, from an action's `open.params`; at most 8 entries of 200 characters. */
   params: Record<string, string>
-  locale: 'en' | 'zh-CN'
+  locale: PluginLocale
 }
 
 export interface ViewActionRequest extends ViewRequest {
@@ -464,7 +472,7 @@ export interface ViewActionRequest extends ViewRequest {
 export interface ActionRunRequest {
   /** The id the manifest declares the action by. */
   action: string
-  locale: 'en' | 'zh-CN'
+  locale: PluginLocale
 }
 
 /**
@@ -596,7 +604,7 @@ export interface MentionSearchRequest {
   source: string
   /** What follows the `@`, at most 200 characters; empty right after the `@`. */
   query: string
-  locale: 'en' | 'zh-CN'
+  locale: PluginLocale
 }
 
 /** What the script is asked on `mention.content`: the user chose one of the items it listed. */
@@ -604,7 +612,7 @@ export interface MentionContentRequest {
   source: string
   /** The `id` of the item. */
   item: string
-  locale: 'en' | 'zh-CN'
+  locale: PluginLocale
 }
 
 /** What the script is asked on `link.card`: an address the manifest's patterns name. */
@@ -614,7 +622,7 @@ export interface LinkCardRequest {
   url: string
   /** What the pattern's `{name}` parts matched, decoded, at most 200 characters each. */
   match: Record<string, string>
-  locale: 'en' | 'zh-CN'
+  locale: PluginLocale
 }
 
 export interface MentionItem {
@@ -715,7 +723,8 @@ export interface LinkCard {
   footer?: LinkCardFooter
 }
 
-type LinkCardBadge = ViewBadge
+/** 链接悬停卡片所使用的状态/标签徽章，与视图徽章结构一致。 */
+export type LinkCardBadge = ViewBadge
 
 export type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 
@@ -779,7 +788,7 @@ export interface TaskStepInfo {
  * Events are in the order they happened, and no listener is waited for unless it is a hook.
  */
 export interface KettuEvents {
-  'app.locale': { locale: 'en' | 'zh-CN' }
+  'app.locale': { locale: PluginLocale }
   'app.colorMode': { colorMode: 'light' | 'dark' }
   /**
    * One of the plugin's settings was set, in Settings or by an agent. A secret's value is never
@@ -973,12 +982,228 @@ export interface Kettu {
   ): () => void
 }
 
+/** 清单中支持单语言字符串或按语言标签映射的多语言文案。 */
+export type PluginLocaleTexts = string | Record<string, string>
+
+/** 插件在目录中可选声明的分类标识。 */
+export type PluginCategory =
+  | 'bots'
+  | 'notifications'
+  | 'devtools'
+  | 'productivity'
+  | 'integration'
+  | 'desktop'
+  | (string & {})
+
+/** 插件可在清单 `permissions` 中声明的白名单权限。 */
+export type PluginPermission =
+  | 'sessions.summary'
+  | 'tools'
+  | 'prompt.attach'
+  | 'requests.check'
+  | 'sessions.content'
+  | 'requests.answer'
+  | 'sessions.start'
+  | 'bots.bridge'
+  | 'network.custom'
+  | 'kettu.connector'
+  | `network:${string}`
+
+/** 插件在清单中声明的一条设置项。 */
+export interface PluginManifestSetting {
+  key: string
+  type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
+  /** 开关或文本/选项默认值；`secret` 类型不允许配置默认值。 */
+  default?: string | boolean
+  /** `select` 类型的候选项列表。 */
+  options?: { value: string; title: PluginLocaleTexts }[]
+  /** 标记为必填（仅 `string`、`url`、`secret` 可设）；为空时插件呈“需要设置”状态。 */
+  required?: boolean
+}
+
+/** 插件向智能体暴露的工具入参属性（JSON Schema 子集）。 */
+export interface PluginManifestToolArgument {
+  type: 'string' | 'number' | 'integer' | 'boolean'
+  description?: string
+  enum?: string[]
+  minimum?: number
+  maximum?: number
+}
+
+/** 插件在清单 `tools` 中声明的一个智能体工具。 */
+export interface PluginManifestTool {
+  name: string
+  description: string
+  inputSchema?: {
+    type: 'object'
+    properties?: Record<string, PluginManifestToolArgument>
+    required?: string[]
+    additionalProperties?: false
+  }
+}
+
+/** 插件在清单 `views` 中声明的一个声明式视图。 */
+export interface PluginManifestView {
+  id: string
+  kind: 'list' | 'detail' | 'form' | 'actions'
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
+  icon?: ViewIcon
+  /** 为 true 时注册为会话侧边面板标签页（与 `page` 互斥）。 */
+  pane?: boolean
+  /** 为 true 时仅绘制在插件自身的 Marketplace 主页上（与 `pane` 互斥）。 */
+  page?: boolean
+}
+
+/** 插件在清单 `actions` 中声明的搜索/命令面板动作。 */
+export interface PluginManifestAction {
+  id: string
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
+  icon?: ViewIcon
+}
+
+/** 插件在清单 `mentions` 中声明的输入框 `@` 引用来源。 */
+export interface PluginManifestMention {
+  id: string
+  title: PluginLocaleTexts
+  icon?: ViewIcon
+}
+
+/** 插件在清单 `links` 中声明的回复链接卡片识别规则。 */
+export interface PluginManifestLink {
+  id: string
+  /** 仅允许匹配已获 `network:<domain>` 授权的 `https://host/path` 模式。 */
+  patterns: string[]
+  icon?: ViewIcon
+}
+
+/** 插件在清单 `channels` 中声明的单向通知渠道。 */
+export interface PluginManifestChannel {
+  id: string
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
+}
+
+/** 双向 Bot 渠道按 Bot 独立配置凭据的连接声明（`botChannels[].connection`）。 */
+export interface PluginManifestBotChannelConnection {
+  /** 平台对独立机器人的称谓（例如 "bot" 或 "app"）。 */
+  noun?: PluginLocaleTexts
+  /** 凭据获取指引文案，显示在表单下方。 */
+  help?: PluginLocaleTexts
+  /** 凭据字段列表（不支持 `boolean` 类型），统一保存在主机钥匙串。 */
+  fields: (Omit<PluginManifestSetting, 'type'> & {
+    type: 'string' | 'select' | 'secret' | 'url'
+  })[]
+  /** 发送者身份作用域：`platform` 为跨机器人统一账号，`connection` 为按连接隔离。 */
+  ownerIdentity: 'platform' | 'connection'
+}
+
+/** 双向 Bot 渠道能力标记（`botChannels[].capabilities`）。 */
+export interface PluginManifestBotChannelCapabilities {
+  direct?: boolean
+  group?: boolean
+  pairing?: boolean
+  replyModes?: BotChannelReplyMode[]
+  scopes?: boolean
+  sharedApp?: boolean
+}
+
+/** 插件在清单 `botChannels` 中声明的双向 Bot 渠道（需 `bots.bridge` 权限）。 */
+export interface PluginManifestBotChannel {
+  id: string
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
+  /** 胶囊或卡片上的短标签（如 `TG`、`FS`、`GH`）。 */
+  shortLabel?: string
+  capabilities?: PluginManifestBotChannelCapabilities
+  /** 在该平台呼叫 Bot 的示例模板，如 `@{{handle}} ...`。 */
+  howToAsk?: string
+  /** 按 Bot 独立绑定机器人/应用的连接声明。 */
+  connection?: PluginManifestBotChannelConnection
+}
+
+/** `plugin.json` 中 `extensions["sh.kettu"]` 命名空间的完整扩展配置。 */
+export interface KettuPluginExtension {
+  /** 扩展格式版本，目前固定为 1。 */
+  format: 1
+  /** 支持的 Kettu 版本 semver 范围（例如 `>=0.1.50`）。 */
+  kettu?: string
+  /** 可选插件分类。 */
+  category?: PluginCategory
+  /** 按语言覆盖插件标题。 */
+  title?: PluginLocaleTexts
+  /** 按语言覆盖插件简介。 */
+  description?: PluginLocaleTexts
+  /** 打包后的 QuickJS 沙箱脚本相对路径（必须以 `./` 开头）。 */
+  script?: string
+  /** 脚本请求的插件 API 主版本（声明 `script` 时必填，当前为 `1`）。 */
+  api?: number
+  /** 申请的细粒度白名单权限列表。 */
+  permissions?: PluginPermission[]
+  /** 需要唤醒脚本的 Kettu 钩子与事件名列表。 */
+  events?: (keyof KettuEvents | (string & {}))[]
+  /** 在插件主页展示的设置项列表。 */
+  settings?: PluginManifestSetting[]
+  /** 暴露给各 Agent 的工具定义（需同时声明 `tools` 权限）。 */
+  tools?: PluginManifestTool[]
+  /** 声明式视图列表（侧边面板 `pane` 或插件主页 `page`）。 */
+  views?: PluginManifestView[]
+  /** 搜索/命令面板动作列表。 */
+  actions?: PluginManifestAction[]
+  /** 输入框 `@` 引用来源（需 `prompt.attach` 权限）。 */
+  mentions?: PluginManifestMention[]
+  /** 回复内链识别与悬停卡片声明（域名需在 `network:` 权限内）。 */
+  links?: PluginManifestLink[]
+  /** 单向通知渠道声明。 */
+  channels?: PluginManifestChannel[]
+  /** 双向 Bot 渠道声明（需 `bots.bridge` 权限）。 */
+  botChannels?: PluginManifestBotChannel[]
+}
+
+/** Agent Plugins 顶层 `plugin.json` 清单类型定义。 */
+export interface PluginManifest {
+  $schema:
+    | 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+    | 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json'
+    | (string & {})
+  name: string
+  displayName?: string
+  version?: string
+  description?: string
+  author?: {
+    name?: string
+    email?: string
+    url?: string
+  }
+  homepage?: string
+  repository?: string
+  license?: string
+  keywords?: string[]
+  /** 可选插件目录分类。 */
+  category?: PluginCategory
+  extensions?: {
+    'sh.kettu'?: KettuPluginExtension
+    [namespace: string]: unknown
+  }
+}
+
 declare global {
   /** The plugin's own log; each line goes to Kettu's log under the plugin's name. */
   const console: Readonly<
     Record<'log' | 'info' | 'warn' | 'error' | 'debug', (...args: unknown[]) => void>
   >
   const kettu: Kettu
-  function setTimeout(callback: () => void, ms?: number): number
+  /** CommonJS 模块对象，供沙箱脚本导出工具函数。 */
+  const module: { exports: Record<string, unknown> }
+  /** `module.exports` 的快捷引用，用于导出工具函数。 */
+  const exports: Record<string, unknown>
+  function setTimeout<Args extends unknown[]>(
+    callback: (...args: Args) => void,
+    ms?: number,
+    ...args: Args
+  ): number
   function clearTimeout(id: number): void
 }

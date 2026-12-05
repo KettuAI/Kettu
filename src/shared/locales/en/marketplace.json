@@ -1750,5 +1750,90 @@
       "syncActive": "Active",
       "syncRowDesc": "Claude Code, Codex, OpenCode, and Pi sessions automatically receive your enabled Kettu skills."
     }
+  },
+  "nativePlugins": {
+    "backLabel": "Installed · Plugins",
+    "tag": "Native · {{platform}}",
+    "official": "Official",
+    "install": "Install",
+    "reinstall": "Reinstall",
+    "downloading": "Downloading… {{percent}}%",
+    "verifying": "Verifying SHA-256 & signature…",
+    "restart": "Restart",
+    "retry": "Try again",
+    "uninstall": "Uninstall…",
+    "uninstallHint": "Uninstalling removes the {{size}} native binary from This computer and automatically re-enables system notifications.",
+    "uninstallHintGeneric": "Uninstalling stops the native process and removes the {{size}} binary from This computer.",
+    "state": {
+      "running": "Running on Built-in Display",
+      "runningGeneric": "Running on This computer",
+      "starting": "Starting…",
+      "off": "Off",
+      "notInstalled": "Not installed",
+      "failed": "Stopped"
+    },
+    "failure": {
+      "crashedTitle": "Stopped after repeated crashes",
+      "crashedBody": "This native plugin exited 3 times within a minute and was automatically disabled. System notifications have taken over so you will not miss alerts.",
+      "protocolTitle": "Protocol version mismatch",
+      "protocolBody": "The installed native binary speaks a different IPC protocol than this version of Kettu. Reinstall to fetch the matching build.",
+      "missingTitle": "Native binary missing",
+      "missingBody": "The managed binary could not be found on disk. Reinstall to restore it; system notifications remain active.",
+      "untrustedTitle": "Signature verification failed",
+      "untrustedBody": "Kettu refused to run this binary because its Ed25519 signature or SHA-256 checksum could not be verified.",
+      "installErrorTitle": "Installation failed"
+    },
+    "sections": {
+      "settings": "Settings",
+      "where": "Where it shows up",
+      "permissions": "Native process & permissions"
+    },
+    "badge": {
+      "active": "Active",
+      "off": "Off",
+      "automatic": "Automatic",
+      "notarized": "Apple Notarized",
+      "sha256Verified": "SHA-256 Verified",
+      "builtin": "Built-in"
+    },
+    "islandSettings": {
+      "replaceNotifications": "Replace system notifications while active",
+      "replaceNotificationsDesc": "Suppresses duplicate macOS banners while Dynamic Island is running; system notifications resume automatically if turned off or uninstalled.",
+      "remoteHosts": "Include paired remote hosts",
+      "remoteHostsDesc": "Show waiting approvals and turns from linked servers alongside This Mac.",
+      "updateAlerts": "App update alerts",
+      "updateAlertsDesc": "Expand briefly when a Kettu update is downloaded or needs action.",
+      "quotaAlerts": "Plan quota warnings",
+      "quotaAlertsDesc": "Expand briefly when a plan limit window hits 90%, runs out, or resets.",
+      "stuckThreshold": "Stuck tool threshold",
+      "stuckThresholdDesc": "Highlight a turn when a tool call waits without output.",
+      "stuckMinutes": "{{minutes}} minutes"
+    },
+    "side": {
+      "runtimeTier": "Runtime tier",
+      "runtimeTierValue": "Tier 3 · Native Client Plugin",
+      "scope": "Scope",
+      "scopeValue": "This computer ({{platform}})",
+      "publisher": "Publisher",
+      "version": "Version",
+      "versionSynced": "{{version}} (synced with Kettu)",
+      "diskSize": "Disk size",
+      "signing": "Signing",
+      "license": "License",
+      "verification": "Integrity",
+      "verified": "SHA-256 verified"
+    },
+    "remove": {
+      "title": "Uninstall {{name}}?",
+      "bodyIsland": "This stops Dynamic Island immediately, deletes the {{size}} native binary from This computer, and automatically restores macOS system notifications.",
+      "bodyGeneric": "This stops {{name}} immediately and deletes the {{size}} native binary from This computer.",
+      "confirm": "Uninstall"
+    },
+    "toast": {
+      "installed": "{{name}} installed and ready",
+      "uninstalled": "{{name}} uninstalled and binary removed",
+      "restarted": "{{name}} restarted",
+      "failed": "Action failed: {{error}}"
+    }
   }
 }
