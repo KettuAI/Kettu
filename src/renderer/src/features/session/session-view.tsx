@@ -463,6 +463,28 @@ function SessionBody({
 
   useLayoutEffect(() => {
     const stage = stageRef.current
+    const composer = composerGutterRef.current
+    if (!stage || !composer || !mountFloatingBoard) {
+      stage?.style.removeProperty('--kb-composer-h')
+      return
+    }
+    // 将底部输入框区域高度同步到会话舞台，供窄窗叠层看板自动对齐输入框上方而不遮挡输入区。
+    let lastHeight = -1
+    const syncComposerHeight = (): void => {
+      const next = Math.max(0, Math.round(composer.offsetHeight))
+      if (next === lastHeight) return
+      lastHeight = next
+      stage.style.setProperty('--kb-composer-h', `${next}px`)
+    }
+    syncComposerHeight()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncComposerHeight)
+    observer.observe(composer)
+    return () => observer.disconnect()
+  }, [mountFloatingBoard, sessionId])
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current
     if (!stage || !boardHost) return
     const check = (): void => {
       const width = stage.clientWidth
@@ -803,7 +825,9 @@ function SessionBody({
               </div>
             </div>
           </div>
-          {mountFloatingBoard && <FloatingBoardRail sessionId={sessionId} />}
+          {mountFloatingBoard && (
+            <FloatingBoardRail sessionId={sessionId} overlay={overlayFloatingBoard} />
+          )}
         </div>
         <AnimatePresence>
           {lit && (
