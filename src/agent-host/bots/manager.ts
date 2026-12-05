@@ -629,6 +629,8 @@ export interface DispatchParams {
   parentSessionId?: string
   /** An earlier request of this Bot that this work redoes; its task's latest attempt becomes superseded. */
   retryOf?: string
+  /** Earlier work of this Bot that must be done before this work starts. */
+  after?: string
 }
 
 /** Payload constructed by BotManager to open a Just-In-Time target authorization card. */
@@ -1037,6 +1039,9 @@ export class BotManager {
     this.saveRuntimeSoon(),
   )
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The queue pass running per Bot, and the Bots whose queue changed during it. */
+  private readonly draining = new Map<string, Promise<void>>()
+  private readonly drainAgain = new Set<string>()
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
   private readonly handoffs = new Map<string, BotHandoffRecord>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
@@ -5246,7 +5251,8 @@ export class BotManager {
       return `- ${t.name} [${tag}, ${t.platform}, ${state}, ${scopeTag}]: projects=${projects}${extraPart}`
     })
     const workLines = activeWork.map(
-      (r) => `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status})`,
+      (r) =>
+        `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status}${r.waitsFor ? `, after ${r.waitsFor}` : ''})`,
     )
     return [
       '<kettu-bot-context>',
@@ -5265,6 +5271,7 @@ export class BotManager {
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
       'When a target computer is offline, start_session saves the work on this computer and starts it once that computer is back.',
+      "To start work only once earlier work is done, such as a review of a change still being made, pass that work's request id as start_session's after: it waits in the queue without taking a slot, and fails if that work is not done.",
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
@@ -5654,6 +5661,7 @@ export class BotManager {
     if (!title || !prompt) throw invalidParams('Dispatch requires a non-empty title and prompt.')
     const retried =
       params.retryOf !== undefined ? this.retriedRequest(bot.id, params.retryOf) : null
+    const before = params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : null
 
     const parent =
       params.parentSessionId !== undefined
@@ -5706,7 +5714,7 @@ export class BotManager {
     // Step 3: the target must be granted; the session runs at the lower of its grant and the
     // entry's ceiling, or lower when the caller asked for less. The Bot's own folder needs no grant.
     if (params.workspace) {
-      return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried)
+      return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before)
     }
     const targetHostId = params.targetHostId ?? null
     const allTargets = await this.discoverAllTargets()
@@ -5844,6 +5852,12 @@ export class BotManager {
       ? this.attachRequestIdToActiveHandoff(bot.id, request.id)
       : null
 
+    // Work that comes after other work waits for it first, wherever it runs.
+    if (before) {
+      await this.queueBehind(bot, request, before, linkedHandoff)
+      return request
+    }
+
     // D2: when the target computer is offline, hold locally on Home Host without cloud storage.
     if (targetHostId !== null && (!hostInfo || !hostInfo.online)) {
       this.holdForHost(request)
@@ -5890,6 +5904,84 @@ export class BotManager {
     return request
   }
 
+  /** The latest attempt of the task a request belongs to: the work that counts as its result. */
+  private latestAttempt(request: BotRequest): BotRequest {
+    let current = request
+    const seen = new Set<string>()
+    while (current.supersededBy && !seen.has(current.id)) {
+      seen.add(current.id)
+      const next = this.requests.get(current.supersededBy)
+      if (!next) break
+      current = next
+    }
+    return current
+  }
+
+  /**
+   * The work a dispatch says it comes after, while it is not done yet; null once it is. Work that
+   * ended without being done refuses the dispatch, since what came after it has nothing to go on.
+   */
+  private awaitedRequest(botId: string, requestId: string): BotRequest | null {
+    const named = this.requests.get(requestId)
+    if (!named || named.botId !== botId) {
+      throw invalidParams(`after names no work of this Bot: ${requestId}.`)
+    }
+    const before = this.latestAttempt(named)
+    if (before.status === 'delivered') return null
+    if (BOT_TERMINAL_STATUSES.has(before.status)) {
+      throw new HostError(
+        'conflict',
+        `The work to wait for ("${before.title}", ${before.id}) ended ${before.status}; it was not done.`,
+      )
+    }
+    return before
+  }
+
+  /** Where queued work stands with the work it waits for: still waiting, free to go, or stranded. */
+  private awaitedState(
+    request: BotRequest,
+  ): { kind: 'wait' } | { kind: 'go' } | { kind: 'fail'; before: BotRequest } {
+    if (!request.waitsFor) return { kind: 'go' }
+    const named = this.requests.get(request.waitsFor)
+    // Gone from the ledger only long after it ended: nothing is left to wait for.
+    if (!named) return { kind: 'go' }
+    const before = this.latestAttempt(named)
+    if (before.status === 'delivered') return { kind: 'go' }
+    if (BOT_TERMINAL_STATUSES.has(before.status)) return { kind: 'fail', before }
+    return { kind: 'wait' }
+  }
+
+  /** Queues new work behind earlier work, taking no slot until that work is done. */
+  private async queueBehind(
+    bot: Bot,
+    request: BotRequest,
+    before: BotRequest,
+    linkedHandoff: BotHandoffRecord | null,
+  ): Promise<void> {
+    request.waitsFor = before.id
+    request.status = 'queued'
+    request.updatedAt = this.now()
+    await this.persistRequests()
+    if (linkedHandoff) {
+      await this.persistHandoffs()
+      await this.syncHandoffEntry(linkedHandoff)
+    }
+    this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(bot)
+  }
+
+  /** The work queued work waited for ended without being done, so it fails too. */
+  private async failAwaited(bot: Bot, request: BotRequest, before: BotRequest): Promise<void> {
+    const now = this.now()
+    request.status = 'failed'
+    request.error = `The work it waited for ("${before.title}") was not done.`
+    request.endedAt = now
+    request.updatedAt = now
+    delete request.waitsFor
+    await this.finishRequest(bot, request, 'queued')
+  }
+
   /**
    * Makes `next` the latest attempt of the task `retried` belongs to: the attempt that was latest
    * is marked superseded by it, so only `next` counts as the result.
@@ -5927,6 +6019,7 @@ export class BotManager {
     prompt: string,
     fromMain: boolean,
     retried: BotRequest | null,
+    before: BotRequest | null,
   ): Promise<BotRequest> {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
@@ -5995,6 +6088,10 @@ export class BotManager {
     const linkedHandoff = fromMainChat
       ? this.attachRequestIdToActiveHandoff(bot.id, request.id)
       : null
+    if (before) {
+      await this.queueBehind(bot, request, before, linkedHandoff)
+      return request
+    }
     if (!this.hasConcurrencySlot(bot)) {
       request.status = 'queued'
       await this.persistRequests()
@@ -6231,6 +6328,15 @@ export class BotManager {
   ): Promise<BotRequest> {
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
+    }
+    if (request.waitsFor) {
+      const wait = this.awaitedState(request)
+      if (wait.kind === 'wait') return this.queueAgain(bot, request)
+      if (wait.kind === 'fail') {
+        await this.failAwaited(bot, request, wait.before)
+        return request
+      }
+      delete request.waitsFor
     }
     if (request.workspace) {
       if (!this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
@@ -9746,8 +9852,32 @@ export class BotManager {
     }
   }
 
-  /** Starts the next queued request(s) for a Bot whenever concurrency slots open up. */
-  private async drainQueue(botId: string): Promise<void> {
+  /**
+   * Starts the next queued request(s) for a Bot whenever concurrency slots open up. One pass runs at
+   * a time per Bot, and a call during a pass runs another after it, so no queued request starts twice.
+   */
+  private drainQueue(botId: string): Promise<void> {
+    const running = this.draining.get(botId)
+    if (running) {
+      this.drainAgain.add(botId)
+      return running
+    }
+    const pass = (async () => {
+      try {
+        do {
+          this.drainAgain.delete(botId)
+          await this.drainQueueOnce(botId)
+        } while (this.drainAgain.has(botId) && !this.disposed)
+      } finally {
+        this.draining.delete(botId)
+        this.drainAgain.delete(botId)
+      }
+    })()
+    this.draining.set(botId, pass)
+    return pass
+  }
+
+  private async drainQueueOnce(botId: string): Promise<void> {
     if (this.disposed) return
     const bot = this.bots.get(botId)
     if (!bot || bot.paused) return
@@ -9760,7 +9890,23 @@ export class BotManager {
     const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
       if (this.disposed) return
-      if (!this.hasConcurrencySlot(freshBot)) break
+      if (next.status !== 'queued') continue
+      let waited = false
+      if (next.waitsFor) {
+        const wait = this.awaitedState(next)
+        if (wait.kind === 'wait') continue
+        if (wait.kind === 'fail') {
+          await this.failAwaited(bot, next, wait.before)
+          continue
+        }
+        delete next.waitsFor
+        waited = true
+      }
+      if (!this.hasConcurrencySlot(freshBot)) {
+        // Its wait is over, so it now waits for a slot like any queued work.
+        if (waited) await this.queueAgain(bot, next)
+        continue
+      }
       if (isReleased(next)) {
         await this.resumeReleased(freshBot, next)
         continue
@@ -10635,5 +10781,6 @@ function receiptJobOf(request: BotRequest): BotReceiptJob {
     ...(request.level ? { level: request.level } : {}),
     sessionId: request.sessionId,
     status: request.status,
+    ...(request.status === 'queued' && request.waitsFor ? { waitsFor: request.waitsFor } : {}),
   }
 }

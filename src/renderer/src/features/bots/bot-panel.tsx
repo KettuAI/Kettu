@@ -73,6 +73,8 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { BotAvatar } from './bot-avatar'
+import { useBotLastSync } from './bot-last-sync'
+import { BotLastSyncShort } from './bot-last-sync-line'
 import { BotMemoryView, BotSpaceView } from './bot-panel-views'
 import { useSpaceFileCount } from './bot-space-store'
 import { useBotTaskExtras, type BotTaskExtra } from './bot-task-extras'
@@ -81,7 +83,9 @@ import {
   botDeliveryOutcome,
   botDoneWeek,
   botDoneWeekStart,
+  botLastLikeRun,
   botTaskLists,
+  botWorkedMs,
   expiryHoursLeft,
   isReleasedRequest,
   type BotDeliveryOutcome,
@@ -163,7 +167,7 @@ export function BotPanel({
   if (view === 'tasks') {
     if (page.kind === 'task' || page.kind === 'workflow') after = null
     else if (offline) {
-      after = <LastSync botId={bot.id} />
+      after = <BotLastSyncShort botId={bot.id} />
     } else if (chats.length >= 2) {
       after = <ChatFilter chats={chats} value={filter} onChange={setChatFilter} />
     } else {
@@ -284,13 +288,6 @@ export function BotPanelOpenButton({ botId, overlay }: { botId: string; overlay:
   )
 }
 
-function LastSync({ botId }: { botId: string }) {
-  const { t } = useTranslation('bots')
-  const at = useBotsStore((s) => s.syncedAt[s.homes[botId] ?? ''])
-  if (!at) return null
-  return <span className="kbp-sub">{t('tasks.lastSync', { time: clockTime(at) })}</span>
-}
-
 function chatName(chat: Pick<BotChat, 'kind' | 'title'>, t: T): string {
   if (chat.kind === 'main') return t('chats.main')
   return chat.title || t('chats.untitled')
@@ -396,6 +393,7 @@ function TasksView({
       <TaskDetail
         bot={bot}
         request={request}
+        requests={requests}
         now={now}
         onBack={() => setPage({ kind: 'list' })}
         actions={actions}
@@ -549,7 +547,7 @@ function TaskGroups({
           request={request}
           now={now}
           offline={offline}
-          position={request.status === 'queued' ? lists.queued.indexOf(request) + 1 : undefined}
+          position={request.status === 'queued' ? slotPlace(lists.queued, request) : undefined}
           onOpen={() => onOpen(request.id)}
           actions={actions}
         />
@@ -828,6 +826,33 @@ function levelLabel(request: BotRequest, t: T): string | null {
   return request.level ? t(`grants.levels.${request.level}`) : null
 }
 
+/** How much faster or slower a done job was than the last done run of its kind, by the minute. */
+function ThanLastRun({
+  request,
+  requests,
+}: {
+  request: BotRequest
+  requests: readonly BotRequest[]
+}) {
+  const { t } = useTranslation('bots')
+  const last = useMemo(() => botLastLikeRun(requests, request), [requests, request])
+  if (!last) return null
+  const minutes = Math.round((botWorkedMs(last) - botWorkedMs(request)) / 60_000)
+  if (minutes === 0) return null
+  return (
+    <span>
+      {minutes > 0
+        ? t('tasks.fasterThanLast', { count: minutes })
+        : t('tasks.slowerThanLast', { count: -minutes })}
+    </span>
+  )
+}
+
+/** A queued job's place in line for a slot; work waiting for other work takes no place. */
+function slotPlace(queued: readonly BotRequest[], request: BotRequest): number {
+  return queued.filter((item) => !item.waitsFor).indexOf(request) + 1
+}
+
 /** Where a task came from: a chat, a channel, another Bot, a Routine or a webhook. */
 function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
   const { t } = useTranslation('bots')
@@ -950,7 +975,7 @@ function TaskRow({
   actions: TaskActions
 }) {
   const { t } = useTranslation('bots')
-  const syncedAt = useBotsStore((s) => s.syncedAt[s.homes[bot.id] ?? ''])
+  const syncedAt = useBotLastSync(bot.id).at
   const status = request.status
   const busy = actions.busy === request.id
   const level = levelLabel(request, t)
@@ -998,7 +1023,11 @@ function TaskRow({
       </>
     )
   } else if (status === 'queued') {
-    end = <span>{t('tasks.queuedAt', { position: position ?? 1 })}</span>
+    end = request.waitsFor ? (
+      <span>{t('tasks.afterPrevious')}</span>
+    ) : (
+      <span>{t('tasks.queuedAt', { position: position ?? 1 })}</span>
+    )
   } else if (status === 'waiting_host') {
     const hours = expiryHoursLeft(request, now)
     end = hours !== null ? <span>{t('tasks.hoursLeft', { count: hours })}</span> : null
@@ -1364,12 +1393,14 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
 function TaskDetail({
   bot,
   request,
+  requests,
   now,
   onBack,
   actions,
 }: {
   bot: BotView
   request: BotRequest
+  requests: readonly BotRequest[]
   now: number
   onBack: () => void
   actions: TaskActions
@@ -1385,6 +1416,9 @@ function TaskDetail({
   const agent = agentName(request.agentId, request.targetHostId)
   const delivery = request.delivery
   const outcome = status === 'delivered' ? botDeliveryOutcome(delivery) : null
+  const awaited = useBotsStore((s) =>
+    status === 'queued' && request.waitsFor ? s.requestsById[request.waitsFor] : undefined,
+  )
   const handedBy =
     request.source.kind === 'main'
       ? t('tasks.detail.handedByYou', { time: clockTime(request.createdAt) })
@@ -1444,7 +1478,9 @@ function TaskDetail({
     detail:
       status === 'waiting_user' || released
         ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
-        : [agent, request.model].filter(Boolean).join(' · '),
+        : awaited
+          ? t('tasks.steps.waitingFor', { title: awaited.title })
+          : [agent, request.model].filter(Boolean).join(' · '),
   })
   if (delivery) {
     steps.push(...deliverySteps(delivery, request.projectName, t))
@@ -1472,6 +1508,7 @@ function TaskDetail({
       <div className="kbp-td__state">
         {state}
         {request.attempt && <span>{t('work.attempt', { count: request.attempt })}</span>}
+        {status === 'delivered' && <ThanLastRun request={request} requests={requests} />}
       </div>
       <dl className="kbp-facts">
         <dt>{t('tasks.detail.from')}</dt>

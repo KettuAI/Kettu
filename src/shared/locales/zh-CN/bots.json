@@ -476,7 +476,9 @@
     "askRowRead": "允许读取 {{name}}"
   },
   "event": {
-    "paused": "你暂停了 <b>{{name}}</b> · {{time}}"
+    "paused": "你暂停了 <b>{{name}}</b> · {{time}}",
+    "lastSyncToday": "最后同步：今天 {{time}}",
+    "lastSync": "最后同步：{{time}}"
   },
   "handoff": {
     "banner": "将以当前会话上下文转交给 {{name}}（@{{handle}}）",
@@ -967,6 +969,11 @@
     "expiresIn_one": "{{count}} 分后过期",
     "expiresIn_other": "{{count}} 分后过期",
     "queuedAt": "名额满 · 第 {{position}}",
+    "afterPrevious": "等上一件",
+    "fasterThanLast_one": "比上次同类活快 {{count}} 分",
+    "fasterThanLast_other": "比上次同类活快 {{count}} 分",
+    "slowerThanLast_one": "比上次同类活慢 {{count}} 分",
+    "slowerThanLast_other": "比上次同类活慢 {{count}} 分",
     "hoursLeft_one": "剩 {{count}} 小时",
     "hoursLeft_other": "剩 {{count}} 小时",
     "minutes_one": "{{count}} 分",
@@ -1019,6 +1026,7 @@
       "selfCheck": "自检",
       "deliver": "交付",
       "waitingAnswer": "等你回答",
+      "waitingFor": "等「{{title}}」做完",
       "deliverTo": "结果回到「{{chat}}」"
     },
     "pausedReply": "{{name}} 停着",
@@ -1062,7 +1070,8 @@
       "failed": "没做成",
       "stopped": "已停止",
       "expired": "过期"
-    }
+    },
+    "afterPrevious": "等上一件做完"
   },
   "notice": {
     "fromChannel": "{{channel}} 开了一件活",

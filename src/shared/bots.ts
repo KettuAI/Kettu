@@ -1375,6 +1375,11 @@ export interface BotRequest {
   attempt?: number
   /** The later attempt that replaced this one; only the latest attempt counts as the result. */
   supersededBy?: string
+  /**
+   * Earlier work of this Bot it waits for, while queued: it takes no slot until that work is done,
+   * and fails if that work ends without being done. Cleared once the wait is over.
+   */
+  waitsFor?: string
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
   /** Entry id of the escalated `bot_work_request` card, while waiting. */

@@ -23942,9 +23942,9 @@ export class SessionManager {
       content: [{ type: 'text', text }],
       at: this.now(),
       from,
+      shown: true,
     }
     this.emit(live, [{ op: 'entry.add', entry }])
-    this.keepOrigin(live, entry)
     if (!this.inFront(live.id)) {
       live.unread = true
       this.updateBadge()

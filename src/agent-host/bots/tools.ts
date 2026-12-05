@@ -127,11 +127,12 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   REPORT_DELIVERY,
 ])
 
-/** A request's place in its task, when it redoes earlier work or was redone. */
+/** A request's place in its task, when it redoes earlier work or was redone, or waits for other work. */
 function attemptMeta(request: BotRequest): string[] {
   return [
     ...(request.attempt ? [`task=${request.taskId}`, `attempt=${request.attempt}`] : []),
     ...(request.supersededBy ? [`superseded_by=${request.supersededBy} (not the result)`] : []),
+    ...(request.waitsFor ? [`waits_for=${request.waitsFor}`] : []),
   ]
 }
 

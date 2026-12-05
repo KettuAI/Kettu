@@ -2147,6 +2147,7 @@ export class AgentHost {
             ...(once ? { once } : {}),
             worktree: params.worktree === true,
             ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+            ...(params.after ? { after: params.after } : {}),
             ...(params.fromFolderWork
               ? { parentSessionId: params.sourceSessionId }
               : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
@@ -2159,6 +2160,7 @@ export class AgentHost {
             projectName: req.projectName,
             branch: req.branch,
             error: req.error,
+            waitsFor: req.waitsFor ?? null,
           }
         },
       },

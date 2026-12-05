@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { Server as SshServer, utils as sshUtils } from 'ssh2'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   ManagedSshServer,
   SshAuditRecord,
@@ -492,6 +492,19 @@ describe('Managed SSH tools in a Bot session', () => {
         alias: 'logs-02',
         hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:logs', verifiedAt: 1 },
       },
+      {
+        ...base,
+        id: 'jump-1',
+        alias: 'bastion',
+        hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:jump', verifiedAt: 1 },
+      },
+      {
+        ...base,
+        id: 'behind-1',
+        alias: 'app-01',
+        jumpServerId: 'jump-1',
+        hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:app', verifiedAt: 1 },
+      },
     ],
     credentials: [],
     plainTextSecrets: false,
@@ -499,7 +512,12 @@ describe('Managed SSH tools in a Bot session', () => {
 
   function makeTools(
     bot: boolean,
-    options: { canExec?: boolean; answer?: BotSshAnswer; askable?: boolean } = {},
+    options: {
+      canExec?: boolean
+      answer?: BotSshAnswer
+      askable?: boolean
+      grants?: { serverId: string; level: 'read' | 'exec' }[]
+    } = {},
   ) {
     const accessCards: string[] = []
     const alerts: SshAlertDraft[] = []
@@ -525,7 +543,7 @@ describe('Managed SSH tools in a Bot session', () => {
         bot
           ? {
               botName: 'Ops',
-              servers: [
+              servers: options.grants ?? [
                 { serverId: 'exec-1', level: 'exec' },
                 { serverId: 'read-1', level: 'read' },
                 { serverId: 'logs-02', level: 'read' },
@@ -670,6 +688,50 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(exec.isError).toBe(true)
     expect((exec.content[0] as { text: string }).text).toContain('unverified')
     expect(alerts.map((a) => a.alias)).toEqual(['build-01'])
+  })
+
+  it('reaches a granted server through a jump host it can never name itself', async () => {
+    const { tools } = makeTools(true, { grants: [{ serverId: 'behind-1', level: 'exec' }] })
+    const exec = vi.spyOn(tools.pool, 'exec').mockResolvedValue({
+      exitCode: 0,
+      stdout: 'up\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      durationMs: 5,
+    })
+    const read = vi.spyOn(tools.pool, 'readFile').mockResolvedValue({
+      content: 'ok',
+      totalBytes: 2,
+      linesReturned: 1,
+      truncated: false,
+    })
+
+    const ran = await tools.call(SSH_EXEC, { servers: ['app-01'], command: 'uptime' }, caller)
+    expect(ran.isError).toBeFalsy()
+    expect(exec).toHaveBeenCalledTimes(1)
+    expect(exec.mock.calls[0]![0].server.alias).toBe('app-01')
+    expect(exec.mock.calls[0]![0].allServers.map((s) => s.alias)).toContain('bastion')
+
+    const got = await tools.call(SSH_READ_FILE, { server: 'app-01', path: '/var/log/app' }, caller)
+    expect(got.isError).toBeFalsy()
+    expect(read.mock.calls[0]![0].allServers.map((s) => s.alias)).toContain('bastion')
+
+    // The jump host is only a route: it is not listed, and nothing runs or reads on it.
+    const listed = await tools.call(SSH_LIST_SERVERS, {}, caller)
+    expect(JSON.stringify(listed)).not.toContain('bastion')
+    const direct = await tools.call(SSH_EXEC, { servers: ['bastion'], command: 'uptime' }, caller)
+    expect(direct.isError).toBe(true)
+    expect((direct.content[0] as { text: string }).text).toContain('Unknown managed SSH')
+    const directRead = await tools.call(
+      SSH_READ_FILE,
+      { server: 'bastion', path: '/etc/hosts' },
+      caller,
+    )
+    expect(directRead.isError).toBe(true)
+    expect((directRead.content[0] as { text: string }).text).toContain('Unknown managed SSH')
+    expect(exec).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledTimes(1)
   })
 
   it('leaves sessions outside Bots on leases over every server', async () => {
