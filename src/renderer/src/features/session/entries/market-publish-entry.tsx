@@ -564,6 +564,16 @@ export function PublishForm({
           <small className="ks-pub-hint">{t('marketPublish.publisherHint')}</small>
         </div>
       )}
+      {!unlist && (
+        <div className="ks-pub-review-note" role="note">
+          <Icon icon={Clock01Icon} size={14} />
+          <span>
+            {visibility === 'private'
+              ? t('marketPublish.reviewNoticePrivate')
+              : t('marketPublish.reviewNoticePublic')}
+          </span>
+        </div>
+      )}
     </div>
   )
 }

@@ -78,7 +78,7 @@ import {
 } from './about-section'
 import { AppIconTiles } from './app-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
-import { IslandSwitch } from './island-row'
+import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
@@ -633,14 +633,15 @@ export function useNotificationsSection(): SectionDef {
       render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
-  // The notch island is the macOS app's own; a browser has none.
+  // 灵动岛仅在 macOS 桌面端显示，统一收口为指向 Marketplace 单一家园的克制状态行。
   if (isMac && !isWeb) {
     rows.push({
       id: 'island',
       setting: 'notifications.island',
       group: how,
       description: islandDescription,
-      render: () => <IslandSwitch label={t('notifications.island.name')} />,
+      layout: 'custom',
+      render: () => <IslandManageRow />,
     })
   }
   // Linux desktops differ in how they show a count, so the row is left out there.

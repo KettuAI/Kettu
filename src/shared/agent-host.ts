@@ -107,8 +107,13 @@ export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-i
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentOwnPlugins,
+  BuiltinSkillsResult,
   CatalogServer,
+  CommandsAndRolesResult,
   ConnectStart,
+  ExternalSkillConflictStrategy,
+  ExternalSkillImportResult,
+  LocalSkillPreview,
   MarketCatalog,
   MarketConnection,
   MarketConnections,
@@ -118,14 +123,18 @@ import type {
   MarketSkillRepository,
   MarketSkills,
   McpOAuth,
+  SkillFilesResult,
   SkillSource,
+  SkillUpdatesResult,
 } from './marketplace'
 import type {
   ListingChange,
   MarketAccount,
+  MarketDirectorySort,
   MarketProblem,
   MarketPublished,
   MarketPublisher,
+  MarketRuntimeTier,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -1786,6 +1795,31 @@ export interface HostContract {
   }
   // Copies a skill's files onto the host; the caller then adds the entry to settings.marketplace.skills.
   'market.addSkill': { params: { source: SkillSource }; result: MarketSkill }
+  // 读取已安装、内置或本地技能的 SKILL.md 正文与文件树（限大小并防路径穿越）。
+  'market.skillFiles': {
+    params: { id: string; kind?: 'installed' | 'builtin' | 'local'; path?: string }
+    result: SkillFilesResult
+  }
+  // 从原始本地目录或托管目录重新读取 SKILL.md 元数据并写回更新。
+  'market.reloadSkill': { params: { id: string }; result: MarketSkill }
+  // 预检本地技能文件夹（解析 SKILL.md、文件清单与同名冲突），不落盘。
+  'market.previewLocalSkill': { params: { path: string }; result: LocalSkillPreview }
+  // 从外部 Agent 目录一键导入技能到 Kettu 托管库，支持同名冲突检查、覆盖或重命名。
+  'market.importExternalSkill': {
+    params: {
+      path: string
+      agents?: 'all' | AgentId[]
+      conflict?: ExternalSkillConflictStrategy
+      newName?: string
+    }
+    result: ExternalSkillImportResult
+  }
+  // 批量检查已安装托管技能（catalog / github / kettu）的上游更新。
+  'market.checkSkillUpdates': { params: { ids?: string[] }; result: SkillUpdatesResult }
+  // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
+  'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
+  // 扫描并返回当前主机已安装的自定义 Commands 与 Roles（含来源与文件路径）。
+  'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the
   // first counts. On a first publish, Publish carries the publisher name, which is set before
   // anything else and refused with the reason when the service does not take it.
@@ -1815,7 +1849,16 @@ export interface HostContract {
   // The Kettu Marketplace's public listings and the account's own Only me ones, matching `q` and
   // of `kind` when given, read again after a few minutes or on `refresh`. Reads no file of any.
   'market.community': {
-    params: { q?: string; kind?: PublishKind; cursor?: string; refresh?: boolean }
+    params: {
+      q?: string
+      kind?: PublishKind
+      category?: string
+      publisher?: string
+      sort?: MarketDirectorySort
+      runtimeTier?: MarketRuntimeTier
+      cursor?: string
+      refresh?: boolean
+    }
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
@@ -1825,8 +1868,11 @@ export interface HostContract {
   // Where every item installed from the Kettu Marketplace stands with its listing.
   'market.communityInstalled': { params: { refresh?: boolean }; result: CommunityInstalled }
   // Downloads a workflow listing's current version, checks every file and the workflow, and writes
-  // it into the workflow library unapproved, in place of the version it has of the listing.
-  'market.addCommunityWorkflow': { params: { id: string }; result: WireWorkflowEntry }
+  // it into the workflow library; approve=true 时直接一步完成批准。
+  'market.addCommunityWorkflow': {
+    params: { id: string; approve?: boolean }
+    result: WireWorkflowEntry
+  }
   'market.reportCommunity': { params: { id: string; message: string }; result: void }
   // A server listing's MCP bundle, in two steps: prepare downloads, checks and stages it and says
   // what it runs and asks for, running nothing; commit moves it into place with the values its
@@ -2377,6 +2423,11 @@ export interface HostContract {
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
+    result: WireWorkflowEntry
+  }
+  // 切换工作流启用或隐藏状态；关闭后新建会话与 Agent 建议自动过滤该工作流。
+  'workflows.setEnabled': {
+    params: { workflowId: string; enabled: boolean }
     result: WireWorkflowEntry
   }
   'workflows.settings': { params: void; result: WorkflowSettings }
@@ -3613,6 +3664,13 @@ export const HOST_METHODS = [
   'market.skills',
   'market.skillRepository',
   'market.addSkill',
+  'market.skillFiles',
+  'market.reloadSkill',
+  'market.previewLocalSkill',
+  'market.importExternalSkill',
+  'market.checkSkillUpdates',
+  'market.builtinSkills',
+  'market.commandsAndRoles',
   'market.answerPublish',
   'settings.answerChange',
   'settings.undoChange',
@@ -3862,6 +3920,7 @@ export const HOST_METHODS = [
   'workflows.approve',
   'workflows.remove',
   'workflows.pin',
+  'workflows.setEnabled',
   'workflows.settings',
   'workflows.setSettings',
   'workflows.suggestions',

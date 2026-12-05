@@ -48,6 +48,8 @@ export interface GuideFlags {
   passwords: boolean
   /** Managed SSH servers are enabled and configured on this host. */
   ssh?: boolean
+  /** 用户在 Marketplace 中主动关闭的内置 kettu-* 技能名称列表。 */
+  disabledSkills?: readonly string[]
 }
 
 /** How a text points at another topic: a file or skill beside it, or the guide tool's topic. */

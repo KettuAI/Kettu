@@ -8,6 +8,8 @@ import type { InstalledKettuPlugin } from '@shared/plugins'
 import {
   MARKET_KEPT_MS,
   type AgentOwnPlugins,
+  type BuiltinSkillInfo,
+  type CommandsAndRolesResult,
   type ConnectStart,
   type MarketCatalog,
   type MarketConnections,
@@ -16,22 +18,38 @@ import {
   type MarketSearch,
   type MarketSkillRepository,
   type MarketSkills,
+  type SkillUpdateInfo,
 } from '@shared/marketplace'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
-import type { PublishKind } from '@shared/market-publish'
+import type {
+  MarketDirectorySort,
+  MarketRuntimeTier,
+  PublishKind,
+} from '@shared/market-publish'
 import { errorMessage, host, type HostRequest } from '@renderer/lib/host'
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
 const COMMUNITY_MS = 5 * 60_000
 
-/** What a part of the Kettu Marketplace's directory is read for: a kind, a search, or both. */
+/** What a part of the Kettu Marketplace's directory is read for: a kind, a search, or filters. */
 export interface CommunityScope {
   kind?: PublishKind
   q?: string
+  category?: string
+  publisher?: string
+  sort?: MarketDirectorySort
+  runtimeTier?: MarketRuntimeTier
 }
 
 export const communityScopeKey = (scope: CommunityScope): string =>
-  `${scope.kind ?? 'all'}\0${scope.q ?? ''}`
+  [
+    scope.kind ?? 'all',
+    scope.category ?? '',
+    scope.publisher ?? '',
+    scope.sort ?? '',
+    scope.runtimeTier ?? '',
+    scope.q ?? '',
+  ].join('\0')
 
 /** The directory's pages read so far for one scope, appended in order. */
 export interface CommunityPages {
@@ -63,10 +81,13 @@ export interface CommunityListingState {
 export const SEARCH_MIN = 3
 export const SEARCH_MAX = 100
 
-/** A search of the registry: the query it was for, then its answer or why there is none. */
+  /** A search of the registry: the query it was for, then its answer or why there is none. */
 export interface MarketSearchState {
   query: string
   result: MarketSearch | null
+  /** 正在发起新查询时保留的上一次结果，避免列表在输入过程中闪白。 */
+  previousResult?: MarketSearch | null
+  loading?: boolean
   error: string | null
 }
 
@@ -122,6 +143,14 @@ export interface MarketplaceStore {
   skills: MarketSkills | null
   skillsError: string | null
   skillsLoading: boolean
+  /** 已安装托管技能的上游更新检测结果，按 skill.id 索引。 */
+  skillUpdates: Record<string, SkillUpdateInfo>
+  skillUpdatesLoading: boolean
+  /** 当前主机自定义 Commands 与 Roles 扫描结果。 */
+  commandsAndRoles: CommandsAndRolesResult | null
+  commandsAndRolesLoading: boolean
+  /** 内置 kettu-* 技能的完整元数据与内容。 */
+  builtinSkills: BuiltinSkillInfo[] | null
   /** The Kettu Marketplace's directory, by `communityScopeKey`; a scope is absent until read. */
   communityPages: Record<string, CommunityPages>
   /** By listing id. */
@@ -165,6 +194,12 @@ export interface MarketplaceStore {
   clearCommunitySearch(): void
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
   loadCommunityInstalled(refresh?: boolean): Promise<void>
+  /** 批量检查托管技能上游更新。 */
+  checkSkillUpdates(ids?: string[]): Promise<void>
+  /** 加载主机上已安装的自定义 Commands & Roles。 */
+  loadCommandsAndRoles(): Promise<void>
+  /** 加载 Kettu 内置技能详情列表。 */
+  loadBuiltinSkills(): Promise<void>
 }
 
 export type MarketplaceStoreHook = UseBoundStore<StoreApi<MarketplaceStore>>
@@ -285,6 +320,11 @@ export function createMarketplaceStore(
     skills: null,
     skillsError: null,
     skillsLoading: false,
+    skillUpdates: {},
+    skillUpdatesLoading: false,
+    commandsAndRoles: null,
+    commandsAndRolesLoading: false,
+    builtinSkills: null,
     communityPages: {},
     communityListings: {},
     communityInstalled: null,
@@ -323,12 +363,25 @@ export function createMarketplaceStore(
     },
     async find(query) {
       const id = ++searchRead
-      set({ search: { query, result: null, error: null } })
+      const prev = get().search?.result ?? get().search?.previousResult ?? null
+      set({ search: { query, result: null, previousResult: prev, loading: true, error: null } })
       try {
         const result = await request('market.search', { query })
-        if (id === searchRead) set({ search: { query, result, error: null } })
+        if (id === searchRead) {
+          set({ search: { query, result, previousResult: result, loading: false, error: null } })
+        }
       } catch (e) {
-        if (id === searchRead) set({ search: { query, result: null, error: errorMessage(e) } })
+        if (id === searchRead) {
+          set({
+            search: {
+              query,
+              result: null,
+              previousResult: prev,
+              loading: false,
+              error: errorMessage(e),
+            },
+          })
+        }
       }
     },
     clearSearch() {
@@ -431,6 +484,10 @@ export function createMarketplaceStore(
         const page = await request('market.community', {
           ...(scope.kind ? { kind: scope.kind } : {}),
           ...(scope.q ? { q: scope.q } : {}),
+          ...(scope.category ? { category: scope.category } : {}),
+          ...(scope.publisher ? { publisher: scope.publisher } : {}),
+          ...(scope.sort ? { sort: scope.sort } : {}),
+          ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
           ...(refresh ? { refresh } : {}),
         })
         if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
@@ -478,13 +535,18 @@ export function createMarketplaceStore(
         const page = await request('market.community', {
           ...(scope.kind ? { kind: scope.kind } : {}),
           ...(scope.q ? { q: scope.q } : {}),
+          ...(scope.category ? { category: scope.category } : {}),
+          ...(scope.publisher ? { publisher: scope.publisher } : {}),
+          ...(scope.sort ? { sort: scope.sort } : {}),
+          ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
           cursor: known.next,
         })
         if (communityReads.get(key) !== id) return
         const current = get().communityPages[key]
         if (!current) return
-        if (page.error || !page.signedIn) {
-          update({ loading: false, moreError: page.error ?? null })
+        // 未登录也允许分页拉取公开目录，仅在真正报错时停止翻页。
+        if (page.error) {
+          update({ loading: false, moreError: page.error })
           return
         }
         const seen = new Set(current.items.map((item) => item.id))
@@ -574,6 +636,35 @@ export function createMarketplaceStore(
       }
       const skills = get().skills
       if (skills) set({ skills: withRepository(skills, read) })
+    },
+    async checkSkillUpdates(ids) {
+      set({ skillUpdatesLoading: true })
+      try {
+        const res = await request('market.checkSkillUpdates', ids?.length ? { ids } : {})
+        set((s) => ({
+          skillUpdates: { ...s.skillUpdates, ...res.updates },
+          skillUpdatesLoading: false,
+        }))
+      } catch {
+        set({ skillUpdatesLoading: false })
+      }
+    },
+    async loadCommandsAndRoles() {
+      set({ commandsAndRolesLoading: true })
+      try {
+        const commandsAndRoles = await request('market.commandsAndRoles', undefined)
+        set({ commandsAndRoles, commandsAndRolesLoading: false })
+      } catch {
+        set({ commandsAndRolesLoading: false })
+      }
+    },
+    async loadBuiltinSkills() {
+      try {
+        const res = await request('market.builtinSkills', undefined)
+        set({ builtinSkills: res.skills })
+      } catch {
+        // 旧版主机未支持该接口时静默降级，仍可使用 market.skills.builtIn。
+      }
     },
   }))
 }

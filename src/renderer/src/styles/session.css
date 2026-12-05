@@ -5296,6 +5296,22 @@
   font-size: 12px;
   color: var(--thread-faint);
 }
+.ks-pub-review-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--thread-card);
+  box-shadow: inset 0 0 0 0.5px var(--thread-line-strong);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--thread-muted);
+}
+.ks-pub-review-note > svg {
+  flex: none;
+  margin-top: 1px;
+}
 .ks-pub-dl {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);

@@ -160,6 +160,8 @@ export class IslandBridge {
   private helper: HelperProcess | null = null
   /** Set while main ends the helper on purpose, so its exit is no crash. */
   private stopping: HelperProcess | null = null
+  /** 等待当前受控停止流程结束的回调队列（用于卸载前确保进程退出）。 */
+  private stopWaiters: (() => void)[] = []
   private windowShown = false
   private crashes: number[] = []
   private restartTimer: ReturnType<typeof setTimeout> | null = null
@@ -379,6 +381,29 @@ export class IslandBridge {
     this.stop()
   }
 
+  /**
+   * 优雅停止灵动岛进程并等待其彻底退出（最长等待 `QUIT_WAIT_MS` 后强杀）。
+   * 用于 Tier 3 原生插件卸载或重启前释放二进制文件占用，并立即恢复系统通知兜底。
+   */
+  stopAndWait(): Promise<void> {
+    if (!this.helper && !this.stopping) {
+      this.stop()
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      this.stopWaiters.push(resolve)
+      if (this.helper) this.stop()
+    })
+  }
+
+  /** 触发所有等待 helper 退出完成的回调。 */
+  private resolveStopWaiters(): void {
+    if (this.stopWaiters.length === 0) return
+    const waiters = this.stopWaiters
+    this.stopWaiters = []
+    for (const resolve of waiters) resolve()
+  }
+
   /** An agent's mark on a host, with its color when it is an added agent. */
   private markOf(hostKey: string, agentId: AgentId): IslandMark {
     const status = this.hosts.get(hostKey)?.feed.agents.get(agentId)
@@ -486,7 +511,13 @@ export class IslandBridge {
       // Its input already closed; the kill below ends it.
     }
     setTimeout(() => {
-      if (this.stopping === helper) helper.kill()
+      if (this.stopping === helper) {
+        helper.kill()
+        if (this.stopping === helper) {
+          this.stopping = null
+          this.resolveStopWaiters()
+        }
+      }
     }, QUIT_WAIT_MS)
   }
 
@@ -513,6 +544,7 @@ export class IslandBridge {
   private exited(helper: HelperProcess, code: number | null, signal: string | null): void {
     if (this.stopping === helper) {
       this.stopping = null
+      this.resolveStopWaiters()
       return
     }
     if (this.helper !== helper) return

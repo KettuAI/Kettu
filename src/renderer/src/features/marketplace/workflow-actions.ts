@@ -54,21 +54,39 @@ export function useWorkflowStanding(entry: WireWorkflowEntry): {
 export async function addCommunityWorkflow(
   scope: HostScope,
   listing: { id: string; name: string },
-  how: { update?: boolean; tab?: MarketplaceTab; stay?: boolean } = {},
+  how: { update?: boolean; tab?: MarketplaceTab; stay?: boolean; approve?: boolean } = {},
 ): Promise<void> {
   const busy = busyKey('community', listing.id)
   const market = scope.useMarketplaceStore
   if (market.getState().busy.includes(busy)) return
   setBusy(market, busy, true)
   try {
-    const entry = await scope.request('market.addCommunityWorkflow', { id: listing.id })
+    let entry = await scope.request('market.addCommunityWorkflow', { id: listing.id })
+    // 一步安装并批准：用户在预览页已审阅步骤与依赖后可直接批准生效。
+    if (
+      how.approve &&
+      entry.approval === 'pending' &&
+      entry.problems.length === 0 &&
+      entry.hash
+    ) {
+      try {
+        entry = await scope.request('workflows.approve', {
+          workflowId: entry.id,
+          hash: entry.hash,
+        })
+      } catch {
+        // 若文件在瞬间发生变更则回退到常规审批卡片，不丢失已安装条目。
+      }
+    }
     await retryWorkflows(scope)
     void market.getState().loadCommunityInstalled(true)
     const version = listingOrigin(entry)?.version ?? ''
     toast(
       how.update
         ? tm('toast.workflowUpdated', { name: entry.name, version })
-        : tm('toast.workflowAdded', { name: entry.name }),
+        : how.approve && entry.approval === 'approved'
+          ? tm('toast.workflowInstalledApproved', { name: entry.name })
+          : tm('toast.workflowAdded', { name: entry.name }),
       undefined,
       { tone: 'success' },
     )
@@ -92,6 +110,62 @@ export async function addCommunityWorkflow(
     )
   } finally {
     setBusy(market, busy, false)
+  }
+}
+
+/** 切换工作流在新建会话与 Agent 建议中的启用/隐藏状态（#2853）。 */
+export async function setWorkflowEnabled(
+  scope: HostScope,
+  workflowId: string,
+  enabled: boolean,
+): Promise<void> {
+  try {
+    await scope.request('workflows.setEnabled', { workflowId, enabled })
+    await retryWorkflows(scope)
+  } catch (error) {
+    toast(tm('workflow.toggleFailed', { error: errorMessage(error) }), undefined, {
+      tone: 'warning',
+    })
+  }
+}
+
+/**
+ * 复制上游/内置/插件工作流为可自由编辑的本地副本，并立即在工作流编辑器中打开，
+ * 避免直接篡改受上游更新跟踪的源文件。
+ */
+export async function duplicateWorkflow(
+  scope: HostScope,
+  entry: WireWorkflowEntry,
+  openEditor: (workflowId: string, hostId: string | null) => void,
+): Promise<void> {
+  try {
+    const read = await scope.request('workflows.read', { workflowId: entry.id })
+    if (!read.text) {
+      throw new Error(tm('workflow.file.gone'))
+    }
+    const copySuffix = tm('workflow.copySuffix')
+    const copiedText = /^name:\s*(.+)$/m.test(read.text)
+      ? read.text.replace(/^name:\s*(.+)$/m, (_match, raw: string) => {
+          const trimmed = raw.trim()
+          const unquoted =
+            (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+            (trimmed.startsWith("'") && trimmed.endsWith("'"))
+              ? trimmed.slice(1, -1)
+              : trimmed
+          const nextName = `${unquoted} ${copySuffix}`.replace(/"/g, '\\"')
+          return `name: "${nextName}"`
+        })
+      : read.text
+    const saved = await scope.request('workflows.save', { text: copiedText, approve: true })
+    await retryWorkflows(scope)
+    toast(tm('toast.workflowDuplicated', { name: saved.entry.name }), undefined, {
+      tone: 'success',
+    })
+    openEditor(saved.entry.id, scope.hostId)
+  } catch (error) {
+    toast(tm('toast.duplicateFailed', { error: errorMessage(error) }), undefined, {
+      tone: 'warning',
+    })
   }
 }
 

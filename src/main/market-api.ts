@@ -14,13 +14,17 @@ import {
   type MarketCall,
   type MarketCallAnswer,
   type MarketDirectory,
+  type MarketDirectorySort,
   type MarketFailure,
   type MarketIcon,
   type MarketIconType,
   type MarketListing,
+  type MarketLocaleText,
   type MarketMine,
   type MarketProblem,
   type MarketPublisher,
+  type MarketRuntimeTier,
+  type MarketStandingRecord,
   type MarketVersionFiles,
   type MineListing,
   type MineVersion,
@@ -273,12 +277,50 @@ export function parseMineListing(value: unknown): MineListing {
   }
 }
 
+function parseTags(value: unknown): { tags?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const tags = value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  return tags.length > 0 ? { tags } : {}
+}
+
+function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleText> } {
+  const fields = record(value)
+  if (!fields) return {}
+  const locales: Record<string, MarketLocaleText> = {}
+  for (const [lang, raw] of Object.entries(fields)) {
+    const entry = record(raw)
+    if (!entry) continue
+    const title = text(entry.title) ?? undefined
+    const description = text(entry.description) ?? undefined
+    if (title !== undefined || description !== undefined) {
+      locales[lang] = {
+        ...(title !== undefined ? { title } : {}),
+        ...(description !== undefined ? { description } : {}),
+      }
+    }
+  }
+  return Object.keys(locales).length > 0 ? { locales } : {}
+}
+
+function parseRuntimeTier(value: unknown): { runtimeTier?: MarketRuntimeTier } {
+  return value === 1 || value === 2 || value === 3 ? { runtimeTier: value } : {}
+}
+
+function parseCategory(value: unknown): { category?: string | null } {
+  if (value === null) return { category: null }
+  return typeof value === 'string' && value.trim() !== '' ? { category: value.trim() } : {}
+}
+
 function parseListing(value: unknown): MarketListing {
   const { fields, base } = listingBase(value, 'listing')
   const version = text(fields.version)
   if (version === null) throw unexpected('listing')
   return {
     ...base,
+    ...parseCategory(fields.category),
+    ...parseTags(fields.tags),
+    ...parseLocales(fields.locales),
+    ...parseRuntimeTier(fields.runtimeTier),
     version,
     versions: Array.isArray(fields.versions)
       ? fields.versions.filter((v): v is string => typeof v === 'string')
@@ -450,7 +492,8 @@ function version(value: string): string {
 export interface MarketApiDeps {
   /** The account service's base, which serves `/api/v1/marketplace`. */
   base: string
-  token: string
+  /** 访问令牌；公开只读目录与详情在未登录时允许传 null 以匿名访问。 */
+  token: string | null
   fetch: Fetch
 }
 
@@ -527,11 +570,19 @@ export class MarketApi {
   async directory(query: {
     q?: string
     kind?: PublishKind
+    category?: string
+    publisher?: string
+    sort?: MarketDirectorySort
+    runtimeTier?: MarketRuntimeTier
     cursor?: string
   }): Promise<MarketDirectory> {
     const params = new URLSearchParams()
     if (query.q) params.set('q', query.q)
     if (query.kind) params.set('kind', query.kind)
+    if (query.category) params.set('category', query.category)
+    if (query.publisher) params.set('publisher', query.publisher)
+    if (query.sort) params.set('sort', query.sort)
+    if (query.runtimeTier !== undefined) params.set('runtimeTier', String(query.runtimeTier))
     if (query.cursor) params.set('cursor', query.cursor)
     const search = params.toString()
     const body = await this.json(`/directory${search ? `?${search}` : ''}`, { method: 'GET' })
@@ -542,6 +593,37 @@ export class MarketApi {
   async listing(id: string): Promise<MarketListing> {
     const body = await this.json(`/listings/${listing(id)}`, { method: 'GET' })
     return parseListing(body?.listing)
+  }
+
+  /** 批量查询多个条目的在线状态与最新版本，减少客户端 N+1 请求。 */
+  async standings(ids: readonly string[]): Promise<Record<string, MarketStandingRecord>> {
+    const validIds = ids.map((id) => listing(id))
+    if (validIds.length === 0) return {}
+    const body = await this.json('/listings/standings', {
+      method: 'POST',
+      json: { ids: validIds },
+    })
+    const rawMap = record(body?.standings) ?? body
+    if (!rawMap) throw unexpected('listing')
+    const out: Record<string, MarketStandingRecord> = {}
+    for (const [id, raw] of Object.entries(rawMap)) {
+      if (!LISTING_ID.test(id)) continue
+      const item = record(raw)
+      const state = text(item?.state)
+      if (state === 'taken-down' || state === 'gone') {
+        out[id] = { state }
+        continue
+      }
+      if (state === 'listed' || state === 'unlisted') {
+        const current = text(item?.current) ?? text(item?.version)
+        if (!current) continue
+        const versions = Array.isArray(item?.versions)
+          ? item.versions.filter((v): v is string => typeof v === 'string')
+          : [current]
+        out[id] = { state, current, versions }
+      }
+    }
+    return out
   }
 
   async version(id: string, at: string): Promise<MarketVersionFiles> {
@@ -604,9 +686,9 @@ export class MarketApi {
   }
 
   private async send(path: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> {
-    const headers = {
+    const headers: Record<string, string> = {
       ...Object.fromEntries(new Headers(init.headers)),
-      authorization: `Bearer ${this.deps.token}`,
+      ...(this.deps.token ? { authorization: `Bearer ${this.deps.token}` } : {}),
     }
     try {
       return await this.deps.fetch(`${this.deps.base}${API}${path}`, {
@@ -685,7 +767,20 @@ export interface MarketCallsDeps {
   withToken: WithToken
   /** Whether an error `withToken` threw means there is no sign-in to use. */
   signedOut: (error: unknown) => boolean
+  /** 未登录时是否允许公开只读目录匿名访问（关闭云服务时应返回 false）。 */
+  allowAnonymous?: () => boolean
 }
+
+const PUBLIC_MARKET_CALLS = new Set<MarketCall['kind']>([
+  'directory',
+  'listing',
+  'standings',
+  'version',
+  'file',
+  'icon',
+])
+
+const SORTS: readonly MarketDirectorySort[] = ['popular', 'recent', 'official']
 
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
@@ -721,11 +816,24 @@ export function marketCallOf(value: unknown): MarketCall | null {
     case 'delete':
     case 'listing':
       return id() ? (call as MarketCall) : null
+    case 'standings':
+      return Array.isArray(call.ids) &&
+        call.ids.length <= 100 &&
+        call.ids.every((item) => isText(item, 64))
+        ? (call as MarketCall)
+        : null
     case 'directory':
       return (call.q === undefined || typeof call.q === 'string') &&
         (call.cursor === undefined ||
           (typeof call.cursor === 'string' && DIRECTORY_CURSOR.test(call.cursor))) &&
-        (call.listingKind === undefined || kindOf(call.listingKind) !== null)
+        (call.listingKind === undefined || kindOf(call.listingKind) !== null) &&
+        (call.category === undefined || isText(call.category, 64)) &&
+        (call.publisher === undefined || isText(call.publisher, 64)) &&
+        (call.sort === undefined || SORTS.includes(call.sort as MarketDirectorySort)) &&
+        (call.runtimeTier === undefined ||
+          call.runtimeTier === 1 ||
+          call.runtimeTier === 2 ||
+          call.runtimeTier === 3)
         ? (call as MarketCall)
         : null
     case 'file':
@@ -764,6 +872,21 @@ export async function runMarketCall(
   } catch (error) {
     if (error instanceof MarketApiError) return { error: error.failure }
     if (deps.signedOut(error)) {
+      // 公开只读接口在未登录且云服务开启时，优雅降级为匿名请求，不阻断用户浏览目录。
+      if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
+        try {
+          const result = await perform(
+            new MarketApi({ base: deps.base, token: null, fetch: deps.fetch }),
+            call,
+          )
+          return { result }
+        } catch (anonError) {
+          if (anonError instanceof MarketApiError) return { error: anonError.failure }
+          return {
+            error: { code: 'failed', status: null, message: (anonError as Error).message },
+          }
+        }
+      }
       return {
         error: {
           code: 'signed_out',
@@ -800,10 +923,16 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       return api.directory({
         ...(call.q ? { q: call.q } : {}),
         ...(call.listingKind ? { kind: call.listingKind } : {}),
+        ...(call.category ? { category: call.category } : {}),
+        ...(call.publisher ? { publisher: call.publisher } : {}),
+        ...(call.sort ? { sort: call.sort } : {}),
+        ...(call.runtimeTier !== undefined ? { runtimeTier: call.runtimeTier } : {}),
         ...(call.cursor ? { cursor: call.cursor } : {}),
       })
     case 'listing':
       return api.listing(call.id)
+    case 'standings':
+      return api.standings(call.ids)
     case 'version':
       return api.version(call.id, call.version)
     case 'file': {
