@@ -27,8 +27,10 @@ interface MockCall {
 }
 
 interface MockEnvOptions {
+  githubRepo?: string
   version?: string
   latestTag?: string
+  files?: ReadonlyMap<string, Buffer>
   existingCnbReleases?: MockRelease[]
   dropVerifiedAsset?: string | null
 }
@@ -37,8 +39,10 @@ const noWait = async (): Promise<void> => {}
 
 /** 构造模拟的 fetch 实现，记录所有发往 GitHub 与 CNB 的请求 */
 function createMockEnvironment({
+  githubRepo = 'KettuAI/Kettu',
   version = '0.1.50',
   latestTag = 'v0.1.50',
+  files: customFiles,
   existingCnbReleases = [],
   dropVerifiedAsset = null,
 }: MockEnvOptions = {}) {
@@ -46,16 +50,18 @@ function createMockEnvironment({
   const dmgBytes = Buffer.alloc(128, 0x41)
   const ymlBytes = Buffer.from(`version: ${version}\n## 中文\n`, 'utf8')
   const sigBytes = Buffer.from('A'.repeat(86) + '==\n', 'utf8')
-  const files = new Map<string, Buffer>([
-    [`Kettu-${version}-arm64.dmg`, dmgBytes],
-    ['latest-mac.yml', ymlBytes],
-    ['latest-mac.yml.sig', sigBytes],
-  ])
+  const files =
+    customFiles ??
+    new Map<string, Buffer>([
+      [`Kettu-${version}-arm64.dmg`, dmgBytes],
+      ['latest-mac.yml', ymlBytes],
+      ['latest-mac.yml.sig', sigBytes],
+    ])
 
   const ghAssets = [...files.entries()].map(([name, buf]) => ({
     name,
     size: buf.length,
-    url: `https://api.github.com/repos/KettuAI/Kettu/releases/assets/${encodeURIComponent(name)}`,
+    url: `https://api.github.com/repos/${githubRepo}/releases/assets/${encodeURIComponent(name)}`,
     digest: `sha256:${createHash('sha256').update(buf).digest('hex')}`,
   }))
 
@@ -82,7 +88,7 @@ function createMockEnvironment({
     const jsonBody = parsedBody && typeof parsedBody === 'object' ? parsedBody : {}
 
     // GitHub API 路由
-    if (url === `https://api.github.com/repos/KettuAI/Kettu/releases/tags/${tag}`) {
+    if (url === `https://api.github.com/repos/${githubRepo}/releases/tags/${tag}`) {
       return Response.json({
         tag_name: tag,
         target_commitish: 'main',
@@ -93,10 +99,10 @@ function createMockEnvironment({
         assets: ghAssets,
       })
     }
-    if (url === 'https://api.github.com/repos/KettuAI/Kettu/releases/latest') {
+    if (url === `https://api.github.com/repos/${githubRepo}/releases/latest`) {
       return Response.json({ tag_name: latestTag })
     }
-    if (url.startsWith('https://api.github.com/repos/KettuAI/Kettu/releases/assets/')) {
+    if (url.startsWith(`https://api.github.com/repos/${githubRepo}/releases/assets/`)) {
       const name = decodeURIComponent(url.split('/').pop() || '')
       const buf = files.get(name)
       if (!buf) return new Response('not found', { status: 404 })
@@ -336,5 +342,227 @@ describe('sync-cnb-release', () => {
     expect(result.isLatest).toBe(false)
     const patchCall = calls.find((c) => c.method === 'PATCH')
     expect(patchCall?.body).toMatchObject({ draft: false, make_latest: 'false' })
+  })
+
+  it('prunes releases strictly within the requested tagPrefix without touching other prefixes', () => {
+    const mixed: MockRelease[] = [
+      { id: 'd50', tag_name: 'v0.1.50', draft: false, is_latest: true },
+      { id: 'd49', tag_name: 'v0.1.49', draft: false },
+      { id: 'd48', tag_name: 'v0.1.48', draft: false },
+      { id: 'a21', tag_name: 'android-v0.0.21', draft: false },
+      { id: 'a20', tag_name: 'android-v0.0.20', draft: false },
+      { id: 'a19', tag_name: 'android-v0.0.19', draft: false },
+    ]
+
+    expect(
+      selectReleasesToPrune(mixed, 2, 'android-v0.0.21', 'android-v').map((r) => r.tag_name),
+    ).toEqual(['android-v0.0.19'])
+    expect(selectReleasesToPrune(mixed, 2, 'v0.1.50', 'v').map((r) => r.tag_name)).toEqual([
+      'v0.1.48',
+    ])
+  })
+
+  it('mirrors Android APK under android-v prefix, filters out AAB, never touches desktop latest, and prunes only Android releases', async () => {
+    const apkBytes = Buffer.alloc(192, 0x50)
+    const aabBytes = Buffer.alloc(256, 0x42)
+    const sumsBytes = Buffer.from(
+      `${createHash('sha256').update(apkBytes).digest('hex')}  Kettu.apk\n`,
+      'utf8',
+    )
+    const { fetchImpl, calls, cnbReleases } = createMockEnvironment({
+      githubRepo: 'KettuAI/android',
+      version: '0.0.21',
+      latestTag: 'v0.0.21',
+      files: new Map([
+        ['Kettu.aab', aabBytes],
+        ['Kettu.apk', apkBytes],
+        ['sha256sums.txt', sumsBytes],
+      ]),
+      existingCnbReleases: [
+        {
+          id: 'desk_50',
+          tag_name: 'v0.1.50',
+          draft: false,
+          is_latest: true,
+          assets: [{ id: 'd50', name: 'Kettu.dmg' }],
+        },
+        {
+          id: 'desk_49',
+          tag_name: 'v0.1.49',
+          draft: false,
+          assets: [{ id: 'd49', name: 'Kettu.dmg' }],
+        },
+        {
+          id: 'and_20',
+          tag_name: 'android-v0.0.20',
+          draft: false,
+          assets: [{ id: 'a20', name: 'Kettu.apk' }],
+        },
+        {
+          id: 'and_19',
+          tag_name: 'android-v0.0.19',
+          draft: false,
+          assets: [{ id: 'a19', name: 'Kettu.apk' }],
+        },
+      ],
+    })
+
+    const result = await syncReleaseToCnb({
+      version: '0.0.21',
+      githubRepo: 'KettuAI/android',
+      cnbRepo: 'KettuAI/kettu',
+      cnbToken: 'cnb-secret-token',
+      cnbTagPrefix: 'android-v',
+      cnbTitlePrefix: 'Kettu Android ',
+      cnbTargetCommitish: 'main',
+      allowLatest: false,
+      assetAllowlist: ['Kettu.apk', 'sha256sums.txt'],
+      keepReleases: 2,
+      concurrency: 1,
+      fetchImpl,
+      wait: noWait,
+    })
+
+    expect(result.tag).toBe('android-v0.0.21')
+    expect(result.isLatest).toBe(false)
+    expect(result.assetCount).toBe(2)
+    expect(result.skipped).toBe(false)
+    expect(result.prunedTags).toEqual(['android-v0.0.19'])
+    // 桌面端版本绝对不能被误删，且 latest 标记保持不动
+    expect(cnbReleases.has('desk_50')).toBe(true)
+    expect(cnbReleases.get('desk_50')?.is_latest).toBe(true)
+    expect(cnbReleases.has('desk_49')).toBe(true)
+    expect(cnbReleases.has('and_20')).toBe(true)
+    expect(cnbReleases.has('and_19')).toBe(false)
+
+    // 不得查询 /releases/latest，不得下载/上传 Kettu.aab
+    expect(calls.some((c) => c.url.endsWith('/releases/latest'))).toBe(false)
+    const putUrls = calls.filter((c) => c.method === 'PUT').map((c) => c.url)
+    expect(putUrls).toHaveLength(2)
+    expect(putUrls[0]).toContain('Kettu.apk')
+    expect(putUrls[1]).toContain('sha256sums.txt')
+    expect(putUrls.some((u) => u.includes('Kettu.aab'))).toBe(false)
+
+    // 创建与转正时必须保持 make_latest: 'false' 且使用独立标签与标题
+    const createCall = calls.find(
+      (c) => c.method === 'POST' && c.url === 'https://api.cnb.cool/KettuAI/kettu/-/releases',
+    )
+    expect(createCall?.body).toMatchObject({
+      tag_name: 'android-v0.0.21',
+      target_commitish: 'main',
+      name: 'Kettu Android 0.0.21',
+      draft: true,
+      make_latest: 'false',
+    })
+    const patchCall = calls.find((c) => c.method === 'PATCH')
+    expect(patchCall?.body).toMatchObject({
+      name: 'Kettu Android 0.0.21',
+      draft: false,
+      make_latest: 'false',
+    })
+
+    // 匿名验收检查了 sha256sums.txt 与 Kettu.apk Range 206，且未访问 latest/download
+    expect(
+      calls.some(
+        (c) =>
+          c.url ===
+          'https://cnb.cool/KettuAI/kettu/-/releases/download/android-v0.0.21/sha256sums.txt',
+      ),
+    ).toBe(true)
+    expect(
+      calls.some(
+        (c) =>
+          c.url ===
+            'https://cnb.cool/KettuAI/kettu/-/releases/download/android-v0.0.21/Kettu.apk' &&
+          c.headers.range === 'bytes=0-63',
+      ),
+    ).toBe(true)
+    expect(calls.some((c) => c.url.includes('/releases/latest/download/'))).toBe(false)
+  })
+
+  it('skips downloading and uploading when skipIfSynced is true and CNB already has all matching assets', async () => {
+    const apkBytes = Buffer.alloc(128, 0x51)
+    const sumsBytes = Buffer.from('abc  Kettu.apk\n', 'utf8')
+    const { fetchImpl, calls } = createMockEnvironment({
+      githubRepo: 'KettuAI/android',
+      version: '0.0.21',
+      files: new Map([
+        ['Kettu.apk', apkBytes],
+        ['sha256sums.txt', sumsBytes],
+      ]),
+      existingCnbReleases: [
+        {
+          id: 'and_21',
+          tag_name: 'android-v0.0.21',
+          draft: false,
+          assets: [
+            { id: 'a_apk', name: 'Kettu.apk', size: apkBytes.length },
+            { id: 'a_sum', name: 'sha256sums.txt', size: sumsBytes.length },
+          ],
+        },
+      ],
+    })
+
+    const result = await syncReleaseToCnb({
+      version: '0.0.21',
+      githubRepo: 'KettuAI/android',
+      cnbRepo: 'KettuAI/kettu',
+      cnbToken: 'cnb-secret-token',
+      cnbTagPrefix: 'android-v',
+      allowLatest: false,
+      assetAllowlist: ['Kettu.apk', 'sha256sums.txt'],
+      skipIfSynced: true,
+      fetchImpl,
+      wait: noWait,
+    })
+
+    expect(result).toEqual({
+      tag: 'android-v0.0.21',
+      releaseId: 'and_21',
+      isLatest: false,
+      assetCount: 2,
+      prunedTags: [],
+      skipped: true,
+    })
+    expect(calls.some((c) => c.method === 'PUT' || c.method === 'PATCH')).toBe(false)
+    expect(calls.some((c) => c.url.includes('/releases/assets/'))).toBe(false)
+  })
+
+  it('repairs incomplete release even when skipIfSynced is true', async () => {
+    const apkBytes = Buffer.alloc(128, 0x52)
+    const sumsBytes = Buffer.from('def  Kettu.apk\n', 'utf8')
+    const { fetchImpl, calls } = createMockEnvironment({
+      githubRepo: 'KettuAI/android',
+      version: '0.0.21',
+      files: new Map([
+        ['Kettu.apk', apkBytes],
+        ['sha256sums.txt', sumsBytes],
+      ]),
+      existingCnbReleases: [
+        {
+          id: 'and_21',
+          tag_name: 'android-v0.0.21',
+          draft: false,
+          assets: [{ id: 'a_apk', name: 'Kettu.apk', size: apkBytes.length }],
+        },
+      ],
+    })
+
+    const result = await syncReleaseToCnb({
+      version: '0.0.21',
+      githubRepo: 'KettuAI/android',
+      cnbRepo: 'KettuAI/kettu',
+      cnbToken: 'cnb-secret-token',
+      cnbTagPrefix: 'android-v',
+      allowLatest: false,
+      assetAllowlist: ['Kettu.apk', 'sha256sums.txt'],
+      skipIfSynced: true,
+      fetchImpl,
+      wait: noWait,
+    })
+
+    expect(result.skipped).toBe(false)
+    expect(result.assetCount).toBe(2)
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2)
   })
 })

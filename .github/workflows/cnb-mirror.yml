@@ -1,18 +1,32 @@
 name: CNB Mirror
 
-# 在 GitHub Release 正式发布后，自动将全部 Release 资产与多架构 Docker 镜像同步至腾讯云 CNB
-# （cnb.cool / docker.cnb.cool），为国内用户提供高速更新与拉取加速；也支持手动指定版本号补同步。
+# 在 GitHub Release 正式发布后自动镜像桌面端 28 资产与多架构 Docker 镜像至腾讯云 CNB；
+# 同时每小时自动巡检 KettuAI/android 最新正式版并以独立标签 `android-v<ver>`（绝不影响桌面端 latest）同步至 CNB。
 on:
   release:
     types: [published]
+  schedule:
+    - cron: '15 * * * *'
   workflow_dispatch:
     inputs:
+      target:
+        description: What to mirror (desktop, android, or all)
+        type: choice
+        options:
+          - desktop
+          - android
+          - all
+        default: desktop
       version:
-        description: Published release version to mirror, such as 0.1.50
+        description: Published Desktop release version (e.g. 0.1.50; required when target is desktop or all)
         type: string
-        required: true
+        default: ''
+      android_version:
+        description: Published Android release version (e.g. 0.0.21; empty mirrors latest KettuAI/android release)
+        type: string
+        default: ''
       keep_releases:
-        description: Number of recent releases to keep on CNB (default 30)
+        description: Number of recent releases to keep per target on CNB (default 30)
         type: string
         default: '30'
 
@@ -20,13 +34,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: cnb-mirror-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+  group: cnb-mirror-${{ github.event_name }}-${{ github.event.release.tag_name || inputs.target || 'schedule' }}-${{ inputs.version || inputs.android_version || 'latest' }}
   cancel-in-progress: false
 
 jobs:
   release:
     name: Release assets
-    if: ${{ vars.CNB_REPO != '' }}
+    if: ${{ vars.CNB_REPO != '' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.target != 'android')) }}
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Check credentials
@@ -109,7 +123,7 @@ jobs:
 
   docker:
     name: Docker image
-    if: ${{ vars.CNB_REPO != '' }}
+    if: ${{ vars.CNB_REPO != '' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.target != 'android')) }}
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     permissions:
       contents: read
@@ -210,3 +224,65 @@ jobs:
             fi
           done
           echo "✓ 全部 CNB Docker 镜像标签同步与摘要校验通过"
+
+  android:
+    name: Android APK
+    if: ${{ vars.CNB_REPO != '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.target != 'desktop')) }}
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    steps:
+      - name: Check credentials
+        id: guard
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "CNB_TOKEN 未配置，跳过 Android CNB 同步。"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.guard.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools/workflow
+
+      - if: steps.guard.outputs.enabled == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Resolve Android release version
+        if: steps.guard.outputs.enabled == 'true'
+        id: meta
+        env:
+          INPUT: ${{ inputs.android_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${INPUT#v}"
+          if [ -z "$version" ]; then
+            tag="$(gh api repos/KettuAI/android/releases/latest --jq .tag_name)"
+            version="${tag#v}"
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "'$version' 不是合法的 Android X.Y.Z 版本号" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Sync KettuAI/android APK to CNB
+        if: steps.guard.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: KettuAI/android
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ vars.CNB_REPO }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          CNB_TAG_PREFIX: android-v
+          CNB_TITLE_PREFIX: 'Kettu Android '
+          CNB_TARGET_COMMITISH: main
+          CNB_ALLOW_LATEST: 'false'
+          CNB_ASSET_ALLOWLIST: Kettu.apk,sha256sums.txt
+          CNB_SKIP_IF_SYNCED: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+          CNB_KEEP_RELEASES: ${{ inputs.keep_releases || '30' }}
+        run: node tools/workflow/sync-cnb-release.mjs

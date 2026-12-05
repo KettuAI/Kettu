@@ -15,8 +15,8 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const SEMVER_TAG = /^v(\d+)\.(\d+)\.(\d+)$/
 const VERSION_RE = /^\d+\.\d+\.\d+$/
+const DEFAULT_TAG_PREFIX = 'v'
 const DEFAULT_GH_API_BASE = 'https://api.github.com'
 const DEFAULT_CNB_API_BASE = 'https://api.cnb.cool'
 const DEFAULT_CNB_WEB_BASE = 'https://cnb.cool'
@@ -66,6 +66,12 @@ const DEFAULT_CONCURRENCY = 3
  *   githubToken?: string
  *   cnbRepo: string
  *   cnbToken: string
+ *   cnbTagPrefix?: string
+ *   cnbTitlePrefix?: string
+ *   cnbTargetCommitish?: string
+ *   allowLatest?: boolean
+ *   assetAllowlist?: readonly string[]
+ *   skipIfSynced?: boolean
  *   keepReleases?: number
  *   concurrency?: number
  *   verifyPublic?: boolean
@@ -79,26 +85,30 @@ const DEFAULT_CONCURRENCY = 3
  */
 
 /**
- * 解析形如 vX.Y.Z 的语义版本号，非法标签返回 null。
+ * 解析带指定前缀（默认 `v`，如 `v0.1.50` 或 `android-v0.0.21`）的语义版本号，不匹配返回 null。
  *
  * @param {string} tag
+ * @param {string} [prefix]
  * @returns {[number, number, number] | null}
  */
-export function parseSemverTag(tag) {
-  const m = SEMVER_TAG.exec(tag)
+export function parseSemverTag(tag, prefix = DEFAULT_TAG_PREFIX) {
+  if (!tag.startsWith(prefix)) return null
+  const rest = tag.slice(prefix.length)
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(rest)
   if (!m) return null
   return [Number(m[1]), Number(m[2]), Number(m[3])]
 }
 
 /**
- * 比较两个 vX.Y.Z 标签（升序：a < b 返回负值）。
+ * 比较两个同前缀语义版本标签（升序：a < b 返回负值）。
  *
  * @param {string} a
  * @param {string} b
+ * @param {string} [prefix]
  */
-export function compareSemverTags(a, b) {
-  const pa = parseSemverTag(a)
-  const pb = parseSemverTag(b)
+export function compareSemverTags(a, b, prefix = DEFAULT_TAG_PREFIX) {
+  const pa = parseSemverTag(a, prefix)
+  const pb = parseSemverTag(b, prefix)
   if (!pa || !pb) return a.localeCompare(b)
   for (let i = 0; i < 3; i++) {
     if (pa[i] !== pb[i]) return pa[i] - pb[i]
@@ -107,18 +117,24 @@ export function compareSemverTags(a, b) {
 }
 
 /**
- * 筛选超出保留窗口的旧正式版本（永不清理草稿、当前同步版本、latest 标记版本以及非 vX.Y.Z 标签）。
+ * 筛选超出保留窗口的旧正式版本（仅处理指定前缀，永不清理草稿、当前同步版本、latest 标记版本或其他前缀标签）。
  *
  * @param {readonly CnbRelease[]} releases
  * @param {number} keepCount
  * @param {string} protectedTag
+ * @param {string} [tagPrefix]
  * @returns {CnbRelease[]}
  */
-export function selectReleasesToPrune(releases, keepCount, protectedTag) {
+export function selectReleasesToPrune(
+  releases,
+  keepCount,
+  protectedTag,
+  tagPrefix = DEFAULT_TAG_PREFIX,
+) {
   if (!Number.isInteger(keepCount) || keepCount < 1) return []
   const candidates = releases
-    .filter((r) => !r.draft && !r.prerelease && parseSemverTag(r.tag_name) !== null)
-    .sort((a, b) => compareSemverTags(b.tag_name, a.tag_name))
+    .filter((r) => !r.draft && !r.prerelease && parseSemverTag(r.tag_name, tagPrefix) !== null)
+    .sort((a, b) => compareSemverTags(b.tag_name, a.tag_name, tagPrefix))
 
   const kept = new Set(candidates.slice(0, keepCount).map((r) => r.id))
   return candidates.filter((r) => !kept.has(r.id) && r.tag_name !== protectedTag && !r.is_latest)
@@ -130,7 +146,7 @@ export function selectReleasesToPrune(releases, keepCount, protectedTag) {
  * @param {string} name
  */
 function isManifestOrSig(name) {
-  return /^(latest.*\.yml|install\.sh|kettu-.*sha256sums\.txt)(\.sig)?$/.test(name)
+  return /^(latest.*\.yml|install\.sh|.*sha256sums\.txt)(\.sig)?$/.test(name)
 }
 
 /**
@@ -296,6 +312,12 @@ export async function syncReleaseToCnb(options) {
     githubToken = '',
     cnbRepo,
     cnbToken,
+    cnbTagPrefix = DEFAULT_TAG_PREFIX,
+    cnbTitlePrefix = '',
+    cnbTargetCommitish = '',
+    allowLatest = true,
+    assetAllowlist,
+    skipIfSynced = false,
     keepReleases = DEFAULT_KEEP_RELEASES,
     concurrency = DEFAULT_CONCURRENCY,
     verifyPublic = true,
@@ -312,7 +334,8 @@ export async function syncReleaseToCnb(options) {
   if (!cnbRepo || !cnbRepo.includes('/')) throw new Error(`非法 cnbRepo: ${cnbRepo}`)
   if (!cnbToken) throw new Error('缺少 CNB_TOKEN')
 
-  const tag = `v${version}`
+  const ghTag = `v${version}`
+  const cnbTag = `${cnbTagPrefix}${version}`
   const ghHeaders = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -325,43 +348,90 @@ export async function syncReleaseToCnb(options) {
     'User-Agent': 'kettu-cnb-mirror',
   }
 
-  // 1. 拉取 GitHub Release 元数据并判断是否为最新正式版
+  // 1. 拉取 GitHub Release 元数据并筛选待同步资产
   /** @type {GitHubRelease} */
   const ghRelease = await expectJson(
-    await fetchImpl(`${githubApiBase}/repos/${githubRepo}/releases/tags/${tag}`, {
+    await fetchImpl(`${githubApiBase}/repos/${githubRepo}/releases/tags/${ghTag}`, {
       headers: ghHeaders,
     }),
-    `读取 GitHub Release ${tag}`,
+    `读取 GitHub Release ${githubRepo}@${ghTag}`,
   )
   if (ghRelease.draft || ghRelease.prerelease) {
     throw new Error(
-      `拒绝同步非正式版本 ${tag} (draft=${ghRelease.draft}, prerelease=${ghRelease.prerelease})`,
+      `拒绝同步非正式版本 ${ghTag} (draft=${ghRelease.draft}, prerelease=${ghRelease.prerelease})`,
     )
   }
-  if (!Array.isArray(ghRelease.assets) || ghRelease.assets.length === 0) {
-    throw new Error(`GitHub Release ${tag} 没有任何资产文件`)
+  const allowSet = assetAllowlist && assetAllowlist.length > 0 ? new Set(assetAllowlist) : null
+  const targetAssets = (ghRelease.assets || []).filter(
+    (asset) => !allowSet || allowSet.has(asset.name),
+  )
+  if (targetAssets.length === 0) {
+    throw new Error(`GitHub Release ${githubRepo}@${ghTag} 没有匹配待同步的资产文件`)
   }
 
   let isLatest = false
-  const latestRes = await fetchImpl(`${githubApiBase}/repos/${githubRepo}/releases/latest`, {
-    headers: ghHeaders,
-  })
-  if (latestRes.ok) {
-    const latestData = /** @type {{ tag_name?: string }} */ (await latestRes.json())
-    isLatest = latestData?.tag_name === tag
+  if (allowLatest) {
+    const latestRes = await fetchImpl(`${githubApiBase}/repos/${githubRepo}/releases/latest`, {
+      headers: ghHeaders,
+    })
+    if (latestRes.ok) {
+      const latestData = /** @type {{ tag_name?: string }} */ (await latestRes.json())
+      isLatest = latestData?.tag_name === ghTag
+    }
   }
+  const releaseTitle = cnbTitlePrefix
+    ? `${cnbTitlePrefix}${version}`
+    : ghRelease.name || `Kettu ${version}`
+  const targetCommitish = cnbTargetCommitish || ghRelease.target_commitish || 'main'
+
   console.log(
-    `[cnb-mirror] 目标版本 ${tag}（${ghRelease.assets.length} 个资产，GitHub latest=${isLatest}）`,
+    `[cnb-mirror] 源 ${githubRepo}@${ghTag} -> CNB ${cnbRepo}@${cnbTag}（${targetAssets.length} 个资产，make_latest=${isLatest}）`,
   )
 
-  const tempDir = workDir || (await mkdtemp(join(tmpdir(), `kettu-cnb-${version}-`)))
+  // 提前查询 CNB 上是否已存在同名 Release；定时巡检模式若已完整发布则直接跳过下载上传
+  /** @type {CnbRelease | null} */
+  let existingCnbRelease = null
+  const byTagRes = await fetchImpl(
+    `${cnbApiBase}/${cnbRepo}/-/releases/tags/${encodeURIComponent(cnbTag)}`,
+    { headers: cnbHeaders },
+  )
+  if (byTagRes.ok) {
+    existingCnbRelease = /** @type {CnbRelease} */ (await byTagRes.json())
+  } else if (byTagRes.status !== 404) {
+    await expectJson(byTagRes, `查询 CNB Release ${cnbTag}`)
+  }
+
+  if (skipIfSynced && existingCnbRelease && !existingCnbRelease.draft) {
+    const remoteMap = new Map((existingCnbRelease.assets || []).map((a) => [a.name, a]))
+    const complete = targetAssets.every((ghAsset) => {
+      const hit = remoteMap.get(ghAsset.name)
+      if (!hit) return false
+      const sz = cnbAssetSize(hit)
+      return sz === null || sz === ghAsset.size
+    })
+    if (complete) {
+      console.log(
+        `[cnb-mirror] CNB ${cnbTag} 已完整同步（${targetAssets.length}/${targetAssets.length}），跳过重复上传`,
+      )
+      return {
+        tag: cnbTag,
+        releaseId: existingCnbRelease.id,
+        isLatest,
+        assetCount: targetAssets.length,
+        prunedTags: [],
+        skipped: true,
+      }
+    }
+  }
+
+  const tempDir = workDir || (await mkdtemp(join(tmpdir(), `kettu-cnb-${cnbTag}-`)))
   const ownTempDir = !workDir
 
   try {
-    // 2. 并发下载并本地校验全部 GitHub 资产
+    // 2. 并发下载并本地校验全部待同步 GitHub 资产
     /** @type {Map<string, string>} */
     const localPaths = new Map()
-    await runPool(ghRelease.assets, concurrency, async (asset) => {
+    await runPool(targetAssets, concurrency, async (asset) => {
       const dest = join(tempDir, asset.name)
       await withRetry(
         `下载 ${asset.name}`,
@@ -370,21 +440,11 @@ export async function syncReleaseToCnb(options) {
       )
       localPaths.set(asset.name, dest)
     })
-    console.log(`[cnb-mirror] 已完成 ${ghRelease.assets.length} 个资产下载与本地校验`)
+    console.log(`[cnb-mirror] 已完成 ${targetAssets.length} 个资产下载与本地校验`)
 
     // 3. 查找或创建 CNB Draft Release（支持幂等重跑）
     /** @type {CnbRelease | null} */
-    let cnbRelease = null
-    const byTagRes = await fetchImpl(
-      `${cnbApiBase}/${cnbRepo}/-/releases/tags/${encodeURIComponent(tag)}`,
-      { headers: cnbHeaders },
-    )
-    if (byTagRes.ok) {
-      cnbRelease = /** @type {CnbRelease} */ (await byTagRes.json())
-    } else if (byTagRes.status !== 404) {
-      await expectJson(byTagRes, `查询 CNB Release ${tag}`)
-    }
-
+    let cnbRelease = existingCnbRelease
     if (!cnbRelease) {
       // tags/{tag} 可能不返回草稿版本，额外翻查最新一页列表避免重复创建
       /** @type {CnbRelease[]} */
@@ -395,7 +455,7 @@ export async function syncReleaseToCnb(options) {
           }),
           '列出 CNB 最近 Release',
         )) || []
-      cnbRelease = recent.find((r) => r.tag_name === tag) ?? null
+      cnbRelease = recent.find((r) => r.tag_name === cnbTag) ?? null
     }
 
     if (!cnbRelease) {
@@ -404,16 +464,16 @@ export async function syncReleaseToCnb(options) {
           method: 'POST',
           headers: { ...cnbHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            tag_name: tag,
-            target_commitish: ghRelease.target_commitish || 'main',
-            name: ghRelease.name || `Kettu ${version}`,
+            tag_name: cnbTag,
+            target_commitish: targetCommitish,
+            name: releaseTitle,
             body: ghRelease.body || '',
             draft: true,
             prerelease: false,
             make_latest: 'false',
           }),
         }),
-        `创建 CNB Draft Release ${tag}`,
+        `创建 CNB Draft Release ${cnbTag}`,
       )
       console.log(`[cnb-mirror] 已创建 CNB Draft Release: id=${cnbRelease?.id}`)
     } else {
@@ -423,13 +483,13 @@ export async function syncReleaseToCnb(options) {
     }
 
     if (!cnbRelease?.id) {
-      throw new Error(`CNB Release ${tag} 未返回有效 id`)
+      throw new Error(`CNB Release ${cnbTag} 未返回有效 id`)
     }
     const releaseId = cnbRelease.id
 
     // 4. 分两阶段并发上传：先上传全部大安装包，最后再上传 latest*.yml / .sig / checksums
-    const primaryAssets = ghRelease.assets.filter((a) => !isManifestOrSig(a.name))
-    const manifestAssets = ghRelease.assets.filter((a) => isManifestOrSig(a.name))
+    const primaryAssets = targetAssets.filter((a) => !isManifestOrSig(a.name))
+    const manifestAssets = targetAssets.filter((a) => isManifestOrSig(a.name))
 
     /** @param {GitHubReleaseAsset} asset */
     const uploadOne = async (asset) => {
@@ -502,7 +562,7 @@ export async function syncReleaseToCnb(options) {
       `读取 CNB Release ${releaseId} 校验资产`,
     )
     const cnbAssetMap = new Map((verifiedRelease.assets || []).map((a) => [a.name, a]))
-    for (const ghAsset of ghRelease.assets) {
+    for (const ghAsset of targetAssets) {
       const matched = cnbAssetMap.get(ghAsset.name)
       if (!matched) {
         throw new Error(`CNB 校验失败：缺少资产 ${ghAsset.name}，已阻止 Draft 转正`)
@@ -515,7 +575,7 @@ export async function syncReleaseToCnb(options) {
       }
     }
     console.log(
-      `[cnb-mirror] ✓ 转正前核对通过（${ghRelease.assets.length}/${ghRelease.assets.length} 资产匹配）`,
+      `[cnb-mirror] ✓ 转正前核对通过（${targetAssets.length}/${targetAssets.length} 资产匹配）`,
     )
 
     // 6. 原子转正发布
@@ -524,22 +584,24 @@ export async function syncReleaseToCnb(options) {
         method: 'PATCH',
         headers: { ...cnbHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: ghRelease.name || `Kettu ${version}`,
+          name: releaseTitle,
           body: ghRelease.body || '',
           draft: false,
           prerelease: false,
           make_latest: isLatest ? 'true' : 'false',
         }),
       }),
-      `发布 CNB Release ${tag}`,
+      `发布 CNB Release ${cnbTag}`,
     )
-    console.log(`[cnb-mirror] ✓ 已原子发布 CNB Release ${tag} (make_latest=${isLatest})`)
+    console.log(`[cnb-mirror] ✓ 已原子发布 CNB Release ${cnbTag} (make_latest=${isLatest})`)
 
-    // 7. 匿名公网直链验收（清单、签名、latest 路径与 HTTP 206 Range）
+    // 7. 匿名公网直链验收（清单、签名/校验和、latest 路径与 HTTP 206 Range）
     if (verifyPublic) {
       const ua = `Kettu/${version} (darwin; arm64)`
       const base = `${cnbWebBase}/${cnbRepo}/-/releases`
-      const probeNames = ['latest-mac.yml', 'latest-mac.yml.sig'].filter((n) => localPaths.has(n))
+      const probeNames = ['latest-mac.yml', 'latest-mac.yml.sig', 'sha256sums.txt'].filter((n) =>
+        localPaths.has(n),
+      )
       for (const name of probeNames) {
         await withRetry(
           `匿名验收 ${name}`,
@@ -548,7 +610,7 @@ export async function syncReleaseToCnb(options) {
               await (await openAsBlob(localPaths.get(name) ?? '')).arrayBuffer(),
             )
             const res = await fetchImpl(
-              `${base}/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`,
+              `${base}/download/${encodeURIComponent(cnbTag)}/${encodeURIComponent(name)}`,
               {
                 headers: { 'User-Agent': ua },
                 redirect: 'follow',
@@ -588,14 +650,14 @@ export async function syncReleaseToCnb(options) {
         )
       }
 
-      const largestAsset = [...ghRelease.assets].sort((a, b) => b.size - a.size)[0]
+      const largestAsset = [...targetAssets].sort((a, b) => b.size - a.size)[0]
       if (largestAsset && largestAsset.size >= 64) {
         const expectedPrefix = await readPrefix(localPaths.get(largestAsset.name) ?? '', 64)
         await withRetry(
           `匿名 Range 206 验收 ${largestAsset.name}`,
           async () => {
             const res = await fetchImpl(
-              `${base}/download/${encodeURIComponent(tag)}/${encodeURIComponent(largestAsset.name)}`,
+              `${base}/download/${encodeURIComponent(cnbTag)}/${encodeURIComponent(largestAsset.name)}`,
               {
                 headers: { 'User-Agent': ua, Range: 'bytes=0-63' },
                 redirect: 'follow',
@@ -613,7 +675,7 @@ export async function syncReleaseToCnb(options) {
       console.log('[cnb-mirror] ✓ 匿名直链与 HTTP 206 Range 验收全部通过')
     }
 
-    // 8. 滚动清理超出保留窗口的旧 Release（清理告警不阻断发布结果）
+    // 8. 滚动清理超出保留窗口的同前缀旧 Release（清理告警不阻断发布结果）
     /** @type {string[]} */
     const prunedTags = []
     if (keepReleases > 0) {
@@ -632,7 +694,7 @@ export async function syncReleaseToCnb(options) {
           allReleases.push(...batch)
           if (batch.length < 100) break
         }
-        const toPrune = selectReleasesToPrune(allReleases, keepReleases, tag)
+        const toPrune = selectReleasesToPrune(allReleases, keepReleases, cnbTag, cnbTagPrefix)
         for (const old of toPrune) {
           try {
             // 先逐个删除大附件释放对象存储，再删除 Release 记录
@@ -684,11 +746,12 @@ export async function syncReleaseToCnb(options) {
     }
 
     return {
-      tag,
+      tag: cnbTag,
       releaseId,
       isLatest,
-      assetCount: ghRelease.assets.length,
+      assetCount: targetAssets.length,
       prunedTags,
+      skipped: false,
     }
   } finally {
     if (ownTempDir) {
@@ -703,6 +766,17 @@ if (import.meta.main) {
   const githubToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || ''
   const cnbRepo = process.env.CNB_REPO || ''
   const cnbToken = process.env.CNB_TOKEN || ''
+  const cnbTagPrefix = process.env.CNB_TAG_PREFIX || DEFAULT_TAG_PREFIX
+  const cnbTitlePrefix = process.env.CNB_TITLE_PREFIX || ''
+  const cnbTargetCommitish = process.env.CNB_TARGET_COMMITISH || ''
+  const allowLatest = process.env.CNB_ALLOW_LATEST !== 'false'
+  const assetAllowlist = (process.env.CNB_ASSET_ALLOWLIST || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const skipIfSynced = ['1', 'true', 'yes'].includes(
+    (process.env.CNB_SKIP_IF_SYNCED || '').trim().toLowerCase(),
+  )
   const keepRaw = Number(process.env.CNB_KEEP_RELEASES || String(DEFAULT_KEEP_RELEASES))
   const keepReleases = Number.isInteger(keepRaw) && keepRaw >= 1 ? keepRaw : DEFAULT_KEEP_RELEASES
 
@@ -713,6 +787,12 @@ if (import.meta.main) {
       githubToken,
       cnbRepo,
       cnbToken,
+      cnbTagPrefix,
+      cnbTitlePrefix,
+      cnbTargetCommitish,
+      allowLatest,
+      assetAllowlist: assetAllowlist.length > 0 ? assetAllowlist : undefined,
+      skipIfSynced,
       keepReleases,
     })
     console.log('[cnb-mirror] 完成:', JSON.stringify(result))
