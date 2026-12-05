@@ -112,6 +112,7 @@ import {
   type BotSpaceList,
   type BotWorkspaceEntry,
   type BotRequestSource,
+  type BotRequestStatus,
   type BotSessionRef,
   type BotSshGrantLevel,
   type BotTargetPolicy,
@@ -175,14 +176,20 @@ import type {
   BotWorkRequestEntry,
   FromChannel,
   FromDevice,
+  FromKettuEvent,
   FromSession,
+  FromWorkAsk,
   SessionInterrupted,
   StopReason,
   ThreadEntry,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
-import { FROM_CHANNEL_QUOTE_CHARS, FROM_HANDOFF_MAX_FILES } from '@shared/thread'
+import {
+  FROM_CHANNEL_QUOTE_CHARS,
+  FROM_EVENT_LABEL_CHARS,
+  FROM_HANDOFF_MAX_FILES,
+} from '@shared/thread'
 import type { RenderedTurn } from '../carried-context'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
 import { HostError, invalidParams, notFound } from '../errors'
@@ -306,6 +313,17 @@ const RESUME_PROMPT =
 
 const RESUME_BACKGROUND_PROMPT =
   'The computer this session runs on went to sleep, shut down or lost its connection while you were waiting on background tasks or subagents. Check the current workspace and background work state, do not repeat side effects that already happened, and restart or continue any unfinished work.'
+
+/**
+ * Marks Kettu's prompt that resumes a Bot's work as Kettu's own: drawn as an event line, never a
+ * user turn, and reporting to no session.
+ */
+function resumeFrom(
+  bot: Pick<Bot, 'name'>,
+  reason: 'cut' | 'background' | 'released',
+): FromSession {
+  return { sessionId: '', title: bot.name, report: false, event: { kind: 'resumed', reason } }
+}
 
 /** Narrow interface over local SessionManager for clean unit testing. */
 export interface BotSessionBridge {
@@ -638,6 +656,24 @@ export interface DispatchParams {
   retryOf?: string
   /** Earlier work of this Bot that must be done before this work starts. */
   after?: string
+}
+
+export interface BotHandoffParams {
+  botId: string
+  sessionId: string
+  text: string
+  contextSummary?: string
+  title?: string
+  /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
+  byUser?: boolean
+}
+
+export interface BotHandoffStarted {
+  /** The session the job runs in, or null while it waits in the Bot's queue. */
+  botSessionId: string | null
+  entryId: string
+  requestId?: string
+  status?: BotRequestStatus
 }
 
 /** Payload constructed by BotManager to open a Just-In-Time target authorization card. */
@@ -1072,6 +1108,8 @@ export class BotManager {
   private readonly gitFolders = new Set<string>()
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
   private readonly handoffs = new Map<string, BotHandoffRecord>()
+  /** Hand-offs from the tools whose work is being started, before it has a request. */
+  private readonly startingHandoffs = new Set<string>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
   private handoffHistory: BotHandoffView[] = []
   /** FIFO main-conversation turn slots per Bot for attributing dispatches and replies. */
@@ -2047,6 +2085,8 @@ export class BotManager {
     }
     for (const req of this.requests.values()) {
       if (req.botId !== bot.id || req.archivedAt !== null) continue
+      // A job another session handed over answers that session, not a chat.
+      if (req.source.kind === 'handoff') continue
       if (BOT_WORKING_STATUSES.has(req.status) && ofChat(req)) return true
     }
     return false
@@ -2502,16 +2542,20 @@ export class BotManager {
     request.status = 'running'
     try {
       if (!request.sessionId) throw new Error('Work session no longer exists.')
+      const from = resumeFrom(bot, 'released')
       if (request.targetHostId === null) {
-        await this.deps.sessions.sendMessage(request.sessionId, [
-          { type: 'text', text: RESUME_PROMPT },
-        ])
+        await this.deps.sessions.sendMessage(
+          request.sessionId,
+          [{ type: 'text', text: RESUME_PROMPT }],
+          { kettu: true, from },
+        )
       } else {
         const res = await this.callRemote({
           kind: 'send_session',
           hostId: request.targetHostId,
           sessionId: request.sessionId,
           text: RESUME_PROMPT,
+          from,
         })
         if (!res.ok) throw new Error(res.message)
       }
@@ -3544,12 +3588,15 @@ export class BotManager {
     }
 
     const wakeupText = formatWorkPermissionWakeup(tracked)
+    // The chat answers through the permission tools, so the work session gets no turn report.
     const from: FromSession = {
       sessionId: tracked.workSessionId,
       title: tracked.workSessionTitle,
       ...(tracked.targetHostId !== null
         ? { hostId: tracked.targetHostId, hostName: tracked.targetHostName }
         : {}),
+      report: false,
+      event: workAskEvent(snapshot),
     }
     try {
       let delivered = true
@@ -5432,14 +5479,12 @@ export class BotManager {
    * never handed back to a Bot already on its chain. `byUser` marks the user's own `@handle` in a
    * composer, which reaches a private Bot; an agent's call does not.
    */
-  async handoff(params: {
-    botId: string
-    sessionId: string
-    text: string
-    contextSummary?: string
-    title?: string
-    byUser?: boolean
-  }): Promise<{ botSessionId: string; entryId: string }> {
+  handoff(params: BotHandoffParams & { byUser: true }): Promise<{
+    botSessionId: string
+    entryId: string
+  }>
+  handoff(params: BotHandoffParams): Promise<BotHandoffStarted>
+  async handoff(params: BotHandoffParams): Promise<BotHandoffStarted> {
     await this.load()
     const found = this.bots.get(params.botId)
     if (!found) throw notFound(`Bot ${params.botId} not found`)
@@ -5487,6 +5532,12 @@ export class BotManager {
         )
       }
     }
+    if (!params.byUser && bot.paused) {
+      throw new HostError(
+        'conflict',
+        `${bot.name} is paused and takes no new work. Do it here, or tell the user.`,
+      )
+    }
     // A Bot whose line is full takes no more work, from another Bot or session alike.
     this.assertQueueRoom(bot)
     const callerLevel: BotGrantLevel = sourceMainBotId
@@ -5495,6 +5546,17 @@ export class BotManager {
         ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
         : callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null)
     const title = botHandoffTitle(params.title, params.text)
+    // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
+    if (!params.byUser) {
+      return this.handoffToWork(bot, params, {
+        title,
+        callerLevel,
+        fromBotId: sourceBotId,
+        fromChat: sourceMainBotId !== null,
+        chain: [...trail.chain, bot.id],
+        origin: trail.origin === 'routine' ? 'routine' : 'owner',
+      })
+    }
     // A chat this hand-off opens is named for the job, as its notices are.
     const botSessionId = await this.ensureMainSession(bot.id, title)
     const entryId =
@@ -5550,6 +5612,153 @@ export class BotManager {
       throw error
     }
     return { botSessionId, entryId }
+  }
+
+  /**
+   * Starts a job an agent handed over through the tools as work of its own in the Bot's space, so
+   * it never runs in the Bot's main chat: it lists in the Bot's Tasks as handed in, and only its
+   * answer goes back to the session that handed it. Work that cannot start fails the call.
+   */
+  private async handoffToWork(
+    bot: Bot,
+    params: { sessionId: string; text: string; contextSummary?: string },
+    job: {
+      title: string
+      callerLevel: BotGrantLevel
+      fromBotId: string | null
+      fromChat: boolean
+      chain: string[]
+      origin: 'owner' | 'routine'
+    },
+  ): Promise<BotHandoffStarted> {
+    const entryId =
+      this.deps.sessions.addHandoffEntry(params.sessionId, {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        botSessionId: null,
+        prompt: params.text,
+        title: job.title,
+        ...(job.fromChat ? { fromBot: true as const } : {}),
+      }) ?? makeId('req')
+    const now = this.now()
+    const record: BotHandoffRecord = {
+      id: makeId('ho'),
+      botId: bot.id,
+      sourceSessionId: params.sessionId,
+      entryId,
+      prompt: params.text,
+      phase: 'waiting_requests',
+      requestIds: [],
+      callerLevel: job.callerLevel,
+      fromBotId: job.fromBotId,
+      title: job.title,
+      chain: job.chain,
+      origin: job.origin,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.handoffs.set(record.id, record)
+    this.startingHandoffs.add(record.id)
+    // Who handed it, for the Bot's Tasks when no Bot did: the session's title, shown only.
+    const senderLabel =
+      job.fromBotId === null ? cleanText(this.deps.sessions.sessionTitle?.(params.sessionId)) : null
+    let request: BotRequest
+    try {
+      await this.persistHandoffs()
+      await this.emitHandoffBots(record)
+      request = await this.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        title: job.title,
+        prompt: this.handoffPrompt(record, params),
+        workspace: true,
+        source: {
+          kind: 'handoff',
+          sessionId: params.sessionId,
+          hostId: null,
+          handoffId: record.id,
+          ...(senderLabel ? { senderLabel } : {}),
+        },
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // The caller sees the error itself; nothing to report back.
+      await this.settleHandoff(record, 'failed', message, true, false)
+      throw error
+    } finally {
+      this.startingHandoffs.delete(record.id)
+    }
+    if (BOT_TERMINAL_STATUSES.has(request.status)) {
+      const message = cleanText(request.error) ?? 'The work did not start.'
+      await this.settleHandoff(record, 'failed', message, true, false)
+      throw new HostError('conflict', `${bot.name} could not start the work: ${message}`)
+    }
+    return {
+      botSessionId: request.sessionId,
+      entryId,
+      requestId: request.id,
+      status: request.status,
+    }
+  }
+
+  /** Whether a hand-off runs as work of its own rather than in the receiving Bot's main chat. */
+  private isWorkHandoff(record: BotHandoffRecord): boolean {
+    return record.requestId !== undefined || this.startingHandoffs.has(record.id)
+  }
+
+  /** The hand-off in flight a request's source says it serves. */
+  private handoffOfSource(source: BotRequestSource | undefined): BotHandoffRecord | undefined {
+    if (source?.kind !== 'handoff' || !source.handoffId) return undefined
+    return this.handoffs.get(source.handoffId)
+  }
+
+  /** Ties a hand-off to the work request it runs as. */
+  private linkWorkHandoff(record: BotHandoffRecord, requestId: string): BotHandoffRecord {
+    record.requestIds = [requestId]
+    record.requestId = requestId
+    record.updatedAt = this.now()
+    return record
+  }
+
+  /**
+   * Sends a follow-up for a job handed over through the tools to the session it runs in, while
+   * that job is open; only the session that handed it may. Null when `targetSessionId` runs no job
+   * the caller handed over, so the message goes the ordinary way.
+   */
+  async handoffFollowUp(
+    callerSessionId: string,
+    targetSessionId: string,
+    text: string,
+  ): Promise<true | null> {
+    await this.load()
+    const request = this.findRequestBySession(targetSessionId)
+    if (
+      !request ||
+      request.parentRequestId ||
+      request.source.kind !== 'handoff' ||
+      request.source.sessionId !== callerSessionId
+    ) {
+      return null
+    }
+    const record = [...this.handoffs.values()].find((item) => item.requestId === request.id)
+    if (!record) {
+      const name = this.bots.get(request.botId)?.name ?? 'The Bot'
+      throw new HostError(
+        'conflict',
+        `${name} already sent this job's answer back. To ask for more, hand it off again with ` +
+          'handoff_to_bot.',
+      )
+    }
+    await this.sendToWorkSession(request.id, text, {
+      from: {
+        sessionId: callerSessionId,
+        title: this.deps.sessions.sessionTitle?.(callerSessionId) ?? record.title,
+        report: false,
+      },
+    })
+    return true
   }
 
   /**
@@ -5729,7 +5938,9 @@ export class BotManager {
       return { kind: 'owner' }
     }
     if (!source || isOwnerBotSource(source.kind)) return { kind: 'owner' }
-    if (source.kind === 'handoff') return { kind: 'handoff', callerLevel: 'read' }
+    if (source.kind === 'handoff') {
+      return { kind: 'handoff', callerLevel: this.handoffOfSource(source)?.callerLevel ?? 'read' }
+    }
     if (source.kind === 'webhook') {
       const hook = bot.webhooks?.find((item) => item.id === source.webhookId)
       return { kind: 'external', maxLevel: hook?.maxLevel ?? 'read' }
@@ -5779,6 +5990,7 @@ export class BotManager {
             : {}),
           ...(parent.source.senderLabel ? { senderLabel: parent.source.senderLabel } : {}),
           ...(parent.source.webhookId ? { webhookId: parent.source.webhookId } : {}),
+          ...(parent.source.handoffId ? { handoffId: parent.source.handoffId } : {}),
         }
       : params.source
     const fromMain = !parent && (!source || source.kind === 'main')
@@ -6168,7 +6380,14 @@ export class BotManager {
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
-    const trail = this.handoffTrailForRequest(activeSlot, undefined)
+    // A job handed over through the tools carries its own hand-off's chain.
+    const served = this.handoffOfSource(params.source)
+    const trail: Pick<BotRequest, 'handoffChain' | 'handoffOrigin'> = served
+      ? {
+          handoffChain: [...served.chain],
+          ...(served.origin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
+        }
+      : this.handoffTrailForRequest(activeSlot, undefined)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -6204,9 +6423,11 @@ export class BotManager {
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
-    const linkedHandoff = fromMainChat
-      ? this.attachRequestIdToActiveHandoff(bot.id, request.id)
-      : null
+    const linkedHandoff = served
+      ? this.linkWorkHandoff(served, request.id)
+      : fromMainChat
+        ? this.attachRequestIdToActiveHandoff(bot.id, request.id)
+        : null
     if (before) {
       await this.queueBehind(bot, request, before, linkedHandoff)
       return request
@@ -7062,7 +7283,11 @@ export class BotManager {
   }
 
   /** Sends follow-up instructions to a running or completed Bot work session. */
-  async sendToWorkSession(requestId: string, text: string): Promise<BotRequest> {
+  async sendToWorkSession(
+    requestId: string,
+    text: string,
+    options: { from?: FromSession } = {},
+  ): Promise<BotRequest> {
     await this.load()
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
@@ -7090,13 +7315,18 @@ export class BotManager {
     request.updatedAt = this.now()
     try {
       if (request.targetHostId === null) {
-        await this.deps.sessions.sendMessage(request.sessionId, [{ type: 'text', text }])
+        await this.deps.sessions.sendMessage(
+          request.sessionId,
+          [{ type: 'text', text }],
+          options.from ? { from: options.from } : undefined,
+        )
       } else {
         const res = await this.callRemote({
           kind: 'send_session',
           hostId: request.targetHostId,
           sessionId: request.sessionId,
           text,
+          ...(options.from ? { from: options.from } : {}),
         })
         if (!res.ok) throw new HostError('conflict', res.message)
       }
@@ -9189,17 +9419,21 @@ export class BotManager {
     } else {
       request.status = 'running'
       const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
+      const from = resumeFrom(bot, options.waitingBackground ? 'background' : 'cut')
       try {
         if (request.targetHostId === null) {
-          await this.deps.sessions.sendMessage(request.sessionId!, [
-            { type: 'text', text: resumeText },
-          ])
+          await this.deps.sessions.sendMessage(
+            request.sessionId!,
+            [{ type: 'text', text: resumeText }],
+            { kettu: true, from },
+          )
         } else {
           const res = await this.callRemote({
             kind: 'send_session',
             hostId: request.targetHostId,
             sessionId: request.sessionId!,
             text: resumeText,
+            from,
           })
           if (!res.ok && res.code === 'offline') {
             // Gone again before it could resume: settled on the next return.
@@ -9723,7 +9957,10 @@ export class BotManager {
     if (!chatSessionId) return
     const job = receiptJobOf(request)
     const kind = request.source.kind
-    if (kind === 'channel' || kind === 'webhook' || kind === 'routine') {
+    // A job another session handed over is listed in Tasks and answers that session, not the chat.
+    if (kind === 'handoff') {
+      // Nothing to show in a chat.
+    } else if (kind === 'channel' || kind === 'webhook' || kind === 'routine') {
       if (!request.parentRequestId) {
         void this.deps.sessions.upsertRequestCard?.(chatSessionId, {
           kind: 'bot_notice',
@@ -10031,6 +10268,8 @@ export class BotManager {
 
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
   private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
+    // A job another session handed over reports to that session through its hand-off.
+    if (finished.source.kind === 'handoff') return false
     if (!this.chatSessionOfRequest(bot, finished) || bot.paused) return false
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
@@ -10493,6 +10732,8 @@ export class BotManager {
   }
 
   private buildHandoffDispatches(handoff: BotHandoffRecord): BotHandoffDispatchRef[] {
+    // The job itself is the hand-off, not work the receiving Bot handed out for it.
+    if (this.isWorkHandoff(handoff)) return []
     return this.resolveHandoffRequests(handoff).map((req) => ({
       requestId: req.id,
       title: req.title,
@@ -10945,7 +11186,10 @@ export class BotManager {
   private async handleMainSessionResetForHandoffs(botId: string): Promise<void> {
     this.mainTurnQueues.delete(botId)
     this.mainTurnArmed.delete(botId)
-    const matching = [...this.handoffs.values()].filter((h) => h.botId === botId)
+    // Jobs handed over through the tools run in sessions of their own, untouched by the chat.
+    const matching = [...this.handoffs.values()].filter(
+      (h) => h.botId === botId && !this.isWorkHandoff(h),
+    )
     let dirty = false
     for (const handoff of matching) {
       if (handoff.phase === 'awaiting_main') {
@@ -11123,6 +11367,24 @@ function defaultWorkWaitingTitle(
   }
   if (snapshot.toolTitle.trim()) return snapshot.toolTitle.trim().slice(0, 120)
   return fallbackTitle.slice(0, 120)
+}
+
+/** What a work session's request asks, drawn as an event line in the chat it wakes. */
+function workAskEvent(snapshot: BotWorkPermissionSnapshot): FromKettuEvent {
+  const { permission } = snapshot
+  let ask: FromWorkAsk = 'permission'
+  let label = snapshot.toolTitle
+  if (permission.questions && permission.questions.length > 0) {
+    ask = 'question'
+    label = permission.questions[0]!.question
+  } else if (permission.plan !== undefined) {
+    ask = 'plan'
+    label = ''
+  } else if (permission.elicitation) {
+    ask = 'elicitation'
+    label = permission.elicitation.message
+  }
+  return { kind: 'work_asks', ask, label: label.trim().slice(0, FROM_EVENT_LABEL_CHARS) }
 }
 
 function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {

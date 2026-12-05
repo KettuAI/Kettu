@@ -2102,6 +2102,8 @@ export class AgentHost {
         },
         botSender: (botId) => this.bots.senderOf(botId),
         sendFromBot: (sessionId, text, from) => this.sessions.sendFromBot(sessionId, text, from),
+        handoffFollowUp: (callerSessionId, targetSessionId, text) =>
+          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           // An ungranted target asks the user with a grant card before anything starts.

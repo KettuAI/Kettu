@@ -300,6 +300,15 @@ export interface SessionToolsDeps {
   botSender?(botId: string): { name: string; avatar?: BotAvatar } | null
   /** Sends a Bot's message into one of the user's sessions on this host, as a turn of its own. */
   sendFromBot?(sessionId: string, text: string, from: FromSession): Promise<ToolDelivery>
+  /**
+   * Sends a follow-up to the session running a job the caller handed to a Bot while that job is
+   * open; null when the target runs no job the caller handed over.
+   */
+  handoffFollowUp?(
+    callerSessionId: string,
+    targetSessionId: string,
+    text: string,
+  ): Promise<true | null>
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -3394,6 +3403,21 @@ export class SessionTools {
     }
     if (session.origin === 'bot_main') {
       throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
+    }
+    if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
+      let followed: true | null
+      try {
+        followed = await this.deps.handoffFollowUp(caller.sessionId, session.id, value)
+      } catch (error) {
+        mapHostError(error)
+      }
+      if (followed) {
+        return result(
+          `Passed on to "${titleOf(session)}" (id: ${session.id}) as a follow-up for the job you ` +
+            'handed over; its answer still comes back here as one report.',
+          { id: session.id },
+        )
+      }
     }
     if (botId) {
       const level = await this.guardBot(

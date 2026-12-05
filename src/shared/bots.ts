@@ -23,7 +23,13 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
-import type { FormValues, QuestionAnswer, SessionInterrupted, StopReason } from './thread'
+import type {
+  FormValues,
+  FromSession,
+  QuestionAnswer,
+  SessionInterrupted,
+  StopReason,
+} from './thread'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -1295,6 +1301,8 @@ export interface BotRequestSource {
   webhookId?: string
   /** The caller's `X-Kettu-Key`: later calls with the same key join this work while it is open. */
   webhookKey?: string | null
+  /** The hand-off a job handed in through the tools serves, when kind === 'handoff'. */
+  handoffId?: string
   /** Linked Routine and run IDs when triggered from a scheduled Routine. */
   routineId?: string
   runId?: string
@@ -1681,7 +1689,14 @@ export type BotRemoteCall =
       context?: string
     }
   | { kind: 'check_folder'; hostId: string; path: string }
-  | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
+  | {
+      kind: 'send_session'
+      hostId: string
+      sessionId: string
+      text: string
+      /** Who the text comes from, so the session draws it as theirs or as Kettu's event. */
+      from?: FromSession
+    }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }

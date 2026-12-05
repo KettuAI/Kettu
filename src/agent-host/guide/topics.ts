@@ -683,7 +683,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- Bots are peers: both regular sessions and a Bot main conversation (or work session) ' +
       'can discover Bots with `list_bots` and pass one job to another Bot with ' +
       "`handoff_to_bot`, like a ticket: only that job's answer and files come back, never the " +
-      "other Bot's memory, space or chats. Work the user started (in person or in their own " +
+      "other Bot's memory, space or chats. The Bot works on each job in a session of its own; " +
+      'send follow-ups for a job with `send_message` to that session while it works, and hand a ' +
+      'new job off again. Work the user started (in person or in their own ' +
       'Routine) may be passed on again, but never back to a Bot already on its chain; work from ' +
       'outside (group chats, comments, email, webhooks) is never handed to any Bot. Private Bots ' +
       'are not listed. Who created a Bot is a record, not authority.\n' +

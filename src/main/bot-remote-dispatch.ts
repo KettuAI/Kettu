@@ -321,6 +321,7 @@ export async function sendRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
+      ...(call.from ? { from: call.from } : {}),
       now: false,
     })
   } catch (error) {

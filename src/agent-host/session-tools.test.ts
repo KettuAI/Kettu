@@ -122,6 +122,35 @@ describe('send_message now', () => {
   })
 })
 
+describe("send_message to a Bot's job", () => {
+  it('passes a follow-up to the job the caller handed over, and only that one', async () => {
+    const sessions: ToolSession[] = [
+      session('starter', null),
+      { ...session('job-1', null), origin: 'bot_work' },
+      { ...session('job-2', null), origin: 'bot_work' },
+    ]
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+      async (_caller, target) => (target === 'job-1' ? true : null),
+    )
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: () => 'Starter',
+      send,
+      handoffFollowUp,
+    } as unknown as SessionToolsDeps)
+
+    const followed = await t.call(caller, 'send_message', { id: 'job-1', text: 'Also check v2' })
+    expect(followed.isError).toBeUndefined()
+    expect(handoffFollowUp).toHaveBeenCalledWith('starter', 'job-1', 'Also check v2')
+    expect(send).not.toHaveBeenCalled()
+
+    // Not a job this session handed over: the ordinary path.
+    await t.call(caller, 'send_message', { id: 'job-2', text: 'Hello' })
+    expect(send).toHaveBeenCalledWith('job-2', 'Hello', expect.anything(), false)
+  })
+})
+
 function work(sessionId: string, running: Partial<RunningWork> = {}): RunningWork {
   return {
     sessionId,

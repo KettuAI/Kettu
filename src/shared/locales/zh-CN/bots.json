@@ -985,6 +985,7 @@
       "mention": "被提及",
       "handoff": "{{name}} 交来",
       "handoffAny": "别的 Bot 交来",
+      "handoffSession": "「{{title}}」交来",
       "routine": "定时任务",
       "routineNamed": "定时任务「{{name}}」"
     },
@@ -1028,7 +1029,9 @@
       "deliver": "交付",
       "waitingAnswer": "等你回答",
       "waitingFor": "等「{{title}}」做完",
-      "deliverTo": "结果回到「{{chat}}」"
+      "deliverTo": "结果回到「{{chat}}」",
+      "handBackTo": "交回 {{name}}",
+      "handBack": "交回交活的那段会话"
     },
     "pausedReply": "{{name}} 停着",
     "pausedReplied": "回了「{{reply}}」",

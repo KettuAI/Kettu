@@ -57,7 +57,13 @@ import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
 import { HandoffResultCard } from './handoff-cards'
-import { FromBotCard, FromSessionCard, KettuCard, ReportLine } from './session-origin'
+import {
+  FromBotCard,
+  FromSessionCard,
+  KettuCard,
+  KettuEventLine,
+  ReportLine,
+} from './session-origin'
 import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
@@ -105,6 +111,15 @@ export const UserEntry = memo(function UserEntry({
   }
   if (report) {
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
+  }
+  // Kettu's own nudge to the agent, such as a work session's request or a resume, is an event.
+  if (entry.from?.event) {
+    return (
+      <div className={cn('flex flex-col', animation)}>
+        <KettuEventLine from={entry.from} event={entry.from.event} />
+        {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
+      </div>
+    )
   }
   // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the user.
   const fallbackBot =

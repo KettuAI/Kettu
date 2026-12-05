@@ -704,6 +704,23 @@
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> denied <b>{{request}}</b>: {{reason}}"
   },
+  "kettuEvent": {
+    "workAsks": {
+      "permission": "asks to approve: {{label}}",
+      "permissionBare": "asks for approval",
+      "question": "asks: {{label}}",
+      "questionBare": "has a question",
+      "plan": "sent its plan for review",
+      "elicitation": "waits for an answer: {{label}}",
+      "elicitationBare": "waits for an answer",
+      "open": "Open {{title}}"
+    },
+    "resumed": {
+      "cut": "The computer was cut off; Kettu asked this work to continue from where it stopped",
+      "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
+      "released": "Started again; Kettu asked this work to continue from where it stopped"
+    }
+  },
   "sessionReport": {
     "agent": "The session",
     "finished": "{{agent}} finished",

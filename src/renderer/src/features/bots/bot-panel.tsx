@@ -860,6 +860,17 @@ function slotPlace(queued: readonly BotRequest[], request: BotRequest): number {
   return queued.filter((item) => !item.waitsFor).indexOf(request) + 1
 }
 
+/** Who handed a job over through the tools: the sending Bot, else the sending session's title. */
+function useHandoffSender(request: BotRequest): string | null {
+  const source = request.source
+  const fromBot = useSessionsStore((s) =>
+    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
+  )
+  const botName = useBotsStore((s) => (fromBot ? s.byId[fromBot]?.name : undefined))
+  if (source.kind !== 'handoff') return null
+  return botName ?? source.senderLabel ?? null
+}
+
 /** Where a task came from: a chat, a channel, another Bot, a Routine or a webhook. */
 function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
   const { t } = useTranslation('bots')
@@ -897,7 +908,11 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
           <BotAvatar avatar={otherBot.avatar} name={otherBot.name} botId={otherBot.id} size={14} />
         )}
         <span className="truncate">
-          {otherBot ? t('tasks.from.handoff', { name: otherBot.name }) : t('tasks.from.handoffAny')}
+          {otherBot
+            ? t('tasks.from.handoff', { name: otherBot.name })
+            : source.senderLabel
+              ? t('tasks.from.handoffSession', { title: source.senderLabel })
+              : t('tasks.from.handoffAny')}
         </span>
       </span>
     )
@@ -1476,6 +1491,9 @@ function TaskDetail({
     request.source.kind === 'main'
       ? t('tasks.detail.handedByYou', { time: clockTime(request.createdAt) })
       : t('tasks.detail.receivedAt', { time: clockTime(request.createdAt) })
+  // A job another session handed over answers that session, not one of the Bot's chats.
+  const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
+  const sender = useHandoffSender(request)
 
   const state =
     status === 'running' || status === 'received' ? (
@@ -1508,7 +1526,7 @@ function TaskDetail({
     {
       state: 'done',
       title: t('tasks.steps.received'),
-      detail: `${chat ? chatName(chat, t) : t(`sourceShort.${request.source.kind}`)} · ${clockTime(request.createdAt)}`,
+      detail: `${handedIn ? (sender ?? t('sourceShort.handoff')) : chat ? chatName(chat, t) : t(`sourceShort.${request.source.kind}`)} · ${clockTime(request.createdAt)}`,
     },
   ]
   const started = request.startedAt !== null
@@ -1548,7 +1566,11 @@ function TaskDetail({
             : (request.summary?.split('\n')[0] ?? '')
           : ended
             ? (request.error ?? '')
-            : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
+            : handedIn
+              ? sender
+                ? t('tasks.steps.handBackTo', { name: sender })
+                : t('tasks.steps.handBack')
+              : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
     })
 
   return (
