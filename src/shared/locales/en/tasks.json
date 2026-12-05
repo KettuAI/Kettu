@@ -125,7 +125,8 @@
   "asking": {
     "title": "{{agent}} in {{step}} is asking you",
     "body": "Its session waits for a permission or an answer.",
-    "open": "Open session"
+    "open": "Open session",
+    "clearAndResume": "Clear stale prompt & resume"
   },
   "blocked": {
     "title": "{{step}} can’t start",
@@ -146,7 +147,8 @@
     "picking": "It waits for the step before it to pick who does it.",
     "hostOffline": "Host “{{host}}” is offline. The step starts once it reconnects.",
     "hostUnknown": "Host “{{host}}” isn’t paired with this computer. Pair it or pin another host.",
-    "pin": "Pin someone else…"
+    "pin": "Switch agent / custom model…",
+    "runLocal": "Run locally instead"
   },
   "stuckTitle": "{{step}} is stuck",
   "stuck": {
@@ -156,7 +158,10 @@
     "picks_refused": "Three picks in a row didn’t hold.",
     "session_gone": "Its session was deleted.",
     "start_failed": "Its session couldn’t start.",
-    "merge_failed": "Merging the branches at the join failed."
+    "merge_failed": "Merging the branches at the join failed.",
+    "extendLimit": "Allow 1 more round",
+    "reopenRound": "Reopen round",
+    "switchModel": "Switch model…"
   },
   "merge": {
     "title": "The task’s branch didn’t merge at the end",
@@ -175,7 +180,9 @@
     "onlySteps": "This agent can’t run workflow steps.",
     "notYet": "Pinned, but {{agent}} can’t take the step yet.",
     "host": "Host",
-    "thisComputer": "This computer"
+    "thisComputer": "This computer",
+    "customModelPlaceholder": "Or enter custom model ID (e.g. relay/gpt-5.4)…",
+    "saveCustom": "Save to custom models"
   },
   "flow": {
     "auto": "Auto",

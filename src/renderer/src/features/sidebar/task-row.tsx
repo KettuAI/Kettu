@@ -63,6 +63,7 @@ import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { SessionCard } from './session-card'
+import { SessionRow } from './session-row'
 import { useSessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
@@ -477,7 +478,7 @@ function OriginRowItem({
   away: boolean
 }) {
   const { t } = useTranslation('tasks')
-  const { summary } = node
+  const { summary, children } = node
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'session' && s.main.sessionId === summary.id,
   )
@@ -503,7 +504,7 @@ function OriginRowItem({
         onOpen={open}
         base={base}
         indent={indent}
-        last={last}
+        last={last && children.length === 0}
         renderButton={({ onOpenMenu, onBeforeClick }) => (
           <button
             type="button"
@@ -536,6 +537,23 @@ function OriginRowItem({
           </button>
         )}
       />
+      {/* 修复 #4157：递归展示从 Started here 原对话派生出的嵌套子会话，避免侧栏不可见。 */}
+      {children.length > 0 && (
+        <ul className="flex flex-col" style={{ paddingLeft: NESTED_STEP }}>
+          <AnimatePresence initial={false}>
+            {children.map((child, i) => (
+              <SessionRow
+                key={child.summary.id}
+                node={child}
+                tabStopId={tabStopId}
+                onOpen={(session) => openSession(session.id, session.projectPath)}
+                indent={indent}
+                branch={i === children.length - 1 ? 'last' : 'middle'}
+              />
+            ))}
+          </AnimatePresence>
+        </ul>
+      )}
     </motion.li>
   )
 }

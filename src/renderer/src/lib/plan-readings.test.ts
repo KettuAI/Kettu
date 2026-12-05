@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { planReset, planResetShort } from '@renderer/features/sidebar/plan-usage'
 import {
   accountAgents,
   accountCardKey,
@@ -345,5 +346,19 @@ describe('plan-readings multi-host account identity and compact focus', () => {
     expect(remoteTightest?.account.hostId).toBe('host-studio')
     expect(remoteTightest?.account.hostScoped).toBe(true)
     expect(remoteTightest?.limit.usedPercent).toBe(82)
+  })
+
+  it('hides reset timestamps once the reset time has already passed', () => {
+    // 重置时间已过（含刚好到达重置时刻）时返回 null，避免误显示今天已过去的时刻。
+    expect(planReset(NOW, NOW)).toBeNull()
+    expect(planReset(NOW - 30 * 60_000, NOW)).toBeNull()
+    expect(planReset(NOW - 4 * HOUR, NOW)).toBeNull()
+    expect(planResetShort(NOW, NOW)).toBeNull()
+    expect(planResetShort(NOW - 30 * 60_000, NOW)).toBeNull()
+
+    // 未来的重置时间正常返回格式化文本。
+    expect(planReset(NOW + 2 * HOUR, NOW)).toBeTruthy()
+    expect(planReset(NOW + 48 * HOUR, NOW)).toBeTruthy()
+    expect(planResetShort(NOW + 2 * HOUR, NOW)).toBeTruthy()
   })
 })

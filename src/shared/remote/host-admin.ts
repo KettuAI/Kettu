@@ -139,8 +139,14 @@ export interface HostSettingsPart {
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']
   workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
-    /** Default agent strategy for unpinned workflow steps; absent from older hosts, which use auto. */
+    /** Workflow 功能总开关；旧版宿主缺省时默认开启。 */
+    enabled?: SettingsFile['workflow']['enabled']
+    /** Default agent strategy for unpinned workflow steps; absent from older hosts, which use session. */
     defaultStepAgent?: SettingsFile['workflow']['defaultStepAgent']
+    /** 各 Agent 自定义/中转模型 ID 列表；旧版宿主缺省时为空对象。 */
+    customModels?: SettingsFile['workflow']['customModels']
+    /** 自定义模型能力档位映射；旧版宿主缺省时为空对象。 */
+    customModelTiers?: SettingsFile['workflow']['customModelTiers']
   }
   startedSessions: SettingsFile['startedSessions']
   updates: SettingsFile['updates']

@@ -2472,6 +2472,17 @@ export interface HostContract {
   }
   // Lets a step that waits for the user go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
+  // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
+  'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
+  // 从失步/异常停止的轮次原地重开该步骤继续执行（兜底 KR-N4KHC3）。
+  'tasks.reopenRound': {
+    params: { taskId: string; roundId: string; note?: string }
+    result: TaskView
+  }
+  // 远端主机离线时将该步骤降级切回本机继续执行。
+  'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 退回达到上限后单次追加 +1 轮上限并继续推进。
+  'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -3922,6 +3933,10 @@ export const HOST_METHODS = [
   'tasks.review',
   'tasks.answer',
   'tasks.retry',
+  'tasks.clearAsking',
+  'tasks.reopenRound',
+  'tasks.runLocal',
+  'tasks.extendSendBackLimit',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',

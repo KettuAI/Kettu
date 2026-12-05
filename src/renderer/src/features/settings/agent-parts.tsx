@@ -1,7 +1,7 @@
 // What the Agent and Harness sections of Settings both draw: reading an agent's account and
 // usage, its plan meters, sign-in, task logs and the rows of its configuration.
 
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpRight01Icon,
   Cancel01Icon,
@@ -402,19 +402,49 @@ export function UsageGroup({
   const view = useLimitView()
   const now = useNow()
   const [act, busy, error] = useAction()
-  const refresh = useRefresh()
+  const [expiredRefreshing, setExpiredRefreshing] = useState(false)
+  const refresh = useRefresh({ busy: reading || expiredRefreshing })
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const readings = usePlanReadings()
   // The account's newest reading, which may be another host's.
   const limits = newestLimits(readings, status)
   const observed = Math.max(0, ...limits.map((l) => l.observedAt)) || null
+  const readable = limitsReadable(status)
+  // 识别重置时刻已过但仍停留在旧快照的窗口，停留页面或刚进入页面时立刻自动补刷。
+  const expiredKey = limits
+    .filter((l) => l.resetsAt !== null && l.resetsAt <= now && l.observedAt < l.resetsAt)
+    .map((l) => `${l.window}@${l.resetsAt}`)
+    .join(',')
+  const lastExpiredRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!expiredKey) {
+      lastExpiredRef.current = null
+      return
+    }
+    if (!readable || reading) return
+    const key = `${status.id}\n${expiredKey}`
+    if (lastExpiredRef.current === key) return
+    lastExpiredRef.current = key
+    let active = true
+    setExpiredRefreshing(true)
+    void request('agents.refreshLimits', { agentId: status.id })
+      .catch((e: unknown) => {
+        if (active) setRefreshError(errorMessage(e))
+      })
+      .finally(() => {
+        if (active) setExpiredRefreshing(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [expiredKey, readable, reading, request, status.id])
   const limitsReason = status.limitsReason
     ? t(`agents.usageReasons.${status.limitsReason}` as 'agents.usageReasons.vendor-disallows')
     : null
   // A read this page asked for, else the host's record of the last read, whoever asked for it.
   const readError = error ?? refreshError ?? status.limitsError ?? null
   const actions =
-    limits.length > 0 && limitsReadable(status) ? (
+    limits.length > 0 && readable ? (
       <>
         {observed && (
           <span className="k-muted">
@@ -436,22 +466,22 @@ export function UsageGroup({
     ) : null
 
   const limitRows = limits.map((limit) => {
-    const level = limitLevel(limit)
+    // 窗口重置时间已过时直接按已归零态渲染，并隐藏已过去的重置时刻，避免误示过期红条与旧时间。
+    const stale = limit.resetsAt !== null && limit.resetsAt <= now
+    const shownLimit = stale ? { ...limit, usedPercent: 0, state: 'ok' as const } : limit
+    const level = stale ? 'ok' : limitLevel(limit)
+    const resetText =
+      !stale && limit.resetsAt !== null ? (planReset(limit.resetsAt, now) ?? undefined) : undefined
     return (
       <RowFrame
         key={limit.window}
-        text={
-          <RowText
-            name={limitLabel(limit)}
-            description={limit.resetsAt ? planReset(limit.resetsAt, now) : undefined}
-          />
-        }
+        text={<RowText name={limitLabel(limit)} description={resetText} />}
       >
         <Meter
           long
-          value={limitPercent(limit, view) ?? 0}
+          value={limitPercent(shownLimit, view) ?? 0}
           level={level}
-          text={percent(limit, view)}
+          text={percent(shownLimit, view)}
           label={t(view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used', {
             limit: limitLabel(limit),
           })}

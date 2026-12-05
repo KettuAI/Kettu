@@ -2,7 +2,7 @@
 // who does it, its name and a line under it, each on up to two lines rather than cut off; what a
 // step does shows on hover. The suggestion card, a task's delivery and the publish card draw it.
 
-import { useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { SparklesIcon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -81,7 +81,7 @@ export interface WorkflowChartProps {
   chartRef?: Ref<HTMLDivElement>
 }
 
-export function WorkflowChart({
+export const WorkflowChart = memo(function WorkflowChart({
   workflow,
   agentId = null,
   agentName = '',
@@ -96,10 +96,19 @@ export function WorkflowChart({
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
-    setRoom(el.clientWidth)
-    const observer = new ResizeObserver(() => setRoom(el.clientWidth))
+    let raf = 0
+    const read = () => setRoom((prev) => (prev === el.clientWidth ? prev : el.clientWidth))
+    read()
+    // 使用 rAF 合并防抖，避免容器缩放时重复触发二分排版测量。
+    const observer = new ResizeObserver(() => {
+      if (raf) cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(read)
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
   }, [])
   // A step the user sees says so on its tile, so its send-back is not drawn as a loop.
   const drawn = useMemo(
@@ -193,7 +202,7 @@ export function WorkflowChart({
       )}
     </div>
   )
-}
+})
 
 /** The line under a step's name: what the user does there, a second agent, or its tools. */
 function stepLine(

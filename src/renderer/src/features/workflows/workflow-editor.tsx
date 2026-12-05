@@ -1117,7 +1117,7 @@ export default function WorkflowEditorPage({
       >
         {leftSheet}
       </ResizablePanel>
-      <ResizableHandle className="w-2 bg-transparent after:hidden" />
+      <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
       <ResizablePanel
         id="workflow-editor-props"
         defaultSize="384px"

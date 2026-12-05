@@ -115,13 +115,25 @@ function takes(option: ConfigOption, value: string | boolean): boolean {
   return isConfigValue(option, value)
 }
 
+/** 允许显式挑选的自定义/中转模型 ID 透传，避免被内置静态 choices 列表吞掉。 */
+function acceptsCustomModel(option: ConfigOption, value: string | boolean): boolean {
+  return (
+    option.category === 'model' &&
+    option.type === 'select' &&
+    typeof value === 'string' &&
+    value.trim().length > 0
+  )
+}
+
 /** The value the option holds for `value`: itself, or for a level the nearest lower one it offers. */
 function heldBy(
   option: ConfigOption,
   value: string | boolean | undefined,
+  allowCustomModel = false,
 ): string | boolean | null {
   if (value === undefined) return null
   if (takes(option, value)) return value
+  if (allowCustomModel && acceptsCustomModel(option, value)) return value
   return option.category === 'thought_level' && typeof value === 'string'
     ? carriedLevel(option, value)
     : null
@@ -164,7 +176,7 @@ export function startConfig(
   const start = startMode ? startModeOf(entry) : null
   const inherited = startMode ? inheritedMode : null
   const valueOf = (option: ConfigOption): string | boolean => {
-    const pick = heldBy(option, picks[option.id])
+    const pick = heldBy(option, picks[option.id], true)
     if (pick !== null) return pick
     if (inherited?.optionId === option.id) {
       const carried = heldBy(option, inherited.value)
@@ -213,7 +225,12 @@ export function preparedConfig(
 ): ConfigOption[] {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')
   const modelPick = model ? picks[model.id] : undefined
-  const pickedModel = model && modelPick !== undefined && takes(model, modelPick) ? modelPick : null
+  const pickedModel =
+    model &&
+    modelPick !== undefined &&
+    (takes(model, modelPick) || acceptsCustomModel(model, modelPick))
+      ? modelPick
+      : null
   const noLevel = typeof pickedModel === 'string' && modelHasNoLevels(noLevels, pickedModel)
   const hasLevel = config.some((o) => o.category === 'thought_level')
   const addedLevel =
@@ -226,7 +243,7 @@ export function preparedConfig(
       const pick = heldBy(base, picks[base.id])
       return [pick !== null ? { ...base, value: pick } : base]
     }
-    const pick = heldBy(option, picks[option.id])
+    const pick = heldBy(option, picks[option.id], true)
     return [pick !== null ? { ...option, value: pick } : option]
   })
   if (addedLevel) {

@@ -81,7 +81,7 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
       { kind: 'library', workflowId } satisfies WorkflowSelection,
     ]),
   ),
-  modelPolicy: 'auto',
+  modelPolicy: 'manual',
   permissionMode: null,
   stepPins: {},
   aiPrefs: { ...DEFAULT_AI_PREFS },
