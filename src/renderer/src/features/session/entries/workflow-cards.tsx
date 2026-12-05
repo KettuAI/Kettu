@@ -528,6 +528,9 @@ function NextLine({
       case 'retry':
         text = t(`workflow.check.next.${retry}`, { agent })
         break
+      case 'stop':
+        text = t('workflow.check.next.stop')
+        break
       case 'stuck':
         text = t('workflow.check.next.stuck')
         break

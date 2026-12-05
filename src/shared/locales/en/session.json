@@ -2057,6 +2057,7 @@
         "endDropped": "The task ends as dropped.",
         "retryReport": "{{agent}} fixes this and reports again.",
         "retryPick": "{{agent}} picks again.",
+        "stop": "This step is closed; stopped reporting.",
         "stuck": "Refused too often: the task waits for you.",
         "start_one": "{{steps}} starts next.",
         "start_other": "{{steps}} start next.",

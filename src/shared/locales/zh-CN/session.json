@@ -1960,6 +1960,7 @@
         "endDropped": "需求以放弃结束。",
         "retryReport": "{{agent}} 改好后会重新报告。",
         "retryPick": "{{agent}} 会重新选择。",
+        "stop": "该步骤已关闭，已停止重复上报。",
         "stuck": "被拒绝的次数太多：需求在等你。",
         "start_other": "接下来开始{{steps}}。",
         "wait_other": "{{steps}}在等其他分支。",

@@ -1651,7 +1651,11 @@
     },
     "workflow": {
       "group": "工作流",
-      "keywords": "工作流 建议 Auto 选人 步骤 需求 流程",
+      "keywords": "工作流 建议 Auto 选人 步骤 需求 流程 自定义模型",
+      "enabled": {
+        "name": "启用工作流功能",
+        "description": "在普通会话中开放工作流入口、工具与内置 kettu-workflows 技能。关闭后仍可查看历史任务，但不再向智能体暴露工作流。"
+      },
       "suggest": {
         "name": "智能体能建议工作流",
         "description": "在普通会话里，智能体觉得这件事需要工作流时会提出来，你确认后才开始。关掉后，智能体看不到这个功能。"
@@ -1663,15 +1667,31 @@
       "defaultStepAgent": {
         "name": "步骤默认智能体",
         "description": "作用于工作流中未显式固定节点的步骤。已固定智能体或角色的步骤仍优先按节点配置执行。",
-        "keywords": "工作流 步骤 默认 智能体 模型 自动挑选 Auto 跟随发起会话 固定指定 主会话 workflow step default agent model auto session pinned",
+        "keywords": "工作流 步骤 默认 智能体 模型 自动挑选 Auto 跟随发起会话 固定指定 主会话 自定义模型 workflow step default agent model auto session pinned",
         "auto": "自动挑选（Auto）",
         "autoHint": "按下方允许列表由智能体自动分配",
         "session": "跟随发起会话",
-        "sessionHint": "统一沿用主会话的智能体、模型与思考深度",
+        "sessionHint": "统一沿用发起会话的智能体、模型（含自定义模型）与思考深度",
         "pinned": "固定指定",
+        "customModelPlaceholder": "输入自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
+        "effortPlaceholder": "思考深度（可选，如 high）",
+        "applyCustom": "设为固定",
         "noStepAgents": "没有可用的智能体",
         "unavailableAgent": "{{agent}} 不可用，将回退到自动挑选",
         "unavailableModel": "{{agent}} 上没有 {{model}}，将回退到自动挑选"
+      },
+      "customModels": {
+        "name": "自定义 / 中转模型管理",
+        "description": "按智能体保存常用自定义模型 ID，全站模型选择器可直接点选，并可标注 Fast / Balanced / Strong 档位供 Auto 参考。",
+        "placeholder": "输入模型 ID（如 xingchiapi/gpt-6.1-sol）",
+        "add": "添加",
+        "empty": "尚未保存自定义模型。",
+        "remove": "移除",
+        "tier": {
+          "fast": "快速 Fast",
+          "balanced": "均衡 Balanced",
+          "strong": "强力 Strong"
+        }
       },
       "auto": {
         "group": "Auto 能选的智能体",

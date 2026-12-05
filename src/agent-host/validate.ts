@@ -4506,6 +4506,27 @@ export function createValidators(platform: Platform): Validators {
       const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
       return { taskId: taskId(o), stepId: stepId(o), ...(note === undefined ? {} : { note }) }
     },
+    'tasks.clearAsking': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), roundId: string(o, 'roundId', 64) }
+    },
+    'tasks.reopenRound': (params) => {
+      const o = fields(params)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        roundId: string(o, 'roundId', 64),
+        ...(note === undefined ? {} : { note }),
+      }
+    },
+    'tasks.runLocal': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o) }
+    },
+    'tasks.extendSendBackLimit': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o) }
+    },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
