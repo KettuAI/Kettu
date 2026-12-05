@@ -148,11 +148,14 @@ export class UsageManager {
    * Returns Kettu-recorded per-turn usage breakdowns for a session, keyed by `turnEntryId`.
    * Resolves to an empty map when the usage database is unavailable or fails.
    */
-  async sessionTurnUsage(sessionId: string): Promise<Record<string, TurnUsage>> {
+  async sessionTurnUsage(
+    sessionId: string,
+    turnEntryIds?: readonly string[],
+  ): Promise<Record<string, TurnUsage>> {
     const { store } = this.deps
     if (!store || this.unavailable) return {}
     try {
-      return await store.sessionTurnUsage(sessionId)
+      return await store.sessionTurnUsage(sessionId, turnEntryIds)
     } catch (error) {
       this.deps.log(
         'warn',

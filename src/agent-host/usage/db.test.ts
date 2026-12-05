@@ -3,9 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, UsageDb } from './db'
 import { priceFor, type UsageRow } from './model'
 import { keepsNewer } from './rows'
+import { UsageStore } from './store'
 
 const dirs: string[] = []
 
@@ -319,6 +321,155 @@ describe('UsageDb.sessionTurnUsage', () => {
       ])
     } finally {
       db.close()
+    }
+  })
+
+  it('pushes optional turnEntryIds filtering into SQL primary-key range lookup without false prefix matches or double counting', async () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    const at = Date.parse('2026-11-26T12:00:00.000Z')
+    try {
+      db.write([
+        {
+          key: 'ob:s1:e:4:claude-sonnet-4-6',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 'acp-1',
+          project: '/repo',
+          model: 'claude-sonnet-4-6',
+          at,
+          input: 1000,
+          output: 300,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        {
+          key: 'ob:s1:e:40:claude-sonnet-4-6',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 'acp-1',
+          project: '/repo',
+          model: 'claude-sonnet-4-6',
+          at: at + 1000,
+          input: 2000,
+          output: 500,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        // 含更长冒号后缀的 turnEntryId，用于验证不会误匹配 e:4。
+        {
+          key: 'ob:s1:e:4:sub:claude-sonnet-4-6',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 'acp-1',
+          project: '/repo',
+          model: 'claude-sonnet-4-6',
+          at: at + 2000,
+          input: 3000,
+          output: 600,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        // 含冒号模型名与空模型名边界测试。
+        {
+          key: 'ob:s1:e:9:ollama:llama3',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 'acp-1',
+          project: '/repo',
+          model: 'ollama:llama3',
+          at: at + 3000,
+          input: 400,
+          output: 100,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        {
+          key: 'ob:s1:e:10:',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 'acp-1',
+          project: '/repo',
+          model: '',
+          at: at + 4000,
+          input: 50,
+          output: 25,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+
+      // 传重复 ID 不得重复叠加 token，且只命中精准匹配的 turn。
+      const subset = db.sessionTurnUsage('s1', ['e:4', 'e:4', 'e:9', 'e:10'])
+      expect(Object.keys(subset).sort()).toEqual(['e:10', 'e:4', 'e:9'])
+      expect(subset['e:4']!.models[0]!.input).toBe(1000)
+      expect(subset['e:9']!.models[0]!.model).toBe('ollama:llama3')
+      expect(subset['e:10']!.models[0]!.model).toBe('')
+      expect(db.sessionTurnUsage('s1', [])).toEqual({})
+      expect(db.sessionTurnUsage('s1', ['not-exist'])).toEqual({})
+      expect(Object.keys(db.sessionTurnUsage('s1')).sort()).toEqual([
+        'e:10',
+        'e:4',
+        'e:40',
+        'e:4:sub',
+        'e:9',
+      ])
+    } finally {
+      db.close()
+    }
+
+    // 验证 SQL 查询计划走 WITHOUT ROWID 主键范围索引（SEARCH u USING PRIMARY KEY），不被 usage_by_agent 干扰。
+    const raw = new DatabaseSync(file)
+    try {
+      const plan = raw
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT u.key, u.model, u.input
+           FROM json_each(?) AS t
+           CROSS JOIN usage AS u
+           WHERE u.key >= ? || t.value || ':'
+             AND u.key < ? || t.value || ';'
+             AND +u.source = 'kettu'`,
+        )
+        .all('["e:4"]', 'ob:s1:', 'ob:s1:')
+        .map((row) => String(row.detail))
+      expect(plan.some((line) => line.includes('SEARCH u USING PRIMARY KEY'))).toBe(true)
+    } finally {
+      raw.close()
+    }
+
+    // 验证 UsageStore 经由 worker 协议端到端透传 turnEntryIds。
+    const store = new UsageStore({
+      file,
+      createWorker: (f) => inUsageWorker(f),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    try {
+      await store.ready
+      const viaStore = await store.sessionTurnUsage('s1', ['e:4', 'e:9'])
+      expect(Object.keys(viaStore).sort()).toEqual(['e:4', 'e:9'])
+      expect(viaStore['e:4']!.models[0]!.input).toBe(1000)
+      expect(await store.sessionTurnUsage('s1', [])).toEqual({})
+    } finally {
+      await store.close()
     }
   })
 })

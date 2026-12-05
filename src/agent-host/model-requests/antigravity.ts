@@ -18,7 +18,11 @@ import {
   type RequestTokens,
   type RequestTurn,
 } from '@shared/model-requests'
-import { agyFullTranscriptFile, agyTranscriptFile } from '../acp/agy-metrics'
+import {
+  agyFullTranscriptFile,
+  agyTranscriptFile,
+  readAgyGenPlaceholderMap,
+} from '../acp/agy-metrics'
 import {
   buildAgyPlaceholderModelMap,
   decodeAgyGenMetadata,
@@ -29,7 +33,7 @@ import {
   type AgyProtoGenMetadata,
   type AgyProtoRetryInfo,
 } from '../acp/agy-proto'
-import { withAgySqliteReadOnly } from '../acp/agy-sqlite'
+import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from '../acp/agy-sqlite'
 import {
   agyConversationDbFile,
   DEFAULT_AGY_APP_DATA_DIR,
@@ -500,6 +504,8 @@ async function enrichTurnsFromDb(
   if (byStep.size === 0) return
 
   try {
+    const dbStat = await statSqliteWithWal(dbFile).catch(() => null)
+    const statSig = dbStat ? sqliteWalStatSignature(dbStat) : null
     await withAgySqliteReadOnly(dbFile, (db) => {
       const stepIds = [...byStep.keys()]
       const placeholders = stepIds.map(() => '?').join(', ')
@@ -542,18 +548,8 @@ async function enrichTurnsFromDb(
       const ensureFullPlaceholderMap = (): Map<string, string> => {
         if (loadedFullPlaceholderMap) return placeholderMap
         loadedFullPlaceholderMap = true
-        try {
-          const allRows = db.prepare('SELECT data FROM gen_metadata').all() as { data?: unknown }[]
-          const decoded: AgyProtoGenMetadata[] = []
-          for (const gRow of allRows) {
-            if (!gRow.data) continue
-            const item = decodeAgyGenMetadata(gRow.data, { includeContext: false })
-            if (item) decoded.push(item)
-          }
-          placeholderMap = buildAgyPlaceholderModelMap(decoded)
-        } catch {
-          // Ignore legacy databases without a gen_metadata table.
-        }
+        // 复用按 dbFile 增量缓存的 gen_metadata 占位符映射，避免每次翻页全表扫描。
+        placeholderMap = readAgyGenPlaceholderMap(db, dbFile, statSig)
         return placeholderMap
       }
 
@@ -612,7 +608,40 @@ async function enrichTurnsFromDb(
   }
 }
 
-/** 扫描本地轨迹库累计全会话思考 token，补齐 Requests 顶部总览。 */
+interface ReasoningSumCacheEntry {
+  statSig: string
+  sessionId: string
+  /** 已固化计入 `total` 的连续安全水位线（最大 step.idx，空表时为 -1）。 */
+  lastStepIdx: number
+  /** `steps WHERE metadata IS NOT NULL` 在该水位线之前的总行数（<= lastStepIdx）。 */
+  settledRowCount: number
+  /** 已固化步骤累计的思考 token。 */
+  total: number
+  /** 已固化步骤中是否存在任意思考 token > 0。 */
+  found: boolean
+  /** 含尾部尚未定型步骤在内的最新一次完整结果，供同签名直接复用。 */
+  resultTotal: number
+  resultFound: boolean
+}
+
+const REASONING_SUM_CACHE_LIMIT = 64
+const reasoningSumCache = new Map<string, ReasoningSumCacheEntry>()
+
+function touchReasoningSumCache(
+  dbFile: string,
+  entry: ReasoningSumCacheEntry,
+): ReasoningSumCacheEntry {
+  reasoningSumCache.delete(dbFile)
+  reasoningSumCache.set(dbFile, entry)
+  while (reasoningSumCache.size > REASONING_SUM_CACHE_LIMIT) {
+    const oldest = reasoningSumCache.keys().next().value
+    if (oldest === undefined) break
+    reasoningSumCache.delete(oldest)
+  }
+  return entry
+}
+
+/** 扫描本地轨迹库累计全会话思考 token，补齐 Requests 顶部总览（支持按 dbFile 增量缓存）。 */
 async function sumReasoningFromDb(
   sessionId: string,
   baseHome: string,
@@ -621,25 +650,116 @@ async function sumReasoningFromDb(
   const dbFile = agyConversationDbFile(sessionId, baseHome, appDataDir)
   if (!dbFile) return null
   const normCid = sessionId.toLowerCase()
+  const dbStat = await statSqliteWithWal(dbFile).catch(() => null)
+  if (!dbStat) {
+    reasoningSumCache.delete(dbFile)
+    return null
+  }
+  const statSig = sqliteWalStatSignature(dbStat)
+  const cached = reasoningSumCache.get(dbFile)
+  if (cached && cached.sessionId === normCid && cached.statSig === statSig) {
+    touchReasoningSumCache(dbFile, cached)
+    return cached.resultFound ? cached.resultTotal : null
+  }
+
   try {
     return await withAgySqliteReadOnly(dbFile, (db) => {
-      const rows = db
-        .prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL')
-        .all() as { idx?: unknown; metadata?: unknown }[]
-      let total = 0
-      let found = false
+      const summary = db
+        .prepare('SELECT COUNT(*) AS cnt, MAX(idx) AS maxIdx FROM steps WHERE metadata IS NOT NULL')
+        .get() as { cnt?: unknown; maxIdx?: unknown } | undefined
+      const totalRowCount = Number.isFinite(Number(summary?.cnt))
+        ? Math.max(0, Math.trunc(Number(summary?.cnt)))
+        : 0
+      const maxIdx =
+        summary?.maxIdx === null || summary?.maxIdx === undefined
+          ? -1
+          : Number.isFinite(Number(summary.maxIdx))
+            ? Math.trunc(Number(summary.maxIdx))
+            : -1
+
+      const canIncremental =
+        cached !== undefined &&
+        cached.sessionId === normCid &&
+        maxIdx >= cached.lastStepIdx &&
+        totalRowCount >= cached.settledRowCount
+
+      let baseTotal = 0
+      let baseFound = false
+      let baseStepIdx = -1
+      let baseSettledCount = 0
+      let rows: { idx?: unknown; metadata?: unknown }[]
+
+      if (canIncremental) {
+        const deltaRows = db
+          .prepare(
+            'SELECT idx, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL ORDER BY idx ASC',
+          )
+          .all(cached.lastStepIdx) as { idx?: unknown; metadata?: unknown }[]
+        if (cached.settledRowCount + deltaRows.length === totalRowCount) {
+          baseTotal = cached.total
+          baseFound = cached.found
+          baseStepIdx = cached.lastStepIdx
+          baseSettledCount = cached.settledRowCount
+          rows = deltaRows
+        } else {
+          // 检测到表截断、删除或低 idx 后补 metadata，自动回退全量扫描。
+          rows = db
+            .prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC')
+            .all() as { idx?: unknown; metadata?: unknown }[]
+        }
+      } else {
+        rows = db
+          .prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC')
+          .all() as { idx?: unknown; metadata?: unknown }[]
+      }
+
+      let settledTotal = baseTotal
+      let settledFound = baseFound
+      let settledStepIdx = baseStepIdx
+      let settledCount = baseSettledCount
+      let resultTotal = baseTotal
+      let resultFound = baseFound
+      let hitUnsettled = false
+
       for (const row of rows) {
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
         if (!Number.isFinite(idx) || !row.metadata) continue
         const meta = decodeAgyStepMetadata(row.metadata, idx)
-        if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
-        const thinking = meta.modelUsage?.thinkingOutputTokens
-        if (typeof thinking === 'number' && thinking > 0) {
-          total += thinking
-          found = true
+        const belongsToSession = !meta.originCascadeId || meta.originCascadeId === normCid
+        const thinking = belongsToSession ? meta.modelUsage?.thinkingOutputTokens : null
+        const hasThinking = typeof thinking === 'number' && thinking > 0
+        if (hasThinking) {
+          resultTotal += thinking
+          resultFound = true
+        }
+        // 已写入 modelUsage 或完成时间戳的步骤视为已定型，可安全推进增量水位线。
+        const settled =
+          meta.modelUsage !== null ||
+          meta.finishedGeneratingAtMs !== null ||
+          meta.completedAtMs !== null
+        if (!hitUnsettled && settled) {
+          if (hasThinking) {
+            settledTotal += thinking
+            settledFound = true
+          }
+          settledStepIdx = Math.trunc(idx)
+          settledCount += 1
+        } else {
+          hitUnsettled = true
         }
       }
-      return found ? total : null
+
+      touchReasoningSumCache(dbFile, {
+        statSig,
+        sessionId: normCid,
+        lastStepIdx: settledStepIdx,
+        settledRowCount: settledCount,
+        total: settledTotal,
+        found: settledFound,
+        resultTotal,
+        resultFound,
+      })
+      return resultFound ? resultTotal : null
     })
   } catch {
     return null

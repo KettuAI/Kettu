@@ -639,4 +639,108 @@ describe('antigravityModelRequests', () => {
     expect(checkpoint?.params).toEqual([{ name: 'type', value: 'compaction' }])
     expect(reply?.model).toBe('claude-opus-5-5-high')
   })
+
+  it('sumReasoningFromDb 支持按 dbFile 增量累加思考 token，并在表截断重建时回退全量', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { utimes } = await import('node:fs/promises')
+    const home = await mkdtemp(path.join(os.tmpdir(), 'agy-req-reasoning-inc-'))
+    tempDirs.push(home)
+    const sessionId = '88888888-8888-8888-8888-888888888888'
+
+    const varint = (v: number): Buffer => {
+      let n = BigInt(v)
+      const out: number[] = []
+      do {
+        let b = Number(n & 0x7fn)
+        n >>= 7n
+        if (n > 0n) b |= 0x80
+        out.push(b)
+      } while (n > 0n)
+      return Buffer.from(out)
+    }
+    const fV = (f: number, v: number) => Buffer.concat([varint((f << 3) | 0), varint(v)])
+    const fB = (f: number, p: Buffer) => Buffer.concat([varint((f << 3) | 2), varint(p.length), p])
+    const fS = (f: number, s: string) => fB(f, Buffer.from(s, 'utf8'))
+    const stepMetaWithThinking = (stepIdx: number, thinking: number) =>
+      Buffer.concat([
+        fB(9, Buffer.concat([fV(2, 100), fV(3, thinking + 50), fV(5, 0), fV(9, thinking)])),
+        fB(20, Buffer.concat([fV(2, stepIdx), fS(4, sessionId)])),
+      ])
+
+    const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(convDir, { recursive: true })
+    const dbFile = path.join(convDir, `${sessionId}.db`)
+
+    const writeDb = (rows: Array<[number, number]>, clockSec: number) => {
+      const db = new DatabaseSync(dbFile)
+      try {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+        `)
+        db.exec('DELETE FROM steps;')
+        const ins = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+        for (const [idx, thinking] of rows) {
+          ins.run(idx, 15, 3, stepMetaWithThinking(idx, thinking))
+        }
+      } finally {
+        db.close()
+      }
+      return utimes(dbFile, clockSec, clockSec)
+    }
+
+    const transcriptPath = path.join(
+      home,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sessionId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    const writeTranscript = async (count: number, clockSec: number) => {
+      await makeTranscript(
+        home,
+        sessionId,
+        Array.from({ length: count }, (_, i) => ({
+          step_index: i + 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-11-25T10:00:01Z',
+          model: 'gemini-4-neon',
+          input_tokens: 100,
+          cache_read_tokens: 0,
+          output_tokens: 200,
+        })),
+      )
+      await utimes(transcriptPath, clockSec, clockSec)
+    }
+
+    await writeTranscript(1, 1_760_000_010)
+    await writeDb([[1, 120]], 1_760_000_010)
+
+    const reader = antigravityModelRequests({ home })
+    const s1 = await reader.summary(target(sessionId))
+    expect(s1?.tokens?.reasoning).toBe(120)
+
+    // 增量追加 step 2（+80）：应累加到 200。
+    await writeTranscript(2, 1_760_000_020)
+    const dbAppend = new DatabaseSync(dbFile)
+    try {
+      dbAppend
+        .prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+        .run(2, 15, 3, stepMetaWithThinking(2, 80))
+    } finally {
+      dbAppend.close()
+    }
+    await utimes(dbFile, 1_760_000_020, 1_760_000_020)
+    const s2 = await reader.summary(target(sessionId))
+    expect(s2?.tokens?.reasoning).toBe(200)
+
+    // 模拟数据库截断并重写（只剩 step 1 = 55）：必须回退全量扫描得到 55，而非沿用旧累计 200。
+    await writeTranscript(3, 1_760_000_030)
+    await writeDb([[1, 55]], 1_760_000_030)
+    const s3 = await reader.summary(target(sessionId))
+    expect(s3?.tokens?.reasoning).toBe(55)
+  })
 })

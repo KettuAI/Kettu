@@ -12,9 +12,31 @@ const SQLITE_MAGIC = 'SQLite format 3\0'
 const SQLITE_HEADER_BYTES = 100
 const SQLITE_MIN_BYTES = 4096
 const SQLITE_WAL_HEADER_BYTES = 32
-const BUSY_TIMEOUT_MS = 1000
+/** 主线程热路径默认锁等待上限（毫秒），避免同步 SQLite 长时间阻塞事件循环。 */
+export const DEFAULT_AGY_SQLITE_BUSY_TIMEOUT_MS = 50
+/** 主线程热路径默认忙锁额外重试次数，快速放弃并交由上层退避或后续事件重试。 */
+export const DEFAULT_AGY_SQLITE_RETRIES = 0
+/** 后台扫描路径（如用量日志读取）使用的锁等待与重试配置。 */
+export const BACKGROUND_AGY_SQLITE_OPTIONS: Readonly<AgySqliteReadOptions> = {
+  busyTimeoutMs: 150,
+  retries: 1,
+}
 const SQLITE_BUSY = 5
 const SQLITE_LOCKED = 6
+
+export interface AgySqliteReadOptions {
+  /** SQLite 构造器 `timeout` 与 `PRAGMA busy_timeout`（毫秒），默认 50。 */
+  busyTimeoutMs?: number
+  /** 遇到 SQLITE_BUSY / SQLITE_LOCKED 时的额外重试次数，默认 0。 */
+  retries?: number
+}
+
+let sqliteCtorPromise: Promise<typeof DatabaseSync> | null = null
+
+function loadSqliteCtor(): Promise<typeof DatabaseSync> {
+  sqliteCtorPromise ??= import('node:sqlite').then((mod) => mod.DatabaseSync)
+  return sqliteCtorPromise
+}
 
 /** 校验目标 SQLite 文件是否已完成初始化，避免在建表或回滚日志事务途中加锁冲突。 */
 export function isSqliteReadyForRead(dbPath: string): boolean {
@@ -85,26 +107,36 @@ function isBusyError(error: unknown): boolean {
 
 /**
  * 以只读短连接安全打开 SQLite 数据库并执行查询。
- * 打开前先经无锁头部检查；遇瞬时锁竞争时自动重试一次；未就绪或不存在时返回 null。
+ * 打开前先经无锁头部检查；热路径默认 `busyTimeoutMs = 50`、`retries = 0`，
+ * 后台扫描可显式传入更宽松的等待与重试参数；未就绪或不存在时返回 null。
  */
 export async function withAgySqliteReadOnly<T>(
   dbPath: string,
   query: (db: DatabaseSync) => T,
+  options: AgySqliteReadOptions = {},
 ): Promise<T | null> {
   if (!isSqliteReadyForRead(dbPath)) return null
-  const { DatabaseSync: Ctor } = await import('node:sqlite')
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const busyTimeoutMs =
+    typeof options.busyTimeoutMs === 'number' && Number.isFinite(options.busyTimeoutMs)
+      ? Math.max(0, Math.trunc(options.busyTimeoutMs))
+      : DEFAULT_AGY_SQLITE_BUSY_TIMEOUT_MS
+  const retries =
+    typeof options.retries === 'number' && Number.isFinite(options.retries)
+      ? Math.max(0, Math.trunc(options.retries))
+      : DEFAULT_AGY_SQLITE_RETRIES
+  const Ctor = await loadSqliteCtor()
+  for (let attempt = 0; attempt <= retries; attempt++) {
     let db: DatabaseSync | null = null
     try {
-      db = new Ctor(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS })
+      db = new Ctor(dbPath, { readOnly: true, timeout: busyTimeoutMs })
       try {
-        db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`)
+        db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`)
       } catch {
         // 忽略在受限环境下的 PRAGMA 失败，仍由构造器 timeout 兜底。
       }
       return query(db)
     } catch (error) {
-      if (attempt === 0 && isBusyError(error)) continue
+      if (attempt < retries && isBusyError(error)) continue
       throw error
     } finally {
       if (db) {
@@ -117,6 +149,11 @@ export async function withAgySqliteReadOnly<T>(
     }
   }
   return null
+}
+
+/** 将 `SqliteWalStat` 编码为紧凑字符串签名，供各类按文件缓存键复用。 */
+export function sqliteWalStatSignature(info: SqliteWalStat): string {
+  return `${info.size}:${info.mtimeNs.toString()}`
 }
 
 export interface SqliteWalStat {

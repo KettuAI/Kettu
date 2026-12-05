@@ -27,6 +27,17 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.trunc(value)))
 }
 
+/** 规范化分页参数，确保相同语义的请求生成一致的缓存键。 */
+export function normalizeBranchGraphOptions(options: BranchGraphOptions = {}): {
+  limit: number
+  skip: number
+} {
+  return {
+    limit: clampInt(options.limit ?? GIT_GRAPH_DEFAULT_LIMIT, 1, GIT_GRAPH_MAX_LIMIT),
+    skip: clampInt(options.skip ?? 0, 0, GIT_GRAPH_MAX_SKIP),
+  }
+}
+
 /**
  * Reads one page of commits across local branches, remote-tracking branches, tags, and HEAD in
  * topological order, along with each commit's refs and whether older commits remain.
@@ -36,8 +47,7 @@ export async function readBranchGraph(
   root: string,
   options: BranchGraphOptions = {},
 ): Promise<BranchGraphPage> {
-  const limit = clampInt(options.limit ?? GIT_GRAPH_DEFAULT_LIMIT, 1, GIT_GRAPH_MAX_LIMIT)
-  const skip = clampInt(options.skip ?? 0, 0, GIT_GRAPH_MAX_SKIP)
+  const { limit, skip } = normalizeBranchGraphOptions(options)
 
   const [headRev, symbolicHead, rawRefs] = await Promise.all([
     git(exec, root, ['rev-parse', '--verify', '--quiet', 'HEAD']),

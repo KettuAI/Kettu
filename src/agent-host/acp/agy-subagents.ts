@@ -13,7 +13,7 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { SessionTarget } from '../connection'
 import { addEntry, toLf, type MapperOutput, type SubagentState } from '../session-updates'
 import { compareVersions } from '../versions'
-import { withAgySqliteReadOnly } from './agy-sqlite'
+import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
 import { DEFAULT_AGY_APP_DATA_DIR, isSafeAgyAppDataDir } from './agy-store'
 
 export const AGY_SUBAGENTS_VERSION = '1.5.15'
@@ -62,9 +62,45 @@ const SELF = 'self'
 /** How soon the store is read after such a call, and how often while the work runs. */
 export const FIRST_READ_MS = 300
 export const READ_MS = 1_000
+/** 连续无子代理状态变化时的轮询退避阶梯（毫秒）：1s -> 2s -> 4s -> 6s。 */
+export const IDLE_BACKOFF_MS = [1_000, 2_000, 4_000, 6_000] as const
+/** 遭遇 SQLITE_BUSY 或读取异常时的轮询退避阶梯（毫秒，上限 8s）：1s -> 2s -> 4s -> 8s。 */
+export const ERROR_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000] as const
 /** How far below a session a replay looks for children of children. */
 const REPLAY_DEPTH = 4
 const DESCRIPTION_LIMIT = 200
+const STORE_CACHE_FILE_LIMIT = 32
+const STORE_CACHE_PARENTS_LIMIT = 32
+
+interface ChildrenFileCacheEntry {
+  statSig: string
+  /** 规范化（去重排序）后的 parentIds 键 -> 上次查询结果。 */
+  byParents: Map<string, AgyChild[]>
+}
+
+const childrenFileCache = new Map<string, ChildrenFileCacheEntry>()
+
+function touchChildrenFileCache(
+  file: string,
+  entry: ChildrenFileCacheEntry,
+): ChildrenFileCacheEntry {
+  childrenFileCache.delete(file)
+  childrenFileCache.set(file, entry)
+  while (childrenFileCache.size > STORE_CACHE_FILE_LIMIT) {
+    const oldest = childrenFileCache.keys().next().value
+    if (oldest === undefined) break
+    childrenFileCache.delete(oldest)
+  }
+  return entry
+}
+
+function parentIdsCacheKey(parentIds: readonly string[]): string {
+  return [...new Set(parentIds)].sort().join('\0')
+}
+
+function cloneChildren(rows: readonly AgyChild[]): AgyChild[] {
+  return rows.map((row) => ({ ...row }))
+}
 
 /** agy's conversation store, under the home folder (1.5.15). */
 export function agyStoreFile(home = os.homedir(), appDataDir = DEFAULT_AGY_APP_DATA_DIR): string {
@@ -76,6 +112,22 @@ async function readChildrenFromFile(
   file: string,
   parentIds: readonly string[],
 ): Promise<AgyChild[]> {
+  const statInfo = await statSqliteWithWal(file).catch(() => null)
+  if (!statInfo) {
+    childrenFileCache.delete(file)
+    return []
+  }
+  const statSig = sqliteWalStatSignature(statInfo)
+  const parentsKey = parentIdsCacheKey(parentIds)
+  let entry = childrenFileCache.get(file)
+  if (entry && entry.statSig === statSig) {
+    touchChildrenFileCache(file, entry)
+    const cached = entry.byParents.get(parentsKey)
+    if (cached) return cloneChildren(cached)
+  } else {
+    entry = undefined
+  }
+
   const result = await withAgySqliteReadOnly(file, (db) => {
     const placeholders = parentIds.map(() => '?').join(', ')
     const rows = db
@@ -132,7 +184,16 @@ async function readChildrenFromFile(
 
     return [...byId.values()]
   })
-  return result ?? []
+  if (result === null) return []
+  const targetEntry = entry ?? touchChildrenFileCache(file, { statSig, byParents: new Map() })
+  targetEntry.byParents.delete(parentsKey)
+  targetEntry.byParents.set(parentsKey, cloneChildren(result))
+  while (targetEntry.byParents.size > STORE_CACHE_PARENTS_LIMIT) {
+    const oldest = targetEntry.byParents.keys().next().value
+    if (oldest === undefined) break
+    targetEntry.byParents.delete(oldest)
+  }
+  return result
 }
 
 /**
@@ -239,9 +300,16 @@ export class AgySubagents {
   /** Sessions whose running turn called one of the tools that start or message sub-agents. */
   private readonly watching = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | null = null
+  private timerDueAt = 0
   private reading = false
   private failed = false
   private stopped = false
+  /** 连续无任何子代理状态变化的轮询次数，驱动 1s -> 2s -> 4s -> 6s 退避。 */
+  private idleStreak = 0
+  /** 连续读取异常（含 SQLITE_BUSY）次数，驱动 1s -> 2s -> 4s -> 8s 退避。 */
+  private errorStreak = 0
+  /** 在途读取期间收到 noted / turnEnded / restarted 快速探测信号时置位。 */
+  private fastProbeRequested = false
 
   constructor(
     private readonly store: AgyStore,
@@ -259,7 +327,7 @@ export class AgySubagents {
     if (name === 'invoke_subagent') this.noteStart(sessionId, update)
     if (replaying || !this.host.prompting(sessionId)) return
     this.watching.add(sessionId)
-    this.schedule(FIRST_READ_MS)
+    this.requestFastProbe()
   }
 
   private noteStart(sessionId: string, update: acp.ToolCallUpdate): void {
@@ -282,7 +350,7 @@ export class AgySubagents {
 
   /** The session's turn ended: the store is read once more for what it started late. */
   turnEnded(sessionId: string): void {
-    if (this.watching.has(sessionId)) this.schedule(FIRST_READ_MS)
+    if (this.watching.has(sessionId) || this.running(sessionId)) this.requestFastProbe()
   }
 
   /** Whether a sub-agent under the session runs. */
@@ -310,6 +378,11 @@ export class AgySubagents {
   /** The session's process started again: the sub-agents below it are opened again as they run. */
   restarted(sessionId: string): void {
     for (const [id, known] of this.known) if (this.rootOf(id) === sessionId) known.loaded = false
+    this.idleStreak = 0
+    this.errorStreak = 0
+    if (this.watching.has(sessionId) || this.running(sessionId) || this.parents().length > 0) {
+      this.requestFastProbe()
+    }
   }
 
   /** Forgets a session and what is below it, as it closes or before it is replayed again. */
@@ -325,6 +398,7 @@ export class AgySubagents {
     this.stopped = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.timerDueAt = 0
   }
 
   private rootOf(sessionId: string): string {
@@ -333,10 +407,29 @@ export class AgySubagents {
     return id
   }
 
-  private schedule(ms: number): void {
-    if (this.stopped || this.timer) return
+  /** 重置退避并立刻安排（或提前重排）一次快速探测。 */
+  private requestFastProbe(): void {
+    this.idleStreak = 0
+    this.errorStreak = 0
+    if (this.reading) {
+      this.fastProbeRequested = true
+      return
+    }
+    this.schedule(FIRST_READ_MS, true)
+  }
+
+  private schedule(ms: number, urgent = false): void {
+    if (this.stopped) return
+    const dueAt = Date.now() + ms
+    if (this.timer) {
+      if (!urgent || this.timerDueAt <= dueAt) return
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    this.timerDueAt = dueAt
     this.timer = setTimeout(() => {
       this.timer = null
+      this.timerDueAt = 0
       void this.tick()
     }, ms)
     this.timer.unref?.()
@@ -357,32 +450,54 @@ export class AgySubagents {
   private async tick(): Promise<void> {
     if (this.stopped) return
     if (this.reading) {
-      this.schedule(READ_MS)
+      this.schedule(IDLE_BACKOFF_MS[0])
       return
     }
     const parents = this.parents()
     if (parents.length === 0) {
       this.watching.clear()
+      this.idleStreak = 0
+      this.errorStreak = 0
       return
     }
     // A turn that ended before this read started everything it started by now.
     const ended = [...this.watching].filter((id) => !this.host.prompting(id))
     this.reading = true
+    let nextDelay: number | undefined
     try {
       const rows = await this.read(parents)
-      if (rows !== null) {
+      if (rows === null) {
+        // 遇到 SQLITE_BUSY 或其他读取异常时指数退避（上限 8s）。
+        this.errorStreak += 1
+        this.idleStreak = 0
+        nextDelay = ERROR_BACKOFF_MS[Math.min(this.errorStreak - 1, ERROR_BACKOFF_MS.length - 1)]!
+      } else {
+        this.errorStreak = 0
+        let changed = false
+        let hasInitializing = false
         const seen = new Set(rows.map((row) => row.id))
         // 优先处理运行中的子代理，避免本轮刚记录的 invoke_subagent 调用被历史已结束记录误匹配。
         const ordered = [
           ...rows.filter((row) => !row.killed && RUNNING.has(row.status)),
           ...rows.filter((row) => row.killed || !RUNNING.has(row.status)),
         ]
-        for (const row of ordered) await this.see(row, false)
+        for (const row of ordered) {
+          if (
+            !this.known.has(row.id) &&
+            !row.killed &&
+            !RUNNING.has(row.status) &&
+            row.status !== IDLE
+          ) {
+            hasInitializing = true
+          }
+          if (await this.see(row, false)) changed = true
+        }
         // 若某个先前运行中的子智能体记录已从存储中消失，及时结束其运行态以免永久阻塞模式切换。
         const queried = new Set(parents)
         for (const [id, known] of this.known) {
           if (!known.running || !queried.has(known.parentId) || seen.has(id)) continue
           known.running = false
+          changed = true
           this.host.target(known.parentId)?.apply(
             subagent(id, {
               state: { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null },
@@ -392,12 +507,32 @@ export class AgySubagents {
           this.host.childEnded?.(known.parentId, id)
           if (!this.running(root)) this.host.settled(root)
         }
+
+        if (changed || hasInitializing) {
+          // 观测到任何子代理状态变化（或尚在初始化的新记录）时立刻恢复最快 1s 探测，
+          // 若后续持续无变化则自然推进到 2s -> 4s -> 6s。
+          nextDelay = IDLE_BACKOFF_MS[0]
+          this.idleStreak = 1
+        } else {
+          nextDelay = IDLE_BACKOFF_MS[Math.min(this.idleStreak, IDLE_BACKOFF_MS.length - 1)]!
+          this.idleStreak = Math.min(this.idleStreak + 1, IDLE_BACKOFF_MS.length - 1)
+        }
       }
     } finally {
       this.reading = false
     }
     for (const id of ended) if (!this.host.prompting(id)) this.watching.delete(id)
-    if (this.parents().length > 0) this.schedule(READ_MS)
+    const fastProbe = this.fastProbeRequested
+    this.fastProbeRequested = false
+    if (this.parents().length > 0) {
+      if (fastProbe) {
+        this.idleStreak = 0
+        this.errorStreak = 0
+        this.schedule(FIRST_READ_MS, true)
+      } else {
+        this.schedule(nextDelay ?? IDLE_BACKOFF_MS[0])
+      }
+    }
   }
 
   private async read(parents: readonly string[]): Promise<AgyChild[] | null> {
@@ -406,7 +541,7 @@ export class AgySubagents {
       this.failed = false
       return rows
     } catch (error) {
-      // Logged once while it keeps failing, since it is read again every second.
+      // Logged once while it keeps failing, since it is read again repeatedly.
       if (!this.failed) {
         this.host.log('warn', `Could not read agy's sub-agents: ${(error as Error).message}`)
       }
@@ -423,14 +558,14 @@ export class AgySubagents {
     return call
   }
 
-  /** Shows a child the store has, or the change of its run since it was shown. */
-  private async see(row: AgyChild, replay: boolean): Promise<void> {
+  /** Shows a child the store has, or the change of its run since it was shown. Returns whether state changed. */
+  private async see(row: AgyChild, replay: boolean): Promise<boolean> {
     const running = !row.killed && RUNNING.has(row.status)
     const known = this.known.get(row.id)
     if (known) {
       // 已跟踪的子智能体只要不再处于运行态（无论是 IDLE、killed 还是其他非空终态），都应解除运行标记。
-      if (!running && row.status === '' && !row.killed) return
-      if (known.running === running || replay) return
+      if (!running && row.status === '' && !row.killed) return false
+      if (known.running === running || replay) return false
       known.running = running
       if (running) {
         // 历史子代理被父会话重新唤醒前，先通知宿主按需从磁盘恢复到活跃内存，避免增量消息覆盖历史。
@@ -447,18 +582,18 @@ export class AgySubagents {
         this.host.childEnded?.(known.parentId, row.id)
         if (!this.running(this.rootOf(row.id))) this.host.settled(this.rootOf(row.id))
       }
-      return
+      return true
     }
     // A child agy has not given a status yet is read again.
-    if (!running && row.status !== IDLE) return
+    if (!running && row.status !== IDLE) return false
     const parent = this.host.target(row.parentId)
-    if (!parent) return
+    if (!parent) return false
     const runs = running && !replay
     const stored = this.host.hasStored?.(row.id, row.parentId) === true
     // 非全量回放场景下，已结束且宿主已登记的历史子代理直接跳过，既不拉进活跃内存，也不向父 agy 发 session/load。
     if (!runs && !replay && stored) {
       this.known.set(row.id, { parentId: row.parentId, running: false, loaded: false })
-      return
+      return false
     }
     if (runs && stored) {
       // 已落盘卸载的历史子代理以运行态重新出现时，先恢复既有历史线程再继续流式追加。
@@ -480,17 +615,18 @@ export class AgySubagents {
       }),
     )
     const child = this.host.target(row.id)
-    if (!child) return
+    if (!child) return true
     // A child whose thread Kettu kept, as after its parent was let go, is not replayed into it.
     const kept = child.context().thread.order.length > 0
     // 仅对运行中的子代理，或本轮刚发起但 300ms 轮询前已极速完结的全新子代理发 session/load；
     // 其余历史已完成子代理（含 replay 全量恢复）绝不灌入父 agy 进程，改为用户点开时按需独立懒加载。
     const shouldLoad = runs || (!replay && call !== null && !kept && !stored)
-    if (!shouldLoad) return
+    if (!shouldLoad) return true
     if (call?.prompt && !kept) {
       child.apply(instruction(child, call.toolCallId, row.parentId, call.prompt))
     }
     await this.open(row, shown, kept)
+    return true
   }
 
   private async open(row: AgyChild, known: Known, quiet: boolean): Promise<void> {
