@@ -69,6 +69,7 @@ import {
   type ProcessId,
 } from '../process-tree'
 import { withHome } from '../shell-env'
+import { isAgyTokenRefreshFailure } from '../antigravity-token'
 import { t } from '../i18n'
 import {
   AgySuggestionStripper,
@@ -253,6 +254,16 @@ function glmMissingKeyText(error: RequestError): string | null {
   const details = (error.data as { details?: unknown } | null)?.details
   if (typeof details === 'string' && GLM_MISSING_KEY.test(details)) return details
   if (GLM_MISSING_KEY.test(error.message)) return error.message
+  return null
+}
+
+/** Extracts an Antigravity OAuth refresh-token rejection message from a JSON-RPC error. */
+function agyRefreshFailureText(error: RequestError): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  if (typeof details === 'string' && isAgyTokenRefreshFailure(details)) return details
+  const routed = routerText(error)
+  if (isAgyTokenRefreshFailure(routed)) return routed
+  if (isAgyTokenRefreshFailure(error.message)) return error.message
   return null
 }
 
@@ -1579,6 +1590,20 @@ export class AcpConnection implements AgentConnection {
           movedTo: moved.to,
           refusal: error.message,
         })
+      }
+      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'antigravity') {
+        const refreshError = agyRefreshFailureText(error)
+        if (refreshError !== null) {
+          return new AgentRequestError(
+            'auth_required',
+            t('agent.antigravityTokenRefreshFailed', {
+              agent: this.hooks.name ?? 'Google Antigravity',
+              detail: refreshError.slice(0, 180),
+            }),
+            error.code,
+            error.data,
+          )
+        }
       }
       if (error.code === AUTH_REQUIRED) {
         return new AgentRequestError('auth_required', error.message, error.code, error.data)

@@ -13,9 +13,30 @@ import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import type { AgyFolderProbe, AgyKeychainProbe } from '@shared/agent-host'
+import {
+  decodeAgyStoredToken,
+  normalizeImportedAgyToken,
+  parseImportedAgyTokenFile,
+  unwrapKeyringEncoding,
+  type AgyTokenFileFormat,
+  type DecodedAgyToken,
+  type ParsedAgyTokenCandidate,
+  type ParsedAgyTokenFile,
+} from '@shared/antigravity-token-parse'
 import type { Platform } from '@shared/platform'
 import type { Env } from './find-command'
 import { versionAtLeast } from './versions'
+
+export {
+  decodeAgyStoredToken,
+  normalizeImportedAgyToken,
+  parseImportedAgyTokenFile,
+  unwrapKeyringEncoding,
+  type AgyTokenFileFormat,
+  type DecodedAgyToken,
+  type ParsedAgyTokenCandidate,
+  type ParsedAgyTokenFile,
+}
 
 /** Environment variable that forces `agy` (>= 1.5.16) to store OAuth tokens in a local file. */
 export const AGY_FILE_TOKEN_ENV = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'
@@ -63,19 +84,6 @@ export const AGY_CONFLICTING_ENV_KEYS: readonly string[] = [
   'AGY_ACP_FORCE_FILE_STORAGE',
 ]
 
-export interface DecodedAgyToken {
-  email: string | null
-  hasRefreshToken: boolean
-  hasAccessToken: boolean
-  accessToken: string | null
-  refreshToken: string | null
-  expiryMs: number | null
-  expired: boolean
-  authMethod: string | null
-  usable: boolean
-  rawObject: Record<string, unknown>
-}
-
 export interface AgyTokenSummary {
   exists: boolean
   usable: boolean
@@ -96,12 +104,6 @@ export interface AgyObservedIdentity extends AgyLogIdentity {
 
 function pathMod(platform: Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
 }
 
 function cleanEmail(value: unknown): string | null {
@@ -173,76 +175,16 @@ export function stripAgyFileTokenEnv(env: Env, platform: Platform): Env {
   return out
 }
 
-/** Unwraps go-keyring prefixes (`go-keyring-base64:` / `go-keyring-encoded:`) into UTF-8 text. */
-export function unwrapKeyringEncoding(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.startsWith('go-keyring-base64:')) {
-    return Buffer.from(trimmed.slice('go-keyring-base64:'.length), 'base64').toString('utf8')
-  }
-  if (trimmed.startsWith('go-keyring-encoded:')) {
-    return Buffer.from(trimmed.slice('go-keyring-encoded:'.length), 'hex').toString('utf8')
-  }
-  return trimmed
-}
+/**
+ * Pattern matching Google OAuth token-refresh rejections emitted by `agy` (for example when an
+ * imported third-party `refresh_token` was issued by a different OAuth Client ID or revoked).
+ */
+const AGY_TOKEN_REFRESH_FAILURE_RE =
+  /\b(?:unauthorized_client|invalid_client|deleted_client|invalid_grant)\b|oauth2:\s*(?:cannot fetch token|token expired and refresh token is not set|failed to refresh)/i
 
-function emailFromJwt(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const parts = raw.split('.')
-  if (parts.length !== 3 || !parts[1]) return null
-  try {
-    const json = Buffer.from(parts[1], 'base64url').toString('utf8')
-    const payload = asRecord(JSON.parse(json))
-    return payload ? cleanEmail(payload.email) : null
-  } catch {
-    return null
-  }
-}
-
-/** Parses an `antigravity-oauth-token` JSON payload (raw or keyring-encoded). */
-export function decodeAgyStoredToken(raw: string, now = Date.now()): DecodedAgyToken | null {
-  const text = unwrapKeyringEncoding(raw)
-  if (!text) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return null
-  }
-  const obj = asRecord(parsed)
-  if (!obj) return null
-  const token = asRecord(obj.token)
-  if (!token) return null
-  const refreshToken =
-    typeof token.refresh_token === 'string' && token.refresh_token.trim() !== ''
-      ? token.refresh_token.trim()
-      : null
-  const accessToken =
-    typeof token.access_token === 'string' && token.access_token.trim() !== ''
-      ? token.access_token.trim()
-      : null
-  if (!refreshToken && !accessToken) return null
-  const rawExpiry = typeof token.expiry === 'string' ? Date.parse(token.expiry) : Number.NaN
-  // Go zero time ("0001-01-01T00:00:00Z") is negative in Unix ms and means "no expiry set".
-  const expiryMs = Number.isFinite(rawExpiry) && rawExpiry > 0 ? rawExpiry : null
-  const expired = expiryMs !== null && now >= expiryMs
-  const email =
-    cleanEmail(obj.id_token_email) ?? emailFromJwt(obj.id_token) ?? emailFromJwt(token.id_token)
-  const authMethod =
-    typeof obj.auth_method === 'string' && obj.auth_method.trim() !== ''
-      ? obj.auth_method.trim()
-      : null
-  return {
-    email,
-    hasRefreshToken: refreshToken !== null,
-    hasAccessToken: accessToken !== null,
-    accessToken,
-    refreshToken,
-    expiryMs,
-    expired,
-    authMethod,
-    usable: refreshToken !== null || (accessToken !== null && !expired),
-    rawObject: obj,
-  }
+/** Whether a CLI or ACP error string indicates Google rejected refreshing the stored OAuth token. */
+export function isAgyTokenRefreshFailure(text: string): boolean {
+  return AGY_TOKEN_REFRESH_FAILURE_RE.test(text)
 }
 
 async function readSmallText(
@@ -280,56 +222,6 @@ export async function readAgyTokenSummary(
   }
 }
 
-/**
- * Normalizes an imported token payload (either `agy`'s own `antigravity-oauth-token` JSON or a
- * legacy `{ type: "oauth", refresh, access?, expires?, accountId? }` record) into the exact JSON
- * structure `agy` reads from `antigravity-oauth-token`.
- */
-export function normalizeImportedAgyToken(
-  raw: string,
-  now = Date.now(),
-): {
-  json: string
-  email: string | null
-} | null {
-  const direct = decodeAgyStoredToken(raw, now)
-  if (direct && direct.usable) {
-    return { json: JSON.stringify(direct.rawObject), email: direct.email }
-  }
-  const text = unwrapKeyringEncoding(raw)
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return null
-  }
-  const obj = asRecord(parsed)
-  if (!obj) return null
-  // Support legacy OAuth export objects: { type: "oauth", refresh: "<token>|<project>", ... }.
-  if (obj.type === 'oauth' && typeof obj.refresh === 'string') {
-    const refresh = obj.refresh.split('|')[0]?.trim() ?? ''
-    if (!refresh) return null
-    const access = typeof obj.access === 'string' ? obj.access.trim() : ''
-    const rawExpires = Number(obj.expires)
-    const expires = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : 0
-    const meta = asRecord(obj.metadata)
-    const email = cleanEmail(obj.accountId) ?? cleanEmail(meta?.email)
-    const normalized: Record<string, unknown> = {
-      token: {
-        access_token: access,
-        token_type: 'Bearer',
-        refresh_token: refresh,
-        // Epoch 0 tells `agy` the access token is expired and must be refreshed via refresh_token.
-        expiry: new Date(expires).toISOString(),
-      },
-      auth_method: 'consumer',
-      ...(email ? { id_token_email: email } : {}),
-    }
-    return { json: JSON.stringify(normalized), email }
-  }
-  return null
-}
-
 /** Atomically writes a serialized token payload to `<targetHome>/.gemini/antigravity-cli/antigravity-oauth-token` with mode 0600. */
 export async function writeAgyTokenFile(
   targetHome: string,
@@ -353,12 +245,35 @@ export async function writeAgyTokenFile(
 export async function importAgyTokenText(
   targetHome: string,
   rawText: string,
-  options: { platform?: Platform; now?: number } = {},
+  options: { platform?: Platform; now?: number; accountIndex?: number } = {},
 ): Promise<{ email: string | null }> {
-  const normalized = normalizeImportedAgyToken(rawText, options.now)
+  const now = options.now ?? Date.now()
+  const parsed = parseImportedAgyTokenFile(rawText, now)
+  if (!parsed.ok) {
+    throw new Error(
+      'Invalid Antigravity token file. Provide an antigravity-oauth-token, legacy OAuth, or Antigravity Tools export JSON containing a valid refresh or access token.',
+    )
+  }
+  if (options.accountIndex === undefined && parsed.accounts.length > 1) {
+    const emails = parsed.accounts
+      .filter((entry) => entry.usable && entry.email)
+      .map((entry) => entry.email!)
+      .slice(0, 3)
+    const preview =
+      emails.length > 0
+        ? ` (${emails.join(', ')}${parsed.usableCount > emails.length ? ', …' : ''})`
+        : ''
+    throw new Error(
+      `Multiple Antigravity accounts found (${parsed.accounts.length}${preview}). Select a single account to import.`,
+    )
+  }
+  const normalized = normalizeImportedAgyToken(rawText, {
+    now,
+    ...(options.accountIndex !== undefined ? { accountIndex: options.accountIndex } : {}),
+  })
   if (!normalized) {
     throw new Error(
-      'Invalid Antigravity token file. Provide an antigravity-oauth-token JSON file containing a valid refresh or access token.',
+      'Selected Antigravity account does not contain a valid refresh or access token.',
     )
   }
   await writeAgyTokenFile(targetHome, normalized.json, options.platform)

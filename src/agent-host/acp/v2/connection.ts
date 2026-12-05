@@ -50,6 +50,7 @@ import {
   type SessionTarget,
   type SignInClient,
 } from '../../connection'
+import { isAgyTokenRefreshFailure } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
 import { addTokenTotals, isStopReason } from '../../session-updates'
@@ -762,6 +763,24 @@ export class AcpV2Connection implements AgentConnection {
           movedTo: moved.to,
           refusal: error.message,
         })
+      }
+      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'antigravity') {
+        const dataDetails = (error.data as { details?: unknown } | null)?.details
+        const detail =
+          typeof dataDetails === 'string' && isAgyTokenRefreshFailure(dataDetails)
+            ? dataDetails
+            : routerText(error)
+        if (isAgyTokenRefreshFailure(detail) || isAgyTokenRefreshFailure(error.message)) {
+          return new AgentRequestError(
+            'auth_required',
+            t('agent.antigravityTokenRefreshFailed', {
+              agent: this.hooks.name ?? 'Google Antigravity',
+              detail: (isAgyTokenRefreshFailure(detail) ? detail : error.message).slice(0, 180),
+            }),
+            error.code,
+            error.data,
+          )
+        }
       }
       if (error.code === AUTH_REQUIRED) {
         return new AgentRequestError('auth_required', error.message, error.code, error.data)

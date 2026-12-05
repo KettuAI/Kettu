@@ -354,4 +354,44 @@ describe('reading Google Antigravity plan limits with agy usage', () => {
     expect(asked[1]!.program).toBe(resolvedExe)
     expect(probe).not.toHaveBeenCalled()
   })
+
+  it('maps OAuth refresh_token client mismatches and revocations to auth_required with clear guidance', async () => {
+    await expect(
+      readAntigravityUsage(
+        deps(async () =>
+          finished(
+            '',
+            { code: 1 },
+            'Error: oauth2: "unauthorized_client" Unauthorized (client_id mismatch)\n',
+          ),
+        ),
+        NOW,
+      ),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AgentRequestError &&
+        error.kind === 'auth_required' &&
+        /OAuth Client ID/i.test(error.message) &&
+        /unauthorized_client/i.test(error.message),
+    )
+
+    await expect(
+      readAntigravityUsage(
+        deps(async () =>
+          finished(
+            JSON.stringify({
+              status: 'ERROR',
+              error: 'oauth2: "invalid_grant" Token has been expired or revoked',
+            }),
+          ),
+        ),
+        NOW,
+      ),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AgentRequestError &&
+        error.kind === 'auth_required' &&
+        /invalid_grant/i.test(error.message),
+    )
+  })
 })
