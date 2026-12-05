@@ -34,6 +34,7 @@ import {
   botChats,
   botQueueKey,
   botRequestChatSession,
+  holdsBotSlot,
   type BotChat,
   type BotHostTarget,
   type BotRequest,
@@ -365,7 +366,7 @@ function TasksView({
     chatFilter === null || botRequestChatSession(bot, request) === chatFilter
   const actions = useTaskActions(bot, setCopy)
 
-  const working = lists.running.length + lists.you.length
+  const working = requests.filter(holdsBotSlot).length
   const foot = offline ? null : (
     <div className="kbp-foot">
       <span>

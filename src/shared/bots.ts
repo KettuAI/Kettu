@@ -1283,6 +1283,14 @@ export function countsTowardBotDailyLimit(
   return request.startedAt !== null || !BOT_TERMINAL_STATUSES.has(request.status)
 }
 
+/**
+ * Whether work holds one of its Bot's concurrent slots: it runs, or waits for the user's answer
+ * without having given its slot up yet (work that did is `approval_timeout` or queued again).
+ */
+export function holdsBotSlot(request: Pick<BotRequest, 'status'>): boolean {
+  return request.status === 'running' || request.status === 'waiting_user'
+}
+
 /** All possible request origins for Bot dispatches and isolated external threads. */
 export type BotRequestSourceKind =
   'main' | 'mention' | 'handoff' | 'channel' | 'routine' | 'webhook'

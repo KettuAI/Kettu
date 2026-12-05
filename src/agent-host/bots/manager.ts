@@ -27,6 +27,7 @@ import {
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
   countsTowardBotDailyLimit,
+  holdsBotSlot,
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_SPACE_TEMP_KEEP_MS,
@@ -6940,7 +6941,7 @@ export class BotManager {
     let botRunning = 0
     let globalRunning = 0
     for (const r of this.requests.values()) {
-      if (r.status === 'running' || r.status === 'waiting_user') {
+      if (holdsBotSlot(r)) {
         globalRunning++
         if (r.botId === bot.id) botRunning++
       }
