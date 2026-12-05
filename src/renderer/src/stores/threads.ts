@@ -24,6 +24,7 @@ import { invalidateMediaForSession } from '@renderer/features/session/media/gran
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
+import { flushFrame, registerThreadFrameFlush, scheduleFrameFlush } from './frame-batch'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -113,7 +114,6 @@ const suggestionHolds = new Map<string, Set<SuggestionHold>>()
 // How far before the send a stored message's host time may lie and still be the send's own.
 const ECHO_SKEW_MS = 10_000
 let queue: PatchBatch[] = []
-let frame = 0
 /**
  * Each session's last batch in `queue`, which the session's next batch joins: a hidden window runs
  * no frames, so without it the queue would grow with every batch for as long as it stays hidden.
@@ -230,7 +230,7 @@ function preservesSignature(state: ThreadState, patches: readonly Patch[]): bool
 }
 
 function flush(): void {
-  frame = 0
+  if (queue.length === 0 && resync.size === 0) return
   const batches = queue
   queue = []
   queuedLast.clear()
@@ -319,6 +319,8 @@ function flush(): void {
   for (const sessionId of refetch) void fetchSnapshot(sessionId, 'sessions.snapshot')
 }
 
+registerThreadFrameFlush(flush)
+
 function mayHaveMutatedMedia(
   prevState: ThreadState,
   state: ThreadState,
@@ -377,7 +379,7 @@ function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
  */
 export function receiveBatch(batch: PatchBatch): void {
   const { sessionId } = batch
-  if (!frame) frame = requestAnimationFrame(flush)
+  scheduleFrameFlush()
   // The snapshot read at the next frame holds what this batch changes.
   if (resync.has(sessionId)) return
   const last = queuedLast.get(sessionId)
@@ -482,10 +484,7 @@ function requestPage(
 }
 
 function receivePage(sessionId: string, before: number, page: OlderPage): void {
-  if (frame) {
-    cancelAnimationFrame(frame)
-    flush()
-  }
+  flushFrame()
   const replica = useThreadsStore.getState().replicas[sessionId]
   // A snapshot replaced the replica while the page was on its way.
   if (!replica?.state || replica.older !== before) return
@@ -966,7 +965,11 @@ function withSending(sessionId: string, state: ThreadState): ThreadState {
   )
   if (entriesUnchanged && !clearSuggestion) return state
   const session = clearSuggestion ? { ...state.session, suggestion: null } : state.session
-  if (entriesUnchanged) return { ...state, session }
+  if (entriesUnchanged) {
+    const next = { ...state, session }
+    shareSignatureSlot(state, next)
+    return next
+  }
   const byId = { ...state.byId }
   for (const item of list) byId[item.entry.id] = item.entry
   return {

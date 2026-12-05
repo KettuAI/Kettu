@@ -9,6 +9,7 @@ import {
   type SpecialLanguage,
   type ThemedToken,
   type ThemeRegistrationAny,
+  type ThemeRegistrationResolved,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 import type {
@@ -20,10 +21,16 @@ import type {
 } from '@streamdown/code'
 
 const CHARS_PER_COST = 64
-// Skip heavy TextMate regex tokenization for huge pasted dumps so the main thread and heap stay bounded.
+// 跳过超大粘贴块的 TextMate 正则分词，避免阻塞主线程与堆内存膨胀。
 const MAX_HIGHLIGHT_CHARS = 60_000
 const MAX_HIGHLIGHT_LINES = 1_500
 const MAX_STREAM_PREFIXES = 8
+
+// 与 @shikijs/vscode-textmate FontStyle 位掩码保持一致。
+const FONT_ITALIC = 1
+const FONT_BOLD = 2
+const FONT_UNDERLINE = 4
+const FONT_STRIKETHROUGH = 8
 
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
@@ -68,6 +75,8 @@ interface StreamPrefix {
   prefix: string
   rows: ThemedToken[][]
   grammarState: GrammarState | undefined
+  lastCode: string
+  lastResult: HighlightResult
 }
 
 const engine = createJavaScriptRegexEngine({ forgiving: true })
@@ -81,6 +90,8 @@ const loadingLangs = new Map<string, Promise<void>>()
 const tokenCache = new Map<string, CacheEntry>()
 let totalCost = 0
 const streamPrefixes: StreamPrefix[] = []
+// 按 (highlighter, light, dark) 缓存同构主题判定：等价时存 darkThemeName，不等价时存 null。
+let equivalentThemesCache = new WeakMap<Highlighter, Map<string, string | null>>()
 
 function cacheLimits(): { maxEntries: number; maxCost: number } {
   return isWebClient() ? { maxEntries: 120, maxCost: 24_000 } : { maxEntries: 240, maxCost: 60_000 }
@@ -187,6 +198,182 @@ async function ensureLanguage(highlighter: Highlighter, language: string): Promi
   await pending
 }
 
+function sameStringRecord(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  if (a === b) return true
+  const keysA = a ? Object.keys(a) : []
+  const keysB = b ? Object.keys(b) : []
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!b || !Object.prototype.hasOwnProperty.call(b, key) || a![key] !== b[key]) return false
+  }
+  return true
+}
+
+function sameScope(a: string | string[] | undefined, b: string | string[] | undefined): boolean {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function sameThemeSettings(
+  a: ThemeRegistrationResolved['settings'],
+  b: ThemeRegistrationResolved['settings'],
+): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const ruleA = a[i]!
+    const ruleB = b[i]!
+    if (!sameScope(ruleA.scope, ruleB.scope)) return false
+    const styleA = ruleA.settings
+    const styleB = ruleB.settings
+    if (styleA === styleB) continue
+    if (!styleA || !styleB) return false
+    if (
+      styleA.foreground !== styleB.foreground ||
+      styleA.background !== styleB.background ||
+      styleA.fontStyle !== styleB.fontStyle
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameAnsiColors(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  if (a === b) return true
+  if (a) {
+    for (const key of Object.keys(a)) {
+      if (key.startsWith('terminal.ansi') && b?.[key] !== a[key]) return false
+    }
+  }
+  if (b) {
+    for (const key of Object.keys(b)) {
+      if (key.startsWith('terminal.ansi') && a?.[key] !== b[key]) return false
+    }
+  }
+  return true
+}
+
+function getEquivalentDarkThemeName(
+  highlighter: Highlighter,
+  light: string,
+  dark: string,
+): string | null {
+  if (!light || !dark) return null
+  if (light === dark) return light
+  if (light === 'none' || dark === 'none') return null
+
+  let cache = equivalentThemesCache.get(highlighter)
+  if (!cache) {
+    cache = new Map()
+    equivalentThemesCache.set(highlighter, cache)
+  }
+  const key = `${light}\0${dark}`
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+
+  const lightTheme = highlighter.getTheme(light)
+  const darkTheme = highlighter.getTheme(dark)
+  const equivalent =
+    lightTheme === darkTheme ||
+    (lightTheme.fg === darkTheme.fg &&
+      lightTheme.bg === darkTheme.bg &&
+      sameStringRecord(lightTheme.colorReplacements, darkTheme.colorReplacements) &&
+      sameThemeSettings(lightTheme.settings, darkTheme.settings) &&
+      sameAnsiColors(lightTheme.colors, darkTheme.colors))
+  const result = equivalent ? darkTheme.name : null
+  cache.set(key, result)
+  return result
+}
+
+function toDualToken(token: ThemedToken): ThemedToken {
+  const htmlStyle: Record<string, string> = {}
+  const { color, bgColor, fontStyle } = token
+  const italic = fontStyle ? (fontStyle & FONT_ITALIC) !== 0 : false
+  const bold = fontStyle ? (fontStyle & FONT_BOLD) !== 0 : false
+  const underline = fontStyle ? (fontStyle & FONT_UNDERLINE) !== 0 : false
+  const strike = fontStyle ? (fontStyle & FONT_STRIKETHROUGH) !== 0 : false
+  const decoration =
+    underline && strike
+      ? 'underline line-through'
+      : underline
+        ? 'underline'
+        : strike
+          ? 'line-through'
+          : undefined
+
+  // 对齐 Shiki 4.5 flatTokenVariants 默认输出（defaultColor='light'，cssVariablePrefix='--shiki-'）。
+  if (color) htmlStyle.color = color
+  if (bgColor) htmlStyle['background-color'] = bgColor
+  if (italic) htmlStyle['--shiki-light-font-style'] = 'italic'
+  if (bold) htmlStyle['--shiki-light-font-weight'] = 'bold'
+  if (decoration) htmlStyle['--shiki-light-text-decoration'] = decoration
+
+  if (color) htmlStyle['--shiki-dark'] = color
+  if (bgColor) htmlStyle['--shiki-dark-bg'] = bgColor
+  if (italic) htmlStyle['--shiki-dark-font-style'] = 'italic'
+  if (bold) htmlStyle['--shiki-dark-font-weight'] = 'bold'
+  if (decoration) htmlStyle['--shiki-dark-text-decoration'] = decoration
+
+  return {
+    content: token.content,
+    explanation: token.explanation,
+    offset: token.offset,
+    htmlStyle,
+  }
+}
+
+function mirrorGrammarState(
+  grammarState: GrammarState | undefined,
+  lightName: string,
+  darkName: string,
+): GrammarState | undefined {
+  if (!grammarState || lightName === darkName) return grammarState
+  const internal = grammarState as GrammarState & { _stacks?: Record<string, unknown> }
+  if (internal._stacks && !(darkName in internal._stacks)) {
+    internal._stacks[darkName] = grammarState.getInternalStack(lightName)
+  }
+  return grammarState
+}
+
+function tokenize(
+  highlighter: Highlighter,
+  code: string,
+  lang: BundledLanguage | SpecialLanguage,
+  light: string,
+  dark: string,
+  grammarState?: GrammarState,
+): HighlightResult {
+  const equivalentDarkName = getEquivalentDarkThemeName(highlighter, light, dark)
+  if (equivalentDarkName === null) {
+    return highlighter.codeToTokens(code, { lang, themes: { light, dark }, grammarState })
+  }
+  // 同构双主题仅对 light 执行单遍分词，再映射为与原生双主题逐字段等价的结果。
+  const single = highlighter.codeToTokens(code, { lang, theme: light, grammarState })
+  const fgVal = single.fg || 'inherit'
+  const bgVal = single.bg || 'inherit'
+  const lightThemeName = single.themeName ?? light
+  const darkThemeName = light === dark ? lightThemeName : equivalentDarkName
+  return {
+    tokens: single.tokens.map((line) => line.map(toDualToken)),
+    fg: `${fgVal};--shiki-dark:${fgVal}`,
+    bg: `${bgVal};--shiki-dark-bg:${bgVal}`,
+    themeName: `shiki-themes ${lightThemeName} ${darkThemeName}`,
+    rootStyle: undefined,
+    grammarState: mirrorGrammarState(single.grammarState, lightThemeName, darkThemeName),
+  }
+}
+
 function putStreamPrefix(entry: StreamPrefix): void {
   streamPrefixes.push(entry)
   if (streamPrefixes.length > MAX_STREAM_PREFIXES) {
@@ -200,21 +387,28 @@ function takeMatchingStreamPrefix(
   dark: string,
   code: string,
 ): StreamPrefix | undefined {
-  let bestIdx = -1
-  let bestLen = -1
+  let bestPrefixIdx = -1
+  let bestPrefixLen = 0
+  let bestSingleIdx = -1
+  let bestSingleLen = 0
   for (let i = streamPrefixes.length - 1; i >= 0; i--) {
     const entry = streamPrefixes[i]!
-    if (
-      entry.lang === lang &&
-      entry.light === light &&
-      entry.dark === dark &&
-      entry.prefix.length > bestLen &&
-      code.startsWith(entry.prefix)
-    ) {
-      bestIdx = i
-      bestLen = entry.prefix.length
+    if (entry.lang !== lang || entry.light !== light || entry.dark !== dark) continue
+    // 完全命中上一帧流式代码时立即返回，实现零次分词复用。
+    if (entry.lastCode === code) {
+      return streamPrefixes.splice(i, 1)[0]
+    }
+    if (entry.prefix.length > 0) {
+      if (entry.prefix.length > bestPrefixLen && code.startsWith(entry.prefix)) {
+        bestPrefixIdx = i
+        bestPrefixLen = entry.prefix.length
+      }
+    } else if (entry.lastCode.length > bestSingleLen && code.startsWith(entry.lastCode)) {
+      bestSingleIdx = i
+      bestSingleLen = entry.lastCode.length
     }
   }
+  const bestIdx = bestPrefixIdx >= 0 ? bestPrefixIdx : bestSingleIdx
   if (bestIdx < 0) return undefined
   return streamPrefixes.splice(bestIdx, 1)[0]
 }
@@ -227,40 +421,68 @@ function highlightWith(
   dark: string,
   isIncomplete: boolean,
 ): HighlightResult {
-  const lang = (loadedLangs.has(language) ? language : 'text') as BundledLanguage | SpecialLanguage
-  const themes = { light, dark }
-  if (!isIncomplete) {
-    return highlighter.codeToTokens(code, { lang, themes })
+  const lang = (loadedLangs.has(language) || language === 'ansi' ? language : 'text') as
+    BundledLanguage | SpecialLanguage
+  // ANSI 依赖跨行转义状态且无 grammarState，跳过流式前缀复用，走整段分词。
+  if (lang === 'ansi') {
+    return tokenize(highlighter, code, lang, light, dark)
   }
-  // Only streaming blocks keep incremental line prefixes, bounded to a tiny LRU.
+  if (!isIncomplete) {
+    const previous = takeMatchingStreamPrefix(lang, light, dark, code)
+    if (!previous) {
+      return tokenize(highlighter, code, lang, light, dark)
+    }
+    if (code === previous.lastCode) {
+      return previous.lastResult
+    }
+    if (previous.prefix.length === 0) {
+      return tokenize(highlighter, code, lang, light, dark)
+    }
+    const rest = code.slice(previous.prefix.length)
+    const tail = tokenize(highlighter, rest, lang, light, dark, previous.grammarState)
+    shiftOffsets(tail.tokens, previous.prefix.length)
+    return { ...tail, tokens: previous.rows.concat(tail.tokens) }
+  }
+  // 仅流式代码块保留增量行前缀，并限制在小型 LRU 槽位内。
   const previous = takeMatchingStreamPrefix(lang, light, dark, code)
+  if (previous && code === previous.lastCode) {
+    putStreamPrefix(previous)
+    return previous.lastResult
+  }
   let prefix = previous ? previous.prefix : ''
   let rows = previous ? previous.rows : []
   let grammarState = previous?.grammarState
   const lastNewline = code.lastIndexOf('\n') + 1
   if (lastNewline > prefix.length) {
-    const chunk = highlighter.codeToTokens(code.slice(prefix.length, lastNewline), {
+    const chunk = tokenize(
+      highlighter,
+      code.slice(prefix.length, lastNewline),
       lang,
-      themes,
+      light,
+      dark,
       grammarState,
-    })
+    )
     const completed = chunk.tokens
     completed.pop()
     shiftOffsets(completed, prefix.length)
     rows = rows.concat(completed)
     grammarState = chunk.grammarState
     prefix = code.slice(0, lastNewline)
-    putStreamPrefix({ lang, light, dark, prefix, rows, grammarState })
-  } else if (previous) {
-    putStreamPrefix(previous)
   }
-  const tail = highlighter.codeToTokens(code.slice(lastNewline), {
-    lang,
-    themes,
-    grammarState,
-  })
+  const tail = tokenize(highlighter, code.slice(lastNewline), lang, light, dark, grammarState)
   shiftOffsets(tail.tokens, lastNewline)
-  return { ...tail, tokens: rows.concat(tail.tokens) }
+  const result: HighlightResult = { ...tail, tokens: rows.concat(tail.tokens) }
+  putStreamPrefix({
+    lang,
+    light,
+    dark,
+    prefix,
+    rows,
+    grammarState,
+    lastCode: code,
+    lastResult: result,
+  })
+  return result
 }
 
 /**
@@ -329,14 +551,17 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
   }
 }
 
-/** Test-only helper to inspect or clear the bounded caches. */
+/** 仅用于测试的缓存与内部状态检查辅助对象。 */
 export const _codePluginCacheForTests = {
   size: () => tokenCache.size,
   cost: () => totalCost,
   streamPrefixCount: () => streamPrefixes.length,
+  getHighlighter: () => sharedHighlighter,
+  highlightWith,
   clear: () => {
     tokenCache.clear()
     totalCost = 0
     streamPrefixes.length = 0
+    equivalentThemesCache = new WeakMap()
   },
 }

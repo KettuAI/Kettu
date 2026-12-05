@@ -57,6 +57,7 @@ import {
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
+import { encodeNativeImageToDataUrl } from './png-encoder'
 import { BrowserPolicy, isAllowedNavigation, isHttp } from './policy'
 import { MAX_LIVE_TABS, TabStrip, tabsToRelease } from './tabs'
 
@@ -77,9 +78,8 @@ const OVERLAY_LEAVE_MS = 480
 /** How long the overlay's page is kept, off screen, after the last turn that used a page ended. */
 const OVERLAY_KEEP_MS = 60_000
 
-/** How often, and how many times, a covered page is checked for looking as its still does again. */
-const COVER_RETRY_MS = 50
-const COVER_TRIES = 6
+/** 截图结束恢复视口/缩放后，撤除静态遮罩前等待新帧提交的最长兜底时限（毫秒）。 */
+export const COVER_UNCOVER_TIMEOUT_MS = 250
 
 /** How long a still of a page may take; a page that draws no frame gets no cover. */
 const STILL_MS = 500
@@ -232,12 +232,10 @@ interface HostFocusState {
   dispose(): void
 }
 
-/** A still of a page that its overlay draws over it while its screenshots are taken. */
+/** 截图期间覆盖在页面之上的静态遮罩状态（仅追踪所属标签与并发引用计数）。 */
 interface Cover {
   tabId: string
-  /** The still's pixels, which the page's picture matches again once it draws as before. */
-  bitmap: Buffer
-  /** The captures running under it. */
+  /** 当前共用该遮罩的在途截图数量。 */
   uses: number
 }
 
@@ -1680,7 +1678,16 @@ export class BrowserViews {
     ) {
       return null
     }
-    const still = image.toDataURL()
+    const still = await encodeNativeImageToDataUrl(image)
+    // 后台 PNG 编码期间若发生了 thaw / hide / close / tab 切换或页面销毁，同样丢弃本次冻结。
+    if (
+      browser.freezeOp !== op ||
+      !browser.shown ||
+      this.selectedTab(browser) !== tab ||
+      this.contentsOf(tab) !== contents
+    ) {
+      return null
+    }
     browser.frozen = true
     browser.frozenStill = still
     // 短暂覆盖冻结期间关闭当前标签的后台节流，减少恢复可见时的合成器唤醒延迟。
@@ -2561,28 +2568,77 @@ export class BrowserViews {
     if (this.cover || this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) {
       return false
     }
-    this.cover = { tabId: tab.id, bitmap: image.toBitmap(), uses: 1 }
-    await this.overlay.showStill(image.toDataURL())
+    const still = await encodeNativeImageToDataUrl(image)
+    if (reuse()) return true
+    if (this.cover || this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) {
+      return false
+    }
+    this.cover = { tabId: tab.id, uses: 1 }
+    await this.overlay.showStill(still)
     return this.cover?.tabId === tab.id
   }
 
   /**
-   * Takes the still off once no capture runs under it and the page looks as the still does again;
-   * a page that moves never does, so it is given up after a few looks, by when it has drawn anew.
+   * 截图结束后撤除静态遮罩：先等待恢复后的视口/缩放 `tab.sizing` 应用完成，再等待页面提交新帧
+   * （优先两帧 `requestAnimationFrame`，加载中退化为帧订阅，受 250ms 超时兜底），避免重复 GPU Readback。
    */
   private async uncover(tab: Tab): Promise<void> {
     const cover = this.cover
     if (cover?.tabId !== tab.id) return
     cover.uses -= 1
     const left = (): boolean => this.cover !== cover || cover.uses > 0
-    for (let tries = 0; tries < COVER_TRIES && !left(); tries++) {
-      await delay(COVER_RETRY_MS)
-      const contents = this.contentsOf(tab)
-      if (left() || !contents) break
-      const image = await stillOf(contents)
-      if (left()) return
-      if (image?.toBitmap().equals(cover.bitmap)) break
+    if (left()) return
+
+    while (tab.sizing && !left()) {
+      await tab.sizing
     }
+    if (left()) return
+
+    const contents = this.contentsOf(tab)
+    if (!contents || contents.isCrashed()) {
+      this.dropCover(tab.id)
+      return
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false
+      let releaseFrames: (() => void) | null = null
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        const release = releaseFrames
+        releaseFrames = null
+        release?.()
+        resolve()
+      }
+      const timer = setTimeout(finish, COVER_UNCOVER_TIMEOUT_MS)
+      const canRunRaf =
+        !tab.loading &&
+        !(typeof contents.isLoading === 'function' && contents.isLoading()) &&
+        typeof contents.executeJavaScript === 'function'
+
+      if (canRunRaf) {
+        void contents
+          .executeJavaScript(
+            'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
+            false,
+          )
+          .then(
+            () => finish(),
+            () => finish(),
+          )
+        return
+      }
+
+      releaseFrames = this.subscribeFrames(tab, finish)
+      if (releaseFrames) {
+        this.invalidateTab(tab)
+      } else {
+        finish()
+      }
+    })
+
     if (!left()) this.dropCover(tab.id)
   }
 

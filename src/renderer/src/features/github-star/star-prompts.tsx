@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, type TargetAndTransition } from 'motion/react'
 import { Cancel01Icon, GithubIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -64,20 +65,36 @@ export function StarCard({ blocked }: { blocked: boolean }) {
   )
 }
 
+// 卡片出现时播放一次完整入场与流光周期，之后静止以消除空闲开销。
+const INTRO_ANIMATION_MS = 2500
+
 function StarCardView() {
   const { t } = useTranslation('star')
   const phase = useStarPhase()
   const done = phase === 'starred'
+  const [intro, setIntro] = useState(true)
+  const [hovered, setHovered] = useState(false)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIntro(false), INTRO_ANIMATION_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const animating = intro || hovered || phase === 'starring'
+
   return (
     <div
       role="group"
       aria-label={t('card.label')}
+      data-animating={animating ? '' : undefined}
       data-busy={phase === 'starring' ? '' : undefined}
       data-starred={done ? '' : undefined}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
       className="kstar-card group/kstar relative rounded-xl bg-(--shell-card) shadow-(--shell-card-shadow)"
     >
       <div className="kstar-floor-clip">
-        <GradientFloor className="kstar-floor" colors={FLOOR_STOPS} speed={5} />
+        <GradientFloor className="kstar-floor" colors={FLOOR_STOPS} speed={animating ? 5 : 0} />
       </div>
       <div className="relative flex flex-col gap-2 px-2.5 pt-2 pb-2.5">
         <span className="flex items-center gap-1.5 text-small font-medium text-(--shell-muted)">

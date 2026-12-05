@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { SmartPhone01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { errorMessage, host } from '@renderer/lib/host'
-import { loadDevices } from '@renderer/stores/devices'
+import { useDevicePolling } from '@renderer/stores/devices'
 import { useViewStore } from '@renderer/stores/view'
 import { AllowedDeviceRow } from './devices-parts'
 import type { RowDef, SectionDef } from './model'
@@ -20,10 +20,10 @@ function useAllowedDevices(): {
   const shown = useViewStore((s) => s.settings.open && s.settings.section === 'devices')
   const [ids, setIds] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  useDevicePolling(shown)
   useEffect(() => {
     if (!shown) return
     let cancelled = false
-    void loadDevices()
     host('devices.allowed', {}).then(
       (result) => !cancelled && setIds(result.deviceIds),
       (caught: unknown) => !cancelled && setError(errorMessage(caught)),

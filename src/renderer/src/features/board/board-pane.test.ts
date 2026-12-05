@@ -58,6 +58,8 @@ vi.mock('@renderer/stores/sessions', () => ({
     selector({ byId: mockSessionsById }),
   hostOfSession: () => null,
   sessionTitle: (summary: SessionSummary) => summary.title ?? summary.id,
+  childSummaries: (byId: Record<string, SessionSummary>, parentId: string) =>
+    Object.values(byId).filter((s) => s.parentId === parentId),
 }))
 
 vi.mock('@renderer/stores/projects', () => ({

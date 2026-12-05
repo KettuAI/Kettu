@@ -457,6 +457,8 @@ export class AgentHost {
   /** Whether local agent-host Bots currently need remote host/session events forwarded. */
   private botRemoteEventsNeeded = false
   private hostBridgeEventsNeeded = false
+  /** 各桌面窗口当前的补丁节拍，agent-host 重启后自动重放。 */
+  private readonly windowPaces = new Map<number, number>()
 
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new UtilityHost<MainToHost, HostToMain>({
@@ -504,6 +506,11 @@ export class AgentHost {
           ...(deps.browserTabs
             ? [{ type: 'host:browser-tabs-sync' as const, sessions: deps.browserTabs() }]
             : []),
+          ...[...this.windowPaces.entries()].map(([windowId, paceMs]) => ({
+            type: 'host:window-pace' as const,
+            windowId,
+            paceMs,
+          })),
         ]
       },
       connectMessage: (windowId, webContents) => {
@@ -539,6 +546,24 @@ export class AgentHost {
 
   revoke(webContents: WebContents): void {
     this.host.revoke(webContents)
+  }
+
+  /** 为指定主窗口设置补丁节流间隔；仅在数值变化时通知宿主，并在退出关闭时清理记录。 */
+  setWindowPace(windowId: number, paceMs: number): void {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0) return
+    const next = Number.isFinite(paceMs) && paceMs > 0 ? Math.round(paceMs) : 0
+    const prev = this.windowPaces.get(windowId) ?? 0
+    if (next === prev) return
+    if (next === 0) this.windowPaces.delete(windowId)
+    else this.windowPaces.set(windowId, next)
+    this.host.post({ type: 'host:window-pace', windowId, paceMs: next })
+  }
+
+  /** 窗口销毁后清理对应的节拍缓存，并通知宿主释放记录。 */
+  forgetWindowPace(windowId: number): void {
+    if (this.windowPaces.delete(windowId)) {
+      this.host.post({ type: 'host:window-pace', windowId, paceMs: 0 })
+    }
   }
 
   /**

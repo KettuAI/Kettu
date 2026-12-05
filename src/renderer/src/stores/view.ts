@@ -35,7 +35,7 @@ import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from 
 import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { readJson, writeJson } from '@renderer/lib/storage'
+import { readJson, writeRaw } from '@renderer/lib/storage'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import type { SettingsSection } from '@shared/settings-catalog'
@@ -754,6 +754,7 @@ function remembered<T>(panels: Record<string, T>): Record<string, T> {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
+let lastSavedViewJson = ''
 useViewStore.subscribe((state) => {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
@@ -785,7 +786,10 @@ useViewStore.subscribe((state) => {
       layout: saveLayout(state.layout),
       artifactsDisplay: state.artifactsView,
     }
-    writeJson(KEY, persisted)
+    // 跳过非持久化 UI 状态变化产生的重复 localStorage 写入。
+    const text = JSON.stringify(persisted)
+    if (text === lastSavedViewJson) return
+    if (writeRaw(KEY, text)) lastSavedViewJson = text
   }, 300)
 })
 

@@ -42,12 +42,11 @@ import type {
   UpdateStatus,
 } from '@shared/updates'
 import { errorMessage, hostAt, terminalsAt } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { updateSshHost, useHostsStore } from './hosts'
-import { useSessionsStore } from './sessions'
+import { runningByHostCounts, runningByHostKey, useSessionsStore } from './sessions'
 import { useSettingsStore } from './settings'
 import { checkForUpdates, openUpdateDialog, useUpdatesStore } from './updates'
 
@@ -1577,32 +1576,15 @@ export function restartLocalToFinish(): void {
   openUpdateDialog(true)
 }
 
-type BusySessions = Record<
-  string,
-  { projectPath: string; status: string; origin?: string; archivedAt: number | null }
->
-
-const busyCounts = new WeakMap<BusySessions, Map<string | null, number>>()
-
-function runningSessionsByHost(byId: BusySessions): Map<string | null, number> {
-  const kept = busyCounts.get(byId)
-  if (kept) return kept
-  const counts = new Map<string | null, number>()
-  for (const session of Object.values(byId)) {
-    if (session.archivedAt !== null || session.origin === 'subagent') continue
-    if (session.status !== 'running' && session.status !== 'awaiting_permission') continue
-    const hostId = hostOfPath(session.projectPath)
-    counts.set(hostId, (counts.get(hostId) ?? 0) + 1)
-  }
-  busyCounts.set(byId, counts)
-  return counts
+function runningSessionsByHost(
+  byId: ReturnType<typeof useSessionsStore.getState>['byId'],
+): ReadonlyMap<string | null, number> {
+  return runningByHostCounts(byId)
 }
 
 /** The running sessions per host as one string, which changes only when a count does. */
-function busyKey(byId: BusySessions): string {
-  let key = ''
-  for (const [hostId, count] of runningSessionsByHost(byId)) key += `${hostId ?? ''}=${count};`
-  return key
+function busyKey(byId: ReturnType<typeof useSessionsStore.getState>['byId']): string {
+  return runningByHostKey(byId)
 }
 
 /** Computes a complete fleet snapshot synchronously from current store states. */

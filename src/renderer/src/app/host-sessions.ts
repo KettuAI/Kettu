@@ -24,7 +24,7 @@ import { forgetHostGit } from '@renderer/stores/git'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-tabs'
-import { listedOrigin, sameSummary, useSessionsStore } from '@renderer/stores/sessions'
+import { remotePersistedSummaries, sameSummary, useSessionsStore } from '@renderer/stores/sessions'
 import { endTerminals, reattachTerminals, takeTerminalEvent } from '@renderer/stores/terminals'
 
 const CACHE_KEY = 'hosts.sessions'
@@ -53,12 +53,9 @@ export function hostLists(
 ): HostLists {
   const lists: HostLists = {}
   const of = (hostId: string) => (lists[hostId] ??= { sessions: [], projects: [] })
-  for (const summary of Object.values(byId)) {
+  for (const summary of remotePersistedSummaries(byId)) {
     const hostId = hostOfPath(summary.projectPath)
-    // A run is listed under the routine on its own host, a step under its task.
-    if (hostId !== null && listedOrigin(summary) && !summary.prepared) {
-      of(hostId).sessions.push(summary)
-    }
+    if (hostId !== null) of(hostId).sessions.push(summary)
   }
   for (const project of projects) {
     const hostId = hostOfPath(project.path)
@@ -126,10 +123,6 @@ function readAgents(hostId: string): void {
   )
 }
 
-function isPersistedRemoteSession(summary: SessionSummary): boolean {
-  return hostOfPath(summary.projectPath) !== null && listedOrigin(summary) && !summary.prepared
-}
-
 /**
  * Strips live-only turn activity fields before caching a remote session for offline listing so
  * transient tool/phase/plan updates do not churn `localStorage` every 2 s.
@@ -160,11 +153,9 @@ export function persistedHostLists(
 ): HostLists {
   const lists: HostLists = {}
   const of = (hostId: string) => (lists[hostId] ??= { sessions: [], projects: [] })
-  for (const summary of Object.values(byId)) {
+  for (const summary of remotePersistedSummaries(byId)) {
     const hostId = hostOfPath(summary.projectPath)
-    if (hostId !== null && listedOrigin(summary) && !summary.prepared) {
-      of(hostId).sessions.push(persistedSummary(summary))
-    }
+    if (hostId !== null) of(hostId).sessions.push(persistedSummary(summary))
   }
   for (const project of projects) {
     const hostId = hostOfPath(project.path)
@@ -177,21 +168,28 @@ function hasRemotePersistedSessionChange(
   prevById: Record<string, SessionSummary>,
   nextById: Record<string, SessionSummary>,
 ): boolean {
-  for (const id in nextById) {
-    if (!Object.hasOwn(nextById, id)) continue
-    const next = nextById[id]!
-    if (!isPersistedRemoteSession(next)) continue
-    const prev = prevById[id]
+  const prevRemote = remotePersistedSummaries(prevById)
+  const nextRemote = remotePersistedSummaries(nextById)
+  // 纯本地会话心跳更新时，增量索引保持远端会话数组引用不变，直接 O(1) 跳过。
+  if (prevRemote === nextRemote) return false
+  if (prevRemote.length !== nextRemote.length) return true
+  let prevByKey: Map<string, SessionSummary> | null = null
+  for (let i = 0; i < nextRemote.length; i++) {
+    const next = nextRemote[i]!
+    const prevAtSame = prevRemote[i]
+    if (prevAtSame === next) continue
+    if (prevAtSame && prevAtSame.id === next.id) {
+      if (!sameSummary(persistedSummary(prevAtSame), persistedSummary(next))) return true
+      continue
+    }
+    if (!prevByKey) {
+      prevByKey = new Map()
+      for (const item of prevRemote) prevByKey.set(item.id, item)
+    }
+    const prev = prevByKey.get(next.id)
+    if (!prev) return true
     if (prev === next) continue
-    if (!prev || !isPersistedRemoteSession(prev)) return true
     if (!sameSummary(persistedSummary(prev), persistedSummary(next))) return true
-  }
-  for (const id in prevById) {
-    if (!Object.hasOwn(prevById, id)) continue
-    const prev = prevById[id]!
-    if (!isPersistedRemoteSession(prev)) continue
-    const next = nextById[id]
-    if (!next || !isPersistedRemoteSession(next)) return true
   }
   return false
 }

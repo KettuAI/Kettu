@@ -98,6 +98,8 @@ export interface HostSessionsOptions {
    */
   artifactEvent?(hostId: string, event: { type: string }): void
   media?: HostMediaGrants
+  /** 启用 remote-host -> 窗口事件直连后，主进程不再将远端事件逐窗口二次转发。 */
+  directWindowEvents?: boolean
 }
 
 /** Built when needed, so its words follow the interface language. */
@@ -477,6 +479,7 @@ export class HostSessions {
       this.options.artifactEvent?.(hostId, event as { type: string })
       if (event.type === 'artifacts.runtime') return
     }
+    if (this.options.directWindowEvents) return
     for (const window of this.windows) {
       this.post(window, { kind: 'message', hostId, message: message as HostSessionMessage })
     }

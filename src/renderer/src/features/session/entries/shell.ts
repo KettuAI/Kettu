@@ -6,7 +6,7 @@ import type { AnyToolContent, ToolEntry } from '@shared/thread'
 const FENCED = /^(`{3,})[^\n`]*\n(?:([\s\S]*?)\n)?\1$/
 
 function toLf(text: string): string {
-  return text.replace(/\r\n?/g, '\n')
+  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
 }
 
 /**
@@ -18,7 +18,18 @@ function unwrapFencedBlock(text: string): string | null {
   const match = FENCED.exec(text.trim())
   if (!match) return null
   const [, fence, body = ''] = match
-  if (body.split('\n').some((line) => line.trimStart().startsWith(fence!))) return null
+  // 逐行原地扫描，避免对大块命令输出做 split('\n') 分配海量短字符串数组。
+  const target = fence!
+  let start = 0
+  while (start <= body.length) {
+    let end = body.indexOf('\n', start)
+    if (end === -1) end = body.length
+    let i = start
+    while (i < end && (body.charCodeAt(i) === 32 || body.charCodeAt(i) === 9)) i++
+    if (end - i >= target.length && body.startsWith(target, i)) return null
+    if (end === body.length) break
+    start = end + 1
+  }
   return body
 }
 
