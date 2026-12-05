@@ -989,6 +989,11 @@ export interface SessionManagerDeps {
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
+  /** The name the chat strip gives one of a Bot's chats; null for a work session. */
+  botChatName?(
+    botId: string,
+    sessionId: string,
+  ): { main: true } | { main: false; title: string } | null
   /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
@@ -5098,9 +5103,13 @@ export class SessionManager {
       this.settleBotTargetAccess(sessionId, entryId, { decision: 'decline' }, device)
       return
     }
-    const resolvedMode: BotHostProjectMode = projectMode ?? 'selected_projects'
-    let resolvedPaths: string[] = []
-    if (resolvedMode === 'selected_projects') {
+    // A plain folder's card grants that folder alone, whatever the answer names.
+    const folder = entry.requestedFolder === true ? entry.requestedProjectPath : null
+    const resolvedMode: BotHostProjectMode = folder
+      ? 'selected_projects'
+      : (projectMode ?? 'selected_projects')
+    let resolvedPaths: string[] = folder ? [folder] : []
+    if (!folder && resolvedMode === 'selected_projects') {
       const wantKeys = new Set(
         (projectPaths ?? [])
           .map((p) => normalizeBotProjectPath(p, entry.platform))
@@ -14683,11 +14692,17 @@ export class SessionManager {
   // Prompt turns.
 
   private titleOf(live: Live): string {
+    const bot = live.record.bot
+    // A Bot's chat reads as its chat, "Dev · Main chat"; work sessions keep their own titles.
+    const chat = bot?.role === 'main' ? (this.deps.botChatName?.(bot.botId, live.id) ?? null) : null
     return botSessionTitle(
-      live.record.bot,
-      live.record.customTitle ??
-        live.thread.session.title ??
-        this.deps.agents.name(live.record.agentId),
+      bot,
+      chat?.main
+        ? t('bot.mainChat')
+        : (chat?.title ??
+            live.record.customTitle ??
+            live.thread.session.title ??
+            this.deps.agents.name(live.record.agentId)),
     )
   }
 

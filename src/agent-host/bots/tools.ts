@@ -23,6 +23,7 @@ import {
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   botAvatarPreset,
+  isBotChangeFailReason,
   isBotGrant,
   isBotGrantLevel,
   isBotHandle,
@@ -31,6 +32,7 @@ import {
   type BotAvatar,
   type BotCardFields,
   type BotChangeAction,
+  type BotChangeFailReason,
   type BotChangeOutcome,
   type BotChanges,
   type BotDraft,
@@ -646,6 +648,7 @@ export type BotTargetAccessAsk = Pick<
   | 'alreadyAuthorizedHost'
   | 'requestedProjectPath'
   | 'requestedProjectName'
+  | 'requestedFolder'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
@@ -667,6 +670,10 @@ export interface BotToolsDeps {
   findByHandle(handle: string): BotView | null
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
+  /** Throws what `create` would refuse, so no card asks for a change that cannot be made. */
+  checkCreate?(draft: BotDraft): Promise<void>
+  /** Throws what `update` would refuse, so no card asks for a change that cannot be made. */
+  checkUpdate?(botId: string, changes: BotChanges): Promise<void>
   delete(botId: string): Promise<void>
   inspectTargetAccess?(params: {
     botId: string
@@ -675,6 +682,7 @@ export interface BotToolsDeps {
     projectPath?: string | null
     reason: string
     level?: BotGrantLevel
+    folder?: { path: string; name: string }
   }): Promise<
     | { kind: 'denied'; reason: string }
     | {
@@ -693,6 +701,7 @@ export interface BotToolsDeps {
     projectPaths: string[]
     level?: BotGrantLevel
     oneDispatch?: boolean
+    folder?: { path: string; name: string }
   }): Promise<{
     host: BotHostTarget
     projectMode: BotHostProjectMode
@@ -794,6 +803,15 @@ class Refusal extends Error {
     super(message)
     this.name = 'Refusal'
   }
+}
+
+/** The reason the host tagged a refused change with, which the card words in the user's language. */
+function failReasonOf(error: unknown): { reason?: BotChangeFailReason; handle?: string } {
+  const data = error instanceof Error ? (error as { data?: unknown }).data : undefined
+  if (typeof data !== 'object' || data === null) return {}
+  const { reason, handle } = data as { reason?: unknown; handle?: unknown }
+  if (!isBotChangeFailReason(reason)) return {}
+  return { reason, ...(typeof handle === 'string' ? { handle } : {}) }
 }
 
 function okResult(text: string, data?: Record<string, unknown>): CallToolResult {
@@ -1160,7 +1178,14 @@ export class BotTools {
    */
   async requestForDispatch(
     caller: Caller,
-    params: { hostId: string | null; projectPath: string; level: BotGrantLevel; reason: string },
+    params: {
+      hostId: string | null
+      projectPath: string
+      level: BotGrantLevel
+      reason: string
+      /** A plain folder that is no registered project, asked for as a folder grant. */
+      folder?: { path: string; name: string }
+    },
   ): Promise<
     | { kind: 'granted'; level: BotGrantLevel; once: boolean }
     | { kind: 'not_granted'; message: string; waiting: boolean }
@@ -1171,11 +1196,12 @@ export class BotTools {
         caller,
         {
           hostId: params.hostId,
-          projectPath: params.projectPath,
+          projectPath: params.folder?.path ?? params.projectPath,
           level: params.level,
           reason: params.reason,
         },
         true,
+        params.folder,
       )
     } catch (error) {
       return {
@@ -1203,6 +1229,7 @@ export class BotTools {
     caller: Caller,
     o: Record<string, unknown>,
     forDispatch = false,
+    folder?: { path: string; name: string },
   ): Promise<CallToolResult> {
     const botId = this.resolveCallerBotId(caller, o.botId)
     const level = o.level === undefined ? 'read' : parseLevelArg(o.level)
@@ -1237,6 +1264,7 @@ export class BotTools {
       projectPath,
       reason,
       level,
+      ...(folder ? { folder } : {}),
     })
     if (inspected.kind === 'denied') {
       throw new Refusal(inspected.reason)
@@ -1254,7 +1282,7 @@ export class BotTools {
       )
     }
 
-    const key = `target_access:${botId}:${hostId ?? 'local'}:${projectPath ?? ''}:${level}`
+    const key = `target_access:${botId}:${hostId ?? 'local'}:${folder ? 'folder:' : ''}${projectPath ?? ''}:${level}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, inspected.card, waitMs, {
       onApproved: async (grant, { late }) => {
@@ -1271,9 +1299,11 @@ export class BotTools {
           projectPaths: grant.projectPaths,
           level: allowed,
           ...(oneDispatch ? { oneDispatch: true } : {}),
+          ...(folder ? { folder } : {}),
         })
-        const scopeDesc =
-          applied.projectMode === 'all_projects'
+        const scopeDesc = folder
+          ? `folder ${folder.path}`
+          : applied.projectMode === 'all_projects'
             ? 'entire computer (all registered projects)'
             : `${applied.unlockedProjects.length} selected project(s)`
         const durationDesc =
@@ -1606,6 +1636,7 @@ export class BotTools {
       roleMarkdown,
       ...(proposer?.createdBy ? { createdBy: proposer.createdBy } : {}),
     }
+    if (this.deps.checkCreate) await this.deps.checkCreate(draft)
     const cardFields: BotCardFields = {
       name: draft.name,
       handle,
@@ -1712,6 +1743,7 @@ export class BotTools {
           'all provided fields already match its current configuration (or no updatable fields were given).',
       )
     }
+    if (this.deps.checkUpdate) await this.deps.checkUpdate(existing.id, changes)
     const onlyRoleEdit = Object.keys(changes).length === 1 && changes.roleMarkdown !== undefined
     const nextFields: BotCardFields = {
       ...before,
@@ -1729,8 +1761,16 @@ export class BotTools {
       ...(changes.roleMarkdown !== undefined ? { roleMarkdown: changes.roleMarkdown } : {}),
     }
     const action: BotChangeAction = onlyRoleEdit ? 'role_edit' : 'update'
+    const proposer = await this.proposerOf(caller)
     return this.runCard(caller, `${action}:${existing.id}:${JSON.stringify(nextFields)}`, {
-      ask: { action, botId: existing.id, bot: nextFields, before, sessions: null },
+      ask: {
+        action,
+        botId: existing.id,
+        bot: nextFields,
+        before,
+        sessions: null,
+        ...(proposer ? { proposer } : {}),
+      },
       apply: async () => {
         const updated = await this.deps.update(existing.id, changes)
         return {
@@ -1746,17 +1786,35 @@ export class BotTools {
     const existing = await this.resolveBot(o.bot, caller)
     const sessions = this.deps.countSessions(existing.id)
     const fields = toCardFields(existing)
+    const proposer = await this.proposerOf(caller)
     return this.runCard(caller, `delete:${existing.id}`, {
-      ask: { action: 'delete', botId: existing.id, bot: fields, before: null, sessions },
+      ask: {
+        action: 'delete',
+        botId: existing.id,
+        bot: fields,
+        before: null,
+        sessions,
+        ...(proposer ? { proposer } : {}),
+      },
       apply: async () => {
         await this.deps.delete(existing.id)
         return {
           botId: existing.id,
-          text: `Deleted Bot "${existing.name}" (@${existing.handle}) and removed its sessions.`,
+          text:
+            `Deleted Bot "${existing.name}" (@${existing.handle}) with its chats, memory, space ` +
+            'and entries. The work sessions it opened in projects stay as ordinary sessions.',
           data: { botId: existing.id },
         }
       },
     })
+  }
+
+  /** The Bot a change card names as asking: the Bot whose chat or work session called the tool. */
+  private async proposerOf(caller: Caller): Promise<BotProposerInfo | undefined> {
+    const botId = this.deps.botIdOfSession(caller.sessionId)
+    if (!botId) return undefined
+    const bot = await this.deps.get(botId).catch(() => null)
+    return bot ? { botId: bot.id, botName: bot.name, avatar: bot.avatar } : undefined
   }
 
   /** Shows a mandatory confirmation card and waits for the user; at most one pending card per session. */
@@ -1813,7 +1871,11 @@ export class BotTools {
           return okResult(applied.text, { outcome: 'done', ...applied.data })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          this.deps.settle(caller.sessionId, asked.entryId, { kind: 'failed', message })
+          this.deps.settle(caller.sessionId, asked.entryId, {
+            kind: 'failed',
+            message,
+            ...failReasonOf(error),
+          })
           return errResult(message)
         }
       } finally {

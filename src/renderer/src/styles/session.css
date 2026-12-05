@@ -2093,6 +2093,12 @@
 .kbh-facts__arrow {
   color: var(--text-tertiary);
 }
+/* On a change card's sunk block, the facts and the note keep the identity row's inset. */
+.ks-settings-rows .kbh-facts,
+.ks-settings-rows .kbh-note {
+  margin-inline: 12px;
+  margin-bottom: 8px;
+}
 .kbh-facts dd.kbh-facts__block {
   flex-direction: column;
   align-items: stretch;

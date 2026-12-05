@@ -75,13 +75,25 @@ function BotTargetAccessCard({
   const [level, setLevel] = useState<BotGrantLevel>(askedLevel)
   const requested = useMemo(() => {
     if (!entry.requestedProjectPath) return null
+    if (entry.requestedFolder) {
+      return {
+        path: entry.requestedProjectPath,
+        name: entry.requestedProjectName ?? entry.requestedProjectPath,
+      }
+    }
     const wantKey = normalizeBotProjectPath(entry.requestedProjectPath, entry.platform)
     return (
       entry.availableProjects.find(
         (proj) => normalizeBotProjectPath(proj.path, entry.platform) === wantKey,
       ) ?? null
     )
-  }, [entry.requestedProjectPath, entry.availableProjects, entry.platform])
+  }, [
+    entry.requestedProjectPath,
+    entry.requestedProjectName,
+    entry.requestedFolder,
+    entry.availableProjects,
+    entry.platform,
+  ])
   // Without a named project, the user picks the whole computer or some of its projects.
   const [whole, setWhole] = useState(false)
   const [selectedPaths, setSelectedPaths] = useState<string[]>([])
@@ -136,9 +148,13 @@ function BotTargetAccessCard({
   const levelWord = t(`bots:grants.levels.${level}`)
   const action = !requested
     ? t('bots:targetAccess.wantsHost')
-    : askedLevel === 'read'
-      ? t('bots:targetAccess.wantsRead')
-      : t('bots:targetAccess.wantsWrite')
+    : entry.requestedFolder
+      ? askedLevel === 'read'
+        ? t('bots:targetAccess.wantsReadFolder')
+        : t('bots:targetAccess.wantsWriteFolder')
+      : askedLevel === 'read'
+        ? t('bots:targetAccess.wantsRead')
+        : t('bots:targetAccess.wantsWrite')
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>

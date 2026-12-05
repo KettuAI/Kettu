@@ -332,7 +332,12 @@ function ResultPill({ request }: { request: BotRequest }) {
           'attn',
         )
       }
-      if (outcome?.kind === 'choose') return pill(t('delivery.outcome.choose'), 'attn')
+      if (outcome?.kind === 'choose') {
+        return pill(
+          outcome.stuck ? t('delivery.outcome.stuck') : t('delivery.outcome.choose'),
+          'attn',
+        )
+      }
       if (outcome?.kind === 'discarded') return pill(t('delivery.outcome.discarded'), 'line')
       if (outcome?.kind === 'delivering') return pill(t('delivery.outcome.delivering'))
       if (request.source.repliedAt) return pill(t('record.replied'), 'ok')

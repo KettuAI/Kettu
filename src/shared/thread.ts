@@ -6,6 +6,7 @@ import {
   normalizeBotAvatar,
   isBotCardFields,
   isBotGrantLevel,
+  isBotChangeFailReason,
   isBotProposerInfo,
   isBotRequestSourceKind,
   isBotTargetAccessOutcome,
@@ -1739,7 +1740,7 @@ export interface BotChangeEntry {
   before: BotCardFields | null
   /** Number of historical work sessions owned by the Bot (delete action only). */
   sessions: number | null
-  /** Proposing Bot or session snapshot (create action only). */
+  /** Proposing Bot or session snapshot; update and delete carry only the proposing Bot. */
   proposer?: BotProposerInfo
   /** Expiry timestamp (ms) after which an unanswered card auto-declines. */
   expiresAt: number
@@ -1763,6 +1764,8 @@ export interface BotTargetAccessEntry {
   alreadyAuthorizedHost: boolean
   requestedProjectPath: string | null
   requestedProjectName: string | null
+  /** The requested path is a plain folder, not a registered project; the grant is that folder. */
+  requestedFolder?: boolean
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -3344,6 +3347,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.alreadyAuthorizedHost === 'boolean' &&
         (value.requestedProjectPath === null || typeof value.requestedProjectPath === 'string') &&
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
+        (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
         Array.isArray(value.availableProjects) &&
         value.availableProjects.every(
           (item) =>
@@ -3817,7 +3821,11 @@ function isBotChangeOutcome(value: unknown): value is BotChangeOutcome {
     case 'ended':
       return true
     case 'failed':
-      return typeof value.message === 'string'
+      return (
+        typeof value.message === 'string' &&
+        (value.reason === undefined || isBotChangeFailReason(value.reason)) &&
+        (value.handle === undefined || typeof value.handle === 'string')
+      )
     default:
       return false
   }

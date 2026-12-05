@@ -55,6 +55,11 @@ export interface BotDelivery {
   cleanedAt?: number
   /** The work left no change in its worktree, so there is nothing to deliver. */
   empty?: true
+  /**
+   * When the work session's turn ended with steps of its rule still to do and the change still in
+   * its worktree; a later report or turn clears it.
+   */
+  stoppedAt?: number
   reportedAt: number
 }
 
@@ -147,6 +152,7 @@ export function parseBotDelivery(raw: unknown): BotDelivery | null {
     ...(isBotDeliveryChoice(o.choice) ? { choice: o.choice } : {}),
     ...(typeof o.cleanedAt === 'number' ? { cleanedAt: o.cleanedAt } : {}),
     ...(o.empty === true ? { empty: true as const } : {}),
+    ...(typeof o.stoppedAt === 'number' ? { stoppedAt: o.stoppedAt } : {}),
     reportedAt: o.reportedAt,
   }
 }
@@ -161,18 +167,43 @@ export function orderedSteps(steps: readonly BotDeliveryStep[]): BotDeliveryStep
   })
 }
 
+/** The step of a delivery that did not go through, and whether it failed or was left to do. */
+export interface BotDeliveryStuck {
+  step: BotDeliveryStep
+  failed: boolean
+}
+
+/**
+ * The step a delivery with steps did not get through: one that failed, or, once its work
+ * session's turn ended, the first one still to do. A merge the user held is not left to do.
+ */
+export function botDeliveryStuck(
+  delivery: BotDelivery | null | undefined,
+): BotDeliveryStuck | null {
+  if (!delivery || delivery.empty || delivery.choice === 'discard') return null
+  if (delivery.cleanedAt !== undefined || botDeliveryMerged(delivery)) return null
+  const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
+  const failed = steps.find((step) => step.state === 'failed')
+  if (failed) return { step: failed, failed: true }
+  if (delivery.stoppedAt === undefined) return null
+  const left = steps.find(
+    (step) => step.state !== 'done' && !(delivery.held && step.kind === 'merge'),
+  )
+  return left ? { step: left, failed: false } : null
+}
+
 /**
  * Whether a delivery waits for the user: the role file said nothing for its project, so the change
- * stays in its worktree until the user picks what happens to it.
+ * stays in its worktree until the user picks what happens to it; or its steps stopped short.
  */
 export function botDeliveryWaits(delivery: BotDelivery | null | undefined): boolean {
-  return (
-    !!delivery &&
+  if (!delivery) return false
+  const noRule =
     delivery.empty !== true &&
     delivery.rule === null &&
     delivery.choice === undefined &&
     delivery.cleanedAt === undefined
-  )
+  return noRule || botDeliveryStuck(delivery) !== null
 }
 
 /** The pull request a delivery opened, from its `pr` step. */

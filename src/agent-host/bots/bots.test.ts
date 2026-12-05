@@ -12,6 +12,7 @@ import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   groupBotAttempts,
+  type BotChangeOutcome,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -667,6 +668,63 @@ describe('BotManager & BotTools', () => {
     const delRes = await delPromise
     expect(delRes.isError).toBeUndefined()
     expect(manager.findByHandle('reviewer')).toBeNull()
+  })
+
+  it('refuses a create_bot or update_bot the host would refuse before any card, and tags a late failure', async () => {
+    const asks: BotAsk[] = []
+    const settled: BotChangeOutcome[] = []
+    let pendingResolve: ((answer: BotAnswer) => void) | null = null
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      checkCreate: (d) => manager.checkCreate(d),
+      checkUpdate: (id, c) => manager.checkUpdate(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: (id) => manager.workOf(id),
+      handoff: (p) => manager.handoff(p),
+      countSessions: (id) => manager.countSessions(id),
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => null,
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        const answer = new Promise<BotAnswer>((resolve) => {
+          pendingResolve = resolve
+        })
+        return { entryId: `card-${asks.length}`, answer }
+      },
+      settle: (_sid, _entryId, outcome) => settled.push(outcome),
+    })
+    const caller = { sessionId: 'user-sess-1', project: '/Users/dev/app' }
+    const scout = await manager.create({ name: 'Scout', handle: 'scout', agentId: 'claude-code' })
+    const other = await manager.create({ name: 'Other', handle: 'other', agentId: 'claude-code' })
+
+    const taken = await tools.call(caller, CREATE_BOT, { name: 'Scout 2', handle: 'scout' })
+    expect(taken.isError).toBe(true)
+    expect((taken.content[0] as { text: string }).text).toContain('@scout already exists')
+
+    const rename = await tools.call(caller, UPDATE_BOT, { bot: other.id, handle: 'scout' })
+    expect(rename.isError).toBe(true)
+
+    const unsafe = await tools.call(caller, CREATE_BOT, {
+      name: 'Rooted',
+      grants: [{ kind: 'folder', hostId: null, path: '/', level: 'read' }],
+    })
+    expect(unsafe.isError).toBe(true)
+    expect(asks).toHaveLength(0)
+    expect((await manager.list()).bots.map((b) => b.id).sort()).toEqual([scout.id, other.id].sort())
+
+    // A handle taken while the card waits still fails, tagged so the card says why.
+    const late = tools.call(caller, CREATE_BOT, { name: 'Late', handle: 'late' })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    await manager.update(other.id, { handle: 'late' })
+    pendingResolve!({ decision: 'confirm' })
+    expect((await late).isError).toBe(true)
+    expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
   })
 
   it('支持第 3 层 Bot 记忆读写、索引生成与撤销回滚', async () => {
@@ -2664,6 +2722,118 @@ describe('BotManager & BotTools', () => {
       expect(missing.verdict.ok).toBe(false)
     } finally {
       await linkedMgr.dispose()
+    }
+  })
+
+  it('asks for a plain folder as a folder grant and returns a refused start as a reason', async () => {
+    const base = await realpath(tmpDir)
+    const proj = path.join(base, 'proj')
+    const other = path.join(base, 'other')
+    await mkdir(proj, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const projects: Project[] = [{ path: proj, name: 'proj', missing: false, lastOpenedAt: 1000 }]
+    const mgr = new BotManager({
+      userDataPath: path.join(base, 'data'),
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: proj, name: 'proj', level: 'commands' }],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id)
+      const cards: BotTargetAccessAsk[] = []
+      let answer: BotTargetAccessAnswer = { decision: 'decline' }
+      const tools = new BotTools({
+        list: () => mgr.list(),
+        get: (id) => mgr.get(id),
+        findByHandle: () => null,
+        create: (d) => mgr.create(d),
+        update: (id, c) => mgr.update(id, c),
+        delete: (id) => mgr.delete(id),
+        inspectTargetAccess: (p) => mgr.inspectTargetAccess(p),
+        applyTargetAccessGrant: (p) => mgr.applyTargetAccessGrant(p),
+        workOf: (id) => mgr.workOf(id),
+        handoff: (p) => mgr.handoff(p),
+        countSessions: (id) => mgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) => (sid === mainSessionId ? bot.id : null),
+        sessionAgent: () => 'claude-code',
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        ask: () => null,
+        settle: () => {},
+        askTargetAccess: (_sessionId, ask) => {
+          cards.push(ask)
+          return { entryId: `card-${cards.length}`, answer: Promise.resolve(answer) }
+        },
+      })
+      const start = (projectPath: string) =>
+        mgr.dispatchAsking(
+          {
+            botId: bot.id,
+            targetHostId: null,
+            projectPath,
+            title: 'Look',
+            prompt: 'Look around',
+            source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+          },
+          mainSessionId,
+          (target) =>
+            tools.requestForDispatch(
+              { sessionId: mainSessionId, project: '' },
+              { ...target, level: 'commands', reason: 'Start "Look"' },
+            ),
+        )
+      const folderGrants = async () =>
+        (await mgr.get(bot.id)).grants.filter((grant) => grant.kind === 'folder')
+
+      // Deny comes back as a reason, not an error.
+      const denied = await start(other)
+      expect(denied.ok).toBe(false)
+      expect(cards[0]).toMatchObject({
+        requestedFolder: true,
+        requestedProjectPath: other,
+        requestedProjectName: 'other',
+        availableProjects: [],
+      })
+
+      // Just this once starts the work and keeps nothing.
+      answer = { decision: 'allow_once', projectMode: 'selected_projects', projectPaths: [] }
+      const once = await start(other)
+      expect(once).toMatchObject({ ok: true, request: { projectPath: other } })
+      expect(await folderGrants()).toEqual([])
+
+      // Add to grants keeps the folder at the level answered.
+      answer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [],
+        level: 'write',
+      }
+      expect((await start(other)).ok).toBe(true)
+      expect(await folderGrants()).toEqual([
+        expect.objectContaining({ kind: 'folder', hostId: null, path: other, level: 'write' }),
+      ])
+
+      // A missing or unsafe folder is refused without a card.
+      const asked = cards.length
+      expect(await start(path.join(base, 'missing'))).toMatchObject({ ok: false })
+      expect(await start('/etc')).toMatchObject({ ok: false })
+      expect(cards.length).toBe(asked)
+    } finally {
+      await mgr.dispose()
     }
   })
 

@@ -375,6 +375,26 @@ describe('BotManager line and limits', () => {
       await new Promise((resolve) => setTimeout(resolve, 30))
       expect(h.created).toHaveLength(1)
     })
+
+    it('leaves work cancelled in line out of the daily limit and today count', async () => {
+      const h = harness()
+      const bot = await h.setup(1)
+      await h.manager.update(bot.id, { limits: { maxDaily: 2 } })
+      const running = await h.dispatch(bot.id, 'Running', { level: 'read' })
+      const queued = await h.dispatch(bot.id, 'Queued', { level: 'read' })
+      expect((await h.manager.get(bot.id)).todayCount).toBe(2)
+      await expect(h.dispatch(bot.id, 'Over', { level: 'read' })).rejects.toMatchObject({
+        code: 'conflict',
+      })
+
+      await h.manager.cancelRequest(queued.id)
+      expect((await h.manager.get(bot.id)).todayCount).toBe(1)
+      // Work that ran and was cancelled still counts.
+      await h.manager.cancelRequest(running.id)
+      expect((await h.manager.get(bot.id)).todayCount).toBe(1)
+      expect((await h.dispatch(bot.id, 'Now taken', { level: 'read' })).status).toBe('running')
+      expect((await h.manager.get(bot.id)).todayCount).toBe(2)
+    })
   })
 
   describe('one change at a time in a folder without a worktree', () => {

@@ -379,12 +379,12 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
             {dot}
             <BotState bot={bot} />
             {provenance && (
-              <>
+              <span className="kbs-provenance-part">
                 {dot}
                 <span className="kbs-provenance" title={bot.createdBy?.request || provenance}>
                   {provenance}
                 </span>
-              </>
+              </span>
             )}
           </div>
         </div>
