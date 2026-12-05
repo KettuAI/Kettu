@@ -56,7 +56,11 @@ async function loadMarks(root) {
     for (const m of readFileSync(join(dir, name), 'utf8').matchAll(
       /^import (?!type )[^'"]*['"]([^'"./][^'"]*)['"]/gm,
     )) {
-      if (!packages.has(m[1])) packages.set(m[1], await import(m[1]))
+      if (!packages.has(m[1])) {
+        const mod = await import(m[1])
+        // 动态 import() 返回的 ESM 命名空间不含 __esModule，供 TS __importDefault 使用时需补齐该标记，避免默认导出被二次包装
+        packages.set(m[1], { __esModule: true, ...mod })
+      }
     }
   }
   const cache = new Map()
