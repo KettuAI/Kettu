@@ -96,7 +96,16 @@ export function MediaViewer() {
     <Dialog
       open={request !== null}
       trackHistory={false}
-      onOpenChange={(open) => !open && closeViewer()}
+      onOpenChange={(open, details) => {
+        if (!open) {
+          // 视频处于 HTML 全屏时，首次按 Esc 仅退出视频全屏，不连带关闭媒体查看器。
+          if (details?.reason === 'escape-key' && document.fullscreenElement) {
+            details.cancel()
+            return
+          }
+          closeViewer()
+        }
+      }}
     >
       {request && <ViewerLayer key={request.item.key} request={request} closing={closing} />}
     </Dialog>

@@ -33,10 +33,11 @@ export interface StatusRowProps {
 }
 
 /**
- * Unified 3-row visual grammar shared by Agents, Terminals, and Status rows on the board:
- * - Row 1: 22x22 icon tile + title + subinfo | metric + right-flush status label
- * - Row 2: subtitle (smart branch pair / tags / step) | icon-only trailing slot (optional)
- * - Row 3: subother plugin summary strictly bounded to column 2 (omitted when empty)
+ * 看板 Agents / Terminals / Status 共享的统一三行视觉语法：
+ * - 外层仅两列（22×22 图标 + 弹性主体列），避免 Row 1 右侧指标/徽标挤压 Row 2/3 可用宽度
+ * - Row 1：标题 + 次元信息 | 指标 + 右对齐状态徽标
+ * - Row 2：副标题（智能分支对 / 标签 / 步骤） | 可选右侧操作槽（hover-only 静默态不占位）
+ * - Row 3：可选插件单行补充说明（空时不渲染）
  */
 export function StatusRow({
   icon,
@@ -54,6 +55,12 @@ export function StatusRow({
   hitTarget,
   className,
 }: StatusRowProps) {
+  const hasRight =
+    (metric !== undefined && metric !== null) || (label !== undefined && label !== null)
+  const hasSubtitle = subtitle !== undefined && subtitle !== null
+  const hasTrailing = trailing !== undefined && trailing !== null
+  const hoverOverlayTrailing = hasSubtitle && hasTrailing && trailingOnHover
+
   return (
     <div className={cn('kb-status-row', className)}>
       {hitTarget}
@@ -61,33 +68,39 @@ export function StatusRow({
         {icon}
         {badgeDot && <i className="kb-mark__badge" aria-hidden />}
       </span>
-      <div className="kb-st-head">
-        <span className="kb-st-title">{title}</span>
-        {subinfo !== undefined && subinfo !== null && subinfo !== '' && (
-          <span className="kb-st-subinfo">{subinfo}</span>
+      <div className="kb-st-main">
+        <div className="kb-st-row1">
+          <div className="kb-st-head">
+            <span className="kb-st-title">{title}</span>
+            {subinfo !== undefined && subinfo !== null && subinfo !== '' && (
+              <span className="kb-st-subinfo">{subinfo}</span>
+            )}
+          </div>
+          {hasRight && (
+            <div className="kb-st-right">
+              {metric !== undefined && metric !== null && (
+                <span className="kb-st-metric">{metric}</span>
+              )}
+              {label !== undefined && label !== null && (
+                <span className={cn('kb-st-label', `kb-st-label--${labelTone}`)}>{label}</span>
+              )}
+            </div>
+          )}
+        </div>
+        {(hasSubtitle || hasTrailing) && (
+          <div className={cn('kb-st-row2', hoverOverlayTrailing && 'kb-st-row2--hover-trail')}>
+            {hasSubtitle && <div className="kb-st-subtitle">{subtitle}</div>}
+            {hasTrailing && (
+              <div className={cn('kb-st-trailing', trailingOnHover && 'kb-st-trailing--hover')}>
+                {trailing}
+              </div>
+            )}
+          </div>
+        )}
+        {subother !== undefined && subother !== null && subother !== '' && (
+          <div className="kb-st-subother">{subother}</div>
         )}
       </div>
-      {(metric !== undefined && metric !== null) || (label !== undefined && label !== null) ? (
-        <div className="kb-st-right">
-          {metric !== undefined && metric !== null && (
-            <span className="kb-st-metric">{metric}</span>
-          )}
-          {label !== undefined && label !== null && (
-            <span className={cn('kb-st-label', `kb-st-label--${labelTone}`)}>{label}</span>
-          )}
-        </div>
-      ) : null}
-      {subtitle !== undefined && subtitle !== null && (
-        <div className="kb-st-subtitle">{subtitle}</div>
-      )}
-      {trailing !== undefined && trailing !== null && (
-        <div className={cn('kb-st-trailing', trailingOnHover && 'kb-st-trailing--hover')}>
-          {trailing}
-        </div>
-      )}
-      {subother !== undefined && subother !== null && subother !== '' && (
-        <div className="kb-st-subother">{subother}</div>
-      )}
     </div>
   )
 }

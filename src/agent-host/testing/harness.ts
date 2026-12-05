@@ -40,7 +40,7 @@ import type { RoutineTimings } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
 import type { LogReader } from '../usage/model'
 import type { FakeAppServer } from './fake-app-server'
-import { TestPluginHost } from './plugin-host'
+import type { TestPluginHost } from './plugin-host'
 import { tempFolder } from './temp'
 import { inThreadWorker } from './thread-worker'
 import { inUsageWorker } from './usage-worker'
@@ -287,6 +287,7 @@ export interface TestHostOptions {
   routineTimings?: Partial<RoutineTimings>
   routineClock?: RoutineClock
   treeNoteMs?: number
+  limitMergeMs?: number
   processControl?: ProcessControl
   launcher?: AgentLauncher
   projectDir?: string
@@ -348,9 +349,12 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
   const base = options.launcher ?? inProcessLauncher(module, options.agentEnv)
   const launcher = options.fakeAppServer ? appServerLauncher(base, options.fakeAppServer) : base
   const sent: HostToMain[] = []
-  const plugins = options.pluginHost
-    ? new TestPluginHost((port) => started?.connectPluginHost(port))
-    : null
+  let plugins: TestPluginHost | null = null
+  if (options.pluginHost) {
+    // Load the QuickJS-backed test plugin host only for tests that exercise plugins.
+    const { TestPluginHost: PluginHost } = await import('./plugin-host')
+    plugins = new PluginHost((port) => started?.connectPluginHost(port))
+  }
   let started: AgentHost | null = null
   const pluginSecrets: Record<string, Record<string, string>> = {}
   // The fake agent speaks ACP under every id it runs as, unless a test overrides its protocol.
@@ -506,6 +510,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     ...(options.routineTimings ? { routineTimings: options.routineTimings } : {}),
     ...(options.routineClock ? { routineClock: options.routineClock } : {}),
     ...(options.treeNoteMs !== undefined ? { treeNoteMs: options.treeNoteMs } : {}),
+    ...(options.limitMergeMs !== undefined ? { limitMergeMs: options.limitMergeMs } : {}),
     ...(options.processControl ? { processControl: options.processControl } : {}),
     threadWorker: options.threadWorker ?? inThreadWorker,
     usageWorker: (file) => inUsageWorker(file, options.usageReaders),

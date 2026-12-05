@@ -32,6 +32,8 @@ export function listed(summary: SessionSummary): boolean {
 }
 
 export function needsYou(summary: SessionSummary): boolean {
+  // Bot 工作会话对用户只读，权限请求由所属 Bot 接管或上报到 bot_main 对话中审批。
+  if (summary.origin === 'bot_work') return false
   return summary.attention === 'permission' || summary.status === 'awaiting_permission'
 }
 

@@ -58,6 +58,11 @@ try {
 } catch (error) {
   console.log(`::warning::${error.message}; the app ships without the MCP bridge`)
 }
+try {
+  build('browser-host')
+} catch (error) {
+  console.log(`::warning::${error.message}; the app ships without the browser extension host`)
+}
 if (process.platform === 'darwin') {
   build('ios-usb-capture')
   build('ios-device')

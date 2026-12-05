@@ -429,7 +429,7 @@ function makeHarness() {
     views.controlChanged('s1')
   }
   const latestState = () => states.at(-1)
-  return { views, states, latestState, setControl }
+  return { views, fakeWindow, states, latestState, setControl }
 }
 
 function metricsCommands(view: FakeWebContentsView): SentCommand[] {
@@ -3218,5 +3218,28 @@ describe('BrowserViews steady/uncover 零重复 Readback 生命周期', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('主窗口进入与退出 HTML 全屏时暂隐并无损恢复页面视图与内嵌 DevTools', () => {
+    const { views, fakeWindow } = makeHarness()
+    views.setBounds('s1', { x: 0, y: 40, width: 800, height: 360, radius: 0 })
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/app')
+    const pageView = createdViews[0]!
+
+    expect(views.setDevTools('s1', 'docked')).toBe('docked')
+    const dtView = createdViews[1]!
+    views.setDevToolsBounds('s1', { x: 0, y: 400, width: 800, height: 240, radius: 10 })
+    expect(pageView.visible).toBe(true)
+    expect(dtView.visible).toBe(true)
+
+    // 进入 HTML 全屏后暂隐页面与内嵌 DevTools，退出全屏后按原状态恢复。
+    views.setHtmlFullscreen(fakeWindow as never, true)
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(false)
+
+    views.setHtmlFullscreen(fakeWindow as never, false)
+    expect(pageView.visible).toBe(true)
+    expect(dtView.visible).toBe(true)
   })
 })

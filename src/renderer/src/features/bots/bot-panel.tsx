@@ -11,13 +11,15 @@ import {
   CheckmarkCircle02Icon,
   Clock01Icon,
   Copy01Icon,
+  Delete02Icon,
   Folder01Icon,
   GitBranchIcon,
   GitMergeIcon,
   Idea01Icon,
   LaptopIcon,
+  PlayIcon,
   RefreshIcon,
-  SidebarRight01Icon,
+  SidebarRightIcon,
   StopIcon,
   Task01Icon,
   Tick02Icon,
@@ -98,7 +100,11 @@ import {
   botWorkedMs,
   canArchiveBotRequest,
   expiryHoursLeft,
+  hasUndeliveredWorktree,
+  isInterruptedWaitingRequest,
+  isMissingSessionFailure,
   isReleasedRequest,
+  needsCleanupConfirm,
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
@@ -251,7 +257,7 @@ export function BotPanel({
               overlay ? setBotPanelOverlay(bot.id, false) : setBotPanelOpen(bot.id, false)
             }
           >
-            <PaneIcon icon={SidebarRight01Icon} size={16} />
+            <PaneIcon icon={SidebarRightIcon} size={16} />
           </PanelButton>
         </div>
       </div>
@@ -294,7 +300,7 @@ export function BotPanelOpenButton({ botId, overlay }: { botId: string; overlay:
           />
         }
       >
-        <Glyph icon={SidebarRight01Icon} size={16} />
+        <PaneIcon icon={SidebarRightIcon} size={16} />
       </TooltipTrigger>
       <TooltipContent>{t('panel.open')}</TooltipContent>
     </Tooltip>
@@ -474,19 +480,25 @@ function TasksView({
 
   if (page.kind === 'workflow' || page.kind === 'task') {
     const request = page.kind === 'task' ? requests.find((item) => item.id === page.id) : undefined
+    if (page.kind === 'task' && request) {
+      return (
+        <div className="kbp-body">
+          <TaskDetail
+            bot={bot}
+            request={request}
+            requests={requests}
+            now={now}
+            offline={offline}
+            onBack={() => setPage({ kind: 'list' })}
+            actions={actions}
+          />
+          <CopyDialog bot={bot} request={copy} onClose={() => setCopy(null)} />
+        </div>
+      )
+    }
     const body =
       page.kind === 'workflow' ? (
         <WorkflowDetail bot={bot} taskId={page.id} onBack={() => setPage({ kind: 'list' })} />
-      ) : request ? (
-        <TaskDetail
-          bot={bot}
-          request={request}
-          requests={requests}
-          now={now}
-          offline={offline}
-          onBack={() => setPage({ kind: 'list' })}
-          actions={actions}
-        />
       ) : (
         <div className="kbp-none">{t('tasks.gone')}</div>
       )
@@ -574,6 +586,7 @@ interface TaskActions {
   busy: string | null
   restart(request: BotRequest): void
   cancel(request: BotRequest): void
+  cleanup(requests: readonly BotRequest[], onDone?: () => void): void
   moveToFront(request: BotRequest): void
   move(request: BotRequest, hostId: string | null): void
   moveTargets(request: BotRequest): BotHostTarget[]
@@ -589,8 +602,10 @@ function useTaskActions(
   setCopy: (request: BotRequest) => void,
   onArchived: (state: DismissUndoState) => void,
 ): TaskActions {
+  const { t } = useTranslation('bots')
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
+  const cleanupRequests = useBotsStore((s) => s.cleanupRequests)
   const moveToFront = useBotsStore((s) => s.moveToFront)
   const moveRequest = useBotsStore((s) => s.moveRequest)
   const archiveRequests = useBotsStore((s) => s.archiveRequests)
@@ -608,6 +623,22 @@ function useTaskActions(
     busy,
     restart: (request) => act(request.id, () => retryPending(request.id)),
     cancel: (request) => act(request.id, () => cancelRequest(request.id)),
+    cleanup: (items, onDone) => {
+      const ids = items.map((item) => item.id)
+      if (ids.length === 0) return
+      const key = ids.length === 1 ? ids[0]! : 'cleanup-all'
+      act(key, async () => {
+        const cleaned = await cleanupRequests(bot.id, ids)
+        if (cleaned.length > 0) {
+          toast(
+            cleaned.length > 1
+              ? t('tasks.cleanedCount', { count: cleaned.length })
+              : t('tasks.cleanedOne'),
+          )
+          onDone?.()
+        }
+      })
+    },
     moveToFront: (request) => act(request.id, () => moveToFront(request.id)),
     move: (request, hostId) => act(request.id, () => moveRequest(request.id, hostId)),
     moveTargets: (request) =>
@@ -1191,10 +1222,15 @@ function NotDoneRow({
   actions: TaskActions
 }) {
   const { t } = useTranslation('bots')
-  const busy = actions.busy === request.id || actions.busy === 'archive-all'
+  const busy =
+    actions.busy === request.id || actions.busy === 'archive-all' || actions.busy === 'cleanup-all'
   const metaText = notDoneMetaLine(request, t)
   const canRetry =
-    !offline && (request.status === 'failed' || request.status === 'approval_timeout')
+    !offline &&
+    (request.status === 'failed' ||
+      request.status === 'approval_timeout' ||
+      request.status === 'expired' ||
+      request.status === 'cancelled')
   const canDismiss = !offline && canArchiveBotRequest(request)
   const hasHoverAct = canRetry || canDismiss
   const timeText = endTime(request.releasedAt ?? request.endedAt ?? request.updatedAt, now, t)
@@ -1291,9 +1327,16 @@ function NotDoneDock({
 
   if (requests.length === 1) {
     const request = requests[0]!
-    const busy = actions.busy === request.id || actions.busy === 'archive-all'
+    const busy =
+      actions.busy === request.id ||
+      actions.busy === 'archive-all' ||
+      actions.busy === 'cleanup-all'
     const canRetry =
-      !offline && (request.status === 'failed' || request.status === 'approval_timeout')
+      !offline &&
+      (request.status === 'failed' ||
+        request.status === 'approval_timeout' ||
+        request.status === 'expired' ||
+        request.status === 'cancelled')
     const canDismiss = !offline && canArchiveBotRequest(request)
     const reason =
       request.status === 'approval_timeout'
@@ -1535,9 +1578,10 @@ function TaskRow({
       hostId={hostOfPath(onHost(request.targetHostId, request.projectPath))}
     />
   )
+  const interruptedWaiting = isInterruptedWaitingRequest(request)
   if (status === 'delivered' && !choosing)
     mark = <Glyph icon={Tick02Icon} size={15} className="text-(--success)" />
-  else if (status === 'approval_timeout')
+  else if (status === 'approval_timeout' || interruptedWaiting)
     mark = <Glyph icon={Clock01Icon} size={15} className="text-(--warning)" />
   else if (status === 'failed')
     mark = <Glyph icon={Cancel01Icon} size={15} className="text-danger" />
@@ -1554,7 +1598,8 @@ function TaskRow({
 
   let end: ReactNode = null
   const live = status === 'running' || status === 'received'
-  if (status === 'waiting_user' || choosing)
+  if (interruptedWaiting) end = <span className="kbp-interrupted">{t('tasks.interrupted')}</span>
+  else if (status === 'waiting_user' || choosing)
     end = <span className="kbp-needs">{t('tasks.needsYou')}</span>
   else if (live && offline && syncedAt)
     end = <span>{t('tasks.syncedAt', { time: clockTime(syncedAt) })}</span>
@@ -1585,7 +1630,42 @@ function TaskRow({
   let meta: ReactNode
   let acts: ReactNode = null
   let hoverActs: ReactNode = null
-  if (status === 'waiting_user') {
+  if (interruptedWaiting) {
+    meta = (
+      <>
+        <TaskOrigin bot={bot} request={request} />
+        <Sep />
+        <span className="kbp-shrink">{t('tasks.interruptedMeta')}</span>
+      </>
+    )
+    if (!offline) {
+      hoverActs = (
+        <>
+          <button
+            type="button"
+            className="kbp-mini-btn"
+            disabled={busy}
+            onClick={() => actions.restart(request)}
+          >
+            {t('tasks.resumeShort')}
+          </button>
+          <button
+            type="button"
+            className="kbp-mini-x"
+            disabled={busy}
+            aria-label={t('tasks.stopAndCleanup')}
+            title={t('tasks.stopAndCleanup')}
+            onClick={() => {
+              if (needsCleanupConfirm(request)) onOpen()
+              else actions.cleanup([request])
+            }}
+          >
+            <Glyph icon={Delete02Icon} size={13} />
+          </button>
+        </>
+      )
+    }
+  } else if (status === 'waiting_user') {
     const minutes = approvalMinutesLeft(request, now)
     meta = (
       <>
@@ -1649,6 +1729,18 @@ function TaskRow({
         {line}
       </span>
     )
+    if (!offline) {
+      hoverActs = (
+        <button
+          type="button"
+          className="kbp-mini-btn"
+          disabled={busy}
+          onClick={() => actions.restart(request)}
+        >
+          {t('tasks.retryShort')}
+        </button>
+      )
+    }
   } else if (choosing) {
     meta = (
       <>
@@ -1988,8 +2080,10 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   return out
 }
 
-/** Full error card on task details with one-click copy of the raw error text. */
-function TaskErrorCard({ request }: { request: BotRequest }) {
+type DetailTone = 'bad' | 'warn' | 'ok' | 'attn' | 'muted' | 'run'
+
+/** 任务详情页一体化状态/异常说明卡：覆盖报错复制、会话失效、中断待恢复、审批等待与过期/已停止提示。 */
+function TaskAlertCard({ request }: { request: BotRequest }) {
   const { t } = useTranslation('bots')
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -1997,12 +2091,56 @@ function TaskErrorCard({ request }: { request: BotRequest }) {
     const timer = setTimeout(() => setCopied(false), 1_800)
     return () => clearTimeout(timer)
   }, [copied])
+
+  const status = request.status
   const raw = request.error?.trim() ?? ''
-  const isTimeout = request.status === 'approval_timeout'
-  const body = raw || (isTimeout ? t('tasks.timeoutNote') : '')
-  if (!body) return null
-  const category = botNotDoneCategory(request)
-  const label = category === 'failed' ? t('tasks.errorDetailTitle') : t(`tasks.reasons.${category}`)
+  const interruptedWaiting = isInterruptedWaitingRequest(request)
+  const sessionLost = isMissingSessionFailure(request)
+
+  let tone: 'bad' | 'warn' | 'muted' = 'bad'
+  let label: string
+  let hint = ''
+  let code = ''
+
+  if (interruptedWaiting) {
+    tone = 'warn'
+    label = t('tasks.interruptedTitle')
+    hint = t('tasks.interruptedHint')
+    code = raw
+  } else if (status === 'waiting_user') {
+    tone = 'warn'
+    label = t('tasks.approvalWaitingTitle')
+    hint = t('tasks.approvalWaitingHint')
+  } else if (status === 'approval_timeout') {
+    tone = 'warn'
+    label = t('tasks.timeout')
+    hint = raw || t('tasks.timeoutNote')
+  } else if (status === 'expired') {
+    tone = 'muted'
+    label = t('tasks.expired')
+    hint = raw || t('tasks.expiredHint')
+  } else if (status === 'cancelled') {
+    tone = 'muted'
+    label = t('tasks.cancelled')
+    hint = raw || t('tasks.cancelledHint')
+  } else if (sessionLost) {
+    tone = 'bad'
+    label = t('tasks.sessionLostTitle')
+    hint = t('tasks.sessionLostHint')
+    code = raw && !/^Work session no longer exists\.?$/i.test(raw) ? raw : ''
+  } else if (status === 'failed') {
+    const category = botNotDoneCategory(request)
+    const baseLabel =
+      category === 'failed' ? t('tasks.errorDetailTitle') : t(`tasks.reasons.${category}`)
+    label =
+      request.attempt && request.attempt > 1
+        ? `${baseLabel} · ${t('work.attempt', { count: request.attempt })}`
+        : baseLabel
+    code = raw
+    if (!code) hint = t('tasks.failed')
+  } else {
+    return null
+  }
 
   const handleCopy = () => {
     if (!raw || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
@@ -2013,25 +2151,26 @@ function TaskErrorCard({ request }: { request: BotRequest }) {
   }
 
   return (
-    <div className="kbp-err" data-tone={isTimeout ? 'warn' : 'bad'}>
+    <div className="kbp-err" data-tone={tone}>
       <div className="kbp-err__head">
         <span className="kbp-err__label">
-          <NotDoneDot status={request.status} />
+          <span className="kbp-td-dot" aria-hidden="true" />
           {label}
         </span>
-        {raw && (
+        {code && (
           <button type="button" className="kbp-err__copy" onClick={handleCopy}>
             <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={12} />
             {copied ? t('tasks.copiedError') : t('tasks.copyError')}
           </button>
         )}
       </div>
-      <pre className="kbp-err__body">{body}</pre>
+      {hint && <p className="kbp-err__hint">{hint}</p>}
+      {code && <pre className="kbp-err__body">{code}</pre>}
     </div>
   )
 }
 
-/** One task's details: where it came from, where and by whom it runs, and how far it got. */
+/** 任务详情页（方案 A v2）：顶栏收纳会话查看/复制，正文展示去重后的状态卡、元信息卡与轨迹，底栏固定主次去留处置与原地清理确认。 */
 function TaskDetail({
   bot,
   request,
@@ -2050,55 +2189,96 @@ function TaskDetail({
   actions: TaskActions
 }) {
   const { t } = useTranslation('bots')
+  const [confirmKey, setConfirmKey] = useState<string | null>(null)
+  const currentConfirmKey = `${request.id}:${request.status}`
+  const confirmCleanup = confirmKey === currentConfirmKey
+
   const status = request.status
   const ended = BOT_TERMINAL_STATUSES.has(status)
   const live = status === 'running' || status === 'received'
   const released = isReleasedRequest(request)
+  const interruptedWaiting = isInterruptedWaitingRequest(request)
+  const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
+  const sessionLost = isMissingSessionFailure(request)
   const sessionId = botRequestChatSession(bot, request)
   const chat = botChats(bot).find((item) => item.sessionId === sessionId)
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
   const delivery = request.delivery
   const outcome = status === 'delivered' ? botDeliveryOutcome(delivery) : null
+  const choosing = outcome?.kind === 'choose'
+  const deliveredClean = status === 'delivered' && !choosing
+  const busy = actions.busy === request.id
+  const hasWorktree = hasUndeliveredWorktree(request)
+  const askConfirm = needsCleanupConfirm(request)
   const awaited = useBotsStore((s) =>
     status === 'queued' && request.waitsFor ? s.requestsById[request.waitsFor] : undefined,
   )
-  const handedBy =
-    request.source.kind === 'main'
-      ? t('tasks.detail.handedByYou', { time: clockTime(request.createdAt) })
-      : t('tasks.detail.receivedAt', { time: clockTime(request.createdAt) })
-  // A job another session handed over answers that session, not one of the Bot's chats.
   const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
   const sender = useHandoffSender(request)
 
-  const state =
-    status === 'running' || status === 'received' ? (
-      <Pill>
-        {t('tasks.state.running', {
-          time: minutesSince(request.startedAt ?? request.createdAt, now, t),
-        })}
-      </Pill>
-    ) : status === 'waiting_user' ? (
-      <Pill tone="warn">{t('tasks.needsYou')}</Pill>
-    ) : status === 'approval_timeout' ? (
-      <Pill tone="warn">{t('tasks.timeout')}</Pill>
-    ) : status === 'queued' ? (
-      <Pill>{t('tasks.groups.queued')}</Pill>
-    ) : status === 'waiting_host' ? (
-      <Pill tone="warn">{t('tasks.groups.host')}</Pill>
-    ) : status === 'delivered' ? (
-      outcome ? (
-        <DeliveryPill outcome={outcome} />
-      ) : (
-        <Pill tone="ok">{t('tasks.state.done')}</Pill>
-      )
-    ) : status === 'failed' ? (
-      <Pill tone="bad">{t('tasks.failed')}</Pill>
-    ) : (
-      <Pill tone="line">{status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')}</Pill>
-    )
+  // 状态行语义与文案（克制圆点 + 状态词，替代大块杂乱胶囊）
+  let stateTone: DetailTone
+  let stateText: string
+  if (live) {
+    stateTone = 'run'
+    stateText = t('tasks.state.running', {
+      time: minutesSince(request.startedAt ?? request.createdAt, now, t),
+    })
+  } else if (interruptedWaiting) {
+    stateTone = 'warn'
+    stateText = t('tasks.interrupted')
+  } else if (approvalWaiting || choosing) {
+    stateTone = 'attn'
+    stateText = t('tasks.needsYou')
+  } else if (status === 'approval_timeout') {
+    stateTone = 'warn'
+    stateText = t('tasks.timeout')
+  } else if (status === 'queued') {
+    stateTone = 'muted'
+    stateText = t('tasks.groups.queued')
+  } else if (status === 'waiting_host') {
+    stateTone = 'warn'
+    stateText = t('tasks.groups.host')
+  } else if (status === 'delivered') {
+    stateTone = 'ok'
+    stateText =
+      outcome?.kind === 'merged'
+        ? outcome.pr
+          ? t('delivery.outcome.prMerged', { number: outcome.pr })
+          : t('delivery.outcome.merged')
+        : outcome?.kind === 'waitsMerge'
+          ? outcome.pr
+            ? t('delivery.outcome.prOpen', { number: outcome.pr })
+            : t('delivery.outcome.waitsMerge')
+          : outcome?.kind === 'discarded'
+            ? t('delivery.outcome.discarded')
+            : t('tasks.state.done')
+  } else if (sessionLost) {
+    stateTone = 'bad'
+    stateText = t('tasks.sessionLost')
+  } else if (status === 'failed') {
+    stateTone = 'bad'
+    const cat = botNotDoneCategory(request)
+    stateText =
+      cat === 'failed' ? t('tasks.failed') : `${t('tasks.failed')} · ${t(`tasks.reasons.${cat}`)}`
+  } else {
+    stateTone = 'muted'
+    stateText = status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')
+  }
 
-  const steps: TimelineStep[] = [
+  const stateTime =
+    status === 'delivered' || ended
+      ? clockTime(request.endedAt ?? request.updatedAt)
+      : status === 'approval_timeout'
+        ? clockTime(request.releasedAt ?? request.updatedAt)
+        : live
+          ? clockTime(request.startedAt ?? request.createdAt)
+          : clockTime(request.updatedAt)
+
+  const minutesLeft = approvalWaiting ? approvalMinutesLeft(request, now) : null
+
+  const steps: (TimelineStep & { warn?: boolean })[] = [
     {
       state: 'done',
       title: t('tasks.steps.received'),
@@ -2113,27 +2293,39 @@ function TaskDetail({
       detail: [request.branch, request.targetHostName].filter(Boolean).join(' · '),
     })
   }
+  const workingState: TimelineStep['state'] = !started
+    ? 'todo'
+    : live
+      ? 'run'
+      : status === 'delivered'
+        ? 'done'
+        : status === 'waiting_user' || released
+          ? 'run'
+          : 'bad'
+  const workingWarn = status === 'waiting_user' || released
+  const workingDetail = interruptedWaiting
+    ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
+    : approvalWaiting || released
+      ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
+      : sessionLost
+        ? t('tasks.stepSessionLost')
+        : status === 'failed' || status === 'cancelled' || status === 'expired'
+          ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
+          : awaited
+            ? t('tasks.steps.waitingFor', { title: awaited.title })
+            : [agent, request.model].filter(Boolean).join(' · ')
   steps.push({
-    state: !started
-      ? 'todo'
-      : live || status === 'waiting_user' || released
-        ? 'run'
-        : status === 'delivered'
-          ? 'done'
-          : 'bad',
+    state: workingState,
+    warn: workingWarn,
     title: t('tasks.steps.working'),
-    detail:
-      status === 'waiting_user' || released
-        ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
-        : awaited
-          ? t('tasks.steps.waitingFor', { title: awaited.title })
-          : [agent, request.model].filter(Boolean).join(' · '),
+    detail: workingDetail,
   })
   if (delivery) {
     steps.push(...deliverySteps(delivery, request.projectName, t))
-  } else
+  } else {
+    // 交付步骤不再重复粘贴原始报错正文（报错已在顶部异常卡完整展示）
     steps.push({
-      state: status === 'delivered' ? 'done' : ended ? 'bad' : 'todo',
+      state: status === 'delivered' ? 'done' : 'todo',
       title: t('tasks.steps.deliver'),
       detail:
         status === 'delivered'
@@ -2141,149 +2333,361 @@ function TaskDetail({
             ? t('tasks.repliedTo', { name: request.source.channelTitle })
             : (request.summary?.split('\n')[0] ?? '')
           : ended
-            ? (request.error ?? '')
+            ? t('tasks.stepNotRun')
             : handedIn
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
               : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
     })
+  }
 
-  return (
-    <div className="kbp-td">
-      <button type="button" className="kbp-td__back" onClick={onBack}>
-        <Glyph icon={ArrowLeft01Icon} size={14} />
-        {t('panel.tasks')}
-      </button>
-      <h3 className="kbp-td__title">{request.title}</h3>
-      <div className="kbp-td__state">
-        {state}
-        {request.attempt && request.attempt > 1 && (
-          <span>{t('work.attempt', { count: request.attempt })}</span>
-        )}
-        {status === 'delivered' && <ThanLastRun request={request} requests={requests} />}
-      </div>
-      {(status === 'failed' || status === 'expired' || status === 'approval_timeout') && (
-        <TaskErrorCard request={request} />
-      )}
-      <dl className="kbp-facts">
-        <dt>{t('tasks.detail.from')}</dt>
-        <dd>
-          <TaskOrigin bot={bot} request={request} />
-          <span className="text-tertiary">· {handedBy}</span>
-        </dd>
-        <dt>{t('tasks.detail.where')}</dt>
-        <dd>
-          {request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName} ·{' '}
-          {request.targetHostName}
-        </dd>
-        {request.worktree && (
-          <>
-            <dt>{t('tasks.detail.worktree')}</dt>
-            <dd>{request.branch ? <BranchChip branch={request.branch} /> : '—'}</dd>
-          </>
-        )}
-        <dt>{t('tasks.detail.who')}</dt>
-        <dd>
-          <AgentMark
-            agent={request.agentId}
-            size={13}
-            hostId={hostOfPath(onHost(request.targetHostId, request.projectPath))}
-          />
-          {[agent, request.model].filter(Boolean).join(' · ')}
-        </dd>
-        {level && (
-          <>
-            <dt>{t('tasks.detail.level')}</dt>
-            <dd>{level}</dd>
-          </>
-        )}
-      </dl>
-      <ol className="kbp-tl">
-        {steps.map((step) => (
-          <li key={step.title} data-s={step.state}>
-            <span className="kbp-tl__dot">
-              {step.state === 'done' ? (
-                <Glyph icon={CheckmarkCircle02Icon} size={14} />
-              ) : step.state === 'bad' ? (
-                <Glyph icon={Cancel01Icon} size={14} />
-              ) : step.state === 'run' ? (
-                <TurnDots phase="working" className="text-(--thread-fox)" />
-              ) : (
-                <span className="kbp-ring" />
-              )}
-            </span>
-            <span className="min-w-0">
-              {step.title}
-              {step.detail && <small>{step.detail}</small>}
-            </span>
-          </li>
-        ))}
-      </ol>
-      <div className="kbp-td__acts">
-        {outcome?.kind === 'choose' && (
-          <TaskButton size="md" variant="primary" onClick={() => actions.openChat(request)}>
-            {t('tasks.seeInChat')}
-          </TaskButton>
-        )}
-        {status === 'failed' && !offline && (
-          <TaskButton
-            size="md"
-            variant="primary"
-            icon={RefreshIcon}
-            disabled={actions.busy === request.id}
+  // 触发清理动作：有未交付工作树或仍在活动/挂起时先展开原地确认条，否则直接清理返回列表
+  const requestCleanup = () => {
+    if (askConfirm) {
+      setConfirmKey(currentConfirmKey)
+      return
+    }
+    actions.cleanup([request], onBack)
+  }
+
+  const executeCleanup = () => {
+    setConfirmKey(null)
+    actions.cleanup([request], onBack)
+  }
+
+  const cleanupConfirmText = hasWorktree
+    ? t('tasks.cleanupConfirmWorktree', { branch: request.branch ?? 'worktree' })
+    : !ended || status === 'approval_timeout' || choosing
+      ? t('tasks.cleanupConfirmActive')
+      : t('tasks.cleanupConfirmPlain')
+
+  const isActiveCleanup = !ended || status === 'approval_timeout' || choosing
+  const hasUsableSession = Boolean(request.sessionId) && !sessionLost
+
+  // 顶栏轻工具组：已完成态提供「移出」；其余有会话时提供「打开会话 | 复制」
+  let topTools: ReactNode = null
+  if (deliveredClean) {
+    if (!offline && canArchiveBotRequest(request)) {
+      topTools = (
+        <button
+          type="button"
+          className="kbp-subbar__tool"
+          disabled={busy}
+          title={t('tasks.dismiss')}
+          onClick={() => {
+            actions.archive([request], 'single')
+            onBack()
+          }}
+        >
+          <Glyph icon={Cancel01Icon} size={13} />
+          <span>{t('tasks.removeFromList')}</span>
+        </button>
+      )
+    }
+  } else if (hasUsableSession) {
+    topTools = (
+      <>
+        <button
+          type="button"
+          className="kbp-subbar__tool"
+          title={t('tasks.openSession')}
+          onClick={() => actions.open(request)}
+        >
+          <Glyph icon={ViewIcon} size={13} />
+          <span>{t('tasks.openSession')}</span>
+        </button>
+        <span className="kbp-subbar__sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="kbp-subbar__tool"
+          title={t('tasks.copyAsMine')}
+          onClick={() => actions.copy(request)}
+        >
+          <Glyph icon={Copy01Icon} size={13} />
+          <span>{t('tasks.copyShort')}</span>
+        </button>
+      </>
+    )
+  }
+
+  // 底栏固定处置按钮：严格一行等高，聚焦任务去留（重试/继续/去处理 vs 停止并清理/清理任务）
+  const busyIcon = <TurnDots phase="working" className="size-3" />
+  let bottomBar: ReactNode = null
+  if (deliveredClean) {
+    if (hasUsableSession) {
+      bottomBar = (
+        <>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
+            onClick={() => actions.open(request)}
+          >
+            <Glyph icon={ViewIcon} size={14} />
+            <span>{t('tasks.openSession')}</span>
+          </button>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--outline"
+            onClick={() => actions.copy(request)}
+          >
+            <Glyph icon={Copy01Icon} size={14} />
+            <span>{t('tasks.copyAsMine')}</span>
+          </button>
+        </>
+      )
+    }
+  } else if (!offline) {
+    if (choosing || approvalWaiting) {
+      bottomBar = (
+        <>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            disabled={busy}
+            onClick={() => actions.openChat(request)}
+          >
+            {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} />}
+            <span>{choosing ? t('tasks.seeInChat') : t('tasks.handleInChat')}</span>
+          </button>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--danger"
+            disabled={busy}
+            onClick={requestCleanup}
+          >
+            <Glyph icon={StopIcon} size={14} />
+            <span>{t('tasks.stopAndCleanup')}</span>
+          </button>
+        </>
+      )
+    } else if (interruptedWaiting) {
+      bottomBar = (
+        <>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            disabled={busy}
             onClick={() => actions.restart(request)}
           >
-            {t('tasks.retry')}
-          </TaskButton>
-        )}
-        {released && !offline && (
-          <TaskButton
-            size="md"
-            variant="primary"
-            icon={RefreshIcon}
-            disabled={actions.busy === request.id || status === 'queued'}
+            {busy ? busyIcon : <Glyph icon={PlayIcon} size={14} />}
+            <span>{t('tasks.resume')}</span>
+          </button>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--danger"
+            disabled={busy}
+            onClick={requestCleanup}
+          >
+            <Glyph icon={StopIcon} size={14} />
+            <span>{t('tasks.stopAndCleanup')}</span>
+          </button>
+        </>
+      )
+    } else if (status === 'failed' || status === 'expired' || status === 'cancelled' || released) {
+      const retryLabel = released || sessionLost ? t('tasks.restart') : t('tasks.retry')
+      bottomBar = (
+        <>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            disabled={busy || status === 'queued'}
             onClick={() => actions.restart(request)}
           >
-            {t('tasks.restart')}
-          </TaskButton>
-        )}
-        {request.sessionId && (
-          <TaskButton size="md" icon={ViewIcon} onClick={() => actions.open(request)}>
-            {t('tasks.openSession')}
-          </TaskButton>
-        )}
-        {request.sessionId && (
-          <TaskButton size="md" icon={Copy01Icon} onClick={() => actions.copy(request)}>
-            {t('tasks.copyAsMine')}
-          </TaskButton>
-        )}
-        {!offline && canArchiveBotRequest(request) && (
-          <TaskButton
-            size="md"
-            variant="ghost"
-            icon={Cancel01Icon}
-            disabled={actions.busy === request.id}
-            onClick={() => {
-              actions.archive([request], status === 'delivered' ? 'single' : 'notDone')
-              onBack()
-            }}
+            {busy ? busyIcon : <Glyph icon={RefreshIcon} size={14} />}
+            <span>{retryLabel}</span>
+          </button>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--danger"
+            disabled={busy}
+            onClick={requestCleanup}
           >
-            {t('tasks.dismiss')}
-          </TaskButton>
-        )}
-        {!ended && !offline && (
-          <TaskButton
-            size="md"
-            variant="danger"
-            icon={StopIcon}
-            disabled={actions.busy === request.id}
+            <Glyph icon={Delete02Icon} size={14} />
+            <span>{t('tasks.cleanup')}</span>
+          </button>
+        </>
+      )
+    } else {
+      // 进行中 / 排队 / 等电脑上线：提供「仅停止」（保留现场复盘或重试）与「停止并清理」（一步停掉删工作树清出列表）
+      bottomBar = (
+        <>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
+            disabled={busy}
             onClick={() => actions.cancel(request)}
           >
-            {t('work.stop')}
-          </TaskButton>
-        )}
+            {busy ? busyIcon : <Glyph icon={StopIcon} size={14} />}
+            <span>{t('tasks.stopOnly')}</span>
+          </button>
+          <button
+            type="button"
+            className="kbp-td-btn kbp-td-btn--danger"
+            disabled={busy}
+            onClick={requestCleanup}
+          >
+            <Glyph icon={Delete02Icon} size={14} />
+            <span>{t('tasks.stopAndCleanup')}</span>
+          </button>
+        </>
+      )
+    }
+  } else if (hasUsableSession) {
+    bottomBar = (
+      <button
+        type="button"
+        className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
+        onClick={() => actions.open(request)}
+      >
+        <Glyph icon={ViewIcon} size={14} />
+        <span>{t('tasks.openSession')}</span>
+      </button>
+    )
+  }
+
+  return (
+    <div className="kbp-td-shell">
+      <div className="kbp-subbar">
+        <button type="button" className="kbp-subbar__back" onClick={onBack}>
+          <Glyph icon={ArrowLeft01Icon} size={14} />
+          <span>{t('panel.tasks')}</span>
+        </button>
+        <div className="kbp-subbar__tools">{topTools}</div>
       </div>
+
+      <div className="kbp-scroll">
+        <div className="kbp-td">
+          <h3 className="kbp-td__title">{request.title}</h3>
+          <div className="kbp-td__state">
+            <span className="kbp-td-state" data-tone={stateTone}>
+              {stateTone === 'run' ? (
+                <TurnDots phase="working" className="text-(--thread-fox)" />
+              ) : (
+                <span className="kbp-td-dot" aria-hidden="true" />
+              )}
+              {stateText}
+            </span>
+            <Sep />
+            <span>{stateTime}</span>
+            {minutesLeft !== null && (
+              <>
+                <Sep />
+                <span>{t('tasks.expiresIn', { count: minutesLeft })}</span>
+              </>
+            )}
+            {request.attempt && request.attempt > 1 && (
+              <>
+                <Sep />
+                <span>{t('work.attempt', { count: request.attempt })}</span>
+              </>
+            )}
+            {status === 'delivered' && <ThanLastRun request={request} requests={requests} />}
+          </div>
+
+          <TaskAlertCard request={request} />
+
+          <div className="kbp-facts-card">
+            <div className="kbp-fact-row">
+              <span className="kbp-fact-row__k">{t('tasks.detail.from')}</span>
+              <span className="kbp-fact-row__v">
+                <TaskOrigin bot={bot} request={request} />
+                <Sep />
+                <span className="text-tertiary">{clockTime(request.createdAt)}</span>
+              </span>
+            </div>
+            <div className="kbp-fact-row">
+              <span className="kbp-fact-row__k">{t('tasks.detail.where')}</span>
+              <span className="kbp-fact-row__v">
+                {request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName} ·{' '}
+                {request.targetHostName}
+              </span>
+            </div>
+            {request.worktree && (
+              <div className="kbp-fact-row">
+                <span className="kbp-fact-row__k">{t('tasks.detail.worktree')}</span>
+                <span className="kbp-fact-row__v">
+                  {request.branch ? <BranchChip branch={request.branch} /> : '—'}
+                </span>
+              </div>
+            )}
+            <div className="kbp-fact-row">
+              <span className="kbp-fact-row__k">{t('tasks.detail.who')}</span>
+              <span className="kbp-fact-row__v">
+                <AgentMark
+                  agent={request.agentId}
+                  size={13}
+                  hostId={hostOfPath(onHost(request.targetHostId, request.projectPath))}
+                />
+                <span>{[agent, request.model].filter(Boolean).join(' · ')}</span>
+              </span>
+            </div>
+            {level && (
+              <div className="kbp-fact-row">
+                <span className="kbp-fact-row__k">{t('tasks.detail.level')}</span>
+                <span className="kbp-fact-row__v">{level}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="kbp-td__sec">{t('tasks.timelineHeading')}</div>
+          <ol className="kbp-tl">
+            {steps.map((step) => (
+              <li key={step.title} data-s={step.warn ? 'warn' : step.state}>
+                <span className="kbp-tl__dot">
+                  {step.warn ? (
+                    <Glyph icon={Clock01Icon} size={14} />
+                  ) : step.state === 'done' ? (
+                    <Glyph icon={CheckmarkCircle02Icon} size={14} />
+                  ) : step.state === 'bad' ? (
+                    <Glyph icon={Cancel01Icon} size={14} />
+                  ) : step.state === 'run' ? (
+                    <TurnDots phase="working" className="text-(--thread-fox)" />
+                  ) : (
+                    <span className="kbp-ring" />
+                  )}
+                </span>
+                <span className="min-w-0">
+                  {step.title}
+                  {step.detail && <small>{step.detail}</small>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+
+      {confirmCleanup ? (
+        <div className="kbp-td-confirm" role="alertdialog" aria-label={t('tasks.cleanup')}>
+          <div className="kbp-td-confirm__text">
+            <Glyph icon={Delete02Icon} size={14} />
+            <span>{cleanupConfirmText}</span>
+          </div>
+          <div className="kbp-td-confirm__acts">
+            <button
+              type="button"
+              className="kbp-td-btn kbp-td-btn--outline"
+              disabled={busy}
+              onClick={() => setConfirmKey(null)}
+            >
+              {t('tasks.cancelAction')}
+            </button>
+            <button
+              type="button"
+              className="kbp-td-btn kbp-td-btn--danger-solid"
+              disabled={busy}
+              onClick={executeCleanup}
+            >
+              {busy ? busyIcon : null}
+              <span>
+                {isActiveCleanup ? t('tasks.confirmStopCleanup') : t('tasks.confirmCleanup')}
+              </span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        bottomBar && <div className="kbp-td-bar">{bottomBar}</div>
+      )}
     </div>
   )
 }

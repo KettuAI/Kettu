@@ -15,6 +15,7 @@ import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import { BROWSER_PARTITION, sessionBrowserTabsOf } from '@shared/browser'
+import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
@@ -78,6 +79,7 @@ import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
+import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
 import { SiteIcons } from './browser/site-icons'
@@ -559,8 +561,47 @@ async function start(): Promise<void> {
     createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
+  const externalBrowser = new ExternalBrowserManager({
+    env: {
+      platform: process.platform,
+      home: app.getPath('home'),
+      localAppData: process.env.LOCALAPPDATA ?? null,
+      configHome: process.env.XDG_CONFIG_HOME ?? null,
+      programFiles: [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(
+        (dir): dir is string => !!dir,
+      ),
+    },
+    appVersion: app.getVersion(),
+    helperBinaryPath: app.isPackaged
+      ? join(process.resourcesPath, 'helpers', browserHostFile(process.platform))
+      : join(app.getAppPath(), 'out', 'helpers', browserHostFile(process.platform)),
+    settings: () => settings.get(),
+    control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
+    isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
+    checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
+    watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
+    reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
+    forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
+    dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
+    userTakeOver: (sessionId) => browserTools?.takeOver(sessionId),
+    userHandBack: (sessionId) => browserTools?.handBack(sessionId),
+    userAnswerAsk: (sessionId, outcome) => browserTools?.answerAsk(sessionId, outcome),
+    agentTabClosed: (sessionId) => browserTools?.agentTabClosed(sessionId),
+    focusKettu: () => {
+      const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+      if (win) {
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+      }
+    },
+    onSessionState: (state) => broadcast('browser:external-state', state),
+    log: (level, message) => log[level](`external-browser: ${message}`),
+  })
+  void externalBrowser.startExtensionHost()
   browserTools = new BrowserTools({
     views: browserViews,
+    external: externalBrowser,
     controlChanged: (sessionId) => browserViews.controlChanged(sessionId),
     acted: (sessionId, at, click) => browserViews.acted(sessionId, at, click),
     handedBack: (sessionId, ms) => {
@@ -1905,6 +1946,7 @@ async function start(): Promise<void> {
     artifacts,
     genUiFrames,
     browserViews,
+    externalBrowser,
     siteIcons,
     mediaGrants,
     sharing,
@@ -1963,6 +2005,7 @@ async function start(): Promise<void> {
   app.on('will-quit', () => {
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
+    void externalBrowser.shutdown()
     browserViews.closeAll()
   })
 
@@ -2017,6 +2060,9 @@ async function start(): Promise<void> {
     }
     // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口
     browserViews.attachWindow(window)
+    // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
+    window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
+    window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // F12 toggles DevTools in development; reload shortcuts are disabled in production. Without
@@ -2059,6 +2105,7 @@ async function start(): Promise<void> {
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
     syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
     window.on('closed', () => {
+      browserViews.setHtmlFullscreen(window, false)
       pageHiddenByWindow.delete(window.id)
       agentHost.forgetWindowPace(window.id)
       remoteHost.forgetWindowPace(window.id)

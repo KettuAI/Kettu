@@ -3,8 +3,13 @@ import type { Project, SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
 import { countBotHistoricalSessions } from './bots'
 import {
+  activeActivityTree,
+  activeBrowserIdsOf,
+  activeOverviewTree,
   archivedBotMainSessions,
   archivedSessions,
+  botWorkTrees,
+  childSummaries,
   groupSessionTree,
   hasNoProjectSessions,
   localHarnessCounts,
@@ -15,7 +20,9 @@ import {
   projectGroupSummaries,
   projectSessionTree,
   projectSummaries,
+  remotePersistedSummaries,
   reorderRowIds,
+  runningByHostKey,
   sessionTree,
   sidebarTabStop,
   sortedSidebarRows,
@@ -628,5 +635,67 @@ describe('session sorting and reordering', () => {
     store.setRegeneratingTitle('s2', true)
     store.setRegeneratingTitle('s2', false)
     expect(useSessionsStore.getState().regeneratingTitles).toEqual({})
+  })
+
+  it('keeps unrelated project lists, bot trees, browser ids, and remote lists stable when a pinned session updates', () => {
+    const store = useSessionsStore.getState()
+    const pinned = makeSummary('pinned-1', {
+      projectPath: '/work/pinned',
+      pinnedAt: 10,
+      status: 'running',
+      updatedAt: 100,
+    })
+    const other = makeSummary('other-1', {
+      projectPath: '/work/other',
+      status: 'ready',
+      updatedAt: 100,
+    })
+    const botWork = makeSummary('bot-work-1', {
+      projectPath: '/work/bot',
+      origin: 'bot_work',
+      bot: { botId: 'bot-1' } as SessionSummary['bot'],
+      status: 'ready',
+      updatedAt: 100,
+    })
+    const child = makeSummary('child-1', {
+      projectPath: '/work/other',
+      parentId: 'other-1',
+      origin: 'subagent',
+    })
+
+    store.setAll([pinned, other, botWork, child])
+    const before = useSessionsStore.getState().byId
+
+    const otherListBefore = projectSummaries(before, '/work/other')
+    const botTreesBefore = botWorkTrees(before)
+    const browserIdsBefore = activeBrowserIdsOf(before)
+    const remoteBefore = remotePersistedSummaries(before)
+    const runningKeyBefore = runningByHostKey(before)
+    const otherChildrenBefore = childSummaries(before, 'other-1')
+    const pinnedTreeBefore = pinnedTree(before)
+    expect(pinnedTreeBefore).toHaveLength(1)
+
+    store.upsert({ ...pinned, updatedAt: 200, title: 'pinned updated' })
+    const after = useSessionsStore.getState().byId
+
+    expect(projectSummaries(after, '/work/other')).toBe(otherListBefore)
+    expect(botWorkTrees(after)).toBe(botTreesBefore)
+    expect(activeBrowserIdsOf(after)).toBe(browserIdsBefore)
+    expect(remotePersistedSummaries(after)).toBe(remoteBefore)
+    expect(runningByHostKey(after)).toBe(runningKeyBefore)
+    expect(childSummaries(after, 'other-1')).toBe(otherChildrenBefore)
+
+    const pinnedTreeAfter = pinnedTree(after)
+    expect(pinnedTreeAfter).not.toBe(pinnedTreeBefore)
+    expect(pinnedTreeAfter[0]!.summary.title).toBe('pinned updated')
+
+    expect(activeActivityTree(after).map((n) => n.summary.id)).toContain('pinned-1')
+    expect(activeOverviewTree(after).map((n) => n.summary.id)).toContain('pinned-1')
+    expect(activeOverviewTree(after).map((n) => n.summary.id)).toContain('bot-work-1')
+
+    store.upsert({ ...pinned, updatedAt: 300, status: 'ready' })
+    const done = useSessionsStore.getState().byId
+    expect(runningByHostKey(done)).toBe('')
+    expect(activeActivityTree(done)).toHaveLength(0)
   })
 })

@@ -308,7 +308,12 @@ Use it without being asked when it fits: after you change a page or a component,
 
 ## Availability
 
-Kettu's built-in browser runs inside the Kettu desktop app. When a desktop window is open the user watches beside the conversation; when the desktop host is running in the background with no visible window (including mobile, web, cross-host, Bot, and Routine turns) or when a remote desktop client disconnects, the desktop host uses a hidden host window automatically. Only headless daemon sessions without a connected Kettu desktop client have no built-in browser and return \`unavailable\`.
+Kettu's browser tools (\`browser_*\`) drive whichever browser engine the session uses:
+
+- **Kettu built-in browser** (default): runs inside the Kettu desktop app beside the conversation. When the desktop host runs in the background with no visible window (including mobile, web, cross-host, Bot, and Routine turns) or when a remote desktop client disconnects, the desktop host uses a hidden host window automatically. Only headless daemon sessions without a connected Kettu desktop client have no built-in browser and return \`unavailable\`.
+- **User's desktop browser** (Chrome, Edge, Brave, Arc, Vivaldi, Chromium): when the user selects **Desktop extension** (Kettu Browser Connector over Native Messaging) or **Chrome direct** (Chrome 144+ remote debugging) in Settings › Browser or in the Browser side panel, the exact same \`browser_*\` tools operate their real desktop browser directly (reusing their existing profiles and sign-ins). By default only Kettu's tabs and tabs the user explicitly shares are visible to you—private tabs stay hidden—and clicking or typing in the browser hands control back to the user automatically. Isolated Bot sessions always stay on Kettu's built-in browser.
+
+If the user asks whether you can control their Chrome or Edge browser, yes: use these \`browser_*\` tools directly (do not use Computer use for desktop browsers). Call \`browser_tabs\` or \`browser_navigate\` directly—if the session is already set to Desktop extension or Chrome direct it connects immediately; if not connected yet, the tool error tells you what the user needs to enable or switch.
 
 ## Opening pages
 
@@ -419,7 +424,7 @@ The computer tools read and drive the desktop apps on the user's own computer. U
 
 ## Before you start
 
-Prefer commands, files, APIs and Kettu's browser (${ref('browser')}); use these tools only for what needs an app's own window. Password managers and the keychain, terminals, system settings, the user's browsers and Kettu itself are never available.
+Prefer commands, files, APIs and Kettu's browser (${ref('browser')}); use these tools only for what needs an app's own window. Password managers and the keychain, terminals, system settings and Kettu itself are never available through Computer use. To view or control the user's desktop Chrome, Edge, Brave or Arc browser, use Kettu's \`browser_*\` tools (${ref('browser')}) with Desktop extension or Chrome direct enabled rather than Computer use.
 
 When computer use is off, or the system has not given it a permission it needs, your first call shows the user a setup card and waits while they follow it. When they choose Not now or do not finish in time, do not use the computer again in this turn: do the task another way, or tell the user what you needed it for.
 

@@ -174,12 +174,6 @@
   --bot-avatar-cyan-fg: #146375;
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
-  /* 侧边栏 Bot 卡片轻边界与标签令牌（方案 A）。 */
-  --bot-card-bg: rgb(255 255 255 / 72%);
-  --bot-card-active: #ffffff;
-  --bot-card-border: rgb(0 0 0 / 6.5%);
-  --bot-card-active-border: rgb(0 0 0 / 11%);
-  --bot-pill-bg: rgb(0 0 0 / 4.5%);
   /* Bot Tasks bottom not-done dock surface, scrim and upward sheet shadow. */
   --bot-dock-bg: #fafafa;
   --bot-dock-bg-hover: #f3f3f5;
@@ -1039,11 +1033,6 @@
     --bot-avatar-cyan-fg: #72cfe0;
     --bot-avatar-plum-bg: #2c2136;
     --bot-avatar-plum-fg: #cca2f0;
-    --bot-card-bg: rgb(255 255 255 / 3%);
-    --bot-card-active: rgb(255 255 255 / 7.5%);
-    --bot-card-border: rgb(255 255 255 / 7%);
-    --bot-card-active-border: rgb(255 255 255 / 13%);
-    --bot-pill-bg: rgb(255 255 255 / 6.5%);
     --bot-dock-bg: #19191c;
     --bot-dock-bg-hover: #202024;
     --bot-dock-scrim: rgb(0 0 0 / 32%);
@@ -1597,11 +1586,6 @@
   --bot-avatar-cyan-fg: #72cfe0;
   --bot-avatar-plum-bg: #2c2136;
   --bot-avatar-plum-fg: #cca2f0;
-  --bot-card-bg: rgb(255 255 255 / 3%);
-  --bot-card-active: rgb(255 255 255 / 7.5%);
-  --bot-card-border: rgb(255 255 255 / 7%);
-  --bot-card-active-border: rgb(255 255 255 / 13%);
-  --bot-pill-bg: rgb(255 255 255 / 6.5%);
   --bot-dock-bg: #19191c;
   --bot-dock-bg-hover: #202024;
   --bot-dock-scrim: rgb(0 0 0 / 32%);

@@ -36,8 +36,7 @@ import { ghStateOf, openGitDialog, refreshGitProject, useGitStore } from '@rende
 /**
  * Compact Git status and quick-action block rendered inside the Board's `git` section:
  * shows active branch, worktree membership, ahead/behind & dirty counts, a left-anchored
- * BranchPopover hover card (restoring the tray branch card when the floating board hides the
- * composer tray), and one-click actions for pull, push/publish, PR, and workspace diffs.
+ * BranchPopover hover card, and one-click actions for pull, push/publish, PR, and workspace diffs.
  */
 export function BoardGitSectionContent({
   sessionId,

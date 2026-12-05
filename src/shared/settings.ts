@@ -1,3 +1,4 @@
+import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
@@ -169,6 +170,12 @@ export interface SettingsFile {
     // By site: its registrable domain, or the whole host when that is the domain. Replaced whole.
     alwaysOpenIn: Record<string, LinkDestination>
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
+  }
+  browser: {
+    defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
+    isolateTabs: boolean // only expose Kettu-created and user-shared external tabs to agents
+    autoTakeOverOnInteract: boolean // auto-pause agent when user clicks/types in external tab
+    idleDetach: BrowserIdleDetachMode // when to detach external CDP after a turn goes idle
   }
   appearance: {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
@@ -530,6 +537,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOpenIn: {},
     webLinkPreviews: true,
   },
+  browser: {
+    defaultEngine: 'builtin',
+    isolateTabs: true,
+    autoTakeOverOnInteract: true,
+    idleDetach: '60s',
+  },
   appearance: {
     theme: 'system',
     colorTheme: BUILTIN_THEME_ID,
@@ -640,6 +653,7 @@ export function applyListEdit<T extends { id: string }>(
 export interface SettingsPatch {
   general?: Partial<SettingsFile['general']>
   thread?: Partial<SettingsFile['thread']>
+  browser?: Partial<SettingsFile['browser']>
   appearance?: Partial<SettingsFile['appearance']>
   notifications?: Omit<Partial<SettingsFile['notifications']>, 'sounds'> & {
     sounds?: Partial<NotificationSoundMap>

@@ -473,15 +473,41 @@ async function shareDirEntries(
   }
 }
 
+const RETRYABLE_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
+const DEFAULT_RM_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
+
+export interface RemoveContainerOptions {
+  /** 遇到 EBUSY/EPERM/ENOTEMPTY 等短暂句柄占用时的退避间隔列表（毫秒）。 */
+  retryDelaysMs?: readonly number[]
+  /** 可选注入的删除实现，便于单元测试精确模拟 Windows EBUSY 重试。 */
+  removeDir?: (target: string) => Promise<void>
+}
+
+function isRetryableFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' && RETRYABLE_RM_CODES.has(code)
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /**
  * Unlinks any symlinks/junctions inside `containerRoot` before removing the container directory,
  * guaranteeing that shared source files and folders outside the container are never modified.
+ * 在 Windows 上遇到短暂句柄占用（EBUSY/EPERM/ENOTEMPTY）时按退避窗口重试，避免共享后台异步释放
+ * 目录句柄尚未完成就立即失败。
  */
 export async function removeContainerSafely(
   containerRoot: string,
   platform: Platform,
+  options: RemoveContainerOptions = {},
 ): Promise<void> {
   const p = api(platform)
+  const retryDelays = options.retryDelaysMs ?? DEFAULT_RM_RETRY_DELAYS_MS
+  const removeDir =
+    options.removeDir ?? ((target: string) => rm(target, { recursive: true, force: true }))
+
   async function stripLinks(dir: string): Promise<void> {
     let entries
     try {
@@ -504,8 +530,17 @@ export async function removeContainerSafely(
       }
     }
   }
-  await stripLinks(containerRoot)
-  await rm(containerRoot, { recursive: true, force: true })
+
+  for (let attempt = 0; ; attempt++) {
+    await stripLinks(containerRoot)
+    try {
+      await removeDir(containerRoot)
+      return
+    } catch (error) {
+      if (!isRetryableFsError(error) || attempt >= retryDelays.length) throw error
+      await sleep(retryDelays[attempt]!)
+    }
+  }
 }
 
 async function pathExists(target: string): Promise<boolean> {

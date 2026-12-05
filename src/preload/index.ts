@@ -108,6 +108,7 @@ const onRemoteOffer = subscribe('remote:offer')
 const onHostsChanged = subscribe('hosts:changed')
 const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
+const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
 const onBrowserFindResult = subscribe('browser:find-result')
@@ -426,6 +427,21 @@ const api: KettuApi = {
     onAnnotated: onBrowserAnnotated,
     onFindResult: onBrowserFindResult,
     onConsoleErrors: onBrowserConsoleErrors,
+    externalStatus: () => invoke('browser:external-status'),
+    externalTest: () => invoke('browser:external-test'),
+    externalDisconnect: () => invoke('browser:external-disconnect'),
+    externalSessionState: (id) => invoke('browser:external-session-state', id),
+    setSessionEngine: (id, engine) => invoke('browser:set-session-engine', id, engine),
+    externalChromeTabs: (id) => invoke('browser:external-chrome-tabs', id),
+    externalShareTab: (id, targetId) => invoke('browser:external-share-tab', id, targetId),
+    externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
+    externalFocusTab: (targetId) => invoke('browser:external-focus-tab', targetId),
+    externalCloseTab: (id, targetId) => invoke('browser:external-close-tab', id, targetId),
+    externalRegisterHost: () => invoke('browser:external-register-host'),
+    externalSetDefaultInstance: (instanceId) =>
+      invoke('browser:external-set-default-instance', instanceId),
+    externalPingInstance: (instanceId) => invoke('browser:external-ping-instance', instanceId),
+    onExternalState: onBrowserExternalState,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),

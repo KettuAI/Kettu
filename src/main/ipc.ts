@@ -48,11 +48,13 @@ import {
   BROWSER_FIND_TEXT_MAX_CHARS,
   isBrowserDevToolsMode,
   PANE_PAGE_SIZE_MODES,
+  SESSION_BROWSER_ENGINES,
   type BrowserBounds,
   type BrowserDevToolsMode,
   type BrowserFindOptions,
   type BrowserOriginDecision,
   type PanePageSizeMode,
+  type SessionBrowserEngine,
 } from '@shared/browser'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
@@ -85,6 +87,7 @@ import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
 import type { BrowserViews } from './browser/views'
+import type { ExternalBrowserManager } from './browser/external'
 import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
 import type { SignIns } from './browser/signins/service'
@@ -158,6 +161,7 @@ export interface IpcDeps {
   artifacts: Artifacts
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
+  externalBrowser: ExternalBrowserManager
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
   sharing: Sharing
@@ -320,6 +324,20 @@ function sessionId(value: unknown): string {
 export function browserTabId(value: unknown): string {
   if (typeof value !== 'string' || !/^t[0-9]{1,15}$/.test(value)) {
     throw new Error('A browser tab id must be a tab main named')
+  }
+  return value
+}
+
+export function externalTargetId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(value)) {
+    throw new Error('An external browser target id must be a valid identifier')
+  }
+  return value
+}
+
+export function externalInstanceId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(value)) {
+    throw new Error('An external browser instance id must be a valid identifier')
   }
   return value
 }
@@ -625,6 +643,7 @@ export function registerIpcHandlers({
   artifacts,
   genUiFrames,
   browserViews,
+  externalBrowser,
   siteIcons,
   mediaGrants,
   sharing,
@@ -1416,6 +1435,50 @@ export function registerIpcHandlers({
   handle('browser:load-site-icon', 1, (_, url) => siteIcons.link(browserUrl(url)))
   // Records only the site, never an icon: those come from the browser's own pages.
   handle('browser:site-opened', 1, (_, url) => siteIcons.visited(browserUrl(url)))
+  handle('browser:external-status', 0, () => externalBrowser.status())
+  handle('browser:external-test', 0, () => externalBrowser.testConnection())
+  handle('browser:external-disconnect', 0, () => externalBrowser.disconnect())
+  handle('browser:external-session-state', 1, (_, id) =>
+    externalBrowser.sessionState(sessionId(id)),
+  )
+  handle('browser:set-session-engine', 2, (_, id, engine) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page) && engine !== 'builtin') {
+      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+    }
+    if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
+      throw new Error('A session browser engine must be builtin, extension or autoconnect')
+    }
+    return externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+  })
+  handle('browser:external-chrome-tabs', 1, (_, id) =>
+    externalBrowser.listUserChromeTabs(sessionId(id)),
+  )
+  handle('browser:external-share-tab', 2, (_, id, targetId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.shareTab(page, externalTargetId(targetId))
+  })
+  handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.revokeTab(page, externalTargetId(targetId))
+  })
+  handle('browser:external-focus-tab', 1, (_, targetId) =>
+    externalBrowser.focusTab(externalTargetId(targetId)),
+  )
+  handle('browser:external-close-tab', 2, (_, id, targetId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.closeSessionTab(page, externalTargetId(targetId))
+  })
+  handle('browser:external-register-host', 0, () => externalBrowser.registerNativeHost())
+  handle('browser:external-set-default-instance', 1, (_, instanceId) =>
+    externalBrowser.setDefaultExtensionInstance(externalInstanceId(instanceId)),
+  )
+  handle('browser:external-ping-instance', 1, (_, instanceId) =>
+    externalBrowser.pingExtensionInstance(externalInstanceId(instanceId)),
+  )
 
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))

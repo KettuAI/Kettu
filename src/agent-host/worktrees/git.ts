@@ -3,7 +3,7 @@
 // changes the user was not shown, or changes the repository's config.
 
 import { createHash, randomBytes } from 'node:crypto'
-import { access, constants, lstat, mkdir, realpath, stat, unlink } from 'node:fs/promises'
+import { access, constants, lstat, mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   WorktreeKeptRepository,
@@ -59,6 +59,9 @@ import {
 export const WORKTREE_ADD_TIMEOUT_MS = 300_000
 export const WORKTREE_REMOVE_TIMEOUT_MS = 120_000
 const MAX_SUFFIX = 100
+const DEFAULT_REMOVE_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
+const RETRYABLE_WORKTREE_REMOVE_RE =
+  /permission denied|resource busy|ebusy|directory not empty|failed to delete|unable to unlink|being used by another process/i
 
 interface TakenNames {
   local: Set<string>
@@ -73,6 +76,8 @@ export interface WorktreeGitDeps {
   now?: () => number
   /** Hex for a branch without a usable slug. */
   random?: () => string
+  /** 遇到 Windows EBUSY 等临时占用时的重试退避间隔（毫秒），测试中可缩短。 */
+  removeRetryDelaysMs?: readonly number[]
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -90,8 +95,111 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   const control = deps.control ?? processControl(platform)
   const now = deps.now ?? Date.now
   const random = deps.random ?? (() => randomBytes(3).toString('hex'))
+  const removeRetryDelaysMs = deps.removeRetryDelaysMs ?? DEFAULT_REMOVE_RETRY_DELAYS_MS
   // Paths in a worktree of a deep project easily pass MAX_PATH on Windows.
   const longPaths = platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
+
+  const sleep = (ms: number): Promise<void> =>
+    ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms))
+
+  function isRetryableWorktreeRemoveError(result: ExecResult): boolean {
+    const text = `${result.stderr}\n${result.stdout}`
+    // 显式被 git worktree lock 锁定的工作树绝不重试或绕过。
+    if (/is locked/i.test(text)) return false
+    return RETRYABLE_WORKTREE_REMOVE_RE.test(text)
+  }
+
+  /**
+   * 校验已脱离 git worktree list 登记的磁盘残余目录是否安全可删：
+   * 绝不删除符号链接、项目主仓或其祖先目录；仅允许删除位于 Kettu 托管根目录下或带有 gitdir 指针的目录。
+   */
+  async function isSafeLeftoverDir(
+    repoPath: string,
+    targetPath: string,
+    containerRoot?: string,
+  ): Promise<boolean> {
+    let info
+    try {
+      info = await lstat(targetPath)
+    } catch {
+      return false
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) return false
+    const canonicalRepo = await canonical(repoPath).catch(() => repoPath)
+    const canonicalTarget = await canonical(targetPath).catch(() => targetPath)
+    if (
+      samePath(canonicalTarget, canonicalRepo, platform) ||
+      isInside(canonicalRepo, canonicalTarget, platform)
+    ) {
+      return false
+    }
+    // 1. 位于 task-folder 容器内
+    if (containerRoot) {
+      const canonicalContainer = await canonical(containerRoot).catch(() => containerRoot)
+      if (isInside(canonicalTarget, canonicalContainer, platform)) return true
+    }
+    // 2. 位于 Kettu 默认托管的工作树根目录下（旁置 `<project>-worktrees` 或 `~/.kettu/worktrees`）
+    const repoName = folderName(canonicalRepo, platform)
+    const besideRoot = p.join(p.dirname(canonicalRepo), `${repoName}-worktrees`)
+    const homeRoot = p.join(homeDir, '.kettu', 'worktrees')
+    if (
+      isInside(canonicalTarget, besideRoot, platform) ||
+      isInside(canonicalTarget, homeRoot, platform)
+    ) {
+      return true
+    }
+    // 3. 自定义工作树根目录：核验目录内是否包含 worktree 专属 `.git` 指针文件
+    try {
+      const dotGit = p.join(canonicalTarget, '.git')
+      const dotGitInfo = await lstat(dotGit)
+      if (dotGitInfo.isFile()) {
+        const content = await readFile(dotGit, 'utf8')
+        if (content.trimStart().startsWith('gitdir:')) return true
+      }
+    } catch {
+      // ignore
+    }
+    return false
+  }
+
+  async function removeRegisteredWorktreeWithRetry(
+    repoPath: string,
+    worktreePath: string,
+    force: readonly string[],
+    containerRoot?: string,
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const result = await git(
+        repoPath,
+        [...longPaths, 'worktree', 'remove', ...force, '--', worktreePath],
+        WORKTREE_REMOVE_TIMEOUT_MS,
+      )
+      if (ok(result)) return
+      if (!isRetryableWorktreeRemoveError(result)) {
+        throw gitError('git worktree remove', result)
+      }
+      // Windows 上 git worktree remove 可能已注销 Git 登记但因目录句柄占用而 rmdir 失败；
+      // 若已不在 listWorktrees 中且目录仍在，改走安全残留目录清理（自带 EBUSY 重试）。
+      const stillListed = (await listWorktrees(repoPath))
+        .slice(1)
+        .some((entry) => samePath(entry.path, worktreePath, platform))
+      if (!stillListed) {
+        await prune(repoPath)
+        if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
+          await removeContainerSafely(worktreePath, platform, {
+            retryDelaysMs: removeRetryDelaysMs,
+          })
+          return
+        }
+        if (!(await isDirectory(worktreePath))) return
+        throw gitError('git worktree remove', result)
+      }
+      if (attempt >= removeRetryDelaysMs.length) {
+        throw gitError('git worktree remove', result)
+      }
+      await sleep(removeRetryDelaysMs[attempt]!)
+    }
+  }
 
   const git = (cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<ExecResult> =>
     exec('git', args, { cwd, timeoutMs })
@@ -759,14 +867,27 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     branch: string,
     baseRefName: string,
     baseOid: string,
+    containerRoot?: string,
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const listed = folderThere ? await listWorktrees(repoPath) : []
     const there = listed.some((entry) => samePath(entry.path, worktreePath, platform))
+    // 若 Git 登记已移除但 Kettu 托管目录仍残留在磁盘（例如先前 Windows EBUSY 半完成态），
+    // 保持 exists: true 以便用户看见并重试清理残留目录。
+    const leftoverThere =
+      folderThere && !there && (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot))
+    const existsOnDisk = there || leftoverThere
     const head = await branchHead(repoPath, branch)
     const uncommitted = there ? await countEntries(worktreePath) : 0
     if (head === null) {
-      return { exists: there, branchExists: false, head, uncommitted, unpushed: 0, merged: false }
+      return {
+        exists: existsOnDisk,
+        branchExists: false,
+        head,
+        uncommitted,
+        unpushed: 0,
+        merged: false,
+      }
     }
     const targets = await mergeTargets(repoPath, baseRefName)
     // Commits the base already has locally are not lost with the branch either.
@@ -782,7 +903,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         (await isAncestor(repoPath, head, target)) ||
         (await mergesToNothing(repoPath, target, head))
     }
-    return { exists: there, branchExists: true, head, uncommitted, unpushed, merged }
+    return { exists: existsOnDisk, branchExists: true, head, uncommitted, unpushed, merged }
   }
 
   async function inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
@@ -800,6 +921,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           record.branch,
           entry.base,
           entry.baseOid,
+          record.path,
         )
         return {
           repo: entry.repo,
@@ -871,18 +993,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (state.exists) {
       const listed = await listWorktrees(projectPath)
       const own = listed.slice(1).some((entry) => samePath(entry.path, record.path, platform))
-      if (!own || samePath(record.path, projectPath, platform)) {
+      if (own && !samePath(record.path, projectPath, platform)) {
+        // Changed files go only when the user was shown them and they are still what was shown; a
+        // single --force still leaves a locked worktree alone.
+        const force = state.uncommitted > 0 ? ['--force'] : []
+        await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
+      } else if (await isSafeLeftoverDir(projectPath, record.path)) {
+        // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
+        await prune(projectPath)
+        await removeContainerSafely(record.path, platform, {
+          retryDelaysMs: removeRetryDelaysMs,
+        })
+      } else {
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
-      // Changed files go only when the user was shown them and they are still what was shown; a
-      // single --force still leaves a locked worktree alone.
-      const force = state.uncommitted > 0 ? ['--force'] : []
-      const result = await git(
-        projectPath,
-        [...longPaths, 'worktree', 'remove', ...force, '--', record.path],
-        WORKTREE_REMOVE_TIMEOUT_MS,
-      )
-      if (!ok(result)) throw gitError('git worktree remove', result)
     } else {
       await prune(projectPath)
     }
@@ -923,6 +1047,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
     const kept: WorktreeKeptRepository[] = []
+    const branchesToDelete: Array<{
+      repo: string
+      head: string | null
+      merged: boolean
+    }> = []
     let allBranchesDeleted = options.branch !== 'keep'
 
     for (const entry of ordered) {
@@ -943,33 +1072,49 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (repoState?.exists) {
         const listed = await listWorktrees(entry.repo)
         const own = listed.slice(1).some((item) => samePath(item.path, entry.path, platform))
-        if (!own || samePath(entry.path, entry.repo, platform)) {
+        if (own && !samePath(entry.path, entry.repo, platform)) {
+          await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, [], record.path)
+        } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
+          await prune(entry.repo)
+          await removeContainerSafely(entry.path, platform, {
+            retryDelaysMs: removeRetryDelaysMs,
+          })
+        } else {
           throw new HostError('conflict', t('worktree.notOfProject'))
         }
-        const result = await git(
-          entry.repo,
-          [...longPaths, 'worktree', 'remove', '--', entry.path],
-          WORKTREE_REMOVE_TIMEOUT_MS,
-        )
-        if (!ok(result)) throw gitError('git worktree remove', result)
       } else {
         await prune(entry.repo)
       }
 
       if (options.branch !== 'keep') {
-        const deleted = await deleteBranchSafely(
-          entry.repo,
-          record.branch,
-          repoState?.head ?? null,
-          repoState?.merged ?? false,
-          options.branch === 'discard',
-        )
-        if (!deleted) allBranchesDeleted = false
+        branchesToDelete.push({
+          repo: entry.repo,
+          head: repoState?.head ?? null,
+          merged: repoState?.merged ?? false,
+        })
       }
     }
 
+    // 当全部子仓均可移除时，先确认容器目录本身已成功删除（带 EBUSY 重试），再删除对应本地分支，
+    // 防止容器 rmdir 报 EBUSY 失败时已把分支全部删光导致半完成撕裂状态。
     if (kept.length === 0) {
-      await removeContainerSafely(record.path, platform)
+      await removeContainerSafely(record.path, platform, {
+        retryDelaysMs: removeRetryDelaysMs,
+      })
+    }
+
+    for (const item of branchesToDelete) {
+      const deleted = await deleteBranchSafely(
+        item.repo,
+        record.branch,
+        item.head,
+        item.merged,
+        options.branch === 'discard',
+      )
+      if (!deleted) allBranchesDeleted = false
+    }
+
+    if (kept.length === 0) {
       return { branchDeleted: allBranchesDeleted }
     }
     return { branchDeleted: false, kept }

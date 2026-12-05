@@ -1,0 +1,259 @@
+// Async discovery and strict validation of Chrome 144+ `DevToolsActivePort` files and installed
+// Chromium desktop browsers across macOS, Windows and Linux.
+
+import { access, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { DetectedDesktopBrowser, ExternalDesktopBrowserId } from '@shared/browser'
+
+export interface AutoConnectEnv {
+  platform: NodeJS.Platform
+  home: string
+  localAppData: string | null
+  configHome: string | null
+  programFiles: string[]
+}
+
+export interface ParsedActivePort {
+  port: number
+  wsPath: string
+  wsUrl: string
+}
+
+export interface DiscoveredActivePort extends ParsedActivePort {
+  browserId: ExternalDesktopBrowserId
+  browserName: string
+  portPath: string
+}
+
+interface ChromiumBrowserSpec {
+  id: ExternalDesktopBrowserId
+  name: string
+  userDataDirs: string[]
+  apps: string[]
+  supportsAutoConnect: boolean
+}
+
+// Only standard DevTools browser WebSocket paths on loopback are accepted.
+const SAFE_WS_PATH = /^\/devtools\/browser\/[A-Za-z0-9._-]+$/
+
+/**
+ * Parses a Chrome `DevToolsActivePort` file into a strictly validated loopback WebSocket endpoint.
+ * Rejects malformed ports, path traversal, query/host tricks and non-browser endpoints.
+ */
+export function parseDevToolsActivePort(raw: string): ParsedActivePort | null {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+  if (lines.length < 2) return null
+  const portText = lines[0]!
+  if (!/^[0-9]{1,5}$/.test(portText)) return null
+  const port = Number(portText)
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) return null
+  const wsPath = lines[1]!
+  if (!SAFE_WS_PATH.test(wsPath) || wsPath.includes('..')) return null
+  return {
+    port,
+    wsPath,
+    wsUrl: `ws://127.0.0.1:${port}${wsPath}`,
+  }
+}
+
+export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[] {
+  const { platform, home } = env
+  if (platform === 'darwin') {
+    const support = join(home, 'Library', 'Application Support')
+    const apps = (name: string): string[] => [
+      join('/Applications', name),
+      join(home, 'Applications', name),
+    ]
+    return [
+      {
+        id: 'chrome',
+        name: 'Google Chrome',
+        userDataDirs: [join(support, 'Google', 'Chrome')],
+        apps: apps('Google Chrome.app'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'edge',
+        name: 'Microsoft Edge',
+        userDataDirs: [join(support, 'Microsoft Edge')],
+        apps: apps('Microsoft Edge.app'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'brave',
+        name: 'Brave',
+        userDataDirs: [join(support, 'BraveSoftware', 'Brave-Browser')],
+        apps: apps('Brave Browser.app'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'arc',
+        name: 'Arc',
+        userDataDirs: [join(support, 'Arc', 'User Data')],
+        apps: apps('Arc.app'),
+        supportsAutoConnect: false,
+      },
+      {
+        id: 'chromium',
+        name: 'Chromium',
+        userDataDirs: [join(support, 'Chromium')],
+        apps: apps('Chromium.app'),
+        supportsAutoConnect: true,
+      },
+    ]
+  }
+  if (platform === 'win32') {
+    const local = env.localAppData ?? join(home, 'AppData', 'Local')
+    const programs = (...parts: string[]): string[] => [
+      ...env.programFiles.map((dir) => join(dir, ...parts)),
+      join(local, ...parts),
+    ]
+    return [
+      {
+        id: 'chrome',
+        name: 'Google Chrome',
+        userDataDirs: [join(local, 'Google', 'Chrome', 'User Data')],
+        apps: programs('Google', 'Chrome', 'Application', 'chrome.exe'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'edge',
+        name: 'Microsoft Edge',
+        userDataDirs: [join(local, 'Microsoft', 'Edge', 'User Data')],
+        apps: programs('Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'brave',
+        name: 'Brave',
+        userDataDirs: [join(local, 'BraveSoftware', 'Brave-Browser', 'User Data')],
+        apps: programs('BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'chromium',
+        name: 'Chromium',
+        userDataDirs: [join(local, 'Chromium', 'User Data')],
+        apps: programs('Chromium', 'Application', 'chrome.exe'),
+        supportsAutoConnect: true,
+      },
+    ]
+  }
+  const config = env.configHome ?? join(home, '.config')
+  return [
+    {
+      id: 'chrome',
+      name: 'Google Chrome',
+      userDataDirs: [join(config, 'google-chrome')],
+      apps: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'],
+      supportsAutoConnect: true,
+    },
+    {
+      id: 'edge',
+      name: 'Microsoft Edge',
+      userDataDirs: [join(config, 'microsoft-edge')],
+      apps: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
+      supportsAutoConnect: true,
+    },
+    {
+      id: 'brave',
+      name: 'Brave',
+      userDataDirs: [join(config, 'BraveSoftware', 'Brave-Browser')],
+      apps: ['/usr/bin/brave-browser', '/usr/bin/brave'],
+      supportsAutoConnect: true,
+    },
+    {
+      id: 'chromium',
+      name: 'Chromium',
+      userDataDirs: [join(config, 'chromium')],
+      apps: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
+      supportsAutoConnect: true,
+    },
+  ]
+}
+
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function firstExisting(paths: readonly string[]): Promise<string | null> {
+  for (const candidate of paths) {
+    if (await pathExists(candidate)) return candidate
+  }
+  return null
+}
+
+/** Scans installed Chromium browsers and checks whether each exposes `DevToolsActivePort`. */
+export async function detectDesktopBrowsers(
+  env: AutoConnectEnv,
+): Promise<DetectedDesktopBrowser[]> {
+  const specs = chromiumBrowserSpecs(env)
+  const results = await Promise.all(
+    specs.map(async (spec): Promise<DetectedDesktopBrowser> => {
+      const [appPath, userDataDir] = await Promise.all([
+        firstExisting(spec.apps),
+        firstExisting(spec.userDataDirs),
+      ])
+      const portFound = userDataDir
+        ? await pathExists(join(userDataDir, 'DevToolsActivePort'))
+        : false
+      return {
+        id: spec.id,
+        name: spec.name,
+        installed:
+          appPath !== null || portFound || (spec.apps.length === 0 && userDataDir !== null),
+        userDataDir,
+        devToolsActivePortFound: portFound,
+        supportsAutoConnect: spec.supportsAutoConnect,
+      }
+    }),
+  )
+  return results.filter((browser) => browser.installed || browser.id === 'chrome')
+}
+
+/**
+ * Finds the first valid `DevToolsActivePort` across installed Chromium user data directories,
+ * preferring Google Chrome first.
+ */
+export async function findActivePort(
+  env: AutoConnectEnv,
+  preferredBrowser?: ExternalDesktopBrowserId,
+): Promise<DiscoveredActivePort | null> {
+  const specs = chromiumBrowserSpecs(env)
+  const ordered = preferredBrowser
+    ? [
+        ...specs.filter((spec) => spec.id === preferredBrowser),
+        ...specs.filter((spec) => spec.id !== preferredBrowser),
+      ]
+    : specs
+
+  for (const spec of ordered) {
+    if (!spec.supportsAutoConnect) continue
+    for (const dir of spec.userDataDirs) {
+      const portPath = join(dir, 'DevToolsActivePort')
+      let raw: string
+      try {
+        raw = await readFile(portPath, 'utf8')
+      } catch {
+        continue
+      }
+      const parsed = parseDevToolsActivePort(raw)
+      if (!parsed) continue
+      return {
+        ...parsed,
+        browserId: spec.id,
+        browserName: spec.name,
+        portPath,
+      }
+    }
+  }
+  return null
+}

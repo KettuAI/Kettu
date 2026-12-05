@@ -1,4 +1,14 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -127,7 +137,7 @@ import { useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useHostsStore, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   botPanel,
@@ -143,6 +153,16 @@ import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { useBotChannels } from './bot-page-model'
 import { BotPanel, BotPanelOpenButton } from './bot-panel'
+import {
+  clearPaneGlideDom,
+  finishBotPanelGlideState,
+  initialBotPanelGlideState,
+  nextBotPanelGlideState,
+  preparePaneGlideDom,
+  readTranslateX,
+  SIDE_PANEL_GLIDE_MS,
+  type PaneGlideMode,
+} from './bot-panel-glide'
 import { ResizableBotPanel } from './bot-panel-resizer'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
@@ -153,6 +173,35 @@ import './bot-pages.css'
 const NO_COMMANDS: SlashCommand[] = []
 
 const BotSettings = lazy(() => import('./bot-settings'))
+
+/**
+ * 控制 Bot 右侧栏的合成层滑入/滑出状态，与会话侧边栏 SidePanelArea 保持一致的过渡节奏与打断衔接。
+ */
+function useBotPanelGlide(botId: string, mode: PaneGlideMode | null, suppressed: boolean) {
+  const [state, setState] = useState(() => initialBotPanelGlideState(botId, mode, suppressed))
+  const next = nextBotPanelGlideState(state, {
+    botId,
+    mode,
+    suppressed,
+    reducedMotion: prefersReducedMotion(),
+  })
+  if (next !== state) setState(next)
+  const cancelGlide = useCallback(() => {
+    setState((current) => finishBotPanelGlideState(current))
+  }, [])
+  useEffect(() => {
+    if (!next.glide) return
+    const timer = setTimeout(() => {
+      setState((current) => finishBotPanelGlideState(current))
+    }, SIDE_PANEL_GLIDE_MS)
+    return () => clearTimeout(timer)
+  }, [next.glide])
+  return {
+    heldMode: next.heldMode,
+    glide: next.glide,
+    cancelGlide,
+  }
+}
 
 /**
  * A Bot's page: the chat it shows on the standard composer, under a top bar of its own and, once
@@ -244,6 +293,57 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   const pageRef = useRef<HTMLDivElement>(null)
+  const chatSlotRef = useRef<HTMLDivElement>(null)
+  const botPanelRef = useRef<HTMLDivElement>(null)
+  const interruptedTx = useRef<number | null>(null)
+  const panelSuppressed = !bot || !chat || sideOpen || settingsPage !== null || recordShown
+  const targetPanelMode: PaneGlideMode | null = panelSuppressed
+    ? null
+    : narrow || phone
+      ? overlayOpen
+        ? 'overlay'
+        : null
+      : !panelClosed
+        ? 'split'
+        : null
+  const { heldMode, glide, cancelGlide } = useBotPanelGlide(botId, targetPanelMode, panelSuppressed)
+  const overlayGlide = heldMode === 'overlay'
+  useLayoutEffect(() => {
+    const area = pageRef.current
+    if (!area || !glide) {
+      interruptedTx.current = null
+      clearPaneGlideDom(area)
+      return
+    }
+    const panelEl = botPanelRef.current
+    const gapPx =
+      typeof getComputedStyle === 'function'
+        ? Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
+        : 8
+    const previousTx = interruptedTx.current
+    interruptedTx.current = null
+    preparePaneGlideDom({
+      area,
+      content: chatSlotRef.current,
+      sidePanel: panelEl,
+      glide,
+      overlay: overlayGlide,
+      gapPx,
+      previousTx,
+    })
+    return () => {
+      if (
+        area.dataset.glideReady === 'split' &&
+        panelEl &&
+        typeof getComputedStyle === 'function'
+      ) {
+        interruptedTx.current = readTranslateX(getComputedStyle(panelEl).transform)
+      } else {
+        interruptedTx.current = null
+      }
+      clearPaneGlideDom(area)
+    }
+  }, [glide, overlayGlide])
 
   // Before any chat has a session, the side panel works in the Bot's own folder.
   const placeSummary = mainSummary ?? chatSummary
@@ -281,8 +381,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
-  const panelShown =
-    !panelClosed && !sideOpen && settingsPage === null && !recordShown && !(narrow || phone)
   const topBar = (
     <BotTopBar
       bot={bot}
@@ -380,7 +478,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const chatSheet = (
     <div
       className={cn(
-        'h-full min-w-0 flex-1',
+        'kbw-chat-sheet',
         SHEET,
         offline &&
           '[&_.ks-thread]:opacity-60 [&_.ks-thread]:grayscale [&_.ks-thread]:transition-[opacity,filter]',
@@ -401,19 +499,35 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       </ErrorBoundary>
     </div>
   )
-  // Narrow windows have no room for both, so the panel lies over the chat once opened there.
-  const overlayShown =
-    (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null && !recordShown
-  const page = (
-    <div ref={pageRef} className="kbw-page relative flex h-full min-w-0">
+  const chatSlot = (
+    <div ref={chatSlotRef} className="kbw-chat-slot">
       {chatSheet}
-      {panelShown && (
-        <ResizableBotPanel containerRef={pageRef}>
+      {glide === 'open' && heldMode === 'split' && (
+        <span aria-hidden className="kp-glide-wing-clip">
+          <span className="kp-glide-wing" />
+        </span>
+      )}
+    </div>
+  )
+  // 窄窗口下改以浮层滑入/滑出，与会话侧边栏的收起展开动效保持一致。
+  const page = (
+    <div
+      ref={pageRef}
+      className="kbw-page relative flex h-full min-w-0"
+      data-glide={glide ?? undefined}
+    >
+      {chatSlot}
+      {heldMode === 'split' && (
+        <ResizableBotPanel
+          containerRef={pageRef}
+          panelRef={botPanelRef}
+          onResizeStart={glide ? cancelGlide : undefined}
+        >
           <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
         </ResizableBotPanel>
       )}
-      {overlayShown && (
-        <div className="kbp-col kbp-col--overlay">
+      {heldMode === 'overlay' && (
+        <div ref={botPanelRef} className="kbp-col kbp-col--overlay">
           <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay />
         </div>
       )}
@@ -1685,9 +1799,7 @@ export function BotEmptyComposer({
               <HostChip hostId={hostId} />
               <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
                 <ProjectMark open />
-                <span className="kettu-tray-link__text">
-                  {t('workbench.space', { name: bot.name })}
-                </span>
+                <span className="kettu-tray-link__text">{t('workbench.space')}</span>
               </span>
             </span>
             {shownError && (

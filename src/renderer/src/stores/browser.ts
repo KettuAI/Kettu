@@ -6,6 +6,7 @@ import {
   type BrowserConsoleError,
   type BrowserElementAnnotatedEvent,
   type BrowserState,
+  type ExternalBrowserSessionState,
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
@@ -25,6 +26,8 @@ import { panelSession, toggleSidePane, useViewStore, type SidePane } from '@rend
 interface BrowserStore {
   /** What main last said about each session's page. */
   bySession: Record<string, BrowserState>
+  /** What main last said about each session's external Chrome state. */
+  externalBySession: Record<string, ExternalBrowserSessionState>
   /** A still of the page, shown in its place while an overlay would cover the view. */
   stills: Record<string, string>
   /** Sessions whose page an agent opened while the pane showed something else. */
@@ -32,6 +35,7 @@ interface BrowserStore {
   /** Captured console errors for each session's selected browser tab. */
   consoleErrors: Record<string, { tabId: string | null; items: BrowserConsoleError[] }>
   receive(state: BrowserState): void
+  receiveExternal(state: ExternalBrowserSessionState): void
   setConsoleErrors(sessionId: string, tabId: string | null, items: BrowserConsoleError[]): void
   setStill(sessionId: string, still: string | null): void
   /** The pane shows the page now, so the toggle's dot is no longer needed. */
@@ -41,11 +45,17 @@ interface BrowserStore {
 
 export const useBrowserStore = create<BrowserStore>()((set) => ({
   bySession: {},
+  externalBySession: {},
   stills: {},
   unseen: {},
   consoleErrors: {},
   receive(state) {
     set((s) => ({ bySession: { ...s.bySession, [state.sessionId]: state } }))
+  },
+  receiveExternal(state) {
+    set((s) => ({
+      externalBySession: { ...s.externalBySession, [state.sessionId]: state },
+    }))
   },
   setConsoleErrors(sessionId, tabId, items) {
     set((s) => ({
@@ -71,14 +81,16 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
   forget(sessionId) {
     set((s) => {
       const bySession = { ...s.bySession }
+      const externalBySession = { ...s.externalBySession }
       const stills = { ...s.stills }
       const unseen = { ...s.unseen }
       const consoleErrors = { ...s.consoleErrors }
       delete bySession[sessionId]
+      delete externalBySession[sessionId]
       delete stills[sessionId]
       delete unseen[sessionId]
       delete consoleErrors[sessionId]
-      return { bySession, stills, unseen, consoleErrors }
+      return { bySession, externalBySession, stills, unseen, consoleErrors }
     })
   },
 }))
@@ -291,6 +303,17 @@ export function initBrowser(): void {
     useBrowserStore.getState().receive(state)
     rememberPages(state)
   })
+  window.kettu.browser.onExternalState((state) => {
+    const sessions = useSessionsStore.getState()
+    const ended =
+      sessions.loaded &&
+      (!(state.sessionId in sessions.byId) || sessionArchived(sessions.byId, state.sessionId))
+    if (ended) {
+      useBrowserStore.getState().forget(state.sessionId)
+      return
+    }
+    useBrowserStore.getState().receiveExternal(state)
+  })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
   window.kettu.browser.onConsoleErrors((event) => {
     useBrowserStore.getState().setConsoleErrors(event.sessionId, event.tabId, event.errors)
@@ -298,6 +321,8 @@ export function initBrowser(): void {
   window.kettu.browser.onOpened(({ sessionId }) => {
     const { byId } = useSessionsStore.getState()
     if (!(sessionId in byId) || sessionArchived(byId, sessionId)) return
+    const ext = useBrowserStore.getState().externalBySession[sessionId]
+    if (ext && ext.engine !== 'builtin') return
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       // Nothing else in the session's panel: show the browser, without taking the focus.

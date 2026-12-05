@@ -1,0 +1,1851 @@
+// Manages external desktop Chromium sessions over both Chrome 144+ native DevToolsActivePort
+// CDP and the Kettu MV3 browser extension (Native Messaging).
+// Enforces automatic takeover on trusted user input, strict per-session tab isolation,
+// origin approval, natural desktop sizing, orange Kettu tab groups, and idle CDP detachment.
+
+import {
+  idleDetachMs,
+  MAX_SESSION_TABS,
+  type BrowserCallResult,
+  type ExternalBrowserSessionState,
+  type ExternalBrowserStatus,
+  type ExternalBrowserTabInfo,
+  type ExternalChromeTabChoice,
+  type ExternalExtensionInstance,
+  type ExternalExtensionPingResult,
+  type PageSize,
+  type SessionBrowserEngine,
+} from '@shared/browser'
+import type { ControlOutcome, SurfaceControl } from '@shared/control'
+import type { SettingsFile } from '@shared/settings'
+import {
+  detectDesktopBrowsers,
+  findActivePort,
+  type AutoConnectEnv,
+  type DiscoveredActivePort,
+} from './autoconnect-port'
+import { ToolFailure, type LoadOutcome } from './cdp'
+import { ExtensionCdpTarget, formatExtensionTabId, parseExtensionTabId } from './extension-cdp'
+import {
+  ExtensionServer,
+  type ExtensionConnection,
+  type ExtensionDesktopStatePayload,
+  type ExtensionTabRecord,
+  type ExtensionUserAction,
+} from './extension-server'
+import { ExternalCdpClient, type ExternalCdpTarget, type RemoteTargetInfo } from './external-cdp'
+import {
+  buildExternalOverlayScript,
+  EXTERNAL_CONTROL_BINDING,
+  EXTERNAL_ISOLATED_WORLD,
+} from './external-overlay'
+import { registerNativeMessagingHosts, type NativeHostRegistrationResult } from './native-messaging'
+import { isAllowedNavigation, isNeverOpened } from './policy'
+import { listTabs, tabsText, type ListedTab } from './tabs'
+import type { CdpTarget } from './transport'
+
+const NAV_WAIT_MS = 25_000
+const MOBILE_PHONE_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36'
+const MOBILE_TABLET_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+
+const EXTERNAL_UNAVAILABLE =
+  'External Chrome is not connected. Open Chrome 144+, enable remote debugging at ' +
+  'chrome://inspect/#remote-debugging, or switch this session back to Kettu built-in browser.'
+
+const EXTENSION_UNAVAILABLE =
+  'Kettu browser extension is not connected. Install Kettu Browser Connector in Chrome or Edge ' +
+  '(or open your browser profile), or switch this session to Chrome direct / Kettu built-in browser.'
+
+interface ExternalSession {
+  readonly sessionId: string
+  ownedTabs: string[]
+  sharedTabs: string[]
+  allowedTabs: Set<string>
+  agentTab: string | null
+  idleTimer: ReturnType<typeof setTimeout> | null
+  /** Extension profile pinned to this session once it starts using one. */
+  extensionInstanceId: string | null
+}
+
+interface ExtensionKnownTab extends ExtensionTabRecord {
+  instanceId: string
+}
+
+export interface ExternalBrowserDeps {
+  env: AutoConnectEnv
+  appVersion?: string
+  helperBinaryPath?: string
+  settings(): SettingsFile
+  control(sessionId: string): SurfaceControl
+  isInjecting(tabId: string): boolean
+  checkOrigin(sessionId: string, url: string): Promise<'allow' | 'deny' | 'timeout'>
+  watchTarget(tabId: string, target: CdpTarget): void
+  reattachedTarget(tabId: string, target: CdpTarget): void
+  forgetTarget(tabId: string): void
+  dialogOpened(tabId: string, type: string, accepted: boolean): void
+  userTakeOver(sessionId: string): void
+  userHandBack(sessionId: string): void
+  userAnswerAsk(sessionId: string, outcome: ControlOutcome): void
+  agentTabClosed(sessionId: string): void
+  onSessionState(state: ExternalBrowserSessionState): void
+  agentLabel?(sessionId: string): string
+  sessionLabel?(sessionId: string): string
+  focusKettu?(): void
+  log(level: 'info' | 'warn' | 'error', message: string): void
+  /** Test seam: overrides how `ExternalCdpClient` is instantiated. */
+  createClient?(options: ConstructorParameters<typeof ExternalCdpClient>[0]): ExternalCdpClient
+  /** Test seam: overrides `findActivePort`. */
+  discoverPort?: () => Promise<DiscoveredActivePort | null>
+  /** Test seam: custom Native Messaging host registrar. */
+  registerHost?: () => Promise<NativeHostRegistrationResult>
+  /** Test seam: custom ExtensionServer configuration (e.g. temp socket or loopback TCP). */
+  extensionServerOptions?: Partial<ConstructorParameters<typeof ExtensionServer>[0]>
+}
+
+function isControllablePageUrl(url: string): boolean {
+  if (!url || url === 'about:blank') return true
+  try {
+    const parsed = new URL(url)
+    return !isNeverOpened(parsed) && isAllowedNavigation(url)
+  } catch {
+    return false
+  }
+}
+
+export class ExternalBrowserManager {
+  // Chrome 144+ DevToolsActivePort direct-connection state.
+  private client: ExternalCdpClient | null = null
+  private connecting: Promise<ExternalCdpClient> | null = null
+  private activePort: DiscoveredActivePort | null = null
+  private browserName: string | null = null
+  private browserVersion: string | null = null
+  private lastError: string | null = null
+  private readonly allKnownPageTargets = new Map<string, RemoteTargetInfo>()
+
+  // Kettu MV3 Extension Native Messaging state.
+  private readonly extensionServer: ExtensionServer
+  private readonly extTargets = new Map<string, ExtensionCdpTarget>()
+  private readonly extKnownTabs = new Map<string, ExtensionKnownTab>()
+  private nativeHostRegistered = false
+  private nativeHostBrowsers: string[] = []
+  private nativeHostPath: string | null = null
+  private activeExtensionSessionId: string | null = null
+
+  // Shared per-session state.
+  private readonly sessions = new Map<string, ExternalSession>()
+  private readonly sessionModes = new Map<string, SessionBrowserEngine>()
+  private readonly targetCleanups = new Map<string, () => void>()
+
+  constructor(private readonly deps: ExternalBrowserDeps) {
+    this.extensionServer = new ExtensionServer({
+      appVersion: deps.appVersion ?? '0.0.0',
+      ...deps.extensionServerOptions,
+      events: {
+        onConnect: (conn) => this.handleExtensionConnect(conn),
+        onDisconnect: (conn) => this.handleExtensionDisconnect(conn),
+        onCdpEvent: (conn, tabId, method, params) =>
+          this.handleExtensionCdpEvent(conn, tabId, method, params),
+        onDebuggerDetached: (conn, tabId, reason) =>
+          this.handleExtensionDebuggerDetached(conn, tabId, reason),
+        onTabUpdated: (conn, tab) => this.handleExtensionTabUpdated(conn, tab),
+        onTabRemoved: (conn, tabId) => this.handleExtensionTabRemoved(conn, tabId),
+        onUserInteract: (conn, tabId) => this.handleExtensionUserInteract(conn, tabId),
+        onUserAction: (conn, action, data) => this.handleExtensionUserAction(conn, action, data),
+        initialState: (conn) => this.buildExtensionDesktopState(conn),
+        log: (level, message, data) =>
+          deps.log(level, data ? `${message} ${JSON.stringify(data)}` : message),
+      },
+    })
+  }
+
+  /** Exposes the underlying ExtensionServer for tests and diagnostics. */
+  getExtensionServer(): ExtensionServer {
+    return this.extensionServer
+  }
+
+  /** Starts the local Native Messaging IPC server and registers browser manifests asynchronously. */
+  async startExtensionHost(): Promise<void> {
+    try {
+      await this.extensionServer.start()
+      this.deps.log(
+        'info',
+        `Extension Native Messaging server listening on ${this.extensionServer.ipcPath}`,
+      )
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not start extension IPC server: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    await this.registerNativeHostInternal().catch(() => {})
+  }
+
+  /** Syncs the native host binary and writes Chrome/Edge/Brave/Arc Native Messaging manifests. */
+  async registerNativeHost(): Promise<ExternalBrowserStatus> {
+    await this.registerNativeHostInternal()
+    return this.status()
+  }
+
+  /** Selects which connected extension profile is the default external target. */
+  async setDefaultExtensionInstance(instanceId: string): Promise<ExternalBrowserStatus> {
+    this.extensionServer.setDefaultInstanceId(instanceId)
+    this.emitAllSessions()
+    this.syncExtensionStates()
+    return this.status()
+  }
+
+  /** Measures round-trip ping latency to a connected browser extension profile. */
+  async pingExtensionInstance(instanceId: string): Promise<ExternalExtensionPingResult> {
+    const conn = this.extensionServer.getConnection(instanceId)
+    if (!conn || conn.instanceId !== instanceId) {
+      return { ok: false, error: 'Extension profile is not connected' }
+    }
+    try {
+      const latencyMs = await conn.ping()
+      return { ok: true, latencyMs }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** Resolves the active browser engine for `sessionId` (session override or global default). */
+  engineOf(sessionId: string): SessionBrowserEngine {
+    const explicit = this.sessionModes.get(sessionId)
+    if (explicit) return explicit
+    const configured = this.deps.settings().browser.defaultEngine
+    if (configured === 'extension') return 'extension'
+    if (configured === 'autoconnect') return 'autoconnect'
+    return 'builtin'
+  }
+
+  /** Switches a session between Kettu built-in, Kettu extension, and Chrome 144+ direct. */
+  setSessionEngine(sessionId: string, engine: SessionBrowserEngine): ExternalBrowserSessionState {
+    const previous = this.engineOf(sessionId)
+    this.sessionModes.set(sessionId, engine)
+    if (engine === 'extension') {
+      this.activeExtensionSessionId = sessionId
+    }
+    if (engine === 'builtin') {
+      this.clearIdleTimer(sessionId)
+    } else if (previous !== engine) {
+      // Clear stale tab references from the other external backend when switching engines.
+      const session = this.sessions.get(sessionId)
+      if (session) {
+        const wantExt = engine === 'extension'
+        session.ownedTabs = session.ownedTabs.filter(
+          (id) => (parseExtensionTabId(id) !== null) === wantExt,
+        )
+        session.sharedTabs = session.sharedTabs.filter(
+          (id) => (parseExtensionTabId(id) !== null) === wantExt,
+        )
+        if (session.agentTab && (parseExtensionTabId(session.agentTab) !== null) !== wantExt) {
+          session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        }
+      }
+    }
+    const state = this.sessionState(sessionId)
+    this.deps.onSessionState(state)
+    this.syncExtensionStates()
+    return state
+  }
+
+  /** Probes installed Chromium browsers, Chrome 144+ port readiness, and connected extensions. */
+  async status(): Promise<ExternalBrowserStatus> {
+    const [detectedBrowsers, discovered] = await Promise.all([
+      detectDesktopBrowsers(this.deps.env),
+      this.discoverPort(),
+    ])
+    const autoConnected = this.client?.isConnected() ?? false
+    const defaultId = this.extensionServer.getDefaultInstanceId()
+    const extensionInstances: ExternalExtensionInstance[] = this.extensionServer
+      .listConnections()
+      .map((conn) => {
+        let activeTabs = 0
+        for (const target of this.extTargets.values()) {
+          if (target.instanceId === conn.instanceId && target.isAttached()) activeTabs += 1
+        }
+        if (activeTabs === 0) {
+          for (const tab of this.extKnownTabs.values()) {
+            if (tab.instanceId === conn.instanceId && tab.inKettuGroup) activeTabs += 1
+          }
+        }
+        return {
+          instanceId: conn.instanceId,
+          profileName: conn.profileName,
+          browserName: conn.browserName,
+          browserVersion: conn.browserVersion,
+          extensionVersion: conn.extensionVersion,
+          extensionId: conn.extensionId,
+          activeTabs,
+          isDefault: conn.instanceId === defaultId,
+        }
+      })
+
+    return {
+      connected: autoConnected,
+      browserName: autoConnected ? this.browserName : (discovered?.browserName ?? null),
+      browserVersion: autoConnected ? this.browserVersion : null,
+      port: autoConnected ? (this.activePort?.port ?? null) : (discovered?.port ?? null),
+      portPath: autoConnected
+        ? (this.activePort?.portPath ?? null)
+        : (discovered?.portPath ?? null),
+      error: autoConnected ? null : this.lastError,
+      detectedBrowsers,
+      extensionConnected: extensionInstances.length > 0,
+      extensionInstances,
+      nativeHostRegistered: this.nativeHostRegistered,
+      nativeHostBrowsers: [...this.nativeHostBrowsers],
+      nativeHostPath: this.nativeHostPath,
+      ipcPath: this.extensionServer.ipcPath,
+    }
+  }
+
+  /** Actively connects to Chrome 144+ DevToolsActivePort (triggers Chrome's Allow dialog if new). */
+  async testConnection(): Promise<ExternalBrowserStatus> {
+    try {
+      await this.ensureConnected()
+      this.lastError = null
+      this.emitAllSessions()
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error)
+      this.emitAllSessions()
+    }
+    return this.status()
+  }
+
+  /** Cleanly disconnects external CDP connections and stops the extension server on shutdown. */
+  disconnect(): void {
+    for (const session of this.sessions.values()) {
+      this.clearIdleTimer(session.sessionId)
+    }
+    for (const cleanup of this.targetCleanups.values()) cleanup()
+    this.targetCleanups.clear()
+    for (const target of this.extTargets.values()) {
+      void target.detach()
+      target.markDestroyed()
+    }
+    this.extTargets.clear()
+    this.client?.close()
+    this.client = null
+    this.activePort = null
+    this.browserVersion = null
+    this.lastError = null
+    this.emitAllSessions()
+  }
+
+  /** Closes the Native Messaging IPC server during app shutdown. */
+  async shutdown(): Promise<void> {
+    this.disconnect()
+    await this.extensionServer.close()
+  }
+
+  isConnected(): boolean {
+    return (
+      (this.client?.isConnected() ?? false) || this.extensionServer.listConnections().length > 0
+    )
+  }
+
+  /** Current agent tab id in external browser for `sessionId`, or null. */
+  agentTab(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.agentTab ?? null
+  }
+
+  /** Returns the attached `CdpTarget` for an external tab (AutoConnect or Extension), or null. */
+  tabTarget(tabId: string): CdpTarget | null {
+    const ext = this.extTargets.get(tabId)
+    if (ext && !ext.isDestroyed()) return ext
+    return this.client?.attachedTarget(tabId) ?? null
+  }
+
+  /** Ensures the session's agent tab is attached before a CDP tool call runs. */
+  async readyAgentTab(sessionId: string): Promise<void> {
+    this.clearIdleTimer(sessionId)
+    const tabId = this.agentTab(sessionId)
+    if (!tabId) return
+    await this.ensureAttached(sessionId, tabId)
+  }
+
+  /**
+   * Lists open desktop browser tabs strictly for the user's own "share tab" picker UI.
+   * Never exposed to agents.
+   */
+  async listUserChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]> {
+    const session = this.sessions.get(sessionId)
+    const owned = new Set(session?.ownedTabs ?? [])
+    const shared = new Set(session?.sharedTabs ?? [])
+
+    if (this.engineOf(sessionId) === 'extension') {
+      const conn = this.requireExtensionConnection(sessionId)
+      const tabs = await this.refreshExtensionTabs(conn)
+      return tabs
+        .filter((tab) => isControllablePageUrl(tab.url))
+        .map((tab) => {
+          const targetId = formatExtensionTabId(conn.instanceId, tab.tabId)
+          return {
+            targetId,
+            title: tab.title || tab.url || 'New Tab',
+            url: tab.url || 'about:blank',
+            alreadyShared: shared.has(targetId),
+            ownedByKettu: owned.has(targetId) || tab.inKettuGroup,
+            inKettuGroup: tab.inKettuGroup,
+          }
+        })
+    }
+
+    const client = await this.ensureConnected()
+    const pages = await client.listPageTargets()
+    return pages
+      .filter((info) => isControllablePageUrl(info.url))
+      .map((info) => ({
+        targetId: info.targetId,
+        title: info.title || info.url || 'New Tab',
+        url: info.url || 'about:blank',
+        alreadyShared: shared.has(info.targetId),
+        ownedByKettu: owned.has(info.targetId),
+      }))
+  }
+
+  /** Explicitly shares a user-opened desktop browser tab into `sessionId`. */
+  async shareTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState> {
+    const extRef = parseExtensionTabId(targetId)
+    if (extRef || this.engineOf(sessionId) === 'extension') {
+      const conn = extRef
+        ? this.extensionServer.getConnection(extRef.instanceId)
+        : this.requireExtensionConnection(sessionId)
+      if (!conn) throw new ToolFailure('unavailable', EXTENSION_UNAVAILABLE)
+      const tabs = await this.refreshExtensionTabs(conn)
+      const numericId = extRef?.tabId
+      const info = tabs.find((tab) => tab.tabId === numericId)
+      if (!info) {
+        throw new ToolFailure('no_page', 'That browser tab is no longer open.')
+      }
+      if (!isControllablePageUrl(info.url)) {
+        throw new ToolFailure('not_allowed', 'Internal browser pages cannot be shared with agents.')
+      }
+      const extId = formatExtensionTabId(conn.instanceId, info.tabId)
+      const session = this.ensureSession(sessionId)
+      session.extensionInstanceId = conn.instanceId
+      this.activeExtensionSessionId = sessionId
+      if (!session.ownedTabs.includes(extId) && !session.sharedTabs.includes(extId)) {
+        session.sharedTabs.push(extId)
+      }
+      session.allowedTabs.add(extId)
+      if (!session.agentTab) session.agentTab = extId
+      await this.ensureAttached(sessionId, extId)
+      const state = this.sessionState(sessionId)
+      this.deps.onSessionState(state)
+      this.syncExtensionStates()
+      return state
+    }
+
+    const client = await this.ensureConnected()
+    const pages = await client.listPageTargets()
+    const info = pages.find((page) => page.targetId === targetId)
+    if (!info) {
+      throw new ToolFailure('no_page', 'That Chrome tab is no longer open.')
+    }
+    if (!isControllablePageUrl(info.url)) {
+      throw new ToolFailure('not_allowed', 'Internal browser pages cannot be shared with agents.')
+    }
+    const session = this.ensureSession(sessionId)
+    if (!session.ownedTabs.includes(targetId) && !session.sharedTabs.includes(targetId)) {
+      session.sharedTabs.push(targetId)
+    }
+    session.allowedTabs.add(targetId)
+    if (!session.agentTab) session.agentTab = targetId
+    await this.ensureAttached(sessionId, targetId)
+    const state = this.sessionState(sessionId)
+    this.deps.onSessionState(state)
+    return state
+  }
+
+  /** Revokes a previously shared user browser tab from `sessionId`. */
+  async revokeTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState> {
+    const session = this.sessions.get(sessionId)
+    if (session) {
+      session.sharedTabs = session.sharedTabs.filter((id) => id !== targetId)
+      session.allowedTabs.delete(targetId)
+      if (session.agentTab === targetId) {
+        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+      }
+      if (!this.isTabReferencedAnywhere(targetId)) {
+        await this.detachTargetClean(targetId)
+      }
+    }
+    const state = this.sessionState(sessionId)
+    this.deps.onSessionState(state)
+    this.syncExtensionStates()
+    return state
+  }
+
+  /** Brings a browser tab to focus inside the desktop browser window. */
+  async focusTab(targetId: string): Promise<void> {
+    const extRef = parseExtensionTabId(targetId)
+    if (extRef) {
+      const conn = this.extensionServer.getConnection(extRef.instanceId)
+      if (!conn) throw new ToolFailure('unavailable', EXTENSION_UNAVAILABLE)
+      await conn.request('tabs.focus', { tabId: extRef.tabId })
+      return
+    }
+    const client = await this.ensureConnected()
+    await client.activateTarget(targetId)
+  }
+
+  /** Closes a tab that belongs to `sessionId` (or unshares it if it is a user-shared tab). */
+  async closeSessionTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState> {
+    const session = this.sessions.get(sessionId)
+    if (!session) return this.sessionState(sessionId)
+    if (session.sharedTabs.includes(targetId) && !session.ownedTabs.includes(targetId)) {
+      return this.revokeTab(sessionId, targetId)
+    }
+    session.ownedTabs = session.ownedTabs.filter((id) => id !== targetId)
+    session.allowedTabs.delete(targetId)
+    if (session.agentTab === targetId) {
+      session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+    }
+    await this.detachTargetClean(targetId)
+
+    const extRef = parseExtensionTabId(targetId)
+    if (extRef) {
+      const conn = this.extensionServer.getConnection(extRef.instanceId)
+      if (conn?.alive) {
+        await conn.request('tabs.close', { tabId: extRef.tabId }).catch(() => {})
+      }
+      this.extKnownTabs.delete(targetId)
+    } else if (this.client?.isConnected()) {
+      await this.client.closeTarget(targetId).catch(() => {})
+    }
+
+    const state = this.sessionState(sessionId)
+    this.deps.onSessionState(state)
+    this.syncExtensionStates()
+    return state
+  }
+
+  /** Grants or revokes agent permission for a user-opened tab when tab isolation is relaxed. */
+  allowTab(sessionId: string, targetId: string, allowed: boolean): void {
+    const session = this.ensureSession(sessionId)
+    if (allowed) {
+      session.allowedTabs.add(targetId)
+      if (!session.ownedTabs.includes(targetId) && !session.sharedTabs.includes(targetId)) {
+        session.sharedTabs.push(targetId)
+      }
+    } else {
+      session.allowedTabs.delete(targetId)
+    }
+  }
+
+  /**
+   * Checks whether an agent call targets a user-opened browser tab that has not been allowed yet.
+   * Under default tab isolation (`isolateTabs: true`), unshared user tabs are never visible at all.
+   */
+  userTabFor(
+    sessionId: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ): { id: string; title: string } | null {
+    const session = this.sessions.get(sessionId)
+    if (!session) return null
+    let targetId: string | null = null
+    if (tool === 'browser_tabs') {
+      if (args.action !== 'select' && args.action !== 'close') return null
+      if (typeof args.index === 'number') {
+        const listed = this.visibleTabs(sessionId)
+        targetId = listed[args.index]?.id ?? null
+      } else if (args.action === 'close') {
+        targetId = session.agentTab
+      }
+    } else if (tool !== 'browser_navigate') {
+      targetId = session.agentTab
+    }
+    if (!targetId) return null
+    if (session.ownedTabs.includes(targetId) || session.allowedTabs.has(targetId)) return null
+    const extInfo = this.extKnownTabs.get(targetId)
+    if (extInfo) {
+      return { id: targetId, title: extInfo.title || extInfo.url || 'Browser tab' }
+    }
+    const info = this.client?.knownTarget(targetId)
+    return { id: targetId, title: info?.title || info?.url || 'Chrome tab' }
+  }
+
+  /** Navigates the session's agent tab (creating a new browser tab when the session has none). */
+  async load(sessionId: string, url: string): Promise<LoadOutcome> {
+    this.clearIdleTimer(sessionId)
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new ToolFailure('invalid', `Invalid URL: ${url}`)
+    }
+    if (isNeverOpened(parsed) || !isAllowedNavigation(url)) {
+      throw new ToolFailure('not_allowed', `The browser cannot open ${parsed.protocol} URLs.`)
+    }
+    const decision = await this.deps.checkOrigin(sessionId, url)
+    if (decision !== 'allow') {
+      throw new ToolFailure(
+        'not_allowed',
+        decision === 'timeout'
+          ? `No answer was given in time to open ${parsed.origin}.`
+          : `The user did not allow opening ${parsed.origin}.`,
+      )
+    }
+
+    const session = this.ensureSession(sessionId)
+    if (this.engineOf(sessionId) === 'extension') {
+      const conn = this.requireExtensionConnection(sessionId)
+      session.extensionInstanceId = conn.instanceId
+      this.activeExtensionSessionId = sessionId
+      let tabId = session.agentTab
+      if (!tabId || parseExtensionTabId(tabId)?.instanceId !== conn.instanceId) {
+        if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
+          throw new ToolFailure(
+            'invalid',
+            `The browser holds at most ${MAX_SESSION_TABS} tabs. Close one first.`,
+          )
+        }
+        tabId = await this.createExtensionTab(conn, 'about:blank')
+        session.ownedTabs.push(tabId)
+        session.agentTab = tabId
+      }
+      const target = await this.ensureAttached(sessionId, tabId)
+      await this.navigateAndWait(target, url)
+      if (target instanceof ExtensionCdpTarget) {
+        target.updateMeta({ url })
+        const known = this.extKnownTabs.get(tabId)
+        if (known) known.url = url
+      }
+      await this.syncOverlayForTab(sessionId, target)
+      this.emitSession(sessionId)
+      this.syncExtensionStates()
+      return {
+        url: target.getURL() || url,
+        title: target.getTitle() || null,
+      }
+    }
+
+    const client = await this.ensureConnected()
+    let tabId = session.agentTab
+    if (!tabId) {
+      if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
+        throw new ToolFailure(
+          'invalid',
+          `The browser holds at most ${MAX_SESSION_TABS} tabs. Close one first.`,
+        )
+      }
+      tabId = await client.createTarget('about:blank')
+      session.ownedTabs.push(tabId)
+      session.agentTab = tabId
+    }
+    const target = await this.ensureAttached(sessionId, tabId)
+    await this.navigateAndWait(target, url)
+    await this.syncOverlayForTab(sessionId, target)
+    this.emitSession(sessionId)
+    return {
+      url: target.getURL() || url,
+      title: target.getTitle() || null,
+    }
+  }
+
+  async back(sessionId: string): Promise<LoadOutcome> {
+    const target = await this.requireAttachedAgentTab(sessionId)
+    const history = await target.sendCommand<{
+      currentIndex?: number
+      entries?: { id: number; url?: string }[]
+    }>('Page.getNavigationHistory')
+    const idx = history.currentIndex ?? 0
+    const prev = idx > 0 ? history.entries?.[idx - 1] : undefined
+    if (!prev) {
+      throw new ToolFailure('navigation_failed', 'There is no previous page in this tab.')
+    }
+    if (prev.url) {
+      const decision = await this.deps.checkOrigin(sessionId, prev.url)
+      if (decision !== 'allow') {
+        throw new ToolFailure('not_allowed', `The user did not allow going back to ${prev.url}.`)
+      }
+    }
+    await target.sendCommand('Page.navigateToHistoryEntry', { entryId: prev.id })
+    await this.waitForLoadEvent(target)
+    await this.syncOverlayForTab(sessionId, target)
+    this.emitSession(sessionId)
+    return { url: target.getURL(), title: target.getTitle() || null }
+  }
+
+  async reload(sessionId: string): Promise<LoadOutcome> {
+    const target = await this.requireAttachedAgentTab(sessionId)
+    await target.sendCommand('Page.reload', {})
+    await this.waitForLoadEvent(target)
+    await this.syncOverlayForTab(sessionId, target)
+    this.emitSession(sessionId)
+    return { url: target.getURL(), title: target.getTitle() || null }
+  }
+
+  /**
+   * Sets viewport emulation on a real browser tab: desktop clears overrides to preserve the user's
+   * natural window size; tablet/phone/custom applies CDP device metrics emulation.
+   */
+  async resize(tabId: string, size: PageSize): Promise<PageSize> {
+    const target = this.tabTarget(tabId)
+    if (!target || target.isDestroyed()) {
+      throw new ToolFailure('no_page', 'This session has no active browser tab to resize.')
+    }
+    if (size.name === 'desktop') {
+      await target.sendCommand('Emulation.clearDeviceMetricsOverride', {}).catch(() => {})
+      await target
+        .sendCommand('Emulation.setTouchEmulationEnabled', { enabled: false })
+        .catch(() => {})
+      await target.sendCommand('Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {})
+      return size
+    }
+    const scale = size.name === 'phone' ? 3 : size.name === 'tablet' ? 2 : 1
+    await target.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: size.width,
+      height: size.height,
+      deviceScaleFactor: scale,
+      mobile: size.mobile,
+      screenWidth: size.width,
+      screenHeight: size.height,
+    })
+    await target.sendCommand('Emulation.setTouchEmulationEnabled', {
+      enabled: size.mobile,
+      maxTouchPoints: size.mobile ? 5 : 1,
+    })
+    await target.sendCommand('Emulation.setUserAgentOverride', {
+      userAgent: size.mobile ? (size.name === 'phone' ? MOBILE_PHONE_UA : MOBILE_TABLET_UA) : '',
+    })
+    return size
+  }
+
+  /** Runs `browser_tabs` on external browser while honoring per-session tab isolation. */
+  async tabs(sessionId: string, args: Record<string, unknown>): Promise<BrowserCallResult> {
+    this.clearIdleTimer(sessionId)
+    const isExt = this.engineOf(sessionId) === 'extension'
+    let extConn: ExtensionConnection | null = null
+    let cdpClient: ExternalCdpClient | null = null
+
+    if (isExt) {
+      extConn = this.requireExtensionConnection(sessionId)
+      await this.refreshExtensionTabs(extConn)
+      this.activeExtensionSessionId = sessionId
+    } else {
+      cdpClient = await this.ensureConnected()
+      await cdpClient.listPageTargets()
+    }
+
+    const session = this.ensureSession(sessionId)
+    if (extConn) session.extensionInstanceId = extConn.instanceId
+    this.pruneDeadTabs(session, isExt)
+
+    const action = args.action
+    const at = (index: unknown): string => {
+      const visible = this.visibleTabs(sessionId)
+      const tab = typeof index === 'number' ? visible[index] : undefined
+      if (!tab) {
+        throw new ToolFailure(
+          'invalid',
+          `There is no tab ${String(index)}. List the tabs with browser_tabs to see their indexes.`,
+        )
+      }
+      return tab.id
+    }
+
+    let done: string
+    switch (action) {
+      case 'list':
+        done = 'The browser’s tabs:'
+        break
+      case 'new': {
+        if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
+          throw new ToolFailure(
+            'invalid',
+            `The browser holds at most ${MAX_SESSION_TABS} tabs. Close one first.`,
+          )
+        }
+        const targetId = isExt
+          ? await this.createExtensionTab(extConn!, 'about:blank')
+          : await cdpClient!.createTarget('about:blank')
+        session.ownedTabs.push(targetId)
+        session.agentTab = targetId
+        await this.ensureAttached(sessionId, targetId)
+        done = 'Opened a blank tab, now your current tab. Open a page in it with browser_navigate.'
+        break
+      }
+      case 'select': {
+        const id = at(args.index)
+        session.agentTab = id
+        await this.ensureAttached(sessionId, id)
+        await this.focusTab(id).catch(() => {})
+        done = `Switched to tab ${String(args.index)}, now your current tab.`
+        break
+      }
+      case 'close': {
+        const id = args.index === undefined ? session.agentTab : at(args.index)
+        if (!id) throw new ToolFailure('no_page', 'The browser has no tab to close.')
+        if (session.sharedTabs.includes(id) && !session.ownedTabs.includes(id)) {
+          await this.revokeTab(sessionId, id)
+          done = 'Disconnected the shared tab from this session.'
+        } else {
+          await this.closeSessionTab(sessionId, id)
+          done = 'Closed the tab.'
+        }
+        break
+      }
+      default:
+        throw new ToolFailure('invalid', 'action must be list, new, select or close.')
+    }
+
+    const visible = this.visibleTabs(sessionId)
+    const listed: ListedTab[] = listTabs(visible, session.agentTab)
+    this.emitSession(sessionId)
+    this.syncExtensionStates()
+    return {
+      text: `${done}\n${tabsText(listed)}`,
+      value: { tabs: listed },
+    }
+  }
+
+  /** Syncs the isolated-world overlay and notifies renderer + extension when control state changes. */
+  controlChanged(sessionId: string, state: SurfaceControl): void {
+    const session = this.sessions.get(sessionId)
+    if (session?.agentTab) {
+      const target = this.tabTarget(session.agentTab)
+      if (target && !target.isDestroyed()) {
+        void this.syncOverlayForTab(sessionId, target, state)
+      }
+    }
+    if (state.kind === 'idle') {
+      this.scheduleIdleDetach(sessionId)
+    } else {
+      this.clearIdleTimer(sessionId)
+    }
+    this.emitSession(sessionId)
+    this.syncExtensionStates()
+  }
+
+  /** Releases all tracking for a closed/archived session. */
+  forget(sessionId: string): void {
+    this.clearIdleTimer(sessionId)
+    const session = this.sessions.get(sessionId)
+    this.sessions.delete(sessionId)
+    this.sessionModes.delete(sessionId)
+    if (this.activeExtensionSessionId === sessionId) {
+      this.activeExtensionSessionId = null
+    }
+    if (!session) return
+    for (const tabId of [...session.ownedTabs, ...session.sharedTabs]) {
+      if (!this.isTabReferencedAnywhere(tabId)) {
+        void this.detachTargetClean(tabId)
+      }
+    }
+    this.syncExtensionStates()
+  }
+
+  /** Builds the renderer state snapshot for `sessionId`. */
+  sessionState(sessionId: string): ExternalBrowserSessionState {
+    const engine = this.engineOf(sessionId)
+    const session = this.sessions.get(sessionId)
+
+    if (engine === 'extension') {
+      const conn = this.extensionServer.getConnection(session?.extensionInstanceId)
+      const connected = conn !== null && conn.alive
+      const tabs: ExternalBrowserTabInfo[] = []
+      const visibleIds = new Set<string>()
+      if (session) {
+        for (const id of session.ownedTabs) {
+          if (!parseExtensionTabId(id)) continue
+          const info = this.extKnownTabs.get(id)
+          const target = this.extTargets.get(id)
+          visibleIds.add(id)
+          tabs.push({
+            id,
+            title: target?.getTitle() || info?.title || info?.url || 'New Tab',
+            url: target?.getURL() || info?.url || 'about:blank',
+            owner: 'agent',
+            shared: false,
+            attached: target?.isAttached() ?? false,
+            inKettuGroup: info?.inKettuGroup ?? true,
+          })
+        }
+        for (const id of session.sharedTabs) {
+          if (visibleIds.has(id) || !parseExtensionTabId(id)) continue
+          const info = this.extKnownTabs.get(id)
+          const target = this.extTargets.get(id)
+          visibleIds.add(id)
+          tabs.push({
+            id,
+            title: target?.getTitle() || info?.title || info?.url || 'Browser tab',
+            url: target?.getURL() || info?.url || 'about:blank',
+            owner: 'user',
+            shared: true,
+            attached: target?.isAttached() ?? false,
+            inKettuGroup: info?.inKettuGroup ?? false,
+          })
+        }
+      }
+      let privateTabCount = 0
+      if (connected && conn) {
+        for (const [id, info] of this.extKnownTabs) {
+          if (info.instanceId === conn.instanceId && !visibleIds.has(id)) {
+            privateTabCount += 1
+          }
+        }
+      }
+      return {
+        sessionId,
+        engine,
+        connected,
+        browserName: conn?.browserName ?? null,
+        browserVersion: conn?.browserVersion ?? null,
+        profileName: conn?.profileName ?? null,
+        instanceId: conn?.instanceId ?? null,
+        control: this.deps.control(sessionId),
+        agentTab: session?.agentTab ?? null,
+        tabs,
+        privateTabCount,
+        error: connected ? null : EXTENSION_UNAVAILABLE,
+      }
+    }
+
+    const connected = this.client?.isConnected() ?? false
+    const tabs: ExternalBrowserTabInfo[] = []
+    const visibleIds = new Set<string>()
+    if (session) {
+      for (const id of session.ownedTabs) {
+        if (parseExtensionTabId(id)) continue
+        const info = this.client?.knownTarget(id)
+        const target = this.client?.attachedTarget(id)
+        visibleIds.add(id)
+        tabs.push({
+          id,
+          title: target?.getTitle() || info?.title || info?.url || 'New Tab',
+          url: target?.getURL() || info?.url || 'about:blank',
+          owner: 'agent',
+          shared: false,
+          attached: target !== null,
+        })
+      }
+      for (const id of session.sharedTabs) {
+        if (visibleIds.has(id) || parseExtensionTabId(id)) continue
+        const info = this.client?.knownTarget(id)
+        const target = this.client?.attachedTarget(id)
+        visibleIds.add(id)
+        tabs.push({
+          id,
+          title: target?.getTitle() || info?.title || info?.url || 'Chrome tab',
+          url: target?.getURL() || info?.url || 'about:blank',
+          owner: 'user',
+          shared: true,
+          attached: target !== null,
+        })
+      }
+    }
+    let privateTabCount = 0
+    if (connected && this.client) {
+      // Count known page targets outside this session's visible set for the privacy footer.
+      for (const id of this.knownPageIds()) {
+        if (!visibleIds.has(id)) privateTabCount += 1
+      }
+    }
+    return {
+      sessionId,
+      engine,
+      connected,
+      browserName: this.browserName,
+      browserVersion: this.browserVersion,
+      profileName: null,
+      instanceId: null,
+      control: this.deps.control(sessionId),
+      agentTab: session?.agentTab ?? null,
+      tabs,
+      privateTabCount,
+      error: connected ? null : this.lastError,
+    }
+  }
+
+  private async registerNativeHostInternal(): Promise<void> {
+    if (this.deps.registerHost) {
+      const res = await this.deps.registerHost()
+      this.nativeHostPath = res.hostPath
+      this.nativeHostBrowsers = res.registeredBrowsers
+      this.nativeHostRegistered = res.hostPath !== null && res.registeredBrowsers.length > 0
+      return
+    }
+    if (!this.deps.helperBinaryPath) return
+    const res = await registerNativeMessagingHosts({
+      sourceBinaryPath: this.deps.helperBinaryPath,
+      registerAllIfMissing: true,
+    })
+    this.nativeHostPath = res.hostPath
+    this.nativeHostBrowsers = res.registeredBrowsers
+    this.nativeHostRegistered = res.hostPath !== null && res.registeredBrowsers.length > 0
+    if (res.error) {
+      this.deps.log('warn', res.error)
+    } else if (res.registeredBrowsers.length > 0) {
+      this.deps.log(
+        'info',
+        `Registered sh.kettu.browser Native Messaging host for: ${res.registeredBrowsers.join(', ')}`,
+      )
+    }
+  }
+
+  private requireExtensionConnection(sessionId: string): ExtensionConnection {
+    const session = this.sessions.get(sessionId)
+    const conn = this.extensionServer.getConnection(session?.extensionInstanceId)
+    if (!conn || !conn.alive) {
+      throw new ToolFailure('unavailable', EXTENSION_UNAVAILABLE)
+    }
+    return conn
+  }
+
+  private async refreshExtensionTabs(conn: ExtensionConnection): Promise<ExtensionTabRecord[]> {
+    const res = await conn.request<{ tabs?: ExtensionTabRecord[] }>('tabs.list')
+    const tabs = Array.isArray(res?.tabs) ? res.tabs : []
+    for (const [id, info] of this.extKnownTabs) {
+      if (info.instanceId === conn.instanceId) this.extKnownTabs.delete(id)
+    }
+    for (const tab of tabs) {
+      const id = formatExtensionTabId(conn.instanceId, tab.tabId)
+      this.extKnownTabs.set(id, { ...tab, instanceId: conn.instanceId })
+      this.extTargets.get(id)?.updateMeta({ url: tab.url, title: tab.title })
+    }
+    return tabs
+  }
+
+  private async createExtensionTab(conn: ExtensionConnection, url: string): Promise<string> {
+    const res = await conn.request<{ tab?: ExtensionTabRecord }>('tabs.create', {
+      url,
+      active: true,
+    })
+    const tab = res?.tab
+    if (!tab || typeof tab.tabId !== 'number') {
+      throw new ToolFailure('unavailable', 'Browser extension failed to create a new tab.')
+    }
+    const id = formatExtensionTabId(conn.instanceId, tab.tabId)
+    this.extKnownTabs.set(id, { ...tab, instanceId: conn.instanceId })
+    return id
+  }
+
+  private handleExtensionConnect(conn: ExtensionConnection): void {
+    this.deps.log(
+      'info',
+      `Extension connected: ${conn.browserName} · ${conn.profileName} (v${conn.extensionVersion})`,
+    )
+    void this.refreshExtensionTabs(conn)
+      .then(() => {
+        this.emitAllSessions()
+        this.syncExtensionStates()
+      })
+      .catch(() => {
+        this.emitAllSessions()
+      })
+  }
+
+  private handleExtensionDisconnect(conn: ExtensionConnection): void {
+    this.deps.log('info', `Extension disconnected: ${conn.browserName} · ${conn.profileName}`)
+    const deadIds: string[] = []
+    for (const [id, target] of this.extTargets) {
+      if (target.instanceId === conn.instanceId) {
+        deadIds.push(id)
+        target.markDestroyed()
+        this.extTargets.delete(id)
+      }
+    }
+    for (const [id, info] of this.extKnownTabs) {
+      if (info.instanceId === conn.instanceId) {
+        deadIds.push(id)
+        this.extKnownTabs.delete(id)
+      }
+    }
+    for (const id of new Set(deadIds)) {
+      this.targetCleanups.get(id)?.()
+      this.targetCleanups.delete(id)
+      this.deps.forgetTarget(id)
+    }
+    for (const session of this.sessions.values()) {
+      if (session.extensionInstanceId !== conn.instanceId) continue
+      const hadAgent = session.agentTab !== null
+      session.ownedTabs = session.ownedTabs.filter(
+        (id) => parseExtensionTabId(id)?.instanceId !== conn.instanceId,
+      )
+      session.sharedTabs = session.sharedTabs.filter(
+        (id) => parseExtensionTabId(id)?.instanceId !== conn.instanceId,
+      )
+      session.extensionInstanceId = null
+      if (hadAgent) {
+        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        this.deps.agentTabClosed(session.sessionId)
+      }
+    }
+    this.emitAllSessions()
+  }
+
+  private handleExtensionCdpEvent(
+    conn: ExtensionConnection,
+    tabId: number,
+    method: string,
+    params: Record<string, unknown>,
+  ): void {
+    const extId = formatExtensionTabId(conn.instanceId, tabId)
+    const target = this.extTargets.get(extId)
+    if (!target) return
+    target.dispatchEvent(method, params)
+  }
+
+  private handleExtensionDebuggerDetached(
+    conn: ExtensionConnection,
+    tabId: number,
+    reason: string,
+  ): void {
+    const extId = formatExtensionTabId(conn.instanceId, tabId)
+    const target = this.extTargets.get(extId)
+    target?.markDetached()
+    this.targetCleanups.get(extId)?.()
+    this.targetCleanups.delete(extId)
+    this.deps.forgetTarget(extId)
+
+    // When the user opens DevTools or cancels Chrome's yellow bar, gracefully hand control to them.
+    if (reason === 'replaced_with_devtools' || reason === 'canceled_by_user') {
+      const ownerSession = this.findSessionByTabId(extId)
+      if (ownerSession && this.deps.control(ownerSession.sessionId).kind === 'agent') {
+        this.deps.userTakeOver(ownerSession.sessionId)
+      }
+    }
+    this.emitAllSessions()
+    this.syncExtensionStates()
+  }
+
+  private handleExtensionTabUpdated(conn: ExtensionConnection, tab: ExtensionTabRecord): void {
+    const extId = formatExtensionTabId(conn.instanceId, tab.tabId)
+    this.extKnownTabs.set(extId, { ...tab, instanceId: conn.instanceId })
+    this.extTargets.get(extId)?.updateMeta({ url: tab.url, title: tab.title })
+    this.emitAllSessions()
+  }
+
+  private handleExtensionTabRemoved(conn: ExtensionConnection, tabId: number): void {
+    const extId = formatExtensionTabId(conn.instanceId, tabId)
+    this.extKnownTabs.delete(extId)
+    const target = this.extTargets.get(extId)
+    target?.markDestroyed()
+    this.extTargets.delete(extId)
+    this.targetCleanups.get(extId)?.()
+    this.targetCleanups.delete(extId)
+    this.deps.forgetTarget(extId)
+
+    for (const session of this.sessions.values()) {
+      const wasAgent = session.agentTab === extId
+      const had = session.ownedTabs.includes(extId) || session.sharedTabs.includes(extId)
+      if (!had) continue
+      session.ownedTabs = session.ownedTabs.filter((id) => id !== extId)
+      session.sharedTabs = session.sharedTabs.filter((id) => id !== extId)
+      session.allowedTabs.delete(extId)
+      if (wasAgent) {
+        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        this.deps.agentTabClosed(session.sessionId)
+      }
+      this.emitSession(session.sessionId)
+    }
+    this.syncExtensionStates()
+  }
+
+  private handleExtensionUserInteract(conn: ExtensionConnection, tabId: number): void {
+    const extId = formatExtensionTabId(conn.instanceId, tabId)
+    if (this.deps.isInjecting(extId)) return
+    if (!this.deps.settings().browser.autoTakeOverOnInteract) return
+    const session = this.findSessionByTabId(extId)
+    if (!session) return
+    if (this.deps.control(session.sessionId).kind === 'agent') {
+      this.deps.userTakeOver(session.sessionId)
+    }
+  }
+
+  private handleExtensionUserAction(
+    conn: ExtensionConnection,
+    action: ExtensionUserAction,
+    data: { tabId?: number; profileName?: string },
+  ): void {
+    if (action === 'focusKettu') {
+      this.deps.focusKettu?.()
+      return
+    }
+    if (action === 'renameProfile') {
+      this.emitAllSessions()
+      return
+    }
+    const extId =
+      typeof data.tabId === 'number' ? formatExtensionTabId(conn.instanceId, data.tabId) : null
+
+    if (action === 'shareTab' && extId) {
+      const sessionId = this.resolveTargetExtensionSessionId()
+      if (!sessionId) return
+      void this.shareTab(sessionId, extId).catch((err) => {
+        this.deps.log(
+          'warn',
+          `Popup shareTab failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+      return
+    }
+    if (action === 'revokeTab' && extId) {
+      for (const session of this.sessions.values()) {
+        if (session.sharedTabs.includes(extId)) {
+          void this.revokeTab(session.sessionId, extId)
+        }
+      }
+      return
+    }
+    const targetSession = extId
+      ? this.findSessionByTabId(extId)
+      : this.resolveActiveExtensionSession()
+    if (!targetSession) return
+
+    if (action === 'takeOver') {
+      this.deps.userTakeOver(targetSession.sessionId)
+    } else if (action === 'handBack') {
+      if (this.deps.control(targetSession.sessionId).kind === 'asks') {
+        this.deps.userAnswerAsk(targetSession.sessionId, 'done')
+      } else {
+        this.deps.userHandBack(targetSession.sessionId)
+      }
+    } else if (action === 'detachTab' && extId) {
+      void this.detachTargetClean(extId)
+      if (this.deps.control(targetSession.sessionId).kind === 'agent') {
+        this.deps.userTakeOver(targetSession.sessionId)
+      }
+      this.emitSession(targetSession.sessionId)
+      this.syncExtensionStates()
+    }
+  }
+
+  private resolveTargetExtensionSessionId(): string | null {
+    if (
+      this.activeExtensionSessionId &&
+      this.engineOf(this.activeExtensionSessionId) === 'extension'
+    ) {
+      return this.activeExtensionSessionId
+    }
+    for (const [sid, mode] of this.sessionModes) {
+      if (mode === 'extension') return sid
+    }
+    for (const session of this.sessions.values()) {
+      if (this.engineOf(session.sessionId) === 'extension') return session.sessionId
+    }
+    return null
+  }
+
+  private resolveActiveExtensionSession(): ExternalSession | null {
+    const sid = this.resolveTargetExtensionSessionId()
+    return sid ? (this.sessions.get(sid) ?? null) : null
+  }
+
+  private findSessionByTabId(tabId: string): ExternalSession | null {
+    for (const session of this.sessions.values()) {
+      if (
+        session.agentTab === tabId ||
+        session.ownedTabs.includes(tabId) ||
+        session.sharedTabs.includes(tabId)
+      ) {
+        return session
+      }
+    }
+    return null
+  }
+
+  private buildExtensionDesktopState(conn: ExtensionConnection): ExtensionDesktopStatePayload {
+    const browserSettings = this.deps.settings().browser
+    const sid = this.resolveTargetExtensionSessionId()
+    const session = sid ? this.sessions.get(sid) : null
+    const control = sid ? this.deps.control(sid) : { kind: 'idle' as const }
+
+    const toNumeric = (ids: string[]): number[] => {
+      const out: number[] = []
+      for (const id of ids) {
+        const parsed = parseExtensionTabId(id)
+        if (parsed && parsed.instanceId === conn.instanceId) out.push(parsed.tabId)
+      }
+      return out
+    }
+    const activeParsed = session?.agentTab ? parseExtensionTabId(session.agentTab) : null
+
+    return {
+      connected: true,
+      appVersion: this.deps.appVersion ?? null,
+      sessionId: sid,
+      sessionTitle: sid ? (this.deps.sessionLabel?.(sid) ?? null) : null,
+      agentName: sid ? (this.deps.agentLabel?.(sid) ?? 'Kettu Agent') : null,
+      controlKind: control.kind,
+      controlReason: control.kind === 'asks' ? control.ask.reason : null,
+      activeTabId:
+        activeParsed && activeParsed.instanceId === conn.instanceId ? activeParsed.tabId : null,
+      ownedTabIds: session ? toNumeric(session.ownedTabs) : [],
+      sharedTabIds: session ? toNumeric(session.sharedTabs) : [],
+      isolateTabs: browserSettings.isolateTabs,
+      autoTakeOverOnInteract: browserSettings.autoTakeOverOnInteract,
+      idleDetachMs: idleDetachMs(browserSettings.idleDetach),
+    }
+  }
+
+  private syncExtensionStates(): void {
+    for (const conn of this.extensionServer.listConnections()) {
+      conn.sendStateSync(this.buildExtensionDesktopState(conn))
+    }
+  }
+
+  private knownPageIds(): string[] {
+    if (!this.client) return []
+    const ids: string[] = []
+    for (const session of this.sessions.values()) {
+      for (const id of [...session.ownedTabs, ...session.sharedTabs]) {
+        if (this.client.knownTarget(id)?.type === 'page') ids.push(id)
+      }
+    }
+    return [...new Set([...ids, ...this.allKnownPageTargets.keys()])]
+  }
+
+  private visibleTabs(sessionId: string): {
+    id: string
+    url: string
+    title: string
+    released: boolean
+    by: 'agent' | 'user'
+    usable: boolean
+  }[] {
+    const session = this.ensureSession(sessionId)
+    const isolate = this.deps.settings().browser.isolateTabs
+    const isExt = this.engineOf(sessionId) === 'extension'
+    const result: {
+      id: string
+      url: string
+      title: string
+      released: boolean
+      by: 'agent' | 'user'
+      usable: boolean
+    }[] = []
+    const seen = new Set<string>()
+
+    if (isExt) {
+      const conn = this.extensionServer.getConnection(session.extensionInstanceId)
+      for (const id of session.ownedTabs) {
+        if (!parseExtensionTabId(id)) continue
+        const info = this.extKnownTabs.get(id)
+        const target = this.extTargets.get(id)
+        if (!info && !target) continue
+        seen.add(id)
+        result.push({
+          id,
+          url: target?.getURL() || info?.url || 'about:blank',
+          title: target?.getTitle() || info?.title || '',
+          released: false,
+          by: 'agent',
+          usable: true,
+        })
+      }
+      for (const id of session.sharedTabs) {
+        if (seen.has(id) || !parseExtensionTabId(id)) continue
+        const info = this.extKnownTabs.get(id)
+        const target = this.extTargets.get(id)
+        if (!info && !target) continue
+        seen.add(id)
+        result.push({
+          id,
+          url: target?.getURL() || info?.url || 'about:blank',
+          title: target?.getTitle() || info?.title || '',
+          released: false,
+          by: 'user',
+          usable: session.allowedTabs.has(id),
+        })
+      }
+      if (!isolate && conn) {
+        for (const [id, info] of this.extKnownTabs) {
+          if (
+            info.instanceId !== conn.instanceId ||
+            seen.has(id) ||
+            !isControllablePageUrl(info.url)
+          ) {
+            continue
+          }
+          seen.add(id)
+          result.push({
+            id,
+            url: info.url || 'about:blank',
+            title: info.title || '',
+            released: false,
+            by: 'user',
+            usable: session.allowedTabs.has(id),
+          })
+        }
+      }
+      return result
+    }
+
+    for (const id of session.ownedTabs) {
+      if (parseExtensionTabId(id)) continue
+      const info = this.client?.knownTarget(id) ?? this.allKnownPageTargets.get(id)
+      const target = this.client?.attachedTarget(id)
+      if (!info && !target) continue
+      seen.add(id)
+      result.push({
+        id,
+        url: target?.getURL() || info?.url || 'about:blank',
+        title: target?.getTitle() || info?.title || '',
+        released: false,
+        by: 'agent',
+        usable: true,
+      })
+    }
+    for (const id of session.sharedTabs) {
+      if (seen.has(id) || parseExtensionTabId(id)) continue
+      const info = this.client?.knownTarget(id) ?? this.allKnownPageTargets.get(id)
+      const target = this.client?.attachedTarget(id)
+      if (!info && !target) continue
+      seen.add(id)
+      result.push({
+        id,
+        url: target?.getURL() || info?.url || 'about:blank',
+        title: target?.getTitle() || info?.title || '',
+        released: false,
+        by: 'user',
+        usable: session.allowedTabs.has(id),
+      })
+    }
+    if (!isolate) {
+      for (const [id, info] of this.allKnownPageTargets) {
+        if (seen.has(id) || !isControllablePageUrl(info.url)) continue
+        seen.add(id)
+        result.push({
+          id,
+          url: info.url || 'about:blank',
+          title: info.title || '',
+          released: false,
+          by: 'user',
+          usable: session.allowedTabs.has(id),
+        })
+      }
+    }
+    return result
+  }
+
+  private async ensureConnected(): Promise<ExternalCdpClient> {
+    if (this.client?.isConnected()) return this.client
+    if (this.connecting) return this.connecting
+    this.connecting = (async () => {
+      const discovered = await this.discoverPort()
+      if (!discovered) {
+        this.lastError = EXTERNAL_UNAVAILABLE
+        throw new ToolFailure('unavailable', EXTERNAL_UNAVAILABLE)
+      }
+      const create =
+        this.deps.createClient ??
+        ((opts: ConstructorParameters<typeof ExternalCdpClient>[0]) => new ExternalCdpClient(opts))
+      const client = create({
+        wsUrl: discovered.wsUrl,
+        onTargetCreated: (info) => this.handleTargetCreated(info),
+        onTargetInfoChanged: (info) => this.handleTargetInfoChanged(info),
+        onTargetDestroyed: (targetId) => this.handleTargetDestroyed(targetId),
+        onSessionDetached: (_sessionId, targetId) => {
+          if (targetId) this.handleTargetDetached(targetId)
+        },
+        onClose: (reason) => {
+          if (this.client !== client) return
+          this.client = null
+          this.allKnownPageTargets.clear()
+          for (const cleanup of this.targetCleanups.values()) cleanup()
+          this.targetCleanups.clear()
+          this.deps.log('info', `External Chrome disconnected: ${reason}`)
+          this.emitAllSessions()
+        },
+      })
+      const version = await client.connect()
+      this.client = client
+      this.activePort = discovered
+      this.browserName = discovered.browserName
+      this.browserVersion = version.product
+      this.lastError = null
+      this.allKnownPageTargets.clear()
+      for (const info of await client.listPageTargets()) {
+        this.allKnownPageTargets.set(info.targetId, info)
+      }
+      return client
+    })()
+    try {
+      return await this.connecting
+    } catch (error) {
+      if (error instanceof ToolFailure) throw error
+      const msg = error instanceof Error ? error.message : String(error)
+      this.lastError = msg
+      throw new ToolFailure('unavailable', msg)
+    } finally {
+      this.connecting = null
+    }
+  }
+
+  private discoverPort(): Promise<DiscoveredActivePort | null> {
+    return this.deps.discoverPort ? this.deps.discoverPort() : findActivePort(this.deps.env)
+  }
+
+  private async ensureAttached(
+    sessionId: string,
+    targetId: string,
+  ): Promise<ExternalCdpTarget | ExtensionCdpTarget> {
+    const extRef = parseExtensionTabId(targetId)
+    if (extRef) {
+      const conn = this.extensionServer.getConnection(extRef.instanceId)
+      if (!conn) throw new ToolFailure('unavailable', EXTENSION_UNAVAILABLE)
+      let target = this.extTargets.get(targetId)
+      if (target && !target.isDestroyed() && target.isAttached()) {
+        return target
+      }
+      if (!target || target.isDestroyed()) {
+        const known = this.extKnownTabs.get(targetId)
+        target = new ExtensionCdpTarget(conn, extRef.tabId, {
+          url: known?.url ?? 'about:blank',
+          title: known?.title ?? '',
+        })
+        this.extTargets.set(targetId, target)
+      }
+      await target.ensureAttached()
+      const off = target.onMessage((method, params) => {
+        if (method === 'Page.javascriptDialogOpening') {
+          const type = typeof params.type === 'string' ? params.type : 'alert'
+          const accept = type === 'alert' || type === 'beforeunload'
+          void target.sendCommand('Page.handleJavaScriptDialog', { accept }).catch(() => {})
+          this.deps.dialogOpened(targetId, type, accept)
+          return
+        }
+        if (method === 'Page.frameNavigated') {
+          const frame = params.frame as { parentId?: string; url?: string } | undefined
+          if (frame && !frame.parentId) {
+            if (typeof frame.url === 'string') target.updateMeta({ url: frame.url })
+            void this.syncOverlayForTab(sessionId, target)
+            this.emitSession(sessionId)
+          }
+        }
+      })
+      this.targetCleanups.get(targetId)?.()
+      this.targetCleanups.set(targetId, off)
+      this.deps.watchTarget(targetId, target)
+      this.deps.reattachedTarget(targetId, target)
+      await this.syncOverlayForTab(sessionId, target)
+      return target
+    }
+
+    const client = await this.ensureConnected()
+    const existing = client.attachedTarget(targetId)
+    if (existing && !existing.isDestroyed()) return existing
+    const target = await client.attachTarget(targetId)
+    await target.sendCommand('Page.enable', {}).catch(() => {})
+    await target.sendCommand('Runtime.enable', {}).catch(() => {})
+    await target
+      .sendCommand('Runtime.addBinding', {
+        name: EXTERNAL_CONTROL_BINDING,
+        executionContextName: EXTERNAL_ISOLATED_WORLD,
+      })
+      .catch(() => {})
+
+    const off = target.onMessage((method, params) => {
+      if (method === 'Page.javascriptDialogOpening') {
+        const type = typeof params.type === 'string' ? params.type : 'alert'
+        const accept = type === 'alert' || type === 'beforeunload'
+        void target.sendCommand('Page.handleJavaScriptDialog', { accept }).catch(() => {})
+        this.deps.dialogOpened(targetId, type, accept)
+        return
+      }
+      if (method === 'Runtime.bindingCalled' && params.name === EXTERNAL_CONTROL_BINDING) {
+        const raw = typeof params.payload === 'string' ? params.payload : ''
+        this.handleOverlayMessage(sessionId, targetId, raw)
+        return
+      }
+      if (method === 'Page.frameNavigated') {
+        const frame = params.frame as { parentId?: string } | undefined
+        if (frame && !frame.parentId) {
+          void this.syncOverlayForTab(sessionId, target)
+          this.emitSession(sessionId)
+        }
+      }
+    })
+    this.targetCleanups.get(targetId)?.()
+    this.targetCleanups.set(targetId, off)
+    this.deps.watchTarget(targetId, target)
+    this.deps.reattachedTarget(targetId, target)
+    await this.syncOverlayForTab(sessionId, target)
+    return target
+  }
+
+  private handleOverlayMessage(sessionId: string, targetId: string, raw: string): void {
+    let parsed: { type?: string }
+    try {
+      parsed = JSON.parse(raw) as { type?: string }
+    } catch {
+      return
+    }
+    if (parsed.type === 'user-input') {
+      if (this.deps.isInjecting(targetId)) return
+      if (!this.deps.settings().browser.autoTakeOverOnInteract) return
+      if (this.deps.control(sessionId).kind === 'agent') {
+        this.deps.userTakeOver(sessionId)
+      }
+      return
+    }
+    if (parsed.type === 'take-over') {
+      this.deps.userTakeOver(sessionId)
+    } else if (parsed.type === 'hand-back') {
+      this.deps.userHandBack(sessionId)
+    } else if (parsed.type === 'done') {
+      this.deps.userAnswerAsk(sessionId, 'done')
+    }
+  }
+
+  private async syncOverlayForTab(
+    sessionId: string,
+    target: CdpTarget,
+    override?: SurfaceControl,
+  ): Promise<void> {
+    if (target.isDestroyed()) return
+    const control = override ?? this.deps.control(sessionId)
+
+    if (target instanceof ExtensionCdpTarget) {
+      const conn = this.extensionServer.getConnection(target.instanceId)
+      if (!conn?.alive) return
+      await conn
+        .request('overlay.update', {
+          tabId: target.tabId,
+          kind: control.kind,
+          agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+          reason: control.kind === 'asks' ? control.ask.reason : null,
+          autoTakeOver: this.deps.settings().browser.autoTakeOverOnInteract,
+        })
+        .catch(() => {})
+      return
+    }
+
+    const script = buildExternalOverlayScript({
+      kind: control.kind,
+      agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+      autoTakeOver: this.deps.settings().browser.autoTakeOverOnInteract,
+    })
+    try {
+      const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
+        'Page.getFrameTree',
+      )
+      const frameId = tree.frameTree?.frame?.id
+      if (!frameId) return
+      const world = await target.sendCommand<{ executionContextId?: number }>(
+        'Page.createIsolatedWorld',
+        { frameId, worldName: EXTERNAL_ISOLATED_WORLD, grantUniveralAccess: false },
+      )
+      if (typeof world.executionContextId !== 'number') return
+      await target.sendCommand('Runtime.evaluate', {
+        contextId: world.executionContextId,
+        expression: script,
+        silent: true,
+      })
+    } catch {
+      // Page may be mid-navigation or on about:blank; overlay sync is best-effort.
+    }
+  }
+
+  private async navigateAndWait(target: CdpTarget, url: string): Promise<void> {
+    const loadDone = this.waitForLoadEvent(target)
+    const nav = await target.sendCommand<{ errorText?: string }>('Page.navigate', { url })
+    if (nav?.errorText) {
+      throw new ToolFailure('navigation_failed', `Failed to load ${url}: ${nav.errorText}`)
+    }
+    await loadDone
+  }
+
+  private waitForLoadEvent(target: CdpTarget): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        off()
+        resolve()
+      }
+      const timer = setTimeout(finish, NAV_WAIT_MS)
+      const off = target.onMessage((method) => {
+        if (method === 'Page.loadEventFired' || method === 'Page.frameStoppedLoading') {
+          finish()
+        }
+      })
+    })
+  }
+
+  private async requireAttachedAgentTab(
+    sessionId: string,
+  ): Promise<ExternalCdpTarget | ExtensionCdpTarget> {
+    const tabId = this.agentTab(sessionId)
+    if (!tabId) {
+      throw new ToolFailure(
+        'no_page',
+        'This session has no Chrome tab yet. Use browser_navigate to open one.',
+      )
+    }
+    return this.ensureAttached(sessionId, tabId)
+  }
+
+  private handleTargetCreated(info: RemoteTargetInfo): void {
+    if (info.type !== 'page') return
+    this.allKnownPageTargets.set(info.targetId, info)
+    // Popups opened from a session's tab join that session automatically.
+    if (info.openerId) {
+      for (const session of this.sessions.values()) {
+        if (
+          session.ownedTabs.includes(info.openerId) ||
+          session.sharedTabs.includes(info.openerId)
+        ) {
+          if (!session.ownedTabs.includes(info.targetId)) {
+            session.ownedTabs.push(info.targetId)
+            session.agentTab = info.targetId
+            void this.ensureAttached(session.sessionId, info.targetId).catch(() => {})
+          }
+          break
+        }
+      }
+    }
+    this.emitAllSessions()
+  }
+
+  private handleTargetInfoChanged(info: RemoteTargetInfo): void {
+    if (info.type !== 'page') return
+    this.allKnownPageTargets.set(info.targetId, info)
+    this.emitAllSessions()
+  }
+
+  private handleTargetDestroyed(targetId: string): void {
+    this.allKnownPageTargets.delete(targetId)
+    this.targetCleanups.get(targetId)?.()
+    this.targetCleanups.delete(targetId)
+    this.deps.forgetTarget(targetId)
+    for (const session of this.sessions.values()) {
+      const wasAgent = session.agentTab === targetId
+      const had = session.ownedTabs.includes(targetId) || session.sharedTabs.includes(targetId)
+      if (!had) continue
+      session.ownedTabs = session.ownedTabs.filter((id) => id !== targetId)
+      session.sharedTabs = session.sharedTabs.filter((id) => id !== targetId)
+      session.allowedTabs.delete(targetId)
+      if (wasAgent) {
+        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        this.deps.agentTabClosed(session.sessionId)
+      }
+      this.emitSession(session.sessionId)
+    }
+  }
+
+  private handleTargetDetached(targetId: string): void {
+    this.targetCleanups.get(targetId)?.()
+    this.targetCleanups.delete(targetId)
+    this.deps.forgetTarget(targetId)
+    this.emitAllSessions()
+  }
+
+  private scheduleIdleDetach(sessionId: string): void {
+    this.clearIdleTimer(sessionId)
+    const delay = idleDetachMs(this.deps.settings().browser.idleDetach)
+    if (delay === null) return
+    const session = this.sessions.get(sessionId)
+    if (!session) return
+    const run = (): void => {
+      session.idleTimer = null
+      if (this.deps.control(sessionId).kind !== 'idle') return
+      for (const tabId of [...session.ownedTabs, ...session.sharedTabs]) {
+        void this.detachTargetClean(tabId)
+      }
+      this.emitSession(sessionId)
+      this.syncExtensionStates()
+    }
+    if (delay === 0) {
+      run()
+      return
+    }
+    session.idleTimer = setTimeout(run, delay)
+    session.idleTimer.unref?.()
+  }
+
+  private clearIdleTimer(sessionId: string): void {
+    const session = this.sessions.get(sessionId)
+    if (session?.idleTimer) {
+      clearTimeout(session.idleTimer)
+      session.idleTimer = null
+    }
+  }
+
+  private async detachTargetClean(targetId: string): Promise<void> {
+    this.targetCleanups.get(targetId)?.()
+    this.targetCleanups.delete(targetId)
+    this.deps.forgetTarget(targetId)
+    const ext = this.extTargets.get(targetId)
+    if (ext) {
+      await ext.detach().catch(() => {})
+      return
+    }
+    if (this.client?.isConnected()) {
+      await this.client.detachTarget(targetId).catch(() => {})
+    }
+  }
+
+  private isTabReferencedAnywhere(targetId: string): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.ownedTabs.includes(targetId) || session.sharedTabs.includes(targetId)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private pruneDeadTabs(session: ExternalSession, isExt: boolean): void {
+    if (isExt) {
+      const live = new Set(this.extKnownTabs.keys())
+      session.ownedTabs = session.ownedTabs.filter((id) => !parseExtensionTabId(id) || live.has(id))
+      session.sharedTabs = session.sharedTabs.filter(
+        (id) => !parseExtensionTabId(id) || live.has(id),
+      )
+      if (
+        session.agentTab &&
+        parseExtensionTabId(session.agentTab) &&
+        !live.has(session.agentTab)
+      ) {
+        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+      }
+      return
+    }
+    if (!this.client?.isConnected()) return
+    const live = new Set(this.allKnownPageTargets.keys())
+    session.ownedTabs = session.ownedTabs.filter((id) => parseExtensionTabId(id) || live.has(id))
+    session.sharedTabs = session.sharedTabs.filter((id) => parseExtensionTabId(id) || live.has(id))
+    if (session.agentTab && !parseExtensionTabId(session.agentTab) && !live.has(session.agentTab)) {
+      session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+    }
+  }
+
+  private ensureSession(sessionId: string): ExternalSession {
+    let session = this.sessions.get(sessionId)
+    if (!session) {
+      session = {
+        sessionId,
+        ownedTabs: [],
+        sharedTabs: [],
+        allowedTabs: new Set(),
+        agentTab: null,
+        idleTimer: null,
+        extensionInstanceId: null,
+      }
+      this.sessions.set(sessionId, session)
+    }
+    return session
+  }
+
+  private emitSession(sessionId: string): void {
+    if (this.sessions.has(sessionId) || this.sessionModes.has(sessionId)) {
+      this.deps.onSessionState(this.sessionState(sessionId))
+    }
+  }
+
+  private emitAllSessions(): void {
+    const ids = new Set<string>([...this.sessions.keys(), ...this.sessionModes.keys()])
+    for (const sessionId of ids) {
+      this.deps.onSessionState(this.sessionState(sessionId))
+    }
+  }
+}
