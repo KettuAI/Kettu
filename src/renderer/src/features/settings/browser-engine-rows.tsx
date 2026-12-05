@@ -235,14 +235,10 @@ export function BrowserExternalConnectionRow() {
                 <SetButton
                   size="sm"
                   variant="secondary"
-                  disabled={pingingId === inst.instanceId}
+                  loading={pingingId === inst.instanceId}
                   onClick={() => void pingInstance(inst.instanceId)}
                 >
-                  {pingingId === inst.instanceId ? (
-                    <TurnDots phase="working" />
-                  ) : (
-                    t('browser.engine.ping')
-                  )}
+                  {t('browser.engine.ping')}
                 </SetButton>
               </div>
             </div>
@@ -274,12 +270,10 @@ export function BrowserExternalConnectionRow() {
               <SetButton
                 size="sm"
                 variant="secondary"
-                disabled={registering}
+                loading={registering}
                 onClick={() => void registerHost()}
               >
-                {registering
-                  ? t('browser.engine.registeringHost')
-                  : t('browser.engine.registerHost')}
+                {t('browser.engine.registerHost')}
               </SetButton>
             ) : (
               <SetButton size="sm" variant="secondary" onClick={() => void refresh()}>
@@ -319,17 +313,10 @@ export function BrowserExternalConnectionRow() {
                   <SetButton
                     size="sm"
                     variant="primary"
-                    disabled={testing}
+                    loading={testing}
                     onClick={() => void testNow()}
                   >
-                    {testing ? (
-                      <>
-                        <TurnDots phase="working" />
-                        {t('browser.engine.testing')}
-                      </>
-                    ) : (
-                      t('browser.engine.testConnection')
-                    )}
+                    {t('browser.engine.testConnection')}
                   </SetButton>
                   {connected && (
                     <SetButton size="sm" variant="secondary" onClick={() => void disconnect()}>
