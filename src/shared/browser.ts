@@ -820,8 +820,8 @@ export function isBrowserForward(value: unknown): value is BrowserForward {
 export const BROWSER_ENGINE_MODES = ['builtin', 'autoconnect', 'extension'] as const
 export type BrowserEngineMode = (typeof BROWSER_ENGINE_MODES)[number]
 
-/** Active session-level engine choices currently executable in desktop main. */
-export const SESSION_BROWSER_ENGINES = ['builtin', 'autoconnect'] as const
+/** Active session-level engine choices executable in desktop main. */
+export const SESSION_BROWSER_ENGINES = ['builtin', 'extension', 'autoconnect'] as const
 export type SessionBrowserEngine = (typeof SESSION_BROWSER_ENGINES)[number]
 
 /** When external browser CDP debugging detaches after a turn goes idle. */
@@ -847,6 +847,23 @@ export interface DetectedDesktopBrowser {
   supportsAutoConnect: boolean
 }
 
+export interface ExternalExtensionInstance {
+  instanceId: string
+  profileName: string
+  browserName: string
+  browserVersion: string
+  extensionVersion: string
+  extensionId: string
+  activeTabs: number
+  isDefault: boolean
+}
+
+export interface ExternalExtensionPingResult {
+  ok: boolean
+  latencyMs?: number
+  error?: string
+}
+
 export interface ExternalBrowserStatus {
   connected: boolean
   browserName: string | null
@@ -855,6 +872,12 @@ export interface ExternalBrowserStatus {
   portPath: string | null
   error: string | null
   detectedBrowsers: DetectedDesktopBrowser[]
+  extensionConnected: boolean
+  extensionInstances: ExternalExtensionInstance[]
+  nativeHostRegistered: boolean
+  nativeHostBrowsers: string[]
+  nativeHostPath: string | null
+  ipcPath: string | null
 }
 
 /** A user Chrome tab listed strictly for the user's own "share tab" picker UI (never for agents). */
@@ -864,6 +887,7 @@ export interface ExternalChromeTabChoice {
   url: string
   alreadyShared: boolean
   ownedByKettu: boolean
+  inKettuGroup?: boolean
 }
 
 export interface ExternalBrowserTabInfo {
@@ -873,6 +897,7 @@ export interface ExternalBrowserTabInfo {
   owner: 'agent' | 'user'
   shared: boolean
   attached: boolean
+  inKettuGroup?: boolean
 }
 
 export interface ExternalBrowserSessionState {
@@ -881,6 +906,8 @@ export interface ExternalBrowserSessionState {
   connected: boolean
   browserName: string | null
   browserVersion: string | null
+  profileName: string | null
+  instanceId: string | null
   control: SurfaceControl
   agentTab: string | null
   tabs: ExternalBrowserTabInfo[]

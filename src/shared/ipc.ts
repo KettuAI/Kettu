@@ -22,6 +22,7 @@ import type {
   ExternalBrowserSessionState,
   ExternalBrowserStatus,
   ExternalChromeTabChoice,
+  ExternalExtensionPingResult,
   PanePageSizeMode,
   SessionBrowserEngine,
 } from './browser'
@@ -785,6 +786,18 @@ export interface IpcInvokeContract {
     args: [sessionId: string, targetId: string]
     result: ExternalBrowserSessionState
   }
+  /** Syncs kettu-browser-host and registers Native Messaging manifests across Chromium browsers. */
+  'browser:external-register-host': { args: []; result: ExternalBrowserStatus }
+  /** Sets the default connected extension profile instance for external browser sessions. */
+  'browser:external-set-default-instance': {
+    args: [instanceId: string]
+    result: ExternalBrowserStatus
+  }
+  /** Pings a specific connected extension profile instance and measures latency. */
+  'browser:external-ping-instance': {
+    args: [instanceId: string]
+    result: ExternalExtensionPingResult
+  }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: TrayHostAgents[] }
   /** A switch tile's action in the menu bar panel. */
@@ -1504,6 +1517,12 @@ export interface KettuApi {
     externalFocusTab(targetId: string): Promise<void>
     /** Closes a Kettu-created Chrome tab (or revokes a shared tab). */
     externalCloseTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
+    /** Syncs kettu-browser-host and registers Native Messaging manifests across detected browsers. */
+    externalRegisterHost(): Promise<ExternalBrowserStatus>
+    /** Selects which connected browser extension profile is the default external target. */
+    externalSetDefaultInstance(instanceId: string): Promise<ExternalBrowserStatus>
+    /** Pings a connected browser extension profile instance. */
+    externalPingInstance(instanceId: string): Promise<ExternalExtensionPingResult>
     /** Subscribes to external browser state updates for sessions. */
     onExternalState(listener: (state: ExternalBrowserSessionState) => void): () => void
   }

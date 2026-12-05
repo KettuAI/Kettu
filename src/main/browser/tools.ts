@@ -54,7 +54,7 @@ export class BrowserTools {
 
   constructor(private readonly deps: BrowserToolsDeps) {
     const useExternal = (sessionId: string): boolean =>
-      this.deps.external?.engineOf(sessionId) === 'autoconnect'
+      this.deps.external !== undefined && this.deps.external.engineOf(sessionId) !== 'builtin'
     this.controls = new SurfaceControls({
       changed: (sessionId, state) => {
         deps.controlChanged(sessionId, state)
@@ -232,7 +232,9 @@ export class BrowserTools {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
     const external =
-      this.deps.external?.engineOf(sessionId) === 'autoconnect' ? this.deps.external : null
+      this.deps.external && this.deps.external.engineOf(sessionId) !== 'builtin'
+        ? this.deps.external
+        : null
     if (external) {
       // Read-only / isolated Bot work sessions must never drive the user's real desktop browser.
       if (this.deps.views.isReadOnly(sessionId)) {

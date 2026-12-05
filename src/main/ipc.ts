@@ -328,6 +328,20 @@ export function browserTabId(value: unknown): string {
   return value
 }
 
+export function externalTargetId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(value)) {
+    throw new Error('An external browser target id must be a valid identifier')
+  }
+  return value
+}
+
+export function externalInstanceId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(value)) {
+    throw new Error('An external browser instance id must be a valid identifier')
+  }
+  return value
+}
+
 const AGENT_NAME_MAX_CHARS = 200
 
 /** The agent a page's pill names: untrusted input from the renderer. */
@@ -1433,7 +1447,7 @@ export function registerIpcHandlers({
       throw new Error('Isolated Bot sessions must use Kettu built-in browser')
     }
     if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
-      throw new Error('A session browser engine must be builtin or autoconnect')
+      throw new Error('A session browser engine must be builtin, extension or autoconnect')
     }
     return externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
   })
@@ -1443,21 +1457,28 @@ export function registerIpcHandlers({
   handle('browser:external-share-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    return externalBrowser.shareTab(page, browserTabId(targetId))
+    return externalBrowser.shareTab(page, externalTargetId(targetId))
   })
   handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    return externalBrowser.revokeTab(page, browserTabId(targetId))
+    return externalBrowser.revokeTab(page, externalTargetId(targetId))
   })
   handle('browser:external-focus-tab', 1, (_, targetId) =>
-    externalBrowser.focusTab(browserTabId(targetId)),
+    externalBrowser.focusTab(externalTargetId(targetId)),
   )
   handle('browser:external-close-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    return externalBrowser.closeSessionTab(page, browserTabId(targetId))
+    return externalBrowser.closeSessionTab(page, externalTargetId(targetId))
   })
+  handle('browser:external-register-host', 0, () => externalBrowser.registerNativeHost())
+  handle('browser:external-set-default-instance', 1, (_, instanceId) =>
+    externalBrowser.setDefaultExtensionInstance(externalInstanceId(instanceId)),
+  )
+  handle('browser:external-ping-instance', 1, (_, instanceId) =>
+    externalBrowser.pingExtensionInstance(externalInstanceId(instanceId)),
+  )
 
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))

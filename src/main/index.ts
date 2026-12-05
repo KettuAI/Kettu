@@ -15,6 +15,7 @@ import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import { BROWSER_PARTITION, sessionBrowserTabsOf } from '@shared/browser'
+import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
@@ -570,6 +571,10 @@ async function start(): Promise<void> {
         (dir): dir is string => !!dir,
       ),
     },
+    appVersion: app.getVersion(),
+    helperBinaryPath: app.isPackaged
+      ? join(process.resourcesPath, 'helpers', browserHostFile(process.platform))
+      : join(app.getAppPath(), 'out', 'helpers', browserHostFile(process.platform)),
     settings: () => settings.get(),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
@@ -582,9 +587,18 @@ async function start(): Promise<void> {
     userHandBack: (sessionId) => browserTools?.handBack(sessionId),
     userAnswerAsk: (sessionId, outcome) => browserTools?.answerAsk(sessionId, outcome),
     agentTabClosed: (sessionId) => browserTools?.agentTabClosed(sessionId),
+    focusKettu: () => {
+      const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+      if (win) {
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+      }
+    },
     onSessionState: (state) => broadcast('browser:external-state', state),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
+  void externalBrowser.startExtensionHost()
   browserTools = new BrowserTools({
     views: browserViews,
     external: externalBrowser,
@@ -1991,7 +2005,7 @@ async function start(): Promise<void> {
   app.on('will-quit', () => {
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
-    externalBrowser.disconnect()
+    void externalBrowser.shutdown()
     browserViews.closeAll()
   })
 

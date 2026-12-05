@@ -105,7 +105,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const agent = useControlAgent(agentId, hostId)
   const overlays = useOpenOverlays()
   const hasOpenOverlays = Object.keys(overlays).length > 0
-  const externalMode = !readOnly && externalState?.engine === 'autoconnect'
+  const externalMode =
+    !readOnly && externalState !== undefined && externalState.engine !== 'builtin'
   const showsPage = !externalMode && !!state && !!(state.url || state.page)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   // Root wrapper kept mounted across empty and active states so glide detection stays attached.
@@ -176,7 +177,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         .setSessionEngine(sessionId, next)
         .then((updated) => {
           useBrowserStore.getState().receiveExternal(updated)
-          if (next === 'autoconnect') void window.kettu.browser.hide(sessionId)
+          if (next !== 'builtin') void window.kettu.browser.hide(sessionId)
           else void window.kettu.browser.show(sessionId, agent, readOnly)
         })
         .catch(() => {})
