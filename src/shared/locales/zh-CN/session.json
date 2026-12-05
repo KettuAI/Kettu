@@ -2497,7 +2497,7 @@
   },
   "channelSource": {
     "direct": "从 {{channel}} 发来 · {{time}}",
-    "group": "从{{channel}}{{chat}}发来 · {{time}}",
+    "group": "从 {{channel}} · {{chat}} 发来 · {{time}}",
     "quoted": "回复 {{author}}：{{text}}"
   }
 }

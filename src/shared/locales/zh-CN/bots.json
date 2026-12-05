@@ -70,7 +70,8 @@
       "finishing_one": "{{count}} 件做完就停",
       "finishing_other": "{{count}} 件做完就停",
       "offline": "{{host}} 离线",
-      "private": "私密 · 只有你"
+      "private": "私密 · 只有你",
+      "idle": "空闲"
     }
   },
   "status": {
@@ -174,7 +175,7 @@
     "changeField": "换 {{field}}",
     "changeCredentials": "换凭据",
     "changeTitle": "换 {{name}} 的{{noun}}凭据",
-    "connectTitle": "给 {{name}} 连接{{channel}}",
+    "connectTitle": "给 {{name}} 连接 {{channel}}",
     "secretKept": "留空就用原来的。",
     "dialogNote": "保存前会先测一次。凭据只存在 {{home}} 的钥匙串里，不写进插件设置和日志。",
     "save": "保存",
@@ -754,7 +755,7 @@
     "moveConfirmBody": "职责、记忆、存储空间、授权和工作记录搬到那台电脑，这台不再保留；旧主控上的主对话会被清理，工作会话仍归该 Bot 名下，渠道要在新电脑上重新连。",
     "moveConfirm": "搬过去",
     "movedToast": "{{name}} 现在住在 {{host}}。",
-    "backToChat": "返回对话",
+    "backToChat": "回到对话",
     "agentAndModel": "智能体和模型",
     "chatsGroup": "对话",
     "chatAgentHint": "新对话和入口没另选的渠道对话用它；每个对话能在托盘里单独换",

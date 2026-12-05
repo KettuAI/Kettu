@@ -52,6 +52,22 @@ export function chatTurnOrigin(entries: readonly ThreadEntry[]): ChatTurnOrigin 
   return { kind: 'kettu', at: opening.at ?? null }
 }
 
+/**
+ * The message a channel reply quotes. A group's reply always quotes the message it answers. A
+ * private chat is one question and one answer, so its reply quotes only where it would otherwise
+ * be unclear: the message it answers is no longer the chat's latest (`latestMessageId`, undefined
+ * when not known and then taken as that message), or was itself a reply to an earlier message.
+ */
+export function replyQuoteId(
+  answered: { messageId?: string | null; quoted?: unknown } | null,
+  chat: { direct: boolean; latestMessageId?: string | null },
+): string | null {
+  const id = answered?.messageId ?? null
+  if (id === null || !chat.direct || answered?.quoted) return id
+  if (chat.latestMessageId === undefined || chat.latestMessageId === id) return null
+  return id
+}
+
 /** How many characters of a reply go back at each length. */
 export const CHANNEL_REPLY_LIMITS: Record<BotChannelReplyLength, number> = {
   summary: 1_200,

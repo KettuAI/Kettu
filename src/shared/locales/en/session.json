@@ -2633,7 +2633,7 @@
   },
   "channelSource": {
     "direct": "From {{channel}} · {{time}}",
-    "group": "From {{channel}} {{chat}} · {{time}}",
+    "group": "From {{channel}} · {{chat}} · {{time}}",
     "quoted": "Replying to {{author}}: {{text}}"
   }
 }

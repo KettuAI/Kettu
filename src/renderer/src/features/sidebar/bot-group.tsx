@@ -11,7 +11,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isBotPrivate, type BotView } from '@shared/bots'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,13 +19,10 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { defaultUses, modelLists } from '@renderer/features/session/composer/model-list'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
-import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
@@ -299,7 +295,6 @@ function BotRowSub({ bot, line, away }: { bot: BotView; line: BotLine; away: boo
   const { t } = useTranslation('bots')
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const homeName = useOtherHost(home)?.name
-  const model = useBotModelName(bot, home)
   const parts: ReactNode[] = []
   const word = (text: string, tone?: 'attention' | 'danger') => (
     <span key={`w${parts.length}`} className="kettu-bot-row__part" data-tone={tone}>
@@ -358,7 +353,7 @@ function BotRowSub({ bot, line, away }: { bot: BotView; line: BotLine; away: boo
         break
       case 'idle':
         if (isBotPrivate(bot)) parts.push(word(t('sidebar.line.private')))
-        else parts.push(withMark(<AgentMark agent={bot.agentId} hostId={home} size={12} />, model))
+        else parts.push(word(t('sidebar.line.idle')))
         break
     }
   }
@@ -376,26 +371,6 @@ function BotRowSub({ bot, line, away }: { bot: BotView; line: BotLine; away: boo
       )}
     </span>
   )
-}
-
-/**
- * The name of the model the Bot's main chat runs, as its agent's model menu calls it, with the
- * agent's Default named by the model it stands for; the agent's own name while the options are
- * not read or the model is not among them.
- */
-function useBotModelName(bot: BotView, home: string | null): string {
-  const option = useAgentOptionsStore((s) =>
-    optionsOn(s, home)[bot.agentId]?.config?.find((o) => o.category === 'model'),
-  )
-  const agentName = useAgentsStore((s) => agentsOn(s, home).byId[bot.agentId]?.name)
-  return useMemo(() => {
-    const wanted = bot.model ?? (typeof option?.value === 'string' ? option.value : undefined)
-    const lists = modelLists(option?.choices ?? [], wanted)
-    const chosen =
-      lists.chosen ?? lists.all.find((read) => wanted && read.choice.modelId === wanted) ?? null
-    if (!chosen) return agentName ?? bot.agentId
-    return (chosen.isDefault ? defaultUses(chosen, lists.all) : null) ?? chosen.name
-  }, [option, bot.model, bot.agentId, agentName])
 }
 
 /**
