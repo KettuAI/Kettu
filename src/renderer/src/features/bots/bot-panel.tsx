@@ -80,6 +80,7 @@ import {
   approvalMinutesLeft,
   botDeliveryOutcome,
   botDoneWeek,
+  botDoneWeekStart,
   botTaskLists,
   expiryHoursLeft,
   isReleasedRequest,
@@ -408,6 +409,10 @@ function TasksView({
         <DoneList
           bot={bot}
           requests={requests.filter(ofChat)}
+          extras={extras.filter(
+            (row) =>
+              row.group === 'done' && (chatFilter === null || row.chatSessionId === chatFilter),
+          )}
           now={now}
           onBack={() => setPage({ kind: 'list' })}
           onOpen={(id) => setPage({ kind: 'task', id })}
@@ -558,11 +563,34 @@ function TaskGroups({
     { key: 'running', title: t('tasks.groups.running'), items: rows(lists.running, 'running') },
     { key: 'queued', title: t('tasks.groups.queued'), items: rows(lists.queued, 'queued') },
     { key: 'host', title: t('tasks.groups.host'), items: rows(lists.host, 'host') },
+    { key: 'paused', title: t('tasks.groups.paused'), items: rows([], 'paused') },
     { key: 'notDone', title: t('tasks.groups.notDone'), items: rows(lists.notDone, null) },
   ]
-  const today = lists.today.filter(ofChat)
+  const dayStart = startOfDay(now)
+  const doneExtras = extras.filter((row) => row.group === 'done')
+  const weekCount =
+    lists.weekCount + doneExtras.filter((row) => row.at >= botDoneWeekStart(now)).length
+  // Finished jobs and hand-offs that ended today, the newest first.
+  const today = [
+    ...lists.today.filter(ofChat).map((request) => ({
+      key: request.id,
+      at: request.endedAt ?? request.updatedAt,
+      node: (
+        <TaskRow
+          key={request.id}
+          bot={bot}
+          request={request}
+          now={now}
+          offline={offline}
+          onOpen={() => onOpen(request.id)}
+          actions={actions}
+        />
+      ),
+    })),
+    ...doneExtras.filter((row) => row.at >= dayStart),
+  ].sort((a, b) => b.at - a.at)
   const shown = groups.filter((group) => group.items.length > 0)
-  if (shown.length === 0 && today.length === 0 && lists.weekCount === 0) {
+  if (shown.length === 0 && today.length === 0 && weekCount === 0) {
     if (!filtered && bot.status === 'running') {
       return (
         <div className="kbp-none kbp-none--working">
@@ -593,28 +621,20 @@ function TaskGroups({
           ))}
         </div>
       ))}
-      {today.length > 0 || lists.weekCount > 0 ? (
+      {today.length > 0 || weekCount > 0 ? (
         <div className="kbp-grp">
           <div className="kbp-grp__h">
             {t('tasks.groups.today')}
             <em>{today.length}</em>
-            {lists.weekCount > 0 && (
+            {weekCount > 0 && (
               <button type="button" className="kbp-grp__end" onClick={onAll}>
-                {t('tasks.all', { count: lists.weekCount })}
+                {t('tasks.all', { count: weekCount })}
                 <Glyph icon={ArrowRight01Icon} size={12} />
               </button>
             )}
           </div>
-          {today.map((request) => (
-            <TaskRow
-              key={request.id}
-              bot={bot}
-              request={request}
-              now={now}
-              offline={offline}
-              onOpen={() => onOpen(request.id)}
-              actions={actions}
-            />
+          {today.map((item) => (
+            <div key={item.key}>{item.node}</div>
           ))}
           {today.length === 0 && filtered && (
             <div className="kbp-none">{t('tasks.filteredNone')}</div>
@@ -653,6 +673,7 @@ function doneSource(bot: BotView, request: BotRequest, t: T): { key: string; tit
 function DoneList({
   bot,
   requests,
+  extras,
   now,
   onBack,
   onOpen,
@@ -660,6 +681,8 @@ function DoneList({
 }: {
   bot: BotView
   requests: BotRequest[]
+  /** Other finished rows, such as hand-offs, by when they ended. */
+  extras: BotTaskExtra[]
   now: number
   onBack: () => void
   onOpen: (id: string) => void
@@ -669,23 +692,53 @@ function DoneList({
   const week = useMemo(() => botDoneWeek(requests, now), [requests, now])
   const [byChat, setByChat] = useState(false)
   const groups = useMemo(() => {
-    if (!byChat) {
-      return week.days.map(({ day, requests: done }) => ({
-        key: String(day),
-        title: dayTitle(day, now, t),
-        requests: done,
-      }))
+    type Item = { key: string; at: number; node: ReactNode }
+    const row = (request: BotRequest): Item => ({
+      key: request.id,
+      at: request.endedAt ?? request.updatedAt,
+      node: (
+        <TaskRow
+          key={request.id}
+          bot={bot}
+          request={request}
+          now={now}
+          offline={null}
+          onOpen={() => onOpen(request.id)}
+          actions={actions}
+        />
+      ),
+    })
+    const added = extras.filter((item) => item.at >= botDoneWeekStart(now))
+    const byKey = new Map<string, { key: string; title: string; items: Item[] }>()
+    const put = (key: string, title: string, item: Item) => {
+      const group = byKey.get(key)
+      if (group) group.items.push(item)
+      else byKey.set(key, { key, title, items: [item] })
     }
-    const bySource = new Map<string, { key: string; title: string; requests: BotRequest[] }>()
-    // The days come newest first, so each chat's group lists its jobs newest first too.
     for (const request of week.days.flatMap((day) => day.requests)) {
-      const source = doneSource(bot, request, t)
-      const group = bySource.get(source.key)
-      if (group) group.requests.push(request)
-      else bySource.set(source.key, { ...source, requests: [request] })
+      if (byChat) {
+        const source = doneSource(bot, request, t)
+        put(source.key, source.title, row(request))
+      } else {
+        const day = startOfDay(request.endedAt ?? request.updatedAt)
+        put(String(day), dayTitle(day, now, t), row(request))
+      }
     }
-    return [...bySource.values()]
-  }, [bot, byChat, now, t, week.days])
+    for (const item of added) {
+      if (byChat) {
+        const chat = botChats(bot).find((c) => c.sessionId === item.chatSessionId)
+        if (chat) put(chat.id, chatName(chat, t), item)
+        else put('main', t('chats.main'), item)
+      } else {
+        const day = startOfDay(item.at)
+        put(String(day), dayTitle(day, now, t), item)
+      }
+    }
+    const list = [...byKey.values()]
+    for (const group of list) group.items.sort((a, b) => b.at - a.at)
+    return byChat ? list : list.sort((a, b) => Number(b.key) - Number(a.key))
+  }, [actions, bot, byChat, extras, now, onOpen, t, week.days])
+  const total = week.total + extras.filter((item) => item.at >= botDoneWeekStart(now)).length
   const row = (request: BotRequest) => (
     <TaskRow
       key={request.id}
@@ -704,10 +757,10 @@ function DoneList({
           <PaneIcon icon={ArrowLeft01Icon} size={14} />
         </PanelButton>
         <b>{t('tasks.doneTitle')}</b>
-        <span>{t('tasks.doneSub', { count: week.total })}</span>
+        <span>{t('tasks.doneSub', { count: total })}</span>
       </div>
       <div className="kbp-scroll">
-        {week.total === 0 && <div className="kbp-none">{t('tasks.doneEmpty')}</div>}
+        {total === 0 && <div className="kbp-none">{t('tasks.doneEmpty')}</div>}
         {week.notDone.length > 0 && (
           <div className="kbp-grp">
             <div className="kbp-grp__h">
@@ -721,7 +774,7 @@ function DoneList({
           <div key={group.key} className="kbp-grp">
             <div className="kbp-grp__h">
               <span className="min-w-0 truncate">{group.title}</span>
-              <em>{group.requests.length}</em>
+              <em>{group.items.length}</em>
               {index === 0 && (
                 <button
                   type="button"
@@ -733,7 +786,9 @@ function DoneList({
                 </button>
               )}
             </div>
-            {group.requests.map(row)}
+            {group.items.map((item) => (
+              <div key={item.key}>{item.node}</div>
+            ))}
           </div>
         ))}
       </div>

@@ -69,6 +69,7 @@ import {
   listRemoteBotTargets,
   readRemoteBotSessionState,
   readRemoteBotWorkRequests,
+  remoteBotWorkDelivery,
   respondRemoteBotPermission,
   sendRemoteBotSession,
   stopRemoteBotSession,
@@ -1143,6 +1144,7 @@ async function start(): Promise<void> {
             lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
             lastTurnReason: s.lastTurn?.reason ?? null,
             ...(s.interrupted ? { interrupted: s.interrupted } : {}),
+            ...(s.botDeliveryAt !== undefined ? { deliveryAt: s.botDeliveryAt } : {}),
           })
         }
         if (wantsBridge) {
@@ -1251,6 +1253,12 @@ async function start(): Promise<void> {
       }
       if (call.kind === 'respond_permission') {
         return await respondRemoteBotPermission({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'work_delivery') {
+        return await remoteBotWorkDelivery({
           call,
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })

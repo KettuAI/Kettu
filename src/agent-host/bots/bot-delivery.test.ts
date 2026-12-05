@@ -150,11 +150,13 @@ describe('delivering a Bot’s code change', () => {
   let manager: BotManager
   let sessions: ReturnType<typeof sessionBridge>
   let clock: number
+  let fetched: string[]
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-delivery-'))
     sessions = sessionBridge()
     clock = Date.now()
+    fetched = []
     manager = new BotManager({
       userDataPath: dir,
       platform: 'darwin',
@@ -166,6 +168,9 @@ describe('delivering a Bot’s code change', () => {
       emit: () => {},
       log: () => {},
       reportDebounceMs: 10,
+      fetchProject: async (projectPath) => {
+        fetched.push(projectPath)
+      },
     })
     await manager.load()
   })
@@ -269,6 +274,51 @@ describe('delivering a Bot’s code change', () => {
     expect(cleaned.cleanedAt).toBeDefined()
     expect(cleaned.steps.at(-1)).toEqual({ kind: 'cleanup', state: 'done' })
     expect(deliveryCards().at(-1)?.delivery.cleanedAt).toBe(cleaned.cleanedAt)
+  })
+
+  it('fetches the project once before looking again for work merged on the remote', async () => {
+    const work = await codeWork()
+    await manager.reportDelivery(work.sessionId!, {
+      summary: 's',
+      checks,
+      checksMs: null,
+      rule: 'Open a PR',
+      steps: [{ kind: 'pr', state: 'done', pr: 7 }],
+    })
+    sessions.answerRemove('kept')
+    await endTurn(work.sessionId!)
+    expect(fetched).toEqual([])
+
+    const order: string[] = []
+    vi.mocked(sessions.bridge.removeBotWorktree!).mockImplementationOnce(async () => {
+      order.push(`remove after ${fetched.length} fetch`)
+      return 'removed'
+    })
+    await (manager as unknown as { sweepDeliveries(): Promise<void> }).sweepDeliveries()
+    expect(fetched).toEqual(['/Users/dev/app'])
+    expect(order).toEqual(['remove after 1 fetch'])
+    expect((await requestOf(work.id)).delivery?.cleanedAt).toBeDefined()
+  })
+
+  it('tells the chat that handed the work out its delivery card is already shown', async () => {
+    const work = await codeWork()
+    await manager.reportDelivery(work.sessionId!, {
+      summary: 'Retry after the session expires',
+      checks,
+      checksMs: null,
+      rule: null,
+      steps: [],
+    })
+    sessions.answerRemove('kept')
+    await endTurn(work.sessionId!)
+    const main = (await manager.get(work.botId)).mainSessionId!
+    await vi.waitFor(() =>
+      expect(
+        sessions.sent.some((m) => m.sessionId === main && /Bot work report/.test(m.text)),
+      ).toBe(true),
+    )
+    const report = sessions.sent.find((m) => m.sessionId === main && /Bot work report/.test(m.text))
+    expect(report?.text).toMatch(/already sees its delivery card/)
   })
 
   it('leaves a change its role file says nothing about for the user, who picks what happens', async () => {

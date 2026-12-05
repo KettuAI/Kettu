@@ -76,7 +76,7 @@ import {
   type BotTargetAccessDecision,
   type BotWebhookInput,
 } from '@shared/bots'
-import { isBotDeliveryAction } from '@shared/bot-delivery'
+import { isBotDeliveryAction, parseBotDelivery } from '@shared/bot-delivery'
 import {
   parseSessionBrowserTabs,
   type BrowserCallAnswer,
@@ -238,6 +238,8 @@ const SHA256_HEX = /^[0-9a-f]{64}$/
 // Windows extended-length paths go up to 32,767 characters.
 const PATH_CHARS = 32_767
 const TEXT_CHARS = 4_096
+// A remote Bot work session's delivery note: the role file and a few lines around it.
+const BOT_CONTEXT_CHARS = 24_000
 // A terminal tab's name as a message carries it: its process title or the name the user gave.
 const TERMINAL_NAME_CHARS = 256
 // A side question and the passage it quotes, which a hidden session gets with carried context.
@@ -3204,6 +3206,9 @@ export function createValidators(platform: Platform): Validators {
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
+      // Only for the Bot work a home computer sends: the role file and how to deliver, at most.
+      const botContext =
+        bot !== undefined ? optionalString(o, 'botContext', BOT_CONTEXT_CHARS) : undefined
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -3218,6 +3223,7 @@ export function createValidators(platform: Platform): Validators {
         ...(scope !== undefined ? { scope } : {}),
         ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(bot !== undefined ? { bot } : {}),
+        ...(botContext ? { botContext } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
@@ -3649,6 +3655,23 @@ export function createValidators(platform: Platform): Validators {
     'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,
+    'sessions.botWorkDelivery': (params) => {
+      const o = fields(params)
+      const id = sessionId(o)
+      if (o.op === 'read') return { sessionId: id, op: 'read' as const }
+      if (o.op === 'clean') {
+        if (o.why !== 'merged' && o.why !== 'discarded') {
+          throw invalidParams('why must be merged or discarded')
+        }
+        return { sessionId: id, op: 'clean' as const, why: o.why }
+      }
+      if (o.op === 'sync') {
+        const delivery = parseBotDelivery(o.delivery)
+        if (!delivery) throw invalidParams('delivery must be a Bot delivery')
+        return { sessionId: id, op: 'sync' as const, delivery }
+      }
+      throw invalidParams('op must be read, sync or clean')
+    },
     'sessions.dispatchRemote': (params) => {
       const o = fields(params)
       const originSessionId = string(o, 'originSessionId', ID_CHARS)
@@ -5347,6 +5370,25 @@ export function createValidators(platform: Platform): Validators {
     'sessions.undoMemory': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'sessions.answerBotSshAccess': (params) => {
+      const o = fields(params)
+      if (
+        o.decision !== 'allow_once' &&
+        o.decision !== 'allow_permanent' &&
+        o.decision !== 'decline'
+      ) {
+        throw invalidParams('decision must be allow_once, allow_permanent, or decline')
+      }
+      if (o.level !== undefined && o.level !== 'read' && o.level !== 'exec') {
+        throw invalidParams('level must be read or exec')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(o.level === undefined ? {} : { level: o.level }),
+      }
     },
     'sessions.answerSshAccess': (params) => {
       const o = fields(params)

@@ -123,6 +123,7 @@ function sessionBridge() {
     upsertReceiptJob: vi.fn(),
     addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
     updateHandoffEntry: vi.fn(),
+    addBotEvent: vi.fn(),
   }
   return { bridge, created, sent }
 }
@@ -478,14 +479,95 @@ describe('Bot webhook entries', () => {
       expect(shown.webhookDeliveries?.[0]).toMatchObject({
         id: call.deliveryId,
         status: 'rejected',
-        reason: 'CI failures is off.',
+        cause: 'off',
       })
+      expect(shown.webhookDeliveries?.[0]).not.toHaveProperty('reason')
     })
 
     await manager.updateWebhook(bot.id, webhookId, { enabled: true })
     expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 2 }))).toEqual({
       status: 'accepted',
     })
+  })
+
+  it('answers a paused Bot in its own words and keeps the call for the paused group', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    await manager.setPaused(bot.id, true)
+    expect(sessions.bridge.addBotEvent).toHaveBeenCalledWith(
+      mainSessionId,
+      expect.objectContaining({ botId: bot.id, botName: 'Dev', event: 'paused' }),
+    )
+    const call = signedCall(webhookId, secret, { run: 1 })
+    expect(await manager.handleWebhookCall(call)).toEqual({
+      status: 'rejected',
+      reason: 'Dev is paused.',
+    })
+    expect(sessions.created).toHaveLength(0)
+    const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(view.webhookDeliveries?.[0]).toEqual({
+      id: call.deliveryId,
+      webhookId,
+      at: call.receivedAt,
+      status: 'rejected',
+      cause: 'paused',
+    })
+    expect(view.pausedCalls).toEqual([
+      expect.objectContaining({ source: 'webhook', title: 'CI failures', chatTitle: null }),
+    ])
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    const reloaded = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(reloaded.pausedCalls).toHaveLength(1)
+
+    // Resuming keeps the list; pausing again starts a new one.
+    await manager.setPaused(bot.id, false)
+    expect((await manager.list()).bots.find((b) => b.id === bot.id)!.pausedCalls).toHaveLength(1)
+    await manager.setPaused(bot.id, true)
+    expect((await manager.list()).bots.find((b) => b.id === bot.id)!.pausedCalls).toEqual([])
+  })
+
+  it("turns a call away once the entry's project is no longer in the Bot's grants", async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { webhookId, secret } = await manager.createWebhook(bot.id, {
+      name: 'CI failures',
+      instruction: 'Look at the failed run.',
+      maxLevel: 'commands',
+      project: { hostId: null, path: '/Users/dev/app', name: 'app' },
+    })
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
+    expect(sessions.created).toHaveLength(1)
+
+    await manager.update(bot.id, { grants: [] })
+    const call = signedCall(webhookId, secret, { run: 2 })
+    expect(await manager.handleWebhookCall(call)).toMatchObject({ status: 'rejected' })
+    expect(sessions.created).toHaveLength(1)
+    const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(view.webhookDeliveries?.[0]).toMatchObject({ id: call.deliveryId, cause: 'grant_gone' })
+  })
+
+  it('reads a stored cause, and the text of calls listed before causes were kept', () => {
+    const entry = 'A'.repeat(24)
+    const kept = normalizeBotWebhookDeliveries(
+      [
+        { id: 'wh_1', webhookId: entry, at: 2, status: 'rejected', cause: 'grant_gone' },
+        { id: 'wh_2', webhookId: entry, at: 1, status: 'rejected', reason: 'Dev is paused.' },
+        { id: 'wh_3', webhookId: entry, at: 0, status: 'rejected', cause: 'teapot' },
+      ],
+      new Set([entry]),
+    )
+    expect(kept.map((d) => [d.cause, d.reason])).toEqual([
+      ['grant_gone', undefined],
+      [undefined, 'Dev is paused.'],
+      [undefined, undefined],
+    ])
   })
 
   it("runs a call's work in the entry's project, and in the Bot's folder once it is cleared", async () => {

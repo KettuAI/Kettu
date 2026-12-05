@@ -46,6 +46,9 @@ import {
   normalizeBotNotify,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
+  BOT_PAUSED_CALLS_KEPT,
+  type BotPausedCall,
+  type BotSshGrantLevel,
   type BotWebhookDelivery,
   botChats,
   normalizeBotChats,
@@ -152,6 +155,14 @@ export interface BotStoredChannelReply {
   length: BotChannelReplyLength
   body: string
   createdAt: number
+  /** The work whose result it is, for a shared app's thread that has no chat of its own. */
+  requestId?: string
+}
+
+/** A server allowed just once in one session, until that session's work ends. */
+export interface BotTemporarySshGrant {
+  serverId: string
+  level: BotSshGrantLevel
 }
 
 /** What the coordinator holds between turns, kept so a restart loses none of it. */
@@ -174,6 +185,10 @@ export interface BotRuntimeState {
   memoryProposals: Record<string, BotMemoryProposal[]>
   /** The latest calls of each Bot's webhook entries, the newest first. */
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
+  /** What came from a channel or a webhook while each Bot was paused, the newest first. */
+  pausedCalls: Record<string, BotPausedCall[]>
+  /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
+  temporarySshGrants: Record<string, BotTemporarySshGrant[]>
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -189,6 +204,8 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     mainTurnArmed: [],
     memoryProposals: {},
     webhookDeliveries: {},
+    pausedCalls: {},
+    temporarySshGrants: {},
   }
 }
 
@@ -248,7 +265,29 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
     length: isBotChannelReplyLength(raw.length) ? raw.length : 'summary',
     body: raw.body,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
+    ...(text(raw.requestId) ? { requestId: text(raw.requestId)! } : {}),
   }
+}
+
+function parsePausedCall(raw: unknown): BotPausedCall | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.id !== 'string' || !raw.id || typeof raw.at !== 'number') return null
+  if (raw.source !== 'channel' && raw.source !== 'webhook') return null
+  return {
+    id: raw.id,
+    at: raw.at,
+    source: raw.source,
+    ...(typeof raw.channelKey === 'string' && raw.channelKey ? { channelKey: raw.channelKey } : {}),
+    title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
+    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle.slice(0, 200) : null,
+    text: typeof raw.text === 'string' ? raw.text.slice(0, 500) : '',
+  }
+}
+
+function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
+  if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
+  if (raw.level !== 'read' && raw.level !== 'exec') return null
+  return { serverId: raw.serverId, level: raw.level }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -287,6 +326,11 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     const kept = normalizeBotWebhookDeliveries(v)
     return kept.length > 0 ? kept : null
   })
+  state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
+    const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
+    return kept.length > 0 ? kept : null
+  })
+  state.temporarySshGrants = botKeyed(raw.temporarySshGrants, list(parseTemporarySshGrant))
   return state
 }
 

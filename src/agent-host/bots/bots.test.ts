@@ -158,9 +158,13 @@ function makeFakeSessionBridge() {
   const reports: { sessionId: string; text: string; from: FromSession }[] = []
   const stopped: string[] = []
 
+  const shownReports: { sessionId: string; text: string; from: FromSession }[] = []
   const bridge: BotSessionBridge = {
     deliverReport: vi.fn(async (sessionId, text, from) => {
       reports.push({ sessionId, text, from })
+    }),
+    showReport: vi.fn(async (sessionId, text, from) => {
+      shownReports.push({ sessionId, text, from })
     }),
     stopSession: vi.fn(async (sessionId) => {
       stopped.push(sessionId)
@@ -308,6 +312,7 @@ function makeFakeSessionBridge() {
     markedRead,
     handoffUpdateErrors,
     reports,
+    shownReports,
     stopped,
   }
 }
@@ -321,8 +326,10 @@ describe('BotManager & BotTools', () => {
   let sessions: ReturnType<typeof makeFakeSessionBridge>
   let settings: HostSettings
   let revealed: Array<{ targetPath: string; isDirectory: boolean }>
+  let remoteHook: ((call: BotRemoteCall) => BotRemoteAnswer | undefined) | null
 
   beforeEach(async () => {
+    remoteHook = null
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-test-'))
     events = []
     remoteCalls = []
@@ -360,6 +367,8 @@ describe('BotManager & BotTools', () => {
       sessions: sessions.bridge,
       remote: async (call): Promise<BotRemoteAnswer> => {
         remoteCalls.push(call)
+        const hooked = remoteHook?.(call)
+        if (hooked) return hooked
         if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
         if (call.kind === 'dispatch_session') {
           const target = remoteTargets.find((t) => t.hostId === call.hostId)
@@ -1375,6 +1384,77 @@ describe('BotManager & BotTools', () => {
       await reloaded?.dispose()
       await rm(isolatedDir, { recursive: true, force: true })
     }
+  })
+
+  it('tells work on another computer how to deliver, reads its delivery and sends the answer back', async () => {
+    remoteTargets[0]!.online = true
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      roleMarkdown: 'Open a PR into dev.',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'commands' }],
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Fix the API',
+      prompt: 'Fix the API',
+      agentId: 'codex',
+    })
+    expect(work.worktree).toBe(true)
+    const sent = remoteCalls.find((c) => c.kind === 'dispatch_session')
+    expect(sent?.kind === 'dispatch_session' ? sent.context : '').toMatch(
+      /report_delivery[\s\S]*Open a PR into dev\./,
+    )
+
+    const reported = {
+      summary: 'Fixed the retry',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: null,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 3,
+      removed: 1,
+      files: 1,
+      reportedAt: 123,
+    }
+    remoteHook = (call) =>
+      call.kind === 'work_delivery' && call.op === 'read'
+        ? { ok: true, data: { delivery: reported } }
+        : call.kind === 'work_delivery' && call.op === 'clean'
+          ? { ok: true, data: { result: call.why === 'merged' ? 'kept' : 'removed' } }
+          : undefined
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      deliveryAt: 123,
+    })
+    const read = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(read.delivery).toMatchObject({ summary: 'Fixed the retry', reportedAt: 123 })
+    // Not merged there, so its worktree stays until the user answers.
+    await vi.waitFor(() =>
+      expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(true),
+    )
+
+    const done = await manager.deliveryAction(work.id, 'discard')
+    expect(done.delivery).toMatchObject({ choice: 'discard' })
+    expect(done.delivery?.cleanedAt).toBeDefined()
+    const deliveryCalls = remoteCalls.filter((c) => c.kind === 'work_delivery')
+    expect(
+      deliveryCalls.map((c) =>
+        c.kind !== 'work_delivery' ? null : c.op === 'clean' ? `clean ${c.why}` : c.op,
+      ),
+    ).toEqual(['read', 'clean merged', 'clean discarded', 'sync'])
+    const sync = deliveryCalls.at(-1)
+    expect(sync?.kind === 'work_delivery' && sync.op === 'sync' && sync.delivery.choice).toBe(
+      'discard',
+    )
   })
 
   it('settles direct-reply handoffs on first main turn and cleans up persisted tracking (#3214)', async () => {
@@ -7840,6 +7920,22 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       expect.objectContaining({ id, status: 'completed', fromBotId: chief.id, toBotId: x.id }),
     ])
     expect((await manager.get(x.id)).handoffs?.[0]).toMatchObject({ id, status: 'completed' })
+  })
+
+  it("still shows a hand-off's result card where reports are paused, without waking the chat", async () => {
+    const chief = await make('Chief', 'chief')
+    const x = await make('X Ops', 'x-ops')
+    const chiefMain = await manager.ensureMainSession(chief.id)
+    const job = await manager.handoff({ botId: x.id, sessionId: chiefMain, text: 'Count posts' })
+    vi.mocked(sessions.bridge.deliverReport!).mockResolvedValueOnce(false)
+    await endTurn(job.botSessionId, '5 posts this week.')
+    const shown = sessions.shownReports.find((r) => r.sessionId === chiefMain)
+    expect(shown?.from.handoff).toMatchObject({
+      botId: x.id,
+      status: 'completed',
+      result: '5 posts this week.',
+    })
+    expect(shown?.text).toContain('5 posts this week.')
   })
 
   it('reads a hand-off ledger written before chains and history', async () => {

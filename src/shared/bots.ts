@@ -188,7 +188,7 @@ export interface BotChannelConnectionView {
   fields: Record<string, string>
   /** Keys of the credentials that are set; never their values. */
   set: string[]
-  /** Whether it should run: its Bot is on and not paused, and the channel is on for it. */
+  /** Whether it should run: its Bot is not private and the channel is on for it. */
   active: boolean
   state: BotChannelConnectionState
   detail: string | null
@@ -425,6 +425,21 @@ export const BOT_WEBHOOK_HTTP_STATUS: Readonly<Record<BotWebhookAnswerStatus, nu
   rejected: 409,
 }
 
+/** Why the home computer turned a webhook call down, stored so the log reads in any language. */
+export const BOT_WEBHOOK_CAUSES = [
+  'no_secret',
+  'off',
+  'paused',
+  'private',
+  'grant_gone',
+  'start_failed',
+] as const
+export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
+
+function isWebhookCause(value: unknown): value is BotWebhookCause {
+  return typeof value === 'string' && (BOT_WEBHOOK_CAUSES as readonly string[]).includes(value)
+}
+
 /** One call a webhook entry received, as its page lists it. */
 export interface BotWebhookDelivery {
   /** The connector's id of the call. */
@@ -433,6 +448,8 @@ export interface BotWebhookDelivery {
   at: number
   status: BotWebhookAnswerStatus
   /** Why it was turned down, when it was. */
+  cause?: BotWebhookCause
+  /** The caller's text of why it was turned down, kept only by calls logged before `cause`. */
   reason?: string
   /** What an accepted call did: started work, joined open work, or repeated one already taken. */
   outcome?: 'opened' | 'joined' | 'repeat'
@@ -478,6 +495,7 @@ export function normalizeBotWebhookDeliveries(
       webhookId: o.webhookId,
       at: o.at,
       status: o.status,
+      ...(isWebhookCause(o.cause) ? { cause: o.cause } : {}),
       ...(reason ? { reason: reason.slice(0, BOT_WEBHOOK_REASON_CHARS) } : {}),
       ...(o.outcome === 'opened' || o.outcome === 'joined' || o.outcome === 'repeat'
         ? { outcome: o.outcome }
@@ -1091,6 +1109,29 @@ export interface BotView extends Bot {
   handoffs?: BotHandoffView[]
   /** Cards in its sessions asking for something it has no grant for; absent from older hosts. */
   grantAsks?: BotGrantAsk[]
+  /** What came from a channel or a webhook while it was paused, the newest first. */
+  pausedCalls?: BotPausedCall[]
+}
+
+/** How long a call turned away while a Bot was paused stays listed. */
+export const BOT_PAUSED_CALL_KEEP_MS = 24 * 60 * 60_000
+
+/** The most calls turned away while paused that a Bot keeps. */
+export const BOT_PAUSED_CALLS_KEPT = 20
+
+/** A message on a channel or a webhook call a paused Bot turned away, telling the caller so. */
+export interface BotPausedCall {
+  id: string
+  at: number
+  source: 'channel' | 'webhook'
+  /** The channel it came on; absent for a webhook. */
+  channelKey?: string
+  /** The channel's or the webhook entry's name. */
+  title: string
+  /** The group it came from; null for a private chat or a webhook. */
+  chatTitle: string | null
+  /** What was asked, cut short; empty for a webhook. */
+  text: string
 }
 
 /** A card in one of a Bot's sessions that asks for a project or computer it has no grant for. */
@@ -1103,6 +1144,8 @@ export interface BotGrantAsk {
   level: BotGrantLevel
   /** When the card stops waiting. */
   expiresAt: number
+  /** An ask for an SSH server instead, `hostName` being its endpoint. */
+  ssh?: { alias: string; level: BotSshGrantLevel }
 }
 
 /** The most characters of a reply Kettu sends back to a chat channel. */
@@ -1595,6 +1638,8 @@ export type BotRemoteCall =
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
       bot: BotSessionRef
+      /** How the work delivers its change, which the session there is told as on the home computer. */
+      context?: string
     }
   | { kind: 'check_folder'; hostId: string; path: string }
   | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
@@ -1614,6 +1659,20 @@ export type BotRemoteCall =
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
+  | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
+
+/**
+ * What the Bot's home computer asks of a work session's delivery on another computer: the change
+ * it reported, the user's answer on its card, or removing its worktree.
+ */
+export type BotWorkDeliveryOp =
+  | { op: 'read' }
+  | { op: 'sync'; delivery: BotDelivery }
+  | { op: 'clean'; why: 'merged' | 'discarded' }
+
+/** What a work session on another computer answers about its delivery. */
+export type BotWorkDeliveryAnswer =
+  { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
 
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
@@ -1642,6 +1701,8 @@ export type BotRemoteEvent =
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
+      /** When the work session last reported its change ready to deliver. */
+      deliveryAt?: number | null
     }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */

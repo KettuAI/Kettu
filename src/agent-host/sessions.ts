@@ -123,8 +123,11 @@ import {
   type BotGrantLevel,
   type BotHostProjectMode,
   type BotSessionRef,
+  type BotSshGrantLevel,
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
+  type BotWorkDeliveryAnswer,
+  type BotWorkDeliveryOp,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
 import {
@@ -149,6 +152,8 @@ import {
   type MemorySource,
 } from '@shared/memory'
 import type {
+  BotSshAnswer,
+  BotSshAskDraft,
   SshAccessAnswer,
   SshAccessAskDraft,
   SshAlertDraft,
@@ -234,6 +239,9 @@ import {
   type BotChangeEntry,
   type BotChangeOutcome,
   type BotTargetAccessEntry,
+  type BotSshAccessDecision,
+  type BotSshAccessEntry,
+  type BotSshAccessOutcome,
   type BotHandoffDispatchRef,
   type BotChannelReplyEntry,
   type BotDeliveryEntry,
@@ -290,6 +298,13 @@ import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import { chatTurnOrigin, quotedDataBlock, type ChatTurnOrigin } from './bots/channel-chats'
+import {
+  checksPassed,
+  CHECKS_FAILED_TEXT,
+  deliveryFromReport,
+  deliveryNextText,
+  type BotDeliveryReport,
+} from './bots/delivery'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { parseContextReport } from './acp/claude-reports'
@@ -463,7 +478,7 @@ import {
 import { askingModeForScope, scopeAnswer, withinScope } from './routines/scope'
 import { CONTEXT_REPORT, runReport } from './reports'
 import type { ScratchFolders } from './scratch'
-import type { WorktreeInspection } from './worktrees/api'
+import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
 import { BranchNaming } from './worktrees/naming'
 import {
@@ -966,6 +981,8 @@ export interface SessionManagerDeps {
   routine?: RoutineSessionHooksRef
   /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
+  /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
+  botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
@@ -2114,6 +2131,8 @@ export class SessionManager {
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
   /** Pending Bot Just-In-Time target authorization cards, indexed by entry id. */
   private readonly botTargetWaits = new Map<string, (answer: BotTargetAccessAnswer) => void>()
+  /** A Bot's SSH server asks that wait for the user, by entry id. */
+  private readonly botSshWaits = new Map<string, (answer: BotSshAnswer) => void>()
   /** Pending Managed SSH access lease cards, indexed by entry id. */
   private readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
   /** Pending Managed SSH command execution cards, indexed by entry id. */
@@ -2626,6 +2645,7 @@ export class SessionManager {
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
+      ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)
         ? { empty: true as const }
@@ -5111,6 +5131,20 @@ export class SessionManager {
           expiresAt: entry.expiresAt,
         })
       }
+      for (const id of live.thread.order) {
+        const entry = live.thread.byId[id]
+        if (entry?.kind !== 'bot_ssh_access' || entry.botId !== botId) continue
+        if (entry.outcome !== null || !this.botSshWaits.has(entry.id)) continue
+        asks.push({
+          sessionId: live.id,
+          entryId: entry.id,
+          projectName: null,
+          hostName: entry.endpoint,
+          level: 'read',
+          expiresAt: entry.expiresAt,
+          ssh: { alias: entry.alias, level: entry.level },
+        })
+      }
     }
     return asks.sort((a, b) => a.expiresAt - b.expiresAt)
   }
@@ -5157,6 +5191,106 @@ export class SessionManager {
       this.updateBadge()
     }
     resolve?.(answer)
+  }
+
+  /**
+   * A Bot's ask for an SSH server it has no grant for, or to run commands where it may only read.
+   * It waits `waitMs`, past the turn that asked.
+   */
+  botSshAccessAsked(
+    sessionId: string,
+    draft: BotSshAskDraft,
+    waitMs: number,
+  ): { entryId: string; answer: Promise<BotSshAnswer> } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: BotSshAccessEntry = {
+      kind: 'bot_ssh_access',
+      id: this.nextId(live),
+      ...draft,
+      expiresAt: Date.now() + waitMs,
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.origins.set(`bot-ssh:${entry.id}`, entry.id)
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const body = t('attention.botSshAccess', { bot: draft.botName, server: draft.alias })
+    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const answer = new Promise<BotSshAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleBotSshAccess(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.botSshWaits.set(entry.id, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+    return { entryId: entry.id, answer }
+  }
+
+  /** The user's Deny, Just this once or Add to grants on a Bot's SSH ask, at its level or lower. */
+  answerBotSshAccess(
+    sessionId: string,
+    entryId: string,
+    decision: BotSshAccessDecision,
+    level?: BotSshGrantLevel,
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'bot_ssh_access') {
+      throw notFound(t('session.waiting.botTarget.gone'))
+    }
+    if (entry.outcome !== null || !this.botSshWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.botTarget.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (decision === 'decline') {
+      this.settleBotSshAccess(sessionId, entryId, { decision: 'decline' }, device)
+      return
+    }
+    // The user may lower the level the card asked for, never raise it.
+    const allowed: BotSshGrantLevel = level === 'read' ? 'read' : entry.level
+    this.settleBotSshAccess(sessionId, entryId, { decision, level: allowed }, device)
+  }
+
+  private settleBotSshAccess(
+    sessionId: string,
+    entryId: string,
+    outcome: BotSshAccessOutcome,
+    device?: FromDevice,
+  ): void {
+    const resolve = this.botSshWaits.get(entryId)
+    this.botSshWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`bot-ssh:${entryId}`)
+      live.lateCards.delete(entryId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'bot_ssh_access' && entry.outcome === null) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: entryId,
+            changes: { outcome, ...(device ? { device } : {}) },
+          },
+        ])
+      }
+      this.stopWaiting(live)
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    resolve?.({ ...outcome, ...(device ? { device } : {}) })
   }
 
   /** Prompts Card 1: session-scoped Managed SSH access lease request. */
@@ -5796,6 +5930,36 @@ export class SessionManager {
     this.touch(live.id)
   }
 
+  /** Adds Kettu's line for something the user did to a Bot, such as pausing it, to its chat. */
+  async addBotEvent(
+    sessionId: string,
+    event: { botId: string; botName: string; event: 'paused'; at: number },
+  ): Promise<void> {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined) return
+    let live = this.live.get(sessionId)
+    if (!live) {
+      try {
+        live = await this.revive(sessionId)
+      } catch {
+        return
+      }
+    }
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'bot_event',
+          id: this.nextId(live),
+          ...event,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    this.checkpoint(live)
+    this.touch(live.id)
+  }
+
   /** Adds a Bot channel chat's reply line or waiting card, reviving a closed thread for it. */
   async addBotChannelReplyEntry(
     sessionId: string,
@@ -5985,6 +6149,83 @@ export class SessionManager {
    * it. A merge is checked first: a worktree whose change is not in its base, or that still holds
    * uncommitted files, stays. The branch goes only when git finds it merged.
    */
+  /** Whether the session is Bot work another computer sent, whose home keeps the Bot. */
+  isRemoteBotWork(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record?.origin === 'bot_work' && typeof record.bot?.homeHostId === 'string'
+  }
+
+  /**
+   * `report_delivery` from Bot work another computer sent: kept on the session for its home to
+   * read, with what the home last said of the user's answers; returns what the session does next.
+   */
+  async reportRemoteBotDelivery(sessionId: string, report: BotDeliveryReport): Promise<string> {
+    const record = this.recordOf(sessionId)
+    if (!this.isRemoteBotWork(sessionId)) {
+      throw new HostError('forbidden', 'Only Bot work from another computer reports here.')
+    }
+    if (!record.worktree || record.worktree.path === '' || record.worktree.removed !== undefined) {
+      throw new HostError(
+        'conflict',
+        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
+      )
+    }
+    const previous = record.botDelivery
+    if (previous?.choice === 'discard' || previous?.cleanedAt !== undefined) {
+      return deliveryNextText(previous)
+    }
+    if (!checksPassed(report)) return CHECKS_FAILED_TEXT
+    const change = await this.botWorkChange(sessionId)
+    const delivery = deliveryFromReport(previous, report, change, this.now())
+    record.botDelivery = delivery
+    this.saveRecord(sessionId)
+    return deliveryNextText(delivery)
+  }
+
+  /**
+   * What the Bot's home computer asks of the delivery of work it sent here; only that computer
+   * may, and only for its own work.
+   */
+  async botWorkDelivery(
+    sessionId: string,
+    op: BotWorkDeliveryOp,
+    callerId: string | null,
+  ): Promise<BotWorkDeliveryAnswer> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (
+      !record ||
+      record.origin !== 'bot_work' ||
+      typeof record.bot?.homeHostId !== 'string' ||
+      callerId === null ||
+      record.bot.homeHostId !== callerId
+    ) {
+      throw new HostError('forbidden', 'Only the Bot’s home computer reaches the work it sent.')
+    }
+    if (op.op === 'read') return { delivery: record.botDelivery ?? null }
+    if (op.op === 'sync') {
+      // The home's answers win; what the session reported stays as it reported it.
+      const current = record.botDelivery
+      record.botDelivery = current
+        ? {
+            ...current,
+            ...(op.delivery.held ? { held: true as const } : {}),
+            ...(op.delivery.choice ? { choice: op.delivery.choice } : {}),
+            ...(op.delivery.cleanedAt !== undefined ? { cleanedAt: op.delivery.cleanedAt } : {}),
+          }
+        : op.delivery
+      if (!op.delivery.held && record.botDelivery.held) delete record.botDelivery.held
+      this.saveRecord(sessionId)
+      return {}
+    }
+    // A merge done on the remote shows once the project's remote is fetched.
+    if (op.why === 'merged')
+      await this.deps
+        .git()
+        ?.fetch(record.projectPath)
+        .catch(() => {})
+    return { result: await this.removeBotWorktree(sessionId, op.why) }
+  }
+
   async removeBotWorktree(
     sessionId: string,
     why: 'merged' | 'discarded',
@@ -5997,7 +6238,8 @@ export class SessionManager {
     if (!state.exists && !state.branchExists) return 'gone'
     if (why === 'merged' && (!state.merged || state.uncommitted > 0)) return 'kept'
     if (state.others.length > 0) return 'kept'
-    await this.removeWorktree(sessionId, 'delete', state)
+    // Discarded work takes the branch Kettu made for it too, merged or not.
+    await this.removeWorktree(sessionId, why === 'discarded' ? 'discard' : 'delete', state)
     return 'removed'
   }
 
@@ -6066,21 +6308,12 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record || record.origin !== 'bot_main') return
     const { agentId } = record
-    const scope =
-      level !== 'full' && BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(level) : null
+    const { scope, mode: wanted } = this.botChatLevelPlan(agentId, level)
     const live = this.live.get(sessionId)
     if (live) {
       live.routineScope = scope
       live.startedMode = null
     }
-    const wanted =
-      level === 'full'
-        ? (resolveWorkflowStepPermission({
-            policy: { source: 'explicit', level: 'full-access' },
-            targetAgentId: agentId,
-            allowFullAccess: this.allowsAgentFullAccess(agentId),
-          }).mode?.value ?? null)
-        : askingModeForScope(agentId, scopeLevelOf(level))
     if (wanted === null) return
     const option = (live ?? (await this.revive(sessionId))).thread.session.config.find(
       (candidate) => candidate.category === 'mode' && candidate.type === 'select',
@@ -6088,6 +6321,49 @@ export class SessionManager {
     if (!option || option.value === wanted) return
     if (!option.choices?.some((choice) => choice.value === wanted)) return
     await this.setConfigOptionInternal(sessionId, option.id, wanted, { remember: false })
+  }
+
+  /** The scope gate and permission mode a Bot chat's level gives `agentId`. */
+  private botChatLevelPlan(
+    agentId: AgentId,
+    level: BotGrantLevel,
+  ): { scope: PermissionScope | null; mode: string | null } {
+    const scope =
+      level !== 'full' && BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(level) : null
+    const mode =
+      level === 'full'
+        ? (resolveWorkflowStepPermission({
+            policy: { source: 'explicit', level: 'full-access' },
+            targetAgentId: agentId,
+            allowFullAccess: this.allowsAgentFullAccess(agentId),
+          }).mode?.value ?? null)
+        : askingModeForScope(agentId, scopeLevelOf(level))
+    return { scope, mode }
+  }
+
+  /**
+   * A Bot chat taken over by another agent runs at the chat's level from the new agent's first
+   * turn: its scope gate now, and its mode as the takeover's start value.
+   */
+  private applyBotChatLevelToTakeover(live: Live): void {
+    const { record } = live
+    const botId = record.origin === 'bot_main' ? record.bot?.botId : undefined
+    if (!botId || !record.carry) return
+    const level = this.deps.botChatLevel?.(botId, live.id) ?? null
+    if (level === null) return
+    const { scope, mode } = this.botChatLevelPlan(record.agentId, level)
+    live.routineScope = scope
+    live.startedMode = null
+    if (mode === null) return
+    const values = { ...record.carry.values }
+    for (const id of this.modeOptionIdsOf(record.agentId)) values[id] = mode
+    record.carry = { ...record.carry, values }
+    const config = live.thread.session.config.map((option) =>
+      option.category === 'mode' && option.type === 'select' && isValueOf(option, mode)
+        ? { ...option, value: mode }
+        : option,
+    )
+    this.update(live, { config })
   }
 
   /** Returns whether a live session already holds conversation content. */
@@ -8829,7 +9105,11 @@ export class SessionManager {
     if (!botId || !read) return null
     try {
       const text = await read(botId, sessionId)
-      return text && text.trim() ? text : null
+      if (text && text.trim()) return text
+      // Work a Bot on another computer sent: its home told it how to deliver when it started.
+      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
+        ? record.botContext
+        : null
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -9826,6 +10106,8 @@ export class SessionManager {
       permissionMode?: WorkflowPermissionMode | null
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
+      /** What a remote Bot work session is told about delivering its change. */
+      botContext?: string
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
@@ -9952,6 +10234,7 @@ export class SessionManager {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
+      ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
       description: null,
       branch: worktree?.branch ?? null,
     }
@@ -14697,6 +14980,7 @@ export class SessionManager {
     }
     if (live.record.agentId !== agentId || live.record.carry) {
       await this.handOver(live, agentId, params.options ?? {}, params.summarize === true)
+      this.applyBotChatLevelToTakeover(live)
     }
     this.sendPrompt(
       live,
@@ -20633,6 +20917,11 @@ export class SessionManager {
         else this.settleBotTargetAccess(live.id, entryId, { decision: 'ended' })
         continue
       }
+      if (requestId.startsWith('bot-ssh:')) {
+        if (keepNonBlocking) live.lateCards.add(entryId)
+        else this.settleBotSshAccess(live.id, entryId, { decision: 'ended' })
+        continue
+      }
       // End unanswered blocking GenUI cards when the turn finishes.
       if (requestId.startsWith('genui:')) {
         this.settleGenUi(live.id, entryId, { kind: 'ended' })
@@ -23635,6 +23924,36 @@ export class SessionManager {
   }
 
   /**
+   * Shows a Bot's report in the session's thread without waking its agent, as when reports there
+   * are paused: the user still sees how the work they handed out ended.
+   */
+  async showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
+    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return
+    let live: Live
+    try {
+      live = await this.revive(sessionId)
+    } catch {
+      return
+    }
+    if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) return
+    const entry: ThreadEntry = {
+      kind: 'user',
+      id: this.nextId(live),
+      content: [{ type: 'text', text }],
+      at: this.now(),
+      from,
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.keepOrigin(live, entry)
+    if (!this.inFront(live.id)) {
+      live.unread = true
+      this.updateBadge()
+    }
+    this.checkpoint(live)
+    this.touch(live.id)
+  }
+
+  /**
    * Delivers a child-session completion report over the independent inter-session channel, never
    * mixing it into the user's composer queue or letting `queuePaused` freeze it. Multiple reports
    * arriving together are coalesced into a single turn or steering injection. An archived session
@@ -24106,7 +24425,7 @@ export class SessionManager {
    */
   async removeWorktree(
     sessionId: string,
-    branch: 'keep' | 'delete',
+    branch: WorktreeBranchRemoval,
     expected: WorktreeInspection,
   ): Promise<SessionSummary> {
     const record = this.recordOf(sessionId)

@@ -38,6 +38,8 @@ const AFTER_END = new Set([
   'mcp_change',
   'bot_change',
   'bot_target_access',
+  'bot_ssh_access',
+  'bot_event',
   'bot_dispatch',
   'bot_handoff',
   'bot_channel_reply',

@@ -21,6 +21,7 @@ import {
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
+import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
@@ -460,6 +461,10 @@ export interface SessionRecord {
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
+  /** A Bot work session from another computer: what its home told it about delivering. */
+  botContext?: string
+  /** That session's change as last reported, with the user's answers its home sent back. */
+  botDelivery?: BotDelivery
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -1567,6 +1572,10 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
       ...botRefOf(item.bot),
+      ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
+      ...(parseBotDelivery(item.botDelivery)
+        ? { botDelivery: parseBotDelivery(item.botDelivery)! }
+        : {}),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
