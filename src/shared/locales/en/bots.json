@@ -466,6 +466,18 @@
     "askWrite": "changing",
     "askHost": "using"
   },
+  "sshAccess": {
+    "wantsExec": "run commands on a server",
+    "wantsRead": "read a server it has no grant for",
+    "now": "Now {{level}}",
+    "nowNone": "No grant now",
+    "productionNote": "High-risk commands on a production server still ask you every time, even once it is added to the grants.",
+    "askRowExec": "Allow running commands on {{name}}",
+    "askRowRead": "Allow reading {{name}}"
+  },
+  "event": {
+    "paused": "You paused <b>{{name}}</b> · {{time}}"
+  },
   "handoff": {
     "banner": "Routing to {{name}} (@{{handle}}) with context from this session",
     "handedTo": "Handed to",
@@ -826,6 +838,14 @@
     "webhookCallRejectedPlain": "Turned down; no session",
     "webhookCallbackSent": "called back",
     "webhookCallbackFailed": "callback failed",
+    "webhookCauses": {
+      "no_secret": "the entry has no secret yet",
+      "off": "the entry is off",
+      "paused": "the Bot is paused",
+      "private": "the Bot is private and takes no outside entries",
+      "grant_gone": "the Bot no longer has a grant for its project",
+      "start_failed": "the session could not start"
+    },
     "webhookOpenSession": "Open the session",
     "webhookAtToday": "Today {{time}}",
     "webhookAtYesterday": "Yesterday {{time}}",
@@ -929,6 +949,7 @@
       "running": "Working",
       "queued": "Queued",
       "host": "Waiting for a computer",
+      "paused": "Came in while paused",
       "notDone": "Not done",
       "today": "Done today",
       "yesterday": "Yesterday",
@@ -999,7 +1020,13 @@
       "deliver": "Deliver",
       "waitingAnswer": "Waiting for your answer",
       "deliverTo": "Results go back to {{chat}}"
-    }
+    },
+    "pausedReply": "{{name}} is paused",
+    "pausedReplied": "replied “{{reply}}”",
+    "pausedReturned": "returned “{{reply}}”",
+    "pausedWebhook": "Webhook: {{name}}",
+    "pausedDirect": "Private chat",
+    "pausedSep": ": "
   },
   "space": {
     "filesCount_one": "{{count}} file",

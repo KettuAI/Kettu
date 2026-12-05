@@ -82,6 +82,11 @@ export function parseDeliveryReport(o: Record<string, unknown>): BotDeliveryRepo
   }
 }
 
+/** What a work session hears when it reports a change whose checks did not all pass. */
+export const CHECKS_FAILED_TEXT =
+  'A check failed, so the change is not delivered. Keep fixing it and report again once ' +
+  'every check passes, or say where you are stuck.'
+
 /** Whether every check the session ran passed; a change whose checks failed is not delivered. */
 export function checksPassed(report: Pick<BotDeliveryReport, 'checks'>): boolean {
   return report.checks.every((check) => check.ok)

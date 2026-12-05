@@ -356,6 +356,8 @@ export function settled(entry: ThreadEntry): ThreadEntry {
     case 'bot_target_access':
       // Unanswered Bot target authorization cards end with the turn without granting access.
       return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
+    case 'bot_ssh_access':
+      return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
     case 'bot_work_request':
       return entry.permission === null
         ? entry

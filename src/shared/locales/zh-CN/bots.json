@@ -466,6 +466,18 @@
     "askWrite": "修改",
     "askHost": "使用"
   },
+  "sshAccess": {
+    "wantsExec": "在服务器上执行命令",
+    "wantsRead": "读一台还没授权的服务器",
+    "now": "现在是{{level}}",
+    "nowNone": "现在没授权",
+    "productionNote": "生产服务器上的高危命令，就算加入授权也会每次来问你。",
+    "askRowExec": "允许在 {{name}} 上执行命令",
+    "askRowRead": "允许读取 {{name}}"
+  },
+  "event": {
+    "paused": "你暂停了 <b>{{name}}</b> · {{time}}"
+  },
   "handoff": {
     "banner": "将以当前会话上下文转交给 {{name}}（@{{handle}}）",
     "handedTo": "交给",
@@ -826,6 +838,14 @@
     "webhookCallRejectedPlain": "被拒绝，没开会话",
     "webhookCallbackSent": "已回调",
     "webhookCallbackFailed": "回调没成功",
+    "webhookCauses": {
+      "no_secret": "入口还没有密钥",
+      "off": "入口关着",
+      "paused": "Bot 暂停了",
+      "private": "Bot 是私密的，不接外部入口",
+      "grant_gone": "Bot 已经没有这个项目的授权",
+      "start_failed": "会话没能开起来"
+    },
     "webhookOpenSession": "打开会话",
     "webhookAtToday": "今天 {{time}}",
     "webhookAtYesterday": "昨天 {{time}}",
@@ -929,6 +949,7 @@
       "running": "在做",
       "queued": "排队",
       "host": "等电脑上线",
+      "paused": "暂停时来的",
       "notDone": "没做成",
       "today": "今天做完",
       "yesterday": "昨天",
@@ -999,7 +1020,13 @@
       "deliver": "交付",
       "waitingAnswer": "等你回答",
       "deliverTo": "结果回到「{{chat}}」"
-    }
+    },
+    "pausedReply": "{{name}} 停着",
+    "pausedReplied": "回了「{{reply}}」",
+    "pausedReturned": "返回了「{{reply}}」",
+    "pausedWebhook": "Webhook：{{name}}",
+    "pausedDirect": "私聊",
+    "pausedSep": "："
   },
   "space": {
     "filesCount_one": "{{count}} 个文件",

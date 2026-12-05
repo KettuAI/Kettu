@@ -39,8 +39,11 @@ import { t } from '../../i18n'
 import type { InstalledBotChannel } from '../../plugins/service'
 import { writeFileAtomic, type LogFn } from '../../storage'
 import {
+  CHANNEL_INBOUND_FILE_MAX_BYTES,
+  CHANNEL_INBOUND_MAX_FILES,
   parseChannelCommand,
   parseExternalHandleMention,
+  type ChannelInboundFile,
   type ChannelInboundMessage,
   type ChannelQuotedMessage,
   type ChannelReplyPayload,
@@ -214,8 +217,8 @@ function botAllowsSharedChannel(
   channelKey: string,
   defaultBotId: string | null,
 ): boolean {
-  // A private Bot takes nothing from outside.
-  if (bot.paused || isBotPrivate(bot)) return false
+  // A private Bot takes nothing from outside; a paused one still answers that it is paused.
+  if (isBotPrivate(bot)) return false
   const binding = bot.channels?.[channelKey]
   if (binding) return binding.enabled
   return defaultBotId === bot.id
@@ -257,6 +260,34 @@ function parseQuotedMessage(raw: unknown): ChannelQuotedMessage | null {
   const authorLabel = shortString(raw.authorLabel, 120)
   const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, 4000) : ''
   return authorLabel && text ? { authorLabel, text } : null
+}
+
+/** A message to keep without the files sent with it. */
+function withoutFiles(m: InboundFields): InboundFields {
+  const rest = { ...m }
+  delete rest.files
+  return rest
+}
+
+/**
+ * The files a plugin sent with a message, as base64; ones that cannot be read or are too large
+ * are dropped, and at most a few are taken.
+ */
+function parseInboundFiles(raw: unknown): ChannelInboundFile[] {
+  if (!Array.isArray(raw)) return []
+  const files: ChannelInboundFile[] = []
+  for (const item of raw) {
+    if (files.length >= CHANNEL_INBOUND_MAX_FILES) break
+    if (!isRecord(item) || typeof item.base64 !== 'string') continue
+    const name = shortString(item.name, 200)
+    // Base64 of the largest file allowed, and nothing that is not base64.
+    if (!name || item.base64.length > Math.ceil(CHANNEL_INBOUND_FILE_MAX_BYTES / 3) * 4) continue
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(item.base64)) continue
+    const bytes = Buffer.from(item.base64, 'base64')
+    if (bytes.byteLength === 0 || bytes.byteLength > CHANNEL_INBOUND_FILE_MAX_BYTES) continue
+    files.push({ name, bytes: new Uint8Array(bytes) })
+  }
+  return files
 }
 
 /** A group mention kept while the owner is asked; null when it cannot be read. */
@@ -1195,7 +1226,9 @@ export class BotChannelManager {
     const scope = shortString(rawMessage.scope, 200)
     const chatTitle = isDirect ? null : shortString(rawMessage.chatTitle, 200)
     const quoted = parseQuotedMessage(rawMessage.quoted)
+    const files = parseInboundFiles(rawMessage.files)
     const fields = {
+      ...(files.length > 0 ? { files } : {}),
       dedupId,
       chatId,
       senderId,
@@ -1285,7 +1318,12 @@ export class BotChannelManager {
       }
     }
 
-    if (!m.isDirect) {
+    if (!m.isDirect && bot.paused) {
+      // A paused Bot asks the owner about no new group; a group it is in hears that it is paused.
+      if (conn.groups[m.chatId]?.state !== 'joined') {
+        return { accepted: false, action: 'ignored', botId: bot.id, reason: 'Bot is paused' }
+      }
+    } else if (!m.isDirect) {
       const held = await this.admitGroup(conn.id, bot, m, reply)
       if (held) return held
     } else {
@@ -1307,7 +1345,9 @@ export class BotChannelManager {
     const command = await this.runCommand(bot, installed.channelKey, cmd, m, reply)
     if (command) return command
     const body = m.text.trim()
-    if (!body) return { accepted: false, action: 'ignored', reason: 'Empty message body' }
+    if (!body && !m.files?.length) {
+      return { accepted: false, action: 'ignored', reason: 'Empty message body' }
+    }
     return this.route(installed, bot, connectionId, { ...m, text: body }, reply)
   }
 
@@ -1348,12 +1388,18 @@ export class BotChannelManager {
       reason: 'Waiting for the owner to let this group in',
     }
     if (group?.state === 'asking') {
-      this.setGroup(connectionId, m.chatId, { ...group, title, lastAt: now, ask: m })
+      this.setGroup(connectionId, m.chatId, { ...group, title, lastAt: now, ask: withoutFiles(m) })
       await this.persist()
       this.emitChanged()
       return held
     }
-    this.setGroup(connectionId, m.chatId, { title, state: 'asking', at: now, lastAt: now, ask: m })
+    this.setGroup(connectionId, m.chatId, {
+      title,
+      state: 'asking',
+      at: now,
+      lastAt: now,
+      ask: withoutFiles(m),
+    })
     await this.persist()
     this.emitChanged()
     this.deps.onGroupsChanged?.(bot.id)
@@ -1561,7 +1607,9 @@ export class BotChannelManager {
       reply,
     )
     if (command) return command
-    if (!cleanedText) return { accepted: false, action: 'ignored', reason: 'Empty message body' }
+    if (!cleanedText && !m.files?.length) {
+      return { accepted: false, action: 'ignored', reason: 'Empty message body' }
+    }
     if (m.isDirect) {
       this.ownerDmChats.set(key, { channelKey: key, chatId: m.chatId })
       void this.persist()
@@ -1629,6 +1677,7 @@ export class BotChannelManager {
       scope: m.scope,
       ...(m.chatTitle ? { chatTitle: m.chatTitle } : {}),
       ...(m.quoted ? { quoted: m.quoted } : {}),
+      ...(m.files?.length ? { files: m.files } : {}),
     }
     const res = await this.deps.onAuthorizedMessage(inbound)
     if (res.reply) await reply(res.reply, res.accepted ? 'accepted' : 'failed')
@@ -1706,7 +1755,8 @@ export class BotChannelManager {
 
   private connectionShouldRun(conn: StoredConnection, item: InstalledBotChannel): boolean {
     const bot = this.deps.botById(conn.botId)
-    if (!bot || bot.paused || isBotPrivate(bot)) return false
+    // A paused Bot's connection keeps running so a message there hears that it is paused.
+    if (!bot || isBotPrivate(bot)) return false
     if (bot.channels?.[conn.channelKey]?.enabled !== true) return false
     return this.credentialsComplete(conn, item)
   }
@@ -2088,4 +2138,6 @@ export interface InboundFields {
   scope: string | null
   chatTitle: string | null
   quoted: ChannelQuotedMessage | null
+  /** Files sent with it; never kept with a mention waiting for the owner. */
+  files?: ChannelInboundFile[]
 }

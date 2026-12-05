@@ -57,9 +57,12 @@ import type {
   BotPairingCode,
   BotRequest,
   BotSessionRef,
+  BotSshGrantLevel,
   BotTargetAccessDecision,
   BotView,
   BotWebhookInput,
+  BotWorkDeliveryAnswer,
+  BotWorkDeliveryOp,
   BotMemoryProposal,
   BotSpaceList,
   BotWorkspaceEntry,
@@ -232,6 +235,7 @@ import type {
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
 import type {
   AgentId,
+  BotSshAccessDecision,
   HarnessId,
   Attachment,
   ConfigOption,
@@ -1247,6 +1251,9 @@ export interface SessionSummary {
   // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
   // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
   workPending?: true
+  // When a Bot's work session for another computer last reported its change ready to deliver,
+  // which that computer then reads; absent otherwise and from older hosts
+  botDeliveryAt?: number
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -1955,6 +1962,8 @@ export interface HostContract {
       permissionMode?: WorkflowPermissionMode | null
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
+      // What a remote Bot work session is told about delivering its change, as its home would.
+      botContext?: string
       // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
       registerProject?: boolean
       // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
@@ -2722,6 +2731,11 @@ export interface HostContract {
     params: { sessionId: string }
     result: void
   }
+  /** The delivery of a Bot work session another computer started: read, answered or cleaned up there. */
+  'sessions.botWorkDelivery': {
+    params: { sessionId: string } & BotWorkDeliveryOp
+    result: BotWorkDeliveryAnswer
+  }
   // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
   'sessions.dispatchRemote': {
     params: RemoteDispatchParams
@@ -3344,6 +3358,17 @@ export interface HostContract {
     }
     result: void
   }
+  // The user's answer to a Bot's ask for an SSH server: Deny, Just this once or Add to grants.
+  'sessions.answerBotSshAccess': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: BotSshAccessDecision
+      /** Read-only instead of the exec the card asked for; the card's level when absent. */
+      level?: BotSshGrantLevel
+    }
+    result: void
+  }
   // Takes an agent's project memory write back, while the entry is as that write left it.
   'sessions.undoMemory': {
     params: { sessionId: string; entryId: string }
@@ -3662,6 +3687,7 @@ export const HOST_METHODS = [
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
+  'sessions.botWorkDelivery',
   'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
@@ -3937,6 +3963,7 @@ export const HOST_METHODS = [
   'sessions.answerReport',
   'sessions.answerMemory',
   'sessions.answerBotTargetAccess',
+  'sessions.answerBotSshAccess',
   'sessions.undoMemory',
   'memory.overview',
   'memory.list',

@@ -1,21 +1,35 @@
-// Rows a Bot's Tasks view lists beside its jobs: the Workflow tasks it started, and the grant cards
-// its sessions wait on the user for.
+// Rows a Bot's Tasks view lists beside its jobs: the Workflow tasks it started, the grant cards
+// its sessions wait on the user for, and what came in while it was paused.
 
 import type { ReactNode } from 'react'
-import { BubbleChatIcon, Shield01Icon, WorkflowSquare01Icon } from '@hugeicons/core-free-icons'
+import {
+  BubbleChatIcon,
+  ServerStack01Icon,
+  Shield01Icon,
+  WebhookIcon,
+  WorkflowSquare01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { botChats, type BotGrantAsk, type BotRequest, type BotView } from '@shared/bots'
+import {
+  botChats,
+  type BotGrantAsk,
+  type BotPausedCall,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
-import { basename } from '@renderer/lib/format'
+import { basename, clockTime, monthDay } from '@renderer/lib/format'
 import { onHost } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openSession } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { ChannelMark } from './channel-mark'
+import { useChannelName, useChannelView } from './channel-view'
 
 function Row({
   mark,
@@ -30,17 +44,18 @@ function Row({
   end: ReactNode
   meta: ReactNode
   attn?: boolean
-  onOpen: () => void
+  /** Absent for a row that only tells. */
+  onOpen?: () => void
 }) {
   return (
     <div
-      role="button"
-      tabIndex={0}
+      role={onOpen ? 'button' : undefined}
+      tabIndex={onOpen ? 0 : undefined}
       className="kbp-row"
       data-attn={attn ? '' : undefined}
       onClick={onOpen}
       onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
+        if (!onOpen || event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           onOpen()
@@ -127,7 +142,10 @@ export function GrantAskRow({
       : ask.level === 'read'
         ? t('targetAccess.askRead')
         : t('targetAccess.askWrite')
-  const name = ask.projectName ?? ask.hostName
+  const name = ask.ssh?.alias ?? ask.projectName ?? ask.hostName
+  const title = ask.ssh
+    ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
+    : t('targetAccess.askRow', { what, name })
   const open = () => {
     if (chat) showChat(bot.id, chat.id)
     else if (request?.sessionId) {
@@ -137,7 +155,7 @@ export function GrantAskRow({
   return (
     <Row
       mark={<BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={16} />}
-      title={t('targetAccess.askRow', { what, name })}
+      title={title}
       end={<span className="kbp-needs">{t('tasks.needsYou')}</span>}
       attn
       onOpen={open}
@@ -154,12 +172,72 @@ export function GrantAskRow({
             </span>
           </span>
           <Sep />
-          <span className="kbp-shrink">{ask.projectName ? `${name} · ${ask.hostName}` : name}</span>
+          <span className="kbp-shrink">
+            {ask.projectName || ask.ssh ? `${name} · ${ask.hostName}` : name}
+          </span>
           <Sep />
           <span className="inline-flex items-center gap-1">
-            <Glyph icon={Shield01Icon} size={12} />
-            {t(`grants.levels.${ask.level}`)}
+            <Glyph icon={ask.ssh ? ServerStack01Icon : Shield01Icon} size={12} />
+            {ask.ssh ? t(`grants.sshLevels.${ask.ssh.level}`) : t(`grants.levels.${ask.level}`)}
           </span>
+        </>
+      }
+    />
+  )
+}
+
+/** A message or webhook call that came while the Bot was paused, and the answer it got. */
+export function PausedCallRow({
+  bot,
+  call,
+  now,
+}: {
+  bot: BotView
+  call: BotPausedCall
+  now: number
+}) {
+  const { t } = useTranslation('bots')
+  const channel = useChannelView(bot.id, call.channelKey)
+  const channelName = useChannelName(channel, call.title)
+  const reply = t('tasks.pausedReply', { name: bot.name })
+  const day = new Date(now)
+  day.setHours(0, 0, 0, 0)
+  const time = call.at >= day.getTime() ? clockTime(call.at) : monthDay(call.at)
+  if (call.source === 'webhook') {
+    return (
+      <Row
+        mark={<Glyph icon={WebhookIcon} size={15} className="text-(--text-tertiary)" />}
+        title={t('tasks.pausedWebhook', { name: call.title })}
+        end={<span>{time}</span>}
+        meta={
+          <>
+            <span className="kbp-from kbp-shrink">
+              <Glyph icon={WebhookIcon} size={11} />
+              <span className="truncate">{call.title}</span>
+            </span>
+            <Sep />
+            <span className="kbp-shrink">{t('tasks.pausedReturned', { reply })}</span>
+          </>
+        }
+      />
+    )
+  }
+  const where = call.chatTitle ?? t('tasks.pausedDirect')
+  return (
+    <Row
+      mark={<ChannelMark channel={channel} size={15} />}
+      title={call.text ? `${where}${t('tasks.pausedSep')}${call.text}` : where}
+      end={<span>{time}</span>}
+      meta={
+        <>
+          <span className="kbp-from kbp-shrink">
+            <ChannelMark channel={channel} size={11} />
+            <span className="truncate">
+              {[channelName, call.chatTitle].filter(Boolean).join(' · ')}
+            </span>
+          </span>
+          <Sep />
+          <span className="kbp-shrink">{t('tasks.pausedReplied', { reply })}</span>
         </>
       }
     />

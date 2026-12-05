@@ -7,7 +7,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bot } from '@shared/bots'
 import type { PermissionOption, StopReason, ToolEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -99,6 +99,7 @@ describe('bot_main 会话工作域权限边界', () => {
 
   function createHarness(options?: {
     botMainScope?: ConstructorParameters<typeof SessionManager>[0]['botMainScope']
+    botChatLevel?: ConstructorParameters<typeof SessionManager>[0]['botChatLevel']
   }) {
     let target: SessionTarget | null = null
     const connection = {
@@ -119,6 +120,7 @@ describe('bot_main 会话工作域权限边界', () => {
       }),
       prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
       cancel: async () => {},
+      closeSession: async () => {},
     }
     const runtime = {
       agentId: 'claude-code' as const,
@@ -167,6 +169,7 @@ describe('bot_main 会话工作域权限边界', () => {
       }),
       settings: () => ({ startModes: {} }) as never,
       ...(options?.botMainScope ? { botMainScope: options.botMainScope } : {}),
+      ...(options?.botChatLevel ? { botChatLevel: options.botChatLevel } : {}),
     })
     managers.push(sessions)
     return { sessions, getTarget: () => target }
@@ -253,6 +256,39 @@ describe('bot_main 会话工作域权限边界', () => {
       new AbortController().signal,
     )
     expect(exec).toEqual({ optionId: 'allow-once' })
+  })
+
+  it("puts a chat another agent takes over under the chat's level from its first turn", async () => {
+    const { sessions, getTarget } = createHarness({
+      botMainScope: (_botId, agentId) =>
+        agentId === 'claude-code' ? { level: 'edit', web: false } : null,
+      botChatLevel: () => 'write',
+    })
+    await sessions.load()
+    const bot = makeBot({ agentId: 'opencode' })
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'write',
+    })
+    await sessions.switchAgent({
+      sessionId,
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'Carry on' }],
+    })
+    await vi.waitFor(() => expect(getTarget()).not.toBeNull())
+    const answer = await Promise.race([
+      getTarget()!.requestPermission(
+        makeToolPermissionRequest('tool-after-switch', 'edit', [
+          path.join(workspaceDir, 'notes.md'),
+        ]),
+        new AbortController().signal,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('waiting'), 200)),
+    ])
+    expect(answer).toEqual({ optionId: 'allow-once' })
   })
 
   it('重启恢复持久化 bot_main 会话后依然通过 botMainScope 严格维持工作域边界', async () => {

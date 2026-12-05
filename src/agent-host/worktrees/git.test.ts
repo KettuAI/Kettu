@@ -150,6 +150,18 @@ describe('createWorktreeGit', () => {
     expect(await isThere(path.join(record.path, 'b.txt'))).toBe(true)
   })
 
+  it('discards an unmerged branch with its worktree, only while it is where it was shown', async () => {
+    const record = await create('thrown away')
+    await commit(record.path, 'd.txt', 'd\n')
+    const state = await worktrees.inspect(project, record)
+    expect(state).toMatchObject({ merged: false, unpushed: 1 })
+    expect(await worktrees.remove(project, record, { branch: 'discard', expected: state })).toEqual(
+      { branchDeleted: true },
+    )
+    expect(await isThere(record.path)).toBe(false)
+    expect(git(project, 'branch', '--list', record.branch)).toBe('')
+  })
+
   it('deletes a squash-merged branch', async () => {
     const record = await create('squashed one')
     await commit(record.path, 'c.txt', 'c\n')

@@ -18,6 +18,7 @@ import {
   type BotRequestSourceKind,
   type BotRequestStatus,
   type BotSessionRef,
+  type BotSshGrantLevel,
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
@@ -929,6 +930,8 @@ export type ThreadEntry =
   | BotChannelReplyEntry // A Bot channel chat's reply back to its chat, or the card it waits on
   | BotReceiptEntry // The jobs one turn of a Bot's chat handed out, one row each
   | BotNoticeEntry // Kettu's note in a Bot's main chat that outside work started a session
+  | BotEventEntry // Kettu's line in a Bot's main chat for something the user did to the Bot
+  | BotSshAccessEntry // A Bot's ask for an SSH server or to run commands on one, and its answer
   | BotDeliveryEntry // A Bot's code change ready to deliver, and the steps it went through
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
@@ -1871,6 +1874,51 @@ export interface BotNoticeEntry {
   asked: string
   externalUrl?: string | null
   job: BotReceiptJob
+  after: string | null
+}
+
+/** The user's answer on a Bot's SSH ask: Deny, Just this once, or Add to grants. */
+export type BotSshAccessDecision = 'decline' | 'allow_once' | 'allow_permanent'
+
+/** How a Bot's SSH ask ended, which its card shows once answered. */
+export type BotSshAccessOutcome =
+  | { decision: 'allow_once' | 'allow_permanent'; level: BotSshGrantLevel }
+  | { decision: 'decline' | 'expired' | 'ended' }
+
+/**
+ * A Bot's ask for an SSH server it has no grant for, or to run commands on one it may only read:
+ * Deny, Just this once, or Add to grants.
+ */
+export interface BotSshAccessEntry {
+  kind: 'bot_ssh_access'
+  id: string
+  botId: string
+  botName: string
+  serverId: string
+  alias: string
+  /** `user@host:port`, as the SSH servers list shows it. */
+  endpoint: string
+  production: boolean
+  /** What the Bot may do on it now. */
+  current: 'none' | 'read'
+  /** What it asks for; the user may allow read-only instead. */
+  level: BotSshGrantLevel
+  /** The command it wants to run, or why it asks. */
+  reason: string
+  expiresAt: number
+  outcome: BotSshAccessOutcome | null
+  device?: FromDevice
+  after: string | null
+}
+
+/** Kettu's muted line in a Bot's main chat for something the user did to the Bot, such as pausing it. */
+export interface BotEventEntry {
+  kind: 'bot_event'
+  id: string
+  botId: string
+  botName: string
+  event: 'paused'
+  at: number
   after: string | null
 }
 
@@ -2973,6 +3021,14 @@ function isConfigWarningDetail(value: unknown): value is ConfigWarningDetail {
 const isListOf = <T>(value: unknown, guard: (item: unknown) => item is T): value is T[] =>
   Array.isArray(value) && value.every(guard)
 
+function isBotSshAccessOutcome(value: unknown): value is BotSshAccessOutcome {
+  if (!isRecord(value)) return false
+  if (value.decision === 'allow_once' || value.decision === 'allow_permanent') {
+    return value.level === 'read' || value.level === 'exec'
+  }
+  return value.decision === 'decline' || value.decision === 'expired' || value.decision === 'ended'
+}
+
 /**
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
@@ -3323,6 +3379,29 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.senderLabel === null || typeof value.senderLabel === 'string') &&
         typeof value.asked === 'string' &&
         isBotReceiptJob(value.job) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_ssh_access':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.botName === 'string' &&
+        typeof value.serverId === 'string' &&
+        typeof value.alias === 'string' &&
+        typeof value.endpoint === 'string' &&
+        typeof value.production === 'boolean' &&
+        (value.current === 'none' || value.current === 'read') &&
+        (value.level === 'read' || value.level === 'exec') &&
+        typeof value.reason === 'string' &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isBotSshAccessOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_event':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.botName === 'string' &&
+        value.event === 'paused' &&
+        typeof value.at === 'number' &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_delivery':

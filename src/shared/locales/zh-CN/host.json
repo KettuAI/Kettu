@@ -350,7 +350,8 @@
     "botUpdate": "想修改 Bot「{{name}}」",
     "botDelete": "想删除 Bot「{{name}}」",
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
-    "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」"
+    "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
+    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
   },
   "routines": {
     "busy": "此定时任务已经有一个运行正在工作",
@@ -2139,6 +2140,7 @@
         "whichBot": "消息开头写上其中一个：{{handles}}",
         "groupAsking": "等主人在 Kettu 里同意",
         "received": "收到",
+        "paused": "{{name}} 停着",
         "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",

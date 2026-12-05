@@ -356,7 +356,8 @@
     "botUpdate": "Wants to update the Bot {{name}}",
     "botDelete": "Wants to delete the Bot {{name}}",
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
-    "botTargetAccess": "{{bot}} wants access to {{host}}"
+    "botTargetAccess": "{{bot}} wants access to {{host}}",
+    "botSshAccess": "{{bot}} wants access to the server {{server}}"
   },
   "routines": {
     "busy": "This routine already has a run working",
@@ -2151,6 +2152,7 @@
         "whichBot": "Start your message with one of: {{handles}}",
         "groupAsking": "Waiting for my owner to agree in Kettu.",
         "received": "Received.",
+        "paused": "{{name}} is paused.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",

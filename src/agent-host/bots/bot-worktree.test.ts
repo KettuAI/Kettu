@@ -434,14 +434,14 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
     expect(git(repoDir, 'branch', '--list', merged.worktree.branch).trim()).toBe('')
     expect(await sessions.removeBotWorktree(merged.sessionId, 'merged')).toBe('gone')
 
-    // Discarded: the worktree goes even with changes in it; an unmerged branch stays in git.
+    // Discarded: the worktree goes even with changes in it, and so does the branch Kettu made.
     const dropped = await work('Try another approach', 'req-discard')
     await commit(dropped.worktree.path, 'idea.ts', 'export const idea = 1\n')
     await writeFile(path.join(dropped.worktree.path, 'scratch.txt'), 'not committed\n')
     expect(await sessions.removeBotWorktree(dropped.sessionId, 'merged')).toBe('kept')
     expect(await sessions.removeBotWorktree(dropped.sessionId, 'discarded')).toBe('removed')
     await expect(stat(dropped.worktree.path)).rejects.toBeDefined()
-    expect(git(repoDir, 'branch', '--list', dropped.worktree.branch).trim()).not.toBe('')
+    expect(git(repoDir, 'branch', '--list', dropped.worktree.branch).trim()).toBe('')
     // The user's own checkout is never touched.
     expect(git(repoDir, 'branch', '--show-current').trim()).toBe('feat/user-wip')
   })

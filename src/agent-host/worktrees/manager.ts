@@ -10,7 +10,12 @@ import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { WorktreeRecord } from '../storage'
-import type { RemoveWorktreeResult, WorktreeGit, WorktreeInspection } from './api'
+import type {
+  RemoveWorktreeResult,
+  WorktreeBranchRemoval,
+  WorktreeGit,
+  WorktreeInspection,
+} from './api'
 
 export const SETUP_TIMEOUT_MS = 10 * 60_000
 const MAX_LOG = 256 * 1024
@@ -229,7 +234,7 @@ export class WorktreeManager {
   async remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
+    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
   ): Promise<RemoveWorktreeResult> {
     this.stop(record.path)
     return this.deps.git.remove(projectPath, record, options)

@@ -423,6 +423,77 @@ describe('BotManager chats', () => {
     expect((await manager.get(bot.id)).chatLevel).toBe('write')
   })
 
+  it("uses SSH servers at each chat's own level, and tells a new agent that level", async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      chatLevel: 'read',
+      grants: [{ kind: 'ssh', serverId: 'srv-1', name: 'prod-1', level: 'exec' }],
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Check the box' })
+    const ref = { botId: bot.id, botName: 'Dev', role: 'main' as const }
+    expect(manager.chatLevel(bot.id, main.sessionId)).toBe('read')
+    expect(manager.sshGrantsFor(ref, main.sessionId).servers).toEqual([
+      { serverId: 'srv-1', level: 'read' },
+    ])
+
+    await manager.setChatLevel(bot.id, botChats(await manager.get(bot.id))[0]!.id, 'commands')
+    expect(manager.chatLevel(bot.id, main.sessionId)).toBe('commands')
+    expect(manager.sshGrantsFor(ref, main.sessionId).servers).toEqual([
+      { serverId: 'srv-1', level: 'exec' },
+    ])
+    expect(manager.chatLevel(bot.id, 'not-a-chat')).toBeNull()
+  })
+
+  it('keeps a one-time SSH answer to its session and adds a lasting one to the grants', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      chatLevel: 'commands',
+      grants: [{ kind: 'ssh', serverId: 'srv-1', name: 'prod-1', level: 'read' }],
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Restart the relay' })
+    const ref = { botId: bot.id, botName: 'Dev', role: 'main' as const }
+
+    await manager.grantSsh(ref, main.sessionId, {
+      serverId: 'srv-1',
+      level: 'exec',
+      name: 'prod-1',
+      permanent: false,
+    })
+    expect(manager.sshGrantsFor(ref, main.sessionId).servers).toEqual([
+      { serverId: 'srv-1', level: 'exec' },
+    ])
+    expect(manager.sshGrantsFor(ref, 'another-session').servers).toEqual([
+      { serverId: 'srv-1', level: 'read' },
+    ])
+    expect((await manager.get(bot.id)).grants).toEqual([
+      { kind: 'ssh', serverId: 'srv-1', name: 'prod-1', level: 'read' },
+    ])
+
+    await manager.grantSsh(ref, main.sessionId, {
+      serverId: 'srv-2',
+      level: 'read',
+      name: 'staging',
+      permanent: true,
+    })
+    expect((await manager.get(bot.id)).grants).toContainEqual({
+      kind: 'ssh',
+      serverId: 'srv-2',
+      name: 'staging',
+      level: 'read',
+    })
+    manager.clearTemporaryGrantsForSession(main.sessionId)
+    expect(manager.sshGrantsFor(ref, main.sessionId).servers).toEqual([
+      { serverId: 'srv-1', level: 'read' },
+      { serverId: 'srv-2', level: 'read' },
+    ])
+  })
+
   it('reports, asks and shows work in the chat that handed it out', async () => {
     const manager = h.makeManager()
     const bot = await manager.create({

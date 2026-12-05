@@ -3,13 +3,17 @@ import { useShallow } from 'zustand/react/shallow'
 import { botChats, botRequestChatSession, type BotView } from '@shared/bots'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { GrantAskRow, WorkflowRow } from './bot-task-rows'
+import { useNow } from '@renderer/lib/use-now'
+import { GrantAskRow, PausedCallRow, WorkflowRow } from './bot-task-rows'
 import { useChannelWaits } from './channel-view'
 import { handoffTaskRows } from './bot-handoff-tasks'
 import { GroupRow, ReplyRow } from './channel-waits'
 
-/** A group of the Tasks view another feature can add rows to. */
-export type BotTaskExtraGroup = 'you' | 'running' | 'queued' | 'host'
+/**
+ * A group of the Tasks view another feature can add rows to: `done` rows join the finished jobs,
+ * by when they ended, and `paused` lists what came while the Bot was paused.
+ */
+export type BotTaskExtraGroup = 'you' | 'running' | 'queued' | 'host' | 'paused' | 'done'
 
 /**
  * A row another feature adds to a Bot's Tasks view, beside the rows of its work requests, such as
@@ -32,6 +36,7 @@ export interface BotTaskExtra {
 export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
   const waits = useChannelWaits(bot)
   const handoffs = handoffTaskRows(bot)
+  const now = useNow()
   const chats = botChats(bot)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const sessions = useMemo(() => {
@@ -76,6 +81,13 @@ export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
         node: <GrantAskRow key={ask.entryId} bot={bot} ask={ask} request={request} />,
       }
     }),
+    ...(bot.pausedCalls ?? []).map((call) => ({
+      key: `paused:${call.id}`,
+      group: 'paused' as const,
+      at: call.at,
+      chatSessionId: null,
+      node: <PausedCallRow key={call.id} bot={bot} call={call} now={now} />,
+    })),
     ...waits.replies.map(({ reply, channel }) => ({
       key: `channel-reply:${reply.id}`,
       group: 'you' as const,

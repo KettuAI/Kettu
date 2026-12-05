@@ -1293,6 +1293,21 @@ export class AgentHost {
         const ref = this.sessions.botRefOf(sessionId)
         return ref ? this.bots.sshGrantsFor(ref, sessionId) : null
       },
+      askBotAccess: (sessionId, draft) => {
+        const ref = this.sessions.botRefOf(sessionId)
+        if (!ref) return null
+        const { botName } = this.bots.sshGrantsFor(ref, sessionId)
+        return this.sessions.botSshAccessAsked(
+          sessionId,
+          { ...draft, botId: ref.botId, botName },
+          this.bots.accessWaitMs(ref, sessionId),
+        )
+      },
+      grantBotAccess: async (sessionId, grant) => {
+        const ref = this.sessions.botRefOf(sessionId)
+        if (!ref) throw new HostError('forbidden', 'This session is not a Bot session.')
+        await this.bots.grantSsh(ref, sessionId, grant)
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -1390,7 +1405,10 @@ export class AgentHost {
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
-      reportDelivery: (sessionId, report) => this.bots.reportDelivery(sessionId, report),
+      reportDelivery: (sessionId, report) =>
+        this.sessions.isRemoteBotWork(sessionId)
+          ? this.sessions.reportRemoteBotDelivery(sessionId, report)
+          : this.bots.reportDelivery(sessionId, report),
       handoff: (params) => this.bots.handoff(params),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
@@ -2702,6 +2720,7 @@ export class AgentHost {
       routine: routineHooks,
       botMainScope: (botId, agentId, sessionId) =>
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
+      botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
@@ -2960,6 +2979,7 @@ export class AgentHost {
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
+        addBotEvent: (sessionId, event) => this.sessions.addBotEvent(sessionId, event),
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         chatTurn: (sessionId) => this.sessions.chatTurn(sessionId),
@@ -2978,6 +2998,7 @@ export class AgentHost {
         },
         deliverReport: (sessionId, text, from) =>
           this.sessions.deliverBotReport(sessionId, text, from),
+        showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
           this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
         deleteBotSessions: async (botId) => {
@@ -3073,6 +3094,9 @@ export class AgentHost {
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) => (await this.memory.list({ layer: 'bot', botId })).length,
       memoryIndex: (botId) => this.memory.botIndex(botId),
+      fetchProject: async (projectPath) => {
+        await this.git?.fetch(projectPath)
+      },
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
@@ -7288,6 +7312,8 @@ export class AgentHost {
       'sessions.copyBotWork': async ({ sessionId }) => ({
         session: await sessions.copyBotWorkSession(sessionId),
       }),
+      'sessions.botWorkDelivery': ({ sessionId, ...op }, { device }) =>
+        sessions.botWorkDelivery(sessionId, op, device?.id ?? null),
       'sessions.deleteBotWork': async ({ sessionId }) => {
         await sessions.deleteBotWorkSession(sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
@@ -8213,6 +8239,8 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return memoryCall(() => sessions.undoMemory(sessionId, entryId))
       },
+      'sessions.answerBotSshAccess': ({ sessionId, entryId, decision, level }, { device }) =>
+        sessions.answerBotSshAccess(sessionId, entryId, decision, level, fromDevice(device)),
       'sessions.answerSshAccess': ({ sessionId, entryId, decision, durationMinutes }, { device }) =>
         sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
       'sessions.answerSshExec': (

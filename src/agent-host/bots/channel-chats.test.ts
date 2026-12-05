@@ -2,7 +2,7 @@
 // reply going back by what started its turn, a group's chat held under its entry's ceiling and
 // never handed to another Bot, group replies kept for the owner first, and quoted text as data.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -43,6 +43,32 @@ const telegram: InstalledBotChannel = {
     connection: {
       fields: [{ key: 'botToken', type: 'secret', title: 'Bot token', required: true }],
       ownerIdentity: 'platform',
+    },
+  },
+  permissions: ['bots.bridge'],
+  missingRequiredSettings: [],
+}
+
+const GH = 'p222222222222'
+const GH_KEY = botChannelKey(GH, 'github')
+
+const github: InstalledBotChannel = {
+  channelKey: GH_KEY,
+  pluginId: GH,
+  pluginName: 'github-bot',
+  pluginTitle: 'GitHub',
+  pluginIcon: null,
+  channel: {
+    id: 'github',
+    title: { en: 'GitHub' },
+    shortLabel: 'GH',
+    capabilities: {
+      sharedApp: true,
+      direct: false,
+      group: false,
+      pairing: false,
+      scopes: true,
+      replyModes: ['review_first', 'auto', 'kettu_only'],
     },
   },
   permissions: ['bots.bridge'],
@@ -209,6 +235,7 @@ describe('channel chats of a Bot', () => {
   let entries: Map<string, Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>>
   let running: Set<string>
   let cancelled: string[]
+  let latestReply: string | null
   let manager: BotManager
 
   function makeManager(): BotManager {
@@ -223,7 +250,7 @@ describe('channel chats of a Bot', () => {
         const text = content.map((c: UserContent) => (c.type === 'text' ? c.text : '')).join('\n')
         sent.push({ sessionId, text, channel: options?.channel })
       }),
-      readLatestReply: vi.fn(async () => null),
+      readLatestReply: vi.fn(async () => latestReply),
       chatTurn: (sessionId) => turns.get(sessionId) ?? null,
       addChannelReplyEntry: vi.fn(async (_sessionId, draft) => {
         const entryId = `entry-${++seq}`
@@ -256,7 +283,7 @@ describe('channel chats of a Bot', () => {
       agents: () => [],
       sessions: bridge,
       channelPlugins: {
-        installedChannels: () => [telegram],
+        installedChannels: () => [telegram, github],
         deliver: async (_pluginId, _trigger, event, payload) => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
             delivered.push(payload as Record<string, unknown>)
@@ -282,6 +309,7 @@ describe('channel chats of a Bot', () => {
     entries = new Map()
     running = new Set()
     cancelled = []
+    latestReply = null
     manager = makeManager()
     await manager.load()
   })
@@ -515,6 +543,128 @@ describe('channel chats of a Bot', () => {
     await turnEnds(sessionId)
     expect(delivered).toHaveLength(0)
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+  })
+
+  it('tells a chat that the Bot is paused, keeps what came, and asks about no new group', async () => {
+    const { botId, say, chat } = await joinedGroup()
+    await manager.setPaused(botId, true)
+    delivered = []
+    const before = sent.length
+    await say('are you there')
+    await say('look again', { isDirect: false, chatId: 'g-1', chatTitle: 'Dev group' })
+    await say('hello', { isDirect: false, chatId: 'g-2', chatTitle: 'Other group' })
+    expect(sent).toHaveLength(before)
+    expect(delivered.map((item) => (item.payload as { body?: string }).body)).toEqual([
+      'Dev is paused.',
+      'Dev is paused.',
+    ])
+    const view = await manager.get(botId)
+    expect(view.pausedCalls?.map((item) => [item.source, item.chatTitle, item.text])).toEqual([
+      ['channel', 'Dev group', 'look again'],
+      ['channel', null, 'are you there'],
+    ])
+    const groups = manager.channels
+      .listChannels()
+      .find((c) => c.channelKey === TG_KEY)!
+      .connections!.find((c) => c.botId === botId)!.groups
+    expect(groups?.map((g) => g.chatId)).toEqual(['g-1'])
+    expect(chat.sessionId).toBeTruthy()
+  })
+
+  it("marks the Bot unread when a chat's turn ends while it is not shown", async () => {
+    const { botId, say } = await botWithTelegram()
+    await say('fix the build')
+    const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
+    turns.set(chat.sessionId!, {
+      origin: { kind: 'kettu', at: now },
+      reply: 'Done.',
+    })
+    // A turn never seen running marks nothing.
+    await manager.onLocalSessionUpdate({
+      sessionId: chat.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(botId)).unread).toBe(false)
+    await turnEnds(chat.sessionId!)
+    expect((await manager.get(botId)).unread).toBe(true)
+
+    await manager.onSessionSeen(chat.sessionId!)
+    expect((await manager.get(botId)).unread).toBe(false)
+    const { chatId } = await manager.newChat(botId)
+    const { sessionId } = await manager.sendChat({ botId, chatId, text: 'a side question' })
+    await turnEnds(sessionId)
+    expect((await manager.get(botId)).unread).toBe(true)
+  })
+
+  it("keeps a shared app thread's reply for the owner, then sends it to the thread", async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true })
+    const said = await manager.channels.handlePluginInbound(GH, {
+      channel: 'github',
+      dedupId: 'gh-1',
+      chatId: 'KettuAI/Kettu',
+      threadId: 'pr-12',
+      messageId: 'comment-1',
+      senderId: 'octo',
+      senderLabel: 'octo',
+      isDirect: false,
+      text: '@dev please review',
+    })
+    expect(said).toMatchObject({ accepted: true })
+    const [work] = await manager.workOf(bot.id)
+    expect(work?.sessionId).toBeTruthy()
+
+    latestReply = 'Looks good; one nit in the parser.'
+    await manager.onLocalSessionUpdate({
+      sessionId: work!.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work!.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => expect((await manager.get(bot.id)).channelReplies).toHaveLength(1))
+    expect(delivered).toHaveLength(0)
+    const card = (await manager.get(bot.id)).channelReplies![0]!
+    expect(entries.get(card.entryId)).toMatchObject({
+      state: 'waiting',
+      channelKey: GH_KEY,
+      body: 'Looks good; one nit in the parser.',
+    })
+
+    await manager.answerChannelReply(bot.id, card.id, 'send')
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]).toMatchObject({
+      chatId: 'KettuAI/Kettu',
+      messageId: 'comment-1',
+      payload: { body: 'Looks good; one nit in the parser.' },
+    })
+    expect(entries.get(card.entryId)).toMatchObject({ state: 'sent', by: 'owner' })
+    expect((await manager.workOf(bot.id))[0]?.source.repliedAt).toBeTypeOf('number')
+  })
+
+  it("keeps files a channel message brings in the Bot's space and says where they are", async () => {
+    const { botId, say } = await botWithTelegram()
+    await say('', {
+      files: [
+        { name: 'crash.log', base64: Buffer.from('boom\n').toString('base64') },
+        { name: 'bad.bin', base64: 'not base64!' },
+      ],
+    })
+    const text = sent.at(-1)?.text ?? ''
+    const kept = path.join(tmpDir, 'bots', botId, 'workspace', 'inbox', 'crash.log')
+    expect(text).toContain(kept)
+    expect(text).not.toContain('bad.bin')
+    expect(await readFile(kept, 'utf8')).toBe('boom\n')
   })
 
   it('opens a new chat for a group whose chat was archived', async () => {

@@ -31,12 +31,14 @@ type OwnEntry = Extract<
       | 'mcp_change'
       | 'bot_change'
       | 'bot_target_access'
+      | 'bot_ssh_access'
       | 'bot_dispatch'
       | 'bot_handoff'
       | 'bot_work_request'
       | 'bot_channel_reply'
       | 'bot_receipt'
       | 'bot_notice'
+      | 'bot_event'
       | 'bot_delivery'
       | 'task_delivery'
       | 'plugin_denial'
@@ -182,12 +184,14 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'mcp_change':
     case 'bot_change':
     case 'bot_target_access':
+    case 'bot_ssh_access':
     case 'bot_dispatch':
     case 'bot_handoff':
     case 'bot_work_request':
     case 'bot_channel_reply':
     case 'bot_receipt':
     case 'bot_notice':
+    case 'bot_event':
     case 'bot_delivery':
     case 'task_delivery':
     case 'plugin_denial':
