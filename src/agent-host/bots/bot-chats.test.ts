@@ -5,7 +5,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { botChats, botRequestChatSession, normalizeBotChats, parseBotChat } from '@shared/bots'
+import {
+  botChats,
+  botDefaultChat,
+  botRequestChatSession,
+  normalizeBotChats,
+  parseBotChat,
+} from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { UserContent } from '@shared/thread'
 import type { BotWorkPermissionSnapshot } from '../sessions'
@@ -55,11 +61,16 @@ function makeHarness(tmpDir: string) {
   const settled: { sessionId: string; requestId: string; result: unknown }[] = []
   const dispatchCards: { sessionId: string; requestId: string; status: string }[] = []
   const levels: { sessionId: string; level: string }[] = []
-  const created: { sessionId: string; agentId: string; level: string | undefined }[] = []
+  const created: {
+    sessionId: string
+    agentId: string
+    level: string | undefined
+    mode?: string | null
+  }[] = []
   const restored: string[] = []
 
   const bridge: BotSessionBridge = {
-    createMainSession: vi.fn(async ({ bot, title, level }) => {
+    createMainSession: vi.fn(async ({ bot, title, level, mode }) => {
       const sessionId = `chat-${++seq}`
       sessions.set(sessionId, {
         botId: bot.id,
@@ -68,7 +79,12 @@ function makeHarness(tmpDir: string) {
         title,
         createdAt: seq,
       })
-      created.push({ sessionId, agentId: bot.agentId, level })
+      created.push({
+        sessionId,
+        agentId: bot.agentId,
+        level,
+        ...(mode !== undefined ? { mode } : {}),
+      })
       return { sessionId }
     }),
     createWorkSession: vi.fn(async () => ({ sessionId: `work-${++seq}`, branch: null })),
@@ -85,6 +101,10 @@ function makeHarness(tmpDir: string) {
     }),
     deleteSession: vi.fn(async (sessionId) => {
       sessions.delete(sessionId)
+    }),
+    renameSession: vi.fn((sessionId, title) => {
+      const session = sessions.get(sessionId)
+      if (session) session.title = title
     }),
     countBotWorkSessions: () => 0,
     isBotMainNonEmpty: (sessionId) => sessions.get(sessionId)?.nonEmpty ?? false,
@@ -585,7 +605,6 @@ describe('BotManager chats', () => {
     })
     expect(h.cards.at(-1)?.sessionId).toBe(chat.sessionId)
 
-    await expect(manager.archiveChat(bot.id, 'main')).rejects.toBeTruthy()
     const archived = await manager.archiveChat(bot.id, chatId)
     expect(botChats(archived).find((c) => c.id === chatId)?.archived).toBe(true)
     expect(h.sessions.get(chat.sessionId)?.archived).toBe(true)
@@ -634,5 +653,92 @@ describe('BotManager chats', () => {
     const next = await manager.sendMain({ botId: bot.id, text: 'Fresh' })
     expect(next.sessionId).not.toBe(first.sessionId)
     expect(h.created.at(-1)?.level).toBe('read')
+  })
+
+  it('支持归档默认对话并由最近活跃个人对话自动接任，归档最后一个对话后回空白页并在恢复时接任', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    const first = await manager.sendMain({ botId: bot.id, text: 'First thread' })
+    h.sessions.get(first.sessionId)!.title = 'Release checklist'
+
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({
+      botId: bot.id,
+      chatId: secondId,
+      text: 'Second thread',
+    })
+    h.sessions.get(second.sessionId)!.title = 'Investigate flaky CI'
+
+    // 归档当前默认对话：secondId 自动接任默认，mainSessionId 镜像更新，旧默认保留已有标题并归档。
+    const afterArchiveFirst = await manager.archiveChat(bot.id, 'main')
+    expect(afterArchiveFirst.defaultChatId).toBe(secondId)
+    expect(afterArchiveFirst.mainSessionId).toBe(second.sessionId)
+    expect(botDefaultChat(afterArchiveFirst)?.id).toBe(secondId)
+    const archivedFirst = botChats(afterArchiveFirst).find((c) => c.id === 'main')
+    expect(archivedFirst).toMatchObject({
+      kind: 'user',
+      archived: true,
+      title: 'First thread',
+    })
+    expect(h.sessions.get(first.sessionId)?.archived).toBe(true)
+
+    // 继续归档最后一个未归档对话：回到空白默认槽位，mainSessionId 归零。
+    const afterArchiveAll = await manager.archiveChat(bot.id, secondId)
+    expect(afterArchiveAll.mainSessionId).toBeNull()
+    const openAfterAll = botChats(afterArchiveAll).filter((c) => !c.archived)
+    expect(openAfterAll).toHaveLength(1)
+    expect(openAfterAll[0]?.sessionId).toBeNull()
+
+    // 恢复已归档对话：自动接任默认对话并清掉空白占位。
+    const afterRestore = await manager.restoreChat(bot.id, 'main')
+    expect(afterRestore.defaultChatId).toBe('main')
+    expect(afterRestore.mainSessionId).toBe(first.sessionId)
+    expect(
+      botChats(afterRestore)
+        .filter((c) => !c.archived)
+        .map((c) => c.id),
+    ).toEqual(['main'])
+  })
+
+  it('支持重命名对话、手动切换默认对话、永久删除对话并透传显式原生权限模式', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'antigravity' })
+    const first = await manager.sendMain({ botId: bot.id, text: 'Alpha' })
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({
+      botId: bot.id,
+      chatId: secondId,
+      text: 'Beta',
+      start: { agentId: 'antigravity', mode: 'full-access' },
+    })
+    expect(h.created.at(-1)).toMatchObject({
+      sessionId: second.sessionId,
+      agentId: 'antigravity',
+      mode: 'full-access',
+    })
+
+    // 重命名同时更新 chat.title 与底层 session 标题。
+    const renamed = await manager.renameChat(bot.id, secondId, 'API 架构评审')
+    expect(botChats(renamed).find((c) => c.id === secondId)?.title).toBe('API 架构评审')
+    expect(h.sessions.get(second.sessionId)?.title).toBe('API 架构评审')
+
+    // 手动将 secondId 设为默认对话，mainSessionId 同步切换。
+    const switched = await manager.setDefaultChat(bot.id, secondId)
+    expect(switched.defaultChatId).toBe(secondId)
+    expect(switched.mainSessionId).toBe(second.sessionId)
+
+    // 永久删除当前默认对话：底层会话删除，first（main）自动接任默认。
+    const afterDelete = await manager.deleteChat(bot.id, secondId)
+    expect(h.sessions.has(second.sessionId)).toBe(false)
+    expect(botChats(afterDelete).some((c) => c.id === secondId)).toBe(false)
+    expect(afterDelete.defaultChatId).toBe('main')
+    expect(afterDelete.mainSessionId).toBe(first.sessionId)
+
+    // 归档后也支持永久删除已归档对话，并禁止将已归档对话设为默认。
+    await manager.archiveChat(bot.id, 'main')
+    await expect(manager.setDefaultChat(bot.id, 'main')).rejects.toThrow()
+    const afterDeleteArchived = await manager.deleteChat(bot.id, 'main')
+    expect(h.sessions.has(first.sessionId)).toBe(false)
+    expect(botChats(afterDeleteArchived).some((c) => c.id === 'main' && c.archived)).toBe(false)
   })
 })

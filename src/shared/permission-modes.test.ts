@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import type { ConfigOption } from './thread'
 import {
+  botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   effectiveModeOf,
   explicitTaskPermission,
@@ -617,5 +618,36 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     expect(resolveSessionAlwaysAllowAction({ ...base, origin: 'subagent' })).toBeNull()
     expect(resolveSessionAlwaysAllowAction({ ...base, hasRoutineScope: true })).toBeNull()
     expect(resolveSessionAlwaysAllowAction({ ...base, isAutoFix: true })).toBeNull()
+  })
+
+  it('按 Bot 入口权限上限正确校验各智能体原生权限模式', () => {
+    // full 上限放行全部模式。
+    expect(botModeAllowedByCeiling('antigravity', ANTIGRAVITY_FULL_ACCESS, 'full')).toBe(true)
+    expect(botModeAllowedByCeiling('claude-code', 'bypassPermissions', 'full')).toBe(true)
+
+    // commands 上限禁止所有 Full access，允许 auto / agent / accept-edits / default。
+    expect(botModeAllowedByCeiling('antigravity', ANTIGRAVITY_FULL_ACCESS, 'commands')).toBe(false)
+    expect(botModeAllowedByCeiling('antigravity', 'auto', 'commands')).toBe(true)
+    expect(botModeAllowedByCeiling('claude-code', 'bypassPermissions', 'commands')).toBe(false)
+    expect(botModeAllowedByCeiling('claude-code', 'auto', 'commands')).toBe(true)
+    expect(botModeAllowedByCeiling('codex', 'agent-full-access', 'commands')).toBe(false)
+    expect(botModeAllowedByCeiling('codex', 'agent', 'commands')).toBe(true)
+
+    // write 上限只允许到 rank 2（accept-edits / acceptEdits / workspace-write），拦截 rank 3/4。
+    expect(botModeAllowedByCeiling('antigravity', 'accept-edits', 'write')).toBe(true)
+    expect(botModeAllowedByCeiling('antigravity', 'auto', 'write')).toBe(false)
+    expect(botModeAllowedByCeiling('claude-code', 'acceptEdits', 'write')).toBe(true)
+    expect(botModeAllowedByCeiling('claude-code', 'auto', 'write')).toBe(false)
+    expect(botModeAllowedByCeiling('codex', 'workspace-write', 'write')).toBe(true)
+    expect(botModeAllowedByCeiling('codex', 'agent', 'write')).toBe(false)
+
+    // read 上限仅允许 rank 1（default / plan / read-only）。
+    expect(botModeAllowedByCeiling('antigravity', 'default', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('antigravity', 'plan', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('antigravity', 'accept-edits', 'read')).toBe(false)
+    expect(botModeAllowedByCeiling('claude-code', 'default', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('claude-code', 'acceptEdits', 'read')).toBe(false)
+    expect(botModeAllowedByCeiling('codex', 'read-only', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('codex', 'workspace-write', 'read')).toBe(false)
   })
 })

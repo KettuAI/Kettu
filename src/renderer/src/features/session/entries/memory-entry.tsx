@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { Undo02Icon } from '@hugeicons/core-free-icons'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { isBotWorkSession } from '@shared/bots'
 import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -229,6 +229,23 @@ function MemoryProposal({
       }}
       request={request}
       trailing={null}
+      title={
+        entry.layer === 'global'
+          ? (name, what) => (
+              <>
+                <Trans
+                  t={t}
+                  i18nKey="permission.card.title"
+                  values={{ agent: name, action: what }}
+                  components={{ b: <b dir="auto" /> }}
+                />
+                <span className="ml-1.5 inline-flex h-[18px] items-center rounded bg-(--bg-subtle) px-1.5 align-middle text-[11px] font-normal text-tertiary">
+                  {t('memory.globalAlwaysAsks')}
+                </span>
+              </>
+            )
+          : undefined
+      }
     />
   )
 }

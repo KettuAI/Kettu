@@ -448,6 +448,7 @@
     "undo": "撤销",
     "undoLabel": "撤销“{{title}}”",
     "undone": "已撤销",
+    "globalAlwaysAsks": "全局记忆始终需确认",
     "proposal": {
       "remember": {
         "action": "记住一件关于你的事",

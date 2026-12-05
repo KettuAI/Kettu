@@ -32,9 +32,9 @@ const NO_CHANNELS: BotChannelView[] = []
 
 /** The chat channels of the host a Bot lives on. */
 export function useBotChannels(botId: string): BotChannelView[] {
-  const home = useBotsStore((s) => s.homes[botId] ?? null)
-  const local = useBotsStore((s) => s.channels)
-  const remote = useBotsStore((s) => (home === null ? undefined : s.remoteChannels[home]))
+  const home = useBotsStore((s) => s.homes?.[botId] ?? null)
+  const local = useBotsStore((s) => s.channels ?? NO_CHANNELS)
+  const remote = useBotsStore((s) => (home === null ? undefined : s.remoteChannels?.[home]))
   return home === null ? local : (remote ?? NO_CHANNELS)
 }
 

@@ -57,6 +57,7 @@ import {
   isBotUnassignedTargetPolicy,
   normalizeBotChannelConfig,
   BOT_CHANNEL_REPLY_CHARS,
+  BOT_CHAT_TITLE_CHARS,
   normalizeBotChannels,
   parseBotChannelProject,
   normalizeBotCreatedBy,
@@ -1340,7 +1341,7 @@ function botGrants(value: unknown): BotGrant[] {
 function botChatStart(value: unknown): BotChatStart {
   const o = fields(value)
   for (const key of Object.keys(o)) {
-    if (key !== 'agentId' && key !== 'model' && key !== 'effort') {
+    if (key !== 'agentId' && key !== 'model' && key !== 'effort' && key !== 'mode') {
       throw invalidParams(`Unknown chat start option "${key}"`)
     }
   }
@@ -1350,6 +1351,7 @@ function botChatStart(value: unknown): BotChatStart {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.mode === undefined ? {} : { mode: o.mode === null ? null : string(o, 'mode', 200) }),
   }
 }
 
@@ -3935,6 +3937,22 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'bots.archiveChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.deleteChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.renameChat': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        chatId: string(o, 'chatId', ID_CHARS),
+        title: typeof o.title === 'string' ? o.title.trim().slice(0, BOT_CHAT_TITLE_CHARS) : '',
+      }
+    },
+    'bots.setDefaultChat': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
     },

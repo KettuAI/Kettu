@@ -2038,8 +2038,14 @@ export interface HostContract {
     }
     result: { sessionId: string; bot: BotView }
   }
-  /** Archives a chat other than the main one; the work it handed out reports to the main chat. */
+  /** 归档任意对话（含默认对话）；未完成工作回报自动迁往新默认对话。 */
   'bots.archiveChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** 永久删除任意对话（活跃或已归档），不影响 Bot 记忆、空间与运行中的工作会话。 */
+  'bots.deleteChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** 重命名 Bot 对话并同步对应会话标题。 */
+  'bots.renameChat': { params: { botId: string; chatId: string; title: string }; result: BotView }
+  /** 将指定未归档个人对话设为默认对话（接收 @mention 与后台回报）。 */
+  'bots.setDefaultChat': { params: { botId: string; chatId: string }; result: BotView }
   'bots.restoreChat': { params: { botId: string; chatId: string }; result: BotView }
   /** Sets one chat's level; the Bot's default for new chats stays as it is. */
   'bots.setChatLevel': {
@@ -3742,6 +3748,9 @@ export const HOST_METHODS = [
   'bots.newChat',
   'bots.sendChat',
   'bots.archiveChat',
+  'bots.deleteChat',
+  'bots.renameChat',
+  'bots.setDefaultChat',
   'bots.restoreChat',
   'bots.setChatLevel',
   'bots.dispatch',

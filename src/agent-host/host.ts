@@ -2722,6 +2722,7 @@ export class AgentHost {
       botMainScope: (botId, agentId, sessionId) =>
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
+      botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       restoreBotChat: (sessionId) =>
@@ -2968,6 +2969,7 @@ export class AgentHost {
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
+        renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
         createWorkSession: async (params) => {
           if (params.worktree || params.level !== 'read') await this.env.ready()
           return this.sessions.createBotWorkSession(params)
@@ -7468,6 +7470,9 @@ export class AgentHost {
       'bots.newChat': ({ botId }) => this.bots.newChat(botId),
       'bots.sendChat': (params) => this.bots.sendChat(params),
       'bots.archiveChat': ({ botId, chatId }) => this.bots.archiveChat(botId, chatId),
+      'bots.deleteChat': ({ botId, chatId }) => this.bots.deleteChat(botId, chatId),
+      'bots.renameChat': ({ botId, chatId, title }) => this.bots.renameChat(botId, chatId, title),
+      'bots.setDefaultChat': ({ botId, chatId }) => this.bots.setDefaultChat(botId, chatId),
       'bots.restoreChat': ({ botId, chatId }) => this.bots.restoreChat(botId, chatId),
       'bots.setChatLevel': ({ botId, chatId, level }) =>
         this.bots.setChatLevel(botId, chatId, level),
