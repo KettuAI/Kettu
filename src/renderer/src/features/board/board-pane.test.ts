@@ -1372,4 +1372,35 @@ describe('BoardPane useDrawerAutoPeek (#3500)', () => {
       foldOpen: null,
     })
   })
+
+  it('renders Terminals Logs header action and surfaces plain session shell commands as single-layer history', () => {
+    const base = threadWithArtifact('parent', 'unused', 'Unused')
+    mockReplicas.parent = {
+      state: {
+        ...base,
+        order: ['t:cmd-1'],
+        byId: {
+          't:cmd-1': {
+            kind: 'tool',
+            id: 't:cmd-1',
+            title: 'Run run_command',
+            toolKind: 'execute',
+            status: 'completed',
+            rawInput: 'git status -sb',
+            description: 'Check git status',
+            content: [{ type: 'markdown', markdown: '```\n## dev\n```' }],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+      },
+    }
+
+    const html = renderToStaticMarkup(createElement(BoardPane, { sessionId: 'parent' }))
+    expect(html).toContain('data-section="terminals"')
+    expect(html).toContain('kb-sec-header-action')
+    expect(html).toContain('actions.logs')
+    expect(html).toContain('Check git status')
+  })
 })

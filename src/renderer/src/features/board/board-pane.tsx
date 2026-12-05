@@ -9,9 +9,15 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { CloudUploadIcon, DashboardSquare02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowExpand01Icon,
+  CloudUploadIcon,
+  DashboardSquare02Icon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { harnessOf, isAgentId } from '@shared/agents'
 import { BOARD_STATUS_DEFAULT_LIMIT, type BoardSectionId } from '@shared/board'
 import type { BackgroundTaskView } from '@shared/thread'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
@@ -57,7 +63,9 @@ import {
   type DrawerPartitionSnapshot,
   type DrawerSectionId,
 } from './board-model'
-import { EndedAgent, EndedTask } from './earlier'
+import { CommandLogsDialog } from './command-logs-dialog'
+import { collectSessionCommandRuns } from './command-runs-model'
+import { EndedAgent, EndedCommandRow, EndedTask } from './earlier'
 import { BoardGitSectionContent } from './git-section'
 import { AgentLive, TaskLive } from './live-rows'
 import { ProjectCard } from './project-card'
@@ -184,18 +192,15 @@ export function BoardContent({
 }) {
   const { t } = useTranslation('board')
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  const tasks = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS)
+  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state)
+  const tasks = threadState?.session.background ?? NO_TASKS
   const children = useSessionsStore(useShallow((s) => boardChildren(s.byId, sessionId)))
-  const written = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
-    return state ? threadArtifacts(state) : NO_ARTIFACTS
-  })
-  const liveThreadRefs = useThreadsStore(
-    useShallow((s) => {
-      const state = s.replicas[sessionId]?.state
-      return state ? threadReferences(state) : []
-    }),
+  const written = threadState ? threadArtifacts(threadState) : NO_ARTIFACTS
+  const liveThreadRefs = useMemo(
+    () => (threadState ? threadReferences(threadState) : []),
+    [threadState],
   )
+  const [openLogRunId, setOpenLogRunId] = useState<string | null>(null)
   const artifacts = useArtifactsStore(
     useShallow((s) => written.filter((a) => artifactStanding(s, a.artifactId) === 'live')),
   )
@@ -244,9 +249,26 @@ export function BoardContent({
 
   const liveAgents = subagents.filter(subagentRunning)
   const endedAgents = subagents.filter((child) => !subagentRunning(child))
-  const orderedTasks = backgroundOrder(tasks)
+  const orderedTasks = useMemo(() => backgroundOrder(tasks), [tasks])
   const liveTasks = orderedTasks.filter((task) => task.status === 'running')
   const endedTasks = orderedTasks.filter((task) => task.status !== 'running')
+  const sessionHarness = summary && isAgentId(summary.agentId) ? harnessOf(summary.agentId) : null
+  const projectFolder = workFolder ?? summary?.projectPath ?? ''
+  const sessionCommandRuns = useMemo(
+    () =>
+      collectSessionCommandRuns({
+        sessionId,
+        backgroundTasks: orderedTasks,
+        thread: threadState,
+        projectPath: projectFolder,
+        harness: sessionHarness,
+      }),
+    [sessionId, orderedTasks, threadState, projectFolder, sessionHarness],
+  )
+  const plainCommandRuns = useMemo(
+    () => sessionCommandRuns.filter((run) => !run.isBackground),
+    [sessionCommandRuns],
+  )
   const live = liveAgents.length + liveTasks.length
   const compact = live > ROOMY
 
@@ -329,7 +351,7 @@ export function BoardContent({
   const hasSectionContent: Record<BoardSectionId, boolean> = {
     git: !!gitStatus?.repo,
     agents: subagents.length > 0,
-    terminals: orderedTasks.length > 0,
+    terminals: orderedTasks.length > 0 || plainCommandRuns.length > 0,
     status: statusPartition.all.length > 0,
     artifacts: artifacts.length > 0,
   }
@@ -488,18 +510,34 @@ export function BoardContent({
     }
 
     if (id === 'terminals') {
-      const failedEnded = endedTasks.filter((task) => task.status === 'failed').length
-      const singleLayer = liveTasks.length === 0 && endedTasks.length > 0
+      const openRunLogs = (runId?: string) => {
+        const targetId = runId ?? sessionCommandRuns[0]?.id ?? null
+        if (targetId) setOpenLogRunId(targetId)
+      }
+      const hasBackground = orderedTasks.length > 0
+      const failedEnded = hasBackground
+        ? endedTasks.filter((task) => task.status === 'failed').length
+        : plainCommandRuns.filter((run) => run.status === 'failed').length
+      const singleLayer =
+        liveTasks.length === 0 && (endedTasks.length > 0 || plainCommandRuns.length > 0)
       const drawerOpen = isDrawerOpen(id)
       const rollup =
         liveTasks.length > 0
           ? t('section.rollupRunning', { count: liveTasks.length })
-          : t('section.rollupEnded', { count: endedTasks.length })
+          : t('section.rollupEnded', {
+              count: hasBackground ? endedTasks.length : plainCommandRuns.length,
+            })
       const endedList =
         endedTasks.length > 0 ? (
           <div className="kb-ended">
             {failedFirst(endedTasks, (task) => task.status === 'failed').map((task) => (
-              <EndedTask key={task.id} sessionId={sessionId} task={task} />
+              <EndedTask key={task.id} sessionId={sessionId} task={task} onOpenLogs={openRunLogs} />
+            ))}
+          </div>
+        ) : !hasBackground && plainCommandRuns.length > 0 ? (
+          <div className="kb-ended">
+            {failedFirst(plainCommandRuns, (run) => run.status === 'failed').map((run) => (
+              <EndedCommandRow key={run.id} run={run} onOpenLogs={openRunLogs} />
             ))}
           </div>
         ) : undefined
@@ -518,6 +556,20 @@ export function BoardContent({
           moreLabel={t('section.moreEnded')}
           drawerOpen={singleLayer ? false : drawerOpen}
           onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
+          headerAction={
+            sessionCommandRuns.length > 0 ? (
+              <button
+                type="button"
+                className="kb-sec-header-action"
+                title={t('actions.logsHint')}
+                aria-label={t('actions.logsHint')}
+                onClick={() => openRunLogs()}
+              >
+                <PaneIcon icon={ArrowExpand01Icon} size={11} />
+                <span>{t('actions.logs')}</span>
+              </button>
+            ) : undefined
+          }
           sectionRef={setSectionRef}
           sortableDisabled={visibleSections.length <= 1}
           drawerContent={singleLayer ? undefined : endedList}
@@ -525,7 +577,13 @@ export function BoardContent({
           {singleLayer
             ? endedList
             : liveTasks.map((task) => (
-                <TaskLive key={task.id} sessionId={sessionId} task={task} compact={compact} />
+                <TaskLive
+                  key={task.id}
+                  sessionId={sessionId}
+                  task={task}
+                  compact={compact}
+                  onOpenLogs={openRunLogs}
+                />
               ))}
         </BoardSection>
       )
@@ -684,50 +742,69 @@ export function BoardContent({
     return () => observer.disconnect()
   }, [layout, syncFloatScrollState])
 
+  const logsDialog =
+    openLogRunId !== null ? (
+      <CommandLogsDialog
+        sessionId={sessionId}
+        runs={sessionCommandRuns}
+        openRunId={openLogRunId}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setOpenLogRunId(null)
+        }}
+        onSelectRun={(runId) => setOpenLogRunId(runId)}
+      />
+    ) : null
+
   if (layout === 'floating') {
     if ((!summary && empty) || summary?.origin === 'bot_main') return null
     return (
-      <aside
-        className="kb-floating-rail"
-        aria-label={t('title')}
-        data-overflow-scroll={floatScrollState.overflow ? 'true' : undefined}
-        data-has-more-below={floatScrollState.hasMoreBelow ? 'true' : undefined}
-      >
-        <FloatingBoardWidthGrip />
-        <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
-          <div ref={floatStackRef} className="kb-float-stack">
-            {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
-            {!empty && (
-              <SortableList className="kb-float-sections" onMove={handleMove}>
-                {visibleSections.map((id, index) => renderSection(id, index))}
-              </SortableList>
-            )}
+      <>
+        <aside
+          className="kb-floating-rail"
+          aria-label={t('title')}
+          data-overflow-scroll={floatScrollState.overflow ? 'true' : undefined}
+          data-has-more-below={floatScrollState.hasMoreBelow ? 'true' : undefined}
+        >
+          <FloatingBoardWidthGrip />
+          <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
+            <div ref={floatStackRef} className="kb-float-stack">
+              {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+              {!empty && (
+                <SortableList className="kb-float-sections" onMove={handleMove}>
+                  {visibleSections.map((id, index) => renderSection(id, index))}
+                </SortableList>
+              )}
+            </div>
+            <div aria-hidden className="kb-floating-blur-fade" />
           </div>
-          <div aria-hidden className="kb-floating-blur-fade" />
-        </div>
-      </aside>
+        </aside>
+        {logsDialog}
+      </>
     )
   }
 
   return (
-    <PaneBody className="kb-pane" aria-label={t('title')}>
-      {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
-      <div className="kb-body">
-        {empty ? (
-          <PaneEmpty
-            icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
-            title={t('empty.title')}
-            text={t('empty.text')}
-          />
-        ) : (
-          <div className="kb-scroll">
-            <SortableList onMove={handleMove}>
-              {visibleSections.map((id, index) => renderSection(id, index))}
-            </SortableList>
-          </div>
-        )}
-      </div>
-    </PaneBody>
+    <>
+      <PaneBody className="kb-pane" aria-label={t('title')}>
+        {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+        <div className="kb-body">
+          {empty ? (
+            <PaneEmpty
+              icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
+              title={t('empty.title')}
+              text={t('empty.text')}
+            />
+          ) : (
+            <div className="kb-scroll">
+              <SortableList onMove={handleMove}>
+                {visibleSections.map((id, index) => renderSection(id, index))}
+              </SortableList>
+            </div>
+          )}
+        </div>
+      </PaneBody>
+      {logsDialog}
+    </>
   )
 }
 

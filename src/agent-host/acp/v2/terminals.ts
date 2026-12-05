@@ -6,6 +6,8 @@
 // terminal keeps a streaming `TextDecoder`.
 
 import type * as acp from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import type { TaskLogResult } from '@shared/agent-host'
+import { sliceTextAsTaskLog, type TaskLogReadOptions } from '../agy-task-log'
 
 /** Maximum decoded text retained per terminal so long-running commands stay bounded in memory. */
 const TERMINAL_TEXT_LIMIT = 256 * 1024
@@ -196,6 +198,17 @@ export class V2TerminalTracker {
     }
     const tail = buf.subarray(buf.length - TASK_OUTPUT_BYTES).toString('utf8')
     return { output: tail, truncated: true }
+  }
+
+  /** 按字节偏移分段读取 ACP v2 终端缓冲区的完整运行日志。 */
+  readLogSlice(
+    sessionId: string,
+    terminalId: string,
+    options?: TaskLogReadOptions,
+  ): TaskLogResult | null {
+    const state = this.get(sessionId, terminalId)
+    if (!state) return null
+    return sliceTextAsTaskLog(state.text, options, { truncatedPrefix: state.truncated })
   }
 
   /** Renders the current terminal state as a markdown fenced code block for tool cards. */

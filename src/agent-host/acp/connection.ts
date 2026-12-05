@@ -111,6 +111,13 @@ import {
 } from './mapper'
 import { compactsAgy, sentCompact } from './agy-compact'
 import {
+  AGY_TASK_OUTPUT_BYTES,
+  agyTaskLogFileFromTaskId,
+  findAgyTaskLogFromTranscript,
+  readFileLogSlice,
+  resolveSafeAgyTaskLogFile,
+} from './agy-task-log'
+import {
   approved,
   buildMode,
   currentMode,
@@ -719,6 +726,17 @@ export class AcpConnection implements AgentConnection {
   readonly stopTask?: (sessionId: string, taskId: string) => Promise<void>
   /** 仅在 Antigravity 连接上挂载：为无独立 OS 进程的定时任务生成取消指令文本。 */
   readonly cancelTaskPrompt?: (sessionId: string, taskId: string) => string | null
+  /** 仅在 Antigravity 连接上挂载：读取后台命令实时日志的尾部 8 KiB 输出。 */
+  readonly taskOutput?: (
+    sessionId: string,
+    taskId: string,
+  ) => Promise<{ output: string; truncated: boolean }>
+  /** 仅在 Antigravity 连接上挂载：按字节偏移分段读取后台命令的完整本地日志文件。 */
+  readonly taskLog?: (
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ) => Promise<import('@shared/agent-host').TaskLogResult>
 
   private constructor(
     private readonly transport: AcpTransport,
@@ -1038,6 +1056,55 @@ export class AcpConnection implements AgentConnection {
         if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
           void this.switchPending(sessionId)
         }
+      }
+      this.taskLog = async (sessionId, taskId, options) => {
+        const commands = this.agyCommands.get(sessionId)
+        const task = commands?.inspect(taskId)
+        if (!commands || !task) {
+          throw new AgentRequestError('agent_error', t('session.noBackgroundTask'))
+        }
+        if (task.entryKind !== 'command') {
+          throw new AgentRequestError(
+            'agent_error',
+            t('session.noBackgroundTaskOutput', {
+              agent: this.hooks.name ?? t('agent.theAgent'),
+            }),
+          )
+        }
+        const appDataDir =
+          this.agyAppDataDirOf(sessionId) ??
+          (this.hooks.agyAppDataDir
+            ? await this.hooks.agyAppDataDir(sessionId)
+            : await resolveAgyAppDataDir(sessionId, hooks.home)) ??
+          DEFAULT_AGY_APP_DATA_DIR
+        let logFile =
+          resolveSafeAgyTaskLogFile(task.logPath, sessionId, hooks.home, appDataDir) ??
+          agyTaskLogFileFromTaskId(task.taskId, sessionId, hooks.home, appDataDir)
+        if (!logFile) {
+          logFile = await findAgyTaskLogFromTranscript(
+            sessionId,
+            task.command,
+            task.startedAt,
+            hooks.home,
+            appDataDir,
+          )
+          if (logFile) commands.setResolvedLogPath(taskId, logFile)
+        }
+        if (!logFile) {
+          return {
+            output: '',
+            startOffset: 0,
+            endOffset: 0,
+            totalBytes: 0,
+            hasEarlier: false,
+            logPath: null,
+          }
+        }
+        return await readFileLogSlice(logFile, options, hooks.home)
+      }
+      this.taskOutput = async (sessionId, taskId) => {
+        const slice = await this.taskLog!(sessionId, taskId, { maxBytes: AGY_TASK_OUTPUT_BYTES })
+        return { output: slice.output, truncated: slice.hasEarlier }
       }
     }
   }
