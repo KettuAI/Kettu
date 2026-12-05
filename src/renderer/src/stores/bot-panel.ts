@@ -10,8 +10,8 @@ const VIEWS: readonly BotPanelView[] = ['tasks', 'memory', 'space']
 /** Default Bot panel width in px when no custom width is stored. */
 export const DEFAULT_BOT_PANEL_WIDTH = 352
 
-/** Minimum Bot panel width in px while the viewport has room for both chat and panel. */
-export const MIN_BOT_PANEL_WIDTH = 280
+/** 视口同时容纳聊天区与右侧栏时，Bot 面板的最小宽度（px）。 */
+export const MIN_BOT_PANEL_WIDTH = 320
 
 /** Minimum width in px reserved for the Bot chat sheet beside the panel. */
 export const MIN_BOT_CHAT_WIDTH = 360

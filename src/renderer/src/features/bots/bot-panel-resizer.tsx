@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -63,9 +64,15 @@ function syncSeparatorAria(handle: HTMLDivElement, available: number, currentWid
  */
 export function ResizableBotPanel({
   containerRef,
+  panelRef,
+  onResizeStart,
   children,
 }: {
   containerRef: RefObject<HTMLDivElement | null>
+  /** 可选同步面板列 DOM 节点，供滑移动效读取宽度与实时位移。 */
+  panelRef?: RefObject<HTMLDivElement | null>
+  /** 用户按下分隔条准备拖拽时触发，用于立即取消进行中的滑移动效。 */
+  onResizeStart?: () => void
   children: ReactNode
 }) {
   const { t } = useTranslation('bots')
@@ -74,6 +81,13 @@ export function ResizableBotPanel({
   const handleRef = useRef<HTMLDivElement>(null)
   const colRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const setColElement = useCallback(
+    (node: HTMLDivElement | null) => {
+      colRef.current = node
+      if (panelRef) panelRef.current = node
+    },
+    [panelRef],
+  )
 
   useEffect(() => {
     return () => {
@@ -90,6 +104,7 @@ export function ResizableBotPanel({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
+    onResizeStart?.()
     dragCleanupRef.current?.()
     const container = containerRef.current
     const col = colRef.current
@@ -203,7 +218,7 @@ export function ResizableBotPanel({
         onKeyDown={onKeyDown}
       />
       <div
-        ref={colRef}
+        ref={setColElement}
         className="kbp-col"
         style={{ '--kbp-w': `${preferredWidth}px` } as CSSProperties}
       >

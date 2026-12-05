@@ -256,20 +256,20 @@ describe('bot panel width bounds, dragging, keyboard steps and persistence', () 
     vi.stubGlobal('localStorage', memoryStorage())
     const store = await import('@renderer/stores/bot-panel')
 
-    expect(store.botPanelWidthBounds(1200)).toEqual({ min: 280, max: 840 })
+    expect(store.botPanelWidthBounds(1200)).toEqual({ min: 320, max: 840 })
     expect(store.clampBotPanelWidth(352, 1200)).toBe(352)
-    expect(store.clampBotPanelWidth(120, 1200)).toBe(280)
+    expect(store.clampBotPanelWidth(120, 1200)).toBe(320)
     expect(store.clampBotPanelWidth(1100, 1200)).toBe(840)
 
-    // Medium viewport (800px): reserves at least MIN_BOT_CHAT_WIDTH (360px) for chat.
-    expect(store.botPanelWidthBounds(800)).toEqual({ min: 280, max: 440 })
+    // 中等视口（800px）：至少为聊天区预留 MIN_BOT_CHAT_WIDTH（360px）。
+    expect(store.botPanelWidthBounds(800)).toEqual({ min: 320, max: 440 })
     expect(store.clampBotPanelWidth(600, 800)).toBe(440)
 
-    // Tight desktop viewport (600px): keeps the panel at its 280px floor instead of crushing it.
-    expect(store.botPanelWidthBounds(600)).toEqual({ min: 280, max: 280 })
-    expect(store.clampBotPanelWidth(352, 600)).toBe(280)
+    // 偏窄桌面视口（640px）：维持 320px 最小宽度底线，避免挤爆面板头部。
+    expect(store.botPanelWidthBounds(640)).toEqual({ min: 320, max: 320 })
+    expect(store.clampBotPanelWidth(352, 640)).toBe(320)
 
-    // Extremely tight viewport (500px): never exceeds half the available room.
+    // 极窄视口（500px）：不超过可用宽度的一半。
     expect(store.botPanelWidthBounds(500)).toEqual({ min: 250, max: 250 })
     expect(store.clampBotPanelWidth(352, 500)).toBe(250)
 
@@ -286,15 +286,15 @@ describe('bot panel width bounds, dragging, keyboard steps and persistence', () 
 
     // Dragging left (negative deltaX) widens the right-side panel; dragging right narrows it.
     expect(store.dragBotPanelWidth(352, 1200, -100)).toBe(452)
-    expect(store.dragBotPanelWidth(352, 1200, 50)).toBe(302)
-    expect(store.dragBotPanelWidth(352, 1200, 500)).toBe(280)
+    expect(store.dragBotPanelWidth(352, 1200, 20)).toBe(332)
+    expect(store.dragBotPanelWidth(352, 1200, 500)).toBe(320)
     expect(store.dragBotPanelWidth(352, 1200, -900)).toBe(840)
 
     // Keyboard: ArrowLeft widens, ArrowRight narrows, Shift multiplies by 4, Home/End jump to bounds.
     expect(store.stepBotPanelWidth(352, 1200, 'ArrowLeft', false)).toBe(384)
     expect(store.stepBotPanelWidth(352, 1200, 'ArrowLeft', true)).toBe(480)
     expect(store.stepBotPanelWidth(352, 1200, 'ArrowRight', false)).toBe(320)
-    expect(store.stepBotPanelWidth(352, 1200, 'Home', false)).toBe(280)
+    expect(store.stepBotPanelWidth(352, 1200, 'Home', false)).toBe(320)
     expect(store.stepBotPanelWidth(352, 1200, 'End', false)).toBe(840)
     expect(store.stepBotPanelWidth(352, 1200, 'Enter', false)).toBeUndefined()
   })
@@ -329,6 +329,15 @@ describe('bot panel width bounds, dragging, keyboard steps and persistence', () 
       closed: { 'bot-closed': true },
       view: { 'bot-1': 'memory' },
     })
+
+    // 历史保存的过窄宽度（如 280px）在读取时自动钳位至新的最小宽度 320px。
+    vi.resetModules()
+    vi.stubGlobal(
+      'localStorage',
+      memoryStorage({ 'bot-panel': JSON.stringify({ closed: {}, view: {}, width: 280 }) }),
+    )
+    const clamped = await import('@renderer/stores/bot-panel')
+    expect(clamped.useBotPanelStore.getState().width).toBe(320)
 
     // Corrupt or legacy payloads fall back safely to the default width.
     for (const bad of [null, 'wide', -50, 0, Number.NaN]) {
@@ -518,9 +527,9 @@ describe('ResizableBotPanel DOM interaction', () => {
       await act(async () => {
         h.separator.dispatchEvent({ type: 'keydown', key: 'Home', shiftKey: false })
       })
-      expect(h.store.useBotPanelStore.getState().width).toBe(280)
+      expect(h.store.useBotPanelStore.getState().width).toBe(320)
 
-      h.setGeometry({ containerWidth: 1208, gap: 8, colWidth: 280 })
+      h.setGeometry({ containerWidth: 1208, gap: 8, colWidth: 320 })
       await act(async () => {
         h.separator.dispatchEvent({ type: 'keydown', key: 'End', shiftKey: false })
       })

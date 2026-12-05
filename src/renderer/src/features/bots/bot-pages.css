@@ -1586,6 +1586,122 @@
 }
 
 /* ---------- Bot panel: Tasks, Memory and Space beside a Bot's chats ---------- */
+.kbw-chat-slot {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+.kbw-chat-sheet {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+}
+/* 透传非继承的滑移尺寸变量，与 .kettu-pane-area 保持一致的零重排合成层动效。 */
+.kbw-page > * {
+  --kp-glide-w: inherit;
+  --kp-glide-open-x: inherit;
+  --kp-glide-from-x: inherit;
+}
+.kbw-page[data-glide][data-glide-ready] {
+  overflow: clip !important;
+}
+.kbw-page[data-glide='open'][data-glide-ready='split'] > .kbw-chat-slot {
+  position: relative;
+  z-index: 1;
+}
+.kbw-page[data-glide='open'][data-glide-ready='split'] > .kbw-chat-slot > .kbw-chat-sheet {
+  position: relative;
+  z-index: 1;
+}
+.kbw-page[data-glide='open'][data-glide-ready='split'] .kp-glide-wing {
+  animation: kp-glide-open-wing 420ms var(--ease) both;
+}
+.kbw-page[data-glide='open'][data-glide-ready='split'] > .kbp-col {
+  position: relative;
+  z-index: 2;
+  will-change: transform;
+  animation: kp-glide-open-panel 420ms var(--ease) both;
+}
+.kbw-page[data-glide='open'][data-glide-ready='split'] > .kbp-col > .kp-pane {
+  transition: none;
+  will-change: opacity;
+  animation: kp-glide-open-fade 260ms ease both;
+}
+.kbw-page[data-glide='close'][data-glide-ready='split'] > .kbw-chat-slot {
+  flex: 1 1 0% !important;
+  will-change: clip-path;
+  animation: kp-glide-close-content 420ms var(--ease) both;
+}
+.kbw-page[data-glide='close'][data-glide-ready='split'] > .kbp-resizer {
+  position: absolute;
+  inset: 0 var(--kp-glide-w, 0px) 0 auto;
+  opacity: 0;
+  pointer-events: none;
+}
+.kbw-page[data-glide='close'][data-glide-ready='split'] > .kbp-col {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 2;
+  flex: none !important;
+  width: var(--kp-glide-w, 0px) !important;
+  pointer-events: none;
+  will-change: transform;
+  animation: kp-glide-close-panel 420ms var(--ease) both;
+}
+.kbw-page[data-glide='close'][data-glide-ready='split'] > .kbp-col > .kp-pane {
+  transition: none;
+  will-change: opacity;
+  animation: kp-glide-close-fade 200ms ease both;
+}
+.kbw-page[data-glide='open'][data-glide-ready='overlay'] > .kbp-col--overlay > .kp-pane {
+  transition: none;
+  will-change: transform, opacity;
+  animation:
+    kp-glide-overlay-in 260ms var(--ease) both,
+    kp-glide-open-fade 220ms ease both;
+}
+.kbw-page[data-glide='close'][data-glide-ready='overlay'] > .kbp-col--overlay {
+  pointer-events: none;
+}
+.kbw-page[data-glide='close'][data-glide-ready='overlay'] > .kbp-col--overlay > .kp-pane {
+  transition: none;
+  will-change: transform, opacity;
+  animation:
+    kp-glide-overlay-out 260ms var(--ease) both,
+    kp-glide-close-fade 200ms ease both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kbw-page[data-glide],
+  .kbw-page[data-glide] > .kbw-chat-slot,
+  .kbw-page[data-glide] > .kbp-col,
+  .kbw-page[data-glide] > .kbp-col > .kp-pane,
+  .kbw-page[data-glide] .kp-glide-wing {
+    animation: none !important;
+    transition: none !important;
+    clip-path: none !important;
+    transform: none !important;
+  }
+  .kbw-page[data-glide] .kp-glide-wing-clip {
+    display: none !important;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(
+    .kbw-page[data-glide],
+    .kbw-page[data-glide] > .kbw-chat-slot,
+    .kbw-page[data-glide] > .kbp-col,
+    .kbw-page[data-glide] > .kbp-col > .kp-pane,
+    .kbw-page[data-glide] .kp-glide-wing
+  ) {
+  animation: none !important;
+  transition: none !important;
+  clip-path: none !important;
+  transform: none !important;
+}
+:root[data-reduce-motion='always'] .kbw-page[data-glide] .kp-glide-wing-clip {
+  display: none !important;
+}
 .kbw-page[data-resizing] {
   cursor: col-resize;
   user-select: none;
@@ -1621,7 +1737,7 @@
   transition: none;
 }
 .kbp-col {
-  --kbp-min: min(280px, calc((100% - var(--sheet-gap, 8px)) / 2));
+  --kbp-min: min(320px, calc((100% - var(--sheet-gap, 8px)) / 2));
   display: flex;
   flex: none;
   width: clamp(
@@ -1643,13 +1759,36 @@
   box-shadow: var(--elevation-popover);
 }
 .kbp-head {
-  padding: 0 8px 0 12px;
+  padding: 0 10px 0 12px;
 }
 .kbp-head .kp-head__main {
   height: 100%;
   gap: 2px;
+  overflow: hidden;
+}
+/* 对齐会话侧边栏收起按钮的尺寸、图标字号与透明激活态，消除割裂的灰底方块。 */
+.kbp-head .kp-head__toggle {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--pane-tab-icon);
+}
+.kbp-head .kp-head__toggle > svg {
+  width: 18px;
+  height: 18px;
+}
+.kbp-head .kp-head__toggle[aria-pressed='true'] {
+  background: transparent;
+  color: var(--pane-tab-ink-active);
+}
+.kbp-head .kp-head__toggle:hover,
+.kbp-head .kp-head__toggle[aria-pressed='true']:hover {
+  background: var(--pane-tab-tool-hover);
+  color: var(--pane-tab-ink-active);
 }
 .kbp-title {
+  flex: none;
   padding-left: 6px;
   margin-right: 4px;
   font-size: 13.5px;
@@ -1658,10 +1797,13 @@
   white-space: nowrap;
 }
 .kbp-sub {
+  min-width: 0;
   margin-left: 4px;
+  overflow: hidden;
   font-size: 12px;
   color: var(--text-tertiary);
   white-space: nowrap;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 .kbp-filt {
@@ -1684,6 +1826,9 @@
 .kbp-filt[data-on] {
   background: var(--bg-subtle);
   color: var(--text-primary);
+}
+.kbp-filt > svg {
+  flex: none;
 }
 .kbp-filt > span {
   min-width: 0;

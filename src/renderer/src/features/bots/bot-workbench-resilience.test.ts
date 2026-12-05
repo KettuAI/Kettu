@@ -149,6 +149,7 @@ vi.mock('@renderer/stores/agents', () => ({
 }))
 
 vi.mock('@renderer/stores/settings', () => ({
+  prefersReducedMotion: () => false,
   useSettingsStore: (selector: (s: { settings: { general: { sendKey: string } } }) => unknown) =>
     selector({ settings: { general: { sendKey: 'enter' } } }),
 }))

@@ -123,4 +123,16 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(pagesCss).toContain('.kbw-bar-sep:last-child')
     expect(pagesCss).toContain('.kettu-composer .kbw-model-btn')
   })
+
+  it('aligns Bot panel toggle icon, button styling, header truncation, and glide motion with session side panel', () => {
+    expect(panel).toContain('SidebarRightIcon')
+    expect(panel).not.toContain('SidebarRight01Icon')
+    expect(pagesCss).toContain(".kbp-head .kp-head__toggle[aria-pressed='true']")
+    expect(pagesCss).toContain('text-overflow: ellipsis;')
+    expect(workbench).toContain('data-glide={glide ?? undefined}')
+    expect(workbench).toContain('kp-glide-wing-clip')
+    expect(pagesCss).toContain('animation: kp-glide-open-panel 420ms var(--ease) both;')
+    expect(pagesCss).toContain('animation: kp-glide-close-panel 420ms var(--ease) both;')
+    expect(pagesCss).toContain('animation: kp-glide-close-content 420ms var(--ease) both;')
+  })
 })
