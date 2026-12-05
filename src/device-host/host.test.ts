@@ -1023,7 +1023,7 @@ describe('who uses a device in a turn', () => {
   const home: DeviceInput = { type: 'button', button: 'home' }
   const scroll: DeviceInput = { type: 'scroll', x: 0.5, y: 0.5, dx: 0, dy: 40 }
 
-  it('holds the user back from the first call to the end of the turn, scrolling aside', async () => {
+  it('holds all user input including scroll from the first call to the end of the turn', async () => {
     const { host, input, latest, driver } = await opened()
     await input(home)
     expect(driver.sent).toEqual([home])
@@ -1036,16 +1036,18 @@ describe('who uses a device in a turn', () => {
     })
     await input(home)
     await input(scroll)
-    expect(driver.sent).toEqual([home, scroll])
+    expect(driver.sent).toEqual([home])
 
     host.tell({ type: 'device-host:turn-ended', sessionId: 's2' })
     await input(home)
-    expect(driver.sent).toEqual([home, scroll])
+    await input(scroll)
+    expect(driver.sent).toEqual([home])
 
     host.tell({ type: 'device-host:turn-ended', sessionId: 's1' })
     expect(latest()?.operator).toBeNull()
     await input(home)
-    expect(driver.sent).toEqual([home, scroll, home])
+    await input(scroll)
+    expect(driver.sent).toEqual([home, home, scroll])
   })
 
   it('gives the device to the user only on Take over, until they hand it back', async () => {

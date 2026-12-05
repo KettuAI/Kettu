@@ -394,6 +394,7 @@ const {
   COVER_UNCOVER_TIMEOUT_MS,
   THAW_FRAME_TIMEOUT_MS,
   THAW_PAINT_TIMEOUT_MS,
+  isHeldMouse,
   isUserActivationInput,
   pageKey,
 } = await import('./views')
@@ -1213,6 +1214,132 @@ describe('Browser takeover cleanup when closing tabs or the browser panel (#2927
     expect(preventDefault).toHaveBeenCalled()
     expect(overlayDismissCalls).toHaveLength(1)
     expect(overlaySentEvents).toEqual([])
+  })
+
+  it('blocks user scroll, hover, and clicks while agent controls the tab, but allows agent injection and user takeover', async () => {
+    const { views, tools } = makeToolsHarness()
+    await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:3000/lock' })
+    const view = createdViews.at(-1)!
+    overlaySentEvents.length = 0
+
+    // 确认所有鼠标事件类型在 Agent 接管态下均会被判定为需拦截。
+    for (const mouseType of [
+      'mouseDown',
+      'mouseUp',
+      'mouseWheel',
+      'mouseMove',
+      'mouseEnter',
+      'mouseLeave',
+      'contextMenu',
+    ]) {
+      expect(isHeldMouse(mouseType)).toBe(true)
+    }
+
+    // 1. 用户滚轮事件必须被拦截，且在节流窗口内仅向遮罩发送一次抖动提示。
+    let now = 10_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const preventWheel1 = vi.fn()
+      view.webContents.emit(
+        'before-mouse-event',
+        { preventDefault: preventWheel1 },
+        { type: 'mouseWheel', x: 120, y: 240 },
+      )
+      const preventWheel2 = vi.fn()
+      view.webContents.emit(
+        'before-mouse-event',
+        { preventDefault: preventWheel2 },
+        { type: 'mouseWheel', x: 120, y: 240 },
+      )
+      expect(preventWheel1).toHaveBeenCalledTimes(1)
+      expect(preventWheel2).toHaveBeenCalledTimes(1)
+      expect(overlaySentEvents).toEqual([{ type: 'held', at: null }])
+
+      // 超过节流间隔后再次滚动才会再次提示胶囊抖动。
+      now += 800
+      const preventWheel3 = vi.fn()
+      view.webContents.emit(
+        'before-mouse-event',
+        { preventDefault: preventWheel3 },
+        { type: 'mouseWheel', x: 120, y: 240 },
+      )
+      expect(preventWheel3).toHaveBeenCalledTimes(1)
+      expect(overlaySentEvents).toEqual([
+        { type: 'held', at: null },
+        { type: 'held', at: null },
+      ])
+    } finally {
+      nowSpy.mockRestore()
+    }
+
+    // 2. 用户鼠标移动/悬停被静默拦截，不会误触提示也不会触发网页 hover。
+    overlaySentEvents.length = 0
+    const preventMove = vi.fn()
+    view.webContents.emit(
+      'before-mouse-event',
+      { preventDefault: preventMove },
+      { type: 'mouseMove', x: 80, y: 90 },
+    )
+    expect(preventMove).toHaveBeenCalledTimes(1)
+    expect(overlaySentEvents).toEqual([])
+
+    // 3. 左键点击弹出带坐标提示，右键/中键点击仅抖动胶囊。
+    const preventLeft = vi.fn()
+    view.webContents.emit(
+      'before-mouse-event',
+      { preventDefault: preventLeft },
+      { type: 'mouseDown', button: 'left', x: 50, y: 60 },
+    )
+    const preventRight = vi.fn()
+    view.webContents.emit(
+      'before-mouse-event',
+      { preventDefault: preventRight },
+      { type: 'mouseDown', button: 'right', x: 50, y: 60 },
+    )
+    expect(preventLeft).toHaveBeenCalledTimes(1)
+    expect(preventRight).toHaveBeenCalledTimes(1)
+    expect(overlaySentEvents).toEqual([
+      { type: 'held', at: { x: 50, y: 60 } },
+      { type: 'held', at: null },
+    ])
+
+    // 4. 工具栏控制（如停止加载/刷新/导航）在 Agent 接管态下同样被拦截。
+    overlaySentEvents.length = 0
+    expect(views.paneControl('s1')).toBe(false)
+    expect(overlaySentEvents).toEqual([{ type: 'held', at: null }])
+
+    // 5. Agent 自身通过 CDP 注入滚动时（isInjecting 为 true），事件必须放行。
+    const preventAgentWheel = vi.fn()
+    let sawAgentWheel = false
+    const origSend = view.webContents.debugger.commandHandler
+    view.webContents.debugger.commandHandler = async (method, params) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseWheel') {
+        sawAgentWheel = true
+        view.webContents.emit(
+          'before-mouse-event',
+          { preventDefault: preventAgentWheel },
+          { type: 'mouseWheel', x: 100, y: 100 },
+        )
+      }
+      return origSend ? origSend(method, params) : {}
+    }
+    try {
+      await tools.call(2, 's1', 'browser_scroll', { direction: 'down', amount: 1 })
+    } finally {
+      view.webContents.debugger.commandHandler = origSend
+    }
+    expect(sawAgentWheel).toBe(true)
+    expect(preventAgentWheel).not.toHaveBeenCalled()
+
+    // 6. 用户点击接管（Take over）后，滚轮与点击恢复放行。
+    tools.takeOver('s1')
+    const preventAfterTakeOver = vi.fn()
+    view.webContents.emit(
+      'before-mouse-event',
+      { preventDefault: preventAfterTakeOver },
+      { type: 'mouseWheel', x: 120, y: 240 },
+    )
+    expect(preventAfterTakeOver).not.toHaveBeenCalled()
   })
 })
 

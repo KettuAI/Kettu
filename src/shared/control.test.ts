@@ -221,13 +221,6 @@ describe('parseOverlayRequest', () => {
       type: 'answer',
       outcome: 'skipped',
     })
-    expect(parseOverlayRequest({ type: 'wheel', x: 10, y: 20, deltaX: 0, deltaY: -120 })).toEqual({
-      type: 'wheel',
-      x: 10,
-      y: 20,
-      deltaX: 0,
-      deltaY: -120,
-    })
     expect(parseOverlayRequest({ type: 'pill', width: 320, height: 60, extra: 1 })).toEqual({
       type: 'pill',
       width: 320,
@@ -248,6 +241,7 @@ describe('parseOverlayRequest', () => {
       'take-over',
       { type: 'navigate', url: 'https://example.com' },
       { type: 'answer', outcome: 'ended' },
+      { type: 'wheel', x: 10, y: 20, deltaX: 0, deltaY: -120 },
       { type: 'wheel', x: 'a', y: 1, deltaX: 0, deltaY: 0 },
       { type: 'wheel', x: 1, y: 1, deltaX: Infinity, deltaY: 0 },
       { type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 1e9 },
