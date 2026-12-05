@@ -3462,6 +3462,55 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     agy.connection.close()
   })
 
+  it('keeps interleaved thought chunks from splitting the reply or flushing the trailing suggestion marker', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('summarize'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+
+    for (const part of [
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Planning ' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Answer part 1' } },
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'more details.' } },
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: ' part 2.\n<!--ket' },
+      },
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' final check.' } },
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'tu-next: Check tests-->' },
+      },
+    ]) {
+      await agy.notify(part)
+      for (const md of agentMarkdowns(base)) {
+        expect(md).not.toContain('<!--')
+        expect(md).not.toContain('kettu-next')
+      }
+    }
+
+    agy.end()
+    const result = await turn
+    expect(
+      base
+        .entries()
+        .map((entry) =>
+          entry.kind === 'thought' || entry.kind === 'agent'
+            ? [entry.kind, entry.markdown]
+            : [entry.kind, entry.id],
+        ),
+    ).toEqual([
+      ['thought', 'Planning more details. final check.'],
+      ['agent', 'Answer part 1 part 2.'],
+    ])
+    expect(result.markerSuggestion).toEqual({ text: 'Check tests', status: 'hit' })
+    agy.connection.close()
+  })
+
   it('flushes non-marker held text and discards partial markers without suggestions on cancel or error', async () => {
     const agy = markerAgy()
     await agy.connection.initialize('1.0.0')

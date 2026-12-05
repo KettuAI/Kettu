@@ -17401,6 +17401,7 @@ export class SessionManager {
       }
     }
     live.scope.thoughts.clear()
+    live.scope.thoughtStarts.clear()
     if (patches.length > 0) this.emit(live, patches)
   }
 
@@ -17946,6 +17947,7 @@ export class SessionManager {
       }
     }
     live.scope.thoughts.clear()
+    live.scope.thoughtStarts.clear()
     if (patches.length > 0) this.emit(live, patches)
   }
 

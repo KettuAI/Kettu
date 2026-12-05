@@ -34,6 +34,7 @@ import {
 } from '../replayed-content'
 import {
   addEntry,
+  closeThoughts,
   commandDescription,
   firstUserMessage,
   lastEntry,
@@ -284,6 +285,43 @@ class Output implements MapperOutput {
   effects: MapperEffect[] = []
 }
 
+/**
+ * Finds an active entry of `kind` within the current uninterrupted message run (consecutive
+ * `agent` / `thought` entries at the tail of the thread, stopping at any tool call, user message,
+ * notice, or already-finalized agent reply). Handles adapters such as `agy acp` that omit
+ * `messageId` and occasionally interleave late thought tail chunks with early reply chunks.
+ */
+function findContiguousMessageEntry(
+  ctx: MapperContext,
+  kind: 'agent' | 'thought',
+): Extract<ThreadEntry, { kind: 'agent' | 'thought' }> | null {
+  let matched: Extract<ThreadEntry, { kind: 'agent' | 'thought' }> | null = null
+  let hasStreaming = false
+  for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+    const id = ctx.thread.order[i]
+    const entry = id !== undefined ? ctx.thread.byId[id] : undefined
+    if (!entry) continue
+    if (entry.kind !== 'agent' && entry.kind !== 'thought') break
+    if (!ctx.replaying && entry.kind === 'agent' && !entry.streaming) break
+    if (
+      !ctx.replaying &&
+      entry.kind === 'thought' &&
+      !entry.streaming &&
+      !ctx.scope.thoughtStarts.has(entry.id)
+    ) {
+      break
+    }
+
+    if (entry.streaming) hasStreaming = true
+    if (entry.kind === kind && matched === null) {
+      matched = entry
+    }
+  }
+  if (!matched) return null
+  if (ctx.replaying) return matched
+  return matched.streaming || hasStreaming ? matched : null
+}
+
 function mapMessageChunk(
   ctx: MapperContext,
   out: Output,
@@ -291,11 +329,9 @@ function mapMessageChunk(
   chunk: acp.ContentChunk,
 ): void {
   const byId = messageEntryId(ctx, kind, chunk.messageId)
-  const last = lastEntry(ctx.thread)
-  // During a live turn, do not append to an already-finalized entry (e.g. after pausing to wait
-  // for background tasks); start a new streaming entry for the resumed reply instead.
-  const targetId =
-    byId ?? (last?.kind === kind && (ctx.replaying || last.streaming) ? last.id : null)
+  // During a live turn, never append across tool/user boundaries or to an already-finalized reply
+  // (e.g. after pausing to wait for background tasks); merge only within the active message run.
+  const targetId = byId ?? findContiguousMessageEntry(ctx, kind)?.id ?? null
   const existing = targetId ? ctx.thread.byId[targetId] : undefined
   const isText = chunk.content.type === 'text'
   const text = chunk.content.type === 'text' ? chunk.content.text : ''
@@ -304,6 +340,20 @@ function mapMessageChunk(
     if (isText) {
       if (text !== '') {
         out.patches.push({ op: 'entry.appendText', id: existing.id, text })
+        if (existing.kind === 'agent' && ctx.scope.thoughts.size > 0) {
+          closeThoughts(ctx, out)
+        } else if (existing.kind === 'thought' && !ctx.replaying && !existing.streaming) {
+          const startedAt = ctx.scope.thoughtStarts.get(existing.id)
+          if (startedAt !== undefined) {
+            out.patches.push({
+              op: 'entry.update',
+              id: existing.id,
+              changes: {
+                durationMs: Math.max(existing.durationMs ?? 0, ctx.now - startedAt),
+              },
+            })
+          }
+        }
       }
     } else if (existing.kind === 'agent') {
       out.patches.push({
@@ -320,6 +370,10 @@ function mapMessageChunk(
     }
     return
   }
+
+  // Drop leading whitespace-only text chunks (e.g. bare "\n" between agy tool steps) so they do
+  // not materialize blank bubbles or prematurely close an active thought block.
+  if (isText && text.trim() === '') return
 
   const id = targetId ?? ctx.nextId()
   const streaming = !ctx.replaying
@@ -342,7 +396,10 @@ function mapMessageChunk(
       return
     }
     addEntry(ctx, out, { kind: 'thought', id, markdown: text, streaming })
-    if (streaming) ctx.scope.thoughts.set(id, ctx.now)
+    if (streaming) {
+      ctx.scope.thoughts.set(id, ctx.now)
+      ctx.scope.thoughtStarts.set(id, ctx.now)
+    }
   }
 }
 
