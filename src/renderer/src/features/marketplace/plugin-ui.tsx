@@ -6,6 +6,7 @@ import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
+  ArrowRight01Icon,
   Delete02Icon,
   InformationCircleIcon,
   MoreHorizontalIcon,
@@ -292,29 +293,46 @@ export function PluginControls({
   )
 }
 
-/** "In this plugin": one row for each item the package holds. */
-export function PluginItemsSection({ rows }: { rows: PluginItemRow[] }) {
+/** "In this plugin": one row for each item the package holds, clickable when installed. */
+export function PluginItemsSection({
+  rows,
+  resolveOpen,
+}: {
+  rows: PluginItemRow[]
+  resolveOpen?: (row: PluginItemRow) => (() => void) | null
+}) {
   const { t } = useTranslation('marketplace')
   if (rows.length === 0) return null
   return (
     <section>
       <h3>{t('plugin.item.heading')}</h3>
       <div className="k-mkt-list">
-        {rows.map((row, i) => (
-          <Line
-            key={`${row.kind}:${row.title}:${i}`}
-            icon={ITEM_ICON[row.kind]}
-            title={row.title}
-            tag={<span className="k-plug-kind">{t(`plugin.item.${row.kind}`)}</span>}
-            note={
-              row.runs
-                ? 'url' in row.runs
-                  ? t('plugin.holds.connectsTo', { host: row.runs.url })
-                  : t('plugin.holds.runs', { command: row.runs.command })
-                : row.line
-            }
-          />
-        ))}
+        {rows.map((row, i) => {
+          const open = resolveOpen?.(row) ?? null
+          return (
+            <Line
+              key={`${row.kind}:${row.title}:${i}`}
+              icon={ITEM_ICON[row.kind]}
+              title={row.title}
+              tag={<span className="k-plug-kind">{t(`plugin.item.${row.kind}`)}</span>}
+              note={
+                row.runs
+                  ? 'url' in row.runs
+                    ? t('plugin.holds.connectsTo', { host: row.runs.url })
+                    : t('plugin.holds.runs', { command: row.runs.command })
+                  : row.line
+              }
+              end={
+                open ? (
+                  <button type="button" className="k-plug-go" onClick={open}>
+                    <span>{t('plugin.item.open')}</span>
+                    <Icon icon={ArrowRight01Icon} size={12} />
+                  </button>
+                ) : undefined
+              }
+            />
+          )
+        })}
       </div>
     </section>
   )

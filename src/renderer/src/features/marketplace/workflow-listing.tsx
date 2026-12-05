@@ -8,6 +8,7 @@ import {
   ArrowRight01Icon,
   CommandLineIcon,
   ComputerIcon,
+  Copy01Icon,
   Delete02Icon,
   Flag02Icon,
   MoreHorizontalIcon,
@@ -17,6 +18,7 @@ import {
   SparklesIcon,
   Tick02Icon,
   UndoIcon,
+  Upload04Icon,
   UserCheck01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -37,19 +39,21 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { IconAction } from '@renderer/features/settings/controls'
+import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
 import { splitName } from '@renderer/features/session/composer/levels'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { optionsOn, picksOf, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
+  openMarketplace,
   openSession,
   openSettings,
   openWorkflowEditor,
@@ -57,8 +61,10 @@ import {
 } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { useChoosableAgents } from './hooks'
-import { homeShort } from './model'
+import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
+import { PublishFolderDialog } from './publish-dialogs'
+import type { FolderChoice } from './published-hooks'
 import { ReportDialog } from './report-dialog'
 import { KettuMark, KindTag } from './rows'
 import {
@@ -82,7 +88,13 @@ import {
   workflowTools,
   waitsForYou,
 } from './workflow-model'
-import { retryWorkflows, useWorkflowStanding, useWorkflows } from './workflow-actions'
+import {
+  duplicateWorkflow,
+  retryWorkflows,
+  setWorkflowEnabled,
+  useWorkflowStanding,
+  useWorkflows,
+} from './workflow-actions'
 import { FlowChart } from './workflow-flow'
 import { WorkflowByline, WorkflowRow, WorkflowStateBadge, WorkflowUpdateButton } from './workflows'
 import { workflowSubject } from './tile-art'
@@ -106,6 +118,8 @@ export function WorkflowListing({
   const { entries, loaded, error } = useWorkflows()
   const entry = entries.find((e) => e.id === id) ?? null
   const locale = i18n.language
+  const [duplicating, setDuplicating] = useState(false)
+  const [toggling, setToggling] = useState(false)
 
   if (!entry) {
     return (
@@ -176,7 +190,26 @@ export function WorkflowListing({
         </span>
         <span className="k-mkt-head__act">
           <HeadUpdate entry={entry} name={name} tab={tab} />
-          {entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin' && (
+          {entry.source === LEGACY_OFFICIAL ||
+          entry.origin?.kind === 'community' ||
+          entry.origin?.kind === 'github' ||
+          entry.origin?.kind === 'plugin' ? (
+            <Button
+              size="md"
+              variant="secondary"
+              loading={duplicating}
+              icon={<Icon icon={Copy01Icon} size={14} />}
+              onClick={() => {
+                if (duplicating) return
+                setDuplicating(true)
+                void duplicateWorkflow(scope, entry, openWorkflowEditor).finally(() =>
+                  setDuplicating(false),
+                )
+              }}
+            >
+              {t('workflow.duplicateAndEdit')}
+            </Button>
+          ) : (
             <Button
               size="md"
               variant="secondary"
@@ -186,6 +219,15 @@ export function WorkflowListing({
               {t('workflow.editButton')}
             </Button>
           )}
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={entry.enabled !== false}
+            disabled={toggling}
+            onChange={(next) => {
+              setToggling(true)
+              void setWorkflowEnabled(scope, entry.id, next).finally(() => setToggling(false))
+            }}
+          />
           {state === 'ready' ? (
             <span className="k-mkt-head__on">
               <Icon icon={Tick02Icon} size={14} />
@@ -259,10 +301,12 @@ function WorkflowMenu({
   const scope = useHostScope()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   // An older host's own workflows are neither removed nor updated.
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
   if (entry.origin?.kind === 'plugin') return <FromPluginOrigin origin={entry.origin} />
+  const canPublish = !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
   const check = async () => {
     setChecking(true)
     try {
@@ -292,11 +336,21 @@ function WorkflowMenu({
                 },
               ]
             : []),
+          ...(canPublish
+            ? [
+                {
+                  label: t('v2.publishHere'),
+                  icon: Upload04Icon,
+                  onSelect: () =>
+                    setPublishChoice({ path: parentPath(entry.file!), draftId: null }),
+                },
+              ]
+            : []),
           {
             label: t('workflow.remove.menu'),
             icon: Delete02Icon,
             danger: true,
-            divider: entry.origin?.kind === 'github',
+            divider: entry.origin?.kind === 'github' || canPublish,
             onSelect: () => setRemoving(true),
           },
         ]}
@@ -320,6 +374,7 @@ function WorkflowMenu({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
+      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </>
   )
 }
@@ -1074,43 +1129,126 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   )
 }
 
-/** What the workflow lets agents do: work in the task's folder, use tools, wait for you. */
+/** What the workflow lets agents do: work in the task's folder, use tools (with inline install for missing ones), wait for you. */
 function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { useSettingsStore, useMarketplaceStore } = scope
+  const keptMcp = useSettingsStore((s) => s.settings.marketplace.mcp)
+  const keptSkills = useSettingsStore((s) => s.settings.marketplace.skills)
+  const catalog = useMarketplaceStore((s) => s.catalog)
+  const skillsData = useMarketplaceStore((s) => s.skills)
   const locale = i18n.language
   const names = (steps: WorkflowStep[]) =>
     steps.map((s) => stepName(workflow, s.id, locale)).join(', ')
   const agents = workflow.steps.filter((s) => s.by === 'agent')
   const wait = workflow.steps.filter(waitsForYou)
   const { mcp, skills } = workflowTools(workflow)
-  const items: { icon: typeof CommandLineIcon; label: string; detail: string }[] = []
-  if (agents.length > 0) {
-    items.push({ icon: CommandLineIcon, label: t('workflow.needs.work'), detail: names(agents) })
+
+  const installedMcpNames = new Set(keptMcp.map((s) => s.name.toLowerCase()))
+  const installedSkillNames = new Set([
+    ...keptSkills.map((s) => s.name.toLowerCase()),
+    ...(skillsData?.builtIn ?? []).map((s) => s.name.toLowerCase()),
+  ])
+
+  const openMissingMcp = (name: string) => {
+    const match = catalogServers(catalog).find(
+      (srv) =>
+        srv.id.toLowerCase() === name.toLowerCase() ||
+        srv.title.toLowerCase() === name.toLowerCase(),
+    )
+    if (match) {
+      openMarketplace({ item: itemKey({ kind: 'mcp', id: match.id }), tab: 'mcp' })
+    } else {
+      useMarketplaceStore.setState({ query: name })
+      openMarketplace({ tab: 'mcp' })
+    }
   }
-  if (mcp.length > 0 || skills.length > 0) {
-    items.push({
-      icon: PlugSocketIcon,
-      label: t('workflow.needs.tools'),
-      detail: [...mcp, ...skills].join(', '),
-    })
+
+  const openMissingSkill = (name: string) => {
+    const match = (skillsData?.catalog ?? []).find(
+      (sk) => sk.name.toLowerCase() === name.toLowerCase() || sk.id.toLowerCase() === name.toLowerCase(),
+    )
+    if (match) {
+      openMarketplace({ item: itemKey({ kind: 'skill', id: match.id }), tab: 'skills' })
+    } else {
+      useMarketplaceStore.setState({ query: name })
+      openMarketplace({ tab: 'skills' })
+    }
   }
-  if (wait.length > 0) {
-    items.push({ icon: UserCheck01Icon, label: t('workflow.needs.wait'), detail: names(wait) })
-  }
-  if (items.length === 0) return null
+
+  const hasAny = agents.length > 0 || mcp.length > 0 || skills.length > 0 || wait.length > 0
+  if (!hasAny) return null
   return (
     <section>
       <h3>{pending ? t('workflow.needs.titlePending') : t('workflow.needs.title')}</h3>
       <div className="k-mkt-list">
-        {items.map((item) => (
-          <div key={item.label} className="k-mkt-item">
-            <Icon icon={item.icon} size={15} />
+        {agents.length > 0 && (
+          <div className="k-mkt-item">
+            <Icon icon={CommandLineIcon} size={15} />
             <span>
-              <b>{item.label}</b>
-              <small>{item.detail}</small>
+              <b>{t('workflow.needs.work')}</b>
+              <small>{names(agents)}</small>
             </span>
           </div>
-        ))}
+        )}
+        {mcp.map((toolName) => {
+          const hasIt = toolName.toLowerCase() === 'kettu' || installedMcpNames.has(toolName.toLowerCase())
+          return (
+            <div key={`mcp:${toolName}`} className="k-mkt-item k-plug-line">
+              <Icon icon={PlugSocketIcon} size={15} />
+              <span>
+                <b>
+                  {toolName}
+                  <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'attention'}>
+                    {hasIt ? t('listing.installed') : t('workflow.needs.missingBadge')}
+                  </span>
+                </b>
+                <small>{t('kind.mcp')}</small>
+              </span>
+              {!hasIt && (
+                <span className="k-plug-line__end">
+                  <Button size="sm" variant="secondary" onClick={() => openMissingMcp(toolName)}>
+                    {t('workflow.needs.installDep')}
+                  </Button>
+                </span>
+              )}
+            </div>
+          )
+        })}
+        {skills.map((skillName) => {
+          const hasIt = installedSkillNames.has(skillName.toLowerCase())
+          return (
+            <div key={`skill:${skillName}`} className="k-mkt-item k-plug-line">
+              <Icon icon={SparklesIcon} size={15} />
+              <span>
+                <b>
+                  {skillName}
+                  <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'attention'}>
+                    {hasIt ? t('listing.installed') : t('workflow.needs.missingBadge')}
+                  </span>
+                </b>
+                <small>{t('kind.skill')}</small>
+              </span>
+              {!hasIt && (
+                <span className="k-plug-line__end">
+                  <Button size="sm" variant="secondary" onClick={() => openMissingSkill(skillName)}>
+                    {t('workflow.needs.installDep')}
+                  </Button>
+                </span>
+              )}
+            </div>
+          )
+        })}
+        {wait.length > 0 && (
+          <div className="k-mkt-item">
+            <Icon icon={UserCheck01Icon} size={15} />
+            <span>
+              <b>{t('workflow.needs.wait')}</b>
+              <small>{names(wait)}</small>
+            </span>
+          </div>
+        )}
       </div>
     </section>
   )

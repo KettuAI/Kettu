@@ -57,6 +57,8 @@ import {
 } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
 import { BuiltinServerPage } from './builtin'
+import { NativePluginHome } from './native-plugin-home'
+import { parseNativePluginItemKey } from './native-plugin-hooks'
 import { FromPlugin } from './plugin-ui'
 import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
@@ -116,6 +118,8 @@ export function ListingPage({
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
   const previewId = previewIdOf(item)
   if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  const nativeId = parseNativePluginItemKey(item)
+  if (nativeId) return <NativePluginHome id={nativeId} back={back} />
   if (ref?.kind === 'plugin') {
     return from ? (
       <PluginHome

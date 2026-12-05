@@ -1083,14 +1083,26 @@ function Actions({
   }
 
   if (listing.kind === 'workflow') {
-    // Once added, the workflow's own page shows in place of this one.
+    // 详情页已完整展示流程图与工具依赖，主按钮提供一步“安装并批准”，次按钮保留仅添加待审。
     return (
-      <Button
-        loading={busy}
-        onClick={() => !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true })}
-      >
-        {busy ? t('install.installing') : t('row.add')}
-      </Button>
+      <>
+        <Button
+          size="md"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true })}
+        >
+          {t('workflow.addForReview')}
+        </Button>
+        <Button
+          loading={busy}
+          onClick={() =>
+            !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true, approve: true })
+          }
+        >
+          {busy ? t('install.installing') : t('workflow.installAndApprove')}
+        </Button>
+      </>
     )
   }
 

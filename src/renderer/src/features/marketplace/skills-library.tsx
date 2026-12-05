@@ -11,6 +11,7 @@ import {
   MoreHorizontalIcon,
   RefreshIcon,
   SparklesIcon,
+  Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { displayTitle, type AgentOwnSkill, type BuiltinSkill, type MarketSkill } from '@shared/marketplace'
@@ -42,6 +43,8 @@ import { builtinSkillItemKey, homeShort, keptItemKey, matchesText } from './mode
 import { usePluginItemOff } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
+import { PublishFolderDialog } from './publish-dialogs'
+import type { FolderChoice } from './published-hooks'
 import { SkeletonRows } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -76,7 +79,13 @@ function mergeExternalSkills(own: readonly AgentOwnSkill[]): MergedExternalSkill
   return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function ManagedSkillRow({ skill }: { skill: MarketSkill }) {
+function ManagedSkillRow({
+  skill,
+  onPublish,
+}: {
+  skill: MarketSkill
+  onPublish?: (choice: FolderChoice) => void
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const allAgents = useChoosableAgents()
@@ -86,6 +95,7 @@ function ManagedSkillRow({ skill }: { skill: MarketSkill }) {
   const busy = useBusy(busyKey('skill', skill.id))
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
+  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
   const agents = skill.agents === 'all' ? allAgents.map((a) => a.id) : skill.agents
   const open = () => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' })
   const sourceLabel =
@@ -144,6 +154,16 @@ function ManagedSkillRow({ skill }: { skill: MarketSkill }) {
               onClick={() => void reloadKeptSkill(scope, skill)}
             >
               {t('skills.reload')}
+            </Button>
+          )}
+          {canPublish && onPublish && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Icon icon={Upload04Icon} size={13} />}
+              onClick={() => onPublish({ path: skill.origin, draftId: null })}
+            >
+              {t('v2.publishHere')}
             </Button>
           )}
         </div>
@@ -319,6 +339,7 @@ export function SkillsLibrary({
   const allAgents = useChoosableAgents()
   const [conflict, setConflict] = useState<SkillConflictState | null>(null)
   const [conflictFolder, setConflictFolder] = useState<string | null>(null)
+  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
 
   useEffect(() => {
     const store = scope.useMarketplaceStore.getState()
@@ -398,7 +419,7 @@ export function SkillsLibrary({
         )}
         <div className="k-v2-mgmt-list">
           {filteredKept.map((skill) => (
-            <ManagedSkillRow key={skill.id} skill={skill} />
+            <ManagedSkillRow key={skill.id} skill={skill} onPublish={setPublishChoice} />
           ))}
           {filteredBuiltIn.map((skill) => (
             <BuiltinSkillRow key={`builtin:${skill.name}`} skill={skill} />
@@ -488,6 +509,7 @@ export function SkillsLibrary({
           })
         }}
       />
+      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </>
   )
 }

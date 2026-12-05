@@ -122,7 +122,10 @@
     "reported": "报告已发给 Kettu 市场",
     "listingFailed": "没能读到这一项：{{error}}",
     "workflowAdded": "已添加 {{name}}。批准之后就能用它开始需求。",
-    "workflowUpdated": "{{name}} 已更新到 {{version}}。批准新版本之后才能用。"
+    "workflowUpdated": "{{name}} 已更新到 {{version}}。批准新版本之后才能用。",
+    "workflowInstalledApproved": "已安装并批准 {{name}}，立即可用。",
+    "workflowDuplicated": "已创建副本 {{name}}。",
+    "duplicateFailed": "无法复制工作流：{{error}}"
   },
   "listing": {
     "back": "市场",
@@ -191,7 +194,7 @@
     "noServers": "Kettu 还没有保存任何 MCP 服务器。可以在“MCP 服务器”中安装。",
     "noWorkflows": "Kettu 还没有任何工作流。可以在“工作流”中添加。",
     "own": "智能体自己的",
-    "ownNote": "每个智能体自己保存的技能、插件和 MCP 服务器。Kettu 只显示它们，要修改请在智能体中进行。",
+    "ownNote": "每个智能体自己保存的技能与原生插件。Kettu 仅作展示，要修改请在对应智能体中进行。",
     "mcpConfig": "MCP 配置",
     "offIn": "在 {{agents}} 中已关闭",
     "notCreated": "{{path}} · 尚未创建",
@@ -511,7 +514,8 @@
       "role": "角色",
       "workflow": "工作流",
       "theme": "主题",
-      "template": "模板"
+      "template": "模板",
+      "open": "管理"
     },
     "row": {
       "asksForMore": "{{version}} 要求更多权限",
@@ -584,7 +588,10 @@
       "agents_other": "{{count}} 个智能体",
       "noAgent": "不给任何智能体",
       "chooseAgents": "选择哪些智能体能用 {{name}} 的工具",
-      "openInSession": "在上一个会话里打开"
+      "openInSession": "在上一个会话里打开",
+      "bots": "Bots",
+      "botChannelNote": "在 Bot 设置中将该频道接入你的 Bot。",
+      "openBots": "前往 Bots"
     },
     "secret": {
       "set": "已设置",
@@ -819,7 +826,9 @@
       "titlePending": "批准之后，它让智能体",
       "work": "在需求的文件夹里修改文件、运行命令",
       "tools": "使用这些 MCP 服务器和技能",
-      "wait": "停下来等你"
+      "wait": "停下来等你",
+      "missingBadge": "未安装",
+      "installDep": "安装"
     },
     "side": {
       "none": "无",
@@ -850,7 +859,12 @@
       "none": "这里画不出流程图，这个条目也没有列出步骤。",
       "reason": "原因：{{reason}}",
       "readOnly": "只读预览"
-    }
+    },
+    "installAndApprove": "安装并批准",
+    "addForReview": "仅添加待审",
+    "duplicateAndEdit": "复制并编辑",
+    "copySuffix": "（副本）",
+    "toggleFailed": "无法切换工作流状态：{{error}}"
   },
   "community": {
     "skillNote": "Kettu 从 Kettu 市场下载它、逐个核对文件，存在这台电脑上，开会话时交给这些智能体。",
@@ -930,7 +944,9 @@
       "editProfile": "编辑资料",
       "published": "已发布",
       "installs": "安装",
-      "week": "近 7 天"
+      "week": "近 7 天",
+      "storage": "私有存储：{{used}} / {{limit}}",
+      "storageTitle": "仅自己可见条目当前占用的私有存储空间"
     },
     "needs": {
       "title": "等你处理",
@@ -946,7 +962,7 @@
       "checkAgain": "重新检查"
     },
     "review": {
-      "waiting": "等待审核",
+      "waiting": "审核中",
       "refused": "未通过",
       "heldLine": "{{version}} 审核通过后才会上架。",
       "refusedLine": "{{version}} 没有通过审核：{{reason}}",
@@ -1651,6 +1667,38 @@
       "openFolder": "打开目录",
       "note": "来自本机 Kettu 角色目录与已装插件的可复用会话角色。",
       "empty": "当前主机还没有自定义角色。"
+    },
+    "publishHere": "发布到市场…",
+    "plugins": {
+      "thisComputer": "本机原生（This computer）",
+      "thisComputerNote": "在本机桌面端独立运行的客户端原生功能，可按需装卸。",
+      "workspaceAndAgent": "工作区与智能体（Workspace & Agent）",
+      "runtime": {
+        "all": "全部运行形态",
+        "native": "本机原生",
+        "workspace": "工作区与智能体",
+        "content": "纯内容包"
+      },
+      "sort": {
+        "official": "官方优先",
+        "popular": "热门优先",
+        "recent": "最近更新"
+      },
+      "scenarios": {
+        "desktop-ui": "桌面与交互",
+        "bots": "通讯与 Bot 渠道",
+        "devops": "项目管理与研发运维",
+        "productivity": "效率与实用工具"
+      }
+    },
+    "workflows": {
+      "importButton": "导入…",
+      "scenarios": {
+        "development": "研发与交付",
+        "review": "审查与质量",
+        "research": "调研与设计",
+        "operations": "运维与文档"
+      }
     }
   },
   "skills": {

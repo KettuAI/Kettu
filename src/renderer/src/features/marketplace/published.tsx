@@ -29,7 +29,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { AccountAvatar } from '@renderer/features/account/avatar'
 import { identityOf, type Identity } from '@renderer/features/account/model'
-import { count, mediumAgo } from '@renderer/lib/format'
+import { bytes, count, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
@@ -250,6 +250,11 @@ function PublisherCard({ published }: { published: MarketPublished }) {
   const installs = counted.reduce((sum, l) => sum + l.installs.total, 0)
   const week = counted.reduce((sum, l) => sum + l.installs.week, 0)
   const publisher = mine.publisher
+  const storage = mine.storage
+  const storagePct =
+    storage && storage.limit > 0
+      ? Math.min(100, Math.round((storage.bytes / storage.limit) * 100))
+      : 0
   return (
     <div className="k-pub-me ui-as-rise">
       <AccountAvatar identity={identity} size={32} />
@@ -274,6 +279,19 @@ function PublisherCard({ published }: { published: MarketPublished }) {
             {t('published.me.editProfile')}
           </button>
         </span>
+        {storage && storage.limit > 0 && (
+          <span className="k-pub-storage" title={t('published.me.storageTitle')}>
+            <span>
+              {t('published.me.storage', {
+                used: bytes(storage.bytes),
+                limit: bytes(storage.limit),
+              })}
+            </span>
+            <span className="k-pub-storage__track" aria-hidden>
+              <span className="k-pub-storage__fill" style={{ width: `${storagePct}%` }} />
+            </span>
+          </span>
+        )}
       </span>
       <span className="k-pub-me__stats">
         <span>

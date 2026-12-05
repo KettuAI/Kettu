@@ -27,6 +27,10 @@ import {
   type MarketSkills,
   type SkillCategory,
 } from '@shared/marketplace'
+import {
+  nativePluginLocaleText,
+  type NativePluginRecord,
+} from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import type { CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
@@ -37,7 +41,9 @@ import {
   SearchField,
 } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { toast } from '@renderer/components/ui/toast'
 import { mediumAgo } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -75,8 +81,11 @@ import {
   fromCatalog,
   itemKey,
   matchesQuery,
+  matchesText,
   skillMatches,
 } from './model'
+import { NativePluginIcon } from './native-plugin-home'
+import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { usePluginInstall } from './plugin-hooks'
 import { AddPluginGithubDialog } from './plugin-install'
@@ -84,6 +93,7 @@ import { PublishedView, PublishMenu } from './published'
 import { usePublishedStore } from './published-hooks'
 import {
   AddButton,
+  InstalledCheck,
   ItemRow,
   KindTag,
   MoreButton,
@@ -96,6 +106,7 @@ import {
 import { SkillRow } from './skills'
 import {
   communitySubject,
+  kettuPluginSubject,
   serverSubject,
   skillSubject,
   workflowSubject,
@@ -103,7 +114,7 @@ import {
 } from './tile-art'
 import { addWorkflowFromFile, retryWorkflows, useWorkflows } from './workflow-actions'
 import { workflowGroup, workflowMatches, workflowName } from './workflow-model'
-import { AddWorkflowDialog, WorkflowRow, WorkflowSections } from './workflows'
+import { AddWorkflowDialog, WorkflowRow } from './workflows'
 
 /** Discover 二级品类胶囊，严格按设计规范排列，不放虚线占位框。 */
 const DISCOVER_TABS: readonly MarketplaceTab[] = ['all', 'plugins', 'skills', 'mcp', 'workflow']
@@ -130,6 +141,24 @@ const SKILL_CATEGORY_ORDER: readonly SkillCategory[] = [
 ]
 
 type TopSpace = 'discover' | 'installed' | 'published'
+type PluginRuntimeFilter = 'all' | 'native' | 'workspace' | 'content'
+type PluginSortOrder = 'official' | 'popular' | 'recent'
+type PluginScenario = 'desktop-ui' | 'bots' | 'devops' | 'productivity'
+type WorkflowScenario = 'development' | 'review' | 'research' | 'operations'
+
+const PLUGIN_SCENARIO_ORDER: readonly PluginScenario[] = [
+  'desktop-ui',
+  'bots',
+  'devops',
+  'productivity',
+]
+
+const WORKFLOW_SCENARIO_ORDER: readonly WorkflowScenario[] = [
+  'development',
+  'review',
+  'research',
+  'operations',
+]
 
 type Entry =
   | { kind: 'mcp'; key: string; title: string; subject: TileSubject; server: CatalogServer }
@@ -142,6 +171,7 @@ type Entry =
       workflow: WireWorkflowEntry
     }
   | { kind: 'community'; key: string; title: string; subject: TileSubject; item: CommunityItem }
+  | { kind: 'native'; key: string; title: string; subject: TileSubject; plugin: NativePluginRecord }
 
 interface Section {
   id: string
@@ -201,6 +231,17 @@ const communityEntry = (item: CommunityItem): Entry => ({
   item,
 })
 
+const nativePluginEntry = (plugin: NativePluginRecord): Entry => {
+  const text = nativePluginLocaleText(plugin.manifest, currentLocale())
+  return {
+    kind: 'native',
+    key: nativePluginItemKey(plugin.id),
+    title: text.title,
+    subject: kettuPluginSubject({ name: plugin.manifest.name }),
+    plugin,
+  }
+}
+
 interface Sources {
   catalog: MarketCatalog | null
   catalogPending: boolean
@@ -208,6 +249,7 @@ interface Sources {
   skillsPending: boolean
   workflows: WireWorkflowEntry[]
   workflowsPending: boolean
+  nativePlugins: NativePluginRecord[]
   search: MarketSearchState | null
   communityPages: Record<string, CommunityPages>
   loadMoreCommunity(scope: CommunityScope): void
@@ -241,7 +283,7 @@ function moreOf(src: Sources, scope: CommunityScope, pages: CommunityPages): Sec
 }
 
 function useSources(): Sources {
-  const { useMarketplaceStore } = useHostScope()
+  const { hostId, useMarketplaceStore } = useHostScope()
   const catalog = useMarketplaceStore((s) => s.catalog)
   const catalogPending = useMarketplaceStore((s) => !s.catalog && !s.catalogError)
   const skills = useMarketplaceStore((s) => s.skills)
@@ -249,6 +291,11 @@ function useSources(): Sources {
   const search = useMarketplaceStore((s) => s.search)
   const { entries: workflows, loaded: workflowsLoaded } = useWorkflows()
   const workflowsPending = !workflowsLoaded
+  const nativeAll = useNativePlugins()
+  const nativePlugins = useMemo(
+    () => (hostId === null && !isWeb ? nativeAll.plugins.filter((p) => p.compatible) : []),
+    [hostId, nativeAll.plugins],
+  )
   const communityPages = useMarketplaceStore((s) => s.communityPages)
   return useMemo(
     () => ({
@@ -258,6 +305,7 @@ function useSources(): Sources {
       skillsPending,
       workflows,
       workflowsPending,
+      nativePlugins,
       search,
       communityPages,
       loadMoreCommunity: (scope: CommunityScope) =>
@@ -272,6 +320,7 @@ function useSources(): Sources {
       skillsPending,
       workflows,
       workflowsPending,
+      nativePlugins,
       search,
       communityPages,
       useMarketplaceStore,
@@ -344,41 +393,143 @@ function communitySections(
   return sections
 }
 
+/** 推断社区插件所属的场景分组（优先读取云端 category，否则按 slug/标签回退）。 */
+function inferPluginScenario(item: CommunityItem): PluginScenario {
+  const cat = (item.category ?? '').toLowerCase()
+  const slug = `${item.slug} ${item.name} ${(item.tags ?? []).join(' ')}`.toLowerCase()
+  if (cat === 'desktop' || cat === 'desktop-ui' || cat === 'ui' || item.runtimeTier === 3) {
+    return 'desktop-ui'
+  }
+  if (
+    cat === 'communication' ||
+    cat === 'bots' ||
+    cat === 'messaging' ||
+    cat === 'channels' ||
+    /(feishu|lark|telegram|discord|slack|wechat|wecom|dingtalk|whatsapp|bot\b|webhook)/.test(slug)
+  ) {
+    return 'bots'
+  }
+  if (
+    cat === 'issues' ||
+    cat === 'devops' ||
+    cat === 'development' ||
+    cat === 'monitoring' ||
+    /(linear|sentry|jira|github|gitlab|datadog|pagerduty|vercel|cloudflare)/.test(slug)
+  ) {
+    return 'devops'
+  }
+  return 'productivity'
+}
+
+/** 判断社区插件是否匹配当前 Runtime 筛选条件。 */
+function matchesPluginRuntime(item: CommunityItem, runtime: PluginRuntimeFilter): boolean {
+  if (runtime === 'all') return true
+  const hasScript =
+    item.runtimeTier === 2 || (item.adds ?? []).some((group) => group.label === 'script')
+  if (runtime === 'native') return item.runtimeTier === 3
+  if (runtime === 'workspace') return item.runtimeTier === 2 || (item.runtimeTier == null && hasScript)
+  if (runtime === 'content') return item.runtimeTier === 1 || (item.runtimeTier == null && !hasScript)
+  return true
+}
+
+/** 对社区插件按官方优先 / 热门 / 最新排序。 */
+function sortCommunityItems(items: CommunityItem[], sort: PluginSortOrder): CommunityItem[] {
+  return [...items].sort((a, b) => {
+    if (sort === 'popular') {
+      return (b.installs ?? 0) - (a.installs ?? 0) || Number(b.official) - Number(a.official)
+    }
+    if (sort === 'recent') {
+      return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    }
+    return (
+      Number(b.official) - Number(a.official) ||
+      (b.installs ?? 0) - (a.installs ?? 0) ||
+      a.name.localeCompare(b.name)
+    )
+  })
+}
+
 /**
- * Discover › Plugins：严格 2 列安静平铺（官方插件置顶，不再使用 3 列大卡片）。
+ * Discover › Plugins（B-4 + Phase D）：
+ * 按场景分组（Desktop & UI 含本机 Tier 3 灵动岛、Communication & Bots、Issue Trackers & DevOps、Productivity），
+ * 支持 Runtime 档位与排序筛选，全站统一 2 列安静平铺。
  */
-function pluginSections(src: Sources, t: TFunction<'marketplace'>): Section[] {
+function pluginSections(
+  src: Sources,
+  t: TFunction<'marketplace'>,
+  runtime: PluginRuntimeFilter,
+  sort: PluginSortOrder,
+): Section[] {
   const scope = communityScope('plugins', '')
   const pages = src.communityPages[communityScopeKey(scope)]
+  const nativeEntries =
+    runtime === 'all' || runtime === 'native' ? src.nativePlugins.map(nativePluginEntry) : []
+
   if (!pages || (pages.at === 0 && pages.loading)) {
-    return [{ id: 'plugins-pending', title: t('sections.plugins'), entries: [], pending: 4 }]
+    return [
+      ...(nativeEntries.length > 0
+        ? [
+            {
+              id: 'plugins-desktop-ui',
+              title: t('v2.plugins.scenarios.desktop-ui'),
+              entries: nativeEntries,
+              pending: 0,
+            },
+          ]
+        : []),
+      { id: 'plugins-pending', title: t('sections.plugins'), entries: [], pending: 4 },
+    ]
   }
-  const official = pages.items.filter((item) => item.official)
-  const rest = pages.items.filter((item) => !item.official)
+
+  const filteredItems = sortCommunityItems(
+    pages.items.filter((item) => matchesPluginRuntime(item, runtime)),
+    sort,
+  )
+  const filteredYours = sortCommunityItems(
+    pages.yours.filter((item) => matchesPluginRuntime(item, runtime)),
+    sort,
+  )
+
+  const grouped = new Map<PluginScenario, Entry[]>()
+  for (const key of PLUGIN_SCENARIO_ORDER) grouped.set(key, [])
+  if (nativeEntries.length > 0) {
+    grouped.get('desktop-ui')!.push(...nativeEntries)
+  }
+  const communityRest: CommunityItem[] = []
+  for (const item of filteredItems) {
+    if (item.official || item.category) {
+      grouped.get(inferPluginScenario(item))!.push(communityEntry(item))
+    } else {
+      communityRest.push(item)
+    }
+  }
+
   const sections: Section[] = []
-  if (official.length > 0) {
+  for (const scenario of PLUGIN_SCENARIO_ORDER) {
+    const entries = grouped.get(scenario) ?? []
+    if (entries.length === 0) continue
     sections.push({
-      id: 'plugins-official',
-      title: t('sections.officialPlugins'),
-      entries: official.map(communityEntry),
+      id: `plugins-${scenario}`,
+      title: t(`v2.plugins.scenarios.${scenario}`),
+      entries,
       pending: 0,
     })
   }
-  if (pages.yours.length > 0) {
+  if (filteredYours.length > 0) {
     sections.push({
       id: 'yours',
       title: t('sections.yours'),
-      entries: pages.yours.map(communityEntry),
+      entries: filteredYours.map(communityEntry),
       pending: 0,
     })
   }
-  if (rest.length > 0 || pages.next) {
+  if (communityRest.length > 0 || (runtime === 'all' && pages.next)) {
     sections.push({
       id: 'community',
       title: t('sections.community'),
-      entries: rest.map(communityEntry),
+      entries: communityRest.map(communityEntry),
       pending: 0,
-      more: moreOf(src, scope, pages),
+      more: runtime === 'all' ? moreOf(src, scope, pages) : undefined,
     })
   }
   return sections
@@ -386,7 +537,8 @@ function pluginSections(src: Sources, t: TFunction<'marketplace'>): Section[] {
 
 /**
  * Discover › All 首页：
- * 彻底移除 3 列 Featured 大卡与 From Anthropic 大区，均衡展示 4 大品类 2 列平铺行。
+ * 彻底移除 3 列 Featured 大卡与 From Anthropic 大区，均衡展示 4 大品类 2 列平铺行；
+ * Plugins 含本机 Tier 3 原生插件，Workflows 仅展示可发现的市场目录（剥离本机私有草稿）。
  */
 function allSections(src: Sources, t: TFunction<'marketplace'>): Section[] {
   const allCommunity = src.communityPages[communityScopeKey({})]
@@ -398,12 +550,24 @@ function allSections(src: Sources, t: TFunction<'marketplace'>): Section[] {
     (a, b) => Number(b.official) - Number(a.official) || a.name.localeCompare(b.name),
   )
   const allMcp = catalogServers(src.catalog)
+  const discoverWorkflowEntries: Entry[] = [
+    ...communityWorkflows.map(communityEntry),
+    ...(communityWorkflows.length === 0
+      ? src.workflows
+          .filter((entry) => workflowGroup(entry) === 'community')
+          .map(workflowEntry)
+      : []),
+  ]
   const sections: Section[] = [
     {
       id: 'all-plugins',
       title: t('page.tabs.plugins'),
-      entries: pluginItems.map(communityEntry),
-      pending: !allCommunity || (allCommunity.at === 0 && allCommunity.loading) ? 2 : 0,
+      entries: [...src.nativePlugins.map(nativePluginEntry), ...pluginItems.map(communityEntry)],
+      pending:
+        src.nativePlugins.length === 0 &&
+        (!allCommunity || (allCommunity.at === 0 && allCommunity.loading))
+          ? 2
+          : 0,
       limit: ALL_PREVIEW_ROWS,
       viewAll: { label: t('v2.viewAll'), onClick: () => setMarketplaceTab('plugins') },
     },
@@ -426,11 +590,12 @@ function allSections(src: Sources, t: TFunction<'marketplace'>): Section[] {
     {
       id: 'all-workflows',
       title: t('page.tabs.workflow'),
-      entries: [
-        ...src.workflows.map(workflowEntry),
-        ...communityWorkflows.map(communityEntry),
-      ],
-      pending: src.workflowsPending ? 2 : 0,
+      entries: discoverWorkflowEntries,
+      pending:
+        discoverWorkflowEntries.length === 0 &&
+        (!allCommunity || (allCommunity.at === 0 && allCommunity.loading))
+          ? 2
+          : 0,
       limit: ALL_PREVIEW_ROWS,
       viewAll: { label: t('v2.viewAll'), onClick: () => setMarketplaceTab('workflow') },
     },
@@ -555,8 +720,27 @@ function foundSections(
   query: string,
   registry: string | null,
   publisherFilter: string,
+  pluginRuntime: PluginRuntimeFilter,
 ): Section[] {
   const sections: Section[] = []
+  const locale = currentLocale()
+  if ((tab === 'all' || tab === 'plugins') && (tab !== 'plugins' || pluginRuntime === 'all' || pluginRuntime === 'native')) {
+    const matchedNative = src.nativePlugins.filter((plugin) => {
+      const text = nativePluginLocaleText(plugin.manifest, locale)
+      return matchesText(
+        [plugin.manifest.name, text.title, text.description, plugin.platformLabel, plugin.manifest.publisher, 'native'],
+        query,
+      )
+    })
+    if (matchedNative.length > 0) {
+      sections.push({
+        id: 'found-native-plugins',
+        title: t('v2.plugins.scenarios.desktop-ui'),
+        entries: matchedNative.map(nativePluginEntry),
+        pending: 0,
+      })
+    }
+  }
   if (tab === 'all' || tab === 'skills') {
     const matchedSkills = (src.skills?.catalog ?? [])
       .filter((s) => skillMatches(s, query))
@@ -615,10 +799,15 @@ function foundSections(
   const found = src.communityPages[communityScopeKey(scope)]
   const first = !found || (found.at === 0 && found.loading)
   if (found || tab === 'plugins' || tab === 'all') {
+    const items = first
+      ? []
+      : [...found.yours, ...found.items].filter((item) =>
+          tab === 'plugins' ? matchesPluginRuntime(item, pluginRuntime) : true,
+        )
     sections.push({
       id: 'found-community',
       title: t('sections.community'),
-      entries: first ? [] : [...found.yours, ...found.items].map(communityEntry),
+      entries: items.map(communityEntry),
       pending: first ? 2 : 0,
       ...(found && !first ? { more: moreOf(src, scope, found) } : {}),
     })
@@ -626,54 +815,130 @@ function foundSections(
   return sections
 }
 
-function workflowCommunity(
+/** 推断工作流所属的 4 个核心发现场景分类。 */
+function inferWorkflowScenario(slugOrName: string, category?: string | null): WorkflowScenario {
+  const cat = (category ?? '').toLowerCase()
+  if (cat === 'development' || cat === 'coding' || cat === 'build') return 'development'
+  if (cat === 'review' || cat === 'quality' || cat === 'security' || cat === 'testing') return 'review'
+  if (cat === 'research' || cat === 'design' || cat === 'architecture') return 'research'
+  if (cat === 'operations' || cat === 'docs' || cat === 'documentation' || cat === 'incident') {
+    return 'operations'
+  }
+  const key = slugOrName.toLowerCase()
+  if (/(review|security|audit|coverage|performance|perf)/.test(key)) return 'review'
+  if (/(research|design|compare|architecture|ui-design)/.test(key)) return 'research'
+  if (/(incident|dependency|upgrade|doc|write-doc|ops)/.test(key)) return 'operations'
+  return 'development'
+}
+
+/**
+ * Discover › Workflows（B-5）：
+ * 彻底剥离本机库（Added from GitHub / Yours 归位 Installed › Workflows），
+ * 按 4 大场景分组展示市场与官方工作流，已装条目原地保留已安装状态。
+ */
+function discoverWorkflowSections(
   src: Sources,
   t: TFunction<'marketplace'>,
   query: string,
-): Section | null {
-  const title = t('sections.community')
+): Section[] {
   const locale = currentLocale()
-  const added = src.workflows.filter(
+  const addedCommunity = src.workflows.filter(
     (entry) => workflowGroup(entry) === 'community' && workflowMatches(entry, query, locale),
   )
-  const listings = new Set(
-    added.flatMap((entry) => (entry.origin?.kind === 'community' ? [entry.origin.listingId] : [])),
-  )
+  const installedByListing = new Map<string, WireWorkflowEntry>()
+  for (const entry of addedCommunity) {
+    if (entry.origin?.kind === 'community') {
+      installedByListing.set(entry.origin.listingId, entry)
+    }
+  }
   const scope = communityScope('workflow', query)
   const pages = src.communityPages[communityScopeKey(scope)]
   const loading = !pages || (pages.at === 0 && pages.loading)
-  const items = loading ? [] : [...pages.yours, ...pages.items]
-  const seen = new Set<string>()
-  const rest = items.filter((item) => {
-    if (listings.has(item.id) || seen.has(item.id)) return false
-    seen.add(item.id)
-    return true
+  if (loading && addedCommunity.length === 0) {
+    return [{ id: 'workflow-pending', title: t('page.tabs.workflow'), entries: [], pending: 4 }]
+  }
+
+  const grouped = new Map<WorkflowScenario, Entry[]>()
+  for (const scenario of WORKFLOW_SCENARIO_ORDER) grouped.set(scenario, [])
+  const seenListingIds = new Set<string>()
+  const communityRest: Entry[] = []
+
+  for (const item of pages?.items ?? []) {
+    if (seenListingIds.has(item.id)) continue
+    seenListingIds.add(item.id)
+    const installed = installedByListing.get(item.id)
+    const entry = installed ? workflowEntry(installed) : communityEntry(item)
+    if (item.official || item.category) {
+      const scenario = inferWorkflowScenario(`${item.slug} ${item.name}`, item.category)
+      grouped.get(scenario)!.push(entry)
+    } else {
+      communityRest.push(entry)
+    }
+  }
+
+  // 兜底：若云端尚未返回某条已安装的官方/市场工作流（如离线缓存），仍归入其对应场景。
+  for (const wf of addedCommunity) {
+    const lid = wf.origin?.kind === 'community' ? wf.origin.listingId : null
+    if (lid && seenListingIds.has(lid)) continue
+    const scenario = inferWorkflowScenario(`${wf.id} ${wf.name}`)
+    grouped.get(scenario)!.push(workflowEntry(wf))
+  }
+
+  const sections: Section[] = []
+  for (const scenario of WORKFLOW_SCENARIO_ORDER) {
+    const entries = grouped.get(scenario) ?? []
+    if (entries.length === 0) continue
+    sections.push({
+      id: `wf-scenario-${scenario}`,
+      title: t(`v2.workflows.scenarios.${scenario}`),
+      entries,
+      pending: 0,
+    })
+  }
+  const yours = (pages?.yours ?? []).map((item) => {
+    const installed = installedByListing.get(item.id)
+    return installed ? workflowEntry(installed) : communityEntry(item)
   })
-  const section: Section = {
-    id: 'community',
-    title,
-    entries: [...added.map(workflowEntry), ...rest.map(communityEntry)],
-    pending: loading ? 2 : 0,
-    ...(pages && !loading ? { more: moreOf(src, scope, pages) } : {}),
+  if (yours.length > 0) {
+    sections.push({
+      id: 'yours',
+      title: t('sections.yours'),
+      entries: yours,
+      pending: 0,
+    })
   }
-  if (section.entries.length === 0 && section.pending === 0 && !section.note) {
-    if (query) return null
-    section.note = <p className="k-mkt-section-note">{t('workflow.communityEmpty')}</p>
+  if (communityRest.length > 0 || pages?.next) {
+    sections.push({
+      id: 'community-workflows',
+      title: t('sections.community'),
+      entries: communityRest,
+      pending: 0,
+      more: pages ? moreOf(src, scope, pages) : undefined,
+    })
   }
-  return section
+  return sections
 }
 
 function WorkflowTab({ query }: { query: string }) {
   const { t } = useTranslation('marketplace')
   const src = useSources()
-  const section = useMemo(() => workflowCommunity(src, t, query), [src, t, query])
+  const sections = useMemo(() => discoverWorkflowSections(src, t, query), [src, t, query])
   return (
     <>
+      {!query.trim() && <p className="k-workflow-intro">{t('workflow.intro')}</p>}
       <Notes tab="workflow" registry={null} query={query} />
-      <WorkflowSections
-        query={query}
-        community={section && <SectionView tab="workflow" section={section} index={0} />}
-      />
+      {sections.length === 0 ? (
+        <div className="ui-as-rise ui-as-int-empty">
+          <EmptyState
+            title={query ? t('search.noneTitle') : t('page.tabs.workflow')}
+            text={query ? t('search.none', { query }) : t('workflow.communityEmpty')}
+          />
+        </div>
+      ) : (
+        sections.map((section, i) => (
+          <SectionView key={section.id} tab="workflow" section={section} index={i} />
+        ))
+      )}
     </>
   )
 }
@@ -781,6 +1046,8 @@ export function Directory({
   const [dialog, setDialog] = useState<'mcp' | 'skill' | 'workflow' | 'plugin' | null>(null)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [skillPublisher, setSkillPublisher] = useState<string>('all')
+  const [pluginRuntime, setPluginRuntime] = useState<PluginRuntimeFilter>('all')
+  const [pluginSort, setPluginSort] = useState<PluginSortOrder>('official')
   const pluginInstall = usePluginInstall()
   const namesHosts = useNamesHosts()
   const windowHost = useWindowHost()
@@ -885,13 +1152,43 @@ export function Directory({
       (space === 'installed' && subtab === 'workflows')
     ) {
       return (
-        <Button
-          size="md"
-          icon={<Icon icon={Add01Icon} size={15} />}
-          onClick={() => openWorkflowEditor(null, scope.hostId)}
-        >
-          {t('workflow.create.rowTitle')}
-        </Button>
+        <span className="k-v2-wf-actions">
+          <Dropdown
+            align="end"
+            items={[
+              {
+                label: t('add.workflowGithub'),
+                description: t('add.workflowGithubLine'),
+                icon: GithubIcon,
+                onSelect: () => setDialog('workflow'),
+              },
+              {
+                label: t('add.workflowFile'),
+                description: t('add.workflowFileLine'),
+                icon: File02Icon,
+                onSelect: () => addWorkflowFromFile(scope),
+              },
+            ]}
+            trigger={({ open, toggle }) => (
+              <Button
+                size="md"
+                variant="secondary"
+                aria-expanded={open}
+                aria-haspopup="menu"
+                onClick={toggle}
+              >
+                {t('v2.workflows.importButton')}
+              </Button>
+            )}
+          />
+          <Button
+            size="md"
+            icon={<Icon icon={Add01Icon} size={15} />}
+            onClick={() => openWorkflowEditor(null, scope.hostId)}
+          >
+            {t('workflow.create.rowTitle')}
+          </Button>
+        </span>
       )
     }
     if (space === 'installed' && subtab === 'mcp') {
@@ -1068,6 +1365,51 @@ export function Directory({
               ))}
             </div>
             <div className="k-v2-subbar__right">
+              {tab === 'plugins' && (
+                <>
+                  <Dropdown
+                    align="end"
+                    items={(
+                      ['all', 'native', 'workspace', 'content'] as const
+                    ).map((value) => ({
+                      label: t(`v2.plugins.runtime.${value}`),
+                      checked: pluginRuntime === value,
+                      onSelect: () => setPluginRuntime(value),
+                    }))}
+                    trigger={({ open, toggle }) => (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<Icon icon={FilterHorizontalIcon} size={13} />}
+                        aria-expanded={open}
+                        aria-haspopup="menu"
+                        onClick={toggle}
+                      >
+                        {t(`v2.plugins.runtime.${pluginRuntime}`)}
+                      </Button>
+                    )}
+                  />
+                  <Dropdown
+                    align="end"
+                    items={(['official', 'popular', 'recent'] as const).map((value) => ({
+                      label: t(`v2.plugins.sort.${value}`),
+                      checked: pluginSort === value,
+                      onSelect: () => setPluginSort(value),
+                    }))}
+                    trigger={({ open, toggle }) => (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        aria-expanded={open}
+                        aria-haspopup="menu"
+                        onClick={toggle}
+                      >
+                        {t(`v2.plugins.sort.${pluginSort}`)}
+                      </Button>
+                    )}
+                  />
+                </>
+              )}
               {tab === 'skills' && skillPublishers.length > 0 && (
                 <Dropdown
                   align="end"
@@ -1134,12 +1476,14 @@ export function Directory({
             <WorkflowTab query={filter} />
           </div>
         ) : (
-          <div key={`${tab}|${filter}|${skillPublisher}`}>
+          <div key={`${tab}|${filter}|${skillPublisher}|${pluginRuntime}|${pluginSort}`}>
             <Sections
               tab={tab}
               query={filter}
               registry={registry}
               skillPublisher={skillPublisher}
+              pluginRuntime={pluginRuntime}
+              pluginSort={pluginSort}
             />
           </div>
         )}
@@ -1203,28 +1547,32 @@ function Sections({
   query,
   registry,
   skillPublisher,
+  pluginRuntime,
+  pluginSort,
 }: {
   tab: MarketplaceTab
   query: string
   registry: string | null
   skillPublisher: string
+  pluginRuntime: PluginRuntimeFilter
+  pluginSort: PluginSortOrder
 }) {
   const { t } = useTranslation('marketplace')
   const src = useSources()
   const sections = useMemo(() => {
     const built = query
-      ? foundSections(src, t, tab, query, registry, skillPublisher)
+      ? foundSections(src, t, tab, query, registry, skillPublisher, pluginRuntime)
       : tab === 'all'
         ? allSections(src, t)
         : tab === 'skills'
           ? skillSections(src, t, skillPublisher)
           : tab === 'plugins'
-            ? pluginSections(src, t)
+            ? pluginSections(src, t, pluginRuntime, pluginSort)
             : [...mcpSections(src, t, null), ...communitySections(src, t, 'mcp-server')]
     return built.filter(
       (section) => section.entries.length > 0 || section.pending > 0 || section.note,
     )
-  }, [src, t, tab, query, registry, skillPublisher])
+  }, [src, t, tab, query, registry, skillPublisher, pluginRuntime, pluginSort])
 
   return (
     <>
@@ -1323,6 +1671,76 @@ function SectionView({
   )
 }
 
+/** Discover 中展示的本机 Tier 3 原生插件条目（仅兼容当前 OS 时出现）。 */
+function NativePluginDiscoverRow({
+  plugin,
+  tab,
+  fresh,
+}: {
+  plugin: NativePluginRecord
+  tab: MarketplaceTab
+  fresh: boolean
+}) {
+  const { t } = useTranslation('marketplace')
+  const locale = currentLocale()
+  const [busy, setBusy] = useState(false)
+  const text = nativePluginLocaleText(plugin.manifest, locale)
+  const open = () =>
+    openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
+  const installed = plugin.installState === 'installed'
+  const installing =
+    busy || plugin.installState === 'downloading' || plugin.installState === 'verifying'
+
+  const install = async () => {
+    setBusy(true)
+    try {
+      await window.kettu.nativePlugins.install(plugin.id)
+      toast(t('nativePlugins.toast.installed', { name: text.title }), undefined, {
+        tone: 'success',
+      })
+      open()
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <ItemRow
+      title={text.title}
+      icon={<NativePluginIcon id={plugin.id} size="row" />}
+      meta={
+        <>
+          <KindTag kind="plugin" />
+          <Publisher name={plugin.manifest.publisher} kettu={plugin.manifest.official} />
+          <span className="k-v2-tag">{t('nativePlugins.tag', { platform: plugin.platformLabel })}</span>
+        </>
+      }
+      line={text.summary ?? text.description}
+      fresh={fresh}
+      onOpen={open}
+      end={
+        installed ? (
+          <InstalledCheck name={text.title} onOpen={open} />
+        ) : (
+          <Button
+            size="md"
+            variant="secondary"
+            loading={installing}
+            aria-label={t('row.action', { action: t('nativePlugins.install'), name: text.title })}
+            onClick={() => void install()}
+          >
+            {installing ? t('install.installing') : t('nativePlugins.install')}
+          </Button>
+        )
+      }
+    />
+  )
+}
+
 function EntryRow({
   entry,
   tab,
@@ -1332,6 +1750,9 @@ function EntryRow({
   tab: MarketplaceTab
   fresh: boolean
 }) {
+  if (entry.kind === 'native') {
+    return <NativePluginDiscoverRow plugin={entry.plugin} tab={tab} fresh={fresh} />
+  }
   if (entry.kind === 'community') {
     return <CommunityRow item={entry.item} tab={tab} fresh={fresh} />
   }

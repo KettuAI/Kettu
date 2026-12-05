@@ -123,7 +123,10 @@
     "reported": "Report sent to the Kettu Marketplace",
     "listingFailed": "Couldn’t read the listing: {{error}}",
     "workflowAdded": "Added {{name}}. Approve it to start tasks with it.",
-    "workflowUpdated": "{{name}} updated to {{version}}. Approve the new version to use it."
+    "workflowUpdated": "{{name}} updated to {{version}}. Approve the new version to use it.",
+    "workflowInstalledApproved": "{{name}} installed and ready to run.",
+    "workflowDuplicated": "Created copy {{name}}.",
+    "duplicateFailed": "Couldn’t duplicate workflow: {{error}}"
   },
   "listing": {
     "back": "Marketplace",
@@ -192,7 +195,7 @@
     "noServers": "Kettu keeps no MCP servers yet. Install one from MCP servers.",
     "noWorkflows": "Kettu has no workflows yet. Add one from Workflows.",
     "own": "From your agents",
-    "ownNote": "The skills, plugins and MCP servers each agent keeps itself. Kettu shows them; change them in the agent.",
+    "ownNote": "The skills and agent-native plugins each agent keeps itself. Kettu shows them; change them in the agent.",
     "mcpConfig": "MCP configuration",
     "offIn": "Off in {{agents}}",
     "notCreated": "{{path}} · not created yet",
@@ -532,7 +535,8 @@
       "role": "Role",
       "workflow": "Workflow",
       "theme": "Theme",
-      "template": "Template"
+      "template": "Template",
+      "open": "Manage"
     },
     "row": {
       "asksForMore": "{{version}} asks for more",
@@ -607,7 +611,10 @@
       "agents_other": "{{count}} agents",
       "noAgent": "No agent",
       "chooseAgents": "Choose the agents that get {{name}}’s tools",
-      "openInSession": "Open in the last session"
+      "openInSession": "Open in the last session",
+      "bots": "Bots",
+      "botChannelNote": "Connect a Bot to this channel in Bot settings.",
+      "openBots": "Open Bots"
     },
     "secret": {
       "set": "Set",
@@ -842,7 +849,9 @@
       "titlePending": "Once approved, it lets agents",
       "work": "Edit files and run commands in the task’s folder",
       "tools": "Use these MCP servers and Skills",
-      "wait": "Stop and wait for you"
+      "wait": "Stop and wait for you",
+      "missingBadge": "Not installed",
+      "installDep": "Install"
     },
     "side": {
       "none": "None",
@@ -874,7 +883,12 @@
       "none": "The flow can’t be drawn here, and this listing names no steps.",
       "reason": "Why: {{reason}}",
       "readOnly": "Read-only preview"
-    }
+    },
+    "installAndApprove": "Install & Approve",
+    "addForReview": "Add for review",
+    "duplicateAndEdit": "Duplicate & edit",
+    "copySuffix": "(Copy)",
+    "toggleFailed": "Couldn’t update workflow state: {{error}}"
   },
   "community": {
     "skillNote": "Kettu downloads it from the Kettu Marketplace, checks every file, keeps it on this computer and hands it to these agents when a session starts.",
@@ -954,7 +968,9 @@
       "editProfile": "Edit profile",
       "published": "Published",
       "installs": "Installs",
-      "week": "Last 7 days"
+      "week": "Last 7 days",
+      "storage": "Private storage: {{used}} / {{limit}}",
+      "storageTitle": "Private package storage used by your Only me listings"
     },
     "needs": {
       "title": "Needs you",
@@ -970,7 +986,7 @@
       "checkAgain": "Check again"
     },
     "review": {
-      "waiting": "Waiting for review",
+      "waiting": "In review",
       "refused": "Not approved",
       "heldLine": "{{version}} isn’t listed until it’s been reviewed.",
       "refusedLine": "{{version}} wasn’t approved: {{reason}}",
@@ -1690,6 +1706,38 @@
       "openFolder": "Open folder",
       "note": "Reusable session roles from your Kettu roles folder and installed plugins.",
       "empty": "No custom roles found on this host yet."
+    },
+    "publishHere": "Publish…",
+    "plugins": {
+      "thisComputer": "This computer",
+      "thisComputerNote": "Native desktop features running locally on this computer.",
+      "workspaceAndAgent": "Workspace & Agent",
+      "runtime": {
+        "all": "All runtimes",
+        "native": "This computer (Native)",
+        "workspace": "Workspace & Agent",
+        "content": "Content only"
+      },
+      "sort": {
+        "official": "Official first",
+        "popular": "Most popular",
+        "recent": "Recently updated"
+      },
+      "scenarios": {
+        "desktop-ui": "Desktop & UI",
+        "bots": "Communication & Bots",
+        "devops": "Issue Trackers & DevOps",
+        "productivity": "Productivity & Utilities"
+      }
+    },
+    "workflows": {
+      "importButton": "Import…",
+      "scenarios": {
+        "development": "Development & Delivery",
+        "review": "Review & Quality",
+        "research": "Research & Design",
+        "operations": "Operations & Docs"
+      }
     }
   },
   "skills": {

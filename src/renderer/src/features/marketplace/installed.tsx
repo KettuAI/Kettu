@@ -17,14 +17,21 @@ import {
   type AgentOwnPlugin,
   type AgentOwnSkill,
 } from '@shared/marketplace'
+import {
+  formatNativePluginBytes,
+  nativePluginLocaleText,
+  type NativePluginRecord,
+} from '@shared/native-plugins'
 import type { AgentId } from '@shared/thread'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
+import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
+import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -38,6 +45,8 @@ import {
   pluginName,
   scopeLine,
 } from './model'
+import { NativePluginIcon } from './native-plugin-home'
+import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { pluginDescription, pluginTitle } from './plugin-model'
 import { PluginInstalledRow } from './plugin-ui'
@@ -95,8 +104,21 @@ export function InstalledView({
   const skillsData = useMarketplaceStore((s) => s.skills)
   const own = useOwn(query)
   const plugins = useKeptPlugins(query)
+  const localDesktop = scope.hostId === null && !isWeb
+  const nativeAll = useNativePlugins()
+  const locale = currentLocale()
+  const nativeInstalled = localDesktop
+    ? nativeAll.plugins.filter((item) => {
+        if (item.installState === 'not-installed') return false
+        const texts = nativePluginLocaleText(item.manifest, locale)
+        return matchesText(
+          [item.manifest.name, texts.title, texts.description, item.platformLabel, item.manifest.publisher],
+          query,
+        )
+      })
+    : []
   const workflows = useWorkflows().entries.filter((entry) =>
-    workflowMatches(entry, query, currentLocale()),
+    workflowMatches(entry, query, locale),
   )
   const commandsAndRoles = useMarketplaceStore((s) => s.commandsAndRoles)
   const cmdRoleCount =
@@ -108,7 +130,7 @@ export function InstalledView({
     own.plugins.length
 
   const counts: Partial<Record<MarketplaceInstalledTab, number>> = {
-    plugins: plugins.list.length,
+    plugins: plugins.list.length + nativeInstalled.length,
     mcp: servers.length + 1,
     skills: keptSkills.length + (skillsData?.builtIn?.length ?? 0),
     workflows: workflows.length,
@@ -183,7 +205,12 @@ export function InstalledView({
           onAddGithubSkill={onAddGithubSkill}
         />
       ) : subtab === 'plugins' ? (
-        <PluginsSection plugins={plugins} searching={query.trim() !== ''} />
+        <PluginsSection
+          plugins={plugins}
+          nativePlugins={nativeInstalled}
+          showThisComputer={localDesktop}
+          searching={query.trim() !== ''}
+        />
       ) : subtab === 'workflows' ? (
         <InstalledWorkflows query={query} index={0} />
       ) : subtab === 'commands' ? (
@@ -193,7 +220,7 @@ export function InstalledView({
       ) : (
         <OverviewSection
           counts={{
-            plugins: plugins.list.length,
+            plugins: plugins.list.length + nativeInstalled.length,
             mcp: servers.length + 1,
             skills: keptSkills.length + (skillsData?.builtIn?.length ?? 0),
             workflows: workflows.length,
@@ -202,6 +229,8 @@ export function InstalledView({
           }}
           onJump={onSubtabChange}
           plugins={plugins}
+          nativePlugins={nativeInstalled}
+          showThisComputer={localDesktop}
           query={query}
         />
       )}
@@ -214,11 +243,15 @@ function OverviewSection({
   counts,
   onJump,
   plugins,
+  nativePlugins,
+  showThisComputer,
   query,
 }: {
   counts: Record<Exclude<MarketplaceInstalledTab, 'overview'>, number>
   onJump: (next: MarketplaceInstalledTab) => void
   plugins: KeptPlugins
+  nativePlugins: NativePluginRecord[]
+  showThisComputer: boolean
   query: string
 }) {
   const { t } = useTranslation('marketplace')
@@ -252,7 +285,12 @@ function OverviewSection({
           ))}
         </div>
       )}
-      <PluginsSection plugins={plugins} searching={searching} />
+      <PluginsSection
+        plugins={plugins}
+        nativePlugins={nativePlugins}
+        showThisComputer={showThisComputer}
+        searching={searching}
+      />
       <InstalledWorkflows query={query} index={2} />
     </>
   )
@@ -522,44 +560,184 @@ function useKeptPlugins(query: string): KeptPlugins {
   return { list, loading: plugins === null && !error, error }
 }
 
-function PluginsSection({ plugins, searching }: { plugins: KeptPlugins; searching: boolean }) {
+/** 本机 Tier 3 客户端原生插件管理行（仅在本地桌面端显示，远程主机自动隐藏）。 */
+function NativePluginInstalledRow({ plugin }: { plugin: NativePluginRecord }) {
+  const { t } = useTranslation('marketplace')
+  const locale = currentLocale()
+  const [busy, setBusy] = useState(false)
+  const texts = nativePluginLocaleText(plugin.manifest, locale)
+  const open = () =>
+    openMarketplace({
+      item: nativePluginItemKey(plugin.id),
+      tab: 'installed',
+      hostId: null,
+    })
+  const sizeLabel = formatNativePluginBytes(plugin.diskBytes ?? plugin.manifest.sizeBytes)
+  const runLabel =
+    plugin.installState === 'downloading'
+      ? t('nativePlugins.downloading', { percent: plugin.installProgress?.percent ?? 0 })
+      : plugin.installState === 'verifying'
+        ? t('nativePlugins.verifying')
+        : plugin.runState.state === 'running'
+          ? t('nativePlugins.state.running')
+          : plugin.runState.state === 'starting'
+            ? t('nativePlugins.state.starting')
+            : plugin.runState.state === 'failed'
+              ? t('nativePlugins.state.failed')
+              : t('nativePlugins.state.off')
+
+  const toggle = async (next: boolean) => {
+    setBusy(true)
+    try {
+      await window.kettu.nativePlugins.setEnabled(plugin.id, next)
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const restart = async () => {
+    setBusy(true)
+    try {
+      await window.kettu.nativePlugins.restart(plugin.id)
+      toast(t('nativePlugins.toast.restarted', { name: texts.title }), undefined, {
+        tone: 'success',
+      })
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="k-v2-mgmt-row" data-dim={!plugin.enabled && plugin.installState === 'installed' ? '' : undefined}>
+      <NativePluginIcon id={plugin.id} size="row" />
+      <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
+        <span className="k-v2-mgmt-row__top">
+          <span className="k-v2-mgmt-row__title">{texts.title}</span>
+          <span className="k-v2-tag">{t('nativePlugins.tag', { platform: plugin.platformLabel })}</span>
+          {plugin.manifest.official && (
+            <span className="k-v2-tag" data-tone="accent">
+              {t('nativePlugins.official')}
+            </span>
+          )}
+        </span>
+        <span className="k-v2-mgmt-row__facts">
+          <span>{runLabel}</span>
+          {plugin.installedVersion && <code className="k-mkt-mono">{plugin.installedVersion}</code>}
+          <span>{sizeLabel}</span>
+        </span>
+        {(texts.summary || texts.description) && (
+          <span className="k-v2-mgmt-row__desc">{texts.summary ?? texts.description}</span>
+        )}
+      </button>
+      <div className="k-v2-mgmt-end">
+        <div className="k-v2-slot-act">
+          {plugin.runState.state === 'failed' && (
+            <Button size="sm" variant="secondary" loading={busy} onClick={() => void restart()}>
+              {t('nativePlugins.restart')}
+            </Button>
+          )}
+        </div>
+        <span className="k-v2-slot-switch">
+          <SettingSwitch
+            label={t('listing.switch', { name: texts.title })}
+            checked={plugin.enabled}
+            disabled={busy || plugin.installState !== 'installed'}
+            onChange={(next) => void toggle(next)}
+          />
+        </span>
+        <span className="k-v2-slot-chev">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t('mcp.openNamed', { name: texts.title })}
+            onClick={open}
+          >
+            <Icon icon={ArrowRight01Icon} size={15} />
+          </Button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function PluginsSection({
+  plugins,
+  nativePlugins,
+  showThisComputer,
+  searching,
+}: {
+  plugins: KeptPlugins
+  nativePlugins: NativePluginRecord[]
+  showThisComputer: boolean
+  searching: boolean
+}) {
   const { t } = useTranslation(['marketplace', 'common'])
   const { useMarketplaceStore } = useHostScope()
-  if (searching && plugins.list.length === 0 && !plugins.error) return null
+  if (searching && plugins.list.length === 0 && nativePlugins.length === 0 && !plugins.error) {
+    return null
+  }
   return (
-    <Section
-      title={t('installed.kettuPlugins')}
-      count={plugins.loading ? null : plugins.list.length}
-      index={1}
-    >
-      {plugins.error && (
-        <QuietNote
-          action={
-            <Button
-              size="md"
-              variant="ghost"
-              icon={<Icon icon={RefreshIcon} size={14} />}
-              onClick={() => void useMarketplaceStore.getState().loadPlugins()}
-            >
-              {t('common:actions.retry')}
-            </Button>
-          }
+    <>
+      {showThisComputer && nativePlugins.length > 0 && (
+        <Section
+          title={t('v2.plugins.thisComputer')}
+          count={nativePlugins.length}
+          index={0}
+          note={t('v2.plugins.thisComputerNote')}
         >
-          {t('notes.plugins', { error: plugins.error })}
-        </QuietNote>
+          <div className="k-v2-mgmt-list">
+            {nativePlugins.map((item) => (
+              <NativePluginInstalledRow key={item.id} plugin={item} />
+            ))}
+          </div>
+        </Section>
       )}
-      {plugins.loading ? (
-        <SkeletonRows rows={2} />
-      ) : plugins.list.length === 0 ? (
-        <p className="k-mkt-section-note">{t('installed.noPlugins')}</p>
-      ) : (
-        <div className="ui-as-int-grid">
-          {plugins.list.map((plugin) => (
-            <PluginInstalledRow key={plugin.id} plugin={plugin} />
-          ))}
-        </div>
-      )}
-    </Section>
+      <Section
+        title={
+          showThisComputer && nativePlugins.length > 0
+            ? t('v2.plugins.workspaceAndAgent')
+            : t('installed.kettuPlugins')
+        }
+        count={plugins.loading ? null : plugins.list.length}
+        index={1}
+      >
+        {plugins.error && (
+          <QuietNote
+            action={
+              <Button
+                size="md"
+                variant="ghost"
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={() => void useMarketplaceStore.getState().loadPlugins()}
+              >
+                {t('common:actions.retry')}
+              </Button>
+            }
+          >
+            {t('notes.plugins', { error: plugins.error })}
+          </QuietNote>
+        )}
+        {plugins.loading ? (
+          <SkeletonRows rows={2} />
+        ) : plugins.list.length === 0 ? (
+          <p className="k-mkt-section-note">{t('installed.noPlugins')}</p>
+        ) : (
+          <div className="ui-as-int-grid">
+            {plugins.list.map((plugin) => (
+              <PluginInstalledRow key={plugin.id} plugin={plugin} />
+            ))}
+          </div>
+        )}
+      </Section>
+    </>
   )
 }
 

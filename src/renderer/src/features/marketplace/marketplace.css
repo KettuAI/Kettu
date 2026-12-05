@@ -3314,3 +3314,55 @@
   font-size: 11.5px;
   color: var(--muted);
 }
+
+/* 工作流顶部操作按钮组合（Import… + New workflow） */
+.k-v2-wf-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 插件与工作流依赖行尾内联跳转/安装槽位 */
+.k-plug-line {
+  align-items: center;
+}
+
+.k-plug-line > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+
+.k-plug-line__end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+/* Published 顶部发布者卡私有存储用量进度条 */
+.k-pub-storage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-pub-storage__track {
+  display: inline-block;
+  width: 96px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--chip);
+  overflow: hidden;
+}
+
+.k-pub-storage__fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
