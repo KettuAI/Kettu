@@ -71,15 +71,6 @@
     "collapseChats": "Hide chats",
     "moreChats_one": "+{{count}} more chat…",
     "moreChats_other": "+{{count}} more chats…",
-    "scope": {
-      "projects_one": "{{count}} project",
-      "projects_other": "{{count}} projects",
-      "hosts_one": "{{count}} computer",
-      "hosts_other": "{{count}} computers",
-      "servers_one": "{{count}} server",
-      "servers_other": "{{count}} servers",
-      "workspace": "Own space"
-    },
     "line": {
       "needsYou": "Needs you",
       "failed": "Failed",

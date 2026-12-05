@@ -20,7 +20,6 @@ import {
   botIdleSummary,
   botLastActivityAt,
   botRowLine,
-  botScopeSummary,
   botStatus,
   botUnreadState,
   formatBotModelShort,
@@ -611,16 +610,6 @@ describe('Bot 侧边栏方案 A 卡片模型与未读彻底消除', () => {
     ).toBe('Opus 4.6')
     expect(formatBotModelShort('codex', 'openai/gpt-5.4', 'Codex', [])).toBe('gpt-5.4')
     expect(formatBotModelShort('claude-code', null, 'Claude Code', [])).toBe('Claude Code')
-
-    expect(botScopeSummary(bot)).toEqual({ kind: 'projects', count: 2 })
-    expect(
-      botScopeSummary(
-        sampleBot({
-          grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
-        }),
-      ),
-    ).toEqual({ kind: 'hosts', count: 1 })
-    expect(botScopeSummary(sampleBot({ grants: [] }))).toEqual({ kind: 'workspace' })
 
     expect(readBotSidebarDensity('compact')).toBe('compact')
     expect(readBotSidebarDensity('detailed')).toBe('detailed')

@@ -71,15 +71,6 @@
     "collapseChats": "收起对话列表",
     "moreChats_one": "还有 {{count}} 个对话…",
     "moreChats_other": "还有 {{count}} 个对话…",
-    "scope": {
-      "projects_one": "{{count}} 项目",
-      "projects_other": "{{count}} 项目",
-      "hosts_one": "{{count}} 台电脑",
-      "hosts_other": "{{count}} 台电脑",
-      "servers_one": "{{count}} 台服务器",
-      "servers_other": "{{count}} 台服务器",
-      "workspace": "个人空间"
-    },
     "line": {
       "needsYou": "等你",
       "failed": "失败",

@@ -64,13 +64,6 @@ export interface BotUnreadState {
   latestUnreadChatId: string | null
 }
 
-/** 宽侧栏渐进展示的授权范围统计。 */
-export type BotScopeSummary =
-  | { kind: 'projects'; count: number }
-  | { kind: 'hosts'; count: number }
-  | { kind: 'servers'; count: number }
-  | { kind: 'workspace' }
-
 const hostOf = (request: BotRequest): BotLineHost => ({
   name: request.targetHostName,
   platform: request.targetPlatform,
@@ -280,17 +273,6 @@ export function formatBotModelShort(
   const prefix = AGENT_PREFIX[agentId]
   const stripped = prefix ? withoutProvider.replace(prefix, '').trim() : withoutProvider
   return stripped || withoutProvider || agentDisplayName
-}
-
-/** 汇总 Bot 授权范围，用于宽侧栏渐进展示（避免拥挤，仅在宽度充裕时显现）。 */
-export function botScopeSummary(bot: Pick<BotView, 'grants'>): BotScopeSummary {
-  const hosts = bot.grants.filter((g) => g.kind === 'computer').length
-  if (hosts > 0) return { kind: 'hosts', count: hosts }
-  const projects = bot.grants.filter((g) => g.kind === 'project' || g.kind === 'folder').length
-  if (projects > 0) return { kind: 'projects', count: projects }
-  const servers = bot.grants.filter((g) => g.kind === 'ssh').length
-  if (servers > 0) return { kind: 'servers', count: servers }
-  return { kind: 'workspace' }
 }
 
 /**
