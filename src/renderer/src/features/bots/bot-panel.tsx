@@ -70,6 +70,7 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openSession, openTask } from '@renderer/stores/view'
@@ -873,6 +874,9 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
     source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
   )
   const otherBot = useBotsStore((s) => (fromBot ? s.byId[fromBot] : undefined))
+  const routineName = useRoutinesStore((s) =>
+    source.kind === 'routine' && source.routineId ? s.byId[source.routineId]?.name : undefined,
+  )
   if (source.kind === 'channel') {
     const name = [source.channelTitle, source.senderLabel].filter(Boolean).join(' · ')
     return (
@@ -902,7 +906,11 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={Clock01Icon} size={12} />
-        <span className="truncate">{t('tasks.from.routine')}</span>
+        <span className="truncate">
+          {(routineName ?? source.senderLabel)
+            ? t('tasks.from.routineNamed', { name: routineName ?? source.senderLabel })
+            : t('tasks.from.routine')}
+        </span>
       </span>
     )
   }
@@ -1385,6 +1393,15 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
       title: t('tasks.steps.selfCheck'),
       detail: names.join(' · '),
     })
+  }
+  if (delivery.empty) {
+    out.push({ state: 'done', title: t('tasks.steps.deliver'), detail: t('delivery.nothing') })
+    out.push({
+      state: delivery.cleanedAt !== undefined ? 'done' : 'todo',
+      title: t('delivery.steps.cleanup'),
+      detail: delivery.cleanedAt !== undefined ? t('delivery.outcome.cleaned') : '',
+    })
+    return out
   }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'

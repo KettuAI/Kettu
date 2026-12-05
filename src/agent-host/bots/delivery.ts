@@ -35,6 +35,8 @@ export interface BotWorkChange {
   added: number | null
   removed: number | null
   files: number | null
+  /** Changed, staged and untracked files not committed yet; null when it could not be read. */
+  uncommitted?: number | null
 }
 
 /** Reads `report_delivery`'s arguments; a string says what is wrong with them. */
@@ -111,11 +113,17 @@ export function deliveryFromReport(
 ): BotDelivery {
   const choice = previous?.choice
   const cleanedAt = previous?.cleanedAt
+  // Only the first report can tell a worktree left empty: a change merged later diffs empty too.
+  const empty =
+    (previous === undefined || previous.empty === true) &&
+    change !== null &&
+    change.files === 0 &&
+    change.uncommitted === 0
   // Steps reported before keep their state unless the session reports them again.
   const known = new Map((previous?.steps ?? []).map((step) => [step.kind, step]))
   for (const step of report.steps) known.set(step.kind, step)
   const ruled = report.rule !== null || choice === 'push_pr' || choice === 'merge'
-  const steps = ruled ? withCleanup(orderedSteps([...known.values()]), cleanedAt) : []
+  const steps = ruled && !empty ? withCleanup(orderedSteps([...known.values()]), cleanedAt) : []
   return {
     summary: report.summary,
     checks: report.checks,
@@ -129,6 +137,7 @@ export function deliveryFromReport(
     ...(previous?.held ? { held: true as const } : {}),
     ...(choice ? { choice } : {}),
     ...(cleanedAt !== undefined ? { cleanedAt } : {}),
+    ...(empty ? { empty: true as const } : {}),
     reportedAt: now,
   }
 }
@@ -186,6 +195,13 @@ export function deliveryAfterAction(delivery: BotDelivery, action: BotDeliveryAc
 export function deliveryNextText(delivery: BotDelivery): string {
   if (delivery.choice === 'discard') {
     return 'The user discarded this change: stop here and do not push it.'
+  }
+  if (delivery.empty) {
+    return (
+      'Recorded. The worktree holds no change, so there is nothing to deliver: push nothing, ' +
+      'open no pull request and merge nothing. End your turn with a short note; Kettu removes ' +
+      'the worktree.'
+    )
   }
   if (delivery.rule === null && delivery.choice === undefined) {
     return (

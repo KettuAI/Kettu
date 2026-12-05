@@ -959,7 +959,7 @@ function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
               className="kbg-add__row"
               onClick={() => {
                 closeBotManage()
-                openRoutine(null)
+                openRoutine(null, { botId: bot.id })
               }}
             >
               <Icon icon={Add01Icon} size={15} />

@@ -303,7 +303,7 @@ describe('BotChangeEntry create proposal card (#3905)', () => {
     )
     expect(html).not.toContain('type="checkbox"')
     expect(html).toContain(
-      'Its chats are deleted; the work sessions it opened in projects stay as ordinary sessions.',
+      'Its chats, memory, space and entries are deleted; the work sessions it opened in projects stay, as ordinary sessions.',
     )
     state.capturedOnDecision?.({ allow: true })
     expect(state.hostRpc).toHaveBeenCalledWith('bots.answerChange', {

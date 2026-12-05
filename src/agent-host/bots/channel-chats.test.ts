@@ -484,7 +484,7 @@ describe('channel chats of a Bot', () => {
     await say('/stop')
     expect(cancelled).toEqual([chat.sessionId])
     expect(delivered.at(-1)).toMatchObject({
-      payload: { body: 'Stopped what this chat was doing.' },
+      payload: { body: 'Dev stopped what this chat was doing.' },
     })
   })
 

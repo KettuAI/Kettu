@@ -602,7 +602,12 @@ function SigningExample({ url }: { url: string }) {
       <SetButton aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {t('manage.webhookExample')}
       </SetButton>
-      <Popover open={open} onClose={() => setOpen(false)} align="end" className="kbh-example">
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        align="end"
+        className="ui-as-menu kbh-example"
+      >
         <div role="dialog" aria-label={t('manage.webhookExampleTitle')}>
           <div className="kbh-example__head">
             {t('manage.webhookExampleTitle')}

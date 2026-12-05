@@ -1924,7 +1924,7 @@ export interface BotEventEntry {
   id: string
   botId: string
   botName: string
-  event: 'paused'
+  event: 'paused' | 'resumed'
   at: number
   after: string | null
 }
@@ -3407,7 +3407,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       return (
         typeof value.botId === 'string' &&
         typeof value.botName === 'string' &&
-        value.event === 'paused' &&
+        (value.event === 'paused' || value.event === 'resumed') &&
         typeof value.at === 'number' &&
         (value.after === null || typeof value.after === 'string')
       )

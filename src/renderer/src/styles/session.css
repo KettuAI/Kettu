@@ -2066,15 +2066,51 @@
   margin: 0;
   color: var(--text-primary);
 }
-.kbh-pill {
+/* Several values in one fact, such as grants, one per line on the values' own left edge. */
+.kbh-facts__lines {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.kbh-facts__lines > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.kbh-facts del {
+  color: var(--text-tertiary);
+  text-decoration-color: currentColor;
+}
+.kbh-facts ins {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+.kbh-facts__arrow {
+  color: var(--text-tertiary);
+}
+.kbh-facts dd.kbh-facts__block {
+  flex-direction: column;
+  align-items: stretch;
   gap: 4px;
-  min-height: 20px;
-  padding: 0 7px;
+}
+.kbh-facts__role {
+  max-height: 8rem;
+  margin: 0;
+  overflow-y: auto;
+  padding: 8px;
   border-radius: 6px;
-  background: var(--bg-subtle);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
   font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
 }
 .kbh-idle {
   display: flex;

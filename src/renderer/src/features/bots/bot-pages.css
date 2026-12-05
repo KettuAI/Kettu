@@ -1515,6 +1515,10 @@
   width: 352px;
   min-width: 0;
 }
+/* The panel fills its column whatever the view holds, so it never changes width. */
+.kbp-col > .kp-pane {
+  flex: 1;
+}
 .kbp-col--overlay {
   position: absolute;
   inset: 0 0 0 auto;

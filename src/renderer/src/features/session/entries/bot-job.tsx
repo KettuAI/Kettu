@@ -82,9 +82,15 @@ export function JobState({
       </span>
     )
   }
+  // Work called off before it started was cancelled, not stopped.
+  const neverStarted = status === 'cancelled' && request !== undefined && request.startedAt === null
   return (
     <span className="ks-botst" data-tone="muted">
-      {status === 'expired' ? t('receipt.status.expired') : t('receipt.status.stopped')}
+      {status === 'expired'
+        ? t('receipt.status.expired')
+        : neverStarted
+          ? t('receipt.status.cancelled')
+          : t('receipt.status.stopped')}
     </span>
   )
 }

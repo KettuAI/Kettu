@@ -218,7 +218,8 @@ export type BotDeliveryOutcome =
 export function botDeliveryOutcome(
   delivery: BotDelivery | null | undefined,
 ): BotDeliveryOutcome | null {
-  if (!delivery) return null
+  // Work that changed nothing has nothing to deliver, so it shows as plain done work.
+  if (!delivery || delivery.empty) return null
   const pr = botDeliveryPr(delivery)
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }

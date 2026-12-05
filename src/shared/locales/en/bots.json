@@ -2,8 +2,6 @@
   "title": "Bots",
   "newBot": "New Bot",
   "editBot": "Edit Bot",
-  "deleteSessionsNotice_one": "Its chats are deleted; the work sessions it opened in projects stay as ordinary sessions.",
-  "deleteSessionsNotice_other": "Its chats are deleted; the work sessions it opened in projects stay as ordinary sessions.",
   "delete": {
     "title": "Delete {{name}}?",
     "lede": "This can’t be undone.",
@@ -123,9 +121,9 @@
   },
   "channels": {
     "managePlugins": "Plugins",
-    "routineAssignTitle": "Assign to Bot (optional)",
-    "routineAssignHint": "Inherits the Bot's role and permission ceiling, groups runs under the Bot subtree, and alerts your paired IM on failure.",
-    "routineAssignNone": "No Bot (run standalone)"
+    "routineAssignTitle": "Run as a Bot",
+    "routineAssignHint": "Each run is a session of this Bot, with its persona, memory and grants; its level is the Bot’s grant, which you can narrow here. Runs stay under this routine and also show in the Bot’s Tasks.",
+    "routineAssignNone": "No Bot"
   },
   "channel": {
     "noun": "bot",
@@ -408,7 +406,8 @@
     "title_delete": "Delete Bot",
     "title_role_edit": "Update Bot role",
     "proposeCreate": "<bold>{{proposer}}</bold> wants to <bold>create a Bot</bold>",
-    "who": "{{agent}} wants to apply this Bot change",
+    "proposeUpdate": "<bold>{{proposer}}</bold> wants to <bold>change this Bot</bold>",
+    "proposeDelete": "<bold>{{proposer}}</bold> wants to <bold>delete this Bot</bold>",
     "confirm_create": "Create",
     "confirm_update": "Apply changes",
     "confirm_delete": "Delete Bot",
@@ -427,24 +426,22 @@
     "openBot": "Open Bot",
     "fieldName": "Name",
     "fieldHandle": "Handle",
-    "fieldAgent": "Harness",
+    "fieldDescription": "Description",
     "fieldAgentShort": "Agent",
     "fieldResources": "Resources",
     "fieldEntries": "Entries",
-    "fieldScope": "Permissions",
     "fieldLimits": "Limits",
-    "fieldTargets": "Targets",
-    "fieldRole": "Role (ROLE.md)",
+    "limitsValue": "{{concurrent}} at once · {{daily}} a day · {{minutes}} min each",
     "fieldRoleShort": "Role",
+    "roleLines_one": "ROLE.md · {{count}} line",
+    "roleLines_other": "ROLE.md · {{count}} lines",
     "livesOn": "lives on {{host}}",
     "noneYet": "None yet",
-    "proposerLacks": "{{name}} doesn’t have this",
-    "targetsCount": "{{count}} selected project(s)",
-    "targetsHostsCount": "{{hosts}} computer(s) · {{projects}} project(s)",
-    "targetsHostsFoldersCount": "{{hosts}} computer(s) · {{projects}} project(s) · {{folders}} folder(s)",
-    "targetsNone": "No projects selected",
-    "targetsLocal": "This computer (all projects)",
-    "targetsAll": "All paired computers"
+    "noGrants": "No grants yet",
+    "empty": "None",
+    "grantAdded": "+ {{grant}}",
+    "deleteWhat": "Its chats, memory, space and entries are deleted; the work sessions it opened in projects stay, as ordinary sessions.",
+    "proposerLacks": "{{name}} doesn’t have this"
   },
   "targetAccess": {
     "decline": "Deny",
@@ -478,6 +475,7 @@
   },
   "event": {
     "paused": "You paused <b>{{name}}</b> · {{time}}",
+    "resumed": "You resumed <b>{{name}}</b> · {{time}}",
     "lastSyncToday": "Last synced today at {{time}}",
     "lastSync": "Last synced {{time}}"
   },
@@ -987,7 +985,8 @@
       "mention": "Mentioned",
       "handoff": "From {{name}}",
       "handoffAny": "From another Bot",
-      "routine": "Routine"
+      "routine": "Routine",
+      "routineNamed": "Routine “{{name}}”"
     },
     "space": "{{name}}’s space",
     "timeout": "Approval timed out",
@@ -1072,6 +1071,7 @@
       "done": "Done",
       "failed": "Not done",
       "stopped": "Stopped",
+      "cancelled": "Cancelled",
       "expired": "Expired"
     },
     "afterPrevious": "starts after the previous job"
@@ -1088,11 +1088,13 @@
   },
   "delivery": {
     "title": "Done: {{summary}}",
+    "titleEmpty": "Done: {{summary}}",
     "files_one": "{{count}} file",
     "files_other": "{{count}} files",
     "checkCount": "{{name}} · {{count}}",
     "rule": "Per <b>ROLE.md</b>: {{rule}}",
     "noRule": "You haven’t said how to deliver {{project}}, so the change stays in its worktree, not pushed",
+    "nothing": "No changes, so there is nothing to deliver",
     "hint": "Want it the same way next time? Tell {{name}}, or write it into ROLE.md.",
     "viewChanges": "View changes",
     "openSession": "Open session",

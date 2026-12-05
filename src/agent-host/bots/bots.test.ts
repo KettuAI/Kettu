@@ -2568,6 +2568,92 @@ describe('BotManager & BotTools', () => {
     }
   })
 
+  it('matches a local target typed through a symlink against registered projects and grants', async () => {
+    const base = await realpath(tmpDir)
+    const realProj = path.join(base, 'real', 'proj')
+    await mkdir(realProj, { recursive: true })
+    const typed = path.join(base, 'alias')
+    await symlink(realProj, typed)
+    const projects: Project[] = [
+      { path: realProj, name: 'proj', missing: false, lastOpenedAt: 1000 },
+    ]
+    const linkedMgr = new BotManager({
+      userDataPath: path.join(base, 'data'),
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    try {
+      await linkedMgr.load()
+      const granted = await linkedMgr.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: realProj, name: 'proj', level: 'commands' },
+        ],
+      })
+      const checked = await linkedMgr.checkDispatchTarget({
+        botId: granted.id,
+        targetHostId: null,
+        projectPath: typed,
+      })
+      expect(checked.verdict).toMatchObject({ ok: true, project: { path: realProj } })
+
+      const inspected = await linkedMgr.inspectTargetAccess({
+        botId: granted.id,
+        sessionId: 'main',
+        hostId: null,
+        projectPath: typed,
+        reason: 'Start',
+        level: 'full',
+      })
+      expect(inspected).toMatchObject({ kind: 'ask', card: { requestedProjectPath: realProj } })
+
+      const request = await linkedMgr.dispatch({
+        botId: granted.id,
+        targetHostId: null,
+        projectPath: typed,
+        title: 'Fix add',
+        prompt: 'Fix the add function',
+      })
+      expect(request.projectPath).toBe(realProj)
+
+      // "Just this once" for the path as the agent typed it.
+      const ungranted = await linkedMgr.create({
+        name: 'Ops',
+        handle: 'ops',
+        agentId: 'claude-code',
+      })
+      const once = await linkedMgr.dispatch({
+        botId: ungranted.id,
+        targetHostId: null,
+        projectPath: typed,
+        title: 'Check add',
+        prompt: 'Check the add function',
+        once: 'commands',
+      })
+      expect(once.projectPath).toBe(realProj)
+
+      // A path that does not exist is still refused.
+      const missing = await linkedMgr.checkDispatchTarget({
+        botId: granted.id,
+        targetHostId: null,
+        projectPath: path.join(base, 'missing'),
+      })
+      expect(missing.verdict.ok).toBe(false)
+    } finally {
+      await linkedMgr.dispose()
+    }
+  })
+
   it('resets unattendedRounds on real user main messages, posts one pause notice at limit, and resumes reports', async () => {
     const bot = await manager.create({
       name: 'Coord Bot',
