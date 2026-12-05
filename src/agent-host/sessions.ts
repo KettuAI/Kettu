@@ -2598,6 +2598,7 @@ export class SessionManager {
   // Summaries and patches.
 
   private persistedUnread(record: SessionRecord): boolean {
+    if (record.origin === 'subagent') return false
     return record.lastViewedAt !== null && record.updatedAt > record.lastViewedAt
   }
 
@@ -2613,7 +2614,8 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
       attention = 'error'
-    else if (live ? live.unread : this.persistedUnread(record)) attention = 'unread'
+    else if (record.origin !== 'subagent' && (live ? live.unread : this.persistedUnread(record)))
+      attention = 'unread'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
     const rawPr =
@@ -9861,7 +9863,6 @@ export class SessionManager {
         if (startedAt !== null && !child.replaying) {
           this.deps.events.subagentEnded?.(child.id)
         }
-        if (!child.replaying && !this.inFront(child.id)) child.unread = true
         if (!child.replaying) {
           if (harnessOf(child.record.agentId) === 'antigravity') {
             // 仅统计在当前 agy 进程周期内实际运行过并刚结束的子代理，避免静态历史登记误触发热回收。
@@ -18332,7 +18333,7 @@ export class SessionManager {
       live.record.branch = git.currentBranch(workDir(live.record)) ?? live.record.branch
     }
     if (this.inFront(live.id)) live.record.lastViewedAt = now
-    else live.unread = true
+    else if (live.record.origin !== 'subagent') live.unread = true
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
       delete live.record.branchLeafId
     }
@@ -24854,6 +24855,7 @@ export class SessionManager {
   markUnread(sessionId: string, unread: boolean): void {
     const record = this.recordOf(sessionId)
     if (!unread) return this.markViewed(sessionId, record)
+    if (record.origin === 'subagent') return
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.live.get(sessionId)
