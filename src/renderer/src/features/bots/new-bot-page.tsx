@@ -364,6 +364,7 @@ export default function NewBotPage({
                     })),
                     { label: t('create.blank'), divider: true, onSelect: () => applyExample(null) },
                   ]}
+                  footer={<p className="kbn-menu-note">{t('create.exampleNote')}</p>}
                   trigger={({ open, toggle }) => (
                     <button
                       type="button"

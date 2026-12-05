@@ -154,6 +154,16 @@
   background: var(--bg-selected);
   color: var(--strong);
 }
+/* The example menu's note under its items; it wraps at the items' width instead of widening the menu. */
+.kbn-menu-note {
+  width: 0;
+  min-width: 100%;
+  margin: 0;
+  padding: 6px 8px 4px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
 .kbn .kbn-group > .ui-sg-head {
   margin-top: 28px;
 }
@@ -915,6 +925,46 @@
 .kbw-composer {
   width: 100%;
   max-width: var(--bot-empty-composer-w, 600px);
+}
+/* A new chat's composer takes the session column, not the main chat's narrower width. */
+.kbw-chat-dock .kbw-composer {
+  max-width: none;
+}
+
+/* A new chat before its first message: what it shares in the middle, its composer docked below. */
+.kbw-chat-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px clamp(16px, 4%, 32px) 40px;
+  text-align: center;
+}
+.kbw-chat-empty__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--text-primary);
+}
+.kbw-chat-empty__desc {
+  max-width: 380px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.kbw-chat-empty__chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 /* Unlayered rule scoped inside .kettu-composer so it wins over :where(.ui-ccc__body) button reset. */

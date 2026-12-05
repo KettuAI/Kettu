@@ -11,6 +11,7 @@ import {
   BOT_APPROVAL_RELEASE_MS,
   BOT_TERMINAL_STATUSES,
   groupBotAttempts,
+  type BotChat,
   type BotRequest,
 } from '@shared/bots'
 
@@ -154,6 +155,30 @@ export function botDoneWeek(requests: readonly BotRequest[], now: number): BotDo
     .sort(([a], [b]) => b - a)
     .map(([day, list]) => ({ day, requests: list.sort(newestEnd) }))
   return { notDone, days, total: notDone.length + days.reduce((n, d) => n + d.requests.length, 0) }
+}
+
+/**
+ * How many jobs came in today through a chat channel: those its mentions started and those its
+ * chats handed out, each task once.
+ */
+export function botChannelTodayCount(
+  chats: readonly Pick<BotChat, 'sessionId' | 'channel'>[],
+  requests: readonly BotRequest[],
+  channelKey: string,
+  now: number,
+): number {
+  const sessions = new Set(
+    chats
+      .filter((chat) => chat.channel?.channelKey === channelKey && chat.sessionId)
+      .map((chat) => chat.sessionId!),
+  )
+  const today = startOfDay(now)
+  return groupBotAttempts(requests).rows.filter((request) => {
+    if (request.createdAt < today) return false
+    const source = request.source
+    if (source.kind === 'channel') return source.channelKey === channelKey
+    return source.kind === 'main' && !!source.sessionId && sessions.has(source.sessionId)
+  }).length
 }
 
 /** Minutes until work waiting on the user gives its slot up; null when it is not waiting so. */
