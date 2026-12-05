@@ -14146,11 +14146,12 @@ export class SessionManager {
     return live
   }
 
-  /** Whether a program outside Kettu may share the session: a user's Claude Code session. */
+  /** Whether a program outside Kettu may share the session: a user's Claude Code or Pi session. */
   private sharedOutside(record: SessionRecord): boolean {
+    const harness = harnessOf(record.agentId)
     return (
       this.deps.outside !== undefined &&
-      harnessOf(record.agentId) === 'claude-code' &&
+      (harness === 'claude-code' || harness === 'pi') &&
       record.origin === 'user' &&
       record.acpSessionId !== '' &&
       this.deps.agents.has(record.agentId)
@@ -14172,13 +14173,25 @@ export class SessionManager {
     const tail = await this.deps
       .outside!.tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
-    return tail?.outside === true && tail.uuid !== record.outsideTail
+    if (!tail?.outside) return false
+    if (harnessOf(record.agentId) === 'pi') {
+      // 对升级前已缓存但尚未记录基线的 Pi 会话，仅当 JSONL 文件修改时间晚于最后记录时间时重放，
+      // 否则直接补记当前尾部 id 作为基线，避免无意义的重复重放。
+      if (record.outsideTail === undefined) {
+        if (tail.updatedAt !== undefined && tail.updatedAt > record.updatedAt) return true
+        record.outsideTail = tail.uuid
+        this.saveIndex(record.id)
+        return false
+      }
+      return tail.uuid !== record.outsideTail
+    }
+    return tail.uuid !== record.outsideTail
   }
 
   /**
-   * Where a Claude Code session stands against a program outside Kettu: `held` while one has it
-   * open, `written` once one wrote what the stored thread lacks, else `current`. A held session is
-   * not read, since its writer is not done.
+   * Where a Claude Code or Pi session stands against a program outside Kettu: `held` while one has
+   * it open, `written` once one wrote what the stored thread lacks, else `current`. A held session
+   * is not read, since its writer is not done.
    */
   private async outsideState(record: SessionRecord): Promise<'held' | 'written' | 'current'> {
     if (await this.heldBy(record)) return 'held'
@@ -14187,7 +14200,8 @@ export class SessionManager {
 
   /** Keeps the last message an outside program wrote that the thread now holds, after a replay. */
   private async noteOutsideTail(record: SessionRecord): Promise<void> {
-    if (!this.deps.outside || harnessOf(record.agentId) !== 'claude-code') return
+    const harness = harnessOf(record.agentId)
+    if (!this.deps.outside || (harness !== 'claude-code' && harness !== 'pi')) return
     const tail = await this.deps.outside
       .tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
@@ -18484,6 +18498,7 @@ export class SessionManager {
     }
     this.update(live, changes)
     if (live.thread.session.usage?.cache) this.scheduleCacheRead(live)
+    if (harnessOf(live.record.agentId) === 'pi') void this.noteOutsideTail(live.record)
     const git = this.deps.git()
     if (git) {
       git.turnEnded(workDir(live.record), live.id)
@@ -25192,6 +25207,10 @@ export class SessionManager {
     }
     this.endCallsRunningOn(live)
     if (kept) {
+      // Pi 会话关闭释放后刷新 JSONL 尾部基线，避免将 Kettu 自身写入误判为外部追加。
+      if (harnessOf(live.record.agentId) === 'pi') {
+        await this.noteOutsideTail(live.record)
+      }
       // A renderer still showing it keeps it, closed.
       if (live.thread.session.status !== 'closed') {
         this.update(live, { status: 'closed', turnStartedAt: null, turnStartUsed: null })
@@ -25499,24 +25518,46 @@ export class SessionManager {
       )
     }
     const listAll = allFolders && runtime.init.capabilities.listAllSessions === true
-    let page
-    try {
-      page = await runtime.connection.listSessions(listAll ? null : canonical, cursor)
-    } catch (error) {
-      throw agentError(error)
+    const matched: ListedSession[] = []
+    const seenCursors = new Set<string | null>()
+    let nextCursor: string | null = cursor
+    // 某些 ACP Agent（如 agy acp）会忽略 session/list 的 params.cwd 而返回所有目录会话，
+    // 在「当前项目」模式下按规范化 cwd 严格过滤，若整页为空则继续向后翻页避免出现空分页。
+    const MAX_FILTER_PAGES = 20
+    for (let step = 0; step < MAX_FILTER_PAGES; step++) {
+      if (seenCursors.has(nextCursor)) {
+        nextCursor = null
+        break
+      }
+      seenCursors.add(nextCursor)
+      let page
+      try {
+        page = await runtime.connection.listSessions(listAll ? null : canonical, nextCursor)
+      } catch (error) {
+        throw agentError(error)
+      }
+      for (const item of page.sessions) this.remember(agentId, item)
+      nextCursor = page.nextCursor
+      if (listAll) {
+        matched.push(...page.sessions)
+        break
+      }
+      for (const item of page.sessions) {
+        if (!item.cwd || samePath(item.cwd, canonical, this.deps.platform)) {
+          matched.push(item)
+        }
+      }
+      if (matched.length > 0 || nextCursor === null) break
     }
-    for (const item of page.sessions) this.remember(agentId, item)
     const recent = listAll
       ? new Map<string, { cache: PromptCache | null; held: boolean; last: LastRequest | null }>()
       : await this.outsideStates(
           agentId,
           canonical,
-          page.sessions
-            .filter((item) => this.isRecent(item.updatedAt))
-            .map((item) => item.sessionId),
+          matched.filter((item) => this.isRecent(item.updatedAt)).map((item) => item.sessionId),
         )
     return {
-      sessions: page.sessions.map((item) => {
+      sessions: matched.map((item) => {
         const state = recent.get(item.sessionId)
         const existing = this.findByAcp(agentId, item.sessionId)
         const earlier = existing === undefined && this.takenEarlier(agentId, item.sessionId)
@@ -25530,7 +25571,7 @@ export class SessionManager {
           ...(state ? { cache: state.cache, held: state.held } : {}),
         }
       }),
-      nextCursor: page.nextCursor,
+      nextCursor,
     }
   }
 

@@ -2702,6 +2702,10 @@ export class AgentHost {
             await this.env.ready()
             return this.env.agentEnv('claude-code')
           },
+          piEnv: async (agentId) => {
+            await this.env.ready()
+            return this.env.agentEnv(agentId)
+          },
           log,
         }),
       idleRelease: this.idleRelease,
