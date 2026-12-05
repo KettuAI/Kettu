@@ -101,11 +101,13 @@ import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
+import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
 import { appUpdate } from './island/notices'
-import { spawnIslandHelper } from './island/helper'
+import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
+import { ClientNativePluginHost } from './native-plugins/host'
 import { mainDiagnostics } from './diagnostics'
 import {
   appInfo,
@@ -711,12 +713,31 @@ async function start(): Promise<void> {
   // Made with the updater, further down; the island reads it only once it runs.
   let updaterMade: Updater | null = null
   const islandLog = createLogger('island')
+  const nativePluginsLog = createLogger('native-plugins')
+  // 客户端原生插件（Tier 3）通用宿主：负责按 OS 过滤目录、受管目录装卸、验签与生命周期管理。
+  const nativePlugins = new ClientNativePluginHost({
+    baseDir: join(app.getPath('userData'), 'native-plugins'),
+    appVersion: app.getVersion(),
+    route: () => ({
+      downloadSource: settings.get().updates.source,
+      cloudEnabled: settings.get().cloud.enabled,
+    }),
+    bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledIslandHelperFile() : null),
+    legacyDynamicIslandEnabled: () => settings.get().notifications.island,
+    log: nativePluginsLog,
+    onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
+  })
+  // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
+  let syncingIslandSetting = false
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // The notch island: macOS only, started once the first window shows.
+  // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window shows.
   const island = new IslandBridge({
-    enabled: () => process.platform === 'darwin' && settings.get().notifications.island,
+    enabled: () =>
+      process.platform === 'darwin' &&
+      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
+      settings.get().notifications.island,
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates
@@ -726,7 +747,10 @@ async function start(): Promise<void> {
     version: app.getVersion(),
     locale: () => currentLocale(),
     strings: () => islandHelperStrings(),
-    spawn: () => spawnIslandHelper(),
+    spawn: () =>
+      spawnIslandHelper({
+        resolveBinary: () => nativePlugins.getInstalledBinaryPath(DYNAMIC_ISLAND_PLUGIN_ID),
+      }),
     connectLocal: (onEvent, onClose) => {
       const port = agentHost.connectMain()
       if (!port) return null
@@ -764,12 +788,58 @@ async function start(): Promise<void> {
         islandLog.warn(`Could not restart to update: ${String(error)}`)
       }
     },
-    status: (state) => broadcast('island:changed', state),
+    status: (state) => {
+      broadcast('island:changed', state)
+      nativePlugins.notifyDriverStateChanged(DYNAMIC_ISLAND_PLUGIN_ID)
+    },
     log: islandLog,
+  })
+  // 将 Dynamic Island 注册为 ClientNativePluginHost 的首个官方 Tier 3 试点驱动。
+  nativePlugins.registerDriver({
+    id: DYNAMIC_ISLAND_PLUGIN_ID,
+    getRunState: () => island.state(),
+    sync: ({ installed, enabled }) => {
+      const active = installed && enabled
+      if (settings.get().notifications.island !== active) {
+        syncingIslandSetting = true
+        try {
+          settings.update({ notifications: { island: active } })
+        } finally {
+          syncingIslandSetting = false
+        }
+      }
+      island.settingsChanged()
+    },
+    restart: async ({ installed, enabled }) => {
+      if (!installed) return
+      if (enabled && !settings.get().notifications.island) {
+        syncingIslandSetting = true
+        try {
+          settings.update({ notifications: { island: true } })
+        } finally {
+          syncingIslandSetting = false
+        }
+      }
+      if (island.state().state === 'failed') {
+        island.retry()
+        return
+      }
+      await island.stopAndWait()
+      island.settingsChanged()
+    },
+    stop: async () => {
+      await island.stopAndWait()
+    },
+  })
+  const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
+    nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
-  app.on('will-quit', () => island.quit())
+  app.on('will-quit', () => {
+    island.quit()
+    void nativePlugins.dispose()
+  })
   let botRemoteHandler: (call: BotRemoteCall) => Promise<BotRemoteAnswer> = async () => ({
     ok: false,
     code: 'offline',
@@ -1862,6 +1932,18 @@ async function start(): Promise<void> {
       terminalHost.localeChanged()
       deviceHost.localeChanged()
     }
+    if (
+      !syncingIslandSetting &&
+      changed.has('notifications') &&
+      nativePlugins.isInstalled(DYNAMIC_ISLAND_PLUGIN_ID) &&
+      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) !== next.notifications.island
+    ) {
+      void nativePlugins
+        .setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, next.notifications.island)
+        .catch((error: unknown) => {
+          nativePluginsLog.warn(`同步灵动岛启用状态失败: ${String(error)}`)
+        })
+    }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints` and
@@ -1967,6 +2049,7 @@ async function start(): Promise<void> {
     quit: quitFlow,
     reports,
     island,
+    nativePlugins,
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
       syncAllWindowPaces()
@@ -2171,7 +2254,7 @@ async function start(): Promise<void> {
   const window = createMainWindow(start)
   window.once('show', () => {
     updater.start()
-    island.firstWindowShown()
+    void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true
 

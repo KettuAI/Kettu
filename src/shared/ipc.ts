@@ -95,6 +95,11 @@ import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
+import type {
+  NativePluginId,
+  NativePluginRecord,
+  NativePluginsSnapshot,
+} from './native-plugins'
 import type { AgentId, HarnessId } from './thread'
 import type {
   TrayHostAgents,
@@ -429,6 +434,15 @@ export interface IpcInvokeContract {
   'notifications:preview-sound': { args: [sound: NotificationSoundPreset]; result: boolean }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
+  /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
+  'native-plugins:list': { args: []; result: NativePluginRecord[] }
+  'native-plugins:install': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:uninstall': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:set-enabled': {
+    args: [id: NativePluginId, enabled: boolean]
+    result: NativePluginRecord
+  }
+  'native-plugins:restart': { args: [id: NativePluginId]; result: NativePluginRecord }
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
   'update:download': { args: []; result: void }
@@ -837,6 +851,8 @@ export interface IpcEventContract {
   'ssh-vault:changed': SshVaultSnapshot
   'remote:changed': RemoteStatus
   'island:changed': IslandState
+  /** 客户端原生插件（Tier 3）列表、下载进度或运行状态变更推送。 */
+  'native-plugins:changed': NativePluginsSnapshot
   /** Sent only to the page that opened the code. */
   'remote:pairing': RemotePairingEvent
   /** Sent to every window: a device of the account asks to be added, or that request ended. */
@@ -1378,6 +1394,15 @@ export interface KettuApi {
     /** Starts it again after it stopped on repeated crashes. */
     retry(): Promise<void>
     onChanged(listener: (state: IslandState) => void): () => void
+  }
+  /** 客户端原生插件（Tier 3）：按需装卸、启停与运行状态订阅。 */
+  nativePlugins: {
+    list(): Promise<NativePluginRecord[]>
+    install(id: NativePluginId): Promise<NativePluginRecord>
+    uninstall(id: NativePluginId): Promise<NativePluginRecord>
+    setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord>
+    restart(id: NativePluginId): Promise<NativePluginRecord>
+    onChanged(listener: (snapshot: NativePluginsSnapshot) => void): () => void
   }
   updates: {
     getStatus(): Promise<UpdateStatus>

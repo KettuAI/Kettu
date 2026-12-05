@@ -102,6 +102,7 @@ const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
 const onIslandChanged = subscribe('island:changed')
+const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
 const onRemoteOffer = subscribe('remote:offer')
@@ -373,6 +374,14 @@ const api: KettuApi = {
     status: () => invoke('island:status'),
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
+  },
+  nativePlugins: {
+    list: () => invoke('native-plugins:list'),
+    install: (id) => invoke('native-plugins:install', id),
+    uninstall: (id) => invoke('native-plugins:uninstall', id),
+    setEnabled: (id, enabled) => invoke('native-plugins:set-enabled', id, enabled),
+    restart: (id) => invoke('native-plugins:restart', id),
+    onChanged: onNativePluginsChanged,
   },
   computer: {
     status: () => invoke('computer:status'),

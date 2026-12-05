@@ -1,38 +1,48 @@
-// Starts the notch island's helper, the native program in the app's helpers, as a child of main
-// with pipes for its standard streams. Its environment holds only what a system program needs, so
-// none of the user's or the agents' variables reach it.
+// 灵动岛原生 Swift helper 启动器：
+// 作为 Tier 3 客户端原生插件（sh.kettu.dynamic-island），优先从 ClientNativePluginHost
+// 管理的受管版本目录启动；若用户已卸载该原生插件则返回 null 且绝不启动随包旧文件。
+// 进程环境变量经过最小净化，不泄漏任何用户或 Agent 凭据。
 
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
+import { sanitizedNativeEnv } from '../native-plugins/host'
 import type { HelperProcess } from './bridge'
 
 const NAME = 'kettu-island'
 
-/** Where the helper is: the app's helpers once packaged, `out/helpers` in development. */
-function helperFile(): string {
+/** 随包或本地开发构建产出的 helper 路径，仅作本地开发/离线安装与老用户迁移来源。 */
+export function bundledIslandHelperFile(): string {
   return app.isPackaged
     ? join(process.resourcesPath, 'helpers', NAME)
     : join(app.getAppPath(), 'out', 'helpers', NAME)
 }
 
 function helperEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }
-  if (process.env.HOME) env.HOME = process.env.HOME
-  if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR
-  // A development run may have the helper show and log what it receives.
-  if (!app.isPackaged && process.env.KETTU_ISLAND_DEBUG) {
-    env.KETTU_ISLAND_DEBUG = process.env.KETTU_ISLAND_DEBUG
-  }
-  return env
+  return sanitizedNativeEnv({
+    platform: 'darwin',
+    // 非打包开发态下允许按需开启灵动岛调试日志。
+    allowDebugEnvKeys: app.isPackaged ? [] : ['KETTU_ISLAND_DEBUG'],
+  })
 }
 
-/** The helper running, or null when this build has none or this is not macOS. */
-export async function spawnIslandHelper(): Promise<HelperProcess | null> {
+export interface SpawnIslandHelperOptions {
+  /**
+   * 由 ClientNativePluginHost 注入的受管二进制解析器。
+   * 传入时严格以其返回值为准：返回 null（未安装或已卸载）时直接拒绝启动。
+   */
+  resolveBinary?: () => string | null
+}
+
+/** 启动受管的灵动岛原生进程；非 macOS、插件已卸载或二进制缺失时返回 null。 */
+export async function spawnIslandHelper(
+  options?: SpawnIslandHelperOptions,
+): Promise<HelperProcess | null> {
   if (process.platform !== 'darwin') return null
-  const file = helperFile()
+  const file = options?.resolveBinary ? options.resolveBinary() : bundledIslandHelperFile()
+  if (!file) return null
   try {
     await access(file, constants.X_OK)
   } catch {
@@ -47,9 +57,9 @@ export async function spawnIslandHelper(): Promise<HelperProcess | null> {
     for (const listener of exits) listener(code, signal)
   }
   child.on('exit', (code, signal) => exit(code, signal))
-  // A program that cannot start fires `error` and no `exit`.
+  // 无法启动的程序只会触发 `error` 而非 `exit`。
   child.on('error', () => exit(null, 'error'))
-  // The helper leaving closes its input; a write after that must not throw in main.
+  // helper 退出后会关闭其标准输入，避免主进程后续写入抛出未捕获异常。
   child.stdin.on('error', () => undefined)
   child.stderr.setEncoding('utf8')
   return {

@@ -658,10 +658,22 @@
       "description": "What needs you comes out of the Dynamic Island at the top of the screen, where you can answer it. While it is on, those kinds come there instead of as notifications.",
       "keywords": "notch menu bar",
       "retry": "Try again",
+      "manage": "Manage in Marketplace",
+      "install": "Install in Marketplace",
+      "openAria": "Manage Dynamic Island in Marketplace",
+      "installAria": "Open Marketplace to install Dynamic Island",
+      "status": {
+        "running": "Running · Replaces system notifications while active",
+        "starting": "Starting · System notifications stay active until ready",
+        "off": "Off · System notifications are active",
+        "notInstalled": "Not installed · Available in Marketplace › Discover › Plugins",
+        "failed": "Stopped · System notifications are active"
+      },
       "failed": {
         "crashed": "The Dynamic Island stopped after it quit three times within a minute. Notifications show as before.",
         "protocol": "This build’s Dynamic Island does not match Kettu. Notifications show as before.",
-        "missing": "This build has no Dynamic Island. Notifications show as before."
+        "missing": "This build has no Dynamic Island. Notifications show as before.",
+        "untrusted": "The Dynamic Island binary failed signature verification. Notifications show as before."
       }
     },
     "alsoSent": {

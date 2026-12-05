@@ -1,0 +1,224 @@
+/* Tier 3 客户端原生插件单一家园样式（1:1 还原 08-plugin-home-island.html，全量使用主题令牌，零硬编码色值）。 */
+
+/* 头部原生图标磁贴（深色实体圆角，贴合 macOS 刘海硬件视觉语言） */
+.k-native-tile {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink);
+  color: var(--bg-surface);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-native-tile[data-size='big'] {
+  width: 64px;
+  height: 64px;
+  border-radius: 17px;
+}
+.k-native-tile[data-size='row'] {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+.k-native-tile[data-size='small'] {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+/* Native · macOS 专属档位标签 */
+.k-native-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--tone-amber);
+  white-space: nowrap;
+}
+
+/* 官方认证徽章 */
+.k-native-official {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+}
+
+/* 页头元数据点分分隔与实时运行态 */
+.k-native-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.k-native-meta__sep {
+  color: var(--faint);
+}
+.k-native-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.k-native-run[data-state='running'] {
+  color: var(--success);
+}
+.k-native-run[data-state='starting'] {
+  color: var(--tone-amber);
+}
+.k-native-run[data-state='failed'] {
+  color: var(--danger);
+}
+.k-native-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+/* 下载/校验进度横幅 */
+.k-native-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+.k-native-progress__text {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.k-native-progress__text b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* 崩溃 / 校验异常提示横幅 */
+.k-native-alert {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 11px 12px 11px 14px;
+  border-radius: 12px;
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 0.5px var(--danger-border);
+  color: var(--danger);
+}
+.k-native-alert > svg {
+  flex: none;
+}
+.k-native-alert__body {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.k-native-alert__body b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--danger);
+}
+.k-native-alert__body small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* 主体卡片内的行布局（与 08-plugin-home-island.html 对齐） */
+.k-native-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 54px;
+  padding: 11px 14px;
+}
+.k-native-row + .k-native-row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-native-row__lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.k-native-row__lead > svg {
+  flex: none;
+  color: var(--muted);
+}
+.k-native-row__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.k-native-row__text b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-native-row__text small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.k-native-row__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 状态胶囊标签 */
+.k-native-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--chip);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.k-native-badge[data-tone='success'] {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+/* 底部卸载提示与按钮行 */
+.k-native-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 18px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-native-foot__hint {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--faint);
+}
