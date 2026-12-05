@@ -572,13 +572,19 @@
 .kb-sec-body {
   display: flex;
   flex-direction: column;
-  gap: 1px;
   padding: 3px 6px 0;
   opacity: 1;
   transform: translateY(0);
   transition:
     opacity 260ms var(--kb-ease-fold-open) 45ms,
     transform 300ms var(--kb-ease-fold-open) 30ms;
+}
+
+.kb-sec-body-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
 .kb-sec[data-open='false'] .kb-sec-body {
@@ -948,10 +954,11 @@
 }
 
 .kb-status-row {
+  --kb-row-surface: var(--bg-app);
   position: relative;
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
-  gap: 2px 10px;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: 10px;
   align-items: start;
   padding: 8px;
   border-radius: 8px;
@@ -975,22 +982,35 @@
   outline-offset: -1.5px;
 }
 
-/* 放行 .kb-st-trailing 的指针事件，确保常驻停止按钮不被选择器优先级误拦截。 */
-.kb-status-row > :not(.kb-hit):not(.kb-st-trailing) {
+/* 图标与主体容器穿透指针事件以命中底层 .kb-hit，右侧操作按钮通过 .kb-st-trailing 显式接管交互。 */
+.kb-status-row > :not(.kb-hit) {
   pointer-events: none;
 }
 
 .kb-status-row .kb-mark {
-  grid-row: 1 / span 2;
   align-self: start;
   margin-top: 1px;
+}
+
+/* 主体列：各行各自独立弹性排版，Row 1 右侧不再挤压 Row 2/3 可用宽度。 */
+.kb-st-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kb-st-row1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 /* Row 1 Left */
 .kb-st-head {
   display: flex;
-  grid-row: 1;
-  grid-column: 2;
+  flex: 1 1 0%;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -1021,12 +1041,9 @@
 /* Row 1 Right: metric + right-flush 2-char label */
 .kb-st-right {
   display: inline-flex;
-  grid-row: 1;
-  grid-column: 3;
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  justify-self: end;
   gap: 5px;
   text-align: right;
 }
@@ -1101,11 +1118,19 @@
   color: var(--merged);
 }
 
+/* Row 2：独立弹性行，副标题占满除常驻右侧操作外的全部宽度。 */
+.kb-st-row2 {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 /* Row 2 Left: rich inline subtitle */
 .kb-st-subtitle {
   display: flex;
-  grid-row: 2;
-  grid-column: 2;
+  flex: 1 1 0%;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -1114,11 +1139,6 @@
   line-height: 20px;
   color: var(--text-secondary);
   white-space: nowrap;
-}
-
-/* When no trailing action sits in column 3, let subtitle span columns 2..3 cleanly. */
-.kb-status-row:not(:has(.kb-st-trailing)) .kb-st-subtitle {
-  grid-column: 2 / -1;
 }
 
 .kb-sub-seg {
@@ -1210,11 +1230,10 @@
   position: relative;
   z-index: 2;
   display: inline-flex;
-  grid-row: 2;
-  grid-column: 3;
+  flex: none;
   align-items: center;
   justify-content: flex-end;
-  justify-self: end;
+  margin-left: auto;
   gap: 3px;
   pointer-events: auto;
 }
@@ -1225,10 +1244,30 @@
   transition: opacity var(--duration-fast) ease;
 }
 
+/* 仅 hover 时显现的操作槽在静默态脱离占位，避免白白压缩副标题（如 PR 源分支名）。 */
+.kb-st-row2--hover-trail .kb-st-trailing--hover {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  margin-left: 0;
+  padding-left: 10px;
+  background: linear-gradient(to right, transparent, var(--kb-row-surface) 38%);
+  transform: translateY(-50%);
+}
+
 .kb-item:hover .kb-st-trailing--hover,
 .kb-item:focus-within .kb-st-trailing--hover {
   opacity: 1;
   pointer-events: auto;
+}
+
+.kb-item:hover .kb-st-row2--hover-trail .kb-st-trailing--hover,
+.kb-item:focus-within .kb-st-row2--hover-trail .kb-st-trailing--hover {
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--bg-hover) 100%, var(--kb-row-surface)) 38%
+  );
 }
 
 .kb-trail-btn {
@@ -1363,12 +1402,10 @@
   background: var(--danger);
 }
 
-/* Row 3 Col 2 ONLY: optional plugin single-line summary */
+/* Row 3：与主体列左对齐并铺满整行，不再被 Row 1 右侧切短。 */
 .kb-st-subother {
-  grid-row: 3;
-  grid-column: 2;
   min-width: 0;
-  margin-top: 3px;
+  margin-top: 2px;
   padding: 3px 7px;
   overflow: hidden;
   border-left: 2px solid var(--merged);
@@ -1756,7 +1793,7 @@
   .kb-git-fetch,
   .kb-git-btn,
   .kb-rail-resizer::before,
-  .kb-floating-blur-fade,
+  .kb-sec-inner-fade,
   .ks-session-stage[data-board-glide] .kb-floating-rail,
   .ks-session-stage[data-board-glide]
     :is(
@@ -1795,7 +1832,7 @@
   & .kb-git-fetch,
   & .kb-git-btn,
   & .kb-rail-resizer::before,
-  & .kb-floating-blur-fade,
+  & .kb-sec-inner-fade,
   & .ks-session-stage[data-board-glide] .kb-floating-rail,
   &
     .ks-session-stage[data-board-glide]
@@ -1922,79 +1959,103 @@
   display: none;
 }
 
-/* Narrow stage overlay: float cards over the top half of the conversation history with a short
-   soft blur-and-fade lower edge and internal scrolling. */
-@property --kb-fade-len {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 0px;
-}
-
+/* 窄窗叠层模式：取消 50% 高度腰斩，自然展开至底部输入框上方（零外层背景、零透明擦穿）；
+   仅在内容超长顶到输入框上方时，由水填充限高保住长卡片完整底圆角并在卡片内部局部滚动。 */
 .ks-session-stage[data-board-overlay='true'] .kb-floating-rail {
-  max-height: 50%;
+  max-height: calc(100% - var(--kb-composer-h, 0px));
+}
+
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail .kb-float-stack {
+  padding-bottom: 8px;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true'] {
+  max-height: var(--kb-sec-max-h);
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true']
+  .kb-sec-top {
+  flex: none;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true']
+  .kb-sec-fold {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true']
+  .kb-sec-fold-inner {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true']
+  .kb-sec-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 30%, transparent) transparent;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true']
+  .kb-sec-body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail
+  .kb-sec[data-open='true'][data-body-scroll='true']
+  .kb-sec-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-tertiary) 28%, transparent);
 }
 
 .ks-session-stage[data-board-overlay='true']
   .kb-floating-rail[data-overflow-scroll='true']
-  .kb-floating-scroll,
-.ks-session-stage[data-board-overlay-transition] .kb-floating-scroll {
-  --kb-fade-len: 0px;
-  transform: translateZ(0);
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    black 0%,
-    black calc(100% - var(--kb-fade-len)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    black 0%,
-    black calc(100% - var(--kb-fade-len)),
-    transparent 100%
-  );
-  transition: --kb-fade-len 280ms var(--ease);
-}
-
-.ks-session-stage[data-board-overlay='true']
-  .kb-floating-rail[data-overflow-scroll='true']
-  .kb-float-stack {
-  padding-bottom: 32px;
-}
-
-.ks-session-stage[data-board-overlay='true']
-  .kb-floating-rail[data-has-more-below='true']
   .kb-floating-scroll {
-  --kb-fade-len: 28px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 30%, transparent) transparent;
 }
 
-.kb-floating-blur-fade {
-  position: sticky;
+/* 卡片内部底部同色微渐隐（仅在卡内下方仍有未读内容时显现，绝不擦穿卡片底板与底层叠字）。 */
+.kb-sec-inner-fade {
+  position: absolute;
+  right: 0;
   bottom: 0;
   left: 0;
-  right: 0;
   z-index: 2;
-  display: none;
-  height: 28px;
-  margin-top: -28px;
-  pointer-events: none;
+  height: 22px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--shell-card) 0%, transparent) 0%,
+    var(--shell-card) 92%
+  );
   opacity: 0;
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 75%);
-  mask-image: linear-gradient(to bottom, transparent 0%, black 75%);
-  transition: opacity 260ms var(--ease);
+  pointer-events: none;
+  transition: opacity 180ms var(--ease);
 }
 
-.ks-session-stage[data-board-overlay='true']
-  .kb-floating-rail[data-overflow-scroll='true']
-  .kb-floating-blur-fade,
-.ks-session-stage[data-board-overlay-transition] .kb-floating-blur-fade {
-  display: block;
-}
-
-.ks-session-stage[data-board-overlay='true']
-  .kb-floating-rail[data-has-more-below='true']
-  .kb-floating-blur-fade {
+.kb-sec[data-body-scroll='true'][data-body-has-more='true'] .kb-sec-inner-fade {
   opacity: 1;
 }
 
@@ -2362,6 +2423,10 @@
 
 .kb-floating-rail .kb-item + .kb-item::before {
   display: none;
+}
+
+.kb-floating-rail .kb-status-row {
+  --kb-row-surface: var(--shell-card);
 }
 
 /* ============================================================================

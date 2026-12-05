@@ -17,6 +17,57 @@ export const FLOATING_CARD_SELECTOR =
 /** Easing curve matching `--ease` (`--ease-out-quint`) in `globals.css`. */
 export const FLOATING_BOARD_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
+/** 窄窗叠层模式下被压缩的溢出分区卡片最小可见高度（px），避免多卡同时展开时被过度压扁。 */
+export const OVERLAY_MIN_SECTION_HEIGHT_PX = 128
+
+/**
+ * 窄窗叠层模式水填充高度分配：
+ * - 总自然高度未超出消息区预算时，全部返回 `null`（所有卡片按自然高度完整展开）。
+ * - 总自然高度超出预算时，优先保留低于均分上限的短卡片原高，仅对超出上限的长分区卡片统一限高，
+ *   让每张卡片保留完整上下圆角并在卡片内部局部滚动；极端矮屏时保底 `minCardPx` 并交由外轨兜底滚动。
+ */
+export function computeOverlaySectionMaxHeights(
+  budgetPx: number,
+  naturalHeights: readonly number[],
+  minCardPx: number = OVERLAY_MIN_SECTION_HEIGHT_PX,
+): (number | null)[] {
+  const count = naturalHeights.length
+  if (count === 0 || !Number.isFinite(budgetPx) || budgetPx <= 0) {
+    return Array.from({ length: count }, () => null)
+  }
+
+  const heights = naturalHeights.map((h) => (Number.isFinite(h) && h > 0 ? Math.ceil(h) : 0))
+  const total = heights.reduce((sum, h) => sum + h, 0)
+  if (total <= budgetPx) {
+    return Array.from({ length: count }, () => null)
+  }
+
+  const sorted = heights
+    .map((height, index) => ({ index, height }))
+    .sort((a, b) => a.height - b.height)
+
+  let used = 0
+  let left = count
+  let cap: number | null = null
+
+  for (const item of sorted) {
+    const share = Math.floor((budgetPx - used) / left)
+    if (item.height <= share) {
+      used += item.height
+      left -= 1
+      continue
+    }
+    cap = Math.max(minCardPx, share)
+    break
+  }
+
+  if (cap === null) {
+    return Array.from({ length: count }, () => null)
+  }
+
+  return heights.map((h) => (h > cap ? cap : null))
+}
+
 export type FloatingBoardGlideDirection = 'open' | 'close'
 
 export interface FloatingBoardGlideState {

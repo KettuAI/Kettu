@@ -5,11 +5,13 @@ import {
   cardStaggerStepMs,
   clearFloatingBoardGlideDom,
   computeFloatingBoardMetrics,
+  computeOverlaySectionMaxHeights,
   finishFloatingBoardGlideState,
   FLOATING_BOARD_GLIDE_MS,
   FLOATING_CARD_GLIDE_MS,
   initialFloatingBoardGlideState,
   nextFloatingBoardGlideState,
+  OVERLAY_MIN_SECTION_HEIGHT_PX,
   prepareFloatingBoardGlideDom,
   readCssOpacity,
   readCssTranslateX,
@@ -354,11 +356,17 @@ describe('floating-board glide DOM geometry and compositor contract', () => {
     expect(css).toContain('@keyframes kb-board-find-close')
     expect(css).toContain(".ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail")
     expect(css).toContain(".ks-session-stage[data-board-overlay='true'] .kb-floating-rail")
+    expect(css).toContain('max-height: calc(100% - var(--kb-composer-h, 0px))')
+    expect(css).not.toContain('max-height: 50%')
+    expect(css).not.toContain('.kb-floating-blur-fade')
     expect(css).toContain('.kb-rail-resizer')
-    expect(css).toContain('.kb-floating-blur-fade')
+    expect(css).toContain('.kb-sec-inner-fade')
+    expect(css).toContain('grid-template-columns: 22px minmax(0, 1fr);')
+    expect(css).toContain('.kb-st-row2--hover-trail .kb-st-trailing--hover')
     expect(css).toContain(":root[data-reduce-motion='always']")
     expect(css).toContain('@media (prefers-reduced-motion: reduce)')
     expect(css).toContain('@container ks-stage (inline-size < 720px)')
+    expect(sessionView).toContain('--kb-composer-h')
 
     // TooltipTrigger overwrites data-slot="message-scroller-button" on JumpToLatest (.ks-jump).
     expect(css).toContain('.ks-jump')
@@ -370,5 +378,28 @@ describe('floating-board glide DOM geometry and compositor contract', () => {
     // Problem 2: no negative left margin on .kb-sec-trigger that overlaps .kb-sec-grip
     const triggerRule = css.match(/\.kb-sec-trigger\s*\{[^}]*\}/)?.[0] ?? ''
     expect(triggerRule).not.toContain('margin-left: -5px')
+  })
+
+  it('allocates narrow overlay section heights via water-filling without shrinking short cards', () => {
+    // 总高度未超出预算时，所有卡片按自然高度完整展开
+    expect(computeOverlaySectionMaxHeights(540, [96, 330])).toEqual([null, null])
+
+    // 一短一长超出预算：短卡片（96px）保持原高，仅长卡片精准收缩至剩余预算
+    expect(computeOverlaySectionMaxHeights(530, [96, 540])).toEqual([null, 434])
+
+    // 一短两长超出预算：短卡片保持原高，两张长卡片平分剩余预算
+    expect(computeOverlaySectionMaxHeights(530, [96, 300, 400])).toEqual([null, 217, 217])
+
+    // 极端矮屏下保底最小高度（128px），且低于最小高度的短卡片仍不被错误限制
+    expect(computeOverlaySectionMaxHeights(260, [96, 400, 400, 400])).toEqual([
+      null,
+      OVERLAY_MIN_SECTION_HEIGHT_PX,
+      OVERLAY_MIN_SECTION_HEIGHT_PX,
+      OVERLAY_MIN_SECTION_HEIGHT_PX,
+    ])
+
+    // 空列表或无效预算直接返回全 null
+    expect(computeOverlaySectionMaxHeights(0, [200, 300])).toEqual([null, null])
+    expect(computeOverlaySectionMaxHeights(500, [])).toEqual([])
   })
 })
