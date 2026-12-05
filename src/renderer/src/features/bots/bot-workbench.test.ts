@@ -106,7 +106,7 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).toContain('useRecording:')
   })
 
-  it('constrains the empty Bot composer to 600px inside .ks-session, separates top-bar actions from .kp-bar-tools, and keeps empty work panels collapsed', () => {
+  it('aligns the empty Bot composer to 672px inside .ks-session, separates top-bar actions from .kp-bar-tools, and keeps empty work panels collapsed', () => {
     expect(workbench).toContain('className="ks-session relative flex h-full min-h-0 flex-col"')
     expect(workbench).toContain('className="kettu-composer kbw-composer"')
     // Only a new user-opened chat docks its composer at the session column.
@@ -117,7 +117,7 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).not.toContain('kp-bar-tools')
     expect(workbench).toContain('seedBotSidePanel(botId, panel)')
 
-    expect(pagesCss).toContain('max-width: var(--bot-empty-composer-w, 600px);')
+    expect(pagesCss).toContain('max-width: var(--bot-empty-composer-w, 672px);')
     expect(pagesCss).toContain('.kbw-bar-actions')
     expect(pagesCss).toContain('gap: 6px;')
     expect(pagesCss).toContain('.kbw-bar-sep:last-child')
