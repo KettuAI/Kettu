@@ -115,4 +115,53 @@ describe('workflowToolOfTitle', () => {
       expect(workflowToolOfTitle(title), title).toBeNull()
     }
   })
+
+  it('识别 OMP 等通过 shell 包装调用的 Kettu 工作流卡片工具', () => {
+    expect(
+      workflowToolOfTitle(
+        "$ mcp__kettu_suggest_workflow --workflow-id 'draft:abcdefgh1234' --title 'My flow'",
+      ),
+    ).toBe('start')
+    expect(
+      workflowToolOfTitle("$ mcp__kettu_create_workflow --name 'Flow' --definition 'steps: []'"),
+    ).toBe('create')
+    expect(workflowToolOfTitle('$ mcp__kettu_report_step --outcome done --note "all green"')).toBe(
+      'report',
+    )
+    expect(workflowToolOfTitle("$ mcp__kettu_pick_step_agents --picks '[]'")).toBe('pick')
+    // 兼容双下划线与单下划线前缀及前置环境变量赋值。
+    expect(workflowToolOfTitle('$ FOO=1 mcp__kettu__suggest_workflow --workflow-id draft:1')).toBe(
+      'start',
+    )
+    expect(workflowToolOfTitle('$ mcp_kettu_suggest_workflow --workflow-id draft:1')).toBe('start')
+    // 多命令拼接时取最后一个有效的工作流卡片工具，且引号内的分号或 --help 不影响判定。
+    expect(
+      workflowToolOfTitle(
+        "$ mcp__kettu_create_workflow --name 'Demo' && mcp__kettu_suggest_workflow --workflow-id 'draft:1' --task 'run cmd --help; echo ok'",
+      ),
+    ).toBe('start')
+    expect(
+      workflowToolOfTitle(
+        "$ mcp__kettu_create_workflow --help; mcp__kettu_suggest_workflow --workflow-id 'draft:1'",
+      ),
+    ).toBe('start')
+    expect(
+      workflowToolOfTitle("$ mcp__kettu_suggest_workflow --workflow-id 'draft:1' && echo done"),
+    ).toBe('start')
+  })
+
+  it('排除 --help 探测与普通 shell 命令，避免误渲染工作流卡片', () => {
+    for (const title of [
+      '$ mcp__kettu_suggest_workflow --help',
+      '$ mcp__kettu_create_workflow -h',
+      '$ mcp__kettu_suggest_workflow --help && mcp__kettu_create_workflow --help',
+      '$ mcp__other_suggest_workflow --workflow-id draft:1',
+      '$ mcp__kettu_list_workflows --all',
+      '$ echo mcp__kettu_suggest_workflow',
+      '$ cat workflow-suggestions.json',
+      '$ grep wfs-abcdefgh1234 state.json',
+    ]) {
+      expect(workflowToolOfTitle(title), title).toBeNull()
+    }
+  })
 })

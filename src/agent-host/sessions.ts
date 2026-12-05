@@ -15381,6 +15381,10 @@ export class SessionManager {
     })
     this.save(live)
     this.touch(live.id)
+    if (record.origin === 'task') {
+      // 同步通知工作流引擎更新对应步骤轮次的执行者与限额状态。
+      this.deps.task?.current?.sessionAgentChanged?.(live.id, agentId, values)
+    }
     this.deps.agents.sessionsChanged(from)
     this.deps.agents.sessionsChanged(agentId)
     this.deps.diagnostics.event(agentId, 'session taken over', `${live.id} from ${from}`)
