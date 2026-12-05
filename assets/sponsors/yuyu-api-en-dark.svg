@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="118" height="36" viewBox="0 0 118 36" role="img" aria-label="YUYU.API">
+  <svg x="4" y="5" width="26" height="26" viewBox="0 0 64 64">
+    <rect width="64" height="64" rx="16" fill="#3662e3"/>
+    <path d="M17 44L27 18h10l10 26h-8l-2-6H27l-2 6h-8zm12-13h6l-3-9-3 9z" fill="#ffffff"/>
+    <path d="M48 18h-7v26h7V18z" fill="#c4d4fb"/>
+  </svg>
+  <text x="38" y="18.5" fill="#f0f6fc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="700" letter-spacing="-0.01em" dominant-baseline="central">YUYU.API</text>
+</svg>

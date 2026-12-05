@@ -37,6 +37,16 @@
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
+<p>
+  <sub>Sponsors</sub><br>
+  <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-en-dark.svg">
+      <img src="./assets/sponsors/yuyu-api-en-light.svg" alt="YUYU.API — Unified LLM API" height="36">
+    </picture>
+  </a>
+</p>
+
 </div>
 
 <p align="center">
