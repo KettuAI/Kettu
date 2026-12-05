@@ -54,6 +54,8 @@ export interface LibraryRecord {
   changedHash?: string
   /** When that changed file was written or first noticed. */
   changedAt?: number
+  /** 为 true 时在新建会话选择器与 Agent 建议列表中隐藏（#2853）。 */
+  disabled?: boolean
 }
 
 export interface WorkflowsFile {
@@ -175,6 +177,7 @@ export function parseWorkflowsFile(data: Record<string, unknown>): WorkflowsFile
         record.changedAt = raw.changedAt
       }
     }
+    if (raw.disabled === true) record.disabled = true
     entries[id] = record
   }
   const pins: WorkflowsFile['pins'] = {}
@@ -446,6 +449,27 @@ export class WorkflowLibrary {
     this.save()
     this.deps.changed?.()
     return { ...entry, pins }
+  }
+
+  /** 切换单条工作流的启用/隐藏状态（#2853）；停用后新建会话与 Agent 建议自动过滤。 */
+  async setEnabled(workflowId: string, enabled: boolean): Promise<WorkflowEntry> {
+    const read = await this.readOne(workflowId)
+    if (read.text === null && !this.data.entries[workflowId]) {
+      throw notFound(t('workflow.notFound'))
+    }
+    const now = this.now()
+    const record: LibraryRecord = this.data.entries[workflowId] ?? {
+      source: 'user',
+      origin: null,
+      addedAt: now,
+      approved: null,
+    }
+    if (enabled) delete record.disabled
+    else record.disabled = true
+    this.data.entries[workflowId] = record
+    this.save()
+    this.deps.changed?.()
+    return this.entryOf(read, record.source)
   }
 
   /** Adds a file from GitHub or the user's computer, unapproved. */
@@ -899,6 +923,7 @@ export class WorkflowLibrary {
       approvedAt: record?.approved != null ? (record.approvedAt ?? null) : null,
       changedAt,
       pins: this.livePins(read.id, read.workflow),
+      enabled: record?.disabled !== true,
     }
   }
 

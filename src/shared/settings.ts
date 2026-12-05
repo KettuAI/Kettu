@@ -241,7 +241,8 @@ export interface SettingsFile {
   git: { backgroundFetch: boolean; worktreeRoot: string | null; autoFixMaxFailures: number }
   mcp: { kettu: { off: AgentId[] } } // the agents whose sessions get no Kettu MCP server
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
-  marketplace: { mcp: MarketServer[]; skills: MarketSkill[] }
+  // disabledBuiltinSkills 记录用户主动关闭的内置 kettu-* 技能名，关闭后不注入 Agent。
+  marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
   // The permission mode each agent's new sessions start in; an agent with none starts as its own.
   startModes: Partial<Record<AgentId, string>>
   // When idle Claude Code sessions let their agent go; outOfView and inView in minutes.
@@ -687,6 +688,7 @@ export interface SettingsPatch {
     skills?: MarketSkill[]
     mcpEdit?: ListEdit<MarketServer>
     skillsEdit?: ListEdit<MarketSkill>
+    disabledBuiltinSkills?: string[]
   }
   disabledAgents?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one

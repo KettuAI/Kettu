@@ -574,4 +574,20 @@ describe('the workflow library', () => {
       lib.saveUserWorkflow({ workflowId: pluginId, text: updatedText, approve: true }),
     ).rejects.toThrow(HostError)
   })
+
+  it('支持通过 setEnabled 启停工作流并同步影响 usableWorkflow（#2853）', async () => {
+    const { lib } = library()
+    await lib.load()
+    const created = await lib.saveUserWorkflow({ text: TEXT, approve: true })
+    expect(created.entry.enabled).toBe(true)
+    expect(usableWorkflow(created.entry)).toBe(true)
+
+    const disabled = await lib.setEnabled(created.entry.id, false)
+    expect(disabled.enabled).toBe(false)
+    expect(usableWorkflow(disabled)).toBe(false)
+
+    const reenabled = await lib.setEnabled(created.entry.id, true)
+    expect(reenabled.enabled).toBe(true)
+    expect(usableWorkflow(reenabled)).toBe(true)
+  })
 })

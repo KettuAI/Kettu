@@ -1645,6 +1645,7 @@ export class AgentHost {
         ...this.workflowLibrary.listingIds(),
       ],
       installWorkflow: (text, origin) => this.workflowLibrary.installListing(text, origin),
+      approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
     })
     this.marketBundles = new MarketBundlesService({
@@ -1680,7 +1681,14 @@ export class AgentHost {
         return (await this.appServer(agentId))<SkillsListResponse>('skills/list', { cwds: [home] })
       },
       kettu: (id) => this.marketCommunity.download(id, 'skill'),
-      ownSkills: () => this.artifactService.guideFlags,
+      kettuLatestVersion: async (listingId) => {
+        const result = await this.marketCommunity.listing(listingId)
+        return result.state === 'listed' ? result.listing.version : null
+      },
+      ownSkills: () => ({
+        ...this.artifactService.guideFlags,
+        disabledSkills: this.settings.marketplace.disabledBuiltinSkills,
+      }),
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
     })
@@ -4046,6 +4054,12 @@ export class AgentHost {
     }
     if (JSON.stringify(previous.marketplace.skills) !== JSON.stringify(next.marketplace.skills)) {
       void this.skillsChanged(previous.marketplace.skills)
+    }
+    if (
+      JSON.stringify(previous.marketplace.disabledBuiltinSkills ?? []) !==
+      JSON.stringify(next.marketplace.disabledBuiltinSkills ?? [])
+    ) {
+      void this.ownSkillsChanged()
     }
     this.countCommunity(previous.marketplace, next.marketplace)
     const removed = await this.agents.settingsChanged(previous, next)
@@ -6918,6 +6932,40 @@ export class AgentHost {
       'market.skillRepository': ({ id, refresh }) =>
         this.marketSkills.repository(id, refresh === true),
       'market.addSkill': ({ source }) => this.marketSkills.add(source),
+      'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
+      'market.reloadSkill': async ({ id }) => {
+        const updated = await this.marketSkills.reloadSkill(id)
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: [updated] } } },
+        })
+        return updated
+      },
+      'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
+      'market.importExternalSkill': async (params) => {
+        const result = await this.marketSkills.importExternalSkill(params)
+        if (result.status === 'imported') {
+          await this.settingsCall({
+            kind: 'change',
+            patch: { marketplace: { skillsEdit: { put: [result.skill] } } },
+          })
+        }
+        return result
+      },
+      'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
+      'market.builtinSkills': () => this.marketSkills.builtinSkills(),
+      'market.commandsAndRoles': async () => {
+        const [commands, roles] = await Promise.all([
+          this.commands.listDetailed(),
+          this.roles.listDetailed(),
+        ])
+        return {
+          commands,
+          roles,
+          commandsDir: this.commands.userDir,
+          rolesDir: this.roles.userDir,
+        }
+      },
       'settings.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerSettings(sessionId, entryId, decision, fromDevice(device)),
       'settings.undoChange': ({ sessionId, entryId }) => this.undoSettings(sessionId, entryId),
@@ -6976,7 +7024,8 @@ export class AgentHost {
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
         this.marketCommunity.installed(refresh === true),
-      'market.addCommunityWorkflow': ({ id }) => this.marketCommunity.installWorkflow(id),
+      'market.addCommunityWorkflow': ({ id, approve }) =>
+        this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
@@ -7689,6 +7738,11 @@ export class AgentHost {
       },
       'workflows.pin': async ({ workflowId, stepId, pick }) => {
         const entry = await this.workflowLibrary.setPin(workflowId, stepId, pick)
+        this.tasks.recheck()
+        return entry
+      },
+      'workflows.setEnabled': async ({ workflowId, enabled }) => {
+        const entry = await this.workflowLibrary.setEnabled(workflowId, enabled)
         this.tasks.recheck()
         return entry
       },

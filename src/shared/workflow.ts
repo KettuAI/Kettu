@@ -192,6 +192,8 @@ export interface WorkflowEntry {
   changedAt: number | null
   /** Who does each step for every task of this workflow, by step id; Auto for the rest. */
   pins: Record<string, StepPick>
+  /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
+  enabled?: boolean
 }
 
 /**
@@ -235,13 +237,14 @@ export interface WireWorkflowEntry extends Omit<
 }
 
 /**
- * A workflow is usable for a new task: it reads, has no problem and is approved, or shipped with an
- * older host.
+ * A workflow is usable for a new task: it reads, has no problem, is enabled and is approved, or
+ * shipped with an older host.
  */
 export function usableWorkflow(
-  entry: Pick<WireWorkflowEntry, 'workflow' | 'problems' | 'approval'>,
+  entry: Pick<WireWorkflowEntry, 'workflow' | 'problems' | 'approval' | 'enabled'>,
 ): boolean {
   return (
+    entry.enabled !== false &&
     entry.workflow !== null &&
     entry.problems.length === 0 &&
     (entry.approval === 'approved' || entry.approval === LEGACY_OFFICIAL)

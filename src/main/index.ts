@@ -922,6 +922,7 @@ async function start(): Promise<void> {
         withToken: (run) =>
           account.withAccessToken(run, (error) => error instanceof MarketUnauthorized),
         signedOut: (error) => error instanceof NotSignedIn,
+        allowAnonymous: () => cloudOn(),
       }),
     pluginHost: (run) => pluginHost.setWanted(run),
     device: (call) =>

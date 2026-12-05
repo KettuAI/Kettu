@@ -1185,6 +1185,26 @@ function checkMarketEdit<T extends { id: string; name: string }>(
   return checked
 }
 
+function checkDisabledBuiltinSkills(value: unknown, path: string): string[] | string {
+  if (!Array.isArray(value)) return `"${path}" must be an array`
+  if (value.length > MAX_MARKET_SKILLS) {
+    return `"${path}" must hold at most ${MAX_MARKET_SKILLS} entries`
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i]
+    if (typeof item !== 'string' || !SKILL_NAME.test(item)) {
+      return `"${path}[${i}]" must be a valid skill name`
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
 /**
  * `marketplace` in a patch: each list it holds replaces the stored one whole, then its edit
  * changes the list as it stands.
@@ -1194,7 +1214,12 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const extra = extraKey(value, ['mcp', 'skills', 'mcpEdit', 'skillsEdit'], path, true)
+  const extra = extraKey(
+    value,
+    ['mcp', 'skills', 'mcpEdit', 'skillsEdit', 'disabledBuiltinSkills'],
+    path,
+    true,
+  )
   if (extra) return extra
   const checked: NonNullable<SettingsPatch['marketplace']> = {}
   if (value.mcp !== undefined) {
@@ -1240,6 +1265,14 @@ function checkMarketplace(
     )
     if (typeof edit === 'string') return edit
     checked.skillsEdit = edit
+  }
+  if (value.disabledBuiltinSkills !== undefined) {
+    const disabled = checkDisabledBuiltinSkills(
+      value.disabledBuiltinSkills,
+      `${path}.disabledBuiltinSkills`,
+    )
+    if (typeof disabled === 'string') return disabled
+    checked.disabledBuiltinSkills = disabled
   }
   return checked
 }
@@ -1652,6 +1685,13 @@ export function mergeSettings(
       'skill',
       own,
     )
+  }
+  if (patch.marketplace?.disabledBuiltinSkills !== undefined) {
+    if (patch.marketplace.disabledBuiltinSkills.length > 0) {
+      next.marketplace.disabledBuiltinSkills = [...patch.marketplace.disabledBuiltinSkills]
+    } else {
+      delete next.marketplace.disabledBuiltinSkills
+    }
   }
   if (patch.disabledAgents) next.disabledAgents = [...patch.disabledAgents]
   if (patch.startModes) {
@@ -2269,6 +2309,22 @@ function readMarketplace(raw: unknown, problems: string[]): SettingsFile['market
     problems.push('"marketplace" must be an object')
     return { mcp: [], skills: [] }
   }
+  let disabledBuiltinSkills: string[] | undefined
+  if (raw.disabledBuiltinSkills !== undefined) {
+    if (!Array.isArray(raw.disabledBuiltinSkills)) {
+      problems.push('"marketplace.disabledBuiltinSkills" must be an array')
+    } else {
+      const seen = new Set<string>()
+      const valid: string[] = []
+      for (const item of raw.disabledBuiltinSkills) {
+        if (typeof item === 'string' && SKILL_NAME.test(item) && !seen.has(item)) {
+          seen.add(item)
+          valid.push(item)
+        }
+      }
+      if (valid.length > 0) disabledBuiltinSkills = valid
+    }
+  }
   return {
     mcp: readMarketList(
       raw.mcp,
@@ -2286,6 +2342,7 @@ function readMarketplace(raw: unknown, problems: string[]): SettingsFile['market
       'skill',
       problems,
     ),
+    ...(disabledBuiltinSkills ? { disabledBuiltinSkills } : {}),
   }
 }
 

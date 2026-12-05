@@ -4,6 +4,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { KettuRole, RoleSuggests } from '@shared/agent-host'
+import type { MarketRoleItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
 import { commandQualifier, type CommandOrigin } from '@shared/thread'
 import type { CommandNeeds } from '../commands/format'
@@ -39,6 +40,8 @@ interface Entry {
   name: string
   origin: CommandOrigin
   definition: RoleDefinition
+  /** 角色定义所在的绝对文件路径。 */
+  file: string
 }
 
 export class RolesService {
@@ -77,9 +80,10 @@ export class RolesService {
       if (!file.endsWith('.md') || file.startsWith('.')) continue
       const name = file.slice(0, -'.md'.length)
       if (!PLUGIN_ITEM_NAME.test(name)) continue
-      const text = await this.readFile(path.join(this.userDir, file))
+      const filePath = path.join(this.userDir, file)
+      const text = await this.readFile(filePath)
       const definition = text === null ? null : this.read(text, file)
-      if (definition) out.push({ name, origin: { kind: 'user' }, definition })
+      if (definition) out.push({ name, origin: { kind: 'user' }, definition, file: filePath })
     }
     return out
   }
@@ -103,6 +107,7 @@ export class RolesService {
           title: resource.plugin,
         },
         definition,
+        file: resource.file,
       })
     }
     return out
@@ -142,6 +147,29 @@ export class RolesService {
   async list(): Promise<KettuRole[]> {
     const all = await this.entries()
     return all.map((entry) => this.describe(entry, all))
+  }
+
+  /** 为 Marketplace 返回包含来源与本地文件路径的自定义角色列表。 */
+  async listDetailed(): Promise<MarketRoleItem[]> {
+    const all = await this.entries()
+    return all.map((entry) => {
+      const suggestsText = [
+        entry.definition.suggests.agent,
+        entry.definition.suggests.model,
+        entry.definition.suggests.effort,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      return {
+        name: this.refOf(entry, all),
+        title: entry.definition.title ?? entry.name,
+        description: entry.definition.description,
+        ...(suggestsText ? { suggests: suggestsText } : {}),
+        origin: entry.origin.kind === 'plugin' ? 'plugin' : 'user',
+        ...(entry.origin.kind === 'plugin' ? { pluginId: entry.origin.id } : {}),
+        file: entry.file,
+      }
+    })
   }
 
   /** The role a reference names, the user's first when two share a name. */
