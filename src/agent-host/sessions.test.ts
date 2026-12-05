@@ -13313,3 +13313,224 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
     }
   })
 })
+
+describe('listImportable cwd filtering (#4047) and Pi outside JSONL replay (#4097)', () => {
+  it('当前项目范围导入列表严格过滤跨目录会话，且整页全被过滤时自动翻页 (#4047)', async () => {
+    const repo = path.join(dir, 'repo-agy-project')
+    const other = path.join(dir, 'repo-agy-other')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const cursorsSeen: Array<string | null> = []
+    const agents = {
+      name: () => 'Antigravity',
+      ensureReady: async () => ({
+        init: { capabilities: { listSessions: true, listAllSessions: false } },
+        connection: {
+          listSessions: async (_cwd: string | null, cursor: string | null) => {
+            cursorsSeen.push(cursor)
+            if (cursor === null) {
+              // 模拟 agy acp 忽略 params.cwd，第一页全返回其他目录会话。
+              return {
+                sessions: [
+                  { sessionId: 'other-1', title: 'Other 1', updatedAt: null, cwd: other },
+                  { sessionId: 'other-2', title: 'Other 2', updatedAt: null, cwd: other },
+                ],
+                nextCursor: 'page-2',
+              }
+            }
+            return {
+              sessions: [
+                { sessionId: 'other-3', title: 'Other 3', updatedAt: null, cwd: other },
+                { sessionId: 'mine-1', title: 'Mine 1', updatedAt: null, cwd: repo },
+                { sessionId: 'legacy-no-cwd', title: 'Legacy', updatedAt: null, cwd: undefined },
+              ],
+              nextCursor: null,
+            }
+          },
+        },
+      }),
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const page = await sessions.listImportable('antigravity', repo, null, false)
+      expect(cursorsSeen).toEqual([null, 'page-2'])
+      expect(page.sessions.map((s) => s.acpSessionId)).toEqual(['mine-1', 'legacy-no-cwd'])
+      expect(page.nextCursor).toBeNull()
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('导入的 Pi 会话归档释放后若外部 CLI 追加了新条目，恢复再打开时自动重放最新 JSONL (#4097)', async () => {
+    const repo = path.join(dir, 'repo-pi-outside-replay')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    let loadCalls = 0
+    let currentTail = 'entry-1'
+    let currentEntries = [
+      {
+        id: 'u1',
+        kind: 'user' as const,
+        content: [{ type: 'text' as const, text: 'round 1' }],
+        at: 1_000,
+      },
+      {
+        id: 'a1',
+        kind: 'agent' as const,
+        markdown: 'reply 1',
+        attachments: [],
+        streaming: false,
+        at: 1_001,
+      },
+    ]
+    const conn = {
+      listSessions: async () => ({
+        sessions: [{ sessionId: 'pi-native-1', title: 'Pi chat', updatedAt: null, cwd: repo }],
+        nextCursor: null,
+      }),
+      newSession: async () => ({ sessionId: 'pi-new', config: [] }),
+      loadSession: async (acpId: string) => {
+        loadCalls++
+        const target = targets.get(acpId)!
+        for (const entry of currentEntries) {
+          target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+        }
+        return { config: [] }
+      },
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: (id: string, target: SessionTarget) => {
+        targets.set(id, target)
+      },
+      unregister: (id: string) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          listSessions: true,
+          loadSession: true,
+          resumeSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Pi',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const stored = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      write: async (sessionId, change) => {
+        const prev = stored.get(sessionId)
+        const nextEntries = change.replace
+          ? change.entries
+          : [...(prev?.entries ?? []), ...change.entries]
+        stored.set(sessionId, {
+          head: change.head,
+          session: change.session ??
+            prev?.session ?? {
+              config: [],
+              commands: [],
+              usage: null,
+              subagent: null,
+              title: null,
+              context: null,
+              sideChat: null,
+              speed: null,
+              lastRequest: null,
+            },
+          entries: nextEntries,
+          setAside: change.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      load: async (sessionId) => stored.get(sessionId) ?? null,
+      page: async (sessionId) => {
+        const doc = stored.get(sessionId)
+        if (!doc) return null
+        return {
+          head: doc.head,
+          session: doc.session,
+          entries: doc.entries.map((item) => item.entry),
+          from: 0,
+          older: null,
+          plan: null,
+        }
+      },
+      origins: async () => [],
+    }
+    const outside: OutsideReader = {
+      lastRequest: async () => null,
+      holder: async () => null,
+      tail: async () => ({ uuid: currentTail, outside: true, updatedAt: Date.now() }),
+    }
+
+    const { sessions } = manager({}, { agents, threads, outside })
+    try {
+      const imported = await sessions.importSession({
+        agentId: 'pi',
+        projectPath: repo,
+        acpSessionId: 'pi-native-1',
+      })
+      const firstSnap = await sessions.open(imported.id)
+      expect(loadCalls).toBe(1)
+      expect(firstSnap.entries).toHaveLength(2)
+
+      // 归档释放进程，再模拟外部原生 Pi CLI 往同一 JSONL 追加第 2 轮。
+      await sessions.archive(imported.id)
+      currentTail = 'entry-2'
+      currentEntries = [
+        ...currentEntries,
+        {
+          id: 'u2',
+          kind: 'user',
+          content: [{ type: 'text', text: 'round 2 from cli' }],
+          at: 2_000,
+        },
+        {
+          id: 'a2',
+          kind: 'agent',
+          markdown: 'reply 2 from cli',
+          attachments: [],
+          streaming: false,
+          at: 2_001,
+        },
+      ]
+
+      await sessions.unarchive(imported.id)
+      const secondSnap = await sessions.open(imported.id)
+      expect(loadCalls).toBe(2)
+      expect(secondSnap.entries).toHaveLength(4)
+      expect(secondSnap.entries[3]).toMatchObject({ kind: 'agent', markdown: 'reply 2 from cli' })
+    } finally {
+      sessions.shutdown()
+    }
+  })
+})
