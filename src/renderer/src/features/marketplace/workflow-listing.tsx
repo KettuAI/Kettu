@@ -4,6 +4,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   CommandLineIcon,
@@ -15,6 +16,7 @@ import {
   PencilEdit02Icon,
   PlugSocketIcon,
   RefreshIcon,
+  Shield01Icon,
   SparklesIcon,
   Tick02Icon,
   UndoIcon,
@@ -32,6 +34,7 @@ import {
   type WorkflowStep,
   type StepPick,
 } from '@shared/workflow'
+import { diffWorkflows } from '@shared/workflow-diff'
 import type { AgentId } from '@shared/thread'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -492,6 +495,128 @@ function WorkflowDiff({
 }
 
 /**
+ * Structured security & local pin-preservation summary shown above the raw YAML diff when
+ * an already-approved workflow changes (e.g. Marketplace or GitHub upgrade).
+ */
+function SecurityDiffSummary({
+  prev,
+  next,
+  pins,
+}: {
+  prev: Workflow | null
+  next: Workflow | null
+  pins: Record<string, StepPick>
+}) {
+  const { t } = useTranslation('marketplace')
+  if (!next) return null
+  const diff = diffWorkflows(prev, next, pins)
+  const hasStepsDelta =
+    diff.stepsAdded.length > 0 || diff.stepsRemoved.length > 0 || diff.stepsModified.length > 0
+  const hasToolsAdded = diff.toolsAdded.mcp.length > 0 || diff.toolsAdded.skills.length > 0
+  const hasPinInfo = diff.pinsKept.length > 0 || diff.pinsDropped.length > 0
+  if (!diff.hasBaseline && !hasPinInfo) return null
+
+  return (
+    <div
+      className="k-workflow-diff-summary"
+      role="region"
+      aria-label={t('workflow.approval.diffSummaryLabel')}
+    >
+      <div className="k-workflow-diff-summary__badges">
+        {diff.hasBaseline && (
+          <>
+            {diff.stepsAdded.length > 0 && (
+              <span className="k-workflow-diff-pill" data-tone="success">
+                {t('workflow.approval.diffStepsAdded', { count: diff.stepsAdded.length })}
+              </span>
+            )}
+            {diff.stepsRemoved.length > 0 && (
+              <span className="k-workflow-diff-pill" data-tone="danger">
+                {t('workflow.approval.diffStepsRemoved', { count: diff.stepsRemoved.length })}
+              </span>
+            )}
+            {diff.stepsModified.length > 0 && (
+              <span className="k-workflow-diff-pill" data-tone="neutral">
+                {t('workflow.approval.diffStepsModified', { count: diff.stepsModified.length })}
+              </span>
+            )}
+            {!hasStepsDelta && diff.metaChanged.length > 0 && (
+              <span className="k-workflow-diff-pill" data-tone="neutral">
+                {t('workflow.approval.diffMetaOnly')}
+              </span>
+            )}
+            {hasToolsAdded ? (
+              <span className="k-workflow-diff-pill" data-tone="warn">
+                <Icon icon={Alert02Icon} size={11} />
+                {t('workflow.approval.diffNewTools', {
+                  tools: [...diff.toolsAdded.mcp, ...diff.toolsAdded.skills].join(', '),
+                })}
+              </span>
+            ) : (
+              <span className="k-workflow-diff-pill" data-tone="success">
+                <Icon icon={Shield01Icon} size={11} />
+                {t('workflow.approval.diffNoNewTools')}
+              </span>
+            )}
+            {diff.riskFlags.includes('review_gate_removed') && (
+              <span className="k-workflow-diff-pill" data-tone="warn">
+                <Icon icon={Alert02Icon} size={11} />
+                {t('workflow.approval.diffReviewGateRemoved')}
+              </span>
+            )}
+            {diff.riskFlags.includes('remote_host_changed') && (
+              <span className="k-workflow-diff-pill" data-tone="warn">
+                <Icon icon={ComputerIcon} size={11} />
+                {t('workflow.approval.diffRemoteHostChanged')}
+              </span>
+            )}
+          </>
+        )}
+
+        {diff.pinsKept.length > 0 && (
+          <span className="k-workflow-diff-pill" data-tone="success">
+            <Icon icon={Tick02Icon} size={11} />
+            {t('workflow.approval.diffPinsKept', { count: diff.pinsKept.length })}
+          </span>
+        )}
+        {diff.pinsDropped.length > 0 && (
+          <span className="k-workflow-diff-pill" data-tone="warn">
+            <Icon icon={Alert02Icon} size={11} />
+            {t('workflow.approval.diffPinsDropped', {
+              count: diff.pinsDropped.length,
+              steps: diff.pinsDropped.join(', '),
+            })}
+          </span>
+        )}
+      </div>
+
+      {diff.hasBaseline && hasStepsDelta && (
+        <ul className="k-workflow-diff-summary__list">
+          {diff.stepsAdded.map((s) => (
+            <li key={`add:${s.id}`}>
+              <code className="k-mkt-mono">+ {s.id}</code>
+              <span>{s.name}</span>
+            </li>
+          ))}
+          {diff.stepsRemoved.map((s) => (
+            <li key={`rm:${s.id}`}>
+              <code className="k-mkt-mono">- {s.id}</code>
+              <span>{s.name}</span>
+            </li>
+          ))}
+          {diff.stepsModified.map((s) => (
+            <li key={`mod:${s.id}`}>
+              <code className="k-mkt-mono">~ {s.id}</code>
+              <span>{s.changes.join(', ')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/**
  * The approval of a workflow the user has not approved, or that changed since: what it is, its file
  * or diff as read, Approve for that very file and Delete.
  */
@@ -641,7 +766,14 @@ function Approval({
               </p>
             ) : read ? (
               showingDiff ? (
-                <WorkflowDiff entry={entry} oldText={read.approved!.text!} newText={read.text!} />
+                <>
+                  <SecurityDiffSummary
+                    prev={read.approved?.workflow ?? null}
+                    next={entry.workflow}
+                    pins={entry.pins}
+                  />
+                  <WorkflowDiff entry={entry} oldText={read.approved!.text!} newText={read.text!} />
+                </>
               ) : (
                 <FileText text={read.text} />
               )

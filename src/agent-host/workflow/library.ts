@@ -416,6 +416,7 @@ export class WorkflowLibrary {
     delete record.changedHash
     delete record.changedAt
     this.data.entries[workflowId] = record
+    this.prunePins(workflowId, read.workflow)
     this.save()
     this.deps.changed?.()
     return this.entryOf(read, record.source)
@@ -539,6 +540,7 @@ export class WorkflowLibrary {
       record.approvedAt = now
       delete record.changedHash
       delete record.changedAt
+      this.prunePins(id, saved.workflow)
     }
     this.save()
     this.deps.changed?.()
@@ -922,7 +924,7 @@ export class WorkflowLibrary {
       addedAt: record?.addedAt ?? null,
       approvedAt: record?.approved != null ? (record.approvedAt ?? null) : null,
       changedAt,
-      pins: this.livePins(read.id, read.workflow),
+      pins: this.livePins(read.id, read.workflow, approval === 'approved'),
       enabled: record?.disabled !== true,
     }
   }
@@ -932,23 +934,44 @@ export class WorkflowLibrary {
     return from?.kind === 'plugin' && this.deps.pluginOn?.(from.pluginId) === false
   }
 
-  /** The workflow's pins of steps it still has: a step a new version removed loses its pin. */
-  private livePins(workflowId: string, workflow: Workflow | null): Record<string, StepPick> {
+  /**
+   * Removes pins for steps that no longer exist (or became manual `by: you`) in `workflow`,
+   * preserving every surviving step's local pin across workflow upgrades.
+   */
+  private prunePins(workflowId: string, workflow: Workflow): boolean {
     const pins = this.data.pins[workflowId]
-    if (!pins || !workflow) return { ...(pins ?? {}) }
+    if (!pins) return false
     const kept: Record<string, StepPick> = {}
     let dropped = false
     for (const [stepId, pick] of Object.entries(pins)) {
-      if (workflow.steps.some((step) => step.id === stepId && step.by === 'agent'))
+      if (workflow.steps.some((step) => step.id === stepId && step.by === 'agent')) {
         kept[stepId] = pick
-      else dropped = true
+      } else {
+        dropped = true
+      }
     }
-    if (dropped) {
-      if (Object.keys(kept).length === 0) delete this.data.pins[workflowId]
-      else this.data.pins[workflowId] = kept
+    if (!dropped) return false
+    if (Object.keys(kept).length === 0) delete this.data.pins[workflowId]
+    else this.data.pins[workflowId] = kept
+    return true
+  }
+
+  /**
+   * The workflow's pins: while an upgraded file awaits approval (`prune === false`), all saved
+   * pins stay intact so the Diff card can show which pins survive vs drop and reverts lose nothing.
+   */
+  private livePins(
+    workflowId: string,
+    workflow: Workflow | null,
+    prune = true,
+  ): Record<string, StepPick> {
+    const pins = this.data.pins[workflowId]
+    if (!pins || !workflow) return { ...(pins ?? {}) }
+    if (!prune) return { ...pins }
+    if (this.prunePins(workflowId, workflow)) {
       this.save()
     }
-    return { ...kept }
+    return { ...(this.data.pins[workflowId] ?? {}) }
   }
 
   private save(): void {
