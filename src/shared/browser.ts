@@ -815,3 +815,76 @@ export function isBrowserForward(value: unknown): value is BrowserForward {
     (host === 'localhost' || host === '127.0.0.1' || host === '::1') && isBrowserForwardPort(port)
   )
 }
+
+/** Browser automation backends supported by Kettu. */
+export const BROWSER_ENGINE_MODES = ['builtin', 'autoconnect', 'extension'] as const
+export type BrowserEngineMode = (typeof BROWSER_ENGINE_MODES)[number]
+
+/** Active session-level engine choices currently executable in desktop main. */
+export const SESSION_BROWSER_ENGINES = ['builtin', 'autoconnect'] as const
+export type SessionBrowserEngine = (typeof SESSION_BROWSER_ENGINES)[number]
+
+/** When external browser CDP debugging detaches after a turn goes idle. */
+export const BROWSER_IDLE_DETACH_MODES = ['immediate', '60s', '5m', 'manual'] as const
+export type BrowserIdleDetachMode = (typeof BROWSER_IDLE_DETACH_MODES)[number]
+
+/** Resolves an idle-detach setting to milliseconds, or null when manual-only. */
+export function idleDetachMs(mode: BrowserIdleDetachMode): number | null {
+  if (mode === 'immediate') return 0
+  if (mode === '60s') return 60_000
+  if (mode === '5m') return 300_000
+  return null
+}
+
+export type ExternalDesktopBrowserId = 'chrome' | 'edge' | 'brave' | 'arc' | 'chromium'
+
+export interface DetectedDesktopBrowser {
+  id: ExternalDesktopBrowserId
+  name: string
+  installed: boolean
+  userDataDir: string | null
+  devToolsActivePortFound: boolean
+  supportsAutoConnect: boolean
+}
+
+export interface ExternalBrowserStatus {
+  connected: boolean
+  browserName: string | null
+  browserVersion: string | null
+  port: number | null
+  portPath: string | null
+  error: string | null
+  detectedBrowsers: DetectedDesktopBrowser[]
+}
+
+/** A user Chrome tab listed strictly for the user's own "share tab" picker UI (never for agents). */
+export interface ExternalChromeTabChoice {
+  targetId: string
+  title: string
+  url: string
+  alreadyShared: boolean
+  ownedByKettu: boolean
+}
+
+export interface ExternalBrowserTabInfo {
+  id: string
+  title: string
+  url: string
+  owner: 'agent' | 'user'
+  shared: boolean
+  attached: boolean
+}
+
+export interface ExternalBrowserSessionState {
+  sessionId: string
+  engine: SessionBrowserEngine
+  connected: boolean
+  browserName: string | null
+  browserVersion: string | null
+  control: SurfaceControl
+  agentTab: string | null
+  tabs: ExternalBrowserTabInfo[]
+  /** Count of other open desktop browser tabs hidden from agents under tab isolation. */
+  privateTabCount: number
+  error: string | null
+}

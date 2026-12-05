@@ -42,6 +42,13 @@ import {
 } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
+import {
+  BrowserAutoTakeOver,
+  BrowserDefaultEngine,
+  BrowserExternalConnectionRow,
+  BrowserIdleDetach,
+  BrowserIsolateTabs,
+} from './browser-engine-rows'
 import { useAccountStore } from '@renderer/stores/account'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -1105,6 +1112,45 @@ export function useBrowserSection(): SectionDef {
     ),
   })
   const links = group('links-from-agents', t('browser.groups.links'))
+  const engineGroup = group('engine', t('browser.groups.engine'))
+  const externalSafetyGroup = group('external-safety', t('browser.groups.externalSafety'))
+  const engineRows: RowDef[] = isWeb
+    ? []
+    : [
+        {
+          id: 'default-engine',
+          setting: 'browser.default-engine',
+          group: engineGroup,
+          render: () => <BrowserDefaultEngine label={t('browser.engine.defaultName')} />,
+        },
+        {
+          id: 'external-connection',
+          setting: 'browser.external-connection',
+          group: engineGroup,
+          layout: 'custom',
+          render: () => <BrowserExternalConnectionRow />,
+        },
+        {
+          id: 'isolate-tabs',
+          setting: 'browser.isolate-tabs',
+          group: externalSafetyGroup,
+          render: () => <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />,
+        },
+        {
+          id: 'auto-takeover',
+          setting: 'browser.auto-takeover',
+          group: externalSafetyGroup,
+          render: () => (
+            <BrowserAutoTakeOver label={t('browser.externalSafety.autoTakeOver.name')} />
+          ),
+        },
+        {
+          id: 'idle-detach',
+          setting: 'browser.idle-detach',
+          group: externalSafetyGroup,
+          render: () => <BrowserIdleDetach label={t('browser.externalSafety.idleDetach.name')} />,
+        },
+      ]
   const brought = useBroughtSites()
   const [allBrought, setAllBrought] = useState(false)
   const signIns = group('sign-ins', t('browser.groups.signIns'))
@@ -1148,6 +1194,7 @@ export function useBrowserSection(): SectionDef {
           : []),
       ]
   const rows: RowDef[] = [
+    ...engineRows,
     ...signInRows,
     {
       id: 'open-links-in',

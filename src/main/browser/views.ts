@@ -550,6 +550,21 @@ export class BrowserViews {
     this.origins.answer(sessionId, requestId, decision)
   }
 
+  /**
+   * Checks whether `sessionId` may open `url` under the shared origin policy, asking the user in
+   * the session's thread when needed. Used by external browser backends alongside built-in views.
+   */
+  async checkOrigin(sessionId: string, url: string): Promise<'allow' | 'deny' | 'timeout'> {
+    if (!this.origins.needsAsking(sessionId, url)) return 'allow'
+    const origin = originOf(url)
+    if (origin === null) return 'allow'
+    this.originWaiters(sessionId, true)
+    const decision = await this.origins.ask(sessionId, origin)
+    this.originWaiters(sessionId, false)
+    if (decision === 'session' || decision === 'project') return 'allow'
+    return decision === 'timeout' ? 'timeout' : 'deny'
+  }
+
   /** Settings' always-allowed sites, and what its Remove takes away. */
   allowedSites(): AllowedSites[] {
     return this.origins.allowedSites()

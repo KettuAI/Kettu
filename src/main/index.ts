@@ -78,6 +78,7 @@ import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
+import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
 import { SiteIcons } from './browser/site-icons'
@@ -559,8 +560,34 @@ async function start(): Promise<void> {
     createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
+  const externalBrowser = new ExternalBrowserManager({
+    env: {
+      platform: process.platform,
+      home: app.getPath('home'),
+      localAppData: process.env.LOCALAPPDATA ?? null,
+      configHome: process.env.XDG_CONFIG_HOME ?? null,
+      programFiles: [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(
+        (dir): dir is string => !!dir,
+      ),
+    },
+    settings: () => settings.get(),
+    control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
+    isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
+    checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
+    watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
+    reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
+    forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
+    dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
+    userTakeOver: (sessionId) => browserTools?.takeOver(sessionId),
+    userHandBack: (sessionId) => browserTools?.handBack(sessionId),
+    userAnswerAsk: (sessionId, outcome) => browserTools?.answerAsk(sessionId, outcome),
+    agentTabClosed: (sessionId) => browserTools?.agentTabClosed(sessionId),
+    onSessionState: (state) => broadcast('browser:external-state', state),
+    log: (level, message) => log[level](`external-browser: ${message}`),
+  })
   browserTools = new BrowserTools({
     views: browserViews,
+    external: externalBrowser,
     controlChanged: (sessionId) => browserViews.controlChanged(sessionId),
     acted: (sessionId, at, click) => browserViews.acted(sessionId, at, click),
     handedBack: (sessionId, ms) => {
@@ -1905,6 +1932,7 @@ async function start(): Promise<void> {
     artifacts,
     genUiFrames,
     browserViews,
+    externalBrowser,
     siteIcons,
     mediaGrants,
     sharing,
@@ -1963,6 +1991,7 @@ async function start(): Promise<void> {
   app.on('will-quit', () => {
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
+    externalBrowser.disconnect()
     browserViews.closeAll()
   })
 

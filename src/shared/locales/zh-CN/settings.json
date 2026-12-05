@@ -758,6 +758,60 @@
     }
   },
   "browser": {
+    "engine": {
+      "defaultName": "默认浏览器",
+      "defaultDescription": "新建会话默认使用侧边栏内置浏览器；会话内随时可切到已连接的桌面浏览器。",
+      "connectionName": "桌面浏览器连接",
+      "connectionDescription": "通过 Chrome 144+ 原生远程调试免插件直连，或安装即将上线的官方浏览器扩展。",
+      "keywords": "浏览器 引擎 外部 chrome edge brave arc 扩展 直连 远程调试 cdp",
+      "warning": "允许新会话中的智能体直接操作你的桌面浏览器，而非隔离的 Kettu 内置浏览器。",
+      "modes": {
+        "builtin": "Kettu 内置",
+        "autoconnect": "Chrome 直连",
+        "extension": "桌面扩展（即将上线）"
+      },
+      "step1Title": "在 Chrome 中开启原生远程调试开关（仅需一次）",
+      "step1Body": "Chrome 144 及以上版本支持原生授权，无需重启浏览器或添加命令行参数。",
+      "step2Title": "检测本机 DevToolsActivePort 并确认授权",
+      "step2Body": "点击测试后，Chrome 窗口顶部会弹出一次“允许远程调试？”系统确认框。",
+      "copyUrl": "复制地址",
+      "copied": "已复制",
+      "testConnection": "测试连接",
+      "testing": "等待 Chrome 授权…",
+      "disconnect": "断开连接",
+      "recheck": "重新检测",
+      "connectedSummary": "已连接 {{browser}}（{{version}}）· 端口 {{port}}",
+      "readySummary": "已检测到 DevToolsActivePort（端口 {{port}}）· 点击“测试连接”完成授权",
+      "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+ 并按上方步骤启用远程调试。",
+      "extensionComingSoon": "官方 Chrome / Edge 扩展（Native Messaging + 橙色 Kettu 标签组）即将上线；现在可直接使用上方 Chrome 免插件直连。",
+      "detectedBrowsers": "检测到的本机 Chromium 浏览器",
+      "portReady": "远程调试已开启",
+      "installed": "已安装",
+      "notInstalled": "未检测到",
+      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
+    },
+    "externalSafety": {
+      "isolateTabs": {
+        "name": "仅访问 Kettu 标签组与我共享的标签",
+        "description": "默认不向智能体列出或读取你桌面浏览器中的其他私人标签与网址。",
+        "keywords": "外部浏览器 标签 隐私 隔离 共享 私人 chrome",
+        "warning": "允许智能体列出你桌面 Chrome 中打开的全部标签（操作前仍会询问许可）。"
+      },
+      "autoTakeOver": {
+        "name": "你在浏览器中点击该标签时自动接管",
+        "description": "检测到你在桌面浏览器里直接点击或打字时，立即暂停智能体并交还控制权。",
+        "keywords": "外部浏览器 自动接管 点击 暂停 交还 控制权 chrome"
+      },
+      "idleDetach": {
+        "name": "空闲后自动断开调试",
+        "description": "回合结束后自动释放调试连接，消除浏览器顶部调试提示条。",
+        "keywords": "外部浏览器 断开 空闲 调试 提示条 chrome",
+        "immediate": "回合结束立即断开",
+        "60s": "60 秒后",
+        "5m": "5 分钟后",
+        "manual": "手动断开"
+      }
+    },
     "signIns": {
       "name": "从其他浏览器带来登录",
       "description": "复制你选的网站的登录。密码和 passkey 留在原处。",
@@ -781,6 +835,8 @@
       "cleared": "浏览数据已清除"
     },
     "groups": {
+      "engine": "浏览器引擎",
+      "externalSafety": "外部浏览器安全与控制",
       "signIns": "登录状态",
       "links": "智能体给出的链接",
       "siteData": "站点数据",
