@@ -164,7 +164,7 @@ export class AcpMetrics {
     const target = this.host.target(sessionId)
     if (!target) return
     const ctx = target.context()
-    if (ctx.replaying || ctx.cancelling) return
+    if (!ctx || ctx.replaying || ctx.cancelling || !ctx.thread?.session) return
     const session = ctx.thread.session
     const sentAt = latestTime(rawSentAt, session.turnStartedAt)
     const output = generatedTokens(tokens)
