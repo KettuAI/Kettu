@@ -514,7 +514,7 @@
     "acceptHintAny": "你在 Kettu 里说「交给 {{name}}」，别的 Bot 就能直接交过来，只收回这件的结果。",
     "private": "私密",
     "privateSwitch": "设为私密 Bot",
-    "privateHint": "别的 Bot 看不到 {{name}}，也交不了活；外部渠道和 Webhook 不再接。",
+    "privateHint": "别的 Bot 看不到 {{name}}，也交不了活；只接你的私聊，群、评论和 Webhook 不再接。",
     "privateFoot": "别的 Bot 查不到 {{name}}：让它们「交给 {{name}}」，它们会说找不到这个 Bot。你自己设的定时任务照常跑。",
     "exceptions": "例外",
     "exceptionsHint": "这些 Bot 在你当面交代时，能交活给 {{name}}。",
@@ -534,7 +534,7 @@
       "completed": "交回了",
       "failed": "没做成"
     },
-    "privateEntry": "私密 Bot 不接外部入口",
+    "privateEntry": "私密 Bot 只接私聊",
     "entryOff": "已停用",
     "handedTo": "交给 {{name}}",
     "passedOn": "{{from}} 交给 {{to}} · 你能看到进度"
@@ -844,7 +844,7 @@
       "no_secret": "入口还没有密钥",
       "off": "入口关着",
       "paused": "Bot 暂停了",
-      "private": "Bot 是私密的，不接外部入口",
+      "private": "私密 Bot 只接私聊",
       "grant_gone": "Bot 已经没有这个项目的授权",
       "start_failed": "会话没能开起来",
       "queue_full": "Bot 排满了"

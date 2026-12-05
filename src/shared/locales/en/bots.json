@@ -514,7 +514,7 @@
     "acceptHintAny": "When you say “hand it to {{name}}” in Kettu, other Bots can hand it straight over and get back only that job’s result.",
     "private": "Private",
     "privateSwitch": "Make this Bot private",
-    "privateHint": "Other Bots cannot see {{name}} or hand it work; outside channels and webhooks stop.",
+    "privateHint": "Other Bots cannot see {{name}} or hand it work; it only takes your private chats, not groups, comments or webhooks.",
     "privateFoot": "Other Bots cannot find {{name}}: asked to hand it work, they say no such Bot exists. Routines you set up yourself keep running.",
     "exceptions": "Exceptions",
     "exceptionsHint": "These Bots can hand work to {{name}} when you ask them in person.",
@@ -534,7 +534,7 @@
       "completed": "handed back",
       "failed": "not done"
     },
-    "privateEntry": "Private Bots take no outside entries",
+    "privateEntry": "Private Bots only take private chats",
     "entryOff": "Off",
     "handedTo": "Handed to {{name}}",
     "passedOn": "{{from}} handed it to {{to}} · you can see its progress"
@@ -844,7 +844,7 @@
       "no_secret": "the entry has no secret yet",
       "off": "the entry is off",
       "paused": "the Bot is paused",
-      "private": "the Bot is private and takes no outside entries",
+      "private": "the Bot is private and only takes private chats",
       "grant_gone": "the Bot no longer has a grant for its project",
       "start_failed": "the session could not start",
       "queue_full": "the Bot’s line was full"

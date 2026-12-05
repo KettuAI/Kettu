@@ -344,11 +344,21 @@ describe('Bot webhook entries', () => {
   it('turns calls away while the Bot is private and takes them again once it is not', async () => {
     const { bot, webhookId, secret } = await botWithEntry()
     await manager.update(bot.id, { collab: { private: true } })
-    expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))).toEqual({
+    const call = signedCall(webhookId, secret, { run: 1 })
+    expect(await manager.handleWebhookCall(call)).toEqual({
       status: 'rejected',
-      reason: 'This Bot is private and takes no outside entries.',
+      reason: 'Dev only takes private chats.',
     })
     expect(sessions.created).toHaveLength(0)
+    const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+    expect(view.webhookDeliveries?.[0]).toEqual({
+      id: call.deliveryId,
+      webhookId,
+      at: call.receivedAt,
+      status: 'rejected',
+      cause: 'private',
+    })
+    expect(await manager.workOf(bot.id)).toEqual([])
 
     await manager.update(bot.id, { collab: { private: false } })
     expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 2 }))).toEqual({

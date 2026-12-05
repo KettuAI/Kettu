@@ -68,6 +68,15 @@ export function isPrivateEntry(bot: BotView, channel: BotChannelView): boolean {
   return !!conn && !(conn.groups ?? []).some((group) => group.state === 'joined')
 }
 
+/** Whether the Bot's own bot or app there takes the owner's private chats, groups or not. */
+export function takesPrivateChats(bot: BotView, channel: BotChannelView): boolean {
+  return (
+    channelModeOf(channel) === 'connections' &&
+    !!channel.capabilities.direct &&
+    !!botChannelConnection(channel, bot.id)
+  )
+}
+
 export function projectKey(project: BotChannelProject): string {
   return `${project.hostId ?? ''}\n${project.path}`
 }

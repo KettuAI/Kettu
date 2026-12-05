@@ -271,9 +271,24 @@ describe('Per-Bot channel connections', () => {
     ).toThrow(/Unknown connection/)
   })
 
-  it('stops a private Bot’s connection and starts it again once it is no longer private', async () => {
+  it('keeps a private Bot’s own bot for private chats and turns its groups away', async () => {
     const lifeId = await manager.connect('bot-life', TG_KEY, { botToken: '222:bbb' })
     await pairOwner('bot-life')
+    let n = 0
+    const send = (text: string, over: Record<string, unknown> = {}) =>
+      manager.handlePluginInbound(TG, {
+        ...message(lifeId, {}),
+        dedupId: `private-${++n}`,
+        messageId: `msg-${n}`,
+        text,
+        ...over,
+      })
+    const inGroup = (chatId: string) => ({ isDirect: false, chatId, chatTitle: `Group ${chatId}` })
+    const replies = () =>
+      delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.reply).map((e) => e.payload)
+    const groupsOf = () => connectionOf(TG_KEY, 'bot-life')?.groups ?? []
+    await send('look at this', inGroup('g-1'))
+    await manager.answerGroup('bot-life', TG_KEY, 'g-1', true)
     const setPrivate = async (on: boolean) => {
       bots = bots.map((b) =>
         b.id !== 'bot-life'
@@ -286,28 +301,63 @@ describe('Per-Bot channel connections', () => {
       await manager.syncAll()
     }
 
+    delivered = []
+    inbound = []
     await setPrivate(true)
-    const stops = delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.stop)
-    expect(stops.map((e) => e.payload.connection)).toContain(lifeId)
-    const refused = await manager.handlePluginInbound(TG, {
-      ...message(lifeId, {}),
-      dedupId: 'private-1',
-      text: 'add the dinner receipt',
-    })
-    expect(refused).toMatchObject({ accepted: false, action: 'ignored' })
-    expect(inbound).toHaveLength(0)
+    expect(delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.stop)).toHaveLength(0)
+    expect(connectionOf(TG_KEY, 'bot-life')?.active).toBe(true)
 
-    const startsBefore = delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.start).length
-    await setPrivate(false)
-    expect(delivered.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.start).length).toBe(
-      startsBefore + 1,
-    )
-    const routed = await manager.handlePluginInbound(TG, {
-      ...message(lifeId, {}),
-      dedupId: 'private-2',
-      text: 'add the dinner receipt',
+    // The owner's private chat takes work as before, and pairing there still works.
+    expect(await send('add the dinner receipt')).toEqual({
+      accepted: true,
+      action: 'routed',
+      botId: 'bot-life',
     })
-    expect(routed).toEqual({ accepted: true, action: 'routed', botId: 'bot-life' })
+    const { code } = manager.startPairing(TG_KEY, 'bot-life')
+    expect(
+      await send(`/pair ${code}`, { senderId: 'tg-user-8', senderLabel: 'Li', chatId: 'dm-2' }),
+    ).toMatchObject({ accepted: true, action: 'paired' })
+    // Someone not paired is still refused in a private chat.
+    expect(await send('hi', { senderId: 'tg-user-9', chatId: 'dm-3' })).toMatchObject({
+      accepted: false,
+      reason: 'Sender is not a paired owner',
+    })
+
+    // A group it joined and a new one each hear that it only takes private chats, and nothing asks.
+    const before = replies().length
+    const joinedAt = groupsOf().find((g) => g.chatId === 'g-1')?.lastAt
+    expect(await send('look again', inGroup('g-1'))).toMatchObject({
+      accepted: false,
+      action: 'ignored',
+      reason: 'Bot only takes private chats',
+    })
+    expect(await send('hello', inGroup('g-2'))).toMatchObject({ accepted: false })
+    expect(await send('/status', inGroup('g-1'))).toMatchObject({ accepted: false })
+    expect(replies().slice(before)).toEqual([
+      expect.objectContaining({
+        chatId: 'g-1',
+        payload: expect.objectContaining({ body: 'LIFE only takes private chats.' }),
+      }),
+      expect.objectContaining({
+        chatId: 'g-2',
+        payload: expect.objectContaining({ body: 'LIFE only takes private chats.' }),
+      }),
+      expect.objectContaining({
+        chatId: 'g-1',
+        payload: expect.objectContaining({ body: 'LIFE only takes private chats.' }),
+      }),
+    ])
+    expect(inbound.map((m) => m.text)).toEqual(['add the dinner receipt'])
+    expect(groupsOf().map((g) => [g.chatId, g.state])).toEqual([['g-1', 'joined']])
+    expect(groupsOf()[0]?.lastAt).toBe(joinedAt)
+    expect(manager.askingGroups('bot-life')).toBe(0)
+
+    await setPrivate(false)
+    expect(await send('back again', inGroup('g-1'))).toEqual({
+      accepted: true,
+      action: 'routed',
+      botId: 'bot-life',
+    })
   })
 
   it('refuses a bot another Bot already uses and names that Bot', async () => {

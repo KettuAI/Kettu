@@ -572,6 +572,72 @@ describe('channel chats of a Bot', () => {
     expect(chat.sessionId).toBeTruthy()
   })
 
+  it('keeps a private Bot’s private chat and turns its groups, comments and strangers away', async () => {
+    const { botId, say, group, chat } = await joinedGroup()
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: botId })
+    await manager.bindChannel(botId, GH_KEY, { enabled: true })
+    await manager.update(botId, { collab: { private: true } })
+    const groupSent = () => sent.filter((item) => item.sessionId === chat.sessionId).length
+    const groupsBefore = groupSent()
+    const chatsBefore = (await chatsOf(botId)).length
+    delivered = []
+
+    expect(await say('add the dinner receipt')).toMatchObject({ accepted: true, action: 'routed' })
+    const direct = (await chatsOf(botId)).find((item) => item.channel?.direct)!
+    expect(sent.at(-1)).toMatchObject({
+      sessionId: direct.sessionId,
+      text: 'add the dinner receipt',
+    })
+
+    expect(await group('look again')).toMatchObject({ accepted: false })
+    expect(
+      await say('hello', { isDirect: false, chatId: 'g-2', chatTitle: 'Other group' }),
+    ).toMatchObject({
+      accepted: false,
+    })
+    const comment = await manager.channels.handlePluginInbound(GH, {
+      channel: 'github',
+      dedupId: 'gh-private',
+      chatId: 'KettuAI/Kettu',
+      threadId: 'pr-12',
+      messageId: 'comment-1',
+      senderId: 'octo',
+      senderLabel: 'octo',
+      isDirect: false,
+      text: '@dev please review',
+    })
+    expect(comment).toMatchObject({ accepted: false, botId })
+    expect(await say('hi', { senderId: 'stranger', chatId: 'dm-9' })).toMatchObject({
+      accepted: false,
+      reason: 'Sender is not a paired owner',
+    })
+
+    expect(
+      delivered.map((item) => [item.chatId, (item.payload as { body?: string }).body]),
+    ).toEqual([
+      ['g-1', 'Dev only takes private chats.'],
+      ['g-2', 'Dev only takes private chats.'],
+      ['KettuAI/Kettu', 'Dev only takes private chats.'],
+      ['dm-9', expect.stringContaining('/pair')],
+    ])
+    // Nothing became a chat, a group asking to join, or work.
+    expect(groupSent()).toBe(groupsBefore)
+    expect((await chatsOf(botId)).length).toBe(chatsBefore + 1)
+    expect(await manager.workOf(botId)).toEqual([])
+    const view = await manager.get(botId)
+    expect(view.needsYouCount).toBe(0)
+    const groups = manager.channels
+      .listChannels()
+      .find((c) => c.channelKey === TG_KEY)!
+      .connections!.find((c) => c.botId === botId)!.groups
+    expect(groups?.map((g) => [g.chatId, g.state])).toEqual([['g-1', 'joined']])
+
+    // Its group chat takes messages again once it is no longer private.
+    await manager.update(botId, { collab: { private: false } })
+    expect(await group('back again')).toMatchObject({ accepted: true, action: 'routed' })
+    expect(sent.at(-1)).toMatchObject({ sessionId: chat.sessionId, text: 'back again' })
+  })
+
   it("stops work a group's chat handed out at the time limit, as other outside work", async () => {
     await manager.dispose()
     manager = makeManager({ minuteMs: 1 })

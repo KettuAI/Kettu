@@ -211,17 +211,21 @@ function defaultReplyMode(decl: InstalledBotChannel): BotChannelReplyMode {
   return decl.channel.capabilities?.replyModes?.[0] ?? 'summary'
 }
 
-/** Whether a Bot takes traffic from a shared app, where the default Bot needs no binding. */
+/** Whether a Bot is on a shared app, where the default Bot needs no binding. */
+function botOnSharedChannel(bot: Bot, channelKey: string, defaultBotId: string | null): boolean {
+  const binding = bot.channels?.[channelKey]
+  if (binding) return binding.enabled
+  return defaultBotId === bot.id
+}
+
+/** Whether a Bot takes traffic from a shared app; a paused one still answers that it is paused. */
 function botAllowsSharedChannel(
   bot: Bot,
   channelKey: string,
   defaultBotId: string | null,
 ): boolean {
-  // A private Bot takes nothing from outside; a paused one still answers that it is paused.
-  if (isBotPrivate(bot)) return false
-  const binding = bot.channels?.[channelKey]
-  if (binding) return binding.enabled
-  return defaultBotId === bot.id
+  // A shared app is never a private chat with the Bot's own bot, so a private Bot takes nothing.
+  return !isBotPrivate(bot) && botOnSharedChannel(bot, channelKey, defaultBotId)
 }
 
 function parseIdentity(raw: unknown): BotChannelIdentity | null {
@@ -1066,7 +1070,7 @@ export class BotChannelManager {
   /** Sends a proactive alert to the owner's private chat with one of the Bot's channels. */
   async notifyOwnerAlert(botId: string, title: string, body: string): Promise<boolean> {
     const bot = this.deps.botById(botId)
-    if (!bot || bot.paused || isBotPrivate(bot)) return false
+    if (!bot || bot.paused) return false
     for (const item of this.deps.plugins.installedChannels()) {
       const mode = botChannelMode(item.channel)
       let dm: { channelKey: string; chatId: string } | undefined
@@ -1314,6 +1318,17 @@ export class BotChannelManager {
       return { accepted: true, action: 'paired', botId: bot.id }
     }
 
+    if (!m.isDirect && isBotPrivate(bot)) {
+      // A private Bot takes only private chats: a group, joined or new, hears so and asks nothing.
+      await reply(t('bot.channel.reply.privateOnly', { name: bot.name }), 'failed')
+      return {
+        accepted: false,
+        action: 'ignored',
+        botId: bot.id,
+        reason: 'Bot only takes private chats',
+      }
+    }
+
     if (usesPairing && !this.isConnectionOwner(conn, spec, m.senderId)) {
       await reply(
         t(m.isDirect ? 'bot.channel.reply.notPaired' : 'bot.channel.reply.onlyOwner'),
@@ -1471,7 +1486,7 @@ export class BotChannelManager {
     this.deps.onGroupsChanged?.(botId)
     if (!join || !ask) return
     const bot = this.deps.botById(botId)
-    if (!bot || !this.runningConnections.has(conn.id)) return
+    if (!bot || isBotPrivate(bot) || !this.runningConnections.has(conn.id)) return
     await this.deliver(
       installed,
       bot,
@@ -1576,6 +1591,16 @@ export class BotChannelManager {
     const eligible = this.deps
       .bots()
       .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
+    const named = this.namedPrivateBot(key, cfg.defaultBotId, explicitHandle, eligible, m.text)
+    if (named) {
+      await replyAs(named.id)(t('bot.channel.reply.privateOnly', { name: named.name }), 'failed')
+      return {
+        accepted: false,
+        action: 'ignored',
+        botId: named.id,
+        reason: 'Bot only takes private chats',
+      }
+    }
     if (eligible.length === 0) {
       return { accepted: false, action: 'ignored', reason: 'No active Bots bound to this channel' }
     }
@@ -1624,6 +1649,38 @@ export class BotChannelManager {
       void this.persist()
     }
     return this.route(installed, targetBot, null, { ...m, text: cleanedText }, reply)
+  }
+
+  /**
+   * A private Bot on a shared app that a message names by handle, as routing would take the name;
+   * scope and default routing pass it over as if it were not on the app.
+   */
+  private namedPrivateBot(
+    channelKey: string,
+    defaultBotId: string | null,
+    explicitHandle: string | null,
+    eligible: readonly Bot[],
+    text: string,
+  ): Bot | undefined {
+    const closed = (handle: string | null | undefined) =>
+      handle
+        ? this.deps
+            .bots()
+            .find(
+              (b) =>
+                b.handle === handle &&
+                isBotPrivate(b) &&
+                botOnSharedChannel(b, channelKey, defaultBotId),
+            )
+        : undefined
+    if (explicitHandle) {
+      if (eligible.some((b) => b.handle === explicitHandle)) return undefined
+      const byHandle = closed(explicitHandle)
+      if (byHandle) return byHandle
+    }
+    const leading = parseExternalHandleMention(text.trim())?.handle
+    if (eligible.some((b) => b.handle === leading)) return undefined
+    return closed(leading)
   }
 
   /** `/status`, `/stop` and the retired `/new`; null when the text is no command. */
@@ -1764,8 +1821,9 @@ export class BotChannelManager {
 
   private connectionShouldRun(conn: StoredConnection, item: InstalledBotChannel): boolean {
     const bot = this.deps.botById(conn.botId)
-    // A paused Bot's connection keeps running so a message there hears that it is paused.
-    if (!bot || isBotPrivate(bot)) return false
+    // A paused Bot's connection keeps running so a message there hears that it is paused, and a
+    // private Bot's so its owners' private chats still reach it.
+    if (!bot) return false
     if (bot.channels?.[conn.channelKey]?.enabled !== true) return false
     return this.credentialsComplete(conn, item)
   }
