@@ -41,3 +41,11 @@ export function carriedLevel(level: ConfigOption | undefined, wanted: string): s
   const offered = level?.type === 'select' ? (level.choices ?? []).map((c) => c.value) : []
   return carriedEffort(offered, wanted)
 }
+
+/** 判断指定模型是否已被观测为不提供 `thought_level` 选项。 */
+export function modelHasNoLevels(
+  noLevels: readonly string[] | undefined,
+  model: string | null | undefined,
+): boolean {
+  return typeof model === 'string' && !!noLevels?.includes(model)
+}

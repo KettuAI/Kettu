@@ -4,7 +4,7 @@
 
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
-import { carriedLevel } from '@shared/effort'
+import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { StepPick } from '@shared/workflow'
@@ -45,7 +45,7 @@ export function ownLevelOption(
 ): ConfigOption | undefined {
   const modelOpt = modelOption(options)
   if (!modelOpt) return genericLevelOption(options)
-  if (model === null) return undefined
+  if (model === null || modelHasNoLevels(options?.noLevels, model)) return undefined
   return (
     options?.levels[model] ?? (model === modelOpt.value ? genericLevelOption(options) : undefined)
   )
@@ -88,7 +88,9 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
             name: choice.name,
             ...(choice.modelId ? { modelId: choice.modelId } : {}),
             note: modelNoteOf(notes, choice),
-            efforts: choicesOf(options?.levels[choice.value]),
+            efforts: modelHasNoLevels(options?.noLevels, choice.value)
+              ? []
+              : choicesOf(options?.levels[choice.value]),
           }))
         : null
       const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true

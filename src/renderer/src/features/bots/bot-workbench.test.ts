@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-/** 递归提取 JSON 对象的所有扁平键路径，用于校验多语言文案零缺失。 */
+/** Every flattened key path of a JSON object, to check that no locale misses a string. */
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = []
   for (const [k, v] of Object.entries(obj)) {

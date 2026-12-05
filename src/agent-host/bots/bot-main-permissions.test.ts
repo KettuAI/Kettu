@@ -1,9 +1,3 @@
-// 验证 Bot 主会话（origin === 'bot_main'）的权限边界：
-// - 专属 workspaceDir 内的读/写/编辑/删除工具调用自动放行；
-// - workspaceDir 外的业务代码路径编辑绝不自动放行（退回用户审批）；
-// - 危险 shell / execute 命令即使落在 workspaceDir 内也绝不自动放行；
-// - 重启恢复已持久化 bot_main 会话时通过 botMainScope 保持同样权限边界。
-
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -75,7 +69,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
   }
 }
 
-describe('bot_main 会话工作域权限边界', () => {
+describe("A Bot main chat's permissions in its workspace", () => {
   let tmpDir: string
   let workspaceDir: string
   let projectDir: string
@@ -189,7 +183,7 @@ describe('bot_main 会话工作域权限边界', () => {
     const target = getTarget()!
     expect(target).not.toBeNull()
 
-    // 1. workspaceDir 内的编辑（绝对路径与相对路径）均自动放行
+    // 1. Edits inside workspaceDir, by absolute or relative path, are allowed.
     const insideAbs = await target.requestPermission(
       makeToolPermissionRequest('tool-inside-abs', 'edit', [path.join(workspaceDir, 'draft.md')]),
       new AbortController().signal,
@@ -207,14 +201,14 @@ describe('bot_main 会话工作域权限边界', () => {
     )
     expect(insideRel).toEqual({ optionId: 'allow-once' })
 
-    // 2. workspaceDir 内的读取与删除也自动放行
+    // 2. So are deletes inside it.
     const insideDelete = await target.requestPermission(
       makeToolPermissionRequest('tool-inside-del', 'delete', [path.join(workspaceDir, 'tmp.txt')]),
       new AbortController().signal,
     )
     expect(insideDelete).toEqual({ optionId: 'allow-once' })
 
-    // 3. workspaceDir 外的业务项目路径编辑绝不自动放行（进入待用户审批）
+    // 3. An edit in a project outside workspaceDir waits for the user.
     const outsideAbort = new AbortController()
     let outsideSettled = false
     const outsidePromise = target
@@ -236,7 +230,7 @@ describe('bot_main 会话工作域权限边界', () => {
     outsideAbort.abort(new Error('test cleanup'))
     await outsidePromise
 
-    // 4. 借 `..` 逃逸到 bot.json 也绝不自动放行
+    // 4. So does one that reaches bot.json through `..`.
     const traverseAbort = new AbortController()
     let traverseSettled = false
     const traversePromise = target
@@ -296,7 +290,7 @@ describe('bot_main 会话工作域权限边界', () => {
     expect(answer).toEqual({ optionId: 'allow-once' })
   })
 
-  it('重启恢复持久化 bot_main 会话后依然通过 botMainScope 严格维持工作域边界', async () => {
+  it('keeps the workspace bounds through botMainScope once a restart reopens the main chat', async () => {
     const first = createHarness()
     await first.sessions.load()
     const bot = makeBot()
@@ -309,7 +303,7 @@ describe('bot_main 会话工作域权限边界', () => {
     first.sessions.shutdown()
     await first.sessions.flush()
 
-    // 模拟重启后从磁盘加载 sessions.json 并重新打开主会话
+    // After a restart: sessions.json loaded from disk and the main chat reopened.
     const second = createHarness({
       botMainScope: (botId) => (botId === bot.id ? { level: 'edit', web: false } : null),
     })
@@ -318,7 +312,7 @@ describe('bot_main 会话工作域权限边界', () => {
     const target = second.getTarget()!
     expect(target).not.toBeNull()
 
-    // 域内编辑自动放行
+    // An edit inside is allowed.
     const inside = await target.requestPermission(
       makeToolPermissionRequest('tool-reopen-inside', 'edit', [
         path.join(workspaceDir, 'restored.md'),
@@ -327,7 +321,7 @@ describe('bot_main 会话工作域权限边界', () => {
     )
     expect(inside).toEqual({ optionId: 'allow-once' })
 
-    // 域外编辑与 web=false 时的 fetch 均绝不自动放行
+    // An edit outside waits for the user.
     const abort = new AbortController()
     let settled = false
     const outside = target

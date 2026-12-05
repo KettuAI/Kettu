@@ -1,6 +1,6 @@
 import type { AgentOptions, AgentStatus, HarnessReason } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
-import { carriedLevel } from '@shared/effort'
+import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { isConfigValue, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { harnessReason, programHere, sharedReason } from '@renderer/features/agents/harness-problem'
 import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agents/readiness'
@@ -178,13 +178,26 @@ export function startConfig(
   }
   const model = entry.config.find((o) => o.category === 'model' && o.type === 'select')
   const modelValue = model ? valueOf(model) : null
-  return entry.config.map((option) => {
-    const base =
-      option.category === 'thought_level' && typeof modelValue === 'string'
-        ? (entry.levels[modelValue] ?? option)
-        : option
-    return { ...base, value: valueOf(base) }
+  const noLevel = typeof modelValue === 'string' && modelHasNoLevels(entry.noLevels, modelValue)
+  const hasLevel = entry.config.some((o) => o.category === 'thought_level')
+  const addedLevel =
+    !hasLevel && !noLevel && typeof modelValue === 'string' ? entry.levels[modelValue] : undefined
+  const resolved = entry.config.flatMap((option) => {
+    if (option.category === 'thought_level' && typeof modelValue === 'string') {
+      // 目标模型已观测为不提供思考等级时直接隐藏，避免错误回退到默认模型的思考等级。
+      if (noLevel) return []
+      const base = entry.levels[modelValue] ?? option
+      return [{ ...base, value: valueOf(base) }]
+    }
+    return [{ ...option, value: valueOf(option) }]
   })
+  if (addedLevel) {
+    // 默认模型无思考等级但切换到的模型已知支持时，补回对应思考等级选项。
+    const modelIndex = resolved.findIndex((o) => o.category === 'model')
+    const insertAt = modelIndex >= 0 ? modelIndex + 1 : resolved.length
+    resolved.splice(insertAt, 0, { ...addedLevel, value: valueOf(addedLevel) })
+  }
+  return resolved
 }
 
 /**
@@ -196,18 +209,34 @@ export function preparedConfig(
   config: readonly ConfigOption[],
   levels: Record<string, ConfigOption>,
   picks: OptionValues = {},
+  noLevels?: readonly string[],
 ): ConfigOption[] {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')
   const modelPick = model ? picks[model.id] : undefined
   const pickedModel = model && modelPick !== undefined && takes(model, modelPick) ? modelPick : null
-  return config.map((option) => {
-    const base =
-      option.category === 'thought_level' && typeof pickedModel === 'string'
-        ? (levels[pickedModel] ?? option)
-        : option
-    const pick = heldBy(base, picks[base.id])
-    return pick !== null ? { ...base, value: pick } : base
+  const noLevel = typeof pickedModel === 'string' && modelHasNoLevels(noLevels, pickedModel)
+  const hasLevel = config.some((o) => o.category === 'thought_level')
+  const addedLevel =
+    !hasLevel && !noLevel && typeof pickedModel === 'string' ? levels[pickedModel] : undefined
+  const resolved = config.flatMap((option) => {
+    if (option.category === 'thought_level' && typeof pickedModel === 'string') {
+      // 目标模型已知不支持思考等级时，在等待上游返回前立即隐藏旧思考等级。
+      if (noLevel) return []
+      const base = levels[pickedModel] ?? option
+      const pick = heldBy(base, picks[base.id])
+      return [pick !== null ? { ...base, value: pick } : base]
+    }
+    const pick = heldBy(option, picks[option.id])
+    return [pick !== null ? { ...option, value: pick } : option]
   })
+  if (addedLevel) {
+    const pick = heldBy(addedLevel, picks[addedLevel.id])
+    const option = pick !== null ? { ...addedLevel, value: pick } : addedLevel
+    const modelIndex = resolved.findIndex((o) => o.category === 'model')
+    const insertAt = modelIndex >= 0 ? modelIndex + 1 : resolved.length
+    resolved.splice(insertAt, 0, option)
+  }
+  return resolved
 }
 
 /**
@@ -220,11 +249,13 @@ export function carryEffortPicks(
   levels: Readonly<Record<string, ConfigOption>>,
   picks: OptionValues,
   model: string,
+  noLevels?: readonly string[],
 ): OptionValues {
   const own = config.find((o) => o.category === 'model' && o.type === 'select')
-  const level =
-    levels[model] ??
-    (own?.value === model ? config.find((o) => o.category === 'thought_level') : undefined)
+  const level = modelHasNoLevels(noLevels, model)
+    ? undefined
+    : (levels[model] ??
+      (own?.value === model ? config.find((o) => o.category === 'thought_level') : undefined))
   const ids = new Set(
     [...config, ...Object.values(levels)]
       .filter((o) => o.category === 'thought_level')
@@ -264,7 +295,7 @@ export function startValues(
   const start = entry && flags.startMode ? startModeOf(entry) : null
   const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
   const config = flags.prepared
-    ? preparedConfig(flags.prepared, entry?.levels ?? {}, picks)
+    ? preparedConfig(flags.prepared, entry?.levels ?? {}, picks, entry?.noLevels)
     : startConfig(entry!, picks, flags)
   const model = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
   const ownModel = !model || config.find((o) => o.id === model.id)?.value === model.value

@@ -254,7 +254,7 @@ import {
   type WebhookCall,
 } from './webhooks'
 
-/** 支持按工具调用细粒度拦截，并将 Bot 主会话自动放行权限限定在专属 workspace 内的 Harness。 */
+/** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
 
 /** How long a grant card waits for the owner's own work, and for work from someone else. */
@@ -608,7 +608,7 @@ export interface BotManagerDeps {
   memoryIndex?(botId: string): Promise<string>
   /** Fetches a project's remote, so a change merged there is seen as merged here. */
   fetchProject?(projectPath: string): Promise<void>
-  /** 可选：在宿主机文件管理器中打开目录或高亮文件（headless/daemon 环境省略则返回 false）。 */
+  /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
   revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>
   emit(event: HostEvent): void
   log: LogFn
@@ -2218,7 +2218,7 @@ export class BotManager {
     return false
   }
 
-  /** 列出 Bot 专属工作域（workspace/）中的目录与文件。 */
+  /** Lists the folders and files in the Bot's own folder (workspace/). */
   async listWorkspace(botId: string, relPath?: string): Promise<BotWorkspaceList> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -2226,7 +2226,7 @@ export class BotManager {
     return this.storage.listWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** 读取 Bot 专属工作域中的单个文本文件内容（最多 512 KB）。 */
+  /** Reads one text file in the Bot's folder, up to 512 KB. */
   async readWorkspaceFile(botId: string, relPath: string): Promise<BotWorkspaceFileContent> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -2234,7 +2234,7 @@ export class BotManager {
     return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform)
   }
 
-  /** 删除 Bot 专属工作域指定文件/子目录，或省略 path 时清空根目录但保留目录本身。 */
+  /** Deletes a file or subfolder in the Bot's folder, or without a path empties the folder. */
   async cleanWorkspace(botId: string, relPath?: string): Promise<{ removed: number }> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -2242,7 +2242,7 @@ export class BotManager {
     return this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** 在宿主机文件管理器中打开 Bot 专属工作域或高亮指定文件，无 GUI 环境安全返回 `{ ok: false }`。 */
+  /** Reveals the Bot's folder, or a file in it, in the file manager; `{ ok: false }` without a GUI. */
   async revealWorkspace(botId: string, relPath?: string): Promise<{ ok: boolean }> {
     await this.load()
     const bot = this.bots.get(botId)

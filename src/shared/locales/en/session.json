@@ -275,6 +275,7 @@
       "rejectOnce": "Denied",
       "rejectAlways": "Always denied",
       "allowedByRoutine": "Allowed by the routine",
+      "deniedOutsideScope": "Denied automatically: outside what it may do",
       "allowedWithinBot": "Allowed within {{name}}'s level",
       "allowedWithinBotUnnamed": "Allowed within the Bot's level",
       "cancelled": "Cancelled",

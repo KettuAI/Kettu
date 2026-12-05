@@ -2,6 +2,7 @@
 // the directory lists it under, and a step's pin as the agent menu's option values.
 
 import type { AgentOptions } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
 import {
   canRunWorkflowSteps,
   LEGACY_OFFICIAL,
@@ -219,6 +220,7 @@ function modelOption(entry: AgentOptions): ConfigOption | undefined {
 }
 
 function levelOption(entry: AgentOptions, model: string | null): ConfigOption | undefined {
+  if (modelHasNoLevels(entry.noLevels, model)) return undefined
   const own = model === null ? undefined : entry.levels[model]
   return own ?? entry.config.find((o) => o.category === 'thought_level' && o.type === 'select')
 }

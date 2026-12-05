@@ -2,6 +2,7 @@
 
 import { FlowIcon } from '@hugeicons/core-free-icons'
 import type { AgentOptions } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
 import {
   canRunWorkflowSteps,
   stepName,
@@ -35,6 +36,7 @@ function levelOption(
   entry: AgentOptions | undefined,
   model: string | null,
 ): ConfigOption | undefined {
+  if (modelHasNoLevels(entry?.noLevels, model)) return undefined
   const own = model === null ? undefined : entry?.levels[model]
   const option = own ?? entry?.config.find((o) => o.category === 'thought_level')
   return isSelect(option) ? option : undefined
