@@ -122,6 +122,7 @@ describe('browser store session archive cleanup (#3326)', () => {
           },
           onAnnotated: () => () => {},
           onConsoleErrors: () => () => {},
+          onExternalState: () => () => {},
           onOpened: (listener: (event: { sessionId: string }) => void) => {
             onOpenedListener = listener
             return () => {}

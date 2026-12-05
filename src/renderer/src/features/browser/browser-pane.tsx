@@ -38,6 +38,7 @@ import {
   type BrowserViewport,
   type PageSize,
   type PanePageSizeMode,
+  type SessionBrowserEngine,
 } from '@shared/browser'
 import { onAppEvent } from '@renderer/app/events'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
@@ -72,6 +73,7 @@ import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
+import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
 import { BringSignInsOffer, SignInChip } from './sign-in-offer'
@@ -88,6 +90,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const { t } = useTranslation(['browser', 'common'])
   const sessionId = panelSession(panel)
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
+  const externalState = useBrowserStore((s) =>
+    sessionId ? s.externalBySession[sessionId] : undefined,
+  )
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
@@ -100,7 +105,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const agent = useControlAgent(agentId, hostId)
   const overlays = useOpenOverlays()
   const hasOpenOverlays = Object.keys(overlays).length > 0
-  const showsPage = !!state && !!(state.url || state.page)
+  const externalMode = !readOnly && externalState?.engine === 'autoconnect'
+  const showsPage = !externalMode && !!state && !!(state.url || state.page)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   // Root wrapper kept mounted across empty and active states so glide detection stays attached.
   const body = useRef<HTMLDivElement>(null)
@@ -147,6 +153,36 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   useEffect(() => {
     if (sessionId) useBrowserStore.getState().seen(sessionId)
   }, [sessionId, hidden])
+
+  // Sync the session's external browser snapshot on mount or session switch.
+  useEffect(() => {
+    if (!sessionId || readOnly) return
+    let active = true
+    void window.kettu.browser
+      .externalSessionState(sessionId)
+      .then((next) => {
+        if (active) useBrowserStore.getState().receiveExternal(next)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [sessionId, readOnly])
+
+  const switchEngine = useCallback(
+    (next: SessionBrowserEngine) => {
+      if (!sessionId || readOnly) return
+      void window.kettu.browser
+        .setSessionEngine(sessionId, next)
+        .then((updated) => {
+          useBrowserStore.getState().receiveExternal(updated)
+          if (next === 'autoconnect') void window.kettu.browser.hide(sessionId)
+          else void window.kettu.browser.show(sessionId, agent, readOnly)
+        })
+        .catch(() => {})
+    },
+    [sessionId, readOnly, agent],
+  )
 
   const newTab = useCallback(() => {
     if (!sessionId || readOnly) return
@@ -340,6 +376,10 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // and keeps it hidden while gliding so the native view never floats over the compositor slide.
   useEffect(() => {
     if (!sessionId) return
+    if (externalMode) {
+      void window.kettu.browser.hide(sessionId)
+      return
+    }
     const controller = attachBrowserGlideController({
       element: body.current,
       reportBounds: onReportBounds,
@@ -362,7 +402,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     return () => {
       controller.dispose()
     }
-  }, [sessionId, agent, readOnly])
+  }, [sessionId, agent, readOnly, externalMode])
 
   const frameChanged = useCallback(() => {
     report()
@@ -493,10 +533,24 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   return (
     <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
       <div ref={body} className="kp-body">
-        {/* A page without an address, such as a popup still at about:blank, is on screen too. */}
-        {state && (url || state.page) ? (
+        {externalMode && sessionId && externalState ? (
+          <ExternalBrowserPanel
+            sessionId={sessionId}
+            agentName={name}
+            state={externalState}
+            onSwitchEngine={switchEngine}
+          />
+        ) : state && (url || state.page) ? (
           <>
             <div className="kp-ctx kp-addr-row">
+              {!readOnly && sessionId && (
+                <BrowserEngineSwitcher
+                  engine="builtin"
+                  connected={externalState?.connected ?? false}
+                  browserName={externalState?.browserName ?? null}
+                  onSwitch={switchEngine}
+                />
+              )}
               {!readOnly && (
                 <>
                   <PanelButton
@@ -726,6 +780,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 </div>
               )}
               {sessionId && !readOnly && <BringSignInsOffer />}
+              {sessionId && !readOnly && (
+                <div className="mt-3 flex justify-center">
+                  <BrowserEngineSwitcher
+                    engine="builtin"
+                    connected={externalState?.connected ?? false}
+                    browserName={externalState?.browserName ?? null}
+                    onSwitch={switchEngine}
+                  />
+                </div>
+              )}
             </PaneEmpty>
             {/* Main keeps a closed page's view hidden, but still needs a place for the next one. */}
             <div ref={page} hidden />
