@@ -773,7 +773,6 @@ function SessionBody({
                           session={session}
                           agentName={name}
                           mustSwitch={agentRemoved || agentOff}
-                          floatingBoardVisible={showFloatingBoard}
                           top={
                             <ComposerTray
                               key={sessionId}

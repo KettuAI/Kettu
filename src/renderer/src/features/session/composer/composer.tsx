@@ -148,14 +148,11 @@ export function Composer({
   session,
   agentName: ownName,
   mustSwitch = false,
-  floatingBoardVisible = false,
   top,
 }: {
   session: SessionView
   agentName: string
   mustSwitch?: boolean
-  /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
-  floatingBoardVisible?: boolean
   /** Rows in the tray above the input: the queue and who is operating. */
   top?: ReactNode
 }) {
@@ -164,7 +161,6 @@ export function Composer({
   const { t: tBots } = useTranslation('bots')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
-  const hideTrayPlace = floatingBoardVisible
   const botsById = useBotsStore((s) => s.byId)
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
@@ -1310,24 +1306,16 @@ export function Composer({
         foot={
           <div className="ui-as-composer__tray kettu-tray">
             <TrayStyles />
-            {!hideTrayPlace && (
-              <span className="kettu-tray__group">
-                <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
-                {!isBotMain && <BranchTrayLink projectPath={folder} sessionId={sessionId} />}
-              </span>
-            )}
+            <span className="kettu-tray__group">
+              <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
+              {!isBotMain && <BranchTrayLink projectPath={folder} sessionId={sessionId} />}
+            </span>
             {shownError && (
               <p className="kettu-tray__error" role="alert" title={shownError}>
                 {shownError}
               </p>
             )}
-            <span
-              className={
-                hideTrayPlace
-                  ? 'kettu-tray__group kettu-tray__group--end ml-auto'
-                  : 'kettu-tray__group kettu-tray__group--end'
-              }
-            >
+            <span className="kettu-tray__group kettu-tray__group--end">
               <SpeedButton speed={session.speed} />
               <CacheButton
                 cache={timed}
