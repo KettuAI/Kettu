@@ -673,6 +673,7 @@
     },
     "yoursEmpty": "还没有。新建一个工作流，或在任意会话里让智能体帮你写一个。",
     "editButton": "编排",
+    "editCopyButton": "复制并编排",
     "create": {
       "rowTitle": "新建工作流",
       "rowLine": "在可视化画布与 YAML 双模编排器中编排多步流程",
@@ -742,7 +743,18 @@
       "changedWhileShown": "你查看时文件被改动了。这是新版本，请再看一遍再批准。",
       "failed": "无法批准：{{error}}",
       "communityText": "从 Kettu 市场添加，发布者 {{publisher}}，版本 {{version}}。",
-      "missingTools": "它点名的这些 MCP 服务器或技能还没装进这台电脑的 Kettu：{{tools}}。装好之后它才能开始需求。"
+      "missingTools": "它点名的这些 MCP 服务器或技能还没装进这台电脑的 Kettu：{{tools}}。装好之后它才能开始需求。",
+      "diffSummaryLabel": "版本变更与安全摘要",
+      "diffStepsAdded": "+{{count}} 步新增",
+      "diffStepsRemoved": "-{{count}} 步删除",
+      "diffStepsModified": "~{{count}} 步修改",
+      "diffMetaOnly": "仅元信息变更",
+      "diffNewTools": "新增工具权限：{{tools}}",
+      "diffNoNewTools": "未新增工具权限",
+      "diffReviewGateRemoved": "移除了人工审阅卡点",
+      "diffRemoteHostChanged": "远端执行主机变更",
+      "diffPinsKept": "保留 {{count}} 个本机步骤模型固定",
+      "diffPinsDropped": "失效 {{count}} 个步骤固定（{{steps}}）"
     },
     "file": {
       "title": "文件",

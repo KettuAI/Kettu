@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { WORKFLOW_DESCRIPTION_CHARS, outcomeName, stepName, workflowText } from '@shared/workflow'
+import { addParallelSplit, patchWorkflowMeta, patchWorkflowStep } from '@shared/workflow-ast'
 import { parseWorkflow, workflowHash, toolProblems } from './format'
 
 const STEPS = `
@@ -416,5 +417,80 @@ steps:
     expect(problemsOf(projectWithLocal)).toContain(
       'steps[0].project: project requires host on the same step',
     )
+  })
+
+  it('parses lossless workflow-ast edits with zero problems and zero field loss', () => {
+    const rich = `# Keep this header comment
+format: 1
+name: Parallel Delivery
+description: Build frontend and backend in parallel.
+when: Changes touch both web and API.
+locales:
+  zh-CN:
+    name: 并行交付
+    steps:
+      split: 拆分
+      frontend: 前端
+      backend: 后端
+      verify: 验证
+send_back_limit: 4
+steps:
+  - id: split
+    name: Split
+    hand_in: document
+    you_review: true
+    role: architect
+    tools:
+      mcp: [github]
+      skills: [api-contract]
+    prompt: Split interface.
+    outcomes:
+      - name: Done
+        to: [frontend, backend]
+  - id: frontend
+    name: Frontend
+    host: mac-mini
+    project: web
+    prompt: Build UI.
+    outcomes:
+      - name: Done
+        to: verify
+  - id: backend
+    name: Backend
+    prompt: Build API.
+    outcomes:
+      - name: Done
+        to: verify
+  - id: verify
+    name: Verify
+    hand_in: outcome
+    review_of: [frontend, backend]
+    prompt: Verify both.
+    outcomes:
+      - name: Passed
+        end: done
+      - name: Frontend issue
+        to: frontend
+        limit: 2
+      - name: Backend issue
+        to: backend
+`
+    let edited = patchWorkflowMeta(rich, { description: 'Updated description.' })
+    edited = patchWorkflowStep(edited, 'split', { hint: 'Prefer strong model' })
+    const splitRes = addParallelSplit(edited, 'split')
+
+    const parsed = parseWorkflow(splitRes.yaml)
+    expect(parsed.problems).toEqual([])
+    expect(parsed.workflow).not.toBeNull()
+    expect(parsed.workflow!.locales['zh-CN']?.name).toBe('并行交付')
+    expect(parsed.workflow!.when).toBe('Changes touch both web and API.')
+    expect(parsed.workflow!.sendBackLimit).toBe(4)
+    expect(parsed.workflow!.steps[0]!.role).toBe('architect')
+    expect(parsed.workflow!.steps[0]!.tools).toEqual({ mcp: ['github'], skills: ['api-contract'] })
+    expect(parsed.workflow!.steps[0]!.outcomes[0]!.to).toEqual([
+      'frontend',
+      'backend',
+      splitRes.stepId,
+    ])
   })
 })

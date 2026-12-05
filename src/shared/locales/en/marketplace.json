@@ -696,6 +696,7 @@
     },
     "yoursEmpty": "None yet. Create a workflow in the composer, or ask an agent in any session to write one.",
     "editButton": "Edit",
+    "editCopyButton": "Edit a copy",
     "create": {
       "rowTitle": "Create a workflow",
       "rowLine": "Author steps visually or in YAML with the dual-mode composer",
@@ -765,7 +766,18 @@
       "changedWhileShown": "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
       "failed": "Couldn’t approve it: {{error}}",
       "communityText": "Added from {{publisher}} on the Kettu Marketplace, version {{version}}.",
-      "missingTools": "It names MCP servers or Skills that aren’t installed in Kettu on this computer: {{tools}}. Install them before it can start a task."
+      "missingTools": "It names MCP servers or Skills that aren’t installed in Kettu on this computer: {{tools}}. Install them before it can start a task.",
+      "diffSummaryLabel": "Structured security summary",
+      "diffStepsAdded": "+{{count}} step(s) added",
+      "diffStepsRemoved": "-{{count}} step(s) removed",
+      "diffStepsModified": "~{{count}} step(s) modified",
+      "diffMetaOnly": "Metadata changed",
+      "diffNewTools": "New tools requested: {{tools}}",
+      "diffNoNewTools": "No new tool permissions",
+      "diffReviewGateRemoved": "Human review gate removed",
+      "diffRemoteHostChanged": "Remote host target changed",
+      "diffPinsKept": "{{count}} local pin(s) kept",
+      "diffPinsDropped": "{{count}} pin(s) dropped ({{steps}})"
     },
     "file": {
       "title": "File",
