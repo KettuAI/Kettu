@@ -251,6 +251,10 @@ interface BotsStore {
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
+  /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
+  archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Restores previously dismissed requests back to the Tasks panel (e.g. via Undo). */
+  unarchiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
   detachSession(sessionId: string): Promise<boolean>
   copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
@@ -904,6 +908,48 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const res = await host('bots.archiveDone', { botId })
     await get().load(botHost(botId))
     return res.archived
+  },
+
+  async archiveRequests(botId, requestIds) {
+    if (requestIds.length === 0) return []
+    const home = botHost(botId)
+    const res = await hostAt(home, 'bots.archiveRequests', { requestIds: [...requestIds] })
+    if (res.requests.length > 0) {
+      set((state) => {
+        const requestsById = { ...state.requestsById }
+        for (const req of res.requests) {
+          if (botHost(req.botId) !== home) continue
+          const seen = seenFrom(home, req)
+          requestsById[seen.id] = seen
+        }
+        return {
+          requestsById,
+          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
+        }
+      })
+    }
+    return res.requests
+  },
+
+  async unarchiveRequests(botId, requestIds) {
+    if (requestIds.length === 0) return []
+    const home = botHost(botId)
+    const res = await hostAt(home, 'bots.unarchiveRequests', { requestIds: [...requestIds] })
+    if (res.requests.length > 0) {
+      set((state) => {
+        const requestsById = { ...state.requestsById }
+        for (const req of res.requests) {
+          if (botHost(req.botId) !== home) continue
+          const seen = seenFrom(home, req)
+          requestsById[seen.id] = seen
+        }
+        return {
+          requestsById,
+          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
+        }
+      })
+    }
+    return res.requests
   },
 
   async detachSession(sessionId) {

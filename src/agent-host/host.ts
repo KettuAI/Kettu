@@ -7499,6 +7499,8 @@ export class AgentHost {
         return this.bots.moveIn(bundle, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
+      'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
+      'bots.unarchiveRequests': ({ requestIds }) => this.bots.unarchiveRequests(requestIds),
       'bots.answerChange': (
         { sessionId, entryId, decision, keepSessions, createdBotId },
         { device },

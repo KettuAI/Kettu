@@ -5,9 +5,13 @@ import {
   approvalMinutesLeft,
   botDeliveryOutcome,
   botDoneWeek,
+  botErrorOneLine,
+  botNotDoneBuckets,
+  botNotDoneCategory,
   botRecordResult,
   botTaskLists,
   botWorkRecord,
+  canArchiveBotRequest,
   expiryHoursLeft,
   isReleasedRequest,
 } from './bot-tasks'
@@ -308,5 +312,46 @@ describe('the work record', () => {
     expect(ids({ query: '', source: 'webhook', result: 'all' })).toEqual([hook.id])
     expect(ids({ query: '', source: 'all', result: 'needsYou' })).toEqual([waits.id])
     expect(botRecordResult(chat)).toBe('working')
+  })
+})
+
+describe('not-done dock helpers', () => {
+  it('classifies failure reasons and groups top buckets by frequency', () => {
+    const r1 = req({ status: 'failed', error: "You've hit your usage limit. Upgrade to Pro." })
+    const r2 = req({ status: 'failed', error: 'Codex: The usage limit has been reached.' })
+    const r3 = req({ status: 'failed', error: 'git worktree add: Preparing worktree (new branch)' })
+    const r4 = req({ status: 'failed', error: 'git worktree add: already checked out' })
+    const r5 = req({ status: 'approval_timeout' })
+    const r6 = req({ status: 'failed', error: 'litellm.BadRequestError: OpenAIException' })
+    const r7 = req({ status: 'expired' })
+    const r8 = req({ status: 'failed', error: '401 Unauthorized: invalid API key' })
+
+    expect(botNotDoneCategory(r1)).toBe('usageLimit')
+    expect(botNotDoneCategory(r3)).toBe('worktree')
+    expect(botNotDoneCategory(r5)).toBe('timeout')
+    expect(botNotDoneCategory(r6)).toBe('api')
+    expect(botNotDoneCategory(r7)).toBe('expired')
+    expect(botNotDoneCategory(r8)).toBe('auth')
+
+    expect(botNotDoneBuckets([r1, r2, r3, r4, r5])).toEqual([
+      { category: 'usageLimit', count: 2 },
+      { category: 'worktree', count: 2 },
+      { category: 'timeout', count: 1 },
+    ])
+    expect(botErrorOneLine('  line 1\n  line 2  ')).toBe('line 1 line 2')
+    expect(botErrorOneLine('   ')).toBeNull()
+  })
+
+  it('allows archiving finished or timed-out requests but protects running and awaiting-delivery ones', () => {
+    expect(canArchiveBotRequest(req({ status: 'failed' }))).toBe(true)
+    expect(canArchiveBotRequest(req({ status: 'approval_timeout' }))).toBe(true)
+    expect(canArchiveBotRequest(req({ status: 'expired' }))).toBe(true)
+    expect(canArchiveBotRequest(req({ status: 'delivered' }))).toBe(true)
+    expect(canArchiveBotRequest(req({ status: 'delivered', archivedAt: NOW }))).toBe(false)
+    expect(
+      canArchiveBotRequest(req({ status: 'delivered', delivery: delivery({ rule: null }) })),
+    ).toBe(false)
+    expect(canArchiveBotRequest(req({ status: 'running' }))).toBe(false)
+    expect(canArchiveBotRequest(req({ status: 'waiting_user' }))).toBe(false)
   })
 })

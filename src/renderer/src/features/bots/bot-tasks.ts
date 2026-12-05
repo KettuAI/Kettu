@@ -74,6 +74,68 @@ function ended(request: BotRequest): boolean {
 }
 
 /**
+ * Whether a request can be dismissed from the live Tasks panel without affecting running work or
+ * delivered changes waiting on the user's decision.
+ */
+export function canArchiveBotRequest(request: BotRequest): boolean {
+  if (request.archivedAt !== null) return false
+  if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) return false
+  return ended(request)
+}
+
+/** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */
+export type BotNotDoneCategory =
+  'usageLimit' | 'worktree' | 'auth' | 'api' | 'timeout' | 'expired' | 'failed'
+
+const USAGE_LIMIT_RE =
+  /usage limit|rate limit|quota|too many requests|\b429\b|billing|credit balance|limit has been reached|hit your .*limit/i
+const WORKTREE_RE =
+  /git worktree|worktree|branch .* already|already checked out|preparing worktree/i
+const AUTH_RE =
+  /unauthorized|invalid api key|authentication|not logged in|sign in|login required|\b401\b|\b403\b|permission denied/i
+const API_RE =
+  /badrequesterror|openaiexception|anthropicerror|apierror|econnrefused|etimedout|enotfound|network error|fetch failed|status code 5\d\d|\b50[0234]\b|bad request|invalid_request_error/i
+const TIMEOUT_RE = /timed?\s*out|timeout|deadline exceeded/i
+
+/** Classifies a not-done request into a short failure reason bucket for dock summaries. */
+export function botNotDoneCategory(request: BotRequest): BotNotDoneCategory {
+  if (request.status === 'approval_timeout') return 'timeout'
+  if (request.status === 'expired') return 'expired'
+  const text = (request.error ?? '').trim()
+  if (text) {
+    if (USAGE_LIMIT_RE.test(text)) return 'usageLimit'
+    if (WORKTREE_RE.test(text)) return 'worktree'
+    if (AUTH_RE.test(text)) return 'auth'
+    if (API_RE.test(text)) return 'api'
+    if (TIMEOUT_RE.test(text)) return 'timeout'
+  }
+  return 'failed'
+}
+
+/** Counts not-done requests per category, ordered by count descending (top buckets first). */
+export function botNotDoneBuckets(
+  requests: readonly BotRequest[],
+  maxBuckets = 3,
+): { category: BotNotDoneCategory; count: number }[] {
+  const counts = new Map<BotNotDoneCategory, number>()
+  for (const request of requests) {
+    const category = botNotDoneCategory(request)
+    counts.set(category, (counts.get(category) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxBuckets)
+}
+
+/** Collapses a raw error string into a single compact line suitable for list rows. */
+export function botErrorOneLine(error: string | null | undefined): string | null {
+  if (!error) return null
+  const flat = error.replace(/\s+/g, ' ').trim()
+  return flat.length > 0 ? flat : null
+}
+
+/**
  * Sorts a Bot's requests into the Tasks view's groups. Only each task's latest attempt counts;
  * archived requests stay out of the live groups.
  */

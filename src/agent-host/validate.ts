@@ -4016,6 +4016,34 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.moveIn': (params) => botMoveBundle(params),
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.archiveRequests': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
+        throw invalidParams('requestIds must be an array of at most 200 request IDs')
+      }
+      const requestIds: string[] = []
+      for (const item of o.requestIds) {
+        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('Each requestId must be a non-empty string')
+        }
+        requestIds.push(item.trim())
+      }
+      return { requestIds }
+    },
+    'bots.unarchiveRequests': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
+        throw invalidParams('requestIds must be an array of at most 200 request IDs')
+      }
+      const requestIds: string[] = []
+      for (const item of o.requestIds) {
+        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('Each requestId must be a non-empty string')
+        }
+        requestIds.push(item.trim())
+      }
+      return { requestIds }
+    },
     'bots.answerChange': (params) => {
       const o = fields(params)
       if (o.decision !== 'confirm' && o.decision !== 'decline') {

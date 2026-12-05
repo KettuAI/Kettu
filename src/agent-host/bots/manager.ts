@@ -7912,6 +7912,71 @@ export class BotManager {
     return req
   }
 
+  /**
+   * Dismisses finished or approval-timed-out requests from the Tasks panel by marking `archivedAt`,
+   * keeping them in the work record and leaving read-only work sessions intact for inspection and
+   * lossless undo.
+   */
+  async archiveRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
+    await this.load()
+    const now = this.now()
+    const updated: BotRequest[] = []
+    const affectedBots = new Set<string>()
+    const seen = new Set<string>()
+    for (const id of requestIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const req = this.requests.get(id)
+      if (!req || req.archivedAt !== null) continue
+      const dismissible =
+        (BOT_TERMINAL_STATUSES.has(req.status) &&
+          !(req.status === 'delivered' && botDeliveryWaits(req.delivery))) ||
+        req.status === 'approval_timeout'
+      if (!dismissible) continue
+      req.archivedAt = now
+      req.updatedAt = now
+      updated.push(req)
+      affectedBots.add(req.botId)
+      this.emitRequest(req)
+    }
+    if (updated.length > 0) {
+      await this.persistRequests()
+      for (const botId of affectedBots) {
+        const bot = this.bots.get(botId)
+        if (bot) await this.emitBotChanged(bot)
+      }
+    }
+    return { requests: updated }
+  }
+
+  /** Restores previously dismissed Bot requests back into the Tasks panel (undo). */
+  async unarchiveRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
+    await this.load()
+    const now = this.now()
+    const updated: BotRequest[] = []
+    const affectedBots = new Set<string>()
+    const seen = new Set<string>()
+    for (const id of requestIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const req = this.requests.get(id)
+      if (!req || req.archivedAt === null) continue
+      req.archivedAt = null
+      req.updatedAt = now
+      updated.push(req)
+      affectedBots.add(req.botId)
+      this.emitRequest(req)
+    }
+    if (updated.length > 0) {
+      await this.persistRequests()
+      for (const botId of affectedBots) {
+        const bot = this.bots.get(botId)
+        if (bot) await this.emitBotChanged(bot)
+      }
+    }
+    return { requests: updated }
+  }
+
   // ---------------------------------------------------------------------------
   // Routine <-> Bot bridge (Batch 2)
   // ---------------------------------------------------------------------------

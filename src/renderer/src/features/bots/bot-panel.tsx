@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDataTransferHorizontalIcon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUp01Icon,
   ArrowUpDoubleIcon,
   BubbleChatIcon,
   Cancel01Icon,
@@ -89,9 +90,13 @@ import {
   botDeliveryOutcome,
   botDoneWeek,
   botDoneWeekStart,
+  botErrorOneLine,
   botLastLikeRun,
+  botNotDoneBuckets,
+  botNotDoneCategory,
   botTaskLists,
   botWorkedMs,
+  canArchiveBotRequest,
   expiryHoursLeft,
   isReleasedRequest,
   type BotDeliveryOutcome,
@@ -252,6 +257,7 @@ export function BotPanel({
       </div>
       {view === 'tasks' ? (
         <TasksView
+          key={bot.id}
           bot={bot}
           requests={requests}
           lists={lists}
@@ -342,6 +348,14 @@ function ChatFilter({
   )
 }
 
+interface DismissUndoState {
+  ids: string[]
+  count: number
+  kind: 'notDone' | 'single'
+}
+
+const DISMISS_UNDO_MS = 5_000
+
 function TasksView({
   bot,
   requests,
@@ -365,9 +379,53 @@ function TasksView({
 }) {
   const { t } = useTranslation('bots')
   const [copy, setCopy] = useState<BotRequest | null>(null)
-  const ofChat = (request: BotRequest) =>
-    chatFilter === null || botRequestChatSession(bot, request) === chatFilter
-  const actions = useTaskActions(bot, setCopy)
+  const dockScope = `${chatFilter ?? ''}:${page.kind}`
+  const [dockState, setDockState] = useState<{ open: boolean; scope: string }>({
+    open: false,
+    scope: dockScope,
+  })
+  const dockOpen = dockState.open && dockState.scope === dockScope
+  const setDockOpen = useCallback(
+    (open: boolean) => setDockState({ open, scope: dockScope }),
+    [dockScope],
+  )
+  const [undo, setUndo] = useState<DismissUndoState | null>(null)
+  const [undoHover, setUndoHover] = useState(false)
+  const ofChat = useCallback(
+    (request: BotRequest) =>
+      chatFilter === null || botRequestChatSession(bot, request) === chatFilter,
+    [bot, chatFilter],
+  )
+  const visibleNotDone = useMemo(() => lists.notDone.filter(ofChat), [lists.notDone, ofChat])
+  const sheetOpen = page.kind === 'list' && dockOpen && visibleNotDone.length >= 2
+
+  useEffect(() => {
+    if (!sheetOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setDockOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sheetOpen, setDockOpen])
+
+  useEffect(() => {
+    if (!undo || undoHover) return
+    const timer = setTimeout(() => setUndo(null), DISMISS_UNDO_MS)
+    return () => clearTimeout(timer)
+  }, [undo, undoHover])
+
+  const actions = useTaskActions(bot, setCopy, (archived) => {
+    setUndo(archived)
+    setUndoHover(false)
+  })
+  const handleUndo = () => {
+    if (!undo) return
+    const ids = undo.ids
+    actions.restore(ids, () => setUndo(null))
+  }
 
   const working = requests.filter(holdsBotSlot).length
   const foot = offline ? null : (
@@ -392,24 +450,7 @@ function TasksView({
     </div>
   )
 
-  let body: ReactNode
-  if (page.kind === 'workflow') {
-    body = <WorkflowDetail bot={bot} taskId={page.id} onBack={() => setPage({ kind: 'list' })} />
-  } else if (page.kind === 'task') {
-    const request = requests.find((item) => item.id === page.id)
-    body = request ? (
-      <TaskDetail
-        bot={bot}
-        request={request}
-        requests={requests}
-        now={now}
-        onBack={() => setPage({ kind: 'list' })}
-        actions={actions}
-      />
-    ) : (
-      <div className="kbp-none">{t('tasks.gone')}</div>
-    )
-  } else if (page.kind === 'done') {
+  if (page.kind === 'done') {
     return (
       <div className="kbp-body">
         <DoneList
@@ -420,6 +461,7 @@ function TasksView({
               row.group === 'done' && (chatFilter === null || row.chatSessionId === chatFilter),
           )}
           now={now}
+          offline={offline}
           onBack={() => setPage({ kind: 'list' })}
           onOpen={(id) => setPage({ kind: 'task', id })}
           actions={actions}
@@ -428,26 +470,79 @@ function TasksView({
         <CopyDialog bot={bot} request={copy} onClose={() => setCopy(null)} />
       </div>
     )
-  } else {
-    body = (
-      <TaskGroups
-        bot={bot}
-        lists={lists}
-        extras={extras.filter((row) => chatFilter === null || row.chatSessionId === chatFilter)}
-        ofChat={ofChat}
-        filtered={chatFilter !== null}
-        now={now}
-        offline={offline}
-        onOpen={(id) => setPage({ kind: 'task', id })}
-        onAll={() => setPage({ kind: 'done' })}
-        actions={actions}
-      />
+  }
+
+  if (page.kind === 'workflow' || page.kind === 'task') {
+    const request = page.kind === 'task' ? requests.find((item) => item.id === page.id) : undefined
+    const body =
+      page.kind === 'workflow' ? (
+        <WorkflowDetail bot={bot} taskId={page.id} onBack={() => setPage({ kind: 'list' })} />
+      ) : request ? (
+        <TaskDetail
+          bot={bot}
+          request={request}
+          requests={requests}
+          now={now}
+          offline={offline}
+          onBack={() => setPage({ kind: 'list' })}
+          actions={actions}
+        />
+      ) : (
+        <div className="kbp-none">{t('tasks.gone')}</div>
+      )
+    return (
+      <div className="kbp-body">
+        <div className="kbp-scroll">{body}</div>
+        <CopyDialog bot={bot} request={copy} onClose={() => setCopy(null)} />
+      </div>
     )
   }
+
   return (
-    <div className="kbp-body">
-      <div className="kbp-scroll">{body}</div>
-      {page.kind === 'list' && foot}
+    <div className="kbp-body" data-sheet={sheetOpen ? 'open' : 'closed'}>
+      <div className="kbp-main-area">
+        <div className="kbp-scroll">
+          <TaskGroups
+            bot={bot}
+            lists={lists}
+            notDoneCount={visibleNotDone.length}
+            extras={extras.filter((row) => chatFilter === null || row.chatSessionId === chatFilter)}
+            ofChat={ofChat}
+            filtered={chatFilter !== null}
+            now={now}
+            offline={offline}
+            onOpen={(id) => setPage({ kind: 'task', id })}
+            onAll={() => setPage({ kind: 'done' })}
+            actions={actions}
+          />
+        </div>
+        {visibleNotDone.length >= 2 && (
+          <div className="kbp-scrim" aria-hidden="true" onClick={() => setDockOpen(false)} />
+        )}
+      </div>
+      {visibleNotDone.length > 0 && (
+        <NotDoneDock
+          requests={visibleNotDone}
+          open={sheetOpen}
+          onOpenChange={setDockOpen}
+          now={now}
+          offline={offline}
+          onSelect={(id) => {
+            setDockOpen(false)
+            setPage({ kind: 'task', id })
+          }}
+          actions={actions}
+        />
+      )}
+      {!offline && undo && (
+        <DismissUndoBar
+          undo={undo}
+          busy={actions.busy === 'undo'}
+          onUndo={handleUndo}
+          onHoverChange={setUndoHover}
+        />
+      )}
+      {foot}
       <CopyDialog bot={bot} request={copy} onClose={() => setCopy(null)} />
     </div>
   )
@@ -482,16 +577,24 @@ interface TaskActions {
   moveToFront(request: BotRequest): void
   move(request: BotRequest, hostId: string | null): void
   moveTargets(request: BotRequest): BotHostTarget[]
+  archive(requests: readonly BotRequest[], kind?: 'notDone' | 'single'): void
+  restore(requestIds: readonly string[], onRestored?: () => void): void
   open(request: BotRequest): void
   openChat(request: BotRequest): void
   copy(request: BotRequest): void
 }
 
-function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
+function useTaskActions(
+  bot: BotView,
+  setCopy: (request: BotRequest) => void,
+  onArchived: (state: DismissUndoState) => void,
+): TaskActions {
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
   const moveToFront = useBotsStore((s) => s.moveToFront)
   const moveRequest = useBotsStore((s) => s.moveRequest)
+  const archiveRequests = useBotsStore((s) => s.archiveRequests)
+  const unarchiveRequests = useBotsStore((s) => s.unarchiveRequests)
   const showChat = useBotsStore((s) => s.showChat)
   const targets = useBotsStore((s) => s.targets)
   const [busy, setBusy] = useState<string | null>(null)
@@ -509,6 +612,28 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     move: (request, hostId) => act(request.id, () => moveRequest(request.id, hostId)),
     moveTargets: (request) =>
       targets.filter((target) => target.online && target.hostId !== request.targetHostId),
+    archive: (items, kind) => {
+      const ids = items.filter(canArchiveBotRequest).map((item) => item.id)
+      if (ids.length === 0) return
+      const key = ids.length === 1 ? ids[0]! : 'archive-all'
+      act(key, async () => {
+        const archived = await archiveRequests(bot.id, ids)
+        if (archived.length > 0) {
+          onArchived({
+            ids: archived.map((item) => item.id),
+            count: archived.length,
+            kind: kind ?? (archived.length > 1 ? 'notDone' : 'single'),
+          })
+        }
+      })
+    },
+    restore: (requestIds, onRestored) => {
+      if (requestIds.length === 0) return
+      act('undo', async () => {
+        await unarchiveRequests(bot.id, requestIds)
+        onRestored?.()
+      })
+    },
     open: (request) => {
       if (request.sessionId) {
         openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
@@ -528,6 +653,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
 function TaskGroups({
   bot,
   lists,
+  notDoneCount,
   extras,
   ofChat,
   filtered,
@@ -539,6 +665,7 @@ function TaskGroups({
 }: {
   bot: BotView
   lists: ReturnType<typeof botTaskLists>
+  notDoneCount: number
   extras: BotTaskExtra[]
   ofChat: (request: BotRequest) => boolean
   filtered: boolean
@@ -575,7 +702,6 @@ function TaskGroups({
     { key: 'queued', title: t('tasks.groups.queued'), items: rows(lists.queued, 'queued') },
     { key: 'host', title: t('tasks.groups.host'), items: rows(lists.host, 'host') },
     { key: 'paused', title: t('tasks.groups.paused'), items: rows([], 'paused') },
-    { key: 'notDone', title: t('tasks.groups.notDone'), items: rows(lists.notDone, null) },
   ]
   const dayStart = startOfDay(now)
   const doneExtras = extras.filter((row) => row.group === 'done')
@@ -593,6 +719,7 @@ function TaskGroups({
           request={request}
           now={now}
           offline={offline}
+          dismissible={!offline && canArchiveBotRequest(request)}
           onOpen={() => onOpen(request.id)}
           actions={actions}
         />
@@ -602,6 +729,9 @@ function TaskGroups({
   ].sort((a, b) => b.at - a.at)
   const shown = groups.filter((group) => group.items.length > 0)
   if (shown.length === 0 && today.length === 0 && weekCount === 0) {
+    if (notDoneCount > 0) {
+      return <div className="kbp-none">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
+    }
     if (!filtered && bot.status === 'running') {
       return (
         <div className="kbp-none kbp-none--working">
@@ -686,6 +816,7 @@ function DoneList({
   requests,
   extras,
   now,
+  offline,
   onBack,
   onOpen,
   actions,
@@ -695,6 +826,7 @@ function DoneList({
   /** Other finished rows, such as hand-offs, by when they ended. */
   extras: BotTaskExtra[]
   now: number
+  offline: string | null
   onBack: () => void
   onOpen: (id: string) => void
   actions: TaskActions
@@ -713,7 +845,7 @@ function DoneList({
           bot={bot}
           request={request}
           now={now}
-          offline={null}
+          offline={offline}
           onOpen={() => onOpen(request.id)}
           actions={actions}
         />
@@ -748,7 +880,7 @@ function DoneList({
     const list = [...byKey.values()]
     for (const group of list) group.items.sort((a, b) => b.at - a.at)
     return byChat ? list : list.sort((a, b) => Number(b.key) - Number(a.key))
-  }, [actions, bot, byChat, extras, now, onOpen, t, week.days])
+  }, [actions, bot, byChat, extras, now, offline, onOpen, t, week.days])
   const total = week.total + extras.filter((item) => item.at >= botDoneWeekStart(now)).length
   const row = (request: BotRequest) => (
     <TaskRow
@@ -756,7 +888,7 @@ function DoneList({
       bot={bot}
       request={request}
       now={now}
-      offline={null}
+      offline={offline}
       onOpen={() => onOpen(request.id)}
       actions={actions}
     />
@@ -991,6 +1123,378 @@ function Place({ bot, request }: { bot: BotView; request: BotRequest }) {
   )
 }
 
+/** Status dot for not-done tasks: danger for failed, warning for timeout, muted for expired. */
+function NotDoneDot({ status }: { status: BotRequest['status'] }) {
+  const tone = status === 'failed' ? 'bad' : status === 'approval_timeout' ? 'warn' : 'muted'
+  return <span className={`kbp-sdot kbp-sdot--${tone}`} aria-hidden="true" />
+}
+
+/** Lead status dot for the collapsed dock summary bar: failed takes priority over timeout. */
+function dockLeadStatus(requests: readonly BotRequest[]): BotRequest['status'] {
+  if (requests.some((item) => item.status === 'failed')) return 'failed'
+  if (requests.some((item) => item.status === 'approval_timeout')) return 'approval_timeout'
+  return requests[0]?.status ?? 'expired'
+}
+
+/** Concise one-line reason string for a not-done row or single-item dock bar. */
+function notDoneMetaLine(request: BotRequest, t: T): string {
+  if (request.status === 'approval_timeout') {
+    return `${t('tasks.timeout')} · ${t('tasks.timeoutNote')}`
+  }
+  const err = botErrorOneLine(request.error)
+  if (request.status === 'expired') {
+    return [t('tasks.expired'), err].filter(Boolean).join(' · ')
+  }
+  if (request.status === 'cancelled') {
+    return [t('tasks.cancelled'), err].filter(Boolean).join(' · ')
+  }
+  return [
+    err ?? t('tasks.failed'),
+    request.attempt && request.attempt > 1
+      ? t('tasks.retried', { count: request.attempt - 1 })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** Compact summary string shown on the collapsed 38px not-done dock bar. */
+function formatNotDoneSummary(requests: readonly BotRequest[], t: T): string | null {
+  const buckets = botNotDoneBuckets(requests, 3)
+  if (buckets.length === 0) return null
+  if (buckets.length === 1 && buckets[0]!.category === 'failed') {
+    const sample = requests.map((item) => botErrorOneLine(item.error)).find(Boolean)
+    return sample ?? null
+  }
+  return buckets
+    .map((bucket) =>
+      t('tasks.reasonBucket', {
+        label: t(`tasks.reasons.${bucket.category}`),
+        count: bucket.count,
+      }),
+    )
+    .join(' · ')
+}
+
+/** Single row inside the F2 upward not-done sheet: 6px dot, two clean lines, hover micro-actions. */
+function NotDoneRow({
+  request,
+  now,
+  offline,
+  onOpen,
+  actions,
+}: {
+  request: BotRequest
+  now: number
+  offline: string | null
+  onOpen: () => void
+  actions: TaskActions
+}) {
+  const { t } = useTranslation('bots')
+  const busy = actions.busy === request.id || actions.busy === 'archive-all'
+  const metaText = notDoneMetaLine(request, t)
+  const canRetry =
+    !offline && (request.status === 'failed' || request.status === 'approval_timeout')
+  const canDismiss = !offline && canArchiveBotRequest(request)
+  const hasHoverAct = canRetry || canDismiss
+  const timeText = endTime(request.releasedAt ?? request.endedAt ?? request.updatedAt, now, t)
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="kbp-row"
+      data-has-hover-act={hasHoverAct ? '' : undefined}
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest('button')) return
+        onOpen()
+      }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen()
+        }
+      }}
+    >
+      <span className="kbp-row__mk">
+        <NotDoneDot status={request.status} />
+      </span>
+      <span className="kbp-row__main">
+        <span className="kbp-row__top">
+          <span className="kbp-row__title" title={request.title}>
+            {request.title}
+          </span>
+          <span className="kbp-row__end">{timeText}</span>
+        </span>
+        <span className="kbp-row__meta">
+          <span className="kbp-shrink" title={metaText}>
+            {metaText}
+          </span>
+        </span>
+      </span>
+      {hasHoverAct && (
+        <span className="kbp-hover-pill" aria-label={t('tasks.quickActions')}>
+          {canRetry && (
+            <button
+              type="button"
+              className="kbp-mini-btn"
+              disabled={busy}
+              onClick={() => actions.restart(request)}
+            >
+              {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
+            </button>
+          )}
+          {canDismiss && (
+            <button
+              type="button"
+              className="kbp-mini-x"
+              disabled={busy}
+              aria-label={t('tasks.dismiss')}
+              title={t('tasks.dismiss')}
+              onClick={() => actions.archive([request], 'notDone')}
+            >
+              <Glyph icon={Cancel01Icon} size={13} />
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/**
+ * F2 bottom-docked not-done strip:
+ * - When 1 item is not done, renders directly in the bottom bar with one-click retry & dismiss.
+ * - When 2+ items are not done, collapses into a 38px summary bar that opens an upward sheet
+ *   over the main list without reflowing active work above it.
+ */
+function NotDoneDock({
+  requests,
+  open,
+  onOpenChange,
+  now,
+  offline,
+  onSelect,
+  actions,
+}: {
+  requests: readonly BotRequest[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  now: number
+  offline: string | null
+  onSelect: (id: string) => void
+  actions: TaskActions
+}) {
+  const { t } = useTranslation('bots')
+  if (requests.length === 0) return null
+
+  if (requests.length === 1) {
+    const request = requests[0]!
+    const busy = actions.busy === request.id || actions.busy === 'archive-all'
+    const canRetry =
+      !offline && (request.status === 'failed' || request.status === 'approval_timeout')
+    const canDismiss = !offline && canArchiveBotRequest(request)
+    const reason =
+      request.status === 'approval_timeout'
+        ? t('tasks.timeout')
+        : request.status === 'expired'
+          ? t('tasks.expired')
+          : (botErrorOneLine(request.error) ?? t('tasks.failed'))
+    const sub = `${t('tasks.groups.notDone')} · ${reason}`
+
+    return (
+      <div className="kbp-dock" data-single="true">
+        <div
+          role="button"
+          tabIndex={0}
+          className="kbp-dock__single"
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest('button')) return
+            onSelect(request.id)
+          }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onSelect(request.id)
+            }
+          }}
+        >
+          <NotDoneDot status={request.status} />
+          <span className="kbp-dock__single-copy">
+            <span className="kbp-dock__single-title" title={request.title}>
+              {request.title}
+            </span>
+            <span className="kbp-dock__single-sub" title={sub}>
+              {sub}
+            </span>
+          </span>
+          {(canRetry || canDismiss) && (
+            <span className="kbp-dock__single-acts">
+              {canRetry && (
+                <button
+                  type="button"
+                  className="kbp-mini-btn"
+                  disabled={busy}
+                  onClick={() => actions.restart(request)}
+                >
+                  {request.status === 'approval_timeout'
+                    ? t('tasks.restart')
+                    : t('tasks.retryShort')}
+                </button>
+              )}
+              {canDismiss && (
+                <button
+                  type="button"
+                  className="kbp-mini-x"
+                  disabled={busy}
+                  aria-label={t('tasks.dismiss')}
+                  title={t('tasks.dismiss')}
+                  onClick={() => actions.archive([request], 'notDone')}
+                >
+                  <Glyph icon={Cancel01Icon} size={13} />
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const archivable = requests.filter(canArchiveBotRequest)
+  const busyAll = actions.busy === 'archive-all'
+  const lead = dockLeadStatus(requests)
+  const summary = formatNotDoneSummary(requests, t)
+
+  return (
+    <div className="kbp-dock">
+      <div className="kbp-dock__sheet" aria-hidden={!open} inert={!open || undefined}>
+        <div className="kbp-dock__sheet-head">
+          <span className="kbp-dock__sheet-title">
+            <NotDoneDot status={lead} />
+            <strong>{t('tasks.groups.notDone')}</strong>
+            <em>{requests.length}</em>
+          </span>
+          <span className="kbp-dock__sheet-tools">
+            {!offline && archivable.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="kbp-link-act"
+                  disabled={busyAll}
+                  onClick={() => actions.archive(archivable, 'notDone')}
+                >
+                  {t('tasks.dismissAll')}
+                </button>
+                <span className="kbp-vsep" aria-hidden="true" />
+              </>
+            )}
+            <button
+              type="button"
+              className="kbp-dock__close"
+              aria-label={t('tasks.dockCollapse')}
+              title={t('tasks.dockCollapse')}
+              onClick={() => onOpenChange(false)}
+            >
+              <Glyph icon={ArrowDown01Icon} size={12} />
+            </button>
+          </span>
+        </div>
+        <div className="kbp-dock__sheet-list">
+          {requests.map((request) => (
+            <NotDoneRow
+              key={request.id}
+              request={request}
+              now={now}
+              offline={offline}
+              onOpen={() => onSelect(request.id)}
+              actions={actions}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div className="kbp-dock__bar">
+        <button
+          type="button"
+          className="kbp-dock__bar-main"
+          aria-expanded={open}
+          onClick={() => onOpenChange(!open)}
+        >
+          <NotDoneDot status={lead} />
+          <strong>{t('tasks.notDoneCount', { count: requests.length })}</strong>
+          {summary && (
+            <span className="kbp-dock__bar-hint" title={summary}>
+              {summary}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="kbp-dock__bar-act"
+          aria-expanded={open}
+          onClick={() => onOpenChange(!open)}
+        >
+          {t('tasks.dockInspect')}
+          <Glyph icon={ArrowUp01Icon} size={12} />
+        </button>
+        {!offline && archivable.length > 0 && (
+          <>
+            <span className="kbp-vsep" aria-hidden="true" />
+            <button
+              type="button"
+              className="kbp-dock__bar-x"
+              disabled={busyAll}
+              aria-label={t('tasks.dismissAll')}
+              title={t('tasks.dismissAll')}
+              onClick={() => actions.archive(archivable, 'notDone')}
+            >
+              <Glyph icon={Cancel01Icon} size={13} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Inline 38px undo bar anchored right above the panel footer after dismissing task rows. */
+function DismissUndoBar({
+  undo,
+  busy,
+  onUndo,
+  onHoverChange,
+}: {
+  undo: DismissUndoState
+  busy: boolean
+  onUndo: () => void
+  onHoverChange: (hovered: boolean) => void
+}) {
+  const { t } = useTranslation('bots')
+  const message =
+    undo.kind === 'notDone' && undo.count > 1
+      ? t('tasks.dismissedNotDone', { count: undo.count })
+      : t('tasks.dismissedOne')
+  return (
+    <div
+      className="kbp-toast-bar"
+      role="status"
+      aria-live="polite"
+      onMouseEnter={() => onHoverChange(true)}
+      onMouseLeave={() => onHoverChange(false)}
+    >
+      <span className="kbp-toast-bar__msg" title={message}>
+        {message}
+      </span>
+      <button type="button" className="kbp-toast-bar__undo" disabled={busy} onClick={onUndo}>
+        {t('tasks.undo')}
+      </button>
+    </div>
+  )
+}
+
 /** A row of the Tasks view: the agent's mark, the title and where it stands, then its facts. */
 function TaskRow({
   bot,
@@ -998,6 +1502,7 @@ function TaskRow({
   now,
   offline,
   position,
+  dismissible,
   onOpen,
   actions,
 }: {
@@ -1006,6 +1511,7 @@ function TaskRow({
   now: number
   offline: string | null
   position?: number
+  dismissible?: boolean
   onOpen: () => void
   actions: TaskActions
 }) {
@@ -1078,6 +1584,7 @@ function TaskRow({
 
   let meta: ReactNode
   let acts: ReactNode = null
+  let hoverActs: ReactNode = null
   if (status === 'waiting_user') {
     const minutes = approvalMinutesLeft(request, now)
     meta = (
@@ -1098,61 +1605,49 @@ function TaskRow({
       </>
     )
   } else if (status === 'approval_timeout') {
+    const line = notDoneMetaLine(request, t)
     meta = (
-      <>
-        <Pill tone="warn">{t('tasks.timeout')}</Pill>
-        <Sep />
-        <span className="kbp-shrink">{t('tasks.timeoutNote')}</span>
-      </>
+      <span className="kbp-shrink" title={line}>
+        {line}
+      </span>
     )
-    acts = (
-      <>
-        <TaskButton icon={RefreshIcon} disabled={busy} onClick={() => actions.restart(request)}>
+    if (!offline) {
+      hoverActs = (
+        <button
+          type="button"
+          className="kbp-mini-btn"
+          disabled={busy}
+          onClick={() => actions.restart(request)}
+        >
           {t('tasks.restart')}
-        </TaskButton>
-        <TaskButton variant="ghost" onClick={() => actions.openChat(request)}>
-          {t('tasks.seeInChat')}
-        </TaskButton>
-      </>
-    )
+        </button>
+      )
+    }
   } else if (status === 'failed') {
+    const line = notDoneMetaLine(request, t)
     meta = (
-      <>
-        <Pill tone="bad">{t('tasks.failed')}</Pill>
-        <Sep />
-        <span className="kbp-shrink">
-          {[
-            request.error,
-            request.attempt ? t('tasks.retried', { count: request.attempt - 1 }) : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </span>
-      </>
+      <span className="kbp-shrink" title={line}>
+        {line}
+      </span>
     )
-    acts = (
-      <>
-        <TaskButton icon={RefreshIcon} disabled={busy} onClick={() => actions.restart(request)}>
-          {t('tasks.retry')}
-        </TaskButton>
-        {request.sessionId && (
-          <TaskButton variant="ghost" onClick={() => actions.open(request)}>
-            {t('tasks.openSession')}
-          </TaskButton>
-        )}
-      </>
-    )
+    if (!offline) {
+      hoverActs = (
+        <button
+          type="button"
+          className="kbp-mini-btn"
+          disabled={busy}
+          onClick={() => actions.restart(request)}
+        >
+          {t('tasks.retryShort')}
+        </button>
+      )
+    }
   } else if (status === 'expired' || status === 'cancelled') {
+    const line = notDoneMetaLine(request, t)
     meta = (
-      <>
-        <Pill tone="line">{status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')}</Pill>
-        {request.error && (
-          <>
-            <Sep />
-            <span className="kbp-shrink">{request.error}</span>
-          </>
-        )}
-      </>
+      <span className="kbp-shrink" title={line}>
+        {line}
+      </span>
     )
   } else if (choosing) {
     meta = (
@@ -1292,12 +1787,31 @@ function TaskRow({
     )
   }
 
+  if (dismissible && !offline) {
+    hoverActs = (
+      <>
+        {hoverActs}
+        <button
+          type="button"
+          className="kbp-mini-x"
+          disabled={busy}
+          aria-label={t('tasks.dismiss')}
+          title={t('tasks.dismiss')}
+          onClick={() => actions.archive([request], 'single')}
+        >
+          <Glyph icon={Cancel01Icon} size={13} />
+        </button>
+      </>
+    )
+  }
+
   return (
     <div
       role="button"
       tabIndex={0}
       className="kbp-row"
       data-attn={status === 'waiting_user' || choosing ? '' : undefined}
+      data-has-hover-act={hoverActs ? '' : undefined}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest('button')) return
         onOpen()
@@ -1321,6 +1835,11 @@ function TaskRow({
         <span className="kbp-row__meta">{meta}</span>
         {acts && <span className="kbp-row__acts">{acts}</span>}
       </span>
+      {hoverActs && (
+        <span className="kbp-hover-pill" aria-label={t('tasks.quickActions')}>
+          {hoverActs}
+        </span>
+      )}
     </div>
   )
 }
@@ -1469,12 +1988,56 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   return out
 }
 
+/** Full error card on task details with one-click copy of the raw error text. */
+function TaskErrorCard({ request }: { request: BotRequest }) {
+  const { t } = useTranslation('bots')
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1_800)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const raw = request.error?.trim() ?? ''
+  const isTimeout = request.status === 'approval_timeout'
+  const body = raw || (isTimeout ? t('tasks.timeoutNote') : '')
+  if (!body) return null
+  const category = botNotDoneCategory(request)
+  const label = category === 'failed' ? t('tasks.errorDetailTitle') : t(`tasks.reasons.${category}`)
+
+  const handleCopy = () => {
+    if (!raw || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
+    void navigator.clipboard
+      .writeText(raw)
+      .then(() => setCopied(true))
+      .catch(() => {})
+  }
+
+  return (
+    <div className="kbp-err" data-tone={isTimeout ? 'warn' : 'bad'}>
+      <div className="kbp-err__head">
+        <span className="kbp-err__label">
+          <NotDoneDot status={request.status} />
+          {label}
+        </span>
+        {raw && (
+          <button type="button" className="kbp-err__copy" onClick={handleCopy}>
+            <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={12} />
+            {copied ? t('tasks.copiedError') : t('tasks.copyError')}
+          </button>
+        )}
+      </div>
+      <pre className="kbp-err__body">{body}</pre>
+    </div>
+  )
+}
+
 /** One task's details: where it came from, where and by whom it runs, and how far it got. */
 function TaskDetail({
   bot,
   request,
   requests,
   now,
+  offline,
   onBack,
   actions,
 }: {
@@ -1482,6 +2045,7 @@ function TaskDetail({
   request: BotRequest
   requests: readonly BotRequest[]
   now: number
+  offline: string | null
   onBack: () => void
   actions: TaskActions
 }) {
@@ -1594,9 +2158,14 @@ function TaskDetail({
       <h3 className="kbp-td__title">{request.title}</h3>
       <div className="kbp-td__state">
         {state}
-        {request.attempt && <span>{t('work.attempt', { count: request.attempt })}</span>}
+        {request.attempt && request.attempt > 1 && (
+          <span>{t('work.attempt', { count: request.attempt })}</span>
+        )}
         {status === 'delivered' && <ThanLastRun request={request} requests={requests} />}
       </div>
+      {(status === 'failed' || status === 'expired' || status === 'approval_timeout') && (
+        <TaskErrorCard request={request} />
+      )}
       <dl className="kbp-facts">
         <dt>{t('tasks.detail.from')}</dt>
         <dd>
@@ -1657,6 +2226,28 @@ function TaskDetail({
             {t('tasks.seeInChat')}
           </TaskButton>
         )}
+        {status === 'failed' && !offline && (
+          <TaskButton
+            size="md"
+            variant="primary"
+            icon={RefreshIcon}
+            disabled={actions.busy === request.id}
+            onClick={() => actions.restart(request)}
+          >
+            {t('tasks.retry')}
+          </TaskButton>
+        )}
+        {released && !offline && (
+          <TaskButton
+            size="md"
+            variant="primary"
+            icon={RefreshIcon}
+            disabled={actions.busy === request.id || status === 'queued'}
+            onClick={() => actions.restart(request)}
+          >
+            {t('tasks.restart')}
+          </TaskButton>
+        )}
         {request.sessionId && (
           <TaskButton size="md" icon={ViewIcon} onClick={() => actions.open(request)}>
             {t('tasks.openSession')}
@@ -1667,17 +2258,21 @@ function TaskDetail({
             {t('tasks.copyAsMine')}
           </TaskButton>
         )}
-        {released && (
+        {!offline && canArchiveBotRequest(request) && (
           <TaskButton
             size="md"
-            icon={RefreshIcon}
-            disabled={actions.busy === request.id || status === 'queued'}
-            onClick={() => actions.restart(request)}
+            variant="ghost"
+            icon={Cancel01Icon}
+            disabled={actions.busy === request.id}
+            onClick={() => {
+              actions.archive([request], status === 'delivered' ? 'single' : 'notDone')
+              onBack()
+            }}
           >
-            {t('tasks.restart')}
+            {t('tasks.dismiss')}
           </TaskButton>
         )}
-        {!ended && (
+        {!ended && !offline && (
           <TaskButton
             size="md"
             variant="danger"
