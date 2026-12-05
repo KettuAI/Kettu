@@ -603,8 +603,8 @@ export class DualAcpConnection implements AgentConnection {
     this.requireDelegate().register(sessionId, target)
   }
 
-  unregister(sessionId: string, target?: SessionTarget): void {
-    this.delegate?.unregister(sessionId, target)
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
+    this.delegate?.unregister(sessionId, target, options)
   }
 
   reopen(sessionId: string): void {

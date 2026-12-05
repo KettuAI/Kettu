@@ -348,7 +348,7 @@ describe('SessionManager turn_end usage persistence and legacy hydration', () =>
 
     const snap = await sessions.snapshot('legacy-session')
     expect(sessionTurnUsage).toHaveBeenCalledTimes(1)
-    expect(sessionTurnUsage).toHaveBeenCalledWith('legacy-session')
+    expect(sessionTurnUsage).toHaveBeenCalledWith('legacy-session', ['e:3'])
     const end = snap.entries.find(
       (entry): entry is Extract<ThreadEntry, { kind: 'turn_end' }> => entry.kind === 'turn_end',
     )
