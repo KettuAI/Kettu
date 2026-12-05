@@ -1654,8 +1654,7 @@ export class BrowserCdp {
     await this.send(sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: backend }).catch(
       () => {},
     )
-    // The centre in the top frame's viewport, and what covers it there; a shadow root or a frame
-    // is the page's own answer, not a guess from the outline.
+    // 计算元素在顶层视口中的中心点、逐层 iframe 可见性以及穿透 Shadow DOM 后的遮挡检测。
     const spot = await this.onElement<{
       x: number
       y: number
@@ -1667,9 +1666,12 @@ export class BrowserCdp {
       `function () {
         const rect = this.getBoundingClientRect()
         if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0, covered: null, inside: false }
-        let x = rect.x + rect.width / 2
-        let y = rect.y + rect.height / 2
+        const cx = rect.x + rect.width / 2
+        const cy = rect.y + rect.height / 2
+        let x = cx
+        let y = cy
         let view = window
+        let inside = x >= 0 && y >= 0 && x <= view.innerWidth && y <= view.innerHeight
         for (let depth = 0; depth < 8 && view !== window.top; depth++) {
           const frame = view.frameElement
           if (!frame) break
@@ -1677,8 +1679,40 @@ export class BrowserCdp {
           x += box.x
           y += box.y
           view = frame.ownerDocument.defaultView
+          if (!view) break
+          if (inside) {
+            inside = x >= 0 && y >= 0 && x <= view.innerWidth && y <= view.innerHeight
+          }
         }
-        const at = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+        let at = document.elementFromPoint(cx, cy)
+        while (at && at.shadowRoot) {
+          const inner = at.shadowRoot.elementFromPoint(cx, cy)
+          if (!inner || inner === at) break
+          at = inner
+        }
+        if (at && at !== this && !this.contains(at)) {
+          let root = this.getRootNode ? this.getRootNode() : null
+          let isOwnHost = false
+          while (root && root.host) {
+            if (root.host === at) {
+              isOwnHost = true
+              break
+            }
+            root = root.host.getRootNode ? root.host.getRootNode() : null
+          }
+          if (isOwnHost) {
+            const ownRoot = this.getRootNode()
+            if (ownRoot && typeof ownRoot.elementFromPoint === 'function') {
+              let inner = ownRoot.elementFromPoint(cx, cy)
+              while (inner && inner.shadowRoot) {
+                const deeper = inner.shadowRoot.elementFromPoint(cx, cy)
+                if (!deeper || deeper === inner) break
+                inner = deeper
+              }
+              at = inner
+            }
+          }
+        }
         let covered = null
         if (at && at !== this && !this.contains(at)) {
           const name = at.tagName ? at.tagName.toLowerCase() : 'element'
@@ -1686,8 +1720,6 @@ export class BrowserCdp {
           const text = (at.innerText || at.textContent || '').trim().slice(0, 60)
           covered = text ? name + id + ' "' + text + '"' : name + id
         }
-        const inside =
-          x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight
         return { x, y, covered, inside }
       }`,
     )
@@ -1976,7 +2008,7 @@ export class BrowserCdp {
       await this.send(sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: backend }).catch(
         () => {},
       )
-      // The element's box in the top document, so a capture clips where the element shows.
+      // 将元素包围盒换算到顶层文档坐标系（使用顶层窗口的滚动偏移），保证跨同源 iframe 截图裁剪准确。
       const box = await this.onElement<{
         x: number
         y: number
@@ -1996,9 +2028,11 @@ export class BrowserCdp {
             const outer = frame.getBoundingClientRect()
             x += outer.x
             y += outer.y
-            view = frame.ownerDocument.defaultView
+            const parentView = frame.ownerDocument.defaultView
+            if (!parentView) break
+            view = parentView
           }
-          return { x: x + window.scrollX, y: y + window.scrollY, width: rect.width, height: rect.height }
+          return { x: x + view.scrollX, y: y + view.scrollY, width: rect.width, height: rect.height }
         }`,
       )
       if (box.width <= 0 || box.height <= 0) {

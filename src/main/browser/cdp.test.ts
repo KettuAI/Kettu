@@ -941,3 +941,273 @@ describe('browser_network_requests since_navigation', () => {
     ])
   })
 })
+
+/** 构造可运行 Runtime.callFunctionOn 注入脚本的轻量 BrowserCdp 测试环境。 */
+function createDomActionHarness(options: { evalOnElement: (fnDecl: string) => unknown }) {
+  const dbg = new EventEmitter() as EventEmitter & {
+    isAttached: () => boolean
+    attach: () => void
+    sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+  }
+  const mouseEvents: Array<Record<string, unknown>> = []
+  const captureClips: Array<Record<string, unknown>> = []
+
+  dbg.isAttached = () => true
+  dbg.attach = () => {}
+  dbg.sendCommand = async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'F1', url: 'http://127.0.0.1:8899/' } } }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      return {
+        nodes: [
+          node('1', 'RootWebArea', { childIds: ['2'] }),
+          node('2', 'button', {
+            name: { value: 'Target button' },
+            backendDOMNodeId: 77,
+            parentId: '1',
+          }),
+        ],
+      }
+    }
+    if (method === 'DOM.resolveNode') {
+      return { object: { objectId: 'obj-77' } }
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      const fnDecl = String(params?.functionDeclaration ?? '')
+      return { result: { value: options.evalOnElement(fnDecl) } }
+    }
+    if (method === 'Runtime.evaluate') {
+      // 返回 1 倍设备像素比，便于精确断言截图裁剪区域。
+      return { result: { value: 1 } }
+    }
+    if (method === 'Input.dispatchMouseEvent') {
+      mouseEvents.push(params ?? {})
+      return {}
+    }
+    if (method === 'Page.captureScreenshot') {
+      captureClips.push((params?.clip ?? {}) as Record<string, unknown>)
+      return { data: 'ZmFrZQ==' }
+    }
+    return {}
+  }
+
+  const contents = {
+    debugger: dbg,
+    isDestroyed: () => false,
+    isCrashed: () => false,
+    getURL: () => 'http://127.0.0.1:8899/',
+    getTitle: () => 'Repro',
+  } as unknown as WebContents
+
+  const cdp = new BrowserCdp({
+    tab: () => 'tab-1',
+    tabContents: () => contents,
+    load: async (_sessionId, url) => ({ url, title: 'Repro' }),
+    back: async () => ({ url: 'http://127.0.0.1:8899/', title: 'Repro' }),
+    reload: async () => ({ url: 'http://127.0.0.1:8899/', title: 'Repro' }),
+    tabs: async () => ({ text: '', value: {} }),
+    resize: async (_tabId, size) => size,
+    controls: new SurfaceControls({ changed: () => {} }),
+    log: () => {},
+  })
+  cdp.watch('tab-1', contents)
+
+  const snapshot = () => cdp.call('s1', 'browser_snapshot', {}, { deadline: Date.now() + 5_000 })
+  const click = (args: Record<string, unknown> = { ref: 'e1', element: 'Target button' }) =>
+    cdp.call('s1', 'browser_click', args, { deadline: Date.now() + 5_000 })
+  const screenshot = (args: Record<string, unknown> = { ref: 'e1', element: 'Target button' }) =>
+    cdp.call('s1', 'browser_take_screenshot', args, { deadline: Date.now() + 5_000 })
+
+  return { snapshot, click, screenshot, mouseEvents, captureClips }
+}
+
+/** 在指定 window / document / this 环境下执行 CDP 注入函数体。 */
+function runInjected(
+  fnDecl: string,
+  target: unknown,
+  win: Record<string, unknown>,
+  doc: Record<string, unknown>,
+): unknown {
+  const runner = new Function('window', 'document', `return (${fnDecl}).call(this)`)
+  return runner.call(target, win, doc)
+}
+
+describe('browser_click & browser_take_screenshot across Shadow DOM and iframes', () => {
+  it('drills through nested open shadow roots instead of flagging the shadow host as covering', async () => {
+    const button = {
+      tagName: 'BUTTON',
+      id: 'shadow-btn',
+      innerText: 'Shadow button',
+      getBoundingClientRect: () => ({ x: 40, y: 90, width: 66, height: 40 }),
+      contains: () => false,
+    }
+    const innerHost = {
+      tagName: 'DIV',
+      id: 'inner-host',
+      shadowRoot: { elementFromPoint: () => button },
+      contains: () => false,
+    }
+    const outerHost = {
+      tagName: 'DIV',
+      id: 'shadow-host',
+      shadowRoot: { elementFromPoint: () => innerHost },
+      contains: () => false,
+    }
+    const topWin: Record<string, unknown> = { innerWidth: 1200, innerHeight: 800 }
+    topWin.top = topWin
+    const doc = { elementFromPoint: () => outerHost }
+
+    const { snapshot, click, mouseEvents } = createDomActionHarness({
+      evalOnElement: (fn) => runInjected(fn, button, topWin, doc),
+    })
+
+    await snapshot()
+    const result = await click()
+    expect(result.text).toContain('Clicked "Target button".')
+    expect(mouseEvents.find((e) => e.type === 'mousePressed')).toMatchObject({
+      x: 73,
+      y: 110,
+      button: 'left',
+    })
+  })
+
+  it('still rejects Shadow DOM clicks when an external overlay covers the shadow host', async () => {
+    const button = {
+      tagName: 'BUTTON',
+      id: 'shadow-btn',
+      innerText: 'Shadow button',
+      getBoundingClientRect: () => ({ x: 40, y: 90, width: 66, height: 40 }),
+      contains: () => false,
+    }
+    const modal = {
+      tagName: 'DIV',
+      id: 'modal-backdrop',
+      innerText: 'Confirm action',
+      contains: () => false,
+    }
+    const topWin: Record<string, unknown> = { innerWidth: 1200, innerHeight: 800 }
+    topWin.top = topWin
+    const doc = { elementFromPoint: () => modal }
+
+    const { snapshot, click } = createDomActionHarness({
+      evalOnElement: (fn) => runInjected(fn, button, topWin, doc),
+    })
+
+    await snapshot()
+    await expect(click()).rejects.toThrow(
+      'The centre of "Target button" is covered by div#modal-backdrop "Confirm action".',
+    )
+  })
+
+  it('allows clicking a visible element inside a same-origin iframe below the iframe height', async () => {
+    const frameBtn = {
+      tagName: 'BUTTON',
+      id: 'frame-btn',
+      innerText: 'Frame button',
+      getBoundingClientRect: () => ({ x: 20, y: 40, width: 120, height: 40 }),
+      contains: () => false,
+    }
+    const topWin: Record<string, unknown> = {
+      innerWidth: 1200,
+      innerHeight: 600,
+      scrollX: 0,
+      scrollY: 0,
+    }
+    topWin.top = topWin
+    const iframeEl = {
+      getBoundingClientRect: () => ({ x: 20, y: 320, width: 320, height: 120 }),
+      ownerDocument: { defaultView: topWin },
+    }
+    const frameWin: Record<string, unknown> = {
+      innerWidth: 320,
+      innerHeight: 120,
+      top: topWin,
+      frameElement: iframeEl,
+    }
+    const frameDoc = { elementFromPoint: () => frameBtn }
+
+    const { snapshot, click, mouseEvents } = createDomActionHarness({
+      evalOnElement: (fn) => runInjected(fn, frameBtn, frameWin, frameDoc),
+    })
+
+    await snapshot()
+    const result = await click()
+    expect(result.text).toContain('Clicked "Target button".')
+    expect(mouseEvents.find((e) => e.type === 'mousePressed')).toMatchObject({
+      x: 100,
+      y: 380,
+    })
+  })
+
+  it('rejects clicking an element clipped outside its own iframe viewport even when top coords fit', async () => {
+    const offscreenBtn = {
+      tagName: 'BUTTON',
+      id: 'frame-btn-hidden',
+      getBoundingClientRect: () => ({ x: 20, y: 180, width: 100, height: 40 }),
+      contains: () => false,
+    }
+    const topWin: Record<string, unknown> = { innerWidth: 1200, innerHeight: 800 }
+    topWin.top = topWin
+    const iframeEl = {
+      getBoundingClientRect: () => ({ x: 20, y: 100, width: 320, height: 120 }),
+      ownerDocument: { defaultView: topWin },
+    }
+    const frameWin: Record<string, unknown> = {
+      innerWidth: 320,
+      innerHeight: 120,
+      top: topWin,
+      frameElement: iframeEl,
+    }
+    const frameDoc = { elementFromPoint: () => offscreenBtn }
+
+    const { snapshot, click } = createDomActionHarness({
+      evalOnElement: (fn) => runInjected(fn, offscreenBtn, frameWin, frameDoc),
+    })
+
+    await snapshot()
+    await expect(click()).rejects.toThrow('"Target button" is not visible on the page.')
+  })
+
+  it('uses the top window scroll offset when clipping a screenshot of a same-origin iframe element', async () => {
+    const frameBtn = {
+      tagName: 'BUTTON',
+      id: 'frame-btn',
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
+    }
+    const topWin: Record<string, unknown> = {
+      innerWidth: 1200,
+      innerHeight: 600,
+      scrollX: 30,
+      scrollY: 100,
+    }
+    topWin.top = topWin
+    const iframeEl = {
+      getBoundingClientRect: () => ({ x: 20, y: 200, width: 320, height: 120 }),
+      ownerDocument: { defaultView: topWin },
+    }
+    const frameWin: Record<string, unknown> = {
+      innerWidth: 320,
+      innerHeight: 120,
+      scrollX: 5,
+      scrollY: 50,
+      top: topWin,
+      frameElement: iframeEl,
+    }
+    const frameDoc = {}
+
+    const { snapshot, screenshot, captureClips } = createDomActionHarness({
+      evalOnElement: (fn) => runInjected(fn, frameBtn, frameWin, frameDoc),
+    })
+
+    await snapshot()
+    await screenshot()
+    expect(captureClips[0]).toMatchObject({
+      x: 60,
+      y: 320,
+      width: 80,
+      height: 30,
+      scale: 1,
+    })
+  })
+})
