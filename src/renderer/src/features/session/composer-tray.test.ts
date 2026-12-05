@@ -40,4 +40,15 @@ describe('composer tray stacking contracts', () => {
     expect(sessionViewTsx).toContain('showBackground={!showFloatingBoard}')
     expect(sessionViewTsx).not.toContain('showBackground={!running && !showFloatingBoard}')
   })
+
+  it('keeps host and project visible in the composer foot tray even when the floating board is open', () => {
+    const composerTsx = read('src/features/session/composer/composer.tsx')
+    const sessionViewTsx = read('src/features/session/session-view.tsx')
+    expect(composerTsx).toContain(
+      '<SessionPlace sessionId={sessionId} projectPath={session.projectPath} />',
+    )
+    expect(composerTsx).not.toContain('hideTrayPlace')
+    expect(composerTsx).not.toContain('floatingBoardVisible')
+    expect(sessionViewTsx).not.toContain('floatingBoardVisible')
+  })
 })

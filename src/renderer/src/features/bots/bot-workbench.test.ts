@@ -47,7 +47,10 @@ describe('BotWorkbench native shell & design system alignment', () => {
 
   it('uses native permission mode in composer and empty composer instead of tray level menus', () => {
     expect(composer).not.toContain('BotProjectsChip')
-    expect(composer).toContain('const hideTrayPlace = floatingBoardVisible')
+    expect(composer).toContain(
+      '<SessionPlace sessionId={sessionId} projectPath={session.projectPath} />',
+    )
+    expect(composer).not.toContain('hideTrayPlace')
     expect(composer).not.toContain('<BotSessionLevelMenu')
     expect(composer).toContain('useModeControl(mode, set, botModeOptions)')
     expect(composer).toContain('{...modeControl}')
