@@ -24,15 +24,32 @@ import { useStepSessionTitle } from '@renderer/features/tasks/use-task'
 import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
-import { buildSessionFamily, selectSessionFamilyMembers } from './session-family-model'
+import {
+  buildSessionFamily,
+  selectSessionFamilyMembers,
+  summarizeFamilyTrigger,
+} from './session-family-model'
+import {
+  useBranchNavigatorState,
+  useSessionPlanState,
+  useSessionWorkspaceModel,
+} from './session-header-hooks'
+import {
+  HEADER_CHIP_PRIORITY,
+  useSessionHeaderLayout,
+  type HeaderChipDescriptor,
+} from './session-header-layout'
+import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip } from './session-workspace-chip'
 import { TurnDots } from './turn-dots'
+import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { WorktreeBarChip } from './worktree/worktree-tag'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
+import { useGitStore } from '@renderer/stores/git'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
@@ -77,7 +94,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
           ) : (
             <AgentMark agent={parent.agentId} size={14} hostId={hostOfSession(parent)} />
           )}
-          <span className="max-w-24 truncate">{title}</span>
+          <span className="ks-crumb__label max-w-24 truncate">{title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
@@ -105,7 +122,7 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
         onClick={() => openBot(ref.botId)}
       >
         {bot && <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
-        <span className="truncate">{name}</span>
+        <span className="ks-crumb__label truncate">{name}</span>
       </Button>
       <span className="ks-crumb-sep">
         <Icon icon={ArrowRight01Icon} size={14} />
@@ -138,6 +155,7 @@ export const SessionHeader = memo(function SessionHeader({
   const routine = useRoutinesStore((s) =>
     summary.routine ? s.byId[summary.routine.routineId] : undefined,
   )
+  const groupRef = useRef<HTMLDivElement>(null)
   const titleButtonRef = useRef<HTMLButtonElement>(null)
   const rename = useRenaming(() => titleButtonRef.current)
   // The field starts at the button's width, so a short title does not jump wider.
@@ -148,6 +166,13 @@ export const SessionHeader = memo(function SessionHeader({
   const originTask = useTasksStore((s) =>
     summary.task ? undefined : taskFrom(s.summaries, summary.id),
   )
+  const hasRoundBadge = useTasksStore((s) => {
+    if (!summary.task) return false
+    const round = s.views?.[summary.task.taskId]?.rounds.findLast(
+      (item) => item.sessionId === summary.id,
+    )
+    return Boolean(round && round.n >= 2)
+  })
   const title = originTask ? tt('row.startedHere') : (stepTitle ?? sessionTitle(summary))
   const pane = usePane()
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
@@ -156,12 +181,118 @@ export const SessionHeader = memo(function SessionHeader({
   const archived = sessionIsArchived || projectIsArchived
   const botWork = isBotWorkSession(summary)
 
+  const folder = sessionFolder(summary)
+  const branchState = useBranchNavigatorState(summary, session, archived, !botWork)
+  const workspaceModel = useSessionWorkspaceModel(summary, session)
+  const pr = useGitStore((s) => s.currentPr?.[folder] ?? null)
+  const planEligible = Boolean(session && !archived && summary.origin !== 'subagent' && !botWork)
+  const planState = useSessionPlanState(summary.id, session?.status, planEligible)
+  const viewersState = useSessionViewers(summary.id, summary.projectPath)
+
+  const hasCrumb = Boolean(
+    (routine && summary.routine) ||
+    summary.bot?.role === 'work' ||
+    family?.parent ||
+    summary.task ||
+    originTask,
+  )
+
+  const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
+    const list: HeaderChipDescriptor[] = []
+    if (family && !family.parent) {
+      const trig = summarizeFamilyTrigger(family)
+      const priority =
+        trig.tone === 'waiting' || trig.tone === 'error'
+          ? HEADER_CHIP_PRIORITY.familyAlert
+          : trig.tone === 'running' || trig.tone === 'background'
+            ? HEADER_CHIP_PRIORITY.familyActive
+            : HEADER_CHIP_PRIORITY.familyQuiet
+      list.push({
+        id: 'family',
+        priority,
+        fullWidth: trig.showSubduedTotal ? 132 : 112,
+        compactWidth: 40,
+      })
+    }
+    if (!botWork && branchState.supported) {
+      list.push({
+        id: 'branch',
+        priority: HEADER_CHIP_PRIORITY.branch,
+        fullWidth: branchState.hasBranches ? 96 : 44,
+        compactWidth: branchState.hasBranches ? 38 : 26,
+      })
+    }
+    if (workspaceModel) {
+      list.push({
+        id: 'workspace',
+        priority: workspaceModel.limitedToCwd
+          ? HEADER_CHIP_PRIORITY.workspaceWarn
+          : HEADER_CHIP_PRIORITY.workspace,
+        fullWidth: Math.min(184, 96 + workspaceModel.cwdName.length * 7),
+        compactWidth: 48,
+      })
+    }
+    if (summary.worktree) {
+      list.push({
+        id: 'worktree',
+        priority: HEADER_CHIP_PRIORITY.worktree,
+        fullWidth: Math.min(176, 36 + summary.worktree.branch.length * 7),
+        compactWidth: 96,
+        iconWidth: 26,
+        iconAtNarrow: true,
+      })
+    }
+    if (pr) {
+      list.push({
+        id: 'pr',
+        priority: HEADER_CHIP_PRIORITY.pr,
+        fullWidth: 64,
+        compactWidth: 58,
+      })
+    }
+    if (planState) {
+      list.push({
+        id: 'plan',
+        priority:
+          planState.tone === 'ended'
+            ? HEADER_CHIP_PRIORITY.planEnded
+            : HEADER_CHIP_PRIORITY.planActive,
+        fullWidth: planState.stepText ? 196 : 56,
+        compactWidth: 50,
+        iconWidth: 26,
+      })
+    }
+    if (viewersState) {
+      list.push({
+        id: 'viewers',
+        priority: HEADER_CHIP_PRIORITY.viewers,
+        fullWidth: 120,
+        compactWidth: 38,
+      })
+    }
+    return list
+  }, [family, botWork, branchState, workspaceModel, summary.worktree, pr, planState, viewersState])
+
+  const layout = useSessionHeaderLayout(groupRef, {
+    hasCrumb,
+    hasRoundBadge,
+    chips: chipDescriptors,
+  })
+  const visibleChipSet = useMemo(() => new Set(layout.visibleIds), [layout.visibleIds])
+  const compactBar = layout.tier === 'narrow' || layout.tier === 'xs'
+
   return (
-    <TopBar cornered={pane?.cornered}>
-      {/* The plan's step gives way first, then the title. What is left once the title reaches
-          its least width is cut at the group's edge, not under the tools. Only the sides are cut,
-          so the rename field's ring is not clipped above and below. */}
-      <NoDrag className="min-w-0 gap-2 overflow-x-clip">
+    <TopBar
+      cornered={pane?.cornered}
+      className={cn(compactBar && 'gap-1.5 pr-2.5', compactBar && !pane?.cornered && 'pl-3.5')}
+    >
+      {/* Context chips step down into compact icon + count pills before the title gives way;
+          if stacked chips still exceed the narrow bar, lower-priority ones fold into `+N`. */}
+      <NoDrag
+        ref={groupRef}
+        data-header-tier={layout.tier}
+        className={cn('ks-header-group min-w-0 overflow-x-clip', compactBar ? 'gap-1.5' : 'gap-2')}
+      >
         {routine && summary.routine && (
           <>
             <Button
@@ -230,15 +361,49 @@ export const SessionHeader = memo(function SessionHeader({
           onNewSubSession={rename.menu.onLeave}
           menu={rename.menu}
         />
-        {family && !family.parent && <SessionFamilyMenu family={family} variant="chip" />}
-        {!botWork && <BranchNavigator summary={summary} session={session} archived={archived} />}
-        <SessionWorkspaceChip summary={summary} session={session} />
-        {summary.worktree && <WorktreeBarChip worktree={summary.worktree} />}
-        <PrBarChip projectPath={sessionFolder(summary)} sessionId={summary.id} />
-        {session && !archived && summary.origin !== 'subagent' && !botWork && (
-          <PlanChip sessionId={summary.id} status={session.status} />
-        )}
-        <ViewersChip sessionId={summary.id} projectPath={summary.projectPath} />
+        <div className="ks-header-chips">
+          {family && !family.parent && visibleChipSet.has('family') && (
+            <SessionFamilyMenu family={family} variant="chip" />
+          )}
+          {!botWork && visibleChipSet.has('branch') && (
+            <BranchNavigator
+              summary={summary}
+              session={session}
+              archived={archived}
+              state={branchState}
+            />
+          )}
+          {visibleChipSet.has('workspace') && (
+            <SessionWorkspaceChip summary={summary} session={session} model={workspaceModel} />
+          )}
+          {summary.worktree && visibleChipSet.has('worktree') && (
+            <WorktreeBarChip worktree={summary.worktree} />
+          )}
+          {visibleChipSet.has('pr') && <PrBarChip projectPath={folder} sessionId={summary.id} />}
+          {session && planEligible && visibleChipSet.has('plan') && (
+            <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
+          )}
+          {visibleChipSet.has('viewers') && (
+            <ViewersChip
+              sessionId={summary.id}
+              projectPath={summary.projectPath}
+              viewersState={viewersState}
+            />
+          )}
+          {layout.hiddenIds.length > 0 && (
+            <SessionHeaderOverflow
+              hiddenIds={layout.hiddenIds}
+              summary={summary}
+              family={family}
+              branchState={branchState}
+              workspaceModel={workspaceModel}
+              worktree={summary.worktree ?? null}
+              pr={pr}
+              planState={planState}
+              viewersState={viewersState}
+            />
+          )}
+        </div>
       </NoDrag>
       <span className="flex-1" />
       <HeaderTools

@@ -2519,5 +2519,12 @@
     "direct": "从 {{channel}} 发来 · {{time}}",
     "group": "从 {{channel}} · {{chat}} 发来 · {{time}}",
     "quoted": "回复 {{author}}：{{text}}"
+  },
+  "headerOverflow": {
+    "trigger_other": "其余 {{count}} 项会话上下文",
+    "title": "更多会话上下文",
+    "count_other": "{{count}} 项",
+    "back": "返回",
+    "viewers": "同时查看的设备"
   }
 }
