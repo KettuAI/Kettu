@@ -3305,6 +3305,53 @@ export function resolveAuthorizedTarget(
   }
 }
 
+/**
+ * Resolves a project named for an offline computer, whose live project list is out of reach,
+ * against what is known of it there: the projects and folders the Bot may use, from its grants
+ * and the computer's last listed projects. An absolute path passes as given; a name that fits
+ * more than one fails with the candidates.
+ */
+export function resolveOfflineBotProject(
+  ref: string,
+  host: Pick<BotHostTarget, 'name' | 'platform' | 'projects' | 'extraFolders'>,
+): { ok: true; path: string; name: string } | { ok: false; reason: string } {
+  const clean = ref.trim()
+  const known = new Map<string, { path: string; name: string }>()
+  const add = (path: string, name: string | undefined): void => {
+    const key = normalizeBotProjectPath(path, host.platform)
+    if (!key || known.has(key)) return
+    known.set(key, { path, name: name?.trim() || botProjectBasename(path, host.platform) })
+  }
+  for (const project of host.projects) add(project.path, project.name)
+  for (const folder of host.extraFolders ?? []) add(folder.path, folder.name)
+  const list = (items: Iterable<{ path: string; name: string }>): string =>
+    [...items].map((item) => `${item.name} (${item.path})`).join(', ')
+
+  if (isAbsoluteBotFolderPath(clean, host.platform)) {
+    const exact = known.get(normalizeBotProjectPath(clean, host.platform))
+    return exact
+      ? { ok: true, ...exact }
+      : { ok: true, path: clean, name: botProjectBasename(clean, host.platform) }
+  }
+  const lower = clean.toLowerCase()
+  const matches = [...known.values()].filter(
+    (item) =>
+      item.name.toLowerCase() === lower ||
+      botProjectBasename(item.path, host.platform).toLowerCase() === lower,
+  )
+  if (matches.length === 1) return { ok: true, ...matches[0]! }
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      reason: `Project "${clean}" fits more than one project on "${host.name}": ${list(matches)}. Pass the path of the one you mean.`,
+    }
+  }
+  return {
+    ok: false,
+    reason: `"${host.name}" is offline and no project named "${clean}" is known there. Known projects: ${list(known.values()) || '(none)'}. Pass the project's full path.`,
+  }
+}
+
 export function isBotLimits(value: unknown): value is BotLimits {
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>

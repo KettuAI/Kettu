@@ -2192,13 +2192,14 @@ export interface ToolEntry {
   locations: { path: string; line?: number }[]
   permission: PendingPermission | null
   permissionResult:
-    // by: answered within a scope; device: answered on a paired device; relayed: answered through
-    // a plugin's channel; name: a question's answer;
+    // by: answered within a scope, a Routine's, a task step's or a Bot's level (results stored
+    // before 'bot' say 'routine' for a Bot too); device: answered on a paired device; relayed:
+    // answered through a plugin's channel; name: a question's answer;
     // questions: what each question of an ask got, in the agent's order
     | {
         optionId: string
         kind: PermissionKind
-        by?: 'routine' | 'task'
+        by?: 'routine' | 'task' | 'bot'
         device?: FromDevice
         // A plugin relayed the answer, which the user gave where `from` says
         relayed?: { plugin: string; from: string | null }

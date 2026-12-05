@@ -715,6 +715,8 @@ export const Thread = memo(function Thread({
       reveal: (key) =>
         new Promise((resolve) => {
           detachedRef.current = true
+          // A scroll the reader made before the jump must not reattach to the end where it lands.
+          userScrolledRef.current = false
           followBottomRef.current = false
           returnToRef.current = null
           setFollowBottom(false)
