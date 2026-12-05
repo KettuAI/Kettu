@@ -1624,30 +1624,30 @@ export interface BotList {
   channels: BotChannelView[]
 }
 
-/** Bot 专属工作域（workspace/）中单个文件或目录的元数据。 */
+/** A file or folder in a Bot's own folder (workspace/). */
 export interface BotWorkspaceEntry {
   name: string
-  /** 相对 workspace 根目录的正斜杠路径。 */
+  /** Forward-slash path relative to the workspace root. */
   path: string
   kind: 'file' | 'folder'
-  /** 文件字节数（文件夹恒为 0）。 */
+  /** Bytes; always 0 for a folder. */
   size: number
-  /** 仅文件夹：直接子项数量。 */
+  /** Folders only: the number of direct children. */
   itemCount?: number
-  /** 最近修改时间（毫秒时间戳）。 */
+  /** Last modified, in epoch milliseconds. */
   updatedAt: number
 }
 
-/** `bots.workspaceList` 返回的目录条目与空间占用概览。 */
+/** `bots.workspaceList`: one folder's entries and the space the workspace takes. */
 export interface BotWorkspaceList {
   botId: string
   /** The folder's real absolute path on the Bot's home computer. */
   displayPath: string
-  /** 当前所在相对路径，根目录为 `""`。 */
+  /** The listed folder's relative path; `""` for the root. */
   currentPath: string
-  /** 整个 workspace 递归总字节数。 */
+  /** Bytes of the whole workspace. */
   totalBytes: number
-  /** 目录条目列表：文件夹优先，再按名称排序。 */
+  /** Folders first, then by name. */
   entries: BotWorkspaceEntry[]
 }
 
@@ -1687,7 +1687,7 @@ export interface BotMemoryProposal {
   createdAt: number
 }
 
-/** `bots.workspaceRead` 返回的文本文件预览结果。 */
+/** `bots.workspaceRead`: a text file's preview. */
 export interface BotWorkspaceFileContent {
   path: string
   content: string
@@ -1696,7 +1696,7 @@ export interface BotWorkspaceFileContent {
   binary: boolean
 }
 
-/** Bot 专属工作域单次文本预览读取上限（512 KB）。 */
+/** The most a workspace text preview reads (512 KB). */
 export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 
 /** Answer payload forwarded back to a Bot work session's pending request. */
