@@ -267,6 +267,11 @@ export const DRAWER_SECTIONS: readonly DrawerSectionId[] = [
 export interface DrawerPartitionKeys {
   shown: readonly string[]
   folded: readonly string[]
+  /**
+   * 可触发 5s 自动展开（auto-peek）的折叠条目键集合；省略时默认等同于 `folded`。
+   * 用于区分真实归档/结束与因上限截断被挤出前 N 位的溢出条目。
+   */
+  peekableFolded?: readonly string[]
 }
 
 export interface DrawerPartitionSnapshot {
@@ -302,7 +307,8 @@ export function detectDrawerAutoPeek(
     const p = prev[id]
     if (!p) continue
     const n = next[id]
-    if (n.folded.some((key) => p.shown.has(key) && !p.folded.has(key))) {
+    const candidates = n.peekableFolded ?? n.folded
+    if (candidates.some((key) => p.shown.has(key) && !p.folded.has(key))) {
       triggered.push(id)
     }
   }

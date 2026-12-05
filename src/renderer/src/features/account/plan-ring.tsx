@@ -4,6 +4,7 @@ import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
+import { botChats } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
@@ -11,7 +12,7 @@ import { PlanRings } from '@renderer/components/plan-rings'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { balanceLabel, planBalance, windowShort } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { shownPercent } from '@renderer/lib/plan-limit'
 import {
@@ -26,6 +27,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, planReadingsOf, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
@@ -124,21 +126,55 @@ function useAccountsWithLimits(): AccountAgent[] {
   }, [shown, readings, activeHost])
 }
 
-/** The agent of the focused session or New session's choice, and whether the view targets one. */
+/** The agent of the focused session, Bot chat, or New session's choice, and whether the view targets one. */
 function useShownAgent(): {
   hasAgent: boolean
   agent: { hostId: string | null; agentId: AgentId } | null
 } {
   const main = useViewStore((s) => s.main)
   const projectPath = useViewStore((s) => s.projectPath)
-  const summary = useSessionsStore((s) =>
-    main.kind === 'session' ? s.byId[main.sessionId] : undefined,
+  const bot = useBotsStore((s) => (main.kind === 'bot' ? s.byId[main.botId] : undefined))
+  const shownChatId = useBotsStore((s) =>
+    main.kind === 'bot' ? (s.chatShown?.[main.botId] ?? null) : null,
   )
+  const botHome = useBotsStore((s) =>
+    main.kind === 'bot' ? (s.homes?.[main.botId] ?? null) : null,
+  )
+  const botSessionId = useMemo(() => {
+    if (!bot) return null
+    const openChats = botChats(bot).filter((chat) => !chat.archived)
+    const activeChat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
+    return activeChat?.sessionId ?? bot.mainSessionId ?? null
+  }, [bot, shownChatId])
+  const summary = useSessionsStore((s) => {
+    if (main.kind === 'session') return s.byId[main.sessionId]
+    if (main.kind === 'bot') {
+      return (
+        (botSessionId ? s.byId[botSessionId] : undefined) ??
+        (bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined)
+      )
+    }
+    return undefined
+  })
   return useMemo(() => {
     if (main.kind === 'session') {
       return {
         hasAgent: true,
         agent: summary ? { hostId: hostOfSession(summary), agentId: summary.agentId } : null,
+      }
+    }
+    if (main.kind === 'bot') {
+      // Bot 界面优先跟随当前活跃对话的实时会话 Agent；首条消息前或摘要未就绪时回退到 Bot 配置。
+      if (summary) {
+        return {
+          hasAgent: true,
+          agent: { hostId: hostOfSession(summary), agentId: summary.agentId },
+        }
+      }
+      if (!bot) return { hasAgent: true, agent: null }
+      return {
+        hasAgent: true,
+        agent: { hostId: botHome ?? botHost(main.botId), agentId: bot.agentId },
       }
     }
     if (main.kind === 'new') {
@@ -151,7 +187,7 @@ function useShownAgent(): {
       return { hasAgent: true, agent: { hostId, agentId: main.agentId } }
     }
     return { hasAgent: false, agent: null }
-  }, [main, projectPath, summary])
+  }, [main, projectPath, bot, botHome, summary])
 }
 
 /** The card key of the shown agent's account, and whether the view targets an agent at all. */

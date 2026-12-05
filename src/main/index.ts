@@ -2060,6 +2060,9 @@ async function start(): Promise<void> {
     }
     // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口
     browserViews.attachWindow(window)
+    // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
+    window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
+    window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // F12 toggles DevTools in development; reload shortcuts are disabled in production. Without
@@ -2102,6 +2105,7 @@ async function start(): Promise<void> {
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
     syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
     window.on('closed', () => {
+      browserViews.setHtmlFullscreen(window, false)
       pageHiddenByWindow.delete(window.id)
       agentHost.forgetWindowPace(window.id)
       remoteHost.forgetWindowPace(window.id)

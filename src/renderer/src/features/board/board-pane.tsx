@@ -18,7 +18,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isAgentId } from '@shared/agents'
-import { BOARD_STATUS_DEFAULT_LIMIT, type BoardSectionId } from '@shared/board'
+import {
+  BOARD_STATUS_DEFAULT_LIMIT,
+  STATUS_PRIORITY_TIER,
+  type BoardSectionId,
+} from '@shared/board'
 import type { BackgroundTaskView } from '@shared/thread'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
@@ -103,7 +107,8 @@ function useDrawerAutoPeek(
   const timersRef = useRef<Partial<Record<DrawerSectionId, ReturnType<typeof setTimeout>>>>({})
 
   const partitionSig = DRAWER_SECTIONS.map(
-    (id) => `${id}:${keys[id].shown.join('\0')}=>${keys[id].folded.join('\0')}`,
+    (id) =>
+      `${id}:${keys[id].shown.join('\0')}=>${keys[id].folded.join('\0')}=>${(keys[id].peekableFolded ?? keys[id].folded).join('\0')}`,
   ).join('\n')
   const stateSig = DRAWER_SECTIONS.map(
     (id) =>
@@ -311,10 +316,16 @@ export function BoardContent({
       status: {
         shown: statusPartition.visible.map((entry) => entry.key),
         folded: statusPartition.folded.map((entry) => entry.key),
+        // 仅当可见条目真实进入 SETTLED（合并/关闭）才触发 5s 自动展开，避免超过 8 条上限被挤出时误展开。
+        peekableFolded: statusPartition.folded
+          .filter((entry) => entry.priorityTier === STATUS_PRIORITY_TIER.SETTLED)
+          .map((entry) => entry.key),
       },
       artifacts: {
         shown: visibleArtifacts.map((artifact) => artifact.artifactId),
         folded: foldedArtifacts.map((artifact) => artifact.artifactId),
+        // 产物仅按上限数量折叠，无归档状态迁移，不因新增条目挤出第 8 条而自动弹开。
+        peekableFolded: [],
       },
     },
     {
