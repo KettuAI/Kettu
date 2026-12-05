@@ -627,6 +627,81 @@ describe('answers', () => {
     expect(s.request.mock.calls).toHaveLength(calls)
     expect(s.helper().of('answered')).toEqual([{ type: 'answered', id: 'a1', result: 'elsewhere' }])
   })
+
+  it('ignores read-only bot_work permissions and answers escalated bot_work_request via bot_main', async () => {
+    const botWork = summary('w1', {
+      origin: 'bot_work',
+      projectPath: '/work/lynk-x',
+      title: 'Refactor theme',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      updatedAt: 200,
+    })
+    const botMain = summary('m1', {
+      origin: 'bot_main',
+      projectPath: '',
+      title: 'BaoBao',
+      status: 'ready',
+      attention: 'permission',
+      permissionCount: 1,
+      updatedAt: 190,
+    })
+    const escalated: ThreadEntry = {
+      kind: 'bot_work_request',
+      id: 'bw1',
+      workSessionId: 'w1',
+      workSessionTitle: 'Refactor theme',
+      workAgentId: 'codex',
+      workHostId: null,
+      workHostName: 'Mac',
+      toolTitle: 'Edit LynkTheme.kt',
+      toolKind: 'edit',
+      locations: [{ path: '/work/lynk-x/apps/android/LynkTheme.kt' }],
+      permission: {
+        requestId: 'r-work-1',
+        options: [
+          { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+      after: null,
+    }
+    const s = setup([botWork, botMain], { w1: [TOOL], m1: [escalated] })
+    await started(s)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    // 绝不向只读 bot_work 子会话拉取待审批列表，仅从 bot_main 读取上报卡片。
+    const requestReads = s.request.mock.calls
+      .filter(([method]) => method === 'sessions.requests')
+      .map(([, params]) => (params as { sessionId: string }).sessionId)
+    expect(requestReads).toEqual(['m1'])
+
+    const view = s.helper().of('view').at(-1)!
+    expect(view.rows.map((r) => [r.sessionId, r.group])).toEqual([
+      ['m1', 'needs_you'],
+      ['w1', 'running'],
+    ])
+
+    const requests = sentRequests(s)
+    expect(requests.map((r) => [r.key, r.kind, r.options.map((o) => o.id)])).toEqual([
+      ['m1#bw1', 'permission', ['deny', 'allow']],
+    ])
+    expect(requests[0]).toMatchObject({
+      lines: ['apps/android/LynkTheme.kt'],
+      code: false,
+    })
+
+    s.helper().say({ type: 'answer', id: 'a1', request: 'm1#bw1', option: 'allow' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.request).toHaveBeenCalledWith('permissions.respond', {
+      sessionId: 'm1',
+      requestId: 'r-work-1',
+      optionId: 'allow',
+    })
+    expect(s.helper().of('answered')).toEqual([{ type: 'answered', id: 'a1', result: 'answered' }])
+  })
 })
 
 describe('opens and pops', () => {

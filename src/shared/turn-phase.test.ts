@@ -148,6 +148,26 @@ describe('isWaitingBackground and isActivelyRunning', () => {
     const woken = { ...waitingBg, phase: 'writing' as const, stillRunning: null }
     expect(groupSessions([woken, active]).running.map((s) => s.id)).toEqual(['s-wait', 's-run'])
   })
+
+  it('keeps read-only bot_work sessions out of needsYou and surfaces escalated bot_main instead', () => {
+    const botWork = summary('s-work', {
+      origin: 'bot_work',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      updatedAt: 100,
+    })
+    const botMain = summary('s-main', {
+      origin: 'bot_main',
+      status: 'ready',
+      attention: 'permission',
+      permissionCount: 1,
+      updatedAt: 90,
+    })
+    const groups = groupSessions([botWork, botMain])
+    expect(groups.needsYou.map((s) => s.id)).toEqual(['s-main'])
+    expect(groups.running.map((s) => s.id)).toEqual(['s-work'])
+  })
 })
 
 describe('turnPhase and writingEntryId boundary parity', () => {
