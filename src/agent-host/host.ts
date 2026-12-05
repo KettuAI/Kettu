@@ -62,6 +62,7 @@ import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   lastTurnError,
+  parseBotAccountContext,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
@@ -990,15 +991,11 @@ export class AgentHost {
       connector: {
         session: async () => {
           const res = await this.botRemoteCall({ kind: 'account_context' })
-          const token =
-            res.ok && res.data && typeof res.data === 'object'
-              ? (res.data as { accessToken?: unknown }).accessToken
-              : null
-          const accessToken = typeof token === 'string' && token.length > 0 ? token : null
+          const { hostId, accessToken } = parseBotAccountContext(res, os.hostname())
           return {
             signedIn: accessToken !== null,
             connectorUrl: connectorUrl(),
-            hostId: os.hostname(),
+            hostId,
             accessToken,
           }
         },
@@ -3187,11 +3184,7 @@ export class AgentHost {
       },
       token: async () => {
         const res = await this.botRemoteCall({ kind: 'account_context' })
-        const token =
-          res.ok && res.data && typeof res.data === 'object'
-            ? (res.data as { accessToken?: unknown }).accessToken
-            : null
-        return typeof token === 'string' && token.length > 0 ? token : null
+        return parseBotAccountContext(res, os.hostname()).accessToken
       },
       entryIds: () => this.bots.webhookIds(),
       onCall: (call) => this.bots.handleWebhookCall(call),

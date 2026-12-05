@@ -1891,10 +1891,45 @@ export type BotWorkDeliveryOp =
 export type BotWorkDeliveryAnswer =
   { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
 
+/** 桌面主进程 / daemon 经 `account_context` 返回的账号上下文载荷。 */
+export interface BotAccountContextData {
+  hostId: string
+  accessToken: string | null
+}
+
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
   | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+
+/**
+ * 从 `account_context` 桥接结果中提取主机标识与访问令牌。
+ * 除标准字符串外，也向下兼容误传 `{ token: string }` 对象形态的历史主进程响应。
+ */
+export function parseBotAccountContext(
+  answer: BotRemoteAnswer,
+  fallbackHostId: string,
+): BotAccountContextData {
+  if (!answer.ok || !answer.data || typeof answer.data !== 'object') {
+    return { hostId: fallbackHostId, accessToken: null }
+  }
+  const record = answer.data as { hostId?: unknown; accessToken?: unknown }
+  const rawHostId = typeof record.hostId === 'string' ? record.hostId.trim() : ''
+  const rawToken = record.accessToken
+  let extractedToken: string | null = null
+  if (typeof rawToken === 'string') {
+    extractedToken = rawToken.trim() || null
+  } else if (rawToken && typeof rawToken === 'object') {
+    const nested = (rawToken as { token?: unknown }).token
+    if (typeof nested === 'string') {
+      extractedToken = nested.trim() || null
+    }
+  }
+  return {
+    hostId: rawHostId || fallbackHostId,
+    accessToken: extractedToken,
+  }
+}
 
 /** Remote host lifecycle and session events pushed into the local BotManager. */
 export type BotRemoteEvent =
