@@ -112,7 +112,6 @@ function makeDeps(overrides: Partial<TrayDeps> = {}) {
   const checkForUpdates = vi.fn()
   const openDebugMode = vi.fn()
   const setRemoteEnabled = vi.fn()
-  const reducedMotion = vi.fn(() => false)
   const deps: TrayDeps = {
     open,
     quit,
@@ -120,7 +119,6 @@ function makeDeps(overrides: Partial<TrayDeps> = {}) {
     checkForUpdates,
     openDebugMode,
     setRemoteEnabled,
-    reducedMotion,
     ...overrides,
   }
   return { deps, open, quit, newSession, checkForUpdates, openDebugMode, setRemoteEnabled }
@@ -221,6 +219,18 @@ describe('KettuTray click and menu behavior', () => {
     nativeTray!.emit('click', { altKey: false, ctrlKey: false }, bounds)
     expect(hidePanel).toHaveBeenCalledTimes(3)
     expect(nativeTray!.popUpContextMenu).toHaveBeenCalledTimes(3)
+  })
+
+  it('shows one template image on macOS whatever the system appearance', () => {
+    for (const style of ['', 'Dark']) {
+      state.trays.length = 0
+      state.appleInterfaceStyle = style
+      const { deps } = makeDeps({ platform: 'darwin', togglePanel: vi.fn(() => true) })
+      new KettuTray(deps).start()
+      expect(state.trays[0]!.image.path).toMatch(/tray-menubar\.png$/)
+    }
+    // The menu bar's ink follows the wallpaper, so the appearance has nothing to switch.
+    expect(state.subscribeNotification).not.toHaveBeenCalled()
   })
 })
 

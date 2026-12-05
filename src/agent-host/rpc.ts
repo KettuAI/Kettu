@@ -12,6 +12,7 @@ import {
   type SessionViewer,
 } from '@shared/agent-host'
 import { hostRequestLimit } from '@shared/host-request-limits'
+import { PatchPacer } from '@shared/patch-pacer'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortError } from '@shared/port-rpc'
 import { withOperation, writeLog } from '@shared/log/process-log'
@@ -82,6 +83,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'market.answerMcpChange',
   'bots.answerChange',
   'sessions.answerBotTargetAccess',
+  'sessions.answerBotSshAccess',
   'sessions.answerReport',
   'sessions.answerMemory',
   'sessions.answerProjectMcp',
@@ -206,20 +208,46 @@ function toPortError(error: unknown): PortError {
   return { code: 'internal', message: (error as Error)?.message ?? String(error) }
 }
 
+/** 需要先冲刷对应会话积压补丁再返回 RPC 响应的方法，保持补丁先于快照/分页到达的顺序。 */
+const FLUSH_BEFORE_REPLY_METHODS = new Set([
+  'sessions.open',
+  'sessions.snapshot',
+  'sessions.older',
+  'sessions.entry',
+  'sessions.requests',
+])
+
 export class PortHub {
   private readonly ports = new Map<string, PortChannel<FromPort<HostEvent>>>()
   /** The ports that serve a paired device, which may do less than a window. */
   private readonly devices = new Map<string, PortDevice>()
+  /** 本地桌面窗口端口对应的 windowId，用于按窗口独立控制隐藏态推流节拍。 */
+  private readonly windowIds = new Map<string, number>()
+  /** 各窗口当前的补丁节拍毫秒数，供重连或晚建连的端口直接继承。 */
+  private readonly windowPaces = new Map<number, number>()
+  /** 本地桌面窗口端口各自的补丁节流合批器。 */
+  private readonly pacers = new Map<string, PatchPacer>()
   /** What each device's port has running and waiting. */
   private readonly loads = new Map<string, DeviceLoad>()
+  /** The ports that take only some events, by port: the menu bar panel's takes its few. */
+  private readonly takes = new Map<string, ReadonlySet<string>>()
   private counter = 0
 
   constructor(private readonly deps: PortHubDeps) {}
 
-  /** Serves a window's port, or a paired device's when `device` names it. */
-  add(channel: PortChannel<FromPort<HostEvent>>, device: PortDevice | null = null): string {
+  /**
+   * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
+   * takes only those events.
+   */
+  add(
+    channel: PortChannel<FromPort<HostEvent>>,
+    device: PortDevice | null = null,
+    events: readonly string[] | null = null,
+    windowId: number | null = null,
+  ): string {
     const portId = `port-${++this.counter}`
     this.ports.set(portId, channel)
+    if (events) this.takes.set(portId, new Set(events))
     if (device) {
       this.devices.set(portId, device)
       this.loads.set(portId, {
@@ -228,15 +256,38 @@ export class PortHub {
         live: { limit: DEVICE_LIVE_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
+    } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
+      this.windowIds.set(portId, windowId)
+      const pacer = new PatchPacer((event) => {
+        this.ports.get(portId)?.send({ type: 'event', event })
+      })
+      const pace = this.windowPaces.get(windowId) ?? 0
+      if (pace > 0) pacer.setPace(pace)
+      this.pacers.set(portId, pacer)
     }
     channel.onMessage((data) => void this.receive(portId, channel, data))
     channel.onClose(() => {
       if (!this.ports.delete(portId)) return
       this.devices.delete(portId)
+      this.windowIds.delete(portId)
+      this.pacers.get(portId)?.dispose()
+      this.pacers.delete(portId)
+      this.takes.delete(portId)
       this.forgetLoad(portId)
       this.deps.closed(portId)
     })
     return portId
+  }
+
+  /** 设置指定桌面窗口的补丁推流节拍；为 0 时立即同步冲刷该窗口积压的合并补丁。 */
+  setWindowPace(windowId: number, paceMs: number): void {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0) return
+    const next = Number.isFinite(paceMs) && paceMs > 0 ? Math.round(paceMs) : 0
+    if (next === 0) this.windowPaces.delete(windowId)
+    else this.windowPaces.set(windowId, next)
+    for (const [portId, wid] of this.windowIds) {
+      if (wid === windowId) this.pacers.get(portId)?.setPace(next)
+    }
   }
 
   has(portId: string): boolean {
@@ -260,17 +311,27 @@ export class PortHub {
   broadcast(event: HostEvent): void {
     let bytesOnly: HostEvent | null = null
     for (const [portId, channel] of this.ports) {
+      if (!this.takesEvent(portId, event)) continue
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
-      channel.send({ type: 'event', event: sent })
+      const pacer = this.pacers.get(portId)
+      if (pacer) pacer.enqueue(sent)
+      else channel.send({ type: 'event', event: sent })
     }
   }
 
   send(portIds: Iterable<string>, event: HostEvent): void {
     let bytesOnly: HostEvent | null = null
     for (const portId of portIds) {
+      if (!this.takesEvent(portId, event)) continue
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
-      this.ports.get(portId)?.send({ type: 'event', event: sent })
+      const pacer = this.pacers.get(portId)
+      if (pacer) pacer.enqueue(sent)
+      else this.ports.get(portId)?.send({ type: 'event', event: sent })
     }
+  }
+
+  private takesEvent(portId: string, event: HostEvent): boolean {
+    return this.takes.get(portId)?.has(event.type) ?? true
   }
 
   private forgetLoad(portId: string): void {
@@ -312,10 +373,15 @@ export class PortHub {
     for (const [portId, channel] of [...this.ports]) {
       this.ports.delete(portId)
       this.devices.delete(portId)
+      this.windowIds.delete(portId)
+      this.pacers.get(portId)?.dispose()
+      this.pacers.delete(portId)
+      this.takes.delete(portId)
       this.forgetLoad(portId)
       channel.close()
       this.deps.closed(portId)
     }
+    this.windowPaces.clear()
   }
 
   private async receive(
@@ -337,6 +403,22 @@ export class PortHub {
     const reply = (response: FromPort<HostEvent>): FromPort<HostEvent> | null => {
       // The page may have gone while the request ran.
       if (!this.ports.has(portId)) return null
+      // 读取会话状态类响应发出前，先冲刷对应会话积压的节流补丁，确保客户端看到的 seq 顺序不被打破。
+      if (
+        response.type === 'response' &&
+        typeof method === 'string' &&
+        FLUSH_BEFORE_REPLY_METHODS.has(method)
+      ) {
+        const pacer = this.pacers.get(portId)
+        if (pacer?.hasPending) {
+          const sid =
+            typeof (message.params as { sessionId?: unknown } | null)?.sessionId === 'string'
+              ? (message.params as { sessionId: string }).sessionId
+              : null
+          if (sid) pacer.flushSession(sid)
+          else pacer.flushAll()
+        }
+      }
       const bytesOnly = response.type === 'response' && !this.readsImageRefs(portId)
       const sent = bytesOnly ? { ...response, result: withoutImageRefs(response.result) } : response
       channel.send(sent)

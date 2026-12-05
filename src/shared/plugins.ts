@@ -250,10 +250,13 @@ export interface PluginServer {
 export interface PluginSetting {
   key: string
   type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
+  /** English, or the one language written; `titles` holds every language when given by language. */
   title: string
+  titles?: PluginTexts
   description?: string
+  descriptions?: PluginTexts
   default?: string | boolean
-  options?: { value: string; title: string }[]
+  options?: { value: string; title: string; titles?: PluginTexts }[]
   /** A text, URL or secret the plugin cannot work without: while it is empty it needs setup. */
   required?: true
 }
@@ -388,6 +391,23 @@ export type PluginTexts = Record<string, string>
 export function pluginText(texts: PluginTexts, own: string, locale: string): string {
   const short = locale.split('-')[0] ?? locale
   return texts[locale] ?? texts[short] ?? texts.en ?? own
+}
+
+/** A setting's (or a select option's) title in the language shown. */
+export function settingTitle(
+  setting: Pick<PluginSetting, 'title' | 'titles'>,
+  locale: string,
+): string {
+  return setting.titles ? pluginText(setting.titles, setting.title, locale) : setting.title
+}
+
+/** A setting's description in the language shown; empty without one. */
+export function settingDescription(
+  setting: Pick<PluginSetting, 'description' | 'descriptions'>,
+  locale: string,
+): string {
+  const own = setting.description ?? ''
+  return setting.descriptions ? pluginText(setting.descriptions, own, locale) : own
 }
 
 /** What a package holds and would run, read without installing or running any of it. */

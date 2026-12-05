@@ -47,11 +47,13 @@ export function subscribePageVisibility(listener: (hidden: boolean) => void): ()
  * Mirrors `document.hidden` onto `<html data-page-hidden="">` so global CSS can pause infinite
  * decorative animations while the window is offscreen.
  */
-export function followPageVisibility(): () => void {
+export function followPageVisibility(onChange?: (hidden: boolean) => void): () => void {
   const sync = (hidden: boolean): void => {
-    if (typeof document === 'undefined' || !document.documentElement) return
-    if (hidden) document.documentElement.dataset.pageHidden = ''
-    else delete document.documentElement.dataset.pageHidden
+    if (typeof document !== 'undefined' && document.documentElement) {
+      if (hidden) document.documentElement.dataset.pageHidden = ''
+      else delete document.documentElement.dataset.pageHidden
+    }
+    onChange?.(hidden)
   }
   sync(isPageHidden())
   return subscribePageVisibility(sync)

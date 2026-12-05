@@ -588,6 +588,50 @@ describe('HostAdmin remote trust boundary', () => {
     expect(settings.get()).toEqual(before)
   })
 
+  it('exposes appearance.effortControl via settings.get/update/changed while rejecting client-only appearance keys', async () => {
+    const settings = await SettingsStore.load(dir)
+    const { admin, events } = createAdmin(settings)
+    settings.onChange((next) => admin.settingsChanged(next))
+
+    const initial = await admin.answer(CALLER_ID, 'settings.get', undefined)
+    expect('result' in initial && (initial.result as HostSettingsPart).appearance).toEqual({
+      effortControl: 'segments',
+    })
+
+    const updated = await admin.answer(CALLER_ID, 'settings.update', {
+      patch: { appearance: { effortControl: 'dial' } },
+    })
+    expect('result' in updated && (updated.result as HostSettingsPart).appearance).toEqual({
+      effortControl: 'dial',
+    })
+    expect(settings.get().appearance.effortControl).toBe('dial')
+    expect(events).toHaveLength(1)
+    expect(events[0]?.event).toMatchObject({
+      type: 'settings.changed',
+      settings: { appearance: { effortControl: 'dial' } },
+    })
+
+    // 桌面主机侧本地切回分段时，也会实时广播 settings.changed 给已连接的 Web 客户端
+    events.length = 0
+    settings.update({ appearance: { effortControl: 'segments' } })
+    expect(events).toHaveLength(1)
+    expect(events[0]?.event).toMatchObject({
+      type: 'settings.changed',
+      settings: { appearance: { effortControl: 'segments' } },
+    })
+
+    // 其余客户端专属 appearance 字段不允许经主机通道写入
+    for (const patch of [
+      { appearance: { theme: 'dark' } },
+      { appearance: { effortControl: 'dial', theme: 'dark' } },
+    ]) {
+      const rejected = await admin.answer(CALLER_ID, 'settings.update', { patch })
+      expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
+    }
+    expect(settings.get().appearance.effortControl).toBe('segments')
+    expect(settings.get().appearance.theme).toBe('system')
+  })
+
   it('keeps en and zh-CN main.json hostAdmin keys synchronized', () => {
     expect(Object.keys(zhMain.hostAdmin).sort()).toEqual(Object.keys(enMain.hostAdmin).sort())
   })

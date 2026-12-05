@@ -24,6 +24,8 @@ import {
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import type {
+  BotSshAccessEntry,
+  BotSshAccessOutcome,
   FromDevice,
   SshAccessEntry,
   SshAccessOutcome,
@@ -84,7 +86,8 @@ export const SSH_TOOLS: Tool[] = [
       'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
       'or "group:<name>"). Always displays an approval card to the user. If the user has not ' +
       'answered within ~45s, returns status "pending"; call again with the same arguments to ' +
-      'continue waiting without opening a second card.',
+      "continue waiting without opening a second card. In a Bot's session, asks the user to " +
+      'grant the Bot one server instead, for this session or for good.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -239,6 +242,13 @@ export type SshRolloutAnswer =
   | { decision: 'continue'; device?: FromDevice }
   | { decision: 'stop' | 'expired' | 'ended'; device?: FromDevice }
 
+export type BotSshAskDraft = Omit<
+  BotSshAccessEntry,
+  'kind' | 'id' | 'expiresAt' | 'outcome' | 'device' | 'after'
+>
+
+export type BotSshAnswer = BotSshAccessOutcome & { device?: FromDevice }
+
 export type SshAlertDraft = Omit<SshAlertEntry, 'kind' | 'id' | 'after'>
 
 export interface SshToolsDeps {
@@ -277,8 +287,25 @@ export interface SshToolsDeps {
    * For a Bot's session, the Bot's name and the SSH servers it is granted at the level this
    * session may use them; null for any other session.
    */
-  botGrants?(sessionId: string): { botName: string; servers: BotSshGrant[] } | null
+  botGrants?(sessionId: string): BotSshGrants | null
+  /** Shows a Bot's ask for one SSH server, waiting as long as the Bot's other grant cards. */
+  askBotAccess?(
+    sessionId: string,
+    draft: Omit<BotSshAskDraft, 'botId' | 'botName'>,
+  ): { entryId: string; answer: Promise<BotSshAnswer> } | null
+  /** Applies what the user allowed on a Bot's SSH ask: for this session, or added to its grants. */
+  grantBotAccess?(
+    sessionId: string,
+    grant: { serverId: string; level: SshAccessLevel; name: string; permanent: boolean },
+  ): Promise<void>
   waitMs?: number
+}
+
+export interface BotSshGrants {
+  botName: string
+  servers: BotSshGrant[]
+  /** Whether the session runs at read-write + commands or wider, so it may run commands. */
+  canExec: boolean
 }
 
 export interface BotSshGrant {
@@ -328,7 +355,16 @@ function deviceLabel(device?: FromDevice, fallbackHost = 'This computer'): strin
   return device?.name || fallbackHost
 }
 
-type BotSshContext = { botName: string; servers: BotSshGrant[] } | null
+type BotSshContext = BotSshGrants | null
+
+/**
+ * The vault as one session's tools see it: the `servers` it may name, and `routes`, every server,
+ * which the route to one of them may pass through as a jump host without being named itself.
+ */
+type SessionVault = SshVaultSnapshot & { routes: readonly ManagedSshServer[] }
+
+const BOT_ASK_HINT =
+  ' If it is a server the Bot has no grant for, call ssh_request_access to ask the user.'
 
 export class SshTools {
   readonly pool = new SshClientPool()
@@ -408,8 +444,8 @@ export class SshTools {
   }
 
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
-    let snap = this.deps.vault()
-    if (!snap.enabled) {
+    const vault = this.deps.vault()
+    if (!vault.enabled) {
       return failed('Managed SSH servers are currently disabled on this host.')
     }
     const args =
@@ -417,16 +453,14 @@ export class SshTools {
         ? (rawArgs as Record<string, unknown>)
         : {}
 
+    let snap: SessionVault = { ...vault, routes: vault.servers }
     const bot = this.deps.botGrants?.(caller.sessionId) ?? null
     if (bot) {
-      // A Bot sees only its granted servers, at its grant's level, with no lease card.
+      // A Bot asks for a server it has no grant for; otherwise it sees only its granted servers,
+      // at its grant's level, with no lease card. A jump host on the way to one stays a route.
+      if (name === SSH_REQUEST_ACCESS) return this.handleBotRequestAccess(args, caller, snap, bot)
       const granted = new Set(bot.servers.map((g) => g.serverId))
-      snap = { ...snap, servers: snap.servers.filter((s) => granted.has(s.id)) }
-      if (name === SSH_REQUEST_ACCESS) {
-        return failed(
-          "A Bot uses the SSH servers in its grants without a lease. Ask the user to add a server to the Bot's grants.",
-        )
-      }
+      snap = { ...snap, servers: vault.servers.filter((s) => granted.has(s.id)) }
     }
     switch (name) {
       case SSH_LIST_SERVERS:
@@ -445,7 +479,7 @@ export class SshTools {
   private handleList(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshContext,
   ): CallToolResult {
     const groupFilter = typeof args.group === 'string' ? args.group.trim().toLowerCase() : ''
@@ -488,10 +522,127 @@ export class SshTools {
     return reply(summary, { count: items.length, servers: items })
   }
 
+  /**
+   * A Bot's ask for one server it has no grant for, or to run commands where it may only read:
+   * Deny, Just this once, or Add to grants.
+   */
+  private async handleBotRequestAccess(
+    args: Record<string, unknown>,
+    caller: Caller,
+    snap: SessionVault,
+    bot: BotSshGrants,
+  ): Promise<CallToolResult> {
+    const selectors = Array.isArray(args.servers)
+      ? args.servers.filter((v): v is string => typeof v === 'string')
+      : []
+    const level: SshAccessLevel = args.level === 'exec' ? 'exec' : 'read'
+    const reason = typeof args.reason === 'string' ? args.reason.trim() : ''
+    if (selectors.length === 0) return failed('Name the server alias to ask for.')
+    if (!reason) return failed('A short reason is required when requesting SSH access.')
+
+    const { matched, missing } = resolveSshTargets(snap.servers, selectors)
+    if (missing.length > 0) {
+      return failed(`Unknown managed SSH targets: ${missing.join(', ')}.`)
+    }
+    const server = matched[0]
+    if (!server || matched.length > 1) {
+      return failed('A Bot asks for one server at a time; name a single server alias.')
+    }
+    if (!server.hostKey) {
+      this.deps.recordAlert(caller.sessionId, {
+        alertKind: 'unverified_host',
+        serverId: server.id,
+        alias: server.alias,
+        endpoint: formatEndpoint(server),
+      })
+      return failed(
+        `Cannot access the unverified server ${server.alias}. Ask the user to test the connection ` +
+          'and trust its host fingerprint in Settings › SSH Servers first.',
+        { unverified: [server.alias] },
+      )
+    }
+    if (level === 'exec' && !bot.canExec) {
+      return failed(
+        'This session runs below read-write + commands, so it cannot run commands on servers. ' +
+          'Ask for "read" instead, or hand the work to a session that may run commands.',
+      )
+    }
+    const current = bot.servers.find((g) => g.serverId === server.id)?.level ?? null
+    if (current === 'exec' || current === level) {
+      return reply(`${bot.botName} already has ${current} access to ${server.alias}.`, {
+        status: 'granted',
+        level: current,
+        servers: [server.alias],
+      })
+    }
+    const ask = this.deps.askBotAccess
+    const grant = this.deps.grantBotAccess
+    if (!ask || !grant) {
+      return failed("Ask the user to add this server to the Bot's grants in its settings.")
+    }
+
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    return this.runSegmentedJob(
+      `bot-access:${caller.sessionId}:${level}:${server.id}`,
+      async () => {
+        const asked = ask(caller.sessionId, {
+          serverId: server.id,
+          alias: server.alias,
+          endpoint: formatEndpoint(server),
+          production: server.tier === 'production',
+          current: current ?? 'none',
+          level,
+          reason,
+        })
+        if (!asked) return failed('This session cannot display an SSH authorization card.')
+        const answer = await asked.answer
+        if (answer.decision === 'allow_once' || answer.decision === 'allow_permanent') {
+          const permanent = answer.decision === 'allow_permanent'
+          try {
+            await grant(caller.sessionId, {
+              serverId: server.id,
+              level: answer.level,
+              name: server.alias,
+              permanent,
+            })
+          } catch (error) {
+            return failed(`Could not grant access to ${server.alias}: ${(error as Error).message}`)
+          }
+          this.deps.audit({
+            id: randomUUID(),
+            timestamp: Date.now(),
+            hostName: this.deps.hostName(),
+            sessionId: caller.sessionId,
+            agentName: sessionInfo.agentName,
+            action: 'grant',
+            servers: [server.alias],
+            tier: server.tier,
+            summary: `${answer.level === 'read' ? 'Read-only' : 'Read & Execute'} · ${permanent ? "added to the Bot's grants" : 'this session'}`,
+            approvedByDevice: deviceLabel(answer.device, this.deps.hostName()),
+            ok: true,
+          })
+          return reply(
+            `Granted ${answer.level} SSH access to ${server.alias}${permanent ? '' : ' for this session'}.`,
+            { status: 'granted', level: answer.level, servers: [server.alias], permanent },
+          )
+        }
+        const status = answer.decision === 'decline' ? 'denied' : answer.decision
+        return failed(
+          status === 'expired'
+            ? 'SSH access request timed out without a response.'
+            : status === 'ended'
+              ? 'SSH access request ended before approval.'
+              : 'User denied the SSH access request.',
+          { status },
+        )
+      },
+    )
+  }
+
   private async handleRequestAccess(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
   ): Promise<CallToolResult> {
     const selectors = Array.isArray(args.servers)
       ? args.servers.filter((v): v is string => typeof v === 'string')
@@ -551,7 +702,7 @@ export class SshTools {
       .join(',')}:${reason}`
     return this.runSegmentedJob(jobKey, async () => {
       const asked = this.deps.askAccess(caller.sessionId, {
-        targets: toEntryTargets(matched, snap.servers),
+        targets: toEntryTargets(matched, snap.routes),
         ...(groupLabels.length === 1 ? { groupLabel: groupLabels[0] } : {}),
         requestedLevel,
         reason,
@@ -625,7 +776,7 @@ export class SshTools {
   private async handleReadFile(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshContext,
   ): Promise<CallToolResult> {
     const alias = typeof args.server === 'string' ? args.server.trim() : ''
@@ -633,7 +784,7 @@ export class SshTools {
     if (!alias || !remotePath) return failed('Both "server" and "path" are required.')
 
     const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
-    if (!server) return failed(`Unknown managed SSH server "${alias}".`)
+    if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     if (sessionInfo.unattended) {
@@ -658,7 +809,7 @@ export class SshTools {
       const result = await this.pool.readFile({
         sessionId: caller.sessionId,
         server,
-        allServers: snap.servers,
+        allServers: snap.routes,
         credentials: snap.credentials,
         secrets: this.deps.secrets(),
         remotePath,
@@ -703,7 +854,7 @@ export class SshTools {
   private async handleExec(
     args: Record<string, unknown>,
     caller: Caller,
-    snap: SshVaultSnapshot,
+    snap: SessionVault,
     bot: BotSshContext,
   ): Promise<CallToolResult> {
     const selectors = Array.isArray(args.servers)
@@ -722,7 +873,7 @@ export class SshTools {
 
     const { matched, missing } = resolveSshTargets(snap.servers, selectors)
     if (missing.length > 0) {
-      return failed(`Unknown managed SSH targets: ${missing.join(', ')}.`)
+      return failed(`Unknown managed SSH targets: ${missing.join(', ')}.${bot ? BOT_ASK_HINT : ''}`)
     }
     if (matched.length === 0) return failed('No matching servers found.')
 
@@ -733,7 +884,10 @@ export class SshTools {
       )
       if (readOnly.length > 0) {
         return failed(
-          `This Bot may only read on ${readOnly.map((s) => s.alias).join(', ')}; running commands there needs an exec grant.`,
+          `This Bot may only read on ${readOnly.map((s) => s.alias).join(', ')}; running commands there needs an exec grant.` +
+            (bot.canExec
+              ? ' Call ssh_request_access with level "exec" to ask the user.'
+              : ' This session runs below read-write + commands, so it cannot run commands.'),
         )
       }
     }
@@ -778,7 +932,7 @@ export class SshTools {
     }
 
     const draft: SshExecAskDraft = {
-      targets: toEntryTargets(matched, snap.servers),
+      targets: toEntryTargets(matched, snap.routes),
       command,
       ...(cwd ? { cwd } : {}),
       hasProduction: policy.hasProduction,
@@ -946,7 +1100,7 @@ export class SshTools {
     servers: readonly ManagedSshServer[]
     priorNodes?: readonly SshExecNodeOutcome[]
     startedAt?: number
-    snap: SshVaultSnapshot
+    snap: SessionVault
     command: string
     cwd?: string
     timeoutSec: number
@@ -1079,7 +1233,7 @@ export class SshTools {
     sessionId: string
     agentName: string
     server: ManagedSshServer
-    snap: SshVaultSnapshot
+    snap: SessionVault
     command: string
     cwd?: string
     timeoutSec: number
@@ -1090,7 +1244,7 @@ export class SshTools {
       const out = await this.pool.exec({
         sessionId: options.sessionId,
         server: options.server,
-        allServers: options.snap.servers,
+        allServers: options.snap.routes,
         credentials: options.snap.credentials,
         secrets: this.deps.secrets(),
         command: options.command,

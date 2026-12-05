@@ -27,6 +27,12 @@ const otherHosts = new HostsClient({
       if (port) listener(port)
     })
   },
+  onEventPort: (listener) => {
+    ipcRenderer.on('host-events:port', (event) => {
+      const [port] = event.ports as unknown as ClientPort[]
+      if (port) listener(port)
+    })
+  },
 })
 
 const terminals = new PortClient<TerminalEvent>({
@@ -152,6 +158,7 @@ const api: KettuApi = {
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
+    setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     closeWindow: () => send('app:close-window'),
     onShortcut,
   },
@@ -316,6 +323,7 @@ const api: KettuApi = {
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
+    exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
   },
   debug: {
     get: () => invoke('debug:get'),

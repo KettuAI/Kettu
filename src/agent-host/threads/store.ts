@@ -3,7 +3,7 @@
 
 import type { Worker } from 'node:worker_threads'
 import type { OutlineTitle } from '@shared/agent-host'
-import type { SessionUsage } from '@shared/thread'
+import { isThreadEntry, stripLegacyBotContextFromEntry, type SessionUsage } from '@shared/thread'
 import type { ArtifactState } from '@shared/artifacts'
 import type { ArtifactCall, ArtifactCallName, ArtifactCalls } from '../artifacts/model'
 import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/runtime/calls'
@@ -16,6 +16,7 @@ import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
 import type {
   ImageMode,
+  PositionedEntry,
   StoredBlob,
   StoredEntry,
   StoredOutline,
@@ -26,6 +27,7 @@ import type {
 } from './model'
 import type { StoredOrigin } from './origins'
 import type {
+  EncodedThreadLoad,
   ThreadDbStatus,
   ThreadErrorCode,
   ThreadReply,
@@ -91,6 +93,42 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type Request = WithoutId<ThreadRequest>
+
+const utf8Decoder = new TextDecoder()
+
+/** 将 worker 通过 Transferable 零拷贝传回的大线程原始 JSON UTF-8 载荷在宿主侧单次解析并校验。 */
+function decodeThreadLoad(payload: EncodedThreadLoad, log: LogFn): StoredThread | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(utf8Decoder.decode(payload.entriesJson))
+  } catch {
+    log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
+    return null
+  }
+  if (!Array.isArray(parsed) || parsed.length !== payload.entryCount) {
+    log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
+    return null
+  }
+  const entries = parsed as PositionedEntry[]
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i] as Partial<PositionedEntry> | null | undefined
+    if (!item || typeof item.pos !== 'number' || !isThreadEntry(item.entry)) {
+      log(
+        'error',
+        `Thread database: Entry ${String(item?.pos ?? i)} of session ${payload.sessionId} does not parse`,
+      )
+      return null
+    }
+    const cleaned = stripLegacyBotContextFromEntry(item.entry)
+    if (cleaned !== item.entry) entries[i] = { pos: item.pos, entry: cleaned }
+  }
+  return {
+    head: payload.head,
+    session: payload.session,
+    entries,
+    setAside: payload.setAside,
+  }
+}
 
 /** A worker that stops more often than this within a minute is not started again. */
 const MAX_RESTARTS = 3
@@ -161,9 +199,14 @@ export class ThreadStore {
         case 'log':
           this.options.log(reply.level, `Thread database: ${reply.message}`)
           break
-        case 'result':
-          this.settle(slot, reply.id)?.resolve(reply.value)
+        case 'result': {
+          const value =
+            reply.encoding === 'thread-load'
+              ? decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log)
+              : reply.value
+          this.settle(slot, reply.id)?.resolve(value)
           break
+        }
         case 'error':
           this.settle(slot, reply.id)?.reject(
             new ThreadStoreError(reply.message, reply.code, reply.data, reply.text),
@@ -364,6 +407,7 @@ export class ThreadStore {
   }
 
   write(sessionId: string, change: ThreadWrite): Promise<void> {
+    // 写入失败后上层会话重试逻辑会重读 `change.blobs`，故 host -> worker 方向保留结构化安全拷贝，不 detach 其缓冲区。
     return this.sessionWrite({ op: 'write', sessionId, change }, [sessionId])
   }
 

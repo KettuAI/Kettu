@@ -2,6 +2,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { isSurfaceKind, kindOfKey, type SurfaceKind } from '@renderer/stores/surface-tabs'
 import { showTerminal, terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
 import {
@@ -45,7 +46,10 @@ export function reopenSidePanel(panel: string, projectPath: string): boolean {
   }
   const tabs = view.sideTabs[panel] ?? []
   const docs = (view.sideDocs[panel] ?? []).map(docKey)
-  const boardFloating = isBoardFloatingNow(view, panel)
+  const isBotMain = sessionId
+    ? useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+    : false
+  const boardFloating = !isBotMain && isBoardFloatingNow(view, panel)
   // Whether the row still has the tab; a kind of one has an empty id.
   const held = (key: string): boolean => {
     const kind = kindOfKey(key)

@@ -1,6 +1,6 @@
-// Unit tests for plugin-driven Bot channels: BotChannelManager shared pairing, @handle / /handle /
+// Unit tests for plugin-driven Bot channels on a shared app: shared pairing, @handle / /handle /
 // scope / default-Bot routing, 24h deduplication, plugin lifecycle, network.custom origin locking
-// and PluginWebSockets binary/text framing.
+// and PluginWebSockets binary/text framing. Per-Bot connections are in connections.test.ts.
 
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -51,7 +51,13 @@ function makeInstalledChannel(
       id: channelId,
       title: { en: `${channelId.toUpperCase()} Channel` },
       shortLabel: channelId.slice(0, 2).toUpperCase(),
-      capabilities: { direct: true, group: true, pairing: true, replyModes: ['summary', 'full'] },
+      capabilities: {
+        direct: true,
+        group: true,
+        pairing: true,
+        sharedApp: true,
+        replyModes: ['summary', 'full'],
+      },
       howToAsk: '@{{handle}} ...',
     },
     permissions: ['bots.bridge'],
@@ -66,7 +72,6 @@ describe('Plugin-driven BotChannelManager', () => {
   let bots: Bot[] = []
   let deliveredEvents: { pluginId: string; trigger: string; event: string; payload: unknown }[] = []
   let inboundMessages: ChannelInboundMessage[] = []
-  let newTopics: string[] = []
   let broadcasts: BotChannelView[][] = []
   let manager: BotChannelManager
 
@@ -92,20 +97,19 @@ describe('Plugin-driven BotChannelManager', () => {
     bots = [
       makeBot('bot-dev', 'dev', {
         channels: {
-          [tg.channelKey]: { enabled: true, replyMode: 'summary' },
+          [tg.channelKey]: { enabled: true, replyLength: 'summary' },
           [gh.channelKey]: { enabled: true, replyMode: 'review_first', scope: ['KettuAI/Kettu'] },
         },
       }),
       makeBot('bot-rev', 'reviewer', {
         channels: {
-          [tg.channelKey]: { enabled: true, replyMode: 'full' },
+          [tg.channelKey]: { enabled: true, replyLength: 'full' },
           [gh.channelKey]: { enabled: true, replyMode: 'auto' },
         },
       }),
     ]
     deliveredEvents = []
     inboundMessages = []
-    newTopics = []
     broadcasts = []
 
     const transport: BotChannelPluginTransport = {
@@ -122,15 +126,13 @@ describe('Plugin-driven BotChannelManager', () => {
       bots: () => bots,
       botById: (id) => bots.find((b) => b.id === id),
       plugins: transport,
+      credentials: { loaded: () => true, get: () => null, set: async () => {} },
       onAuthorizedMessage: async (msg) => {
         inboundMessages.push(msg)
         return { accepted: true, reply: 'Queued' }
       },
       onStatusCommand: (botId) => `status:${botId}`,
       onStopCommand: async (botId) => `stopped:${botId}`,
-      onNewTopicCommand: async (botId) => {
-        newTopics.push(botId)
-      },
       onChannelsChanged: (list) => broadcasts.push(list),
       log: () => {},
     })
@@ -163,7 +165,7 @@ describe('Plugin-driven BotChannelManager', () => {
     ).toBe(true)
   })
 
-  it("starts a new topic on /new only from a paired owner's direct chat", async () => {
+  it('answers the retired /new with how to start over, without routing it', async () => {
     const key = botChannelKey('p111111111111', 'telegram')
     await manager.configureChannel(key, { enabled: true, defaultBotId: 'bot-dev' })
     const pair = manager.startPairing(key)
@@ -174,31 +176,16 @@ describe('Plugin-driven BotChannelManager', () => {
       isDirect: true,
       text: `/pair ${pair.code}`,
     })
-
-    const group = await manager.handlePluginInbound('p111111111111', {
-      ...base,
-      dedupId: 'n-2',
-      isDirect: false,
-      text: '/new',
-    })
-    expect(group.accepted).toBe(false)
-    expect(newTopics).toEqual([])
-
+    deliveredEvents = []
     const direct = await manager.handlePluginInbound('p111111111111', {
       ...base,
       dedupId: 'n-3',
       isDirect: true,
       text: '/new',
     })
-    expect(direct).toEqual({ accepted: true, action: 'command', botId: 'bot-dev' })
-    const addressed = await manager.handlePluginInbound('p111111111111', {
-      ...base,
-      dedupId: 'n-4',
-      isDirect: true,
-      text: '@reviewer /new',
-    })
-    expect(addressed).toMatchObject({ accepted: true, botId: 'bot-rev' })
-    expect(newTopics).toEqual(['bot-dev', 'bot-rev'])
+    expect(direct).toEqual({ accepted: false, action: 'command', botId: 'bot-dev' })
+    const reply = deliveredEvents.find((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.reply)
+    expect((reply?.payload as { payload: { body: string } }).payload.body).toMatch(/archive/i)
     expect(inboundMessages).toEqual([])
   })
 
@@ -231,6 +218,7 @@ describe('Plugin-driven BotChannelManager', () => {
       text: `/pair ${pair.code}`,
     })
     expect(paired).toEqual({ accepted: true, action: 'paired' })
+    expect(manager.listChannels().find((c) => c.channelKey === key)?.mode).toBe('shared')
 
     // Explicit @reviewer routes to reviewer with prefix stripped.
     const toReviewer = await manager.handlePluginInbound('p111111111111', {

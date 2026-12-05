@@ -7,7 +7,15 @@ import type { Locale } from '@shared/locale'
 import { PLUGIN_API_VERSIONS } from '@shared/plugins'
 import type { PluginApiCall } from './call'
 import { relayCall, type PluginChannels } from './channels'
-import { httpsTransport, networkFetch, type HttpTransport } from './network'
+import type { PluginFiles } from './files'
+import {
+  createBinaryHttpsTransport,
+  httpsTransport,
+  networkDownload,
+  networkFetch,
+  type BinaryHttpTransport,
+  type HttpTransport,
+} from './network'
 import { ownCalls, type PluginOwnDeps } from './own-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { wsCalls, type PluginWebSockets } from './ws'
@@ -36,6 +44,8 @@ export interface PluginBotBridgeDeps {
   list(pluginId: string, rawOptions: unknown): unknown
   inbound(pluginId: string, rawMessage: unknown): Promise<unknown>
   channelStatus(pluginId: string, rawOptions: unknown): unknown
+  /** A connection's credentials, for the plugin whose channel the connection is on. */
+  credentials(pluginId: string, rawOptions: unknown): unknown
 }
 
 export interface PluginConnectorDeps {
@@ -58,6 +68,10 @@ export interface PluginApiDeps {
   transport?: HttpTransport
   customOrigins?: (pluginId: string) => readonly string[]
   customTransport?: HttpTransport
+  /** Where `network.download` keeps what it fetched, until `bots.inbound` takes it. */
+  files?: PluginFiles
+  binaryTransport?: BinaryHttpTransport
+  customBinaryTransport?: BinaryHttpTransport
   ws?: PluginWebSockets
   bots?: PluginBotBridgeDeps
   connector?: PluginConnectorDeps
@@ -77,7 +91,8 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     'bots.inbound': {
       permission: 'bots.bridge',
       run: deps.bots
-        ? ({ pluginId }, [message]) => deps.bots!.inbound(pluginId, message)
+        ? ({ pluginId }, [message]) =>
+            deps.bots!.inbound(pluginId, deps.files?.claimFiles(pluginId, message) ?? message)
         : unavailable('bots.inbound'),
     },
     'bots.channelStatus': {
@@ -85,6 +100,12 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       run: deps.bots
         ? ({ pluginId }, [options]) => deps.bots!.channelStatus(pluginId, options)
         : unavailable('bots.channelStatus'),
+    },
+    'bots.credentials': {
+      permission: 'bots.bridge',
+      run: deps.bots
+        ? ({ pluginId }, [options]) => deps.bots!.credentials(pluginId, options)
+        : unavailable('bots.credentials'),
     },
   }
   const connectorCalls: Record<string, PluginApiCall> = {
@@ -111,6 +132,13 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       customOrigins: deps.customOrigins,
       customTransport: deps.customTransport,
     }),
+    'network.download': deps.files
+      ? networkDownload(deps.binaryTransport ?? createBinaryHttpsTransport(), {
+          files: deps.files,
+          customOrigins: deps.customOrigins,
+          customTransport: deps.customBinaryTransport,
+        })
+      : { permission: 'network', run: unavailable('network.download') },
     ...socketCalls,
     ...ownCalls(deps.own),
     'requests.answer': relayCall(deps.channels),

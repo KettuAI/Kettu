@@ -75,7 +75,7 @@ import type {
 import type { ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
-import { isTrayTarget } from '@shared/tray'
+import { isTraySwitch, isTraySwitchAction, isTrayTarget } from '@shared/tray'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -111,6 +111,7 @@ import type { HostPairingListener, RemoteHost } from './remote-host'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
+import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
@@ -135,6 +136,7 @@ import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
+import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
 import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
@@ -175,6 +177,7 @@ export interface IpcDeps {
   quit: QuitFlow
   reports: Reports
   island: Pick<IslandBridge, 'state' | 'retry'>
+  onPageVisibility?: (windowId: number, hidden: boolean) => void
 }
 
 interface Caller {
@@ -217,11 +220,15 @@ const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
   'remote:status',
+  'island:status',
   'agent-host:connect',
+  'agent-host:restart',
   'tray:open',
   'tray:quit',
   'tray:hide',
   'tray:resize',
+  'tray:switch',
+  'tray:limits-due',
   'tray:host-agents',
 ])
 
@@ -634,6 +641,7 @@ export function registerIpcHandlers({
   quit,
   reports,
   island,
+  onPageVisibility,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
@@ -775,6 +783,8 @@ export function registerIpcHandlers({
   handle('dialog:export-usage', 3, ({ window }, name, format, content) =>
     exportUsageFile(window, name, format, content),
   )
+
+  handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
 
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')
@@ -1409,7 +1419,10 @@ export function registerIpcHandlers({
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
-  on('host-sessions:connect', (event) => hostSessions.connect(event.sender))
+  on('host-sessions:connect', (event) => {
+    hostSessions.connect(event.sender)
+    remoteHost.connectWindowEvents(event.sender)
+  })
 
   on('app:confirm-quit-unhandled', (event, id) => {
     if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
@@ -1419,6 +1432,12 @@ export function registerIpcHandlers({
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved" with malformed files')
+  })
+
+  on('app:page-visibility', (event, hidden) => {
+    if (typeof hidden !== 'boolean') return
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) onPageVisibility?.(window.id, hidden)
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
@@ -1468,6 +1487,23 @@ export function registerTrayIpc(panel: TrayPanel, hostAgents: TrayHostAgentsFeed
   })
   on('tray:resize', (event, height) => {
     if (panel.owns(event.sender)) panel.resize(height)
+  })
+  handle('tray:switch', 2, ({ event }, which, action) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:switch" call from untrusted sender')
+    }
+    if (!isTraySwitch(which) || !isTraySwitchAction(action)) {
+      throw new Error('"tray:switch" takes a switch and an action')
+    }
+    return panel.switchTile(which, action)
+  })
+  handle('tray:limits-due', 1, ({ event }, keys) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:limits-due" call from untrusted sender')
+    }
+    const parsed = limitKeys(keys)
+    if (!parsed) throw new Error('"tray:limits-due" takes a list of account keys')
+    return panel.limitsDue(parsed)
   })
   handle('tray:host-agents', 0, ({ event }) => {
     if (!panel.owns(event.sender)) {

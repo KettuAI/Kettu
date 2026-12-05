@@ -225,13 +225,13 @@ export function grantLevelForTarget(
       level = maxLevel(level, grant.level)
     }
   }
-  if (target.source === 'project') {
-    for (const once of temporary) {
-      if (once.hostId !== target.hostId) continue
-      if (once.projectMode === 'all_projects' || once.projectPaths.some(same)) {
-        level = maxLevel(level, once.level ?? 'read')
-      }
-    }
+  for (const once of temporary) {
+    if (once.hostId !== target.hostId) continue
+    const covers =
+      target.source === 'project'
+        ? once.projectMode === 'all_projects' || once.projectPaths.some(same)
+        : (once.folderPaths ?? []).some(same)
+    if (covers) level = maxLevel(level, once.level ?? 'read')
   }
   return level
 }

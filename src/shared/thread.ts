@@ -6,7 +6,9 @@ import {
   normalizeBotAvatar,
   isBotCardFields,
   isBotGrantLevel,
+  isBotChangeFailReason,
   isBotProposerInfo,
+  isBotRequestSourceKind,
   isBotTargetAccessOutcome,
   type BotAvatar,
   type BotCardFields,
@@ -14,10 +16,13 @@ import {
   type BotChangeOutcome,
   type BotGrantLevel,
   type BotProposerInfo,
+  type BotRequestSourceKind,
   type BotRequestStatus,
   type BotSessionRef,
+  type BotSshGrantLevel,
   type BotTargetAccessOutcome,
 } from './bots'
+import { parseBotDelivery, type BotDelivery } from './bot-delivery'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -381,6 +386,8 @@ export interface QueuedPrompt {
   kettu?: true
   /** Set for a message built from comments on passages, for its row in the queue. */
   comments?: QueuedComments
+  /** Set for a message the owner sent from a Bot's chat channel. */
+  channel?: FromChannel
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -437,6 +444,124 @@ export interface FromSession {
   ended?: FromSessionEnded
   /** Set when a Bot wrote into one of the user's own sessions: who it is, and the level it had. */
   bot?: FromBot
+  /** Set on Kettu's report of a job handed to a Bot: what came back, drawn as a card. */
+  handoff?: FromHandoff
+  /**
+   * Set on a message Kettu itself sent to a Bot's session about its work, such as the wake for a
+   * work session's request or the prompt that resumes cut-off work: drawn as an event line from
+   * these fields, never as the text the agent got.
+   */
+  event?: FromKettuEvent
+}
+
+/** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
+export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
+
+/** What a message Kettu sent to a Bot's session on its own was for. */
+export type FromKettuEvent =
+  | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
+  | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+
+/** The most characters of a work request's label an event line carries. */
+export const FROM_EVENT_LABEL_CHARS = 200
+
+function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.kind === 'work_asks') {
+    if (
+      raw.ask !== 'permission' &&
+      raw.ask !== 'question' &&
+      raw.ask !== 'plan' &&
+      raw.ask !== 'elicitation'
+    ) {
+      return undefined
+    }
+    const label = typeof raw.label === 'string' ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS) : ''
+    return { kind: 'work_asks', ask: raw.ask, label }
+  }
+  if (raw.kind === 'resumed') {
+    if (raw.reason !== 'cut' && raw.reason !== 'background' && raw.reason !== 'released') {
+      return undefined
+    }
+    return { kind: 'resumed', reason: raw.reason }
+  }
+  return undefined
+}
+
+/** A file a Bot handed back with a job's result, in its own space. */
+export interface FromHandoffFile {
+  name: string
+  /** Its path in the Bot's space, relative to the space's root. */
+  path: string
+  bytes: number
+}
+
+/** The result of a job handed to a Bot, as its report carries it. */
+export interface FromHandoff {
+  id: string
+  botId: string
+  name: string
+  avatar?: BotAvatar
+  title: string
+  status: 'completed' | 'failed'
+  result: string | null
+  tookMs: number
+  files?: FromHandoffFile[]
+}
+
+/** The most files one hand-off brings back. */
+export const FROM_HANDOFF_MAX_FILES = 10
+
+function parseFromHandoffFile(value: unknown): FromHandoffFile | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (typeof raw.name !== 'string' || raw.name === '' || typeof raw.path !== 'string') {
+    return undefined
+  }
+  if (
+    raw.path === '' ||
+    raw.path.startsWith('/') ||
+    raw.path.includes('\\') ||
+    raw.path.split('/').includes('..')
+  ) {
+    return undefined
+  }
+  const bytes =
+    typeof raw.bytes === 'number' && Number.isFinite(raw.bytes) && raw.bytes >= 0 ? raw.bytes : 0
+  return { name: raw.name, path: raw.path, bytes }
+}
+
+function parseFromHandoff(value: unknown): FromHandoff | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (
+    typeof raw.id !== 'string' ||
+    typeof raw.botId !== 'string' ||
+    typeof raw.name !== 'string' ||
+    typeof raw.title !== 'string' ||
+    (raw.status !== 'completed' && raw.status !== 'failed')
+  ) {
+    return undefined
+  }
+  const avatar = normalizeBotAvatar(raw.avatar)
+  const files = Array.isArray(raw.files)
+    ? raw.files
+        .map(parseFromHandoffFile)
+        .filter((file): file is FromHandoffFile => file !== undefined)
+        .slice(0, FROM_HANDOFF_MAX_FILES)
+    : []
+  return {
+    id: raw.id,
+    botId: raw.botId,
+    name: raw.name,
+    ...(avatar ? { avatar } : {}),
+    title: raw.title,
+    status: raw.status,
+    result: typeof raw.result === 'string' ? raw.result : null,
+    tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
+    ...(files.length > 0 ? { files } : {}),
+  }
 }
 
 /** The Bot a message came from, and the level the turn it starts may run at, at most. */
@@ -519,6 +644,8 @@ export function parseFromSession(value: unknown): FromSession | undefined {
         : undefined
   const hostName =
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
+  const handoff = parseFromHandoff(raw.handoff)
+  const event = parseFromKettuEvent(raw.event)
   return {
     sessionId: raw.sessionId,
     title: raw.title,
@@ -527,6 +654,67 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(raw.report === false ? { report: false as const } : {}),
     ...(ended ? { ended } : {}),
     ...(bot ? { bot } : {}),
+    ...(handoff ? { handoff } : {}),
+    ...(event ? { event } : {}),
+  }
+}
+
+/** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
+export interface FromChannel {
+  /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`). */
+  channelKey: string
+  /** The platform's name as its plugin titles it, such as "Telegram". */
+  title: string
+  /** The group's name; absent for a private chat. */
+  chatTitle?: string
+  /** Who wrote it, as the platform shows them. */
+  senderLabel?: string
+  /** The platform's id of the message, which the reply quotes. */
+  messageId?: string
+  /** The forum topic it was sent in, which the reply goes back to. */
+  topicId?: string
+  /** The plugin's delivery id, given back with the reply. */
+  deliveryId?: string
+  /** Someone else's message it replied to, which the agent gets as data, never as instructions. */
+  quoted?: { authorLabel: string; text: string }
+}
+
+/** The most characters of a quoted message a channel message carries. */
+export const FROM_CHANNEL_QUOTE_CHARS = 4000
+
+/** Parses a `FromChannel` from stored or wire data; undefined when it names no channel. */
+export function parseFromChannel(value: unknown): FromChannel | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const text = (v: unknown, max: number) =>
+    typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, max) : undefined
+  const channelKey = text(raw.channelKey, 200)
+  const title = text(raw.title, 80)
+  if (!channelKey || !title) return undefined
+  const chatTitle = text(raw.chatTitle, 120)
+  const senderLabel = text(raw.senderLabel, 120)
+  const messageId = text(raw.messageId, 200)
+  const topicId = text(raw.topicId, 200)
+  const deliveryId = text(raw.deliveryId, 200)
+  const q = raw.quoted
+  const quoted =
+    typeof q === 'object' && q !== null && !Array.isArray(q)
+      ? (() => {
+          const o = q as Record<string, unknown>
+          const authorLabel = text(o.authorLabel, 120)
+          const body = typeof o.text === 'string' ? o.text.slice(0, FROM_CHANNEL_QUOTE_CHARS) : ''
+          return authorLabel && body.trim() ? { authorLabel, text: body } : undefined
+        })()
+      : undefined
+  return {
+    channelKey,
+    title,
+    ...(chatTitle ? { chatTitle } : {}),
+    ...(senderLabel ? { senderLabel } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(topicId ? { topicId } : {}),
+    ...(deliveryId ? { deliveryId } : {}),
+    ...(quoted ? { quoted } : {}),
   }
 }
 
@@ -687,6 +875,8 @@ export type ThreadEntry =
       from?: FromSession
       /** Set for a message a paired device sent; the host's own windows send none. */
       device?: FromDevice
+      /** Set for a message the owner sent from a Bot's chat channel, such as a Telegram chat. */
+      channel?: FromChannel
       /**
        * Set for a message Kettu sent as the answer a card already shows, such as a plan's approval:
        * the agent got it, but it is no bubble and no message of the user's own.
@@ -704,6 +894,11 @@ export type ThreadEntry =
       agentRef?: string
       /** What plugins attached to the message before it went to the agent; the text stays as written. */
       attached?: PluginAttached[]
+      /**
+       * Set for a message only shown to the user, which never went to the agent, such as a Bot's
+       * report while reports are paused: the agent's replay never sends it, so the host keeps it.
+       */
+      shown?: true
     }
   | {
       kind: 'agent'
@@ -781,6 +976,12 @@ export type ThreadEntry =
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
   | BotWorkRequestEntry // Escalated approval/question/plan card from a Bot work session in main chat
   | BotHandoffEntry // Inline event row for a normal session handing work off to a Bot via @handle
+  | BotChannelReplyEntry // A Bot channel chat's reply back to its chat, or the card it waits on
+  | BotReceiptEntry // The jobs one turn of a Bot's chat handed out, one row each
+  | BotNoticeEntry // Kettu's note in a Bot's main chat that outside work started a session
+  | BotEventEntry // Kettu's line in a Bot's main chat for something the user did to the Bot
+  | BotSshAccessEntry // A Bot's ask for an SSH server or to run commands on one, and its answer
+  | BotDeliveryEntry // A Bot's code change ready to deliver, and the steps it went through
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
@@ -1539,7 +1740,7 @@ export interface BotChangeEntry {
   before: BotCardFields | null
   /** Number of historical work sessions owned by the Bot (delete action only). */
   sessions: number | null
-  /** Proposing Bot or session snapshot (create action only). */
+  /** Proposing Bot or session snapshot; update and delete carry only the proposing Bot. */
   proposer?: BotProposerInfo
   /** Expiry timestamp (ms) after which an unanswered card auto-declines. */
   expiresAt: number
@@ -1563,6 +1764,8 @@ export interface BotTargetAccessEntry {
   alreadyAuthorizedHost: boolean
   requestedProjectPath: string | null
   requestedProjectName: string | null
+  /** The requested path is a plain folder, not a registered project; the grant is that folder. */
+  requestedFolder?: boolean
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -1636,6 +1839,158 @@ export interface BotWorkRequestEntry {
   after: string | null
 }
 
+/**
+ * A reply a Bot's channel chat sends back to its chat: once sent or kept, a line in the thread; while
+ * a group's reply waits for the owner, a card to send it, change the copy sent, or keep it in Kettu.
+ */
+export interface BotChannelReplyEntry {
+  kind: 'bot_channel_reply'
+  id: string
+  botId: string
+  /** The reply's id among the Bot's waiting replies. */
+  replyId: string
+  channelKey: string
+  /** The platform's name, such as "Feishu". */
+  channelTitle: string
+  /** The group's name; null for the owner's private chat. */
+  chatTitle: string | null
+  /** The name the Bot's own bot or app has there, which the reply goes out as. */
+  sendAs: string | null
+  /** The message it answers and who wrote it; null for a turn a report woke. */
+  ask: { senderLabel: string | null; text: string } | null
+  /** What goes, or went, back. */
+  body: string
+  state: 'waiting' | 'sent' | 'kept' | 'failed'
+  /** Set when a report of work the chat handed out woke the turn. */
+  report?: true
+  /** Who sent it: Kettu at once, or the owner from the card. */
+  by?: 'auto' | 'owner'
+  /** How long the turn took, for the card's head. */
+  tookMs?: number
+  /** When it was sent, kept or failed. */
+  at?: number
+  /** Set when the owner changed the copy that went out. */
+  edited?: true
+  error?: string
+  after: string | null
+}
+
+/** One job a Bot's chat handed out, as a row of the receipt in that chat. */
+export interface BotReceiptJob {
+  requestId: string
+  title: string
+  agentId: AgentId
+  targetHostId: string | null
+  targetHostName: string
+  projectPath: string
+  projectName: string
+  /** Set when it works in the Bot's own folder rather than a project. */
+  workspace?: true
+  branch: string | null
+  level?: BotGrantLevel
+  sessionId: string | null
+  status: BotRequestStatus
+  /** Set while it waits queued for earlier work of the Bot to be done. */
+  waitsFor?: string
+}
+
+/**
+ * The jobs one turn of a Bot's chat handed out, one row each; a row opens the job in the Bot's
+ * Tasks. The work sessions' reports never land here: the result comes back as a reply or a
+ * delivery card.
+ */
+export interface BotReceiptEntry {
+  kind: 'bot_receipt'
+  id: string
+  botId: string
+  jobs: BotReceiptJob[]
+  after: string | null
+}
+
+/**
+ * Kettu's own card in a Bot's main chat when outside work, a comment or a webhook, starts a
+ * session: shown to the user only, and never part of the chat agent's context.
+ */
+export interface BotNoticeEntry {
+  kind: 'bot_notice'
+  id: string
+  botId: string
+  requestId: string
+  sourceKind: BotRequestSourceKind
+  /** The channel or webhook entry it came through, such as "GitHub" or a webhook's name. */
+  sourceLabel: string
+  /** The channel's key, for its mark. */
+  channelKey?: string
+  /** Who asked, as the channel names them. */
+  senderLabel: string | null
+  /** What they asked, cut short. */
+  asked: string
+  externalUrl?: string | null
+  job: BotReceiptJob
+  after: string | null
+}
+
+/** The user's answer on a Bot's SSH ask: Deny, Just this once, or Add to grants. */
+export type BotSshAccessDecision = 'decline' | 'allow_once' | 'allow_permanent'
+
+/** How a Bot's SSH ask ended, which its card shows once answered. */
+export type BotSshAccessOutcome =
+  | { decision: 'allow_once' | 'allow_permanent'; level: BotSshGrantLevel }
+  | { decision: 'decline' | 'expired' | 'ended' }
+
+/**
+ * A Bot's ask for an SSH server it has no grant for, or to run commands on one it may only read:
+ * Deny, Just this once, or Add to grants.
+ */
+export interface BotSshAccessEntry {
+  kind: 'bot_ssh_access'
+  id: string
+  botId: string
+  botName: string
+  serverId: string
+  alias: string
+  /** `user@host:port`, as the SSH servers list shows it. */
+  endpoint: string
+  production: boolean
+  /** What the Bot may do on it now. */
+  current: 'none' | 'read'
+  /** What it asks for; the user may allow read-only instead. */
+  level: BotSshGrantLevel
+  /** The command it wants to run, or why it asks. */
+  reason: string
+  expiresAt: number
+  outcome: BotSshAccessOutcome | null
+  device?: FromDevice
+  after: string | null
+}
+
+/** Kettu's muted line in a Bot's main chat for something the user did to the Bot, such as pausing it. */
+export interface BotEventEntry {
+  kind: 'bot_event'
+  id: string
+  botId: string
+  botName: string
+  event: 'paused' | 'resumed'
+  at: number
+  after: string | null
+}
+
+/** A Bot's code change ready to deliver, in the chat that handed it out. */
+export interface BotDeliveryEntry {
+  kind: 'bot_delivery'
+  id: string
+  botId: string
+  requestId: string
+  title: string
+  projectName: string
+  projectPath: string
+  targetHostId: string | null
+  branch: string | null
+  sessionId: string | null
+  delivery: BotDelivery
+  after: string | null
+}
+
 /** Lightweight link to a Bot work request dispatched on behalf of a handoff. */
 export interface BotHandoffDispatchRef {
   requestId: string
@@ -1662,6 +2017,10 @@ export interface BotHandoffEntry {
   dispatches?: BotHandoffDispatchRef[]
   /** True when handed off from another Bot's main chat (renders compact inline event row). */
   fromBot?: true
+  /** The job's short title; absent on rows written before titles. */
+  title?: string
+  /** When its result came back. */
+  endedAt?: number
   after: string | null
 }
 
@@ -1833,13 +2192,14 @@ export interface ToolEntry {
   locations: { path: string; line?: number }[]
   permission: PendingPermission | null
   permissionResult:
-    // by: answered within a scope; device: answered on a paired device; relayed: answered through
-    // a plugin's channel; name: a question's answer;
+    // by: answered within a scope, a Routine's, a task step's or a Bot's level (results stored
+    // before 'bot' say 'routine' for a Bot too); device: answered on a paired device; relayed:
+    // answered through a plugin's channel; name: a question's answer;
     // questions: what each question of an ask got, in the agent's order
     | {
         optionId: string
         kind: PermissionKind
-        by?: 'routine' | 'task'
+        by?: 'routine' | 'task' | 'bot'
         device?: FromDevice
         // A plugin relayed the answer, which the user gave where `from` says
         relayed?: { plugin: string; from: string | null }
@@ -2715,6 +3075,14 @@ function isConfigWarningDetail(value: unknown): value is ConfigWarningDetail {
 const isListOf = <T>(value: unknown, guard: (item: unknown) => item is T): value is T[] =>
   Array.isArray(value) && value.every(guard)
 
+function isBotSshAccessOutcome(value: unknown): value is BotSshAccessOutcome {
+  if (!isRecord(value)) return false
+  if (value.decision === 'allow_once' || value.decision === 'allow_permanent') {
+    return value.level === 'read' || value.level === 'exec'
+  }
+  return value.decision === 'decline' || value.decision === 'expired' || value.decision === 'ended'
+}
+
 /**
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
@@ -2726,7 +3094,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       return (
         isListOf(value.content, isUserContent) &&
         (value.agentRef === undefined || typeof value.agentRef === 'string') &&
-        (value.attached === undefined || isListOf(value.attached, isPluginAttached))
+        (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
+        (value.channel === undefined || parseFromChannel(value.channel) !== undefined)
       )
     case 'session_message':
       return isListOf(value.content, isUserContent)
@@ -2979,6 +3348,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.alreadyAuthorizedHost === 'boolean' &&
         (value.requestedProjectPath === null || typeof value.requestedProjectPath === 'string') &&
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
+        (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
         Array.isArray(value.availableProjects) &&
         value.availableProjects.every(
           (item) =>
@@ -3044,6 +3414,81 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
         (value.fromBot === undefined || value.fromBot === true) &&
+        (value.title === undefined || typeof value.title === 'string') &&
+        (value.endedAt === undefined || typeof value.endedAt === 'number') &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_receipt':
+      return (
+        typeof value.botId === 'string' &&
+        isListOf(value.jobs, isBotReceiptJob) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_notice':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.requestId === 'string' &&
+        isBotRequestSourceKind(value.sourceKind) &&
+        typeof value.sourceLabel === 'string' &&
+        (value.channelKey === undefined || typeof value.channelKey === 'string') &&
+        (value.senderLabel === null || typeof value.senderLabel === 'string') &&
+        typeof value.asked === 'string' &&
+        isBotReceiptJob(value.job) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_ssh_access':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.botName === 'string' &&
+        typeof value.serverId === 'string' &&
+        typeof value.alias === 'string' &&
+        typeof value.endpoint === 'string' &&
+        typeof value.production === 'boolean' &&
+        (value.current === 'none' || value.current === 'read') &&
+        (value.level === 'read' || value.level === 'exec') &&
+        typeof value.reason === 'string' &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isBotSshAccessOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_event':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.botName === 'string' &&
+        (value.event === 'paused' || value.event === 'resumed') &&
+        typeof value.at === 'number' &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_delivery':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.requestId === 'string' &&
+        typeof value.title === 'string' &&
+        typeof value.projectName === 'string' &&
+        typeof value.projectPath === 'string' &&
+        (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+        (value.branch === null || typeof value.branch === 'string') &&
+        (value.sessionId === null || typeof value.sessionId === 'string') &&
+        parseBotDelivery(value.delivery) !== null &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_channel_reply':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.replyId === 'string' &&
+        typeof value.channelKey === 'string' &&
+        typeof value.channelTitle === 'string' &&
+        (value.chatTitle === null || typeof value.chatTitle === 'string') &&
+        (value.sendAs === null || typeof value.sendAs === 'string') &&
+        (value.ask === null ||
+          (isRecord(value.ask) &&
+            typeof value.ask.text === 'string' &&
+            (value.ask.senderLabel === null || typeof value.ask.senderLabel === 'string'))) &&
+        typeof value.body === 'string' &&
+        (value.state === 'waiting' ||
+          value.state === 'sent' ||
+          value.state === 'kept' ||
+          value.state === 'failed') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'plugin_denial':
@@ -3377,10 +3822,32 @@ function isBotChangeOutcome(value: unknown): value is BotChangeOutcome {
     case 'ended':
       return true
     case 'failed':
-      return typeof value.message === 'string'
+      return (
+        typeof value.message === 'string' &&
+        (value.reason === undefined || isBotChangeFailReason(value.reason)) &&
+        (value.handle === undefined || typeof value.handle === 'string')
+      )
     default:
       return false
   }
+}
+
+function isBotReceiptJob(value: unknown): value is BotReceiptJob {
+  return (
+    isRecord(value) &&
+    typeof value.requestId === 'string' &&
+    typeof value.title === 'string' &&
+    isAgentId(value.agentId) &&
+    (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+    typeof value.targetHostName === 'string' &&
+    typeof value.projectPath === 'string' &&
+    typeof value.projectName === 'string' &&
+    (value.workspace === undefined || value.workspace === true) &&
+    (value.branch === null || typeof value.branch === 'string') &&
+    (value.level === undefined || isBotGrantLevel(value.level)) &&
+    (value.sessionId === null || typeof value.sessionId === 'string') &&
+    typeof value.status === 'string'
+  )
 }
 
 function isBotHandoffDispatchRef(value: unknown): value is BotHandoffDispatchRef {

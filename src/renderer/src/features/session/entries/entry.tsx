@@ -22,9 +22,15 @@ import { RoutineChangeEntry } from './routine-change-entry'
 import { McpChangeEntry } from './mcp-change-entry'
 import { BotChangeEntry } from './bot-change-entry'
 import { BotTargetAccessEntry } from './bot-target-access-entry'
+import { BotSshAccessEntry } from './bot-ssh-access-entry'
+import { BotEventEntry } from './bot-event-entry'
 import { BotDispatchEntry } from './bot-dispatch-entry'
+import { BotReceiptEntry } from './bot-receipt-entry'
+import { BotNoticeEntry } from './bot-notice-entry'
+import { BotDeliveryEntry } from './bot-delivery-entry'
 import { BotHandoffEntry } from './bot-handoff-entry'
 import { BotWorkRequestEntry } from './bot-work-request-entry'
+import { BotChannelReplyEntry } from './bot-channel-reply-entry'
 import { SettingsChangeEntry } from './settings-change-entry'
 import { MemoryEntry } from './memory-entry'
 import { ComputerAppEntry } from './computer-app-entry'
@@ -119,12 +125,24 @@ export const Entry = memo(function Entry({
       return <BotChangeEntry {...props} agentName={agentName} />
     case 'bot_target_access':
       return <BotTargetAccessEntry {...props} />
+    case 'bot_ssh_access':
+      return <BotSshAccessEntry {...props} />
+    case 'bot_event':
+      return <BotEventEntry {...props} />
     case 'bot_dispatch':
       return <BotDispatchEntry {...props} />
+    case 'bot_receipt':
+      return <BotReceiptEntry {...props} />
+    case 'bot_notice':
+      return <BotNoticeEntry {...props} />
+    case 'bot_delivery':
+      return <BotDeliveryEntry {...props} />
     case 'bot_handoff':
       return <BotHandoffEntry {...props} />
     case 'bot_work_request':
       return <BotWorkRequestEntry {...props} />
+    case 'bot_channel_reply':
+      return <BotChannelReplyEntry {...props} />
     case 'control_ask':
       return <ControlAskEntry {...props} agentName={agentName} />
     case 'control_note':

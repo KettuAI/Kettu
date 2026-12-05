@@ -1,0 +1,541 @@
+/* Cards a Bot's chat shows for its work: the receipt of what it handed out, Kettu's notice of
+   outside work, the delivery of a code change and a job handed to another Bot. */
+
+.ks-botcard {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    var(--elevation-card);
+}
+.ks-botcard[data-attn] {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
+    var(--elevation-attention);
+}
+.ks-botcard__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-botcard__head svg {
+  flex: none;
+}
+
+.ks-botrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 12px;
+  text-align: left;
+}
+.ks-botrow + .ks-botrow,
+.ks-botnotice + .ks-botrow {
+  border-top: 1px solid var(--border-subtle);
+}
+.ks-botrow:hover {
+  background: var(--bg-hover);
+}
+.ks-botrow__mk {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+}
+.ks-botrow__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ks-botrow__title {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-botrow__meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-botrow__meta > * {
+  flex: none;
+}
+.ks-botrow__meta > .ks-botrow__shrink {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ks-botrow__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ks-botst {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-botst[data-tone='run'] {
+  color: var(--text-secondary);
+}
+.ks-botst[data-tone='needs'] {
+  font-weight: 500;
+  color: var(--attention);
+}
+.ks-botst[data-tone='done'] {
+  color: var(--success);
+}
+.ks-botst[data-tone='fail'] {
+  color: var(--danger);
+}
+.ks-botst[data-tone='wait'] {
+  color: var(--warning);
+}
+.ks-botst[data-tone='muted'] {
+  color: var(--text-tertiary);
+}
+
+.ks-botsep {
+  color: var(--text-disabled);
+}
+.ks-botchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  height: 20px;
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-family: var(--font-mono, ui-monospace);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ks-botchip svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+/* Kettu's notice of outside work. */
+.ks-botnotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 14px 10px;
+}
+.ks-botnotice__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--icon-default);
+}
+.ks-botnotice__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ks-botnotice__title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-primary);
+}
+.ks-botnotice__asked {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.ks-botnotice__asked b {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.ks-botnotice__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-botnotice__facts svg {
+  flex: none;
+}
+.ks-botnotice__foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-botnotice__foot .grow {
+  flex: 1;
+}
+
+/* The delivery of a code change. */
+.ks-botdl__top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 14px 10px;
+}
+.ks-botdl__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-botdl__icon[data-quiet] {
+  background: var(--bg-subtle);
+  color: var(--icon-default);
+}
+.ks-botdl__icon[data-stuck] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-botdl__main {
+  flex: 1;
+  min-width: 0;
+}
+.ks-botdl__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ks-botdl__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-botdl__diff {
+  font-family: var(--font-mono, ui-monospace);
+  font-size: 11.5px;
+}
+.ks-botdl__diff .a {
+  color: var(--thread-add);
+}
+.ks-botdl__diff .d {
+  color: var(--thread-del);
+}
+.ks-botdl__checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 0 14px 12px 52px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.ks-botdl__checks span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ks-botdl__checks svg {
+  color: var(--success);
+}
+.ks-botdl__checks .time,
+.ks-botdl__checks .time svg {
+  color: var(--text-tertiary);
+}
+.ks-botdl__route {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 14px;
+  padding: 10px 0 11px;
+  border-top: 1px solid var(--border-subtle);
+}
+.ks-botdl__rule {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-botdl__rule svg {
+  flex: none;
+}
+.ks-botdl__rule b {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ks-botdl__rule[data-tone='danger'] {
+  color: var(--danger);
+}
+.ks-botdl__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ks-botdl__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ks-botdl__step svg {
+  color: var(--success);
+}
+.ks-botdl__step[data-s='running'] {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.ks-botdl__step[data-s='todo'] {
+  color: var(--text-tertiary);
+}
+.ks-botdl__step[data-s='failed'],
+.ks-botdl__step[data-s='failed'] svg {
+  color: var(--danger);
+}
+.ks-botdl__line {
+  width: 22px;
+  height: 1px;
+  margin: 0 8px;
+  background: var(--border-default);
+}
+.ks-botdl__ring {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 99px;
+}
+.ks-botdl__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.ks-botdl__acts .grow {
+  flex: 1;
+}
+.ks-botdl__hint {
+  padding: 0 14px 12px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-botdl__note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-botdl__note svg {
+  color: var(--success);
+}
+
+/* The thread's muted line for something Kettu did. */
+.ks-botevent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+.ks-botevent svg {
+  flex: none;
+  color: var(--icon-default);
+}
+.ks-botevent[data-tone='ok'] svg {
+  color: var(--success);
+}
+.ks-botevent b {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* A job handed to another Bot: the ticket when it goes out and the card of what came back. */
+.ks-botho {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  outline: none;
+  transition: background-color 120ms ease;
+}
+.ks-botho:hover {
+  background: var(--bg-hover);
+}
+.ks-botho:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring-color);
+}
+.ks-botho__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-botho__title {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-botho__title b,
+.ks-botback__head .ks-botback__name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ks-botho__meta {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-botback {
+  padding: 12px 14px 13px;
+}
+.ks-botback__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ks-botback__name {
+  border-radius: 4px;
+  outline: none;
+}
+.ks-botback__name:hover,
+.ks-botback__name:focus-visible {
+  text-decoration: underline;
+}
+.ks-botback__job {
+  color: var(--text-tertiary);
+}
+.ks-botback__took {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ks-botback__body {
+  margin: 8px 0 0 30px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.ks-botback__body--failed {
+  color: var(--danger);
+}
+.ks-botback__body--none {
+  color: var(--text-tertiary);
+}
+.ks-botback__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 0 30px;
+}
+.ks-botfile {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  height: 34px;
+  padding: 0 12px 0 8px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  outline: none;
+  transition: background-color 120ms ease;
+}
+.ks-botfile:hover {
+  background: var(--bg-hover);
+}
+.ks-botfile:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.ks-botfile small {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-botfile__ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--icon-default);
+}
+.ks-botback__foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 10px 0 0 30px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}

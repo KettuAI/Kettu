@@ -71,6 +71,7 @@ import {
   seenDevices,
   setDeviceStream,
   shutDownDevice,
+  useDevicePolling,
   useDevicesStore,
 } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -124,9 +125,7 @@ export function DevicesPane({ panel }: { panel: string }) {
     selected && s.recording?.deviceId === selected.id ? s.recording : null,
   )
 
-  useEffect(() => {
-    void loadDevices()
-  }, [])
+  useDevicePolling(true)
 
   useEffect(() => {
     if (sessionId) seenDevices(sessionId)

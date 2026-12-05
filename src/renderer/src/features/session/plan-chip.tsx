@@ -26,7 +26,12 @@ import { isWeb } from '@renderer/lib/platform'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
-import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  childSummaries,
+  hostOfSession,
+  sessionTitle,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { stepTime } from './plan-times'
@@ -199,8 +204,8 @@ function Chip({
         }
       }
       if (out.length === 0) {
-        for (const summary of Object.values(s.byId)) {
-          if (summary.parentId === sessionId && !summary.prepared && !seen.has(summary.id)) {
+        for (const summary of childSummaries(s.byId, sessionId)) {
+          if (!summary.prepared && !seen.has(summary.id)) {
             seen.add(summary.id)
             out.push(summary)
           }

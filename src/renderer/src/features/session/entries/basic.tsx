@@ -51,11 +51,19 @@ import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
+import { ChannelSource } from './channel-source'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
-import { FromBotCard, FromSessionCard, KettuCard, ReportLine } from './session-origin'
+import { HandoffResultCard } from './handoff-cards'
+import {
+  FromBotCard,
+  FromSessionCard,
+  KettuCard,
+  KettuEventLine,
+  ReportLine,
+} from './session-origin'
 import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
@@ -93,8 +101,25 @@ export const UserEntry = memo(function UserEntry({
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
   const report = sessionReportFrom(entry)
+  if (report?.handoff) {
+    return (
+      <div className={cn('flex flex-col', animation)}>
+        <HandoffResultCard sessionId={sessionId} handoff={report.handoff} />
+        {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
+      </div>
+    )
+  }
   if (report) {
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
+  }
+  // Kettu's own nudge to the agent, such as a work session's request or a resume, is an event.
+  if (entry.from?.event) {
+    return (
+      <div className={cn('flex flex-col', animation)}>
+        <KettuEventLine from={entry.from} event={entry.from.event} />
+        {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
+      </div>
+    )
   }
   // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the user.
   const fallbackBot =
@@ -108,6 +133,9 @@ export const UserEntry = memo(function UserEntry({
   const agentSide = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
     <div className={cn('ks-user', agentSide && 'ks-user--agent', animation)}>
+      {entry.channel && (
+        <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
+      )}
       {attachments.length > 0 && (
         <div className="flex w-full justify-end pb-1">
           <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />

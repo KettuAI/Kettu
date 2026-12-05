@@ -356,7 +356,8 @@
     "botUpdate": "Wants to update the Bot {{name}}",
     "botDelete": "Wants to delete the Bot {{name}}",
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
-    "botTargetAccess": "{{bot}} wants access to {{host}}"
+    "botTargetAccess": "{{bot}} wants access to {{host}}",
+    "botSshAccess": "{{bot}} wants access to the server {{server}}"
   },
   "routines": {
     "busy": "This routine already has a run working",
@@ -2111,11 +2112,84 @@
     "setupCommand": "setup must be null or a command of at most {{max}} characters"
   },
   "bot": {
+    "mainChat": "Main chat",
+    "export": {
+      "chat": "Chat",
+      "you": "You",
+      "noReply": "(No reply)",
+      "tooLarge": "This Bot’s chats, memory and space come to more than {{mb}} MB, more than one export can hold.",
+      "tooLargeHere": "This Bot’s chats, memory and space come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
+    },
     "work": {
       "startedTitle": "{{bot}} started waiting work",
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
+      "deliveryStuckTitle": "{{bot}}’s delivery needs you",
+      "deliveryStuckBody": "“{{title}}” did not finish delivering; the change is still in its worktree.",
       "expiredTitle": "{{bot}}’s work expired",
-      "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired."
+      "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired.",
+      "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",
+      "queueFull": "{{name}}’s line is full ({{max}} waiting), so this was not taken. Try again later.",
+      "queueExpiredBody": "“{{title}}” waited in line for 24 hours without its turn, so it expired.",
+      "queueExpiredError": "Waited in line for 24 hours without its turn.",
+      "startAsk": "Start “{{title}}”"
+    },
+    "channel": {
+      "notInstalled": "This channel plugin is not installed or is turned off.",
+      "needsUpdate": "This version of the plugin cannot give each Bot its own bot. Update the plugin, then connect.",
+      "sharedApp": "This channel is one app shared by every Bot; it takes no credentials of a Bot.",
+      "ownBotOnly": "Each Bot connects its own bot on this channel, in its Entries.",
+      "connectFirst": "Connect this Bot’s own bot first.",
+      "keysNotRead": "The key store has not been read yet. Try again in a moment.",
+      "testFailed": "The plugin could not connect with these credentials.",
+      "noTestResult": "The plugin did not return a test result.",
+      "noIdentity": "The plugin did not say which bot this is. Update the plugin.",
+      "duplicate": "This bot is already connected to {{name}}. One bot serves one Bot: make another bot for this one.",
+      "missingField": "{{field}} is required.",
+      "badField": "{{field}} is not valid.",
+      "reply": {
+        "pairInPrivate": "Send /pair in a private chat with me.",
+        "pair_none": "There is no pairing code right now. Make one in Kettu, in this Bot’s Entries.",
+        "pair_wrong": "That pairing code is not right. Check it in Kettu and try again.",
+        "pair_voided": "Too many wrong codes, so this pairing code no longer works. Make a new one in Kettu.",
+        "paired": "Paired. Messages from this account now count as yours for {{name}}.",
+        "pairedShared": "Paired. You can now talk to your Bots here.",
+        "notPaired": "This account is not paired yet. Get a 6-digit code in Kettu and send /pair <code>.",
+        "onlyOwner": "Only my owner can ask me.",
+        "newGone": "To start over, archive this chat in Kettu; the next message opens a new one.",
+        "whichBot": "Start your message with one of: {{handles}}",
+        "groupAsking": "Waiting for my owner to agree in Kettu.",
+        "received": "Received.",
+        "paused": "{{name}} is paused.",
+        "privateOnly": "{{name}} only takes private chats.",
+        "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "waitingOwner": "Waiting for my owner to decide in Kettu.",
+        "more": "This is cut short; the rest is in Kettu.",
+        "failed": "This did not finish. Look in Kettu.",
+        "done": "Done.",
+        "notSent": "Could not send it to the chat.",
+        "answered": "This reply was already answered.",
+        "waitingTitle": "Reply waiting for you to send · {{chat}}",
+        "statusTitle": "{{name}}’s status",
+        "stopped": "{{name}} stopped what this chat was doing.",
+        "stoppedWork": "{{name}} stopped “{{title}}”.",
+        "nothingRunning": "Nothing is running right now.",
+        "status": {
+          "gone": "This Bot is gone.",
+          "paused": "Paused",
+          "waiting": "Waiting for you in Kettu",
+          "running": "Working",
+          "idle": "Idle",
+          "work": "Working: {{active}} jobs, {{chats}} chats · Waiting for you: {{waiting}}",
+          "today": "Today: {{count}}/{{max}}"
+        }
+      },
+      "groupGone": "This group is no longer on the list.",
+      "levelAboveCeiling": "A group’s chat goes no higher than its entry allows.",
+      "noHandoffFromGroup": "Work from a group chat cannot be handed to another Bot.",
+      "chat": {
+        "direct": "{{channel}} private chat",
+        "group": "{{channel}} group"
+      }
     }
   }
 }

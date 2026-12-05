@@ -80,6 +80,33 @@
   --hud-key: rgb(255 255 255 / 14%);
   --hud-key-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 18%), 0 1px 0 rgb(0 0 0 / 25%);
   --hud-countdown: rgb(91 154 255 / 42%);
+  /* The menu bar panel on the system's popover material: its ground with a lit top edge, its
+     platters, a cell under the pointer, a switch's round button, and the tooltip's drop. With
+     reduce transparency the ground is opaque and the platters solid with a hairline. */
+  --tray-ground: color-mix(in srgb, var(--bg-surface) 40%, transparent);
+  --tray-ground-solid: var(--bg-subtle);
+  --tray-ground-edge: inset 0 0.5px 0 rgb(255 255 255 / 70%);
+  --tray-platter: color-mix(in srgb, var(--bg-surface) 76%, transparent);
+  --tray-platter-hover: color-mix(in srgb, var(--bg-surface) 96%, transparent);
+  --tray-platter-press: color-mix(in srgb, var(--bg-surface) 60%, transparent);
+  --tray-platter-solid: var(--bg-surface);
+  --tray-platter-shadow:
+    inset 0 0.5px 0 rgb(255 255 255 / 92%), 0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 2px rgb(0 0 0 / 5%);
+  --tray-platter-solid-ring: 0 0 0 0.5px var(--border-default);
+  --tray-cell-hover: rgb(0 0 0 / 5%);
+  --tray-disc: rgb(0 0 0 / 5.5%);
+  --tray-disc-ring: inset 0 0 0 0.5px rgb(0 0 0 / 4%);
+  --tray-disc-on: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--shell-accent), #ffffff 14%),
+    var(--shell-accent)
+  );
+  --tray-disc-on-ring:
+    inset 0 0.5px 0 rgb(255 255 255 / 35%),
+    0 1px 2px color-mix(in srgb, var(--shell-accent) 35%, transparent);
+  --tray-disc-on-ink: #ffffff;
+  --tray-badge-ring: var(--bg-surface);
+  --tray-tip-shadow: 0 6px 18px rgb(0 0 0 / 22%);
 
   /* The sidebar rows' color (--shell-row) as it shows on the page: every primary text. */
   --text-primary: #383838;
@@ -619,27 +646,24 @@
   --pane-phone: #0d0d0f;
   --pane-phone-edge: #2a2a2e;
   /* Who uses a tab of the side panel: the agent, a step it asks of the user, the user who took it
-     over. Hues and rest tints are picked so every pair stays apart between breaths. */
+     over. Hues are picked so every pair stays apart on the tab's tint. */
   --pane-agent: #f2581b;
   --pane-agent-ink: #b33f0e;
   --pane-asks: #a855f7;
   --pane-asks-ink: #7e22ce;
   --pane-you: #0ea5e9;
   --pane-you-ink: #0369a1;
-  --pane-breath: 16%;
-  --pane-breath-glow: 45%;
-  /* Browser-integrated side-panel and bottom-dock tab strip (well, seam, dividers and ink). */
-  --pane-tab-well: #ededef;
-  --pane-tab-hover: #e2e2e5;
-  --pane-tab-divider: rgb(0 0 0 / 13%);
-  --pane-tab-seam: #e0e0e4;
+  /* The side panel's and the bottom dock's tabs: bare on the row, the selected one a card. */
+  --pane-tab-hover: var(--bg-hover);
   --pane-tab-ink: var(--text-secondary);
   --pane-tab-ink-active: var(--fill-ink);
   --pane-tab-icon: #737378;
   --pane-tab-icon-active: var(--text-primary);
+  --pane-tab-card: var(--bg-app);
+  --pane-tab-card-shadow:
+    0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 5%), 0 2px 6px -2px rgb(0 0 0 / 7%);
   --pane-tab-tool-hover: rgb(0 0 0 / 6.5%);
   --pane-tab-x-hover: rgb(0 0 0 / 9%);
-  --pane-tab-active-shadow: 0 -0.5px 0 0 rgb(0 0 0 / 3%), 0 1px 2px 0 rgb(0 0 0 / 3%);
   --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 16%), 0 0 0 1px var(--border-default);
 
   /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
@@ -905,6 +929,29 @@
     --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
     --hud-bg: rgb(52 52 56 / 72%);
     --hud-edge: rgb(255 255 255 / 10%);
+    --tray-ground: rgb(30 30 32 / 55%);
+    --tray-ground-solid: rgb(36 36 38);
+    --tray-ground-edge: inset 0 0.5px 0 rgb(255 255 255 / 14%);
+    --tray-platter: rgb(255 255 255 / 7%);
+    --tray-platter-hover: rgb(255 255 255 / 12%);
+    --tray-platter-press: rgb(255 255 255 / 5%);
+    --tray-platter-solid: rgb(255 255 255 / 9%);
+    --tray-platter-shadow: inset 0 0.5px 0 rgb(255 255 255 / 15%), 0 0 0 0.5px rgb(0 0 0 / 35%);
+    --tray-platter-solid-ring: 0 0 0 0.5px rgb(255 255 255 / 10%);
+    --tray-cell-hover: rgb(255 255 255 / 8%);
+    --tray-disc: rgb(255 255 255 / 10%);
+    --tray-disc-ring: inset 0 0.5px 0 rgb(255 255 255 / 10%);
+    --tray-disc-on: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--shell-accent), #ffffff 14%),
+      var(--shell-accent)
+    );
+    --tray-disc-on-ring:
+      inset 0 0.5px 0 rgb(255 255 255 / 35%),
+      0 1px 2px color-mix(in srgb, var(--shell-accent) 35%, transparent);
+    --tray-disc-on-ink: #ffffff;
+    --tray-badge-ring: rgb(44 44 46);
+    --tray-tip-shadow: 0 6px 18px rgb(0 0 0 / 45%);
 
     --text-primary: #d0d0d0;
     --fill-ink: #e6e6e7;
@@ -1184,19 +1231,16 @@
     --pane-asks-ink: #e4c8ff;
     --pane-you: #38bdf8;
     --pane-you-ink: #a5e0fb;
-    --pane-breath: 18%;
-    --pane-breath-glow: 55%;
-    --pane-tab-well: #09090b;
-    --pane-tab-hover: #121216;
-    --pane-tab-divider: rgb(255 255 255 / 13%);
-    --pane-tab-seam: #26262b;
+    --pane-tab-hover: var(--bg-hover);
     --pane-tab-ink: #9898a1;
     --pane-tab-ink-active: #f2f2f5;
     --pane-tab-icon: #7a7a84;
     --pane-tab-icon-active: #dcdce2;
+    --pane-tab-card: color-mix(in srgb, var(--bg-app) 89%, #ffffff);
+    --pane-tab-card-shadow:
+      0 0 0 1px rgb(255 255 255 / 9%), 0 1px 2px rgb(0 0 0 / 45%), 0 2px 6px -2px rgb(0 0 0 / 40%);
     --pane-tab-tool-hover: rgb(255 255 255 / 8%);
     --pane-tab-x-hover: rgb(255 255 255 / 12%);
-    --pane-tab-active-shadow: inset 0 1px 0 0 rgb(255 255 255 / 6%);
     --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 48%), 0 0 0 1px var(--border-default);
 
     /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
@@ -1419,6 +1463,29 @@
   --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
   --hud-bg: rgb(52 52 56 / 72%);
   --hud-edge: rgb(255 255 255 / 10%);
+  --tray-ground: rgb(30 30 32 / 55%);
+  --tray-ground-solid: rgb(36 36 38);
+  --tray-ground-edge: inset 0 0.5px 0 rgb(255 255 255 / 14%);
+  --tray-platter: rgb(255 255 255 / 7%);
+  --tray-platter-hover: rgb(255 255 255 / 12%);
+  --tray-platter-press: rgb(255 255 255 / 5%);
+  --tray-platter-solid: rgb(255 255 255 / 9%);
+  --tray-platter-shadow: inset 0 0.5px 0 rgb(255 255 255 / 15%), 0 0 0 0.5px rgb(0 0 0 / 35%);
+  --tray-platter-solid-ring: 0 0 0 0.5px rgb(255 255 255 / 10%);
+  --tray-cell-hover: rgb(255 255 255 / 8%);
+  --tray-disc: rgb(255 255 255 / 10%);
+  --tray-disc-ring: inset 0 0.5px 0 rgb(255 255 255 / 10%);
+  --tray-disc-on: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--shell-accent), #ffffff 14%),
+    var(--shell-accent)
+  );
+  --tray-disc-on-ring:
+    inset 0 0.5px 0 rgb(255 255 255 / 35%),
+    0 1px 2px color-mix(in srgb, var(--shell-accent) 35%, transparent);
+  --tray-disc-on-ink: #ffffff;
+  --tray-badge-ring: rgb(44 44 46);
+  --tray-tip-shadow: 0 6px 18px rgb(0 0 0 / 45%);
 
   --text-primary: #d0d0d0;
   --fill-ink: #e6e6e7;
@@ -1697,19 +1764,16 @@
   --pane-asks-ink: #e4c8ff;
   --pane-you: #38bdf8;
   --pane-you-ink: #a5e0fb;
-  --pane-breath: 18%;
-  --pane-breath-glow: 55%;
-  --pane-tab-well: #09090b;
-  --pane-tab-hover: #121216;
-  --pane-tab-divider: rgb(255 255 255 / 13%);
-  --pane-tab-seam: #26262b;
+  --pane-tab-hover: var(--bg-hover);
   --pane-tab-ink: #9898a1;
   --pane-tab-ink-active: #f2f2f5;
   --pane-tab-icon: #7a7a84;
   --pane-tab-icon-active: #dcdce2;
+  --pane-tab-card: color-mix(in srgb, var(--bg-app) 89%, #ffffff);
+  --pane-tab-card-shadow:
+    0 0 0 1px rgb(255 255 255 / 9%), 0 1px 2px rgb(0 0 0 / 45%), 0 2px 6px -2px rgb(0 0 0 / 40%);
   --pane-tab-tool-hover: rgb(255 255 255 / 8%);
   --pane-tab-x-hover: rgb(255 255 255 / 12%);
-  --pane-tab-active-shadow: inset 0 1px 0 0 rgb(255 255 255 / 6%);
   --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 48%), 0 0 0 1px var(--border-default);
 
   /* shell: the window frame, AffectUI's App Shell: its rows, cards, lines and shadows. */
@@ -1907,17 +1971,21 @@
   --terminal-selection-tint: var(--selection);
   --pane-muted: var(--icon-default);
   --pane-live: var(--success);
-  --pane-tab-well: color-mix(in srgb, var(--bg-subtle) 85%, var(--bg-sidebar));
-  --pane-tab-hover: color-mix(in srgb, var(--fill-ink) 6%, var(--pane-tab-well));
-  --pane-tab-divider: var(--border-default);
-  --pane-tab-seam: var(--border-subtle);
+  --pane-tab-hover: var(--bg-hover);
   --pane-tab-ink: var(--text-secondary);
   --pane-tab-ink-active: var(--text-primary);
   --pane-tab-icon: var(--text-tertiary);
   --pane-tab-icon-active: var(--text-primary);
+  --pane-tab-card: light-dark(
+    var(--bg-app),
+    color-mix(in srgb, var(--bg-app) 89%, var(--text-primary))
+  );
+  --pane-tab-card-shadow:
+    0 0 0 1px light-dark(var(--border-default), var(--border-strong)),
+    0 1px 2px light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 45%)),
+    0 2px 6px -2px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 40%));
   --pane-tab-tool-hover: var(--bg-hover);
   --pane-tab-x-hover: var(--bg-selected);
-  --pane-tab-active-shadow: none;
   --pane-tab-drag-shadow: var(--elevation-float);
 
   --shell-tray: var(--bg-subtle);
@@ -2240,9 +2308,7 @@
     0 0 0 var(--hairline) var(--border-strong), var(--elevation-float), var(--highlight);
   /* The composer while typed in: the fox caret marks it, so the frame stays as it is. */
   --composer-focus: var(--composer-ring);
-  /* The menu bar panel's inner edge, a faint light line over the system's material, and the ink
-     tile with its fox, the same in both modes. */
-  --panel-highlight: rgb(255 255 255 / 8%);
+  /* The ink tile with its fox, the same in both modes. */
   --app-mark-tile: #10161e;
   --app-mark: #fa5615;
   /* An option tile in a card waiting on the user: a hairline edge, the fox edge once chosen, and

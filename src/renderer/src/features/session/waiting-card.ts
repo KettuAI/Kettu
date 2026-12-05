@@ -22,10 +22,12 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'mcp_change' && entry.outcome === null) ||
       (entry?.kind === 'bot_change' && entry.outcome === null) ||
       (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
+      (entry?.kind === 'bot_ssh_access' && entry.outcome === null) ||
       (entry?.kind === 'ssh_access' && entry.outcome === null) ||
       (entry?.kind === 'ssh_exec' &&
         (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')) ||
-      (entry?.kind === 'genui' && entry.status === 'waiting')
+      (entry?.kind === 'genui' && entry.status === 'waiting') ||
+      (entry?.kind === 'bot_channel_reply' && entry.state === 'waiting')
     if (waiting) return id
   }
   // A suggestion to start a task waits below the work, so the requests above go first.

@@ -255,10 +255,10 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.open?.register(sessionId, target)
   }
 
-  unregister(sessionId: string, target?: SessionTarget): void {
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (!target || this.targets.get(sessionId) === target) this.targets.delete(sessionId)
-    this.held.unregister(sessionId, target)
-    this.open?.unregister(sessionId, target)
+    this.held.unregister(sessionId, target, options)
+    this.open?.unregister(sessionId, target, options)
   }
 
   reopen(sessionId: string): void {

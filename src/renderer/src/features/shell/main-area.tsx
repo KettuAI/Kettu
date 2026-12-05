@@ -130,6 +130,9 @@ function MainAreaContent() {
   // Re-evaluate retained split side panels when remote host terminal permissions change.
   const hostsStatus = useHostsStore((s) => s.status)
   const sidePane = useViewStore((s) => s.sidePane)
+  const sideTabs = useViewStore((s) => s.sideTabs)
+  const botPagePanel = useViewStore((s) => s.botPagePanel)
+  const seededBotPanels = useViewStore((s) => s.seededBotPanels)
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const boardPlacement = useViewStore((s) => s.boardPlacement)
   const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)
@@ -140,6 +143,9 @@ function MainAreaContent() {
         layout,
         projectPath: selected,
         sidePane,
+        sideTabs,
+        botPagePanel,
+        seededBotPanels,
         terminalPlacement,
         boardPlacement,
         retainedSidePanel,
@@ -147,6 +153,7 @@ function MainAreaContent() {
       {
         projects,
         terminalAllowed: (path) => allowsTerminal(hostOfPath(path)),
+        isBotMain: (panel) => useSessionsStore.getState().byId[panel]?.origin === 'bot_main',
         compact: compactPane,
         phone,
       },
@@ -156,6 +163,9 @@ function MainAreaContent() {
     layout,
     selected,
     sidePane,
+    sideTabs,
+    botPagePanel,
+    seededBotPanels,
     terminalPlacement,
     boardPlacement,
     retainedSidePanel,
@@ -262,10 +272,14 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={main.routineId ?? `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}`}
+            key={
+              main.routineId ??
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}`
+            }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
+            botId={main.botId ?? null}
           />
         </Suspense>
       </PageSheet>

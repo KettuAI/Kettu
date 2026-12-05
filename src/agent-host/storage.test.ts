@@ -302,6 +302,94 @@ describe('JsonFile', () => {
       unsubOther()
     }
   })
+
+  it('supports serializeRaw to bypass JSON.stringify while preserving trailing newline and atomic writes', async () => {
+    const file = path.join(dir, 'raw.json')
+    const serializeSpy = vi.fn((doc: Doc) => doc)
+    const serializeRaw = vi.fn((doc: Doc) => `{"version":${doc.version},"value":${doc.value}}`)
+    const store = new JsonFile<Doc>({
+      file,
+      version: 1,
+      migrations: {},
+      parse: (data) =>
+        typeof data.value === 'number' ? { version: 1, value: data.value } : 'bad value',
+      empty: () => ({ version: 1, value: 0 }),
+      log,
+      debounceMs: 0,
+      serialize: serializeSpy,
+      serializeRaw,
+    })
+
+    store.save({ version: 1, value: 42 })
+    expect(await store.flushWritten()).toBe(true)
+    expect(serializeRaw).toHaveBeenCalledTimes(1)
+    expect(serializeSpy).not.toHaveBeenCalled()
+    expect(await readFile(file, 'utf8')).toBe('{"version":1,"value":42}\n')
+
+    // 验证 sessionsFile 正确透传可选 serializeRaw。
+    const rawSessions = vi.fn(() => '{"version":1,"sessions":[]}')
+    const sess = sessionsFile(dir, log, { serializeRaw: rawSessions })
+    sess.save({ version: 1, sessions: [] })
+    expect(await sess.flushWritten()).toBe(true)
+    expect(rawSessions).toHaveBeenCalledTimes(1)
+    expect(await readFile(sess.file, 'utf8')).toBe('{"version":1,"sessions":[]}\n')
+  })
+
+  it('supports tiered debounce delays via save(value, { delayMs }) and shortens longer pending timers', async () => {
+    vi.useFakeTimers()
+    try {
+      const file = path.join(dir, 'tiered.json')
+      const written: string[] = []
+      const store = new JsonFile<Doc>({
+        file,
+        version: 1,
+        migrations: {},
+        parse: (data) =>
+          typeof data.value === 'number' ? { version: 1, value: data.value } : 'bad value',
+        empty: () => ({ version: 1, value: 0 }),
+        log,
+        debounceMs: 2_000,
+        compact: true,
+        writeFile: async (_target, contents) => {
+          written.push(contents)
+        },
+      })
+
+      // 1) 低优保存设置 8000ms，1000ms 后收到关键保存（默认 2000ms），应缩短至总计 3000ms 触发。
+      store.save({ version: 1, value: 1 }, { delayMs: 8_000 })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(written).toHaveLength(0)
+
+      store.save({ version: 1, value: 2 })
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(written).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(written).toEqual(['{"version":1,"value":2}\n'])
+
+      // 2) 短延时（2000ms）已排队时，新来长延时（8000ms）不得推迟原更早定时器，但落盘内容为最新值。
+      store.save({ version: 1, value: 3 }, { delayMs: 2_000 })
+      await vi.advanceTimersByTimeAsync(500)
+      store.save({ version: 1, value: 4 }, { delayMs: 8_000 })
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(written).toEqual(['{"version":1,"value":2}\n', '{"version":1,"value":4}\n'])
+
+      // 3) 长延时仅剩 1000ms 时新来 2000ms，保留更早的 1000ms 触发。
+      store.save({ version: 1, value: 5 }, { delayMs: 8_000 })
+      await vi.advanceTimersByTimeAsync(7_000)
+      store.save({ version: 1, value: 6 }, { delayMs: 2_000 })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(written.at(-1)).toBe('{"version":1,"value":6}\n')
+
+      // 4) 退出前 flush() 立刻落盘并清理长定时器。
+      store.save({ version: 1, value: 7 }, { delayMs: 8_000 })
+      await store.flush()
+      expect(written.at(-1)).toBe('{"version":1,"value":7}\n')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(written).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the host files', () => {

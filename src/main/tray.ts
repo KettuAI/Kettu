@@ -1,6 +1,7 @@
 // The tray icon: Kettu's glyph in the macOS menu bar, the Windows notification area and the Linux
-// tray, from launch until it quits. It shows whether agents run, a request waits or the host is
-// down; on macOS a left click opens the menu bar panel and a right click the short menu.
+// tray, from launch until it quits. It looks the same in every state, which the menu, the panel,
+// notifications and the island tell instead; on macOS a left click opens the menu bar panel and a
+// right click the short menu.
 
 import { execFile } from 'node:child_process'
 import { join, win32 } from 'node:path'
@@ -9,7 +10,6 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
-  systemPreferences,
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron'
@@ -27,53 +27,16 @@ const WINDOWS_PERSONALIZE_KEY =
 const WINDOWS_SYSTEM_LIGHT_VALUE = 'SystemUsesLightTheme'
 // The light value of the XDG desktop portal's org.freedesktop.appearance color-scheme.
 const PREFERS_LIGHT = 2
-// The running dot's opacity steps in resources/tray, from full to faintest, and how long each shows.
-const BREATH_STEPS = 6
-const BREATH_MS = 160
-// One breath: down through the steps and back up.
-const BREATH = [
-  ...Array.from({ length: BREATH_STEPS }, (_, i) => i),
-  ...Array.from({ length: BREATH_STEPS - 2 }, (_, i) => BREATH_STEPS - 2 - i),
-]
 
 /**
- * What the icon says: nothing going on, agents running, a request waiting for the user, or the
- * agent host down.
+ * Which of resources/tray's images the icon shows. On macOS it is one template image the system
+ * tints for each menu bar, whose ink follows the wallpaper rather than the appearance, so nothing
+ * there picks between images.
  */
-export type TrayIconState = 'idle' | 'running' | 'waiting' | 'off'
-
-export function iconState(connected: boolean, counts: BusyCounts): TrayIconState {
-  if (!connected) return 'off'
-  if (counts.waiting > 0) return 'waiting'
-  return counts.running > 0 ? 'running' : 'idle'
-}
-
-/**
- * Which of resources/tray's images the icon shows, `step` the running dot's step on macOS. There
- * it is a template image the system tints for each menu bar; a template carries one opacity map,
- * and the shading that reads right in white turns a murky black, so the map follows the system
- * appearance, the nearest guess at the bar's color. A template cannot carry the waiting dot's
- * fox orange, so that one image is drawn in the bar's ink for the same guess.
- */
-export function trayImageName(
-  platform: NodeJS.Platform,
-  white: boolean,
-  state: TrayIconState,
-  step = 0,
-): string {
-  if (platform === 'darwin') {
-    const ground = `tray-menubar-on-${white ? 'dark' : 'light'}`
-    if (state === 'running') return `${ground}-running-${step}.png`
-    if (state === 'waiting') return `${ground}-attention.png`
-    return state === 'off' ? `${ground}-off.png` : `${ground}.png`
-  }
-  const name = `tray-${white ? 'white' : 'black'}${state === 'waiting' ? '-dot' : ''}`
+export function trayImageName(platform: NodeJS.Platform, white: boolean): string {
+  if (platform === 'darwin') return 'tray-menubar.png'
+  const name = `tray-${white ? 'white' : 'black'}`
   return platform === 'win32' ? `${name}.ico` : `${name}.png`
-}
-
-/** Whether `trayImageName`'s image is a template, which macOS tints for the menu bar. */
-export function isTemplateImage(platform: NodeJS.Platform, state: TrayIconState): boolean {
-  return platform === 'darwin' && state !== 'waiting'
 }
 
 /** The color scheme in gdbus's reply to the portal, or null when it holds none. */
@@ -226,8 +189,7 @@ interface SystemThemeHint {
 
 /**
  * Windows follows the taskbar's mode (`SystemUsesLightTheme`), falling back to Electron's system
- * UI hint when the registry cannot be read. Linux reads the XDG desktop portal scheme, and macOS
- * reads the system's appearance directly, since Kettu's own theme hides it from `nativeTheme`.
+ * UI hint when the registry cannot be read. Linux reads the XDG desktop portal scheme.
  */
 function whiteGlyph(platform: NodeJS.Platform, hint: SystemThemeHint = {}): boolean {
   if (platform === 'win32') {
@@ -239,8 +201,6 @@ function whiteGlyph(platform: NodeJS.Platform, hint: SystemThemeHint = {}): bool
   if (platform === 'linux') {
     return linuxTrayIsWhite(process.env['XDG_CURRENT_DESKTOP'], hint.linuxScheme ?? null)
   }
-  if (platform === 'darwin')
-    return systemPreferences.getUserDefault('AppleInterfaceStyle', 'string') === 'Dark'
   return false
 }
 
@@ -262,8 +222,6 @@ export interface TrayDeps {
   /** Settings › Advanced, where a debug run lists its ports. */
   openDebugMode(): void
   setRemoteEnabled(enabled: boolean): void
-  /** Whether motion is reduced, by the setting or the system; the running dot then holds still. */
-  reducedMotion(): boolean
   /**
    * Opens or closes the menu bar panel under the icon, on macOS; false while it cannot open yet,
    * and the short menu opens instead.
@@ -278,11 +236,8 @@ export class KettuTray {
   private tray: Tray | null = null
   private counts: BusyCounts = { running: 0, waiting: 0 }
   private remote: Pick<RemoteStatus, 'state' | 'online' | 'relay'> = { state: 'off', online: [] }
-  private connected = false
   private white = false
-  private breath = 0
-  private breathing: ReturnType<typeof setInterval> | null = null
-  // Read once each: an image comes from disk, which the running dot would read several times a second.
+  // Read once each from disk, as the taskbar's mode switches between black and white.
   private readonly images = new Map<string, Electron.NativeImage>()
   // Only the latest theme reading applies, since async OS queries can answer out of order.
   private reading = 0
@@ -303,27 +258,18 @@ export class KettuTray {
         if (event.altKey || event.ctrlKey || !this.deps.togglePanel?.(bounds)) this.popUpMenu()
       })
       this.tray.on('right-click', () => this.popUpMenu())
-      systemPreferences.subscribeNotification(
-        'AppleInterfaceThemeChangedNotification',
-        () => void this.readTheme(),
-      )
-      systemPreferences.subscribeWorkspaceNotification(
-        'NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification',
-        () => this.motionChanged(),
-      )
     } else if (this.platform === 'win32' || this.platform === 'linux') {
       this.tray.on('click', () => this.deps.open())
+      nativeTheme.on('updated', () => void this.readTheme())
+      void this.readTheme()
     }
     this.updateMenu()
-    nativeTheme.on('updated', () => void this.readTheme())
-    void this.readTheme()
   }
 
   setBusy(counts: BusyCounts): void {
     if (counts.running === this.counts.running && counts.waiting === this.counts.waiting) return
     this.counts = counts
     this.updateMenu()
-    this.showState()
   }
 
   setRemote(remote: Pick<RemoteStatus, 'state' | 'online' | 'relay'>): void {
@@ -332,18 +278,6 @@ export class KettuTray {
     if (same) return
     this.remote = remote
     this.updateMenu()
-  }
-
-  /** Whether the agent host runs; while it does not, the icon fades. */
-  setConnected(connected: boolean): void {
-    if (connected === this.connected) return
-    this.connected = connected
-    this.showState()
-  }
-
-  /** The Reduce motion setting or the system's changed. */
-  motionChanged(): void {
-    this.showState()
   }
 
   /** The menu's text follows a change of language. */
@@ -404,35 +338,13 @@ export class KettuTray {
     this.tray?.popUpContextMenu(this.menu())
   }
 
-  private state(): TrayIconState {
-    return iconState(this.connected, this.counts)
-  }
-
-  /** Shows the state's image, and breathes the running dot unless motion is reduced. */
-  private showState(): void {
-    const breathe =
-      this.platform === 'darwin' && this.state() === 'running' && !this.deps.reducedMotion()
-    if (breathe && !this.breathing) {
-      this.breathing = setInterval(() => {
-        this.breath = (this.breath + 1) % BREATH.length
-        this.tray?.setImage(this.image())
-      }, BREATH_MS)
-    } else if (!breathe && this.breathing) {
-      clearInterval(this.breathing)
-      this.breathing = null
-      this.breath = 0
-    }
-    this.tray?.setImage(this.image())
-  }
-
   private image(): Electron.NativeImage {
-    const state = this.state()
-    const name = trayImageName(this.platform, this.white, state, BREATH[this.breath])
+    const name = trayImageName(this.platform, this.white)
     const cached = this.images.get(name)
     if (cached) return cached
     const image = nativeImage.createFromPath(join(imagesDir(), name))
     if (image.isEmpty()) log.warn(`The tray image ${name} is missing`)
-    if (isTemplateImage(this.platform, state)) image.setTemplateImage(true)
+    if (this.platform === 'darwin') image.setTemplateImage(true)
     this.images.set(name, image)
     return image
   }

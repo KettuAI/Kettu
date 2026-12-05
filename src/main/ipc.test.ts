@@ -163,8 +163,12 @@ describe('mayUse', () => {
     for (const channel of [
       'settings:get',
       'remote:status',
+      'island:status',
       'agent-host:connect',
+      'agent-host:restart',
       'tray:open',
+      'tray:switch',
+      'tray:limits-due',
       'tray:host-agents',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(true)
@@ -180,6 +184,7 @@ describe('mayUse', () => {
       'hosts:pair-discovered',
       'genui:open-frame',
       'genui:close-frame',
+      'island:retry',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)
     }
@@ -242,6 +247,37 @@ describe('registerTrayIpc', () => {
 
     await expect(handler!(eventFrom(otherContents))).rejects.toThrow(/Rejected "tray:host-agents"/)
     expect(snapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it("checks a switch's and the limit reads' arguments and takes them from the panel alone", async () => {
+    const panelContents = new FakeContents()
+    panelContents.mainFrame.url = 'http://localhost:5173/tray.html'
+    const panelWindow = {}
+    windows.set(panelContents, panelWindow)
+    markPanel(panelWindow as never)
+    const otherContents = new FakeContents()
+    const panel = {
+      owns: (sender: WebContents) => sender === (panelContents as unknown as WebContents),
+      switchTile: vi.fn(),
+      limitsDue: vi.fn((keys: string[]) => keys.slice(0, 1)),
+    }
+    registerTrayIpc(panel as never, { snapshot: vi.fn() } as never)
+    const toggle = ipcHandlers.get('tray:switch')!
+    const due = ipcHandlers.get('tray:limits-due')!
+
+    await expect(toggle(eventFrom(panelContents), 'island', 'retry')).resolves.toBeUndefined()
+    expect(panel.switchTile).toHaveBeenCalledWith('island', 'retry')
+    await expect(toggle(eventFrom(panelContents), 'updates', 'on')).rejects.toThrow()
+    await expect(toggle(eventFrom(panelContents), 'remote', 'toggle')).rejects.toThrow()
+    await expect(toggle(eventFrom(otherContents), 'remote', 'on')).rejects.toThrow(/Rejected/)
+    expect(panel.switchTile).toHaveBeenCalledTimes(1)
+
+    await expect(due(eventFrom(panelContents), ['a', 'b', 'a'])).resolves.toEqual(['a'])
+    expect(panel.limitsDue).toHaveBeenCalledWith(['a', 'b'])
+    await expect(due(eventFrom(panelContents), 'a')).rejects.toThrow()
+    await expect(due(eventFrom(panelContents), [1])).rejects.toThrow()
+    await expect(due(eventFrom(otherContents), ['a'])).rejects.toThrow(/Rejected/)
+    expect(panel.limitsDue).toHaveBeenCalledTimes(1)
   })
 })
 

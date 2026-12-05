@@ -681,9 +681,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '(ROLE.md), Bot memory (layer `bot`, priority `project > bot > global`), external channel ' +
       'switchboard (Telegram/Feishu/GitHub/Routine), offline pending queue, and work ledger.\n\n' +
       '- Bots are peers: both regular sessions and a Bot main conversation (or work session) ' +
-      'can discover Bots with `list_bots` and pass work to another Bot with `handoff_to_bot` ' +
-      '(one hop only; handed-off work cannot be handed off again). Who created a Bot is a ' +
-      'record, not authority.\n' +
+      'can discover Bots with `list_bots` and pass one job to another Bot with ' +
+      "`handoff_to_bot`, like a ticket: only that job's answer and files come back, never the " +
+      "other Bot's memory, space or chats. The Bot works on each job in a session of its own; " +
+      'send follow-ups for a job with `send_message` to that session while it works, and hand a ' +
+      'new job off again. Work the user started (in person or in their own ' +
+      'Routine) may be passed on again, but never back to a Bot already on its chain; work from ' +
+      'outside (group chats, comments, email, webhooks) is never handed to any Bot. Private Bots ' +
+      'are not listed. Who created a Bot is a record, not authority.\n' +
       '- Dispatch and manage sessions from a Bot main conversation: use the unified session tools ' +
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
       '`read_session_history`, `send_message`, `stop_session`, `archive_session`) plus `read_bot_work` ' +
@@ -693,6 +698,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants).\n' +
+      '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +
+      "(else the project's type check, related tests and build), then calls `report_delivery`; " +
+      'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
+      'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
       "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
       'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
       "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +

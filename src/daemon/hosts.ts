@@ -74,6 +74,7 @@ import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import {
   checkRemoteBotFolder,
   deleteRemoteBotSession,
+  detachRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
 } from '../main/bot-remote-dispatch'
@@ -197,6 +198,7 @@ export interface HostsOptions {
   pluginSecret?(pluginId: unknown, key: unknown, value: unknown): Promise<string | null>
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
+  botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
@@ -1514,6 +1516,12 @@ export class Hosts {
           callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
         })
       }
+      if (call.kind === 'detach_session') {
+        return await detachRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+        })
+      }
       if (call.kind === 'read_session_reply') {
         const snap = (await this.hostPool.call(call.hostId, 'sessions.snapshot', {
           sessionId: call.sessionId,
@@ -1878,6 +1886,17 @@ export class Hosts {
               ? run(message.entryId, message.value)
               : Promise.resolve('The daemon keeps no secrets for webhook entries.')
           ).then((error) => this.agent.post({ type: 'bot-webhook-secret-result', callId, error }))
+        }
+        break
+      case 'host:bot-channel-secret':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
+          const run = this.options.botChannelSecret
+          void (
+            run
+              ? run(message.connectionId, message.values)
+              : Promise.resolve('The daemon keeps no credentials for Bot channels.')
+          ).then((error) => this.agent.post({ type: 'bot-channel-secret-result', callId, error }))
         }
         break
       case 'host:trash-call':

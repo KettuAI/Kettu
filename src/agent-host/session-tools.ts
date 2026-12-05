@@ -20,6 +20,7 @@ import {
   BOT_GRANT_LEVELS,
   botProjectBasename,
   normalizeBotProjectPath,
+  resolveOfflineBotProject,
   type BotAvatar,
   type BotGrantLevel,
   type BotHostTarget,
@@ -135,6 +136,8 @@ export interface BotDispatchBridgeResult {
   projectName: string
   branch: string | null
   error: string | null
+  /** The earlier work it waits for while queued. */
+  waitsFor?: string | null
 }
 
 export interface SessionToolsDeps {
@@ -298,6 +301,15 @@ export interface SessionToolsDeps {
   botSender?(botId: string): { name: string; avatar?: BotAvatar } | null
   /** Sends a Bot's message into one of the user's sessions on this host, as a turn of its own. */
   sendFromBot?(sessionId: string, text: string, from: FromSession): Promise<ToolDelivery>
+  /**
+   * Sends a follow-up to the session running a job the caller handed to a Bot while that job is
+   * open; null when the target runs no job the caller handed over.
+   */
+  handoffFollowUp?(
+    callerSessionId: string,
+    targetSessionId: string,
+    text: string,
+  ): Promise<true | null>
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -318,6 +330,8 @@ export interface SessionToolsDeps {
     fromFolderWork?: true
     /** An earlier request this work redoes. */
     retryOf?: string
+    /** Earlier work that must be done before this work starts. */
+    after?: string
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }
@@ -658,6 +672,10 @@ const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
 const RETRY_OF: Schema = {
   type: 'string',
   description: 'Bot work: request id this redoes; older tries are superseded',
+}
+const AFTER: Schema = {
+  type: 'string',
+  description: 'Bot work: request id that must be done first; waits queued till then',
 }
 const REPORT: Schema = {
   type: 'boolean',
@@ -1001,6 +1019,7 @@ export const SESSION_TOOLS: Tool[] = [
         role: ROLE,
         report: REPORT,
         retry_of: RETRY_OF,
+        after: AFTER,
       },
       ['prompt'],
     ),
@@ -1381,6 +1400,15 @@ function retryOfArg(o: Args): string | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
     throw invalid('retry_of must be a request id, as read_bot_work gives it.')
+  }
+  return value
+}
+
+function afterArg(o: Args): string | undefined {
+  const value = o.after
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
+    throw invalid('after must be a request id, as start_session or read_bot_work gives it.')
   }
   return value
 }
@@ -2577,6 +2605,7 @@ export class SessionTools {
     const projectParam = projectTargetArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
+    const after = afterArg(o)
 
     const callerInfo = this.deps.info(caller.sessionId)
     if (!callerInfo) throw notFound(caller.sessionId)
@@ -2626,10 +2655,14 @@ export class SessionTools {
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
         ...(retryOf ? { retryOf } : {}),
+        ...(after ? { after } : {}),
       })
     }
     if (retryOf) {
       throw new SessionToolError('invalid', 'retry_of applies only to work a Bot starts.')
+    }
+    if (after) {
+      throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
     }
 
     // 防跨机环路套娃底线：派生子会话禁止再开下一跳；Bot 工作会话仅允许同机同项目开本地子会话。
@@ -2864,6 +2897,7 @@ export class SessionTools {
       worktree: boolean
       fromFolderWork?: true
       retryOf?: string
+      after?: string
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -2877,27 +2911,25 @@ export class SessionTools {
     }
     let projectPath: string
     let matchedExtraFolder: string | null = null
-    if (
-      typeof params.projectParam === 'string' &&
-      params.projectParam.trim() !== '' &&
-      this.deps.botTargets
-    ) {
-      const cleanParam = params.projectParam.trim()
+    let hostEntry: BotHostTarget | undefined
+    const cleanParam = typeof params.projectParam === 'string' ? params.projectParam.trim() : ''
+    if (cleanParam !== '' && this.deps.botTargets) {
       const botTargets = await this.deps.botTargets(botId, caller.sessionId)
-      const hostEntry = botTargets.find((h) => h.hostId === targetHost.hostId)
-      if (hostEntry?.extraFolders && hostEntry.extraFolders.length > 0) {
-        const wantKey = normalizeBotProjectPath(cleanParam, hostEntry.platform)
+      const entry = botTargets.find((h) => h.hostId === targetHost.hostId)
+      hostEntry = entry
+      if (entry?.extraFolders && entry.extraFolders.length > 0) {
+        const wantKey = normalizeBotProjectPath(cleanParam, entry.platform)
         const lower = cleanParam.toLowerCase()
-        const exactExtra = hostEntry.extraFolders.find(
-          (f) => normalizeBotProjectPath(f.path, hostEntry.platform) === wantKey,
+        const exactExtra = entry.extraFolders.find(
+          (f) => normalizeBotProjectPath(f.path, entry.platform) === wantKey,
         )
         const byNameExtra =
           exactExtra ??
-          hostEntry.extraFolders.find((f) => {
-            const label = f.name ?? botProjectBasename(f.path, hostEntry.platform)
+          entry.extraFolders.find((f) => {
+            const label = f.name ?? botProjectBasename(f.path, entry.platform)
             return (
               label.toLowerCase() === lower ||
-              botProjectBasename(f.path, hostEntry.platform).toLowerCase() === lower
+              botProjectBasename(f.path, entry.platform).toLowerCase() === lower
             )
           })
         if (byNameExtra) matchedExtraFolder = byNameExtra.path
@@ -2905,6 +2937,18 @@ export class SessionTools {
     }
     if (matchedExtraFolder !== null) {
       projectPath = matchedExtraFolder
+    } else if (targetHost.hostId !== null && !targetHost.online && cleanParam !== '') {
+      // An offline computer lists no projects, so a name resolves against what the Bot knows there.
+      const known = resolveOfflineBotProject(
+        cleanParam,
+        hostEntry ?? {
+          name: targetHost.name,
+          platform: targetHost.platform,
+          projects: targetHost.projects,
+        },
+      )
+      if (!known.ok) throw new SessionToolError('not_found', known.reason)
+      projectPath = known.path
     } else if (this.deps.dispatcher) {
       try {
         const resolved = this.deps.dispatcher.resolveProject(targetHost, params.projectParam, null)
@@ -2936,6 +2980,7 @@ export class SessionTools {
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+      ...(params.after ? { after: params.after } : {}),
     })
     if (outcome.status === 'failed') {
       throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')
@@ -2944,10 +2989,12 @@ export class SessionTools {
     const nowIso = iso(this.now())
     const message =
       outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved locally as pending request ${outcome.requestId}; the user will be prompted once it returns online.`
-        : outcome.status === 'queued'
-          ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
-          : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
+        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.projectName} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
+        : outcome.status === 'queued' && outcome.waitsFor
+          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
+          : outcome.status === 'queued'
+            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
+            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
     return result(message, {
       id: sessionId,
       request_id: outcome.requestId,
@@ -3367,6 +3414,21 @@ export class SessionTools {
     }
     if (session.origin === 'bot_main') {
       throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
+    }
+    if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
+      let followed: true | null
+      try {
+        followed = await this.deps.handoffFollowUp(caller.sessionId, session.id, value)
+      } catch (error) {
+        mapHostError(error)
+      }
+      if (followed) {
+        return result(
+          `Passed on to "${titleOf(session)}" (id: ${session.id}) as a follow-up for the job you ` +
+            'handed over; its answer still comes back here as one report.',
+          { id: session.id },
+        )
+      }
     }
     if (botId) {
       const level = await this.guardBot(

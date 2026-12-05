@@ -418,10 +418,18 @@ function tell(window: BrowserWindow, command: AppCommand): void {
   if (!window.webContents.isDestroyed()) window.webContents.send('app:command', command)
 }
 
+let beforeShowWindowListener: ((window: BrowserWindow) => void) | null = null
+
+/** 注册主窗口恢复显示前的回调，用于在展示前提前冲刷隐藏态积压的流式补丁。 */
+export function setBeforeShowWindow(listener: ((window: BrowserWindow) => void) | null): void {
+  beforeShowWindowListener = listener
+}
+
 /** Brings the main window forward, creating it if every window was closed. */
 export function showMainWindow(): BrowserWindow {
   const window = currentWindow() ?? createMainWindow()
   if (revivePage(window)) return window
+  beforeShowWindowListener?.(window)
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()

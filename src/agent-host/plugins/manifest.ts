@@ -47,8 +47,10 @@ import {
   isBotChannelReplyMode,
   PLUGIN_BOT_CHANNEL_ID,
   PLUGIN_BOT_CHANNEL_LIMITS,
+  PLUGIN_BOT_CONNECTION_FIELD_TYPES,
   type BotChannelReplyMode,
   type PluginBotChannelCapabilities,
+  type PluginBotChannelConnectionDecl,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
 import { HostError } from '../errors'
@@ -115,7 +117,9 @@ const BOT_CHANNEL_FIELDS = new Set([
   'shortLabel',
   'capabilities',
   'howToAsk',
+  'connection',
 ])
+const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'])
 
 /** Kettu's entry of the manifest, at format 1. */
 export interface KettuEntry {
@@ -220,10 +224,36 @@ function texts(value: unknown, field: string): PluginTexts {
 }
 
 /**
- * The settings a manifest declares. A field a later Kettu may add is passed over with a warning;
- * `required` is taken only by a text or a secret, the kinds that can be left empty.
+ * A text written once or by language: the English text (or the only one written) and, when given
+ * by language, every language. Null when left out.
  */
-function settings(value: unknown, field: string, warnings: string[]): PluginSetting[] {
+function textOrTexts(
+  value: unknown,
+  field: string,
+  byLanguage: boolean,
+): { text: string; texts?: PluginTexts } | null {
+  if (value === undefined) return null
+  if (typeof value === 'string' || !byLanguage) {
+    if (typeof value !== 'string' || value.length > MAX_TEXT) throw badField(field)
+    return { text: value }
+  }
+  const all = texts(value, field)
+  const text = all.en ?? Object.values(all).find((item) => item.trim() !== '')
+  if (text === undefined) throw badField(field)
+  return { text, texts: all }
+}
+
+/**
+ * The settings a manifest declares. A field a later Kettu may add is passed over with a warning;
+ * `required` is taken only by a text or a secret, the kinds that can be left empty. With
+ * `byLanguage`, titles and descriptions may also be written by language.
+ */
+function settings(
+  value: unknown,
+  field: string,
+  warnings: string[],
+  byLanguage = false,
+): PluginSetting[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > MAX_LIST) throw badField(field)
   const keys = new Set<string>()
@@ -241,17 +271,19 @@ function settings(value: unknown, field: string, warnings: string[]): PluginSett
         warnings.push(t('plugins.warn.settingField', { setting: key, field: name.slice(0, 100) }))
       }
     }
-    const title = optionalText(raw, 'title', `${at}.title`)
-    if (title === null || title.trim() === '') throw badField(`${at}.title`)
-    const description = optionalText(raw, 'description', `${at}.description`)
+    const title = textOrTexts(raw.title, `${at}.title`, byLanguage)
+    if (title === null || title.text.trim() === '') throw badField(`${at}.title`)
+    const description = textOrTexts(raw.description, `${at}.description`, byLanguage)
     const fallback = raw.default
     const wanted = type === 'boolean' ? 'boolean' : 'string'
     // A secret has no default: its value only ever lives in the key store.
     if (fallback !== undefined && (typeof fallback !== wanted || type === 'secret')) {
       throw badField(`${at}.default`)
     }
-    const setting: PluginSetting = { key, type: type as PluginSetting['type'], title }
-    if (description !== null) setting.description = description
+    const setting: PluginSetting = { key, type: type as PluginSetting['type'], title: title.text }
+    if (title.texts) setting.titles = title.texts
+    if (description !== null) setting.description = description.text
+    if (description?.texts) setting.descriptions = description.texts
     if (fallback !== undefined) setting.default = fallback as string | boolean
     if (type === 'select') {
       if (!Array.isArray(options) || options.length === 0 || options.length > MAX_LIST) {
@@ -261,13 +293,17 @@ function settings(value: unknown, field: string, warnings: string[]): PluginSett
         if (
           !isRecord(option) ||
           typeof option.value !== 'string' ||
-          typeof option.title !== 'string' ||
-          option.value.length > MAX_TEXT ||
-          option.title.length > MAX_TEXT
+          option.value.length > MAX_TEXT
         ) {
           throw badField(`${at}.options[${n}]`)
         }
-        return { value: option.value, title: option.title }
+        const optionTitle = textOrTexts(option.title, `${at}.options[${n}]`, byLanguage)
+        if (optionTitle === null) throw badField(`${at}.options[${n}]`)
+        return {
+          value: option.value,
+          title: optionTitle.text,
+          ...(optionTitle.texts ? { titles: optionTitle.texts } : {}),
+        }
       })
     } else if (options !== undefined) {
       throw badField(`${at}.options`)
@@ -567,7 +603,7 @@ export function parseBotChannels(
     if (raw.capabilities !== undefined) {
       if (!isRecord(raw.capabilities)) throw badField(`${at}.capabilities`)
       const caps: PluginBotChannelCapabilities = {}
-      for (const flag of ['direct', 'group', 'pairing', 'scopes'] as const) {
+      for (const flag of ['direct', 'group', 'pairing', 'scopes', 'sharedApp'] as const) {
         if (raw.capabilities[flag] !== undefined) {
           if (typeof raw.capabilities[flag] !== 'boolean') {
             throw badField(`${at}.capabilities.${flag}`)
@@ -584,8 +620,50 @@ export function parseBotChannels(
       }
       decl.capabilities = caps
     }
+    if (raw.connection !== undefined) {
+      decl.connection = parseBotChannelConnection(raw.connection, `${at}.connection`, id, warnings)
+    }
     return decl
   })
+}
+
+/** What each Bot's own bot or app needs: its credential fields and whose ids its owners are. */
+function parseBotChannelConnection(
+  raw: unknown,
+  at: string,
+  channel: string,
+  warnings: string[],
+): PluginBotChannelConnectionDecl {
+  if (!isRecord(raw)) throw badField(at)
+  for (const key of Object.keys(raw)) {
+    if (!BOT_CONNECTION_FIELDS.has(key)) {
+      warnings.push(t('plugins.warn.channelField', { channel, field: key.slice(0, 100) }))
+    }
+  }
+  if (
+    !Array.isArray(raw.fields) ||
+    raw.fields.length > PLUGIN_BOT_CHANNEL_LIMITS.connectionFields
+  ) {
+    throw badField(`${at}.fields`)
+  }
+  // Unlike a plugin's own settings, a connection's fields may be written by language, as its noun
+  // and help are.
+  const fields = settings(raw.fields, `${at}.fields`, warnings, true)
+  if (fields.length === 0) throw badField(`${at}.fields`)
+  fields.forEach((field, index) => {
+    if (!(PLUGIN_BOT_CONNECTION_FIELD_TYPES as readonly string[]).includes(field.type)) {
+      throw badField(`${at}.fields[${index}].type`)
+    }
+  })
+  if (raw.ownerIdentity !== 'platform' && raw.ownerIdentity !== 'connection') {
+    throw badField(`${at}.ownerIdentity`)
+  }
+  const decl: PluginBotChannelConnectionDecl = { fields, ownerIdentity: raw.ownerIdentity }
+  const noun = shortTexts(raw.noun, `${at}.noun`, PLUGIN_BOT_CHANNEL_LIMITS.noun)
+  if (Object.keys(noun).length > 0) decl.noun = noun
+  const help = shortTexts(raw.help, `${at}.help`, PLUGIN_BOT_CHANNEL_LIMITS.help)
+  if (Object.keys(help).length > 0) decl.help = help
+  return decl
 }
 
 const TOOL_ARGUMENT_TYPES = ['string', 'number', 'integer', 'boolean'] as const

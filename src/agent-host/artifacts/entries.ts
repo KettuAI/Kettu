@@ -1,11 +1,12 @@
 // What a write to the artifacts service puts in the calling session's thread, and how those
-// entries, like started sessions, git events, turn ends and the host's notices, outlive a replay.
+// entries, like started sessions, git events, turn ends, the host's notices and the messages only
+// shown to the user, outlive a replay.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ArtifactAction, ArtifactEntry, Patch, ThreadEntry, ThreadState } from '@shared/thread'
 import type { GitEventDraft } from '../git/api'
 
-type OwnEntry = Extract<
+type OwnKindEntry = Extract<
   ThreadEntry,
   {
     kind:
@@ -31,9 +32,15 @@ type OwnEntry = Extract<
       | 'mcp_change'
       | 'bot_change'
       | 'bot_target_access'
+      | 'bot_ssh_access'
       | 'bot_dispatch'
       | 'bot_handoff'
       | 'bot_work_request'
+      | 'bot_channel_reply'
+      | 'bot_receipt'
+      | 'bot_notice'
+      | 'bot_event'
+      | 'bot_delivery'
       | 'task_delivery'
       | 'plugin_denial'
       | 'remote_delegation'
@@ -44,6 +51,11 @@ type OwnEntry = Extract<
       | 'ssh_alert'
   }
 >
+
+/** A message only shown to the user, which the agent never got. */
+type ShownMessage = Extract<ThreadEntry, { kind: 'user' }> & { shown: true }
+
+type OwnEntry = OwnKindEntry | ShownMessage
 
 const ACTIONS: Record<string, ArtifactAction> = {
   create_artifact: 'create',
@@ -127,7 +139,7 @@ export function writePatch(thread: ThreadState, write: ArtifactWrite, newId: () 
     const entry = byId[order[i]!]
     if (!entry) continue
     if (after === null && !isOwn(entry)) after = entry.id
-    if (entry.kind === 'user') break
+    if (entry.kind === 'user' && !isOwn(entry)) break
     if (
       write.action !== 'delete' &&
       entry.kind === 'artifact' &&
@@ -156,10 +168,12 @@ export function writePatch(thread: ThreadState, write: ArtifactWrite, newId: () 
 
 /**
  * Whether the host added the entry itself, which an agent's replay never sends again: a notice only
- * when it records `after`, as an agent's never does.
+ * when it records `after`, as an agent's never does, and a message only when the agent never got it.
  */
 function isOwn(entry: ThreadEntry): entry is OwnEntry {
   switch (entry.kind) {
+    case 'user':
+      return entry.shown === true
     case 'artifact':
     case 'browser_origin':
     case 'control_ask':
@@ -178,9 +192,15 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'mcp_change':
     case 'bot_change':
     case 'bot_target_access':
+    case 'bot_ssh_access':
     case 'bot_dispatch':
     case 'bot_handoff':
     case 'bot_work_request':
+    case 'bot_channel_reply':
+    case 'bot_receipt':
+    case 'bot_notice':
+    case 'bot_event':
+    case 'bot_delivery':
     case 'task_delivery':
     case 'plugin_denial':
     case 'remote_delegation':
@@ -214,8 +234,8 @@ export class ReplayKeeper {
     let turn = 0
     for (const id of thread.order) {
       const entry = thread.byId[id]
-      if (entry?.kind === 'user') turn++
-      else if (entry && isOwn(entry)) this.kept.push({ entry, turn })
+      if (entry && isOwn(entry)) this.kept.push({ entry, turn })
+      else if (entry?.kind === 'user') turn++
     }
   }
 
@@ -233,7 +253,7 @@ export class ReplayKeeper {
   /** The kept entries that go in right after this entry of the replay. */
   after(entry: ThreadEntry): OwnEntry[] {
     if (isOwn(entry)) return []
-    return this.take((k) => k.entry.after === entry.id)
+    return this.take((k) => 'after' in k.entry && k.entry.after === entry.id)
   }
 
   /** What the replay never came back to, for its end. */

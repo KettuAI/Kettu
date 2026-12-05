@@ -20,6 +20,7 @@ import {
   CONFIG_VARIABLES,
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
+  EFFORT_CONTROLS,
   AGENT_COLORS,
   isAgentColor,
   nextAgentColor,
@@ -386,7 +387,7 @@ const SECTION_FIELDS = {
     sidebarOrder: isSidebarOrder,
     sidebarHidden: isSidebarPages,
     fonts: isUserFonts,
-    effortControl: oneOf('dial', 'segments'),
+    effortControl: oneOf(...EFFORT_CONTROLS),
   },
   notifications: {
     permission: isBoolean,

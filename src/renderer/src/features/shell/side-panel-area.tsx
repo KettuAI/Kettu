@@ -88,16 +88,6 @@ const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const ArtifactsListPane = lazy(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
-const BotWorkPane = lazy(() =>
-  import('@renderer/features/bots/bot-work-panel').then((module) => ({
-    default: module.BotWorkPane,
-  })),
-)
-const BotMemoryPane = lazy(() =>
-  import('@renderer/features/bots/bot-work-panel').then((module) => ({
-    default: module.BotMemoryPane,
-  })),
-)
 const BrowserPane = lazy(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
@@ -141,12 +131,17 @@ function usePaneGlide(
   const currentHeldProjectPath = currentHeldPanel === panel ? projectPath : state.projectPath
   const heldRemote = hostOfPath(currentHeldProjectPath) !== null
   const heldTerminalAllowed = useTerminalAllowed(currentHeldProjectPath)
+  const heldSessionId = currentHeldPanel ? panelSession(currentHeldPanel) : null
+  const heldBotMain = useSessionsStore((s) =>
+    heldSessionId ? s.byId[heldSessionId]?.origin === 'bot_main' : false,
+  )
   const heldPanelClosed = useViewStore((s) =>
     currentHeldPanel && currentHeldPanel !== panel
       ? visibleSidePane(s, currentHeldPanel, {
           remote: heldRemote,
           terminalAllowed: heldTerminalAllowed,
           phone,
+          botMain: heldBotMain,
         }) === undefined
       : false,
   )
@@ -231,10 +226,14 @@ export function SidePanelArea({
   const compactPane = phone || narrow
   const rawPlacement = useViewStore((s) => s.terminalPlacement)
   const placement: TerminalPlacement = phone ? 'side' : rawPlacement
+  const panelSessionId = panel ? panelSession(panel) : null
+  const panelBotMain = useSessionsStore((s) =>
+    panelSessionId ? s.byId[panelSessionId]?.origin === 'bot_main' : false,
+  )
   // Another host's project has its files, its artifacts and this computer's browser through its
   // connection, and its terminal while the host allows it.
   const pane = useViewStore((s) =>
-    visibleSidePane(s, panel, { remote, terminalAllowed: terminal, phone }),
+    visibleSidePane(s, panel, { remote, terminalAllowed: terminal, phone, botMain: panelBotMain }),
   )
   const bottomOpen = useViewStore(
     (s) =>
@@ -603,10 +602,6 @@ export function SidePanelArea({
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'plugin' ? (
                           <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'botWork' ? (
-                          <BotWorkPane panel={renderPanel} />
-                        ) : held === 'botMemory' ? (
-                          <BotMemoryPane key={renderPanel} panel={renderPanel} />
                         ) : (
                           artifactId && (
                             <ArtifactViewer

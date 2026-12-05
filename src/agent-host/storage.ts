@@ -21,6 +21,7 @@ import {
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
+import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
@@ -34,6 +35,7 @@ import {
   isAgentId,
   isQueuedComments,
   isUserContent,
+  parseFromChannel,
   parseFromSession,
   type AgentId,
   type PromptCache,
@@ -184,6 +186,8 @@ export interface JsonFileOptions<T> {
   compact?: boolean
   /** What is written for the data, when the file keeps it in another shape than `parse` gives. */
   serialize?(data: T): unknown
+  /** 直接返回完整 JSON 文本（跳过 `JSON.stringify`），用于局部增量序列化；仍由原子写盘补齐末尾换行。 */
+  serializeRaw?(data: T): string
   /** The first wait before a failed write is tried again; each failure after it doubles it. */
   retryMs?: number
   now?: () => number
@@ -202,15 +206,24 @@ export function corruptName(file: string, at: number): string {
   return `${file}.corrupt-${stamp}.json`
 }
 
+export interface JsonFileSaveOptions {
+  /** 本次保存的自定义防抖延时（毫秒）；省略时沿用构造参数 `debounceMs`。 */
+  delayMs?: number
+}
+
 export class JsonFile<T> {
   private pending: T | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** 当前已调度防抖定时器的预计触发时间戳，用于支持按更短延时动态提前落盘。 */
+  private timerDueAt = 0
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   /** Writes that failed in a row. */
   private failures = 0
   /** The writes in turn; each settles to whether it reached the disk. */
   private writing: Promise<boolean> = Promise.resolve(true)
   private readonly writeListeners = new Set<(outcome: StorageWriteOutcome) => void>()
+  /** 动态注入的原始 JSON 序列化器，优先级高于构造参数 `options.serializeRaw`。 */
+  private serializeRawFn?: (data: T) => string
   /** A file from a newer version of the app is never overwritten. */
   readOnly = false
   status: LoadStatus = 'missing'
@@ -222,6 +235,11 @@ export class JsonFile<T> {
 
   get file(): string {
     return this.options.file
+  }
+
+  /** 动态设置或清除原始 JSON 序列化回调，用于局部增量序列化缓存。 */
+  setSerializeRaw(fn: ((data: T) => string) | undefined): void {
+    this.serializeRawFn = fn
   }
 
   /** Subscribes to write completions and failures for this file. */
@@ -288,14 +306,26 @@ export class JsonFile<T> {
     return this.options.empty()
   }
 
-  /** Schedules a write; changes within the debounce window share one write. */
-  save(data: T): void {
+  /**
+   * 调度一次防抖落盘；同一窗口内的多次变更合并为一次写入。
+   * 支持通过 `options.delayMs` 指定分级防抖延时：若已有更长延时的定时器在等待，会缩短为更短的新延时。
+   */
+  save(data: T, options?: JsonFileSaveOptions): void {
     if (this.readOnly) return
     this.pending = data
-    this.timer ??= setTimeout(() => {
+    const delay = Math.max(0, options?.delayMs ?? this.options.debounceMs ?? 500)
+    const dueAt = Date.now() + delay
+    if (this.timer !== null) {
+      if (dueAt >= this.timerDueAt) return
+      clearTimeout(this.timer)
       this.timer = null
+    }
+    this.timerDueAt = dueAt
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.timerDueAt = 0
       void this.writePending()
-    }, this.options.debounceMs ?? 500)
+    }, delay)
   }
 
   private writePending(): Promise<boolean> {
@@ -307,7 +337,10 @@ export class JsonFile<T> {
       this.retryTimer = null
     }
     const { serialize, compact } = this.options
-    const json = JSON.stringify(serialize ? serialize(data) : data, null, compact ? undefined : 2)
+    const serializeRaw = this.serializeRawFn ?? this.options.serializeRaw
+    const json = serializeRaw
+      ? serializeRaw(data)
+      : JSON.stringify(serialize ? serialize(data) : data, null, compact ? undefined : 2)
     const contents = `${json}\n`
     const writer = this.options.writeFile ?? writeFileAtomic
     const customWriter = this.options.writeFile !== undefined
@@ -357,6 +390,7 @@ export class JsonFile<T> {
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
+      this.timerDueAt = 0
     }
     return this.writePending()
   }
@@ -459,6 +493,10 @@ export interface SessionRecord {
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
+  /** A Bot work session from another computer: what its home told it about delivering. */
+  botContext?: string
+  /** That session's change as last reported, with the user's answers its home sent back. */
+  botDelivery?: BotDelivery
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -1094,8 +1132,14 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, ...kept } = item as QueuedPrompt & { from?: unknown; comments?: unknown }
-  const rest = isQueuedComments(comments) ? { ...kept, comments } : kept
+  const { from, comments, channel, ...kept } = item as QueuedPrompt & {
+    from?: unknown
+    comments?: unknown
+    channel?: unknown
+  }
+  const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
+  const parsedChannel = parseFromChannel(channel)
+  const rest = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -1560,6 +1604,10 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
       ...botRefOf(item.bot),
+      ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
+      ...(parseBotDelivery(item.botDelivery)
+        ? { botDelivery: parseBotDelivery(item.botDelivery)! }
+        : {}),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
@@ -2067,7 +2115,11 @@ export function runningSessionsFile(
   })
 }
 
-export function sessionsFile(userDataPath: string, log: LogFn): JsonFile<SessionsFile> {
+export function sessionsFile(
+  userDataPath: string,
+  log: LogFn,
+  options?: Pick<JsonFileOptions<SessionsFile>, 'serializeRaw'>,
+): JsonFile<SessionsFile> {
   return new JsonFile<SessionsFile>({
     file: path.join(userDataPath, 'state', 'sessions.json'),
     version: SESSIONS_VERSION,
@@ -2078,6 +2130,7 @@ export function sessionsFile(userDataPath: string, log: LogFn): JsonFile<Session
     // Every change of any session rewrites the whole index: the changes of 2 s share one write.
     debounceMs: 2_000,
     compact: true,
+    ...(options?.serializeRaw ? { serializeRaw: options.serializeRaw } : {}),
   })
 }
 

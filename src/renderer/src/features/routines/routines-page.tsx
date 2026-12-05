@@ -36,6 +36,7 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename, longAgo } from '@renderer/lib/format'
@@ -43,6 +44,7 @@ import { errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { openRoutine } from '@renderer/stores/view'
@@ -286,6 +288,10 @@ function RoutineRow({
   const name = routine.name
   const schedule = scheduleWords(routine.trigger.schedule)
   const agent = agentName(routine.agentId, routineOn)
+  // A routine run by a Bot names the Bot; only this computer's Bots run routines.
+  const bot = useBotsStore((s) =>
+    routineOn === null && routine.botId ? s.byId[routine.botId] : undefined,
+  )
   const projectName =
     project?.name ??
     (routine.projectPath === null ? t('routine.noProject') : basename(routine.projectPath))
@@ -488,8 +494,12 @@ function RoutineRow({
               ·
             </span>
             <span className="k-rrow__meta-item k-rrow__agent">
-              <AgentMark agent={routine.agentId} size={13} hostId={routineOn} />
-              <span id={`${id}-agent`}>{agent}</span>
+              {bot ? (
+                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />
+              ) : (
+                <AgentMark agent={routine.agentId} size={13} hostId={routineOn} />
+              )}
+              <span id={`${id}-agent`}>{bot ? bot.name : agent}</span>
             </span>
             {!hasActiveBadge && (
               <>

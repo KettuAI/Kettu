@@ -153,6 +153,11 @@
 .kstar-floor stop:nth-child(3) {
   stop-color: var(--star-glow-3);
 }
+/* 卡片静止时暂停底光漂移与文字流光，仅在入场、悬停或提交态播放。 */
+.kstar-card:not([data-animating]) .kstar-floor .ui-gf-bleed,
+.kstar-card:not([data-animating]) .ui-gt__fill {
+  animation-play-state: paused;
+}
 
 /* New session's line, at the foot of the main area and out of the composer's way. */
 .kstar-foot-slot {
@@ -252,6 +257,9 @@
   }
   & .kstar-burst {
     display: none;
+  }
+  & .kstar-card .kstar-floor .ui-gf-bleed {
+    animation: none;
   }
   & .kstar-card .ui-gt__fill {
     animation: none;

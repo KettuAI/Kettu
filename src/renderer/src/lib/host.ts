@@ -546,11 +546,17 @@ function learnBots(hostId: string, value: unknown): void {
       id?: unknown
       handle?: unknown
       mainSessionId?: unknown
+      chats?: unknown
       workspacePath?: unknown
     } | null
     if (typeof item?.id !== 'string' || typeof item.handle !== 'string') continue
     learnBotHost(item.id, hostId)
     if (typeof item.mainSessionId === 'string') sessionHosts.set(item.mainSessionId, hostId)
+    if (Array.isArray(item.chats)) {
+      for (const chat of item.chats as { sessionId?: unknown }[]) {
+        if (typeof chat?.sessionId === 'string') sessionHosts.set(chat.sessionId, hostId)
+      }
+    }
     if (typeof item.workspacePath === 'string') {
       learnBotWorkspaceHost(item.id, item.workspacePath, hostId)
     }

@@ -6297,27 +6297,17 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(sessions.countBotSessions('bot-live')).toBe(0)
 
     // Recording conversation content flips it to non-empty immediately and persists hasMessages.
-    sessions.upsertBotDispatchEntry(sessionId, {
-      kind: 'bot_dispatch',
+    sessions.upsertBotReceiptJob(sessionId, 'bot-live', {
       requestId: 'req-live-1',
-      botId: 'bot-live',
       title: 'Run checks',
+      agentId: 'claude-code',
       targetHostId: null,
       targetHostName: 'Mac',
-      targetPlatform: 'darwin',
       projectPath: '/repo',
       projectName: 'repo',
-      agentId: 'claude-code',
-      model: null,
       branch: null,
-      scope: { level: 'edit', web: true },
       sessionId: 'work-live-1',
       status: 'running',
-      sourceKind: 'main',
-      sourceLabel: null,
-      repliedAt: null,
-      summary: null,
-      error: null,
     })
 
     expect(sessions.isBotMainNonEmpty(sessionId)).toBe(true)
@@ -12745,5 +12735,133 @@ describe('sessions.stopTask capability routing', () => {
       code: 'restricted',
     })
     sessions.shutdown()
+  })
+})
+
+describe('subagent unread attention', () => {
+  it('never marks finished or updated subagents unread, while keeping error attention', async () => {
+    const repo = path.join(dir, 'repo-subagent-unread')
+    await mkdir(repo, { recursive: true })
+    let now = 1_000
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const targets = new Map<string, SessionTarget>()
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-parent-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: (id: string, target: SessionTarget) => {
+        targets.set(id, target)
+      },
+      unregister: (id: string) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired',
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions, file } = manager({}, { agents })
+    let reloaded: ReturnType<typeof manager> | null = null
+    try {
+      const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+      await sessions.open(parent.id)
+      sessions.show([parent.id], 'port-1')
+      const target = targets.get('acp-parent-1')!
+
+      const emitSubagent = (sessionId: string, state: unknown) =>
+        target.apply({
+          patches: [],
+          effects: [
+            {
+              kind: 'subagent',
+              sessionId,
+              title: `Worker ${sessionId}`,
+              description: 'Background work',
+              canCancel: true,
+              state,
+            } as never,
+          ],
+        })
+
+      emitSubagent('sub-1', { kind: 'running' })
+      const sub1 = sessions.list().find((s) => s.origin === 'subagent' && s.parentId === parent.id)!
+      expect(sub1.status).toBe('running')
+
+      now = 2_000
+      emitSubagent('sub-1', { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null })
+      expect(sessions.summary(sub1.id).status).toBe('ready')
+      expect(sessions.summary(sub1.id).attention).toBe('none')
+
+      now = 3_000
+      sessions.show([sub1.id], 'port-1')
+      sessions.show([parent.id], 'port-1')
+      now = 4_000
+      emitSubagent('sub-1', { kind: 'running' })
+      now = 5_000
+      emitSubagent('sub-1', { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null })
+      expect(sessions.summary(sub1.id).attention).toBe('none')
+
+      sessions.markUnread(sub1.id, true)
+      expect(sessions.summary(sub1.id).attention).toBe('none')
+
+      emitSubagent('sub-err', { kind: 'running' })
+      const subErr = sessions
+        .list()
+        .find((s) => s.origin === 'subagent' && s.parentId === parent.id && s.id !== sub1.id)!
+      now = 6_000
+      emitSubagent('sub-err', {
+        kind: 'idle',
+        stopReason: 'end_turn',
+        error: 'Tool failed',
+        tokens: null,
+      })
+      expect(sessions.summary(subErr.id).status).toBe('failed')
+      expect(sessions.summary(subErr.id).attention).toBe('error')
+
+      await file.flush()
+      reloaded = manager({}, { agents })
+      await reloaded.sessions.load()
+      expect(reloaded.sessions.summary(sub1.id).attention).toBe('none')
+    } finally {
+      sessions.shutdown()
+      reloaded?.sessions.shutdown()
+      dateNow.mockRestore()
+    }
   })
 })

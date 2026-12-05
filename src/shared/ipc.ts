@@ -91,7 +91,7 @@ import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult 
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { AgentId, HarnessId } from './thread'
-import type { TrayHostAgents, TrayTarget } from './tray'
+import type { TrayHostAgents, TraySwitch, TraySwitchAction, TrayTarget } from './tray'
 import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
 
 /** Optional configuration passed when creating an added agent. */
@@ -201,7 +201,8 @@ export interface AllowedSites {
 export type AppCommand =
   | { kind: 'open-project' }
   | { kind: 'new-session' }
-  | { kind: 'open-settings'; section?: string }
+  /** Settings, at a section and one of its rows when they are named. */
+  | { kind: 'open-settings'; section?: string; row?: string }
   /** A device that joined this computer: its page in Settings, asking to remove it. */
   | { kind: 'remove-device'; deviceId: string }
   /** Kettu was started again to debug, while this run is a normal one. */
@@ -211,6 +212,8 @@ export type AppCommand =
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
+  | { kind: 'open-artifacts' }
+  | { kind: 'open-marketplace' }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
   | { kind: 'go-back' }
@@ -363,6 +366,8 @@ export interface IpcInvokeContract {
     args: [name: string, format: 'csv' | 'json', content: string]
     result: string | false
   }
+  // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
+  'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -734,6 +739,10 @@ export interface IpcInvokeContract {
   'browser:site-opened': { args: [url: string]; result: void }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: TrayHostAgents[] }
+  /** A switch's round button in the menu bar panel. */
+  'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
+  /** Of the accounts the panel finds old, the keys it may read now. */
+  'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
 
 export type IpcInvokeChannel = keyof IpcInvokeContract
@@ -791,7 +800,7 @@ export interface IpcEventContract {
   'sign-ins:changed': BroughtSite[]
   /** To the menu bar panel: it came forward. */
   'tray:shown': null
-  /** To the menu bar panel: it was hidden, so it can pause animations and timers. */
+  /** To the menu bar panel: it was hidden, so it stops following anything until it shows. */
   'tray:hidden': null
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
@@ -822,6 +831,8 @@ export interface IpcSendContract {
   'app:confirm-quit-unhandled': [id: number]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
+  /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
+  'app:page-visibility': [hidden: boolean]
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
@@ -850,6 +861,8 @@ export interface PreloadEventContract {
   'device-host:port': []
   'device-host:reset': HostResetEvent
   'host-sessions:port': []
+  /** remote-host 到渲染窗口的高频远端事件直连端口。 */
+  'host-events:port': []
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
@@ -878,6 +891,7 @@ export interface KettuApi {
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
+    setPageVisibility?(hidden: boolean): void
     closeWindow(): void
     onCommand(listener: (command: AppCommand) => void): () => void
     /** A session's turn ended, failed or waits for the user while this window is in front. */
@@ -1223,6 +1237,11 @@ export interface KettuApi {
      * downloaded it, or false when the user cancelled.
      */
     exportUsage(name: string, format: 'csv' | 'json', content: string): Promise<string | boolean>
+    /**
+     * Asks where to save a Bot's export, a zip its host made. The path written, true where a
+     * browser downloaded it, or false when the user cancelled.
+     */
+    exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {

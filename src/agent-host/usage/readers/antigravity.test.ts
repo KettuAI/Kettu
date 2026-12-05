@@ -547,4 +547,179 @@ describe('antigravity usage log reader', () => {
     expect(harness.committed.get(`antigravity:${cidFallback}:2`)?.model).toBe('gemini-4-neon')
     expect(harness.committed.get(`antigravity:${cidFallback}:3`)?.model).toBe('gemini-4-hydrogen')
   })
+
+  it('在 cursor.state 中持久化增量游标并与全量扫描 100% 一致，且 idx 重置时回退全量', async () => {
+    const { utimes } = await import('node:fs/promises')
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-inc-usage-'))
+    dirs.push(home)
+
+    const cliRoot = path.join(home, '.gemini', 'antigravity-cli')
+    const convDir = path.join(cliRoot, 'conversations')
+    await mkdir(convDir, { recursive: true })
+
+    const cid = '66666666-6666-6666-6666-666666666666'
+    const dbFile = path.join(convDir, `${cid}.db`)
+    const sumFile = path.join(cliRoot, 'conversation_summaries.db')
+
+    const sumDb = new DatabaseSync(sumFile)
+    try {
+      sumDb.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          workspace_uris TEXT NOT NULL DEFAULT ''
+        );
+      `)
+      sumDb
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?)')
+        .run(cid, '["file:///Users/me/inc-repo"]')
+    } finally {
+      sumDb.close()
+    }
+
+    // 第 1 阶段写入：gen_metadata[0] 揭示 M999 -> gemini-5-krypton，step 1 使用 M999。
+    const db1 = new DatabaseSync(dbFile)
+    try {
+      db1.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `)
+      db1.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+        0,
+        makeGenMeta('gemini-5-krypton', {
+          model: 1999,
+          extraModelEnum: 'MODEL_PLACEHOLDER_M999',
+          requestId: 'req-1',
+          input: 1000,
+          output: 200,
+          cacheRead: 3000,
+        }),
+      )
+      db1.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+        1,
+        15,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_000,
+          stepIndex: 1,
+          originCid: cid,
+          model: 1999,
+          requestId: 'req-1',
+          input: 1000,
+          output: 200,
+          cacheRead: 3000,
+        }),
+      )
+    } finally {
+      db1.close()
+    }
+    await utimes(dbFile, 1_760_000_010, 1_760_000_010)
+
+    const incremental = createScanHarness(home)
+    expect(await antigravityReader.scan(incremental.context)).toBe(true)
+    const cursorAfter1 = incremental.cursors.get(dbFile)
+    expect(cursorAfter1?.state).toBeTruthy()
+    expect(incremental.committed.get(`antigravity:${cid}:1`)?.model).toBe('gemini-5-krypton')
+
+    // 第 2 阶段增量追加：新增 step 2（使用 M999 的 CHECKPOINT，依赖持久化 placeholderMap）与 step 3（无模型压缩步，依赖持久化 lastResolvedModel）。
+    const db2 = new DatabaseSync(dbFile)
+    try {
+      const ins = db2.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+      ins.run(
+        2,
+        23,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_020,
+          stepIndex: 2,
+          originCid: cid,
+          model: 1999,
+          requestId: 'req-cp-2',
+          input: 500,
+          output: 120,
+          cacheRead: 4000,
+        }),
+      )
+      ins.run(
+        3,
+        23,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_030,
+          stepIndex: 3,
+          originCid: cid,
+          input: 300,
+          output: 90,
+          cacheRead: 2000,
+        }),
+      )
+    } finally {
+      db2.close()
+    }
+    await utimes(dbFile, 1_760_000_020, 1_760_000_020)
+
+    const secondPassKeys: string[] = []
+    const origCommit = incremental.context.commit
+    incremental.context.commit = (rows, cursor) => {
+      secondPassKeys.push(...rows.map((r) => r.key))
+      origCommit(rows, cursor)
+    }
+    expect(await antigravityReader.scan(incremental.context)).toBe(true)
+    // 增量扫描仅提交新增的 step 2 与 step 3，不重复提交 step 1。
+    expect(secondPassKeys).toEqual([`antigravity:${cid}:2`, `antigravity:${cid}:3`])
+
+    // 与全新空游标的全量扫描结果逐字段比对，必须 100% 一致。
+    const freshFull = createScanHarness(home)
+    expect(await antigravityReader.scan(freshFull.context)).toBe(true)
+    expect([...incremental.committed.entries()].sort(([a], [b]) => a.localeCompare(b))).toEqual(
+      [...freshFull.committed.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    )
+
+    // 第 3 阶段：模拟表重建与 idx 重置（只保留新的 step 1，更换模型与用量），增量游标应自动回退全量。
+    const db3 = new DatabaseSync(dbFile)
+    try {
+      db3.exec('DELETE FROM gen_metadata; DELETE FROM steps;')
+      db3.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+        0,
+        makeGenMeta('claude-opus-5-5-high', {
+          model: 1402,
+          requestId: 'req-reset',
+          input: 777,
+          output: 111,
+          cacheRead: 2222,
+        }),
+      )
+      db3.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+        1,
+        15,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_100,
+          stepIndex: 1,
+          originCid: cid,
+          model: 1402,
+          requestId: 'req-reset',
+          input: 777,
+          output: 111,
+          cacheRead: 2222,
+        }),
+      )
+    } finally {
+      db3.close()
+    }
+    await utimes(dbFile, 1_760_000_030, 1_760_000_030)
+
+    const resetKeys: string[] = []
+    incremental.context.commit = (rows, cursor) => {
+      resetKeys.push(...rows.map((r) => r.key))
+      origCommit(rows, cursor)
+    }
+    expect(await antigravityReader.scan(incremental.context)).toBe(true)
+    expect(resetKeys).toEqual([`antigravity:${cid}:1`])
+    expect(incremental.committed.get(`antigravity:${cid}:1`)).toMatchObject({
+      model: 'claude-opus-5-5-high',
+      input: 777,
+      output: 111,
+      cacheRead: 2222,
+    })
+  })
 })

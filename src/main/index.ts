@@ -9,7 +9,6 @@ import {
   safeStorage,
   session,
   shell,
-  systemPreferences,
   webContents,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
@@ -65,10 +64,12 @@ import {
   checkRemoteBotFolder,
   copyRemoteBotWorkSession,
   deleteRemoteBotSession,
+  detachRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
   readRemoteBotSessionState,
   readRemoteBotWorkRequests,
+  remoteBotWorkDelivery,
   respondRemoteBotPermission,
   sendRemoteBotSession,
   stopRemoteBotSession,
@@ -183,6 +184,7 @@ import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from 
 import { KettuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openTrayTarget, TrayPanel } from './tray-panel'
+import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
 import { devUserDataPath } from './user-data'
@@ -215,6 +217,7 @@ import {
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
   isOverlayWindow,
+  setBeforeShowWindow,
   showMainWindow,
   watchTheme,
   WindowStateStore,
@@ -222,6 +225,8 @@ import {
 
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
+// 本地桌面窗口隐藏或被完全遮挡时的流式补丁合并节拍（毫秒）；session.summary 不受此限制。
+const HIDDEN_LOCAL_PACE_MS = 2_000
 
 const log = createLogger('main')
 const actionLog = createLogger('action')
@@ -399,9 +404,6 @@ async function start(): Promise<void> {
   setBadgeEnabled(settings.get().notifications.badge)
   // From launch until quitting, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
-  const reducedMotion = (): boolean =>
-    settings.get().appearance.reduceMotion === 'always' ||
-    (process.platform !== 'linux' && systemPreferences.getAnimationSettings().prefersReducedMotion)
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
   let trayHostAgents: TrayHostAgentsFeed | null = null
@@ -411,8 +413,18 @@ async function start(): Promise<void> {
           systemLocale,
           open: (target) => openTrayTarget(target),
           quit: () => app.quit(),
-          onShown: () => trayHostAgents?.ensureLoaded(),
-          onClosed: () => trayHostAgents?.deactivate(),
+          toggle: (which, action) => {
+            if (which === 'island') {
+              if (action === 'retry') island.retry()
+              else settings.update({ notifications: { island: action === 'on' } })
+            } else if (action === 'retry') {
+              // Applying the setting again reads the key anew, which is what failed.
+              void remoteHost.setEnabled(settings.get().remote.enabled)
+            } else {
+              settings.update({ remote: { enabled: action === 'on' } })
+            }
+          },
+          onHidden: () => trayHostAgents?.deactivate(),
         })
       : null
   const tray = new KettuTray({
@@ -426,7 +438,6 @@ async function start(): Promise<void> {
     },
     openDebugMode: () => sendCommand({ kind: 'open-settings', section: 'advanced' }),
     setRemoteEnabled: (enabled) => void settings.update({ remote: { enabled } }),
-    reducedMotion,
     ...(trayPanel
       ? {
           togglePanel: (bounds: Electron.Rectangle) => {
@@ -715,6 +726,8 @@ async function start(): Promise<void> {
   })
   const agentHost = new AgentHost({
     settings: () => hostSettings(settings.get(), systemLocale),
+    // The menu bar panel's port takes only the events it draws, never sessions or requests.
+    portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
     marketKeys: () => marketKeys.contentsForHost(),
     sshVault: () => sshVault.snapshot(),
@@ -736,6 +749,11 @@ async function start(): Promise<void> {
       ),
     botWebhookSecret: (entryId, value) =>
       marketKeys.setBotWebhookSecret(entryId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
+    botChannelSecret: (connectionId, values) =>
+      marketKeys.setBotChannelSecrets(connectionId, values).then(
         () => null,
         (error: unknown) => (error as Error).message,
       ),
@@ -780,12 +798,10 @@ async function start(): Promise<void> {
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
     onBotWorkWorking: (working) => idleSleepBlocker.setBotWorkWorking(working),
     onReady: () => {
-      tray.setConnected(true)
       reconcileSharing?.()
       island.localHostReady()
     },
     onDown: () => {
-      tray.setConnected(false)
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
@@ -1131,6 +1147,7 @@ async function start(): Promise<void> {
             lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
             lastTurnReason: s.lastTurn?.reason ?? null,
             ...(s.interrupted ? { interrupted: s.interrupted } : {}),
+            ...(s.botDeliveryAt !== undefined ? { deliveryAt: s.botDeliveryAt } : {}),
           })
         }
         if (wantsBridge) {
@@ -1159,6 +1176,7 @@ async function start(): Promise<void> {
       }
     },
     media: hostMedia,
+    directWindowEvents: true,
   })
   hostSessionsRef.current = hostSessions
   if (trayPanel) {
@@ -1243,6 +1261,12 @@ async function start(): Promise<void> {
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
       }
+      if (call.kind === 'work_delivery') {
+        return await remoteBotWorkDelivery({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
       if (call.kind === 'copy_work_session') {
         return await copyRemoteBotWorkSession({
           call,
@@ -1257,6 +1281,12 @@ async function start(): Promise<void> {
       }
       if (call.kind === 'delete_session') {
         return await deleteRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'detach_session') {
+        return await detachRemoteBotSession({
           call,
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
         })
@@ -1820,7 +1850,6 @@ async function start(): Promise<void> {
       computerOverlay.settingsChanged()
     }
     if (changed.has('appearance')) {
-      tray.motionChanged()
       applyAppIcon(next.appearance.appIcon)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
@@ -1881,6 +1910,10 @@ async function start(): Promise<void> {
     quit: quitFlow,
     reports,
     island,
+    onPageVisibility: (windowId, hidden) => {
+      pageHiddenByWindow.set(windowId, hidden)
+      syncAllWindowPaces()
+    },
   })
   if (trayPanel && trayHostAgents) registerTrayIpc(trayPanel, trayHostAgents)
   ipcReady = true
@@ -1918,16 +1951,43 @@ async function start(): Promise<void> {
     browserViews.closeAll()
   })
 
-  // Pace remote hosts down while every desktop window is hidden or minimized; restore 0ms when visible.
-  const syncRemotePace = (): void => {
-    const appHidden = process.platform === 'darwin' && app.isHidden()
-    const visible = !appHidden && appWindows().some((w) => w.isVisible() && !w.isMinimized())
-    remoteHost.setClientPace(visible ? 0 : HIDDEN_REMOTE_PACE_MS)
-    deviceHost.setWindowsVisible(visible)
+  // 记录渲染进程通过 document.hidden 上报的遮挡状态，按窗口独立控制本地推流节拍。
+  const pageHiddenByWindow = new Map<number, boolean>()
+  const isWindowVisible = (window: BrowserWindow, appHidden: boolean): boolean =>
+    !appHidden &&
+    !window.isDestroyed() &&
+    window.isVisible() &&
+    !window.isMinimized() &&
+    pageHiddenByWindow.get(window.id) !== true
+  const syncWindowPace = (window: BrowserWindow, appHidden: boolean): void => {
+    const visible = isWindowVisible(window, appHidden)
+    const pace = visible ? 0 : HIDDEN_LOCAL_PACE_MS
+    agentHost.setWindowPace(window.id, pace)
+    remoteHost.setWindowPace(window.id, pace)
   }
+  const syncAllWindowPaces = (): void => {
+    const appHidden = process.platform === 'darwin' && app.isHidden()
+    const windows = appWindows()
+    let anyVisible = false
+    for (const w of windows) {
+      const visible = isWindowVisible(w, appHidden)
+      if (visible) anyVisible = true
+      const pace = visible ? 0 : HIDDEN_LOCAL_PACE_MS
+      agentHost.setWindowPace(w.id, pace)
+      remoteHost.setWindowPace(w.id, pace)
+    }
+    remoteHost.setClientPace(anyVisible ? 0 : HIDDEN_REMOTE_PACE_MS)
+    deviceHost.setWindowsVisible(anyVisible)
+  }
+  setBeforeShowWindow((window) => {
+    // 窗口即将显示前先抢跑恢复 0ms 节拍并冲刷积压补丁，避免首帧闪现旧画面。
+    pageHiddenByWindow.set(window.id, false)
+    agentHost.setWindowPace(window.id, 0)
+    remoteHost.setWindowPace(window.id, 0)
+  })
   if (process.platform === 'darwin') {
-    app.on('did-resign-active', syncRemotePace)
-    app.on('did-become-active', syncRemotePace)
+    app.on('did-resign-active', syncAllWindowPaces)
+    app.on('did-become-active', syncAllWindowPaces)
   }
 
   app.on('browser-window-created', (_, window) => {
@@ -1973,11 +2033,20 @@ async function start(): Promise<void> {
     guardGenUiFrames(window.webContents)
     window.once('show', () => applyBadgeTo(window))
     window.on('focus', () => cancelPendingSessionEnd())
-    window.on('show', syncRemotePace)
-    window.on('hide', syncRemotePace)
-    window.on('minimize', syncRemotePace)
-    window.on('restore', syncRemotePace)
+    const wakeWindow = (): void => {
+      pageHiddenByWindow.set(window.id, false)
+      syncAllWindowPaces()
+    }
+    window.on('show', wakeWindow)
+    window.on('hide', syncAllWindowPaces)
+    window.on('minimize', syncAllWindowPaces)
+    window.on('restore', wakeWindow)
+    // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
+    syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
     window.on('closed', () => {
+      pageHiddenByWindow.delete(window.id)
+      agentHost.forgetWindowPace(window.id)
+      remoteHost.forgetWindowPace(window.id)
       if (appWindows().length === 0) {
         const shouldCloseAll =
           quitFlow.quitting || (process.platform !== 'darwin' && !quitFlow.staysInBackground)
@@ -1991,7 +2060,7 @@ async function start(): Promise<void> {
           windowsSessionEnd?.ensureHiddenWatcher()
         }
       }
-      syncRemotePace()
+      syncAllWindowPaces()
     })
     attachWindowsSessionEndListeners(window, {
       onQuerySessionEnd: handleQuerySessionEnd,

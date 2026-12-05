@@ -69,6 +69,8 @@ vi.mock('@renderer/stores/agents', () => ({
 vi.mock('@renderer/stores/sessions', () => ({
   hostOfSession: () => null,
   sessionTitle: (summary: Pick<SessionSummary, 'title'>) => summary.title?.trim() || 'New session',
+  childSummaries: (byId: Record<string, SessionSummary>, parentId: string) =>
+    Object.values(byId).filter((s) => s.parentId === parentId),
   useSessionsStore: Object.assign(
     <T>(selector: (s: { byId: Record<string, SessionSummary> }) => T) =>
       selector({ byId: state.sessionsById }),

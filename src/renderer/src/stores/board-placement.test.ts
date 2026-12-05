@@ -637,4 +637,106 @@ describe('new session default board setting (#3499)', () => {
     expect(view.showCreatedSession(view.newSessionAt()!, 'sess-s-narrow', PROJECT)).toBe(true)
     expect(view.useViewStore.getState().sidePane['sess-s-narrow']).toBeUndefined()
   })
+
+  it('disables floating board for bot_main panels, routes board actions to the side panel, and cleans stale persisted state', async () => {
+    const botMainPanel = 'sess-bot-main'
+    const legacyBotPanel = 'sess-bot-legacy'
+
+    // 模拟旧版本遗留数据：全局为 floating，但 Bot 主对话已残留 floatingBoardOpen 记录。
+    const env = await setupEnv({
+      'view:v1': JSON.stringify({
+        boardPlacement: 'floating',
+        seededBotPanels: { [botMainPanel]: true },
+        sideTabs: { [botMainPanel]: ['botWork', 'botMemory'] },
+        floatingBoardOpen: {
+          [PANEL]: true,
+          [botMainPanel]: true,
+          [legacyBotPanel]: true,
+        },
+      }),
+    })
+
+    const initial = env.view.useViewStore.getState()
+    // Work and memory left the side panel for the Bot panel: their saved tabs are dropped.
+    expect(initial.sideTabs[botMainPanel]).toBeUndefined()
+    // 普通会话恢复正常；已识别的 Bot 主面板直接丢弃残留的悬浮看板状态。
+    expect(initial.floatingBoardOpen[PANEL]).toBe(true)
+    expect(initial.floatingBoardOpen[botMainPanel]).toBeUndefined()
+    expect(env.view.isBoardFloatingNow(initial, botMainPanel)).toBe(false)
+    expect(env.view.isFloatingBoardOpen(initial, botMainPanel)).toBe(false)
+
+    // 即使旧用户曾删光 botWork/botMemory 且没有 seededBotPanels，进入 Bot 页 seed 时也会彻底清理残留悬浮状态且不自动弹出侧边栏。
+    expect(initial.floatingBoardOpen[legacyBotPanel]).toBe(true)
+    env.view.seedBotSidePanel('bot-legacy', legacyBotPanel)
+    const afterLegacySeed = env.view.useViewStore.getState()
+    expect(afterLegacySeed.floatingBoardOpen[legacyBotPanel]).toBeUndefined()
+    expect(afterLegacySeed.sidePane[legacyBotPanel]).toBeUndefined()
+    expect(afterLegacySeed.sideTabs[legacyBotPanel]).toBeUndefined()
+
+    // 全局保持 floating 时，Bot 主对话调用 toggleBoard 会打开可关闭的侧边面板 board 标签，且不污染 boardLastOpen。
+    expect(afterLegacySeed.boardLastOpen).toBe(false)
+    env.view.toggleBoard(botMainPanel, true)
+    const afterOpen = env.view.useViewStore.getState()
+    expect(afterOpen.floatingBoardOpen[botMainPanel]).toBeUndefined()
+    expect(afterOpen.sidePane[botMainPanel]).toBe('board')
+    expect(afterOpen.sideTabs[botMainPanel]).toContain('board')
+    expect(env.view.visibleSidePane(afterOpen, botMainPanel)).toBe('board')
+    expect(afterOpen.boardLastOpen).toBe(false)
+
+    // 侧边面板里的 board 标签可以正常收起和移除。
+    env.view.closeSidePanel(botMainPanel)
+    expect(env.view.useViewStore.getState().sidePane[botMainPanel]).toBeUndefined()
+    env.view.toggleBoard(botMainPanel, true)
+    env.view.removeSideTab(botMainPanel, 'board')
+    expect(env.view.useViewStore.getState().sideTabs[botMainPanel] ?? []).not.toContain('board')
+
+    // 切换设置 side -> floating 时，Bot 主对话停靠在侧边栏的 board 标签不会被拆到 floatingBoardOpen。
+    env.openSurfaces.moveBoardPlacement('side')
+    env.view.toggleBoard(botMainPanel, true)
+    env.view.toggleBoard(OTHER_PANEL, true)
+    env.openSurfaces.moveBoardPlacement('floating')
+    const afterSwitch = env.view.useViewStore.getState()
+    expect(afterSwitch.floatingBoardOpen[OTHER_PANEL]).toBe(true)
+    expect(afterSwitch.floatingBoardOpen[botMainPanel]).toBeUndefined()
+    expect(afterSwitch.sidePane[botMainPanel]).toBe('board')
+    expect(env.view.visibleSidePane(afterSwitch, botMainPanel)).toBe('board')
+
+    // 未 seeded 的归档 bot_main 显式传 allowFloating: false 时也强制打开侧边面板标签。
+    const archivedBotMain = 'sess-bot-archived'
+    env.view.toggleBoard(archivedBotMain, true, { allowFloating: false })
+    const afterArchived = env.view.useViewStore.getState()
+    expect(afterArchived.floatingBoardOpen[archivedBotMain]).toBeUndefined()
+    expect(afterArchived.sidePane[archivedBotMain]).toBe('board')
+    expect(env.view.visibleSidePane(afterArchived, archivedBotMain, { botMain: true })).toBe(
+      'board',
+    )
+  })
+
+  it('preserves a docked board tab on a Bot panel across persisted restore in floating mode', async () => {
+    const botMainPanel = 'sess-bot-docked'
+    const env = await setupEnv({
+      'view:v1': JSON.stringify({
+        boardPlacement: 'floating',
+        seededBotPanels: { [botMainPanel]: true },
+        sidePanes: { [botMainPanel]: 'board', [PANEL]: 'board', [OTHER_PANEL]: 'botWork' },
+        sideLast: { [OTHER_PANEL]: 'botMemory' },
+        sideOrder: { [botMainPanel]: ['botWork', 'board', 'botMemory'] },
+        sideTabs: {
+          [botMainPanel]: ['botWork', 'botMemory', 'board'],
+          [PANEL]: ['board'],
+        },
+      }),
+    })
+    const state = env.view.useViewStore.getState()
+    expect(state.sideTabs[botMainPanel]).toEqual(['board'])
+    expect(state.sideOrder[botMainPanel]).toEqual(['board'])
+    expect(state.sidePane[OTHER_PANEL]).toBeUndefined()
+    expect(state.sideLast[OTHER_PANEL]).toBeUndefined()
+    // 普通会话的 board 按 floating 规则迁出侧边面板，Bot 主对话的 board 保持留在侧边面板。
+    expect(state.floatingBoardOpen[PANEL]).toBe(true)
+    expect(state.sidePane[PANEL]).toBeUndefined()
+    expect(state.floatingBoardOpen[botMainPanel]).toBeUndefined()
+    expect(state.sidePane[botMainPanel]).toBe('board')
+    expect(env.view.visibleSidePane(state, botMainPanel)).toBe('board')
+  })
 })

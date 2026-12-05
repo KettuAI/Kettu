@@ -3,55 +3,97 @@
 import type {
   AgentAccount,
   AgentsApi,
+  HostEvent,
   HostMethod,
   HostParams,
   HostResult,
   PlanLimit,
 } from './agent-host'
-import type { KettuApi } from './ipc'
+import type { IpcEventChannel, KettuApi } from './ipc'
 import type { AgentId, HarnessId } from './thread'
 
-/** Where the panel sends the user: a page of the main window, which comes forward for it. */
+/** The sidebar's pages the panel opens, in no order of their own: the sidebar's order wins. */
+export const TRAY_PAGES = ['usage', 'routines', 'artifacts', 'marketplace'] as const
+
+export type TrayPage = (typeof TRAY_PAGES)[number]
+
+/** The switches on the panel's tiles, each with the Settings row its label opens. */
+export const TRAY_SWITCHES = ['remote', 'island'] as const
+
+export type TraySwitch = (typeof TRAY_SWITCHES)[number]
+
+/** What a switch's round button does: turn it on or off, or start it again after it failed. */
+export type TraySwitchAction = 'on' | 'off' | 'retry'
+
+/** Where the panel sends the user: a place in the main window, which comes forward for it. */
 export type TrayTarget =
   | { kind: 'app' }
-  | { kind: 'session'; sessionId: string }
   | { kind: 'new-session' }
   | { kind: 'settings' }
+  /** The Settings row of a switch's tile. */
+  | { kind: 'setting'; row: TraySwitch }
+  | { kind: 'page'; page: TrayPage }
 
-const SESSION_ID_MAX_CHARS = 256
+const isOneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
+  (list as readonly unknown[]).includes(value)
 
 export function isTrayTarget(value: unknown): value is TrayTarget {
   if (typeof value !== 'object' || value === null) return false
-  const { kind, sessionId } = value as Record<string, unknown>
-  if (kind === 'session') {
-    return (
-      typeof sessionId === 'string' &&
-      sessionId.length > 0 &&
-      sessionId.length <= SESSION_ID_MAX_CHARS
-    )
-  }
+  const { kind, row, page } = value as Record<string, unknown>
+  if (kind === 'setting') return isOneOf(TRAY_SWITCHES, row)
+  if (kind === 'page') return isOneOf(TRAY_PAGES, page)
   return kind === 'app' || kind === 'new-session' || kind === 'settings'
+}
+
+export function isTraySwitch(value: unknown): value is TraySwitch {
+  return isOneOf(TRAY_SWITCHES, value)
+}
+
+export function isTraySwitchAction(value: unknown): value is TraySwitchAction {
+  return value === 'on' || value === 'off' || value === 'retry'
 }
 
 /** The panel's height in CSS pixels, which main keeps within these bounds. */
 export const TRAY_PANEL_HEIGHT = { min: 120, max: 720 }
 
+/** An account's limits are read again from a panel opening only once they are this old. */
+export const TRAY_LIMITS_STALE_MS = 5 * 60_000
+
+/** How many accounts one opening may ask to read, and how long an account's key may be. */
+export const TRAY_LIMIT_KEYS = { max: 64, chars: 1024 }
+
 /**
- * The agent host's methods the panel may call: what it lists, the plan limits it reads again, the
- * requests it shows, the files a finished turn changed and the answers it gives. The panel's preload refuses every other method.
+ * The agent host's methods the panel may call: its agents with their plan limits, a read of an
+ * account's limits, and the routines whose mark the Routines page carries. The panel's preload
+ * refuses every other method.
  */
 export const TRAY_HOST_METHODS = [
   'agents.list',
   'agents.refreshLimits',
-  'sessions.list',
-  'sessions.requests',
-  'sessions.snapshot',
-  'permissions.respond',
-  'browser.answerOrigin',
-  'computer.answerApp',
+  'routines.list',
 ] as const satisfies readonly HostMethod[]
 
 export type TrayHostMethod = (typeof TRAY_HOST_METHODS)[number]
+
+/**
+ * The agent host's events the panel's port takes, and nothing of sessions or requests: the host
+ * sends it no other.
+ */
+export const TRAY_HOST_EVENTS = [
+  'agent.status',
+  'agent.removed',
+  'routine.changed',
+  'routine.removed',
+  'routine.run',
+] as const satisfies readonly HostEvent['type'][]
+
+/** The broadcasts the panel's page takes while it shows; none while it is hidden. */
+export const TRAY_BROADCASTS = [
+  'settings:changed',
+  'themes:changed',
+  'remote:changed',
+  'island:changed',
+] as const satisfies readonly IpcEventChannel[]
 
 /**
  * What the menu bar panel reads of an agent on another host: only enough to match an account
@@ -78,8 +120,11 @@ export interface TrayPanelApi {
   settings: Pick<KettuApi['settings'], 'get' | 'onChanged'>
   themes: Pick<KettuApi['themes'], 'get' | 'onChanged'>
   remote: Pick<KettuApi['remote'], 'status' | 'onChanged'>
+  island: Pick<KettuApi['island'], 'status' | 'onChanged'>
   agents: Pick<AgentsApi, 'onEvent' | 'onConnection'> & {
     request<M extends TrayHostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
+    /** Starts the agent host again after it stopped, as the window's banner does. */
+    restart(): Promise<void>
   }
   tray: {
     open(target: TrayTarget): void
@@ -87,10 +132,17 @@ export interface TrayPanelApi {
     hide(): void
     /** The page's height, which the window takes. */
     resize(height: number): void
-    /** The panel came forward, so the page reads again and starts at its list. */
+    /** A switch's round button; the result arrives in the switch's own status. */
+    toggle(which: TraySwitch, action: TraySwitchAction): Promise<void>
+    /**
+     * Of the accounts whose limits are old, the keys this opening may read: each at most once
+     * every `TRAY_LIMITS_STALE_MS` across openings, which main counts.
+     */
+    limitsDue(keys: string[]): Promise<string[]>
+    /** The panel came forward: the page draws what it had, then reads what changed. */
     onShown(listener: () => void): () => void
-    /** The panel hid, so the page can unmount live animations and pause timers. */
-    onHidden?(listener: () => void): () => void
+    /** The panel hid: the page stops following anything until it shows again. */
+    onHidden(listener: () => void): () => void
     /** Other connected hosts' agents, for picking each account's newest plan limit reading. */
     hostAgents(): Promise<TrayHostAgents[]>
     onHostAgentsChanged(listener: (hosts: TrayHostAgents[]) => void): () => void

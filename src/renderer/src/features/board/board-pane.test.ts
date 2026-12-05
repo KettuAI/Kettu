@@ -8,6 +8,7 @@ import type { Issue, PullRequest } from '@shared/git'
 import type { ArtifactEntry, ThreadState } from '@shared/thread'
 
 let mockSessionsById: Record<string, SessionSummary> = {}
+let mockBotsById: Record<string, { id: string; name: string }> = {}
 let mockReplicas: Record<string, { state: ThreadState | null }> = {}
 let mockArtifactLive = new Set<string>()
 let mockArtifactTitles = new Map<string, string>()
@@ -46,11 +47,19 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
+vi.mock('@renderer/stores/bots', () => ({
+  useBotsStore: <T>(
+    selector: (state: { byId: Record<string, { id: string; name: string }> }) => T,
+  ) => selector({ byId: mockBotsById }),
+}))
+
 vi.mock('@renderer/stores/sessions', () => ({
   useSessionsStore: <T>(selector: (state: { byId: Record<string, SessionSummary> }) => T) =>
     selector({ byId: mockSessionsById }),
   hostOfSession: () => null,
   sessionTitle: (summary: SessionSummary) => summary.title ?? summary.id,
+  childSummaries: (byId: Record<string, SessionSummary>, parentId: string) =>
+    Object.values(byId).filter((s) => s.parentId === parentId),
 }))
 
 vi.mock('@renderer/stores/projects', () => ({
@@ -397,6 +406,7 @@ function renderBoard(sessionId = 'parent'): string {
 
 beforeEach(() => {
   mockSessionsById = { parent: summary('parent', { title: 'Parent session' }) }
+  mockBotsById = {}
   mockReplicas = {}
   mockArtifactLive = new Set()
   mockArtifactTitles = new Map()
@@ -709,6 +719,38 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('actions.stop')
     expect(html).toContain('actions.cannotStop')
   })
+
+  it('renders Bot space naming without mainWorkspace tag or collapsed internal path for bot_main sessions', () => {
+    mockBotsById['bot-dev'] = { id: 'bot-dev', name: 'Dev' }
+    mockSessionsById['bot-main-1'] = summary('bot-main-1', {
+      origin: 'bot_main',
+      projectPath: '/Users/dev/Library/Application Support/Kettu/bots/bot-dev/workspace',
+      bot: { botId: 'bot-dev', botName: 'Dev', role: 'main' },
+    })
+
+    const html = renderBoard('bot-main-1')
+
+    expect(html).toContain('bots:workbench.space(name=Dev)')
+    expect(html).toContain('<span class="kb-proj__scope">project.local</span>')
+    expect(html).not.toContain('project.mainWorkspace')
+    expect(html).not.toContain('kb-proj-row2')
+    expect(html).toContain('project.local · project.botSpace')
+    expect(html).toContain('/Users/dev/Library/Application Support/Kettu/bots/bot-dev/workspace')
+  })
+
+  it('falls back to project.isolatedWorkspace when bot_main has no resolved bot name', () => {
+    mockSessionsById['bot-main-anon'] = summary('bot-main-anon', {
+      origin: 'bot_main',
+      projectPath: '/Users/dev/Library/Application Support/Kettu/bots/unknown/workspace',
+      bot: null,
+    })
+
+    const html = renderBoard('bot-main-anon')
+
+    expect(html).toContain('project.isolatedWorkspace')
+    expect(html).not.toContain('project.mainWorkspace')
+    expect(html).not.toContain('kb-proj-row2')
+  })
 })
 
 describe('FloatingBoardRail (#3094)', () => {
@@ -720,6 +762,18 @@ describe('FloatingBoardRail (#3094)', () => {
     expect(html).toContain('kb-project-card')
     expect(html).not.toContain('data-testid="pane-empty"')
     expect(html).not.toContain('kb-float-sections')
+  })
+
+  it('never renders a floating rail for bot_main sessions', () => {
+    mockSessionsById['bot-main-1'] = summary('bot-main-1', {
+      origin: 'bot_main',
+      projectPath: '/Users/dev/Library/Application Support/Kettu/bots/bot-dev/workspace',
+      bot: { botId: 'bot-dev', botName: 'Dev', role: 'main' },
+    })
+
+    const html = renderToStaticMarkup(createElement(FloatingBoardRail, { sessionId: 'bot-main-1' }))
+
+    expect(html).toBe('')
   })
 
   it('mounts populated section cards in the floating sections container while sharing section order', () => {

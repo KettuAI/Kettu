@@ -494,7 +494,7 @@ describe('Bot model and effort selection (#3587)', () => {
     ])
   })
 
-  it('syncs updated Bot model and effort onto an already-live idle main session on BotManager.update()', async () => {
+  it('keeps an open chat on its own model when the Bot defaults change, and starts new chats on them', async () => {
     const { sessions, optionsStore, setCalls } = createHarness()
     await sessions.load()
 
@@ -524,7 +524,7 @@ describe('Bot model and effort selection (#3587)', () => {
         deleteSession: vi.fn(async () => {}),
         countBotWorkSessions: () => 0,
         isSessionRunning: () => false,
-        upsertDispatchEntry: () => {},
+        upsertReceiptJob: () => {},
         addHandoffEntry: () => null,
         updateHandoffEntry: () => {},
         syncBotModelOptions: (sessionId, changes) =>
@@ -549,23 +549,18 @@ describe('Bot model and effort selection (#3587)', () => {
         effort: 'low',
       })
 
-      expect(setCalls).toEqual([
-        {
-          sessionId: 'acp-1',
-          optionId: 'model',
-          value: 'magpie/Responses/deepseek-v4.1-flash-1017',
-        },
-        {
-          sessionId: 'acp-1',
-          optionId: 'effort',
-          value: 'low',
-        },
-      ])
+      // The defaults are what new chats start on; the open main chat keeps its own choice.
+      expect(setCalls).toEqual([])
       const opened = await sessions.open(mainSessionId)
-      expect(opened.session.config.find((o) => o.id === 'model')?.value).toBe(
+      expect(opened.session.config.find((o) => o.id === 'model')?.value).toBe('gpt-6.2-astra')
+
+      const { chatId } = await botManager.newChat(created.id)
+      const chat = await botManager.sendChat({ botId: created.id, chatId, text: 'Hello' })
+      const openedChat = await sessions.open(chat.sessionId)
+      expect(openedChat.session.config.find((o) => o.id === 'model')?.value).toBe(
         'magpie/Responses/deepseek-v4.1-flash-1017',
       )
-      expect(opened.session.config.find((o) => o.id === 'effort')?.value).toBe('low')
+      expect(openedChat.session.config.find((o) => o.id === 'effort')?.value).toBe('low')
       expect(optionsStore.rememberedOf('deepseek')).toEqual({})
     } finally {
       await botManager.dispose()

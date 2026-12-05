@@ -8,7 +8,6 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import {
-  buildAgyPlaceholderModelMap,
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
   isAgyPlaceholderModel,
@@ -17,7 +16,9 @@ import {
   type AgyProtoGenMetadata,
 } from '../../acp/agy-proto'
 import {
+  BACKGROUND_AGY_SQLITE_OPTIONS,
   isSqliteReadyForRead,
+  sqliteWalStatSignature,
   statSqliteWithWal,
   withAgySqliteReadOnly,
   type SqliteWalStat,
@@ -192,7 +193,25 @@ export function parseWorkspaceUris(raw: unknown, platform: Platform): string | n
   return decodeWorkspaceUri(text, platform)
 }
 
-/** 扫描各产品目录的 `conversation_summaries.db`，建立会话 ID 到工作区目录的索引。 */
+interface WorkspaceMapCacheEntry {
+  statSig: string
+  entries: Map<string, string>
+}
+
+const WORKSPACE_MAP_CACHE_LIMIT = 16
+const workspaceMapCache = new Map<string, WorkspaceMapCacheEntry>()
+
+function touchWorkspaceMapCache(key: string, entry: WorkspaceMapCacheEntry): void {
+  workspaceMapCache.delete(key)
+  workspaceMapCache.set(key, entry)
+  while (workspaceMapCache.size > WORKSPACE_MAP_CACHE_LIMIT) {
+    const oldest = workspaceMapCache.keys().next().value
+    if (oldest === undefined) break
+    workspaceMapCache.delete(oldest)
+  }
+}
+
+/** 扫描各产品目录的 `conversation_summaries.db`，建立会话 ID 到工作区目录的索引（按文件+WAL 签名缓存）。 */
 async function readWorkspaceMap(
   roots: readonly string[],
   platform: Platform,
@@ -201,23 +220,61 @@ async function readWorkspaceMap(
   const map = new Map<string, string>()
   for (const root of roots) {
     const dbFile = path.join(root, 'conversation_summaries.db')
+    const cacheKey = `${platform}\0${dbFile}`
+    let info: SqliteWalStat | null
     try {
-      await withAgySqliteReadOnly(dbFile, (db) => {
-        const rows = db
-          .prepare(
-            `SELECT conversation_id, workspace_uris
-             FROM conversation_summaries
-             WHERE workspace_uris IS NOT NULL AND workspace_uris != ''`,
-          )
-          .all()
-        for (const row of rows) {
-          const id =
-            typeof row.conversation_id === 'string' ? row.conversation_id.trim().toLowerCase() : ''
-          if (!id || map.has(id)) continue
-          const project = parseWorkspaceUris(row.workspace_uris, platform)
-          if (project) map.set(id, project)
+      info = await statSqliteWithWal(dbFile)
+    } catch (error) {
+      if (!isMissing(error)) {
+        log('warn', `Could not read ${dbFile}: ${(error as Error).message}`)
+      }
+      continue
+    }
+    if (!info) {
+      workspaceMapCache.delete(cacheKey)
+      continue
+    }
+    const statSig = sqliteWalStatSignature(info)
+    const cached = workspaceMapCache.get(cacheKey)
+    if (cached && cached.statSig === statSig) {
+      touchWorkspaceMapCache(cacheKey, cached)
+      for (const [id, project] of cached.entries) {
+        if (!map.has(id)) map.set(id, project)
+      }
+      continue
+    }
+
+    try {
+      const fileEntries = await withAgySqliteReadOnly(
+        dbFile,
+        (db) => {
+          const next = new Map<string, string>()
+          const rows = db
+            .prepare(
+              `SELECT conversation_id, workspace_uris
+               FROM conversation_summaries
+               WHERE workspace_uris IS NOT NULL AND workspace_uris != ''`,
+            )
+            .all()
+          for (const row of rows) {
+            const id =
+              typeof row.conversation_id === 'string'
+                ? row.conversation_id.trim().toLowerCase()
+                : ''
+            if (!id || next.has(id)) continue
+            const project = parseWorkspaceUris(row.workspace_uris, platform)
+            if (project) next.set(id, project)
+          }
+          return next
+        },
+        BACKGROUND_AGY_SQLITE_OPTIONS,
+      )
+      if (fileEntries !== null) {
+        touchWorkspaceMapCache(cacheKey, { statSig, entries: fileEntries })
+        for (const [id, project] of fileEntries) {
+          if (!map.has(id)) map.set(id, project)
         }
-      })
+      }
     } catch (error) {
       if (!isMissing(error)) {
         log('warn', `Could not read ${dbFile}: ${(error as Error).message}`)
@@ -247,97 +304,475 @@ interface ExtractedStep {
   cacheWrite: number
 }
 
-/** 从单个 Antigravity 会话 `.db` 中提取全部归属本会话的模型请求用量行。 */
+/** 持久化在 `FileCursor.state` 中的 Antigravity 会话库增量游标状态。 */
+interface ConversationCursorState {
+  v: 1
+  lastStepIdx: number
+  stepCount: number
+  lastGenIdx: number
+  genCount: number
+  lastResolvedModel: string | null
+  /** 已知动态占位符映射：PLACEHOLDER -> [resolvedModel, authoritative]。 */
+  placeholders: Record<string, [string, boolean]>
+  /** 存在尚未解析模型的步骤或指向未落盘 gen_metadata 的步骤，下次变更时回退全量补齐。 */
+  hasUnresolved: boolean
+  /** 曾通过邻居推断模型，若后续新 gen_metadata 揭示出新占位符映射则回退全量校准。 */
+  hasInferredSteps: boolean
+  /** 上次扫描时的工作区路径，变化时回退全量以刷新历史行的 project。 */
+  project: string | null
+}
+
+function parseConversationCursorState(
+  raw: string | null | undefined,
+): ConversationCursorState | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const obj = parsed as Record<string, unknown>
+    if (obj.v !== 1) return null
+    if (
+      typeof obj.lastStepIdx !== 'number' ||
+      !Number.isInteger(obj.lastStepIdx) ||
+      typeof obj.stepCount !== 'number' ||
+      !Number.isInteger(obj.stepCount) ||
+      obj.stepCount < 0 ||
+      typeof obj.lastGenIdx !== 'number' ||
+      !Number.isInteger(obj.lastGenIdx) ||
+      typeof obj.genCount !== 'number' ||
+      !Number.isInteger(obj.genCount) ||
+      obj.genCount < 0
+    ) {
+      return null
+    }
+    const lastResolvedModel =
+      obj.lastResolvedModel === null || typeof obj.lastResolvedModel === 'string'
+        ? obj.lastResolvedModel
+        : null
+    const project = obj.project === null || typeof obj.project === 'string' ? obj.project : null
+    const placeholders: Record<string, [string, boolean]> = {}
+    if (
+      obj.placeholders &&
+      typeof obj.placeholders === 'object' &&
+      !Array.isArray(obj.placeholders)
+    ) {
+      for (const [k, v] of Object.entries(obj.placeholders as Record<string, unknown>)) {
+        if (
+          Array.isArray(v) &&
+          v.length === 2 &&
+          typeof v[0] === 'string' &&
+          typeof v[1] === 'boolean'
+        ) {
+          placeholders[k] = [v[0], v[1]]
+        }
+      }
+    }
+    return {
+      v: 1,
+      lastStepIdx: obj.lastStepIdx,
+      stepCount: obj.stepCount,
+      lastGenIdx: obj.lastGenIdx,
+      genCount: obj.genCount,
+      lastResolvedModel,
+      placeholders,
+      hasUnresolved: obj.hasUnresolved === true,
+      hasInferredSteps: obj.hasInferredSteps === true,
+      project,
+    }
+  } catch {
+    return null
+  }
+}
+
+function mergeGenPlaceholder(
+  gen: AgyProtoGenMetadata,
+  placeholderMap: Map<string, string>,
+  authoritative: Set<string>,
+): boolean {
+  const resolved = resolveAgyModelName({
+    responseModel: gen.responseModel,
+    model: gen.usage?.model ?? gen.model,
+    extraModelEnum: gen.extraMeta.model_enum,
+    displayName: gen.modelDisplayName,
+  })
+  if (!resolved || isAgyPlaceholderModel(resolved)) return false
+  const hasResponseModel = Boolean(
+    gen.responseModel?.trim() && !isAgyPlaceholderModel(gen.responseModel),
+  )
+  let updated = false
+  for (const raw of [gen.extraMeta.model_enum, gen.model, gen.usage?.model]) {
+    if (!isAgyPlaceholderModel(raw)) continue
+    const key = raw!.trim().toUpperCase()
+    if (!placeholderMap.has(key) || (hasResponseModel && !authoritative.has(key))) {
+      if (placeholderMap.get(key) !== resolved) updated = true
+      placeholderMap.set(key, resolved)
+      if (hasResponseModel) authoritative.add(key)
+    }
+  }
+  return updated
+}
+
+function serializePlaceholders(
+  placeholderMap: ReadonlyMap<string, string>,
+  authoritative: ReadonlySet<string>,
+): Record<string, [string, boolean]> {
+  const out: Record<string, [string, boolean]> = {}
+  for (const [key, val] of placeholderMap) {
+    out[key] = [val, authoritative.has(key)]
+  }
+  return out
+}
+
+interface ConversationDbReadResult {
+  rows: UsageRow[]
+  state: string
+}
+
+/**
+ * 从单个 Antigravity 会话 `.db` 中提取归属本会话的模型请求用量行。
+ * 支持基于 `cursor.state` 的 `steps.idx` / `gen_metadata.idx` 增量读取，
+ * 遇到 idx 重置、表截断、非尾部插入、工作区补齐或待决步骤时自动回退全量，确保与全量结果完全一致。
+ */
 async function readConversationDb(
   file: string,
   sessionId: string,
   project: string | null,
   fallbackAt: number,
-): Promise<UsageRow[] | null> {
+  prevStateRaw: string | null,
+): Promise<ConversationDbReadResult | null> {
   const normCid = sessionId.toLowerCase()
-  return withAgySqliteReadOnly(file, (db) => {
-    const genMap = new Map<number, AgyProtoGenMetadata>()
-    try {
-      const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all()
-      for (const row of genRows) {
-        const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
-        if (!Number.isFinite(idx) || !row.data) continue
-        const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
-        if (decoded) genMap.set(idx, decoded)
+  const prevState = parseConversationCursorState(prevStateRaw)
+  return withAgySqliteReadOnly(
+    file,
+    (db) => {
+      let hasGenTable = true
+
+      if (prevState !== null && prevState.project === project && !prevState.hasUnresolved) {
+        const stepSummary = db
+          .prepare(
+            'SELECT COUNT(*) AS cnt, MAX(idx) AS maxIdx FROM steps WHERE metadata IS NOT NULL',
+          )
+          .get() as { cnt?: unknown; maxIdx?: unknown } | undefined
+        const stepCount = Number.isFinite(Number(stepSummary?.cnt))
+          ? Math.max(0, Math.trunc(Number(stepSummary?.cnt)))
+          : 0
+        const stepMaxIdx =
+          stepSummary?.maxIdx === null || stepSummary?.maxIdx === undefined
+            ? -1
+            : Number.isFinite(Number(stepSummary.maxIdx))
+              ? Math.trunc(Number(stepSummary.maxIdx))
+              : -1
+
+        let genCount = 0
+        let genMaxIdx = -1
+        try {
+          const genSummary = db
+            .prepare('SELECT COUNT(*) AS cnt, MAX(idx) AS maxIdx FROM gen_metadata')
+            .get() as { cnt?: unknown; maxIdx?: unknown } | undefined
+          genCount = Number.isFinite(Number(genSummary?.cnt))
+            ? Math.max(0, Math.trunc(Number(genSummary?.cnt)))
+            : 0
+          genMaxIdx =
+            genSummary?.maxIdx === null || genSummary?.maxIdx === undefined
+              ? -1
+              : Number.isFinite(Number(genSummary.maxIdx))
+                ? Math.trunc(Number(genSummary.maxIdx))
+                : -1
+        } catch {
+          // 兼容缺少 gen_metadata 表的旧库。
+          hasGenTable = false
+        }
+
+        const canTryIncremental =
+          stepCount >= prevState.stepCount &&
+          stepMaxIdx >= prevState.lastStepIdx &&
+          genCount >= prevState.genCount &&
+          genMaxIdx >= prevState.lastGenIdx
+
+        if (canTryIncremental) {
+          // 库内未新增任何 step 或 gen_metadata（如仅触发 WAL checkpoint），直接零解码返回。
+          if (
+            stepCount === prevState.stepCount &&
+            stepMaxIdx === prevState.lastStepIdx &&
+            genCount === prevState.genCount &&
+            genMaxIdx === prevState.lastGenIdx
+          ) {
+            return { rows: [], state: JSON.stringify(prevState) }
+          }
+
+          const placeholderMap = new Map<string, string>()
+          const authoritative = new Set<string>()
+          for (const [k, [val, auth]] of Object.entries(prevState.placeholders)) {
+            placeholderMap.set(k, val)
+            if (auth) authoritative.add(k)
+          }
+
+          const genMap = new Map<number, AgyProtoGenMetadata>()
+          let fallbackToFull = false
+          let discoveredNewPlaceholder = false
+
+          if (hasGenTable && genCount > prevState.genCount) {
+            const deltaGenRows = db
+              .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
+              .all(prevState.lastGenIdx)
+            if (deltaGenRows.length !== genCount - prevState.genCount) {
+              fallbackToFull = true
+            } else {
+              for (const row of deltaGenRows) {
+                const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+                if (!Number.isFinite(idx) || !row.data) continue
+                const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
+                if (!decoded) continue
+                genMap.set(idx, decoded)
+                if (mergeGenPlaceholder(decoded, placeholderMap, authoritative)) {
+                  discoveredNewPlaceholder = true
+                }
+              }
+            }
+          } else if (genMaxIdx !== prevState.lastGenIdx) {
+            fallbackToFull = true
+          }
+
+          // 若历史曾靠邻居推断模型而新 gen_metadata 揭示了新的占位符映射，则回退全量校准。
+          if (!fallbackToFull && discoveredNewPlaceholder && prevState.hasInferredSteps) {
+            fallbackToFull = true
+          }
+
+          if (!fallbackToFull) {
+            const deltaStepRows =
+              stepCount > prevState.stepCount
+                ? db
+                    .prepare(
+                      'SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL ORDER BY idx ASC',
+                    )
+                    .all(prevState.lastStepIdx)
+                : []
+            const canUseDelta =
+              deltaStepRows.length === stepCount - prevState.stepCount &&
+              (deltaStepRows.length > 0 || stepMaxIdx === prevState.lastStepIdx)
+            if (canUseDelta) {
+              const decodedSteps: ReturnType<typeof decodeAgyStepMetadata>[] = []
+              const missingGenIds = new Set<number>()
+              let hasMissingGen = false
+
+              for (const row of deltaStepRows) {
+                const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+                if (!Number.isFinite(idx) || !row.metadata) continue
+                const meta = decodeAgyStepMetadata(row.metadata, idx)
+                if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
+                const usage = meta.modelUsage
+                if (!usage) continue
+                const input = Math.max(0, usage.inputTokens)
+                const output = Math.max(0, usage.outputTokens)
+                const cacheRead = Math.max(0, usage.cacheReadTokens)
+                if (input === 0 && output === 0 && cacheRead === 0) continue
+                decodedSteps.push(meta)
+                const candidateIdx = meta.genMetadataIdx ?? 0
+                if (!genMap.has(candidateIdx)) {
+                  if (meta.genMetadataIdx !== null && meta.genMetadataIdx > genMaxIdx) {
+                    hasMissingGen = true
+                  } else {
+                    missingGenIds.add(candidateIdx)
+                  }
+                }
+              }
+
+              if (hasGenTable && missingGenIds.size > 0) {
+                const ids = [...missingGenIds]
+                const extraRows = db
+                  .prepare(
+                    `SELECT idx, data FROM gen_metadata WHERE idx IN (${ids.map(() => '?').join(', ')})`,
+                  )
+                  .all(...ids)
+                for (const row of extraRows) {
+                  const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+                  if (!Number.isFinite(idx) || !row.data) continue
+                  const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
+                  if (decoded) genMap.set(idx, decoded)
+                }
+              }
+
+              const extracted: ExtractedStep[] = decodedSteps.map((meta) => {
+                const usage = meta.modelUsage!
+                const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMap.get(genIdx))
+                const rawModel = resolveAgyModelName({
+                  responseModel: gen?.responseModel,
+                  model: usage.model ?? meta.generatorModel ?? gen?.model,
+                  extraModelEnum: gen?.extraMeta.model_enum,
+                  displayName: gen?.modelDisplayName,
+                  placeholderMap,
+                })
+                const at =
+                  meta.finishedGeneratingAtMs ??
+                  meta.completedAtMs ??
+                  meta.createdAtMs ??
+                  fallbackAt
+                return {
+                  stepIndex: meta.stepIndex,
+                  at,
+                  model: rawModel ? normalizeModel(rawModel) : null,
+                  input: Math.max(0, usage.inputTokens),
+                  output: Math.max(0, usage.outputTokens),
+                  cacheRead: Math.max(0, usage.cacheReadTokens),
+                  cacheWrite: 0,
+                }
+              })
+
+              const built = toUsageRowsWithStats(
+                extracted,
+                normCid,
+                project,
+                prevState.lastResolvedModel,
+              )
+              const nextState: ConversationCursorState = {
+                v: 1,
+                lastStepIdx: stepMaxIdx,
+                stepCount,
+                lastGenIdx: genMaxIdx,
+                genCount,
+                lastResolvedModel: built.lastResolvedModel ?? prevState.lastResolvedModel,
+                placeholders: serializePlaceholders(placeholderMap, authoritative),
+                hasUnresolved: hasMissingGen || built.hasUnresolved,
+                hasInferredSteps: prevState.hasInferredSteps || built.hasInferredSteps,
+                project,
+              }
+              return { rows: built.rows, state: JSON.stringify(nextState) }
+            }
+          }
+        }
       }
-    } catch {
-      // 兼容缺少 gen_metadata 表的旧库。
-    }
 
-    const placeholderMap = buildAgyPlaceholderModelMap(genMap.values())
+      // 全量扫描路径（首次导入，或发生 idx 重置/表截断/待决补齐/工作区变更），顺带统计计数与最大 idx，零冗余探针查询。
+      const genMap = new Map<number, AgyProtoGenMetadata>()
+      const placeholderMap = new Map<string, string>()
+      const authoritative = new Set<string>()
+      let fullGenCount = 0
+      let fullGenMaxIdx = -1
+      if (hasGenTable) {
+        try {
+          const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all()
+          fullGenCount = genRows.length
+          for (const row of genRows) {
+            const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+            if (Number.isFinite(idx) && idx > fullGenMaxIdx) fullGenMaxIdx = Math.trunc(idx)
+            if (!Number.isFinite(idx) || !row.data) continue
+            const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
+            if (!decoded) continue
+            genMap.set(idx, decoded)
+            mergeGenPlaceholder(decoded, placeholderMap, authoritative)
+          }
+        } catch {
+          // 兼容缺少 gen_metadata 表的旧库。
+        }
+      }
 
-    const stepRows = db
-      .prepare(
-        'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
-      )
-      .all()
-    const extracted: ExtractedStep[] = []
+      const stepRows = db
+        .prepare(
+          'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
+        )
+        .all()
+      const fullStepCount = stepRows.length
+      let fullStepMaxIdx = -1
+      const extracted: ExtractedStep[] = []
+      let hasMissingGen = false
 
-    for (const row of stepRows) {
-      const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
-      if (!Number.isFinite(idx) || !row.metadata) continue
-      const meta = decodeAgyStepMetadata(row.metadata, idx)
-      // Skip steps cloned from a parent or side conversation to avoid double counting.
-      if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
+      for (const row of stepRows) {
+        const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+        if (Number.isFinite(idx) && idx > fullStepMaxIdx) fullStepMaxIdx = Math.trunc(idx)
+        if (!Number.isFinite(idx) || !row.metadata) continue
+        const meta = decodeAgyStepMetadata(row.metadata, idx)
+        // Skip steps cloned from a parent or side conversation to avoid double counting.
+        if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
 
-      const usage = meta.modelUsage
-      if (!usage) continue
-      const input = Math.max(0, usage.inputTokens)
-      const output = Math.max(0, usage.outputTokens)
-      const cacheRead = Math.max(0, usage.cacheReadTokens)
-      if (input === 0 && output === 0 && cacheRead === 0) continue
+        const usage = meta.modelUsage
+        if (!usage) continue
+        const input = Math.max(0, usage.inputTokens)
+        const output = Math.max(0, usage.outputTokens)
+        const cacheRead = Math.max(0, usage.cacheReadTokens)
+        if (input === 0 && output === 0 && cacheRead === 0) continue
 
-      const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMap.get(genIdx))
+        if (meta.genMetadataIdx !== null && meta.genMetadataIdx > fullGenMaxIdx) {
+          hasMissingGen = true
+        }
 
-      const rawModel = resolveAgyModelName({
-        responseModel: gen?.responseModel,
-        model: usage.model ?? meta.generatorModel ?? gen?.model,
-        extraModelEnum: gen?.extraMeta.model_enum,
-        displayName: gen?.modelDisplayName,
-        placeholderMap,
-      })
+        const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMap.get(genIdx))
 
-      const at = meta.finishedGeneratingAtMs ?? meta.completedAtMs ?? meta.createdAtMs ?? fallbackAt
+        const rawModel = resolveAgyModelName({
+          responseModel: gen?.responseModel,
+          model: usage.model ?? meta.generatorModel ?? gen?.model,
+          extraModelEnum: gen?.extraMeta.model_enum,
+          displayName: gen?.modelDisplayName,
+          placeholderMap,
+        })
 
-      extracted.push({
-        stepIndex: meta.stepIndex,
-        at,
-        model: rawModel ? normalizeModel(rawModel) : null,
-        input,
-        output,
-        cacheRead,
-        cacheWrite: 0,
-      })
-    }
+        const at =
+          meta.finishedGeneratingAtMs ?? meta.completedAtMs ?? meta.createdAtMs ?? fallbackAt
 
-    return toUsageRows(extracted, normCid, project)
-  })
+        extracted.push({
+          stepIndex: meta.stepIndex,
+          at,
+          model: rawModel ? normalizeModel(rawModel) : null,
+          input,
+          output,
+          cacheRead,
+          cacheWrite: 0,
+        })
+      }
+
+      const built = toUsageRowsWithStats(extracted, normCid, project, null)
+      const nextState: ConversationCursorState = {
+        v: 1,
+        lastStepIdx: fullStepMaxIdx,
+        stepCount: fullStepCount,
+        lastGenIdx: fullGenMaxIdx,
+        genCount: fullGenCount,
+        lastResolvedModel: built.lastResolvedModel,
+        placeholders: serializePlaceholders(placeholderMap, authoritative),
+        hasUnresolved: hasMissingGen || built.hasUnresolved,
+        hasInferredSteps: built.hasInferredSteps,
+        project,
+      }
+      return { rows: built.rows, state: JSON.stringify(nextState) }
+    },
+    BACKGROUND_AGY_SQLITE_OPTIONS,
+  )
 }
 
 function isResolvedUsageModel(model: string | null): model is string {
   return Boolean(model && !isAgyPlaceholderModel(model))
 }
 
-function toUsageRows(
+function toUsageRowsWithStats(
   steps: readonly ExtractedStep[],
   normCid: string,
   project: string | null,
-): UsageRow[] {
-  // Infer missing or unresolved placeholder models (e.g. CHECKPOINT) from neighboring resolved steps.
+  seedPrevModel: string | null,
+): {
+  rows: UsageRow[]
+  lastResolvedModel: string | null
+  hasUnresolved: boolean
+  hasInferredSteps: boolean
+} {
+  // 对缺失或未解析的占位符模型（如 CHECKPOINT），优先向左继承（含增量前缀的最后一个已解析模型），再向右推断。
   const models = steps.map((s) => s.model)
+  let hasUnresolved = false
+  let hasInferredSteps = false
+  let lastResolvedModel: string | null = null
+
   for (let i = 0; i < models.length; i++) {
-    if (isResolvedUsageModel(models[i]!)) continue
+    if (isResolvedUsageModel(models[i]!)) {
+      lastResolvedModel = models[i]!
+      continue
+    }
     let inferred: string | null = null
     for (let prev = i - 1; prev >= 0; prev--) {
       if (isResolvedUsageModel(models[prev]!)) {
         inferred = models[prev]!
         break
       }
+    }
+    if (!inferred && isResolvedUsageModel(seedPrevModel)) {
+      inferred = seedPrevModel
     }
     if (!inferred) {
       for (let next = i + 1; next < models.length; next++) {
@@ -347,10 +782,16 @@ function toUsageRows(
         }
       }
     }
-    if (inferred) models[i] = inferred
+    if (inferred) {
+      models[i] = inferred
+      hasInferredSteps = true
+      lastResolvedModel = inferred
+    } else {
+      hasUnresolved = true
+    }
   }
 
-  return steps.map((step, i): UsageRow => ({
+  const rows = steps.map((step, i): UsageRow => ({
     key: `antigravity:${normCid}:${step.stepIndex}`,
     source: 'log',
     agentId: AGENT_ID,
@@ -367,6 +808,15 @@ function toUsageRows(
     cacheWrite1h: 0,
     turn: 0,
   }))
+  return { rows, lastResolvedModel, hasUnresolved, hasInferredSteps }
+}
+
+function toUsageRows(
+  steps: readonly ExtractedStep[],
+  normCid: string,
+  project: string | null,
+): UsageRow[] {
+  return toUsageRowsWithStats(steps, normCid, project, null).rows
 }
 
 function nonNegInt(value: unknown): number {
@@ -545,16 +995,22 @@ export const antigravityReader: LogReader = {
       try {
         if (item.kind === 'db') {
           const fallbackAt = Number(item.stat.mtimeNs / 1_000_000n)
-          const rows = await readConversationDb(item.file, item.sessionId, project, fallbackAt)
-          if (rows !== null) {
-            context.commit(rows, {
+          const read = await readConversationDb(
+            item.file,
+            item.sessionId,
+            project,
+            fallbackAt,
+            item.cursor?.state ?? null,
+          )
+          if (read !== null) {
+            context.commit(read.rows, {
               id: item.file,
               agentId: AGENT_ID,
               size: item.stat.size,
               mtimeNs: item.stat.mtimeNs,
               offset: item.stat.size,
               tail: null,
-              state: null,
+              state: read.state,
             })
           }
         } else {

@@ -1,10 +1,10 @@
 import { useEffect } from 'react'
 import type { AttentionNotice } from '@shared/attention'
-import { botSessionTitle } from '@shared/bots'
+import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
-import { useBotsStore } from '@renderer/stores/bots'
+import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   openBot,
@@ -115,12 +115,7 @@ export function noticeOf(notice: AttentionNotice): void {
   const view = useViewStore.getState()
   if (shownLayoutSessions(view).includes(notice.sessionId)) return
   const activeBotId = shownBotId(view)
-  if (
-    activeBotId &&
-    useBotsStore.getState().byId[activeBotId]?.mainSessionId === notice.sessionId
-  ) {
-    return
-  }
+  if (activeBotId && shownBotChatSession(activeBotId) === notice.sessionId) return
   const notices = shown?.notices ?? new Map<string, AttentionNotice>()
   // A session's newer turn replaces its older one, and moves to the end as the latest.
   notices.delete(notice.sessionId)
@@ -135,6 +130,10 @@ export function noticeOf(notice: AttentionNotice): void {
         const summary = useSessionsStore.getState().byId[latest]
         if (!summary) return
         if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
+          const bots = useBotsStore.getState()
+          const bot = bots.byId[summary.bot.botId]
+          const chat = bot ? botChatOfSession(bot, summary.id) : null
+          if (chat) bots.showChat(bot!.id, chat.id)
           openBot(summary.bot.botId)
         } else {
           openSession(summary.id, summary.projectPath)
@@ -153,8 +152,15 @@ export function noticeOf(notice: AttentionNotice): void {
 
 function titleOf(notice: AttentionNotice): string {
   const summary = useSessionsStore.getState().byId[notice.sessionId]
-  const botName = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId]?.name : undefined
-  const raw = summary ? botSessionTitle(summary.bot, sessionTitle(summary), botName) : notice.title
+  const bot = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId] : undefined
+  // A Bot's chat reads as the chat strip names it, "Dev · Main chat"; work sessions keep theirs.
+  const chat = bot && summary ? botChatOfSession(bot, summary.id) : null
+  const title = !summary
+    ? ''
+    : chat?.kind === 'main'
+      ? i18n.t('bots:chats.main')
+      : chat?.title || sessionTitle(summary)
+  const raw = summary ? botSessionTitle(summary.bot, title, bot?.name) : notice.title
   return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
 }
 

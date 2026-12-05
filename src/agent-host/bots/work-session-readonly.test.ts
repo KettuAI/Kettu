@@ -527,7 +527,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       isSessionRunning: () => false,
       isSessionInFront: () => false,
       markRead: vi.fn(),
-      upsertDispatchEntry: vi.fn(),
+      upsertReceiptJob: vi.fn(),
       addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
       updateHandoffEntry: vi.fn(),
       copyBotWorkSession: vi.fn(async (sessionId): Promise<SessionSummary> => {

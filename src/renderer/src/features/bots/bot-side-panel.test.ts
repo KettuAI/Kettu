@@ -167,7 +167,9 @@ vi.mock('@renderer/features/session/composer/attachments', () => ({ attachmentsB
 vi.mock('@renderer/features/session/composer/host-chip', () => ({ HostChip: () => null }))
 vi.mock('@renderer/features/session/composer/prompt-box', () => ({ PromptBox: () => null }))
 vi.mock('@renderer/features/session/composer/send-button', () => ({ SendButton: () => null }))
-vi.mock('@renderer/features/session/composer/session-place', () => ({ BotLevelLink: () => null }))
+vi.mock('@renderer/features/session/composer/session-place', () => ({
+  BotChatLevelMenu: () => null,
+}))
 vi.mock('@renderer/features/session/composer/use-blocked-enter', () => ({
   useBlockedEnter: () => ({ refused: null, enter: vi.fn() }),
 }))
@@ -194,21 +196,17 @@ vi.mock('@renderer/features/shell/narrow', () => ({
   NARROW_WINDOW: '(max-width: 759px)',
   isNarrowWindow: () => narrowState.narrow,
   isPhoneWindow: () => narrowState.phone,
+  useNarrowWindow: () => narrowState.narrow,
+  usePhoneWindow: () => narrowState.phone,
 }))
+vi.mock('./bot-panel', () => ({ BotPanel: () => null, BotPanelOpenButton: () => null }))
 vi.mock('@renderer/features/shell/project-icon', () => ({ ProjectMark: () => null }))
 vi.mock('@renderer/lib/use-now', () => ({ useNow: () => 1_700_000_000_000 }))
 vi.mock('./agent-model-picker', () => ({ AgentModelPicker: () => null }))
 vi.mock('./bot-avatar', () => ({ BotAvatar: () => null }))
 
 import { useSettingsStore } from '@renderer/stores/settings-store'
-import {
-  botPanel,
-  closeSidePanel,
-  leaveEmptySidePanel,
-  removeSideTab,
-  toggleSidePane,
-  useViewStore,
-} from '@renderer/stores/view'
+import { botPanel, closeSidePanel, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import BotWorkbench from './bot-workbench'
 
 class FakeNode {
@@ -527,202 +525,24 @@ describe('BotWorkbench side panel seeding and reopen prevention (#4004)', () => 
     })
   }
 
-  it('opens botWork on initial visit when the Bot has work, and keeps collapsed without work or on narrow viewports', async () => {
-    // 1. Without work: tabs are registered, side panel stays collapsed.
+  it('never opens the side panel or adds tabs of its own: work and memory are the Bot panel', async () => {
     botsStoreHolder.byId['bot-empty'] = makeBot({ id: 'bot-empty', todayCount: 0 })
     await renderBot('bot-empty')
     const emptyPanel = botPanel('bot-empty')
     expect(useViewStore.getState().sidePane[emptyPanel]).toBeUndefined()
-    expect(useViewStore.getState().sideTabs[emptyPanel]).toEqual(['botWork', 'botMemory'])
+    expect(useViewStore.getState().sideTabs[emptyPanel]).toBeUndefined()
 
-    // 2. With work on a wide window: side panel opens on botWork and registers botMemory.
     botsStoreHolder.byId['bot-busy'] = makeBot({
       id: 'bot-busy',
       mainSessionId: 'sess-busy',
       todayCount: 2,
+      activeCount: 1,
     })
     sessionsState.byId['sess-busy'] = makeSummary('sess-busy')
     await renderBot('bot-busy')
-    expect(useViewStore.getState().sidePane['sess-busy']).toBe('botWork')
-    expect(useViewStore.getState().sideTabs['sess-busy']).toEqual(['botWork', 'botMemory'])
-
-    // 3. With work on a narrow window: tabs are registered, side panel stays collapsed.
-    narrowState.narrow = true
-    botsStoreHolder.byId['bot-narrow'] = makeBot({ id: 'bot-narrow', activeCount: 1 })
-    await renderBot('bot-narrow')
-    const narrowPanel = botPanel('bot-narrow')
-    expect(useViewStore.getState().sidePane[narrowPanel]).toBeUndefined()
-    expect(useViewStore.getState().sideTabs[narrowPanel]).toEqual(['botWork', 'botMemory'])
-  })
-
-  it('never re-opens the side panel on subsequent Bot updates or messages after the user collapses it or closes the botWork tab', async () => {
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-1',
-      todayCount: 1,
-    })
-    sessionsState.byId['sess-1'] = makeSummary('sess-1')
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBe('botWork')
-
-    // Case A: User collapses the side panel.
-    closeSidePanel('sess-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-
-    // Sending a message updates the Bot object (status, updatedAt, activeCount, todayCount).
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-1',
-      status: 'running',
-      activeCount: 1,
-      todayCount: 2,
-      updatedAt: 200,
-      lastActivityAt: 200,
-    })
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-
-    // Case B: User closes the botWork tab and closes the last tab (with closeSidePanelWithLastTab).
-    useSettingsStore.setState((s) => ({
-      settings: {
-        ...s.settings,
-        appearance: { ...s.settings.appearance, closeSidePanelWithLastTab: true },
-      },
-    }))
-    toggleSidePane('sess-1', 'botWork', true)
-    removeSideTab('sess-1', 'botWork')
-    removeSideTab('sess-1', 'botMemory')
-    leaveEmptySidePanel('sess-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-    expect(useViewStore.getState().sideTabs['sess-1']).toBeUndefined()
-
-    // Next message arrives and updates BotView again: must NOT re-open or re-add botWork.
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-1',
-      status: 'idle',
-      activeCount: 0,
-      todayCount: 3,
-      updatedAt: 300,
-      lastActivityAt: 300,
-    })
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-    expect(useViewStore.getState().sideTabs['sess-1']).toBeUndefined()
-
-    // Navigating away and returning (unmount + remount) must STILL keep the side panel closed.
-    await act(async () => {
-      root.unmount()
-      await Promise.resolve()
-    })
-    root = createRoot(container as unknown as Element)
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-    expect(useViewStore.getState().sideTabs['sess-1']).toBeUndefined()
-  })
-
-  it('inherits closed state across the botPanel(botId) -> mainSessionId transition on the first message', async () => {
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: null,
-      todayCount: 2,
-    })
-    const draft = botPanel('bot-1')
-
-    // Initial visit opens botWork on the pre-session Bot panel.
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane[draft]).toBe('botWork')
-
-    // User manually closes the side panel before sending their first message.
-    closeSidePanel(draft)
-    expect(useViewStore.getState().sidePane[draft]).toBeUndefined()
-
-    // First message creates mainSessionId: panel switches from bot:bot-1 to sess-first.
-    sessionsState.byId['sess-first'] = makeSummary('sess-first')
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-first',
-      status: 'running',
-      todayCount: 2,
-      updatedAt: 50,
-    })
-    await renderBot('bot-1')
-
-    const state = useViewStore.getState()
-    expect(state.sidePane['sess-first']).toBeUndefined()
-    expect(state.sideLast['sess-first']).toBe('botWork')
-    expect(state.sideTabs['sess-first']).toEqual(['botWork', 'botMemory'])
-
-    // Follow-up message updates Bot again: still stays closed.
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-first',
-      status: 'running',
-      activeCount: 1,
-      todayCount: 3,
-      updatedAt: 100,
-    })
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-first']).toBeUndefined()
-  })
-
-  it('does not re-open when starting without work, sending first message, and work arrives later', async () => {
-    botsStoreHolder.byId['bot-1'] = makeBot({ id: 'bot-1', mainSessionId: null, todayCount: 0 })
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane[botPanel('bot-1')]).toBeUndefined()
-
-    // First message creates mainSessionId and the Bot immediately dispatches work (hasWork -> true).
-    sessionsState.byId['sess-1'] = makeSummary('sess-1')
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-1',
-      status: 'running',
-      activeCount: 1,
-      todayCount: 1,
-      updatedAt: 10,
-    })
-    await renderBot('bot-1')
-
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-    expect(useViewStore.getState().sideTabs['sess-1']).toEqual(['botWork', 'botMemory'])
-  })
-
-  it('does not re-open the side panel across New topic (resetMain) and a second mainSessionId', async () => {
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-1',
-      todayCount: 2,
-    })
-    sessionsState.byId['sess-1'] = makeSummary('sess-1')
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBe('botWork')
-
-    closeSidePanel('sess-1')
-    expect(useViewStore.getState().sidePane['sess-1']).toBeUndefined()
-
-    // Click New topic: mainSessionId resets to null (panel becomes bot:bot-1).
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: null,
-      todayCount: 2,
-      updatedAt: 20,
-    })
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane[botPanel('bot-1')]).toBeUndefined()
-    expect(useViewStore.getState().sideTabs[botPanel('bot-1')]).toEqual(['botWork', 'botMemory'])
-
-    // Send first message of the new topic: mainSessionId becomes sess-2.
-    sessionsState.byId['sess-2'] = makeSummary('sess-2')
-    botsStoreHolder.byId['bot-1'] = makeBot({
-      id: 'bot-1',
-      mainSessionId: 'sess-2',
-      status: 'running',
-      todayCount: 3,
-      updatedAt: 30,
-    })
-    await renderBot('bot-1')
-    expect(useViewStore.getState().sidePane['sess-2']).toBeUndefined()
-    expect(useViewStore.getState().sideTabs['sess-2']).toEqual(['botWork', 'botMemory'])
+    expect(useViewStore.getState().sidePane['sess-busy']).toBeUndefined()
+    expect(useViewStore.getState().sideTabs['sess-busy']).toBeUndefined()
+    expect(useViewStore.getState().seededBotPanels['sess-busy']).toBe(true)
   })
 
   it('preserves user-chosen open tabs (e.g. files) across botPanel(botId) -> mainSessionId handoff', async () => {
@@ -745,6 +565,47 @@ describe('BotWorkbench side panel seeding and reopen prevention (#4004)', () => 
     const state = useViewStore.getState()
     expect(state.sidePane['sess-1']).toBe('files')
     expect(state.sidePane[draft]).toBeUndefined()
-    expect(state.sideTabs['sess-1']).toEqual(['botWork', 'botMemory', 'files'])
+    expect(state.sideTabs['sess-1']).toEqual(['files'])
+  })
+
+  it('keeps a side panel the user closed closed across the handoff and later updates', async () => {
+    botsStoreHolder.byId['bot-1'] = makeBot({ id: 'bot-1', mainSessionId: null, todayCount: 2 })
+    const draft = botPanel('bot-1')
+    await renderBot('bot-1')
+    toggleSidePane(draft, 'files', true)
+    closeSidePanel(draft)
+    expect(useViewStore.getState().sidePane[draft]).toBeUndefined()
+
+    sessionsState.byId['sess-first'] = makeSummary('sess-first')
+    botsStoreHolder.byId['bot-1'] = makeBot({
+      id: 'bot-1',
+      mainSessionId: 'sess-first',
+      status: 'running',
+      activeCount: 1,
+      todayCount: 3,
+      updatedAt: 100,
+    })
+    await renderBot('bot-1')
+    expect(useViewStore.getState().sidePane['sess-first']).toBeUndefined()
+  })
+
+  it('clears stale persisted floatingBoardOpen on Bot mount without auto-opening the side panel', async () => {
+    botsStoreHolder.byId['bot-1'] = makeBot({
+      id: 'bot-1',
+      mainSessionId: 'sess-1',
+      todayCount: 0,
+    })
+    sessionsState.byId['sess-1'] = makeSummary('sess-1')
+    useViewStore.setState({
+      boardPlacement: 'floating',
+      floatingBoardOpen: { 'sess-1': true },
+    })
+
+    await renderBot('bot-1')
+
+    const state = useViewStore.getState()
+    expect(state.floatingBoardOpen['sess-1']).toBeUndefined()
+    expect(state.sidePane['sess-1']).toBeUndefined()
+    expect(state.sideTabs['sess-1']).toBeUndefined()
   })
 })

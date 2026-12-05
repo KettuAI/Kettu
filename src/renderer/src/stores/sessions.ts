@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import {
   isActivelyRunning,
+  isWaitingBackground,
   type NoProject,
   type PinnedSessionSortMode,
   type Project,
@@ -11,6 +12,11 @@ import type { TaskSummary } from '@shared/workflow'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import {
+  cancelPendingSummariesWhere,
+  cancelPendingSummary,
+  registerSummaryFrameHandlers,
+} from './frame-batch'
 import {
   activeProjects,
   findProjectForPath,
@@ -42,6 +48,8 @@ interface SessionsStore {
   /** Replaces the sessions of one host, null being this computer, and leaves the others'. */
   setAll(summaries: SessionSummary[], hostId?: string | null): void
   upsert(summary: SessionSummary): void
+  /** 在单次状态提交中批量应用多条会话摘要，配合同帧合批减少重复渲染。 */
+  upsertMany(summaries: readonly SessionSummary[]): void
   remove(sessionId: string): void
   setRegeneratingTitle(sessionId: string, active: boolean): void
   refresh(): Promise<void>
@@ -78,8 +86,8 @@ function collectSubtreeIds(byId: Record<string, SessionSummary>, sessionId: stri
     if (seen.has(id) || !(id in byId)) return
     seen.add(id)
     ids.push(id)
-    for (const s of Object.values(byId)) {
-      if (s.parentId === id) walk(s.id)
+    for (const s of childSummaries(byId, id)) {
+      walk(s.id)
     }
   }
   walk(sessionId)
@@ -150,15 +158,29 @@ export interface HarnessSessionCount {
 interface SessionIndex {
   byProject: Map<string, SessionSummary[]>
   byOwner: Map<string, SessionSummary[]>
+  byParent: Map<string, SessionSummary[]>
   scratchByHost: Map<string | null, SessionSummary[]>
   hasListedScratchByHost: Set<string | null>
   pinnedRelated: SessionSummary[]
+  pinnedIds: Set<string>
   needsYouRelated: SessionSummary[]
+  needsYouIds: Set<string>
+  botWorkRelated: SessionSummary[]
+  botWorkRelatedIds: Set<string>
+  activityRoots: Set<string>
+  overviewActiveRoots: Set<string>
+  runningByHost: Map<string | null, number>
+  runningByHostKey: string
+  activeBrowserIds: string[]
+  remotePersisted: SessionSummary[]
   localHarnessCounts: HarnessSessionCount[]
   projectTrees: Map<string, SessionNode[]>
   scratchTrees: Map<string | null, SessionNode[]>
   pinnedTree?: SessionNode[]
   needsYouTree?: SessionNode[]
+  botWorkTrees?: Map<string, SessionNode[]>
+  activityTree?: SessionNode[]
+  activeOverviewTree?: SessionNode[]
 }
 
 const EMPTY_SUMMARIES: SessionSummary[] = []
@@ -180,16 +202,142 @@ function internHarnessCount(
   return entry
 }
 
+function isHostBusySession(summary: SessionSummary): boolean {
+  return (
+    summary.archivedAt === null &&
+    summary.origin !== 'subagent' &&
+    (summary.status === 'running' || summary.status === 'awaiting_permission')
+  )
+}
+
+function formatRunningByHostKey(counts: ReadonlyMap<string | null, number>): string {
+  let key = ''
+  for (const [hostId, count] of counts) key += `${hostId ?? ''}=${count};`
+  return key
+}
+
+function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null): boolean {
+  return hostId !== null && listedOrigin(summary) && !summary.prepared
+}
+
+function isActivityActiveNode(summary: SessionSummary): boolean {
+  if (summary.archivedAt != null) return false
+  return (
+    summary.permissionCount > 0 ||
+    summary.attention === 'permission' ||
+    summary.attention === 'unread' ||
+    summary.attention === 'error' ||
+    summary.status === 'running' ||
+    summary.status === 'starting' ||
+    summary.status === 'awaiting_permission' ||
+    summary.interrupted != null ||
+    isActivelyRunning(summary) ||
+    isWaitingBackground(summary) ||
+    Boolean(summary.stillRunning)
+  )
+}
+
+function isOverviewActiveNode(summary: SessionSummary): boolean {
+  if (summary.archivedAt != null) return false
+  return (
+    summary.origin === 'bot_work' || summary.status === 'failed' || isActivityActiveNode(summary)
+  )
+}
+
+function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {
+  const seen = new Set<string>()
+  let root = s
+  while (root.parentId && byId[root.parentId] && !seen.has(root.id)) {
+    seen.add(root.id)
+    root = byId[root.parentId]!
+  }
+  return root
+}
+
+function inBotWorkTree(byId: Record<string, SessionSummary>, s: SessionSummary): boolean {
+  const seen = new Set<string>()
+  let current: SessionSummary | undefined = s
+  while (current && !seen.has(current.id)) {
+    if (current.origin === 'bot_work' && Boolean(current.bot)) return true
+    seen.add(current.id)
+    current = current.parentId ? byId[current.parentId] : undefined
+  }
+  return false
+}
+
+function subtreeHasMatch(
+  byId: Record<string, SessionSummary>,
+  byParent: ReadonlyMap<string, SessionSummary[]>,
+  rootId: string,
+  predicate: (summary: SessionSummary) => boolean,
+): boolean {
+  const seen = new Set<string>()
+  const stack = [rootId]
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const summary = byId[id]
+    if (!summary || summary.archivedAt != null) continue
+    if (predicate(summary)) return true
+    const children = byParent.get(id)
+    if (!children) continue
+    for (const child of children) stack.push(child.id)
+  }
+  return false
+}
+
+function collectSubtrees(
+  byId: Record<string, SessionSummary>,
+  byParent: ReadonlyMap<string, SessionSummary[]>,
+  rootIds: ReadonlySet<string>,
+): SessionSummary[] {
+  const out: SessionSummary[] = []
+  const seen = new Set<string>()
+  const stack: string[] = []
+  for (const rootId of rootIds) {
+    if (byId[rootId] && !seen.has(rootId)) {
+      seen.add(rootId)
+      stack.push(rootId)
+    }
+  }
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    const summary = byId[id]
+    if (!summary) continue
+    out.push(summary)
+    const children = byParent.get(id)
+    if (!children) continue
+    for (const child of children) {
+      if (!seen.has(child.id)) {
+        seen.add(child.id)
+        stack.push(child.id)
+      }
+    }
+  }
+  return out
+}
+
 function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   let index = sessionIndexes.get(byId)
   if (index) return index
 
   const byProject = new Map<string, SessionSummary[]>()
   const byOwner = new Map<string, SessionSummary[]>()
+  const byParent = new Map<string, SessionSummary[]>()
   const scratchByHost = new Map<string | null, SessionSummary[]>()
   const hasListedScratchByHost = new Set<string | null>()
   const pinnedRelated: SessionSummary[] = []
+  const pinnedIds = new Set<string>()
   const needsYouSet = new Set<SessionSummary>()
+  const needsYouIds = new Set<string>()
+  const botWorkRelated: SessionSummary[] = []
+  const botWorkRelatedIds = new Set<string>()
+  const activityRoots = new Set<string>()
+  const overviewActiveRoots = new Set<string>()
+  const runningByHost = new Map<string | null, number>()
+  const activeBrowserIds: string[] = []
+  const remotePersisted: SessionSummary[] = []
   const localCounts = new Map<HarnessId, { total: number; running: number }>()
 
   for (const s of Object.values(byId)) {
@@ -203,6 +351,12 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       owned.push(s)
     }
 
+    if (s.parentId) {
+      let children = byParent.get(s.parentId)
+      if (!children) byParent.set(s.parentId, (children = []))
+      children.push(s)
+    }
+
     const hostId = hostOfSession(s)
     if (s.scratch) {
       let scratchList = scratchByHost.get(hostId)
@@ -211,14 +365,45 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       if (listedOrigin(s) && !s.archivedAt) hasListedScratchByHost.add(hostId)
     }
 
-    if (inPinnedTree(byId, s)) pinnedRelated.push(s)
+    const root = topRootOf(byId, s)
+    if (root.pinnedAt && !root.archivedAt) {
+      pinnedRelated.push(s)
+      pinnedIds.add(s.id)
+    }
+
+    if (inBotWorkTree(byId, s)) {
+      botWorkRelated.push(s)
+      botWorkRelatedIds.add(s.id)
+    }
 
     if (s.permissionCount > 0 || s.attention === 'error') {
       let at: SessionSummary | undefined = s
       while (at && !needsYouSet.has(at)) {
         needsYouSet.add(at)
+        needsYouIds.add(at.id)
         at = at.parentId ? byId[at.parentId] : undefined
       }
+    }
+
+    const archived = sessionArchived(byId, s.id)
+    if (!archived) {
+      activeBrowserIds.push(s.id)
+      if (!root.archivedAt) {
+        if (listedOrigin(root) && isActivityActiveNode(s)) {
+          activityRoots.add(root.id)
+        }
+        if ((listedOrigin(root) || root.origin === 'bot_work') && isOverviewActiveNode(s)) {
+          overviewActiveRoots.add(root.id)
+        }
+      }
+    }
+
+    if (isHostBusySession(s)) {
+      runningByHost.set(hostId, (runningByHost.get(hostId) ?? 0) + 1)
+    }
+
+    if (isRemotePersistedSummary(s, hostId)) {
+      remotePersisted.push(s)
     }
 
     if (hostId === null) {
@@ -237,10 +422,21 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   index = {
     byProject,
     byOwner,
+    byParent,
     scratchByHost,
     hasListedScratchByHost,
     pinnedRelated,
+    pinnedIds,
     needsYouRelated: [...needsYouSet],
+    needsYouIds,
+    botWorkRelated,
+    botWorkRelatedIds,
+    activityRoots,
+    overviewActiveRoots,
+    runningByHost,
+    runningByHostKey: formatRunningByHostKey(runningByHost),
+    activeBrowserIds,
+    remotePersisted,
     localHarnessCounts,
     projectTrees: new Map(),
     scratchTrees: new Map(),
@@ -332,6 +528,38 @@ export function localHarnessCounts(byId: Record<string, SessionSummary>): Harnes
   return indexOf(byId).localHarnessCounts
 }
 
+/** O(1) 按父会话 ID 查询直接子会话与子 Agent，避免各处独立全表遍历。 */
+export function childSummaries(
+  byId: Readonly<Record<string, SessionSummary>>,
+  parentId: string,
+): readonly SessionSummary[] {
+  return indexOf(byId as Record<string, SessionSummary>).byParent.get(parentId) ?? EMPTY_SUMMARIES
+}
+
+/** O(1) 获取各主机当前运行中（非归档、非子 Agent）的会话计数映射。 */
+export function runningByHostCounts(
+  byId: Record<string, SessionSummary>,
+): ReadonlyMap<string | null, number> {
+  return indexOf(byId).runningByHost
+}
+
+/** O(1) 获取各主机运行中会话计数稳定签名键，仅在数量变化时改变。 */
+export function runningByHostKey(byId: Record<string, SessionSummary>): string {
+  return indexOf(byId).runningByHostKey
+}
+
+/** O(1) 获取未归档的活跃浏览器会话 ID 列表，单条原地心跳更新时保持数组引用不变。 */
+export function activeBrowserIdsOf(byId: Record<string, SessionSummary>): readonly string[] {
+  return indexOf(byId).activeBrowserIds
+}
+
+/** O(1) 获取所有需持久化到远端缓存的跨主机列表会话，本地心跳更新时引用不变。 */
+export function remotePersistedSummaries(
+  byId: Record<string, SessionSummary>,
+): readonly SessionSummary[] {
+  return indexOf(byId).remotePersisted
+}
+
 function isRunningStatus(status: SessionSummary['status']): boolean {
   return status === 'running' || status === 'awaiting_permission'
 }
@@ -363,7 +591,7 @@ function replaceInList(
  * their exact object references so sidebar groups skip rebuilding and re-rendering.
  */
 function updateIndexForUpsert(
-  prevById: Record<string, SessionSummary>,
+  nextById: Record<string, SessionSummary>,
   prevIndex: SessionIndex,
   prev: SessionSummary,
   next: SessionSummary,
@@ -376,9 +604,10 @@ function updateIndexForUpsert(
     prev.origin !== next.origin ||
     Boolean(prev.archivedAt) !== Boolean(next.archivedAt) ||
     Boolean(prev.pinnedAt) !== Boolean(next.pinnedAt) ||
+    Boolean(prev.prepared) !== Boolean(next.prepared) ||
+    prev.bot?.botId !== next.bot?.botId ||
     prev.agentId !== next.agentId ||
-    needsAttention(prev) !== needsAttention(next) ||
-    inPinnedTree(prevById, prev)
+    needsAttention(prev) !== needsAttention(next)
   ) {
     return null
   }
@@ -394,6 +623,14 @@ function updateIndexForUpsert(
     if (!prevOwnerList) return null
     byOwner = new Map(prevIndex.byOwner)
     byOwner.set(next.projectOwner, replaceInList(prevOwnerList, next.id, next))
+  }
+
+  let byParent = prevIndex.byParent
+  if (next.parentId) {
+    const prevChildren = byParent.get(next.parentId)
+    if (!prevChildren) return null
+    byParent = new Map(prevIndex.byParent)
+    byParent.set(next.parentId, replaceInList(prevChildren, next.id, next))
   }
 
   const projectTrees = new Map(prevIndex.projectTrees)
@@ -412,11 +649,76 @@ function updateIndexForUpsert(
     scratchTrees.delete(hostId)
   }
 
+  let pinnedRelated = prevIndex.pinnedRelated
+  let pinnedTree = prevIndex.pinnedTree
+  if (prevIndex.pinnedIds.has(next.id)) {
+    pinnedRelated = replaceInList(pinnedRelated, next.id, next)
+    pinnedTree = undefined
+  }
+
   let needsYouRelated = prevIndex.needsYouRelated
   let needsYouTree = prevIndex.needsYouTree
-  if (needsYouRelated.some((item) => item.id === next.id)) {
+  if (prevIndex.needsYouIds.has(next.id)) {
     needsYouRelated = replaceInList(needsYouRelated, next.id, next)
     needsYouTree = undefined
+  }
+
+  let botWorkRelated = prevIndex.botWorkRelated
+  let botWorkTrees = prevIndex.botWorkTrees
+  if (prevIndex.botWorkRelatedIds.has(next.id)) {
+    botWorkRelated = replaceInList(botWorkRelated, next.id, next)
+    botWorkTrees = undefined
+  }
+
+  let remotePersisted = prevIndex.remotePersisted
+  if (isRemotePersistedSummary(next, hostId)) {
+    remotePersisted = replaceInList(remotePersisted, next.id, next)
+  }
+
+  let runningByHost = prevIndex.runningByHost
+  let runningByHostKey = prevIndex.runningByHostKey
+  const deltaHostBusy = (isHostBusySession(next) ? 1 : 0) - (isHostBusySession(prev) ? 1 : 0)
+  if (deltaHostBusy !== 0) {
+    runningByHost = new Map(prevIndex.runningByHost)
+    const updated = Math.max(0, (runningByHost.get(hostId) ?? 0) + deltaHostBusy)
+    if (updated === 0) runningByHost.delete(hostId)
+    else runningByHost.set(hostId, updated)
+    runningByHostKey = formatRunningByHostKey(runningByHost)
+  }
+
+  const root = topRootOf(nextById, next)
+  let activityRoots = prevIndex.activityRoots
+  let activityTree = prevIndex.activityTree
+  if (
+    listedOrigin(root) &&
+    !root.archivedAt &&
+    (activityRoots.has(root.id) || isActivityActiveNode(next))
+  ) {
+    const stillActive = subtreeHasMatch(nextById, byParent, root.id, isActivityActiveNode)
+    const wasActive = activityRoots.has(root.id)
+    if (stillActive !== wasActive) {
+      activityRoots = new Set(prevIndex.activityRoots)
+      if (stillActive) activityRoots.add(root.id)
+      else activityRoots.delete(root.id)
+    }
+    activityTree = undefined
+  }
+
+  let overviewActiveRoots = prevIndex.overviewActiveRoots
+  let activeOverviewTree = prevIndex.activeOverviewTree
+  if (
+    (listedOrigin(root) || root.origin === 'bot_work') &&
+    !root.archivedAt &&
+    (overviewActiveRoots.has(root.id) || isOverviewActiveNode(next))
+  ) {
+    const stillActive = subtreeHasMatch(nextById, byParent, root.id, isOverviewActiveNode)
+    const wasActive = overviewActiveRoots.has(root.id)
+    if (stillActive !== wasActive) {
+      overviewActiveRoots = new Set(prevIndex.overviewActiveRoots)
+      if (stillActive) overviewActiveRoots.add(root.id)
+      else overviewActiveRoots.delete(root.id)
+    }
+    activeOverviewTree = undefined
   }
 
   let localHarnessCounts = prevIndex.localHarnessCounts
@@ -436,15 +738,29 @@ function updateIndexForUpsert(
   return {
     byProject,
     byOwner,
+    byParent,
     scratchByHost,
     hasListedScratchByHost: prevIndex.hasListedScratchByHost,
-    pinnedRelated: prevIndex.pinnedRelated,
+    pinnedRelated,
+    pinnedIds: prevIndex.pinnedIds,
     needsYouRelated,
+    needsYouIds: prevIndex.needsYouIds,
+    botWorkRelated,
+    botWorkRelatedIds: prevIndex.botWorkRelatedIds,
+    activityRoots,
+    overviewActiveRoots,
+    runningByHost,
+    runningByHostKey,
+    activeBrowserIds: prevIndex.activeBrowserIds,
+    remotePersisted,
     localHarnessCounts,
     projectTrees,
     scratchTrees,
-    pinnedTree: prevIndex.pinnedTree,
+    pinnedTree,
     needsYouTree,
+    botWorkTrees,
+    activityTree,
+    activeOverviewTree,
   }
 }
 
@@ -454,6 +770,8 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   loaded: false,
   error: null,
   setAll(summaries, hostId = null) {
+    // 清理该主机尚未提交的挂起摘要，避免旧摘要回写覆盖最新列表。
+    cancelPendingSummariesWhere((summary) => hostOfPath(summary.projectPath) === hostId)
     // The list leaves out routine runs and task steps; ones already open stay for their view, and
     // their removal comes as a session.removed event.
     const kept = (summary: SessionSummary) =>
@@ -478,25 +796,43 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     }))
   },
   upsert(summary) {
-    const pending = deleting.get(summary.id)
-    if (pending) {
-      pending.summary = summary
-      return
-    }
-    set((state) => {
-      const next = listed(summary)
-      const prev = state.byId[summary.id]
-      if (prev && sameSummary(prev, next)) return state
-      const byId = { ...state.byId, [summary.id]: next }
-      const prevIndex = prev ? sessionIndexes.get(state.byId) : undefined
-      if (prev && prevIndex) {
-        const nextIndex = updateIndexForUpsert(state.byId, prevIndex, prev, next)
-        if (nextIndex) sessionIndexes.set(byId, nextIndex)
+    get().upsertMany([summary])
+  },
+  upsertMany(summaries) {
+    if (summaries.length === 0) return
+    const eligible: SessionSummary[] = []
+    for (const summary of summaries) {
+      const pending = deleting.get(summary.id)
+      if (pending) {
+        pending.summary = summary
+        continue
       }
+      eligible.push(summary)
+    }
+    if (eligible.length === 0) return
+    set((state) => {
+      let byId: Record<string, SessionSummary> | null = null
+      let nextIndex: SessionIndex | null | undefined = sessionIndexes.get(state.byId)
+      for (const summary of eligible) {
+        const curById = byId ?? state.byId
+        const next = listed(summary)
+        const prev = curById[summary.id]
+        if (prev && sameSummary(prev, next)) continue
+        byId ??= { ...state.byId }
+        byId[summary.id] = next
+        if (prev && nextIndex) {
+          nextIndex = updateIndexForUpsert(byId, nextIndex, prev, next)
+        } else {
+          nextIndex = null
+        }
+      }
+      if (!byId) return state
+      if (nextIndex) sessionIndexes.set(byId, nextIndex)
       return { byId }
     })
   },
   remove(sessionId) {
+    cancelPendingSummary(sessionId)
     deleting.delete(sessionId)
     set((state) => {
       const hasSummary = sessionId in state.byId
@@ -537,6 +873,8 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     useSessionsStore.getState().setAll(summaries)
   },
   archiveNow(sessionId, leave = []) {
+    cancelPendingSummary(sessionId)
+    for (const id of leave) cancelPendingSummary(id)
     const at = Date.now()
     archiving.set(sessionId, at)
     const parents = new Map<string, string>()
@@ -582,6 +920,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   deleteNow(sessionId) {
     const current = get().byId
     const ids = collectSubtreeIds(current, sessionId)
+    for (const id of ids) cancelPendingSummary(id)
     if (ids.length === 0) return () => {}
     const token = Symbol('deleteNow')
     for (const id of ids) {
@@ -622,12 +961,18 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   },
 }))
 
+registerSummaryFrameHandlers(
+  (summaries) => useSessionsStore.getState().upsertMany(summaries),
+  (id) => useSessionsStore.getState().byId[id],
+)
+
 /**
  * Updates a session's unread attention state optimistically in the local store and persists the
  * change through its owning host, rolling back only if the host request fails while the
  * optimistic value still stands.
  */
 export async function markSessionUnread(sessionId: string, unread: boolean): Promise<void> {
+  cancelPendingSummary(sessionId)
   const prev = useSessionsStore.getState().byId[sessionId]
   const target = unread ? 'unread' : 'none'
   const optimistic =
@@ -662,6 +1007,7 @@ export async function markSessionsRead(sessionIds: readonly string[]): Promise<v
  * dismissal still stands.
  */
 export async function dismissInterruptedSession(sessionId: string): Promise<void> {
+  cancelPendingSummary(sessionId)
   const prev = useSessionsStore.getState().byId[sessionId]
   const prevInterrupted = prev?.interrupted ?? null
   if (prev && prevInterrupted) {
@@ -696,7 +1042,8 @@ export async function resumeInterruptedSession(sessionId: string): Promise<{ res
 
 /** Whether a folder is the scratch folder of a session started with No project. */
 export function isScratchFolder(byId: Record<string, SessionSummary>, path: string): boolean {
-  return Object.values(byId).some((s) => s.scratch && s.projectPath === path)
+  const list = indexOf(byId).byProject.get(path)
+  return list ? list.some((s) => s.scratch) : false
 }
 
 export interface SessionNode {
@@ -881,6 +1228,21 @@ export function liveTree(byId: Record<string, SessionSummary>): readonly Session
   return tree
 }
 
+/** 仅针对当前处于活跃/待办/未读状态的非归档会话子树建树，避免每次更新全表扫描。 */
+export function activeActivityTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
+  const index = indexOf(byId)
+  if (!index.activityTree) {
+    const candidates = collectSubtrees(byId, index.byParent, index.activityRoots)
+    index.activityTree = buildTree(
+      byId,
+      candidates,
+      (s) => listedOrigin(s),
+      (s) => !s.archivedAt,
+    )
+  }
+  return index.activityTree
+}
+
 const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
 
 /** Every non-archived user session and Bot work session on any host, for the Overview page. */
@@ -898,19 +1260,32 @@ export function overviewTree(byId: Record<string, SessionSummary>): readonly Ses
   return tree
 }
 
-const botTrees = new WeakMap<Record<string, SessionSummary>, Map<string, SessionNode[]>>()
+/** 仅针对 Overview 关心的活跃会话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */
+export function activeOverviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
+  const index = indexOf(byId)
+  if (!index.activeOverviewTree) {
+    const candidates = collectSubtrees(byId, index.byParent, index.overviewActiveRoots)
+    index.activeOverviewTree = buildTree(
+      byId,
+      candidates,
+      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => !s.archivedAt,
+    )
+  }
+  return index.activeOverviewTree
+}
 
 /**
  * Each Bot's work sessions on any host as trees, the latest first, by the Bot's id; they hang
  * under the Bot in the sidebar instead of under a project.
  */
 export function botWorkTrees(byId: Record<string, SessionSummary>): Map<string, SessionNode[]> {
-  let cached = botTrees.get(byId)
-  if (cached) return cached
-  cached = new Map()
+  const index = indexOf(byId)
+  if (index.botWorkTrees) return index.botWorkTrees
+  const cached = new Map<string, SessionNode[]>()
   const nodes = buildTree(
     byId,
-    Object.values(byId),
+    index.botWorkRelated,
     (s) => s.origin === 'bot_work' || s.origin === 'subagent' || listedOrigin(s),
     (s) => s.origin === 'bot_work' && !!s.bot,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
@@ -918,7 +1293,7 @@ export function botWorkTrees(byId: Record<string, SessionSummary>): Map<string, 
     const botId = node.summary.bot!.botId
     cached.set(botId, [...(cached.get(botId) ?? []), node])
   }
-  botTrees.set(byId, cached)
+  index.botWorkTrees = cached
   return cached
 }
 
@@ -938,13 +1313,10 @@ export function listedSubSessions(
   byId: Record<string, SessionSummary>,
   sessionId: string,
 ): SessionSummary[] {
-  const all = Object.values(byId)
   const under = (id: string): SessionSummary[] =>
-    all
-      .filter((s) => s.parentId === id)
-      .flatMap((s) =>
-        s.origin === 'subagent' ? under(s.id) : s.archivedAt || s.prepared ? [] : [s],
-      )
+    childSummaries(byId, id).flatMap((s) =>
+      s.origin === 'subagent' ? under(s.id) : s.archivedAt || s.prepared ? [] : [s],
+    )
   return under(sessionId)
 }
 

@@ -493,10 +493,22 @@ function prepareAll(db: DatabaseSync) {
     stats: sql(`
       SELECT agent_id, source, SUM(rows) AS rows, MIN(quarter) AS first, MAX(quarter) AS last
       FROM buckets GROUP BY agent_id, source`),
+    // 使用 `+source` 屏蔽二级索引 `usage_by_agent`，强制命中 WITHOUT ROWID 主键 `key` 范围 B-Tree 索引。
     sessionKettuRows: sql(`
       SELECT key, model, input, output, reasoning, cache_read, cache_write, cache_write_1h, cost
       FROM usage
-      WHERE key >= ? AND key < ? AND source = 'kettu'`),
+      WHERE key >= ? AND key < ? AND +source = 'kettu'`),
+    // 按指定 turnEntryId 列表下推到主键前缀范围查询，CROSS JOIN + `+u.source` 确保逐 turn 命中主键 B-Tree 索引。
+    sessionKettuRowsByTurns: sql(`
+      SELECT u.key, u.model, u.input, u.output, u.reasoning, u.cache_read, u.cache_write, u.cache_write_1h, u.cost
+      FROM json_each(?) AS t
+      CROSS JOIN usage AS u
+      WHERE u.key >= ? || t.value || ':'
+        AND u.key < ? || t.value || ';'
+        AND +u.source = 'kettu'
+        AND length(u.key) > length(?) + length(u.model) + 1
+        AND substr(u.key, length(u.key) - length(u.model)) = ':' || u.model
+        AND substr(u.key, length(?) + 1, length(u.key) - length(?) - length(u.model) - 1) = t.value`),
     deleteRows: sql('DELETE FROM usage WHERE source = ? AND agent_id = ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
@@ -899,12 +911,24 @@ export class UsageDb {
   /**
    * Returns per-turn usage breakdowns recorded by Kettu for one session, keyed by `turnEntryId`.
    * Uses a primary-key prefix range scan (`ob:<sessionId>:`) for fast hydration of legacy threads.
+   * 传入可选 `turnEntryIds` 时在 SQL 层按对应主键范围精准裁剪，不传则保持全量查询行为。
    */
-  sessionTurnUsage(sessionId: string): Record<string, TurnUsage> {
+  sessionTurnUsage(sessionId: string, turnEntryIds?: readonly string[]): Record<string, TurnUsage> {
     if (!sessionId) return {}
+    let wanted: Set<string> | null = null
+    if (turnEntryIds !== undefined) {
+      wanted = new Set<string>()
+      for (const id of turnEntryIds) {
+        if (id) wanted.add(id)
+      }
+      if (wanted.size === 0) return {}
+    }
     return this.guard((sql) => {
       const from = `ob:${sessionId}:`
       const to = `ob:${sessionId};`
+      const rows = wanted
+        ? sql.sessionKettuRowsByTurns.all(JSON.stringify([...wanted]), from, from, from, from, from)
+        : sql.sessionKettuRows.all(from, to)
       const byTurn = new Map<
         string,
         Pick<
@@ -919,11 +943,11 @@ export class UsageDb {
           | 'cost'
         >[]
       >()
-      for (const row of sql.sessionKettuRows.all(from, to)) {
+      for (const row of rows) {
         const key = String(row.key)
         const model = String(row.model)
         const turnEntryId = parseTurnEntryId(key, sessionId, model)
-        if (!turnEntryId) continue
+        if (!turnEntryId || (wanted && !wanted.has(turnEntryId))) continue
         const list = byTurn.get(turnEntryId) ?? []
         list.push({
           model,
@@ -938,8 +962,8 @@ export class UsageDb {
         byTurn.set(turnEntryId, list)
       }
       const result: Record<string, TurnUsage> = {}
-      for (const [turnEntryId, rows] of byTurn) {
-        const built = buildTurnUsage(rows)
+      for (const [turnEntryId, turnRows] of byTurn) {
+        const built = buildTurnUsage(turnRows)
         if (built) result[turnEntryId] = built
       }
       return result

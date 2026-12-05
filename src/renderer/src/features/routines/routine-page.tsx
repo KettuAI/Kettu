@@ -105,15 +105,18 @@ export default function RoutinePage({
   routineId,
   example,
   duplicate = null,
+  botId = null,
 }: {
   routineId: string | null
   /** New routine's example to start from, when it opened from one. */
   example: RoutineExampleId | null
   /** Prefilled draft when duplicating an existing routine. */
   duplicate?: RoutineDuplicateDraft | null
+  /** The Bot New routine starts named, when it opened from that Bot's settings. */
+  botId?: string | null
 }) {
   return routineId === null ? (
-    <NewRoutine example={example} duplicate={duplicate} />
+    <NewRoutine example={example} duplicate={duplicate} bot={botId} />
   ) : (
     <ExistingRoutine routineId={routineId} />
   )
@@ -550,9 +553,11 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
 function NewRoutine({
   example,
   duplicate,
+  bot,
 }: {
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
+  bot: string | null
 }) {
   const { t } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
@@ -622,7 +627,7 @@ function NewRoutine({
     copy?.draft.permissionMode ?? null,
   )
   const [allowSubsessions, setAllowSubsessions] = useState(copy?.draft.allowSubsessions === true)
-  const [botId, setBotId] = useState<string | null>(copy?.draft.botId ?? null)
+  const [botId, setBotId] = useState<string | null>(copy?.draft.botId ?? bot)
   const [schedule, setSchedule] = useState<Schedule>(() =>
     copy ? cloneSchedule(copy.draft.trigger.schedule) : (seed?.schedule ?? DEFAULT_SCHEDULE),
   )

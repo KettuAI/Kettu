@@ -162,6 +162,14 @@ export const validators: { [M in DeviceMethod]: (raw: unknown) => DeviceParams<M
     const params = object(raw ?? {}, ['sessionId'])
     return params.sessionId === undefined ? {} : { sessionId: sessionId(params) }
   },
+  'devices.watchList': (raw) => {
+    object(raw ?? {}, [])
+    return {}
+  },
+  'devices.unwatchList': (raw) => {
+    object(raw ?? {}, [])
+    return {}
+  },
   'devices.open': (raw) => {
     const params = object(raw, ['deviceId', 'sessionId'])
     return { deviceId: deviceId(params), sessionId: sessionId(params) }

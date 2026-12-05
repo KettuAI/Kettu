@@ -101,6 +101,7 @@ describe('Bot idle reminder eligibility (30 days, no entry on)', () => {
               instruction: 'Check deploy',
               maxLevel: 'read',
               callbackUrl: null,
+              enabled: true,
               createdAt: NOW - 40 * DAY_MS,
               secretAt: NOW - 40 * DAY_MS,
             },

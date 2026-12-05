@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { Server as SshServer, utils as sshUtils } from 'ssh2'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   ManagedSshServer,
   SshAuditRecord,
@@ -17,6 +17,8 @@ import {
   SSH_READ_FILE,
   SSH_REQUEST_ACCESS,
   SshTools,
+  type BotSshAnswer,
+  type BotSshAskDraft,
   type SshAlertDraft,
   type SshExecAskDraft,
 } from './tools'
@@ -477,14 +479,50 @@ describe('Managed SSH tools in a Bot session', () => {
       base,
       { ...base, id: 'read-1', alias: 'logs-01' },
       { ...base, id: 'other-1', alias: 'db-01' },
+      {
+        ...base,
+        id: 'prod-1',
+        alias: 'prod-1',
+        tier: 'production',
+        hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:prod', verifiedAt: 1 },
+      },
+      {
+        ...base,
+        id: 'logs-02',
+        alias: 'logs-02',
+        hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:logs', verifiedAt: 1 },
+      },
+      {
+        ...base,
+        id: 'jump-1',
+        alias: 'bastion',
+        hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:jump', verifiedAt: 1 },
+      },
+      {
+        ...base,
+        id: 'behind-1',
+        alias: 'app-01',
+        jumpServerId: 'jump-1',
+        hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:app', verifiedAt: 1 },
+      },
     ],
     credentials: [],
     plainTextSecrets: false,
   }
 
-  function makeTools(bot: boolean) {
+  function makeTools(
+    bot: boolean,
+    options: {
+      canExec?: boolean
+      answer?: BotSshAnswer
+      askable?: boolean
+      grants?: { serverId: string; level: 'read' | 'exec' }[]
+    } = {},
+  ) {
     const accessCards: string[] = []
     const alerts: SshAlertDraft[] = []
+    const botCards: Omit<BotSshAskDraft, 'botId' | 'botName'>[] = []
+    const granted: { serverId: string; level: string; name: string; permanent: boolean }[] = []
     const tools = new SshTools({
       hostName: () => 'Test Mac',
       vault: () => vault,
@@ -505,14 +543,33 @@ describe('Managed SSH tools in a Bot session', () => {
         bot
           ? {
               botName: 'Ops',
-              servers: [
+              servers: options.grants ?? [
                 { serverId: 'exec-1', level: 'exec' },
                 { serverId: 'read-1', level: 'read' },
+                { serverId: 'logs-02', level: 'read' },
               ],
+              canExec: options.canExec ?? true,
             }
           : null,
+      ...(options.askable === false
+        ? {}
+        : {
+            askBotAccess: (_sid: string, draft: Omit<BotSshAskDraft, 'botId' | 'botName'>) => {
+              botCards.push(draft)
+              return {
+                entryId: 'ask-1',
+                answer: Promise.resolve(options.answer ?? { decision: 'decline' }),
+              }
+            },
+            grantBotAccess: async (
+              _sid: string,
+              grant: { serverId: string; level: string; name: string; permanent: boolean },
+            ) => {
+              granted.push(grant)
+            },
+          }),
     })
-    return { tools, accessCards, alerts }
+    return { tools, accessCards, alerts, botCards, granted }
   }
 
   const caller = { sessionId: 'bot-work-1' } as never
@@ -528,6 +585,7 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(servers.map((s) => [s.alias, s.activeLease?.level])).toEqual([
       ['build-01', 'exec'],
       ['logs-01', 'read'],
+      ['logs-02', 'read'],
     ])
     expect(JSON.stringify(listed)).not.toContain('db-01')
 
@@ -538,6 +596,81 @@ describe('Managed SSH tools in a Bot session', () => {
     )
     expect(leased.isError).toBe(true)
     expect(accessCards).toEqual([])
+  })
+
+  it('asks the user for a server the Bot has no grant for, and applies a one-time answer', async () => {
+    const { tools, accessCards, botCards, granted } = makeTools(true, {
+      answer: { decision: 'allow_once', level: 'read' },
+    })
+    const result = await tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['prod-1'], level: 'exec', reason: 'Restart the relay' },
+      caller,
+    )
+    expect(result.isError).toBeFalsy()
+    expect(botCards).toEqual([
+      {
+        serverId: 'prod-1',
+        alias: 'prod-1',
+        endpoint: 'ops@127.0.0.1:22',
+        production: true,
+        current: 'none',
+        level: 'exec',
+        reason: 'Restart the relay',
+      },
+    ])
+    expect(granted).toEqual([
+      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false },
+    ])
+    expect(accessCards).toEqual([])
+  })
+
+  it('asks to run commands where the Bot may only read, and adds the answer to its grants', async () => {
+    const { tools, botCards, granted } = makeTools(true, {
+      answer: { decision: 'allow_permanent', level: 'exec' },
+    })
+    const result = await tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['logs-02'], level: 'exec', reason: 'Rotate the logs' },
+      caller,
+    )
+    expect(result.isError).toBeFalsy()
+    expect(botCards.map((c) => [c.current, c.level])).toEqual([['read', 'exec']])
+    expect(granted).toEqual([
+      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true },
+    ])
+  })
+
+  it('asks for nothing it already holds, nor for commands its session cannot run', async () => {
+    const held = makeTools(true)
+    const already = await held.tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['logs-02'], level: 'read', reason: 'Tail the logs' },
+      caller,
+    )
+    expect(already.isError).toBeFalsy()
+    expect(held.botCards).toEqual([])
+
+    const low = makeTools(true, { canExec: false })
+    const refused = await low.tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['prod-1'], level: 'exec', reason: 'Restart' },
+      caller,
+    )
+    expect(refused.isError).toBe(true)
+    expect(low.botCards).toEqual([])
+  })
+
+  it('grants nothing when the user denies the ask', async () => {
+    const { tools, granted } = makeTools(true, { answer: { decision: 'decline' } })
+    const result = await tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['prod-1'], level: 'read', reason: 'Read the logs' },
+      caller,
+    )
+    expect(result.isError).toBe(true)
+    expect(result.structuredContent).toMatchObject({ status: 'denied' })
+    expect(granted).toEqual([])
   })
 
   it('runs commands only on exec grants and treats ungranted servers as unknown', async () => {
@@ -555,6 +688,50 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(exec.isError).toBe(true)
     expect((exec.content[0] as { text: string }).text).toContain('unverified')
     expect(alerts.map((a) => a.alias)).toEqual(['build-01'])
+  })
+
+  it('reaches a granted server through a jump host it can never name itself', async () => {
+    const { tools } = makeTools(true, { grants: [{ serverId: 'behind-1', level: 'exec' }] })
+    const exec = vi.spyOn(tools.pool, 'exec').mockResolvedValue({
+      exitCode: 0,
+      stdout: 'up\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      durationMs: 5,
+    })
+    const read = vi.spyOn(tools.pool, 'readFile').mockResolvedValue({
+      content: 'ok',
+      totalBytes: 2,
+      linesReturned: 1,
+      truncated: false,
+    })
+
+    const ran = await tools.call(SSH_EXEC, { servers: ['app-01'], command: 'uptime' }, caller)
+    expect(ran.isError).toBeFalsy()
+    expect(exec).toHaveBeenCalledTimes(1)
+    expect(exec.mock.calls[0]![0].server.alias).toBe('app-01')
+    expect(exec.mock.calls[0]![0].allServers.map((s) => s.alias)).toContain('bastion')
+
+    const got = await tools.call(SSH_READ_FILE, { server: 'app-01', path: '/var/log/app' }, caller)
+    expect(got.isError).toBeFalsy()
+    expect(read.mock.calls[0]![0].allServers.map((s) => s.alias)).toContain('bastion')
+
+    // The jump host is only a route: it is not listed, and nothing runs or reads on it.
+    const listed = await tools.call(SSH_LIST_SERVERS, {}, caller)
+    expect(JSON.stringify(listed)).not.toContain('bastion')
+    const direct = await tools.call(SSH_EXEC, { servers: ['bastion'], command: 'uptime' }, caller)
+    expect(direct.isError).toBe(true)
+    expect((direct.content[0] as { text: string }).text).toContain('Unknown managed SSH')
+    const directRead = await tools.call(
+      SSH_READ_FILE,
+      { server: 'bastion', path: '/etc/hosts' },
+      caller,
+    )
+    expect(directRead.isError).toBe(true)
+    expect((directRead.content[0] as { text: string }).text).toContain('Unknown managed SSH')
+    expect(exec).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledTimes(1)
   })
 
   it('leaves sessions outside Bots on leases over every server', async () => {

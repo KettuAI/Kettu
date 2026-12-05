@@ -1,7 +1,7 @@
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { windowParts } from '@shared/plan-limits'
-import { joinPlanTier, planTier } from '@renderer/features/account/model'
+import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 import { planName } from '@shared/session-groups'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import {

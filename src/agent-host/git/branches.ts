@@ -15,20 +15,27 @@ function git(exec: Exec, cwd: string, args: string[]): Promise<ExecResult> {
   return exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS })
 }
 
-/** Every configured remote with the URL it fetches from, in the config's order. */
-export async function readRemotes(exec: Exec, cwd: string): Promise<GitRemote[]> {
-  const result = await git(exec, cwd, ['config', '-z', '--get-regexp', '^remote\\..+\\.url$'])
-  // Exit code 1 means no entry matched.
-  if (result.failure === null && result.code === 1) return []
+/** 从已解析的 git config 条目中提取全部 remote 及其首个抓取 URL，保持配置顺序。 */
+export function remotesFromConfigEntries(
+  entries: readonly (readonly [string, string])[],
+): GitRemote[] {
   const remotes = new Map<string, GitRemote>()
-  for (const [key, url] of parseConfigEntries(expectOk('git config', result).stdout)) {
+  for (const [key, url] of entries) {
     const name = /^remote\.(.+)\.url$/.exec(key)?.[1]
-    // A remote with several URLs fetches from the first.
+    // 同一 remote 配置多个 URL 时，git 默认从首个 URL 拉取。
     if (name !== undefined && !remotes.has(name)) {
       remotes.set(name, { name, url, github: parseGithubRemote(url) })
     }
   }
   return [...remotes.values()]
+}
+
+/** 读取仓库配置的所有 remote 及其抓取 URL，保持配置顺序。 */
+export async function readRemotes(exec: Exec, cwd: string): Promise<GitRemote[]> {
+  const result = await git(exec, cwd, ['config', '-z', '--get-regexp', '^remote\\..+\\.url$'])
+  // 退出码 1 表示没有匹配到任何条目。
+  if (result.failure === null && result.code === 1) return []
+  return remotesFromConfigEntries(parseConfigEntries(expectOk('git config', result).stdout))
 }
 
 async function canonical(path: string): Promise<string> {

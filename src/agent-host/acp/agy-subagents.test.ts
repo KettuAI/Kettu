@@ -2,6 +2,10 @@
 // shown as a sub-agent and opened in the parent's process, its updates in its own thread and its
 // questions in its own card; a session's replay shows its children again.
 
+import { mkdtemp, rm, utimes } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import {
   agent,
   methods,
@@ -25,7 +29,15 @@ import type {
   SessionTarget,
 } from '../connection'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { AgySubagents, type AgyChild } from './agy-subagents'
+import * as agySqlite from './agy-sqlite'
+import {
+  AgySubagents,
+  agyStore,
+  ERROR_BACKOFF_MS,
+  FIRST_READ_MS,
+  IDLE_BACKOFF_MS,
+  type AgyChild,
+} from './agy-subagents'
 import { AcpConnection, inProcessTransport } from './connection'
 
 const PARENT = 's-1'
@@ -644,5 +656,185 @@ describe("agy's sub-agents", () => {
     expect(settled).toEqual([PARENT, PARENT])
     expect(states).toEqual(['running', 'idle', 'running', 'idle'])
     tracker.stop()
+  })
+
+  it('readChildrenFromFile 在 DB+WAL 签名未变时命中缓存（0 次打开 SQLite），变更后自动刷新', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-sub-cache-'))
+    const file = path.join(dir, 'conversation_summaries.db')
+    const sqliteSpy = vi.spyOn(agySqlite, 'withAgySqliteReadOnly')
+    try {
+      const db = new DatabaseSync(file)
+      try {
+        db.exec(`
+          CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            parent_conversation_id TEXT,
+            status TEXT,
+            killed INTEGER DEFAULT 0,
+            agent_name TEXT DEFAULT '',
+            title TEXT DEFAULT ''
+          );
+        `)
+        db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)').run(
+          CHILD,
+          PARENT,
+          RUNNING,
+          0,
+          'self',
+          'Worker',
+        )
+      } finally {
+        db.close()
+      }
+      await utimes(file, 1_760_000_010, 1_760_000_010)
+
+      const store = agyStore(file)
+      const first = await store([PARENT])
+      expect(first).toHaveLength(1)
+      expect(first[0]?.status).toBe(RUNNING)
+      expect(sqliteSpy).toHaveBeenCalledTimes(1)
+
+      // 签名未变且 parentIds 相同（含重复/乱序），直接命中缓存，0 次 SQLite 打开。
+      const second = await store([PARENT, PARENT])
+      expect(second).toEqual(first)
+      expect(sqliteSpy).toHaveBeenCalledTimes(1)
+
+      // 更新数据库内容与 mtime 后，签名变化，重新打开 SQLite 读到最新状态。
+      const db2 = new DatabaseSync(file)
+      try {
+        db2
+          .prepare('UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?')
+          .run(IDLE, CHILD)
+      } finally {
+        db2.close()
+      }
+      await utimes(file, 1_760_000_020, 1_760_000_020)
+
+      const third = await store([PARENT])
+      expect(third[0]?.status).toBe(IDLE)
+      expect(sqliteSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      sqliteSpy.mockRestore()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('无变化按 1s->2s->4s->6s 退避，异常退避至 8s，noted/turnEnded/restarted 与变化立刻重置', async () => {
+    vi.useFakeTimers()
+    try {
+      const rows: AgyChild[] = []
+      let shouldFail = false
+      const readAt: number[] = []
+      const makeTarget = (): SessionTarget => ({
+        context: () => ({
+          thread: threadFromSnapshot({
+            session: {
+              id: `k-${PARENT}`,
+              agentId: 'antigravity',
+              projectPath: CWD,
+              acpSessionId: PARENT,
+              status: 'running',
+              title: null,
+              config: [],
+              commands: [],
+              usage: null,
+              error: null,
+              turnStartedAt: null,
+              turnStartUsed: null,
+              createdAt: 0,
+              updatedAt: 0,
+              parentId: null,
+              origin: 'user',
+              subagent: null,
+              routine: null,
+              queue: [],
+              queuePaused: false,
+            },
+            entries: [],
+            seq: 0,
+          }),
+          replaying: false,
+          cancelling: false,
+          scope: newTurnScope(),
+          now: Date.now(),
+          nextId: () => 'e:1',
+          sessionIdFor: (id) => `k-${id}`,
+        }),
+        apply: () => {},
+        requestPermission: async () => 'cancelled',
+        send: () => {},
+        startMode: () => null,
+      })
+      const parentTarget = makeTarget()
+      const tracker = new AgySubagents(
+        async (parents) => {
+          readAt.push(Date.now())
+          if (shouldFail) throw new Error('SQLITE_BUSY: database is locked')
+          return rows.filter((row) => parents.includes(row.parentId)).map((row) => ({ ...row }))
+        },
+        {
+          target: (id) => (id === PARENT ? parentTarget : undefined),
+          prompting: () => true,
+          load: async () => {},
+          settled: () => {},
+          log: () => {},
+        },
+      )
+
+      const t0 = Date.now()
+      tracker.noted(
+        PARENT,
+        { sessionUpdate: 'tool_call', ...START, status: 'in_progress' } as never,
+        false,
+      )
+
+      // 首次 300ms 快速探测无变化后，后续按 1s -> 2s -> 4s -> 6s -> 6s 退避。
+      const expectedIdleDeltas = [FIRST_READ_MS, ...IDLE_BACKOFF_MS, IDLE_BACKOFF_MS.at(-1)!]
+      for (const ms of expectedIdleDeltas) {
+        await vi.advanceTimersByTimeAsync(ms)
+      }
+      const idleDeltas = readAt.map((t, i) => t - (i === 0 ? t0 : readAt[i - 1]!))
+      expect(idleDeltas).toEqual(expectedIdleDeltas)
+
+      // 此时已挂上 6s 长定时器；调用 turnEnded() 必须立刻取消长定时器并按 300ms 重置为快速探测。
+      const beforeTurnEnd = Date.now()
+      tracker.turnEnded(PARENT)
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(readAt.at(-1)! - beforeTurnEnd).toBe(FIRST_READ_MS)
+
+      // 模拟连续 SQLITE_BUSY 异常：按 1s -> 2s -> 4s -> 8s -> 8s 退避（上限 8s）。
+      shouldFail = true
+      const errStartIdx = readAt.length
+      await vi.advanceTimersByTimeAsync(IDLE_BACKOFF_MS[0]) // 第 1 次失败发生点
+      const errDeltasExpected = [...ERROR_BACKOFF_MS, ERROR_BACKOFF_MS.at(-1)!]
+      for (const ms of errDeltasExpected) {
+        await vi.advanceTimersByTimeAsync(ms)
+      }
+      const errReadTimes = readAt.slice(errStartIdx)
+      const errDeltas = errReadTimes.slice(1).map((t, i) => t - errReadTimes[i]!)
+      expect(errDeltas).toEqual(errDeltasExpected)
+
+      // 8s 错误退避中调用 restarted()，必须立刻重置为 300ms 快速探测。
+      shouldFail = false
+      const beforeRestart = Date.now()
+      tracker.restarted(PARENT)
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(readAt.at(-1)! - beforeRestart).toBe(FIRST_READ_MS)
+
+      // 下一次探测观测到新子代理运行（状态变化）：立刻恢复 1s，随后无变化推进至 2s。
+      rows.push(child(CHILD, PARENT, RUNNING))
+      await vi.advanceTimersByTimeAsync(IDLE_BACKOFF_MS[0])
+      expect(tracker.running(PARENT)).toBe(true)
+      const changeAt = readAt.at(-1)!
+      await vi.advanceTimersByTimeAsync(IDLE_BACKOFF_MS[0])
+      expect(readAt.at(-1)! - changeAt).toBe(IDLE_BACKOFF_MS[0])
+      const after1s = readAt.at(-1)!
+      await vi.advanceTimersByTimeAsync(IDLE_BACKOFF_MS[1])
+      expect(readAt.at(-1)! - after1s).toBe(IDLE_BACKOFF_MS[1])
+
+      tracker.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

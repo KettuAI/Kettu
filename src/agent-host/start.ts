@@ -22,9 +22,14 @@ import { nodeUsageWorker } from './usage/store'
 export interface StartedAgentHost {
   /**
    * A window's port, or a paired device's when `device` names it; it is served once the host has
-   * started, and closed if it never was.
+   * started, and closed if it never was. With `events`, the port takes only those events.
    */
-  connect(port: PortChannel<FromPort<HostEvent>>, device: PortDevice | null): void
+  connect(
+    port: PortChannel<FromPort<HostEvent>>,
+    device: PortDevice | null,
+    events?: readonly string[] | null,
+    windowId?: number | null,
+  ): void
   /** The plugin host's port, once that process is ready. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void
 }
@@ -134,6 +139,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.pluginSecrets,
             message.backupKey,
             message.botWebhookSecrets,
+            message.botChannelSecrets,
           ),
         )
         break
@@ -210,6 +216,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           (message.error === null || typeof message.error === 'string')
         ) {
           withCreatedHost((h) => h.botWebhookSecretResult(message.callId, message.error))
+        }
+        break
+      case 'bot-channel-secret-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.error === null || typeof message.error === 'string')
+        ) {
+          withCreatedHost((h) => h.botChannelSecretResult(message.callId, message.error))
         }
         break
       case 'trash-result':
@@ -433,6 +447,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           )
         }
         break
+      case 'host:window-pace':
+        if (Number.isSafeInteger(message.windowId) && typeof message.paceMs === 'number') {
+          withHost((h) => h.setWindowPace(message.windowId, message.paceMs))
+        }
+        break
       case 'host:shutdown':
         if (!host) {
           send({ type: 'host:stopped' })
@@ -448,8 +467,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   })
 
   return {
-    connect: (port, device) => {
-      if (!withHost((h) => h.connect(port, device))) port.close()
+    connect: (port, device, events = null, windowId = null) => {
+      if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
     },
     connectPluginHost: (port) => {
       if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()
