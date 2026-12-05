@@ -6,6 +6,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { AgentOptionsStore, type AgentOptionsFile } from '../agent-options'
 import { AgentManager } from '../agents'
 import { CODEX } from '../agents/codex'
 import { configFolders, type LaunchSpec } from '../catalog'
@@ -13,11 +14,15 @@ import type { AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import type { Env } from '../find-command'
+import { pathKey } from '../paths'
 import { EnvironmentService } from '../shell-env'
+import type { JsonFile } from '../storage'
 import { tempFolder } from '../testing/temp'
+import type { ConfigOption } from '@shared/thread'
 import {
   CODEX_CLI_ORIGINATOR,
   CODEX_ORIGINATOR_ENV,
+  fingerprintCodexCatalog,
   isOfficialOpenAIEndpoint,
   resolveCodexHome,
   usesCustomCodexEndpoint,
@@ -536,5 +541,335 @@ describe('AgentManager Codex launch environment', () => {
     expect(launches).toHaveLength(2)
     expect(launches[0]?.env[CODEX_ORIGINATOR_ENV]).toBe(CODEX_CLI_ORIGINATOR)
     expect(launches[1]?.env[CODEX_ORIGINATOR_ENV]).toBe('my_custom_cli')
+  })
+})
+
+describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#4054)', () => {
+  function modelOptions(models: readonly string[]): ConfigOption[] {
+    return [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: models[0] ?? 'gpt-5',
+        choices: models.map((value) => ({ value, name: value })),
+      },
+    ]
+  }
+
+  it('fingerprintCodexCatalog 解析相对与 profile 下的 model_catalog_json，并在目录重写时变更指纹', async () => {
+    const dir = await tempFolder('kettu-codex-fp-')
+    const codexHome = path.join(dir, '.codex')
+    await mkdir(codexHome, { recursive: true })
+    const catalogFile = path.join(codexHome, 'custom-models.json')
+    await writeFile(
+      path.join(codexHome, 'config.toml'),
+      'model_catalog_json = "custom-models.json"\n',
+      'utf8',
+    )
+    await writeFile(catalogFile, JSON.stringify({ models: ['a', 'b'] }), 'utf8')
+
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const env: Env = { CODEX_HOME: codexHome }
+    const first = await fingerprintCodexCatalog(env, { platform, home: dir })
+    expect(first.exists).toBe(true)
+    expect(first.catalogPath).toBe(catalogFile)
+
+    // 重写 catalog 增加一个模型，指纹应立刻变化。
+    await writeFile(catalogFile, JSON.stringify({ models: ['a', 'b', 'group/probe'] }), 'utf8')
+    const second = await fingerprintCodexCatalog(env, { platform, home: dir })
+    expect(second.fingerprint).not.toBe(first.fingerprint)
+
+    // 激活 profile 中的绝对路径 model_catalog_json 优先级高于顶层配置。
+    const profileCatalog = path.join(dir, 'profile-models.json')
+    await writeFile(profileCatalog, JSON.stringify({ models: ['p1'] }), 'utf8')
+    await writeFile(
+      path.join(codexHome, 'config.toml'),
+      [
+        'profile = "work"',
+        'model_catalog_json = "custom-models.json"',
+        '[profiles.work]',
+        `model_catalog_json = ${JSON.stringify(profileCatalog)}`,
+      ].join('\n'),
+      'utf8',
+    )
+    const third = await fingerprintCodexCatalog(env, { platform, home: dir })
+    expect(third.catalogPath).toBe(profileCatalog)
+    expect(third.fingerprint).not.toBe(second.fingerprint)
+  })
+
+  it('model_catalog_json 变更后：无忙碌会话时优雅释放空闲会话并重启 app-server，忙碌时延后至空闲自动刷新', async () => {
+    const dir = await tempFolder('kettu-codex-refresh-')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const home = path.join(dir, 'home')
+    const codexHome = path.join(home, '.codex')
+    await mkdir(codexHome, { recursive: true })
+    const catalogFile = path.join(codexHome, 'catalog.json')
+    await writeFile(
+      path.join(codexHome, 'config.toml'),
+      'model_catalog_json = "catalog.json"\n',
+      'utf8',
+    )
+    await writeFile(catalogFile, JSON.stringify({ models: ['gpt-5', 'gpt-5-mini'] }), 'utf8')
+
+    const program = path.join(dir, platform === 'win32' ? 'codex.cmd' : 'codex')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { codex: { enabled: true, binaryPath: program } },
+      addedAgents: [],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const envService = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: {
+        PATH: '',
+        ...(platform === 'win32' ? { USERPROFILE: home } : { HOME: home }),
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    const file = {
+      load: async (): Promise<AgentOptionsFile> => ({ version: 1, agents: {} }),
+      save: () => {},
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+    const optionsStore = new AgentOptionsStore({ file, changed: () => {} })
+    await optionsStore.load()
+
+    let starts = 0
+    let stops = 0
+    let accountReleases = 0
+    let liveCount = 1 // 模拟已打开一个空闲的 Codex 会话
+    let busyCount = 0
+
+    const readCatalogModels = async (): Promise<string[]> => {
+      const { readFile } = await import('node:fs/promises')
+      const parsed = JSON.parse(await readFile(catalogFile, 'utf8')) as { models: string[] }
+      return parsed.models
+    }
+
+    const driver: ProcessDriver = {
+      kind: 'process',
+      connect: () => {
+        // 模拟真实 codex app-server：只在进程启动时读取一次 catalog，运行期不重读磁盘。
+        let startupModels: string[] = []
+        let closed = false
+        const conn = {
+          unpromptedSessions: true,
+          hiddenSessions: true,
+          initialize: async () => {
+            starts += 1
+            startupModels = await readCatalogModels()
+            return {
+              version: '0.172.0',
+              capabilities: {
+                loadSession: false,
+                listSessions: false,
+                resumeSession: true,
+                closeSession: true,
+                deleteSession: false,
+                forkSession: false,
+                forkAtMessage: false,
+                ownTitles: false,
+                logout: false,
+                authStatus: false,
+                steering: false,
+                additionalDirectories: false,
+                mcpHttp: false,
+                mcpSse: false,
+                mcpStdio: true,
+                prompt: { image: false, audio: false, embeddedContext: false },
+              },
+              authMethods: [],
+              raw: null,
+            }
+          },
+          newSession: async () => ({
+            sessionId: `codex-hidden-${starts}`,
+            config: modelOptions(startupModels),
+          }),
+          closeSession: async () => {},
+          removeHidden: async () => {},
+          close: () => {
+            if (!closed) {
+              closed = true
+              stops += 1
+            }
+          },
+        } as unknown as AgentConnection
+        return conn
+      },
+    }
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      homeDir: home,
+      env: envService,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let exitedFlag = false
+          let resolveExited!: (info: { code: number | null; signal: NodeJS.Signals | null }) => void
+          const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+            (resolve) => {
+              resolveExited = resolve
+            },
+          )
+          const finish = () => {
+            if (exitedFlag) return
+            exitedFlag = true
+            resolveExited({ code: 0, signal: null })
+          }
+          return {
+            transport: {} as never,
+            pid: 1000 + starts,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return exitedFlag
+            },
+            stop: async () => {
+              finish()
+              return exited
+            },
+            kill: async () => finish(),
+          }
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      drivers: { 'codex-app-server': driver },
+      probeCli: async () => ({ version: '0.172.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => liveCount,
+      activeSessions: () => liveCount,
+      busySessions: () => busyCount,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {
+        accountReleases += 1
+        // 空闲会话可全部优雅释放，仅保留忙碌会话。
+        liveCount = busyCount
+      },
+      optionsKnown: (id) => optionsStore.known(id),
+      optionsMeta: (id) => {
+        const entry = optionsStore.get(id)
+        if (!entry) return null
+        return {
+          observedAt: entry.observedAt,
+          configFingerprint: optionsStore.configFingerprint(id),
+        }
+      },
+      optionsFingerprintSeen: (id, fp) => {
+        optionsStore.setConfigFingerprint(id, fp)
+      },
+      optionsSeen: (id, config, folder) => {
+        optionsStore.started(id, config, pathKey(folder, platform))
+      },
+      configChanged: () => {},
+    }
+
+    try {
+      // 1. 首次读取模型列表，拿到初始 2 个模型。
+      await agents.readFirstOptions('codex')
+      expect(starts).toBe(1)
+      expect(optionsStore.get('codex')?.config[0]?.choices?.map((c) => c.value)).toEqual([
+        'gpt-5',
+        'gpt-5-mini',
+      ])
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(false)
+
+      // 2. 外部更新 catalog 增加第 3 个模型；此时虽有 1 个空闲 live 会话但无忙碌回合。
+      await writeFile(
+        catalogFile,
+        JSON.stringify({ models: ['gpt-5', 'gpt-5-mini', 'group/kettu-sync-probe'] }),
+        'utf8',
+      )
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(true)
+
+      await agents.readOptions('codex')
+      expect(accountReleases).toBe(1)
+      expect(stops).toBe(1)
+      expect(starts).toBe(2)
+      expect(optionsStore.get('codex')?.config[0]?.choices?.map((c) => c.value)).toEqual([
+        'gpt-5',
+        'gpt-5-mini',
+        'group/kettu-sync-probe',
+      ])
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(false)
+
+      // 3. 当有忙碌会话正在运行时更新 catalog，不应打断进程，而是在空闲后自动重启刷新。
+      liveCount = 1
+      busyCount = 1
+      await writeFile(
+        catalogFile,
+        JSON.stringify({
+          models: ['gpt-5', 'gpt-5-mini', 'group/kettu-sync-probe', 'group/after-busy'],
+        }),
+        'utf8',
+      )
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(true)
+
+      await agents.readOptions('codex')
+      expect(starts).toBe(2)
+      expect(stops).toBe(1)
+      // 忙碌期间已探测过同一指纹，避免反复无效探测。
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(false)
+
+      // 回合结束，变为 busyCount = 0，触发延迟重启并刷新模型列表。
+      busyCount = 0
+      agents.sessionActivityChanged('codex')
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(starts).toBe(3)
+      expect(stops).toBe(2)
+      expect(optionsStore.get('codex')?.config[0]?.choices?.map((c) => c.value)).toEqual([
+        'gpt-5',
+        'gpt-5-mini',
+        'group/kettu-sync-probe',
+        'group/after-busy',
+      ])
+    } finally {
+      await agents.stopAll()
+    }
   })
 })
