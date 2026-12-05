@@ -77,6 +77,7 @@ import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
+  antigravityUsageProbeHome,
   importAgyTokenText,
   probeAntigravityFolder,
   probeSystemKeychainAgyAccount,
@@ -682,6 +683,8 @@ class Slot {
   limitsReadAt = 0
   /** Earliest timestamp for the next non-forced limits read after a transient failure. */
   limitsNextReadAt = 0
+  /** 最近一次瞬时配额读取失败的时间戳，供已过期窗口按短间隔提前重试。 */
+  limitsFailedAt = 0
   /** Consecutive non-permanent limits read failures for exponential backoff. */
   limitsFailures = 0
   /** Current auth mode cannot read plan limits (e.g. non-ChatGPT Codex provider). */
@@ -1126,7 +1129,8 @@ export class AgentManager {
   private signInEndTimer: ReturnType<typeof setInterval> | null = null
   private openCodeWatchEnabled = false
   private readonly openCodeWatchers = new Map<AgentId, () => void>()
-  private readonly deferredLimitsHomes = new Set<string>()
+  /** 待在微任务中补刷配额的 Antigravity 目录映射，值为 true 表示空闲后也主动刷新到期/超冷却配额。 */
+  private readonly deferredLimitsHomes = new Map<string, boolean>()
   private stopped = false
   private readonly cliVersions: CliVersions
   private readonly agyLogin = new AntigravityLoginManager()
@@ -3044,17 +3048,26 @@ export class AgentManager {
       const now = Date.now()
       const activeCount = this.hooks.activeSessions ?? this.hooks.liveSessions
       for (const slot of this.slots.values()) {
-        if (!slot.runtime || activeCount(slot.id) === 0) continue
+        const hasActive = !!slot.runtime && activeCount(slot.id) > 0
+        const expired = this.hasExpiredLimits(slot, now)
+        // 空闲 Antigravity 账号使用一次性子进程读取，不会拉起常驻进程；已有配额缓存一旦过期或陈旧即自动补刷。
+        const idleAntigravityDue =
+          !hasActive &&
+          slot.def.id === 'antigravity' &&
+          slot.limits.size > 0 &&
+          this.canReadAntigravityInBackground(slot) &&
+          (expired || now - slot.limitsReadAt >= IDLE_ANTIGRAVITY_STALE_MS)
+        if (!hasActive && !idleAntigravityDue) continue
         if (
           slot.signIn === 'required' ||
           throughGateway(slot) ||
           codexWithoutChatGptAuth(slot) ||
           slot.limitsUnsupported ||
-          now < slot.limitsNextReadAt
+          this.isLimitsInBackoff(slot, now, expired)
         ) {
           continue
         }
-        if (this.antigravityBusy(slot)) {
+        if (this.antigravityUsageBusy(slot)) {
           this.deferAntigravityLimits(slot)
           continue
         }
@@ -4529,7 +4542,8 @@ export class AgentManager {
   sessionActivityChanged(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
-    this.scheduleDeferredLimitsFlush(slot)
+    // 会话从忙碌转为空闲时，除了补刷此前延后的请求，也立即跟进已过冷却或已过期的 Antigravity 配额。
+    this.scheduleDeferredLimitsFlush(slot, true)
     const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
     if (busy === 0 && slot.codexRestartPending && !this.stopped) {
       this.scheduleCodexPendingFlush(slot)
@@ -5108,11 +5122,17 @@ export class AgentManager {
       if (slot.limitsRun) return slot.limitsRun
     }
     let now = Date.now()
+    let expired = this.hasExpiredLimits(slot, now)
+    // 窗口重置时间已过时使用更短的防抖间隔，避免重置后仍白等完整的常规冷却周期。
+    const minGapOf = (isExpired: boolean): number =>
+      isExpired
+        ? Math.min(this.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
+        : this.timings.limitsMs
     const inCooldown =
       !force &&
       (slot.limitsUnsupported ||
-        now < slot.limitsNextReadAt ||
-        now - slot.limitsReadAt < this.timings.limitsMs)
+        this.isLimitsInBackoff(slot, now, expired) ||
+        now - slot.limitsReadAt < minGapOf(expired))
     if (inCooldown && slot.def.id === 'antigravity') {
       // Check read-only local files/logs before honoring the cooldown so an external `agy` account
       // switch invalidates cached limits immediately without spawning `agy` when unchanged.
@@ -5123,13 +5143,14 @@ export class AgentManager {
         return
       }
       now = Date.now()
+      expired = this.hasExpiredLimits(slot, now)
     }
-    if (!force && (slot.limitsUnsupported || now < slot.limitsNextReadAt)) return
-    if (!force && now - slot.limitsReadAt < this.timings.limitsMs) {
+    if (!force && (slot.limitsUnsupported || this.isLimitsInBackoff(slot, now, expired))) return
+    if (!force && now - slot.limitsReadAt < minGapOf(expired)) {
       slot.limitsDeferred = false
       return
     }
-    if (!force && this.antigravityBusy(slot)) {
+    if (!force && this.antigravityUsageBusy(slot)) {
       this.deferAntigravityLimits(slot)
       return
     }
@@ -5162,6 +5183,7 @@ export class AgentManager {
   private resetLimitsBackoff(slot: Slot): void {
     slot.limitsFailures = 0
     slot.limitsNextReadAt = 0
+    slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
   }
 
@@ -5169,11 +5191,34 @@ export class AgentManager {
     if (isPermanentLimitsError(error)) {
       slot.limitsUnsupported = true
       slot.limitsNextReadAt = 0
+      slot.limitsFailedAt = 0
       return
     }
     slot.limitsFailures++
-    const wait = Math.min(this.timings.limitsBackgroundMs * 2 ** (slot.limitsFailures - 1), HOUR_MS)
-    slot.limitsNextReadAt = Date.now() + wait
+    // 瞬时失败从不超过 1 分钟起步做指数退避，上限 15 分钟，避免单次抖动把刷新锁死 1 小时。
+    const base = Math.min(this.timings.limitsBackgroundMs, LIMITS_BACKOFF_BASE_CAP_MS)
+    const wait = Math.min(base * 2 ** (slot.limitsFailures - 1), LIMITS_BACKOFF_MAX_MS)
+    const failedAt = Date.now()
+    slot.limitsFailedAt = failedAt
+    slot.limitsNextReadAt = failedAt + wait
+  }
+
+  /** 检查槽位是否已有重置时刻已过但观测值仍停留在重置前的配额窗口。 */
+  private hasExpiredLimits(slot: Slot, now: number): boolean {
+    for (const limit of slot.limits.values()) {
+      if (limit.resetsAt !== null && limit.resetsAt <= now && limit.observedAt < limit.resetsAt) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** 判断当前是否处于失败退避期；若窗口已过期，距上次失败满退避基准间隔后即可重试。 */
+  private isLimitsInBackoff(slot: Slot, now: number, expired: boolean): boolean {
+    if (now >= slot.limitsNextReadAt) return false
+    if (!expired) return true
+    const retryGap = Math.min(this.timings.limitsBackgroundMs, LIMITS_BACKOFF_BASE_CAP_MS)
+    return now - slot.limitsFailedAt < retryGap
   }
 
   /**
@@ -5552,10 +5597,8 @@ export class AgentManager {
     if (beforeSync.accountSwitched || slot.agyPlanNeedsRefresh) {
       await this.releaseAfterAntigravitySwitch(slot)
     }
-    // Re-check after async preflight steps so a turn that began while waiting never collides with
-    // spawning `agy usage --json` / `agy -p "/usage"` on the same account home (upstream
-    // antigravity-cli#1884 still affects `agy usage --json` on 1.5.23).
-    if (!force && this.antigravityBusy(slot)) {
+    // 独立文件 Token 账号会在不含 conversations 的探针目录内执行，不与活跃会话冲突；仅默认账号需检查忙碌状态。
+    if (!force && this.antigravityUsageBusy(slot)) {
       this.deferAntigravityLimits(slot)
       return
     }
@@ -5593,9 +5636,8 @@ export class AgentManager {
     const baseEnv = { ...this.startEnv(slot), ...command.env }
     const env = ownHome ? withHome(baseEnv, ownHome, this.deps.platform) : baseEnv
     await mkdir(this.deps.reportsDir, { recursive: true })
-    // Re-check right before spawning `agy usage --json` / `agy -p "/usage"` in case a session
-    // became busy while `askAntigravitySignIn` or `mkdir` was awaiting (antigravity-cli#1884).
-    if (!force && this.antigravityBusy(slot)) {
+    // 在拉起 `agy usage --json` 前再次复核默认账号是否刚进入忙碌状态，防止等待预检期间发生并发冲突。
+    if (!force && this.antigravityUsageBusy(slot)) {
       this.deferAntigravityLimits(slot)
       return
     }
@@ -5612,6 +5654,7 @@ export class AgentManager {
           platform: this.deps.platform,
           timeoutMs: 30_000,
           version,
+          isolatedTokenHome: ownHome,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         },
         now,
@@ -5626,18 +5669,27 @@ export class AgentManager {
     if (afterSync.accountSwitched) {
       await this.releaseAfterAntigravitySwitch(slot)
     }
+    // 拿到最新配额后先立即推送给前端，避免被后续的套餐探测或空闲进程重启阻塞展示。
+    this.applyVendorUsage(slot, usage, now)
     const shouldProbePlan =
       afterSync.accountSwitched ||
       (slot.agyPlanNeedsRefresh && !slot.account?.label) ||
       (probePlan && !signInProbed)
     if (shouldProbePlan) {
+      const epochBeforeProbe = slot.agyStateEpoch
       await this.probeAntigravityPlan(slot, {
         restartIdle: probePlan && !afterSync.accountSwitched,
       })
+      // 若同邮箱套餐升级导致 setAccount 清空了旧配额，立即把刚才读出的新配额还原回去。
+      if (
+        usage.limits.length > 0 &&
+        slot.signIn !== 'required' &&
+        !throughGateway(slot) &&
+        (slot.agyStateEpoch !== epochBeforeProbe || slot.limits.size === 0)
+      ) {
+        this.applyVendorUsage(slot, usage, now)
+      }
     }
-    // Apply freshly read limits after the plan probe so a tier change on the same email (which
-    // clears stale pre-upgrade limits inside `setAccount`) does not wipe out the new buckets.
-    this.applyVendorUsage(slot, usage, now)
   }
 
   /**
@@ -5692,6 +5744,35 @@ export class AgentManager {
     return false
   }
 
+  /**
+   * 判断当前槽位读取 `agy usage --json` 是否需要因活跃会话而延后：
+   * - 独立文件 Token 账号运行在不含 conversations 的专用探针目录内，不会触发上游 #1884，可随时刷新；
+   * - 默认账号走系统钥匙串，仍共用用户主目录，因此活跃会话运行期间延后并在空闲时立刻补刷。
+   */
+  private antigravityUsageBusy(slot: Slot): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    if (this.ownHome(slot)) return false
+    return this.antigravityBusy(slot)
+  }
+
+  /** 判断该 Antigravity 槽位是否已满足后台静默读取配额的条件（不弹窗、不拉起常驻进程）。 */
+  private canReadAntigravityInBackground(slot: Slot): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    if (this.isDisabled(slot.id) || slot.signIn === 'required') return false
+    if (!slot.runtime && slot.h.detection && slot.h.detection.state !== 'available') return false
+    const ownHome = this.ownHome(slot)
+    if (ownHome) {
+      // 独立账号在重启恢复后可能尚未同步 agyTokenPresent；只要已有本地 Token 或恢复自已登录快照，即可由 readAntigravityLimits 先验文件再静默读取。
+      return (
+        slot.agyTokenPresent ||
+        slot.limits.size > 0 ||
+        slot.account?.kind === 'account' ||
+        antigravityLimitsRead(slot.signInMethod) === 'read'
+      )
+    }
+    return antigravityLimitsRead(slot.signInMethod) === 'read'
+  }
+
   private deferAntigravityLimits(slot: Slot): void {
     if (slot.limitsDeferred) return
     slot.limitsDeferred = true
@@ -5699,40 +5780,55 @@ export class AgentManager {
   }
 
   /**
-   * Schedules a deferred Antigravity limits refresh on a microtask so synchronous back-to-back
-   * turn transitions (e.g. a queued prompt starting immediately after a turn ends) settle first.
+   * 在微任务中补刷 Antigravity 配额，确保连续 turn 切换稳定后再触发：
+   * - `triggerFresh = false`：仅补刷之前因忙碌被延后的读取；
+   * - `triggerFresh = true`（会话活动状态变化时）：账号进入空闲瞬间，若已有窗口过期或距上次读取已满冷却期，也主动跟进刷新。
    */
-  private scheduleDeferredLimitsFlush(slot: Slot): void {
+  private scheduleDeferredLimitsFlush(slot: Slot, triggerFresh = false): void {
     if (this.stopped || slot.def.id !== 'antigravity') return
     const targetHome = pathKey(this.antigravityHome(slot).home, this.deps.platform)
-    let anyDeferred = false
-    for (const peer of this.slots.values()) {
-      if (peer.def.id !== 'antigravity' || !peer.limitsDeferred) continue
-      if (pathKey(this.antigravityHome(peer).home, this.deps.platform) === targetHome) {
-        anyDeferred = true
-        break
+    let hasCandidate = triggerFresh
+    if (!hasCandidate) {
+      for (const peer of this.slots.values()) {
+        if (peer.def.id !== 'antigravity' || !peer.limitsDeferred) continue
+        if (pathKey(this.antigravityHome(peer).home, this.deps.platform) === targetHome) {
+          hasCandidate = true
+          break
+        }
       }
     }
-    if (!anyDeferred || this.deferredLimitsHomes.has(targetHome)) return
-    this.deferredLimitsHomes.add(targetHome)
+    if (!hasCandidate) return
+    const existing = this.deferredLimitsHomes.get(targetHome)
+    if (existing !== undefined) {
+      if (triggerFresh && !existing) this.deferredLimitsHomes.set(targetHome, true)
+      return
+    }
+    this.deferredLimitsHomes.set(targetHome, triggerFresh)
     queueMicrotask(() => {
+      const shouldTriggerFresh = this.deferredLimitsHomes.get(targetHome) === true
       this.deferredLimitsHomes.delete(targetHome)
       if (this.stopped) return
       const now = Date.now()
       for (const peer of this.slots.values()) {
-        if (peer.def.id !== 'antigravity' || !peer.limitsDeferred) continue
+        if (peer.def.id !== 'antigravity') continue
         if (pathKey(this.antigravityHome(peer).home, this.deps.platform) !== targetHome) continue
         if (this.isDisabled(peer.id) || peer.limitsRun) continue
-        if (this.antigravityBusy(peer)) continue
+        if (this.antigravityUsageBusy(peer)) continue
+        const expired = this.hasExpiredLimits(peer, now)
         if (
           throughGateway(peer) ||
           peer.limitsUnsupported ||
           peer.signIn === 'required' ||
-          now < peer.limitsNextReadAt
+          this.isLimitsInBackoff(peer, now, expired)
         ) {
           peer.limitsDeferred = false
           continue
         }
+        const freshDue =
+          shouldTriggerFresh &&
+          this.canReadAntigravityInBackground(peer) &&
+          (expired || now - peer.limitsReadAt >= this.timings.limitsMs)
+        if (!peer.limitsDeferred && !freshDue) continue
         this.refreshLimits(peer.id).catch((error: unknown) => {
           const message = (error as Error).message
           this.deps.diagnostics.log(
@@ -5857,6 +5953,15 @@ export class AgentManager {
           usesFileStorage: null,
         }))
         email = logInfo.email
+      }
+      // 独立账号的 `agy usage --json` 跑在隔离探针目录内，若 Token 与主目录日志均未记录邮箱，则补充检查探针目录日志。
+      if (!email) {
+        const probeHome = antigravityUsageProbeHome(ownHome, this.deps.platform)
+        const probeLog = await readAgyLogIdentity(probeHome, this.deps.platform).catch(() => ({
+          email: null,
+          usesFileStorage: null,
+        }))
+        email = probeLog.email
       }
       if (slot.agyStateEpoch !== epoch) return { method: slot.signInMethod, accountSwitched: false }
       if (slot.agyTokenPresent !== summary.usable) {
@@ -8853,6 +8958,14 @@ const SIGN_IN_STATUS_MS = 10_000
 /** How soon after the host starts its first ask of when Claude Code's sign-in ends runs. */
 const SIGN_IN_FIRST_READ_MS = 30_000
 const HOUR_MS = 60 * 60_000
+/** 存在已过期窗口时的短防抖间隔（10 秒），避免重置时间已过却仍被 60 秒常规冷却拦截。 */
+const EXPIRED_LIMITS_DEBOUNCE_MS = 10_000
+/** 瞬时读取失败时的指数退避起步上限（1 分钟），避免单次超时直接锁死 5 分钟。 */
+const LIMITS_BACKOFF_BASE_CAP_MS = 60_000
+/** 瞬时读取失败时的指数退避最大上限（15 分钟），防止偶发波动长期卡在旧缓存上。 */
+const LIMITS_BACKOFF_MAX_MS = 15 * 60_000
+/** 空闲 Antigravity 账号已有配额缓存时的最大陈旧阈值（15 分钟），超时后由后台定时自动补刷。 */
+const IDLE_ANTIGRAVITY_STALE_MS = 15 * 60_000
 
 /** Waits for `promise`, which never rejects, for at most `ms`. */
 function settledWithin(promise: Promise<void>, ms: number): Promise<void> {

@@ -1,6 +1,10 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { spawnArguments } from './agent-process'
+import { antigravityTokenFile, antigravityUsageProbeHome } from './antigravity-token'
 import { readAntigravityUsage, type AntigravityUsageDeps } from './antigravity-usage'
 import { AgentRequestError } from './connection'
 import { needsShell } from './find-command'
@@ -393,5 +397,77 @@ describe('reading Google Antigravity plan limits with agy usage', () => {
         error.kind === 'auth_required' &&
         /invalid_grant/i.test(error.message),
     )
+  })
+
+  it('runs isolated file-token accounts in a conversation-free probe HOME, syncs refreshed tokens, and cleans up the probe token copy', async () => {
+    const ownHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-probe-'))
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const sourceToken = antigravityTokenFile(ownHome, platform)
+    const probeHome = antigravityUsageProbeHome(ownHome, platform)
+    const probeToken = antigravityTokenFile(probeHome, platform)
+    const staleConvDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'conversations')
+    const initialJson = JSON.stringify({ access_token: 'old-access', refresh_token: 'rt-1' })
+    const refreshedJson = JSON.stringify({ access_token: 'new-access', refresh_token: 'rt-1' })
+    try {
+      await mkdir(path.dirname(sourceToken), { recursive: true })
+      await writeFile(sourceToken, initialJson, 'utf8')
+      // 预先制造残留 conversations 目录，验证执行前会被自动清理以防触发上游 #1884。
+      await mkdir(staleConvDir, { recursive: true })
+      await writeFile(path.join(staleConvDir, 'stale.pb'), 'stale', 'utf8')
+
+      const asked: ProgramOptions[] = []
+      let probeTokenDuringRun: string | null = null
+      let convExistsDuringRun = true
+      await readAntigravityUsage(
+        deps(
+          async (options) => {
+            asked.push(options)
+            probeTokenDuringRun = await readFile(probeToken, 'utf8')
+            convExistsDuringRun = await stat(staleConvDir)
+              .then(() => true)
+              .catch(() => false)
+            // 模拟 agy 刷新 OAuth access_token 写回探针目录。
+            await writeFile(probeToken, refreshedJson, 'utf8')
+            return finished(JSON.stringify(usageReply))
+          },
+          {
+            platform,
+            version: '1.5.25',
+            isolatedTokenHome: ownHome,
+          },
+        ),
+        NOW,
+      )
+
+      expect(asked).toHaveLength(1)
+      expect(platform === 'win32' ? asked[0]!.env.USERPROFILE : asked[0]!.env.HOME).toBe(probeHome)
+      expect(probeTokenDuringRun).toBe(initialJson)
+      expect(convExistsDuringRun).toBe(false)
+      // 刷新后的 Token 原子回写到原账号目录，同时探针目录内的临时副本已删除。
+      expect(await readFile(sourceToken, 'utf8')).toBe(refreshedJson)
+      await expect(stat(probeToken)).rejects.toThrow()
+
+      // 若读取期间原账号被外部切换为另一个 Token，则绝不覆盖切换后的新 Token。
+      const switchedJson = JSON.stringify({ access_token: 'account-b', refresh_token: 'rt-b' })
+      await readAntigravityUsage(
+        deps(
+          async () => {
+            await writeFile(sourceToken, switchedJson, 'utf8')
+            await writeFile(probeToken, JSON.stringify({ access_token: 'stale-refresh' }), 'utf8')
+            return finished(JSON.stringify(usageReply))
+          },
+          {
+            platform,
+            version: '1.5.25',
+            isolatedTokenHome: ownHome,
+          },
+        ),
+        NOW,
+      )
+      expect(await readFile(sourceToken, 'utf8')).toBe(switchedJson)
+      await expect(stat(probeToken)).rejects.toThrow()
+    } finally {
+      await rm(ownHome, { recursive: true, force: true })
+    }
   })
 })

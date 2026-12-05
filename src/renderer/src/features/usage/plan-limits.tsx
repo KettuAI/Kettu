@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowReloadHorizontalIcon,
@@ -120,6 +120,49 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
     }
   }, [toRead])
   const { cards, unreported, limitsOff } = usageCards(shownHosts, readings, used, reads, now)
+  // 停留 Usage 页期间若任意卡片的重置窗口到期，立即按窗口签名去重触发补刷。
+  const expiredRef = useRef<Map<string, string>>(new Map())
+  const expiredTokens = cards
+    .map((card) => {
+      const expired = card.rings
+        .filter(
+          (ring) =>
+            ring.limit.resetsAt !== null &&
+            ring.limit.resetsAt <= now &&
+            ring.limit.observedAt < ring.limit.resetsAt,
+        )
+        .map((ring) => `${ring.limit.window}@${ring.limit.resetsAt}`)
+      return expired.length > 0 ? `${card.key}=${expired.join(',')}` : null
+    })
+    .filter((entry): entry is string => entry !== null)
+    .join('\n')
+  useEffect(() => {
+    if (away || !expiredTokens) {
+      if (!expiredTokens) expiredRef.current.clear()
+      return
+    }
+    const waysByKey = planLimitWays()
+    const currentKeys = new Set<string>()
+    for (const line of expiredTokens.split('\n')) {
+      const sep = line.indexOf('=')
+      if (sep <= 0) continue
+      const cardKey = line.slice(0, sep)
+      const sig = line.slice(sep + 1)
+      currentKeys.add(cardKey)
+      if (expiredRef.current.get(cardKey) === sig) continue
+      const matchedWays = [...waysByKey].find(
+        ([wayKey]) => wayKey === cardKey || cardKey.startsWith(`${wayKey}:`),
+      )?.[1]
+      if (!matchedWays || matchedWays.length === 0) continue
+      expiredRef.current.set(cardKey, sig)
+      void readLimitsThrough(matchedWays).catch((error: unknown) =>
+        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      )
+    }
+    for (const key of expiredRef.current.keys()) {
+      if (!currentKeys.has(key)) expiredRef.current.delete(key)
+    }
+  }, [away, expiredTokens])
   const view = useLimitView()
   const named = shownHosts.length > 1
   const read = Math.max(0, ...cards.map((card) => card.readAt ?? 0))
@@ -558,7 +601,9 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
                     {shownPercent(ring.percent, view)}%
                   </span>
                   <span className="text-right whitespace-nowrap text-secondary">
-                    {ring.limit.resetsAt === null ? '' : planReset(ring.limit.resetsAt, now)}
+                    {ring.limit.resetsAt === null
+                      ? ''
+                      : (planReset(ring.limit.resetsAt, now) ?? '')}
                   </span>
                   {pace && !ring.reached && (
                     <span
