@@ -197,6 +197,9 @@ export type SidePane =
   | 'plugin'
   | 'board'
   | 'sideChat'
+  | 'botTasks'
+  | 'botMemory'
+  | 'botWorkspace'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -257,8 +260,16 @@ export function docKey(tab: Pick<DocTab, 'kind' | 'id'>): string {
   return `${tab.kind}:${tab.id}`
 }
 
-/** Panes earlier versions kept that no longer exist; a save holding them drops them. */
-const RETIRED_PANES: ReadonlySet<string> = new Set(['botWork', 'botMemory'])
+/** 早期已废弃的侧边面板标识，读取旧配置时丢弃；botMemory 在 Bot v3 中作为原生单实例标签重新启用。 */
+const RETIRED_PANES: ReadonlySet<string> = new Set(['botWork'])
+
+/** Bot 原生融合侧栏三件套（任务、记忆速查、工作区），与会话标签平级共存。 */
+export const BOT_SINGLE_TABS = ['botTasks', 'botMemory', 'botWorkspace'] as const
+export type BotSingleTab = (typeof BOT_SINGLE_TABS)[number]
+
+export function isBotSingleTab(pane: SidePane | null | undefined): pane is BotSingleTab {
+  return !!pane && (BOT_SINGLE_TABS as readonly SidePane[]).includes(pane)
+}
 
 const SINGLE_TABS: readonly SidePane[] = [
   'files',
@@ -269,6 +280,9 @@ const SINGLE_TABS: readonly SidePane[] = [
   'requests',
   'artifacts',
   'computer',
+  'botTasks',
+  'botMemory',
+  'botWorkspace',
 ]
 
 export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTab {
@@ -344,8 +358,8 @@ interface ViewStore {
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
-  /** A Bot's settings and the tab they show, in its page's place while that Bot is shown. Not persisted. */
-  botManage: { botId: string; page: BotManagePage } | null
+  /** 当前展示的 Bot 配置中心标签页（非持久化）。 */
+  botManage: { botId: string; page: BotManageTab } | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
   botPagePanel: { botId: string; panel: string } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
@@ -1739,14 +1753,25 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
   else open()
 }
 
-/** The tabs of a Bot's settings. */
-export type BotManagePage = 'role' | 'resources' | 'collab' | 'entries' | 'advanced'
+/** Bot v3 配置中心 4 个高内聚标签页：角色与大脑、授权与边界、入口与触发、运行与系统。 */
+export type BotManageTab = 'brain' | 'access' | 'triggers' | 'system'
 
-/** Shows a Bot's page with its settings on `page`, Role unless given. */
-export function openBotManage(botId: string, page: BotManagePage = 'role'): void {
+/** 兼容旧版 5 栏标识的入参类型，由 normalizeBotManagePage 统一收敛到新版 4 栏。 */
+export type BotManagePage = BotManageTab | 'role' | 'resources' | 'collab' | 'entries' | 'advanced'
+
+/** 将旧版设置标签键平滑映射到 Bot v3 4 栏配置中心。 */
+export function normalizeBotManagePage(page?: BotManagePage): BotManageTab {
+  if (page === 'access' || page === 'resources') return 'access'
+  if (page === 'triggers' || page === 'entries' || page === 'collab') return 'triggers'
+  if (page === 'system' || page === 'advanced') return 'system'
+  return 'brain'
+}
+
+/** 打开指定 Bot 的配置中心并定位到对应标签（默认落入「角色与大脑」）。 */
+export function openBotManage(botId: string, page: BotManagePage = 'brain'): void {
   const { main, settings } = useViewStore.getState()
   if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
-  useViewStore.setState({ botManage: { botId, page } })
+  useViewStore.setState({ botManage: { botId, page: normalizeBotManagePage(page) } })
 }
 
 export function closeBotManage(): void {
@@ -2458,11 +2483,8 @@ function hasSidePanelState(
 }
 
 /**
- * Notes a Bot page's side panel once per Bot/panel. Its work and memory are the Bot panel's, so
- * the side panel only holds what the chat opens.
- *
- * When the Bot moves from its pre-session panel (`bot:<botId>`) to its newly created
- * `mainSessionId`, the pre-session panel's state (tabs and closed state) goes with it.
+ * 初始化 Bot 原生融合侧边栏：预置「任务 / 记忆 / 工作区」三个原生单实例标签（空闲时默认收起），
+ * 当 Bot 从首次对话前的临时面板（bot:<botId>）切换到主对话会话时无缝迁移已打开的标签与顺序。
  */
 export function seedBotSidePanel(botId: string, panel: string): void {
   useViewStore.setState((s) => {
@@ -2472,10 +2494,18 @@ export function seedBotSidePanel(botId: string, panel: string): void {
       s.floatingBoardOpen[panel] === true || s.floatingBoardOpen[draftPanel] === true
     const cleanFloating = (openMap: Record<string, true>) =>
       withFloatingBoardOpen(withFloatingBoardOpen(openMap, panel, false), draftPanel, false)
+    const ensureBotTabs = (tabsMap: Record<string, SingleTab[]>, key: string) => {
+      const existing = tabsMap[key] ?? []
+      const missing = BOT_SINGLE_TABS.filter((tab) => !existing.includes(tab))
+      if (missing.length === 0) return tabsMap
+      return { ...tabsMap, [key]: [...missing, ...existing] }
+    }
 
     if (s.seededBotPanels[panel] === true) {
-      if (s.seededBots[botId] === true && !hadStaleFloating) return s
+      const nextTabs = ensureBotTabs(s.sideTabs, panel)
+      if (s.seededBots[botId] === true && !hadStaleFloating && nextTabs === s.sideTabs) return s
       return {
+        ...(nextTabs !== s.sideTabs ? { sideTabs: nextTabs } : {}),
         ...(s.seededBots[botId] === true
           ? {}
           : { seededBots: withFlag(s.seededBots, botId, true) }),
@@ -2491,6 +2521,7 @@ export function seedBotSidePanel(botId: string, panel: string): void {
       const handedPanels = handPanel(s, draftPanel, panel)
       return {
         ...handedPanels,
+        sideTabs: ensureBotTabs(handedPanels.sideTabs, panel),
         floatingBoardOpen: cleanFloating(handedPanels.floatingBoardOpen),
         seededBotPanels: withFlag(withFlag(s.seededBotPanels, draftPanel, false), panel, true),
         seededBots: withFlag(s.seededBots, botId, true),
@@ -2498,11 +2529,22 @@ export function seedBotSidePanel(botId: string, panel: string): void {
     }
 
     return {
+      sideTabs: ensureBotTabs(s.sideTabs, panel),
       ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
       seededBotPanels: withFlag(s.seededBotPanels, panel, true),
       seededBots: withFlag(s.seededBots, botId, true),
     }
   })
+}
+
+/** 切换 Bot 顶栏快捷按钮对应的原生侧栏标签：当前已展开且正展示该标签则收起，否则展开并切换过去。 */
+export function toggleBotSideTab(panel: string, tab: BotSingleTab): void {
+  const current = useViewStore.getState().sidePane[panel]
+  if (current === tab) {
+    closeSidePanel(panel)
+    return
+  }
+  openSingleTab(panel, tab)
 }
 
 /**

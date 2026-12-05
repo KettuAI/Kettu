@@ -83,7 +83,10 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
 
   return (
     <div className="flex flex-col">
-      <div className="ks-bar">
+      <div
+        className="ks-bar rounded-[11px] border border-(--border-subtle) shadow-none"
+        data-running={running ? '' : undefined}
+      >
         <BotAvatar
           avatar={avatar}
           name={botName}

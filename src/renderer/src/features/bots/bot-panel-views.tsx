@@ -32,14 +32,9 @@ import {
   type BotMemoryProposal,
   type BotView,
   type BotWorkspaceEntry,
+  type BotWorkspaceFileContent,
 } from '@shared/bots'
-import {
-  MEMORY_BODY_CHARS,
-  MEMORY_DESCRIPTION_CHARS,
-  MEMORY_TITLE_CHARS,
-  type MemoryEntry,
-  type MemoryScope,
-} from '@shared/memory'
+import type { MemoryEntry, MemoryScope } from '@shared/memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   AlertDialog,
@@ -55,18 +50,20 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PanelButton, PaneIcon } from '@renderer/features/shell/panel-button'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
-import { isMac, modLabel } from '@renderer/lib/platform'
+import { isMac } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
+import { openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, openSettings } from '@renderer/stores/view'
+import { openBotManage, openSession, openSettings } from '@renderer/stores/view'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import { openBotChat } from './open-bot-chat'
 
@@ -78,7 +75,7 @@ function startOfDay(at: number): number {
   return date.getTime()
 }
 
-/** A time in a list: the clock today, yesterday, or the date. */
+/** 列表时间：当天显示时分，昨天显示「昨天」，更早显示月日。 */
 function listTime(at: number, now: number, t: T): string {
   const today = startOfDay(now)
   if (at >= today) return clockTime(at)
@@ -86,7 +83,7 @@ function listTime(at: number, now: number, t: T): string {
   return monthDay(at)
 }
 
-/** The name of the chat a session belongs to: one of the Bot's chats, or the chat its work came from. */
+/** 解析会话所属的 Bot 对话或外部渠道名称。 */
 function useChatNameOf(bot: BotView): (sessionId: string | null) => string | null {
   const { t } = useTranslation('bots')
   const requests = useBotsStore((s) => s.requestsById)
@@ -154,19 +151,15 @@ function SearchRow({
   )
 }
 
-type MemoryPage =
-  | { kind: 'list' }
-  | { kind: 'detail'; id: string }
-  | { kind: 'create' }
-  | { kind: 'edit'; id: string; from: 'list' | 'detail' }
+type MemoryPage = { kind: 'list' } | { kind: 'detail'; id: string }
 
 function formatMemoryMarkdown(entry: MemoryEntry): string {
   return [`# ${entry.title}`, entry.description, entry.body].filter(Boolean).join('\n\n')
 }
 
 /**
- * The Bot's memory, shared by every chat: pending outside proposals wait on top for the user's
- * approval, then entries drill into a reading view or a document-style editor inside the panel.
+ * 原生侧栏「记忆」速查面板：
+ * 仅承担外部待审提案审批、快速搜索、无灰块只读轻阅读；所有新建与编辑一律跳转到主区 720px 文档编辑器。
  */
 export function BotMemoryView({
   bot,
@@ -235,53 +228,15 @@ export function BotMemoryView({
     }
   }
 
+  const openCreateDoc = () => {
+    openBotMemoryDoc({ botId: bot.id, mode: 'create', from: 'chat' })
+  }
+
+  const openEditDoc = (entryId: string) => {
+    openBotMemoryDoc({ botId: bot.id, mode: 'edit', entryId, from: 'chat' })
+  }
+
   const count = entries?.length ?? bot.memoryCount
-
-  if (page.kind === 'create') {
-    return (
-      <div className="kbp-body">
-        <MemoryEditor
-          scope={scope}
-          entry={null}
-          backLabel={t('panel.memory')}
-          onCancel={() => setPage({ kind: 'list' })}
-          onSaved={async (saved) => {
-            await reload()
-            setPage({ kind: 'detail', id: saved.id })
-          }}
-        />
-      </div>
-    )
-  }
-
-  if (page.kind === 'edit') {
-    const target = entries?.find((item) => item.id === page.id) ?? null
-    if (!target) {
-      return (
-        <div className="kbp-body">
-          <MemoryMissing backLabel={t('panel.memory')} onBack={() => setPage({ kind: 'list' })} />
-          <MemoryFooter botName={bot.name} count={count} />
-        </div>
-      )
-    }
-    return (
-      <div className="kbp-body">
-        <MemoryEditor
-          key={target.id}
-          scope={scope}
-          entry={target}
-          backLabel={page.from === 'detail' ? t('memory.back') : t('panel.memory')}
-          onCancel={() =>
-            setPage(page.from === 'detail' ? { kind: 'detail', id: target.id } : { kind: 'list' })
-          }
-          onSaved={async (saved) => {
-            await reload()
-            setPage(page.from === 'detail' ? { kind: 'detail', id: saved.id } : { kind: 'list' })
-          }}
-        />
-      </div>
-    )
-  }
 
   if (page.kind === 'detail') {
     const current = entries?.find((item) => item.id === page.id) ?? null
@@ -295,13 +250,13 @@ export function BotMemoryView({
             now={now}
             chatName={chatName}
             onBack={() => setPage({ kind: 'list' })}
-            onEdit={() => setPage({ kind: 'edit', id: current.id, from: 'detail' })}
+            onEdit={() => openEditDoc(current.id)}
             onDelete={() => setRemoving(current)}
           />
         ) : (
           <MemoryMissing backLabel={t('panel.memory')} onBack={() => setPage({ kind: 'list' })} />
         )}
-        <MemoryFooter botName={bot.name} count={count} />
+        <MemoryFooter botId={bot.id} botName={bot.name} count={count} />
         <RemoveMemoryDialog
           scope={scope}
           botName={bot.name}
@@ -338,7 +293,7 @@ export function BotMemoryView({
                   type="button"
                   className="kbm-add-btn"
                   aria-label={t('memory.addOne')}
-                  onClick={() => setPage({ kind: 'create' })}
+                  onClick={openCreateDoc}
                 />
               }
             >
@@ -413,7 +368,7 @@ export function BotMemoryView({
               className="kbp-btn"
               data-variant="primary"
               data-size="md"
-              onClick={() => setPage({ kind: 'create' })}
+              onClick={openCreateDoc}
             >
               <Glyph icon={Add01Icon} size={14} />
               <span>{t('memory.addFirst')}</span>
@@ -485,14 +440,14 @@ export function BotMemoryView({
                             <button
                               type="button"
                               className="kbm-qbtn"
-                              aria-label={t('memory.edit')}
-                              onClick={() => setPage({ kind: 'edit', id: entry.id, from: 'list' })}
+                              aria-label={t('memory.editInDoc')}
+                              onClick={() => openEditDoc(entry.id)}
                             />
                           }
                         >
                           <Glyph icon={Edit02Icon} size={13} />
                         </TooltipTrigger>
-                        <TooltipContent>{t('memory.edit')}</TooltipContent>
+                        <TooltipContent>{t('memory.editInDoc')}</TooltipContent>
                       </Tooltip>
                     </span>
                   </div>
@@ -502,7 +457,7 @@ export function BotMemoryView({
           </>
         )}
       </div>
-      <MemoryFooter botName={bot.name} count={count} />
+      <MemoryFooter botId={bot.id} botName={bot.name} count={count} />
     </div>
   )
 }
@@ -524,7 +479,7 @@ function MemoryMissing({ backLabel, onBack }: { backLabel: string; onBack: () =>
   )
 }
 
-/** Reading view of a single Bot memory entry inside the side panel. */
+/** 侧栏内的单条记忆只读轻阅读视图（纯净无灰块），点击「宽屏编辑」进入主区 720px 文档编辑器。 */
 function MemoryDetail({
   bot,
   home,
@@ -598,7 +553,8 @@ function MemoryDetail({
         <div className="kbm-subbar__acts">
           <button type="button" className="kbm-tool-btn" onClick={onEdit}>
             <Glyph icon={Edit02Icon} size={13} />
-            <span>{t('memory.edit')}</span>
+            <span>{t('memory.editInDoc')}</span>
+            <Glyph icon={ArrowUpRight01Icon} size={11} />
           </button>
           <span aria-hidden className="kbm-subbar__sep" />
           <Tooltip>
@@ -694,160 +650,7 @@ function MemoryDetail({
   )
 }
 
-/** Document-style create/edit form inside the Bot memory panel. */
-function MemoryEditor({
-  scope,
-  entry,
-  backLabel,
-  onCancel,
-  onSaved,
-}: {
-  scope: MemoryScope
-  entry: MemoryEntry | null
-  backLabel: string
-  onCancel: () => void
-  onSaved: (saved: MemoryEntry) => Promise<void>
-}) {
-  const { t } = useTranslation('bots')
-  const [title, setTitle] = useState(entry?.title ?? '')
-  const [description, setDescription] = useState(entry?.description ?? '')
-  const [body, setBody] = useState(entry?.body ?? '')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const changed =
-    entry === null ||
-    title !== entry.title ||
-    description !== entry.description ||
-    body !== entry.body
-  const ready = title.trim().length > 0 && changed
-  const bodyCount = Array.from(body).length
-  const bodyNearLimit = bodyCount >= Math.floor(MEMORY_BODY_CHARS * 0.9)
-
-  const submit = async () => {
-    if (!ready || busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      const saved = await host('memory.save', {
-        scope,
-        id: entry?.id ?? null,
-        draft: {
-          title: title.trim(),
-          description: description.trim(),
-          body: body.trim(),
-        },
-      })
-      await onSaved(saved)
-    } catch (caught) {
-      setError(memoryErrorText(caught))
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div
-      className="kbm-editor"
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
-        if (event.key === 'Escape') {
-          event.stopPropagation()
-          onCancel()
-        }
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault()
-          void submit()
-        }
-      }}
-    >
-      <div className="kbm-subbar">
-        <button type="button" className="kbm-back" onClick={onCancel}>
-          <Glyph icon={ArrowLeft01Icon} size={14} />
-          <span>{backLabel}</span>
-        </button>
-        <span className="kbm-subbar__label">
-          {entry ? t('memory.editingTitle') : t('memory.newTitle')}
-        </span>
-      </div>
-      <div className="kbm-editor__canvas">
-        <input
-          autoFocus
-          autoComplete="off"
-          maxLength={MEMORY_TITLE_CHARS}
-          aria-label={t('memory.fieldTitle')}
-          placeholder={t('memory.fieldTitlePlaceholder')}
-          className="kbm-ed-title"
-          value={title}
-          onChange={(event) => {
-            setTitle(event.target.value)
-            if (error) setError(null)
-          }}
-        />
-        <textarea
-          rows={1}
-          maxLength={MEMORY_DESCRIPTION_CHARS}
-          aria-label={t('memory.fieldDescription')}
-          placeholder={t('memory.fieldDescriptionPlaceholder')}
-          className="kbm-ed-summary"
-          value={description}
-          onChange={(event) => {
-            setDescription(event.target.value.replace(/\s*\n\s*/g, ' '))
-            if (error) setError(null)
-          }}
-        />
-        <div className="kbm-ed-meta-row">
-          <span>{t('memory.bodyLabel')}</span>
-          <span className="kbm-ed-count" data-warn={bodyNearLimit ? '' : undefined}>
-            {bodyCount.toLocaleString()} / {MEMORY_BODY_CHARS.toLocaleString()}
-          </span>
-        </div>
-        <div className="kbm-ed-body-box" data-error={error ? '' : undefined}>
-          <textarea
-            maxLength={MEMORY_BODY_CHARS}
-            aria-label={t('memory.fieldBody')}
-            placeholder={t('memory.fieldBodyPlaceholder')}
-            className="kbm-ed-textarea"
-            value={body}
-            onChange={(event) => {
-              setBody(event.target.value)
-              if (error) setError(null)
-            }}
-          />
-        </div>
-        {error && (
-          <div className="kbm-error-bar" role="alert">
-            <Glyph icon={AlertCircleIcon} size={14} />
-            <span>{error}</span>
-          </div>
-        )}
-      </div>
-      <div className="kbm-savebar">
-        <span className="kbm-keys">
-          {t('memory.editorKeys', {
-            mod: modLabel,
-            action: entry ? t('memory.save') : t('memory.remember'),
-          })}
-        </span>
-        <div className="kbm-savebar__acts">
-          <button type="button" className="kbp-btn" data-variant="ghost" onClick={onCancel}>
-            {t('work.cancel')}
-          </button>
-          <button
-            type="button"
-            className="kbp-btn"
-            data-variant="primary"
-            disabled={!ready || busy}
-            onClick={() => void submit()}
-          >
-            {entry ? t('memory.save') : t('memory.remember')}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/** Confirmation dialog before deleting a Bot memory entry. */
+/** 删除 Bot 记忆前的确认弹窗。 */
 function RemoveMemoryDialog({
   scope,
   botName,
@@ -909,95 +712,161 @@ function RemoveMemoryDialog({
   )
 }
 
-/** Panel footer with entry count and interactive memory layer priority popover. */
-function MemoryFooter({ botName, count }: { botName: string; count: number }) {
+/** 记忆侧栏底栏：统计条数、三层优先级说明与跳转宽屏管理入口。 */
+function MemoryFooter({
+  botId,
+  botName,
+  count,
+}: {
+  botId: string
+  botName: string
+  count: number
+}) {
   const { t } = useTranslation('bots')
   const [open, setOpen] = useState(false)
 
   return (
     <div className="kbp-foot kbm-foot">
       <span>{t('memory.countShared', { count })}</span>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <button
-              type="button"
-              className="kbm-foot__btn"
-              aria-expanded={open}
-              data-open={open ? '' : undefined}
-            />
-          }
+      <div className="kbm-foot__acts">
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <button
+                type="button"
+                className="kbm-foot__btn"
+                aria-expanded={open}
+                data-open={open ? '' : undefined}
+              />
+            }
+          >
+            <span>{t('memory.layersButton')}</span>
+            <Glyph icon={ArrowRight01Icon} size={12} />
+          </PopoverTrigger>
+          <PopoverContent side="top" align="end" sideOffset={8} className="kbm-layers-pop">
+            <div className="kbm-layers-pop__head">{t('memory.layersTitle')}</div>
+            <p className="kbm-layers-pop__sub">{t('memory.layersDesc')}</p>
+            <div className="kbm-layer-list">
+              <div className="kbm-layer-item">
+                <span className="kbm-layer-item__rank">1</span>
+                <Glyph icon={Folder01Icon} size={13} />
+                <span className="kbm-layer-item__name">{t('memory.layerProject')}</span>
+                <span className="kbm-layer-item__desc">{t('memory.layerProjectHint')}</span>
+              </div>
+              <div className="kbm-layer-item" data-current="">
+                <span className="kbm-layer-item__rank">2</span>
+                <Glyph icon={RoboticIcon} size={13} />
+                <span className="kbm-layer-item__name">
+                  {t('memory.layerBot', { name: botName })}
+                </span>
+                <span className="kbm-layer-item__desc">{t('memory.layerBotHint', { count })}</span>
+              </div>
+              <div className="kbm-layer-item">
+                <span className="kbm-layer-item__rank">3</span>
+                <Glyph icon={Globe02Icon} size={13} />
+                <span className="kbm-layer-item__name">{t('memory.layerGlobal')}</span>
+                <span className="kbm-layer-item__desc">{t('memory.layerGlobalHint')}</span>
+              </div>
+            </div>
+            <div className="kbm-layers-pop__foot">
+              <button
+                type="button"
+                className="kbm-layers-pop__link"
+                onClick={() => {
+                  setOpen(false)
+                  openSettings('memory')
+                }}
+              >
+                <span>{t('memory.manageAll')}</span>
+                <Glyph icon={ArrowUpRight01Icon} size={13} />
+              </button>
+            </div>
+          </PopoverContent>
+        </Popover>
+        <button
+          type="button"
+          className="kbm-foot__btn"
+          onClick={() => openBotManage(botId, 'brain')}
         >
-          <span>{t('memory.layersButton')}</span>
-          <Glyph icon={ArrowRight01Icon} size={12} />
-        </PopoverTrigger>
-        <PopoverContent side="top" align="end" sideOffset={8} className="kbm-layers-pop">
-          <div className="kbm-layers-pop__head">{t('memory.layersTitle')}</div>
-          <p className="kbm-layers-pop__sub">{t('memory.layersDesc')}</p>
-          <div className="kbm-layer-list">
-            <div className="kbm-layer-item">
-              <span className="kbm-layer-item__rank">1</span>
-              <Glyph icon={Folder01Icon} size={13} />
-              <span className="kbm-layer-item__name">{t('memory.layerProject')}</span>
-              <span className="kbm-layer-item__desc">{t('memory.layerProjectHint')}</span>
-            </div>
-            <div className="kbm-layer-item" data-current="">
-              <span className="kbm-layer-item__rank">2</span>
-              <Glyph icon={RoboticIcon} size={13} />
-              <span className="kbm-layer-item__name">
-                {t('memory.layerBot', { name: botName })}
-              </span>
-              <span className="kbm-layer-item__desc">{t('memory.layerBotHint', { count })}</span>
-            </div>
-            <div className="kbm-layer-item">
-              <span className="kbm-layer-item__rank">3</span>
-              <Glyph icon={Globe02Icon} size={13} />
-              <span className="kbm-layer-item__name">{t('memory.layerGlobal')}</span>
-              <span className="kbm-layer-item__desc">{t('memory.layerGlobalHint')}</span>
-            </div>
-          </div>
-          <div className="kbm-layers-pop__foot">
-            <button
-              type="button"
-              className="kbm-layers-pop__link"
-              onClick={() => {
-                setOpen(false)
-                openSettings('memory')
-              }}
-            >
-              <span>{t('memory.manageAll')}</span>
-              <Glyph icon={ArrowUpRight01Icon} size={13} />
-            </button>
-          </div>
-        </PopoverContent>
-      </Popover>
+          <span>{t('memory.openWide')}</span>
+          <Glyph icon={ArrowUpRight01Icon} size={12} />
+        </button>
+      </div>
     </div>
   )
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|heic|svg|bmp|tiff?)$/i
+const MARKDOWN = /\.(md|mdx|markdown)$/i
 
-/** The Bot's own folder in three parts: its notes, what the user sent it and temporary files. */
+type SpaceGroup = 'all' | 'notes' | 'inbox' | 'temp'
+
+/** 原生侧栏「工作区」视图：支持分组筛选胶囊、拖拽上传及原地 Markdown/文本内联预览。 */
 export function BotSpaceView({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
   const list = useSpaceStore((s) => s.lists[bot.id])
   const addToSpace = useBotsStore((s) => s.addToSpace)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
+  const readWorkspaceFile = useBotsStore((s) => s.readWorkspaceFile)
   const activeCount = bot.activeCount
   const now = useNow()
   const [query, setQuery] = useState('')
+  const [group, setGroup] = useState<SpaceGroup>('all')
   const [over, setOver] = useState(false)
+  const [selected, setSelected] = useState<BotWorkspaceEntry | null>(null)
+  const [preview, setPreview] = useState<{
+    path: string
+    data: BotWorkspaceFileContent | null
+    error: string | null
+  } | null>(null)
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<number | null>(null)
   const input = useRef<HTMLInputElement>(null)
 
-  // What the Bot writes shows once its work moves on.
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    }
+  }, [])
+
+  // 工作区在 Bot 执行完任务或切换 Bot 时自动刷新。
   useEffect(() => {
     void refreshSpace(bot.id).catch(() => {})
   }, [bot.id, activeCount, bot.todayCount])
+
+  // 读取当前选中文件的内联预览内容（仅在异步回调中写入状态，避免同步触发级联渲染）。
+  useEffect(() => {
+    if (!selected) return
+    let stale = false
+    const path = selected.path
+    readWorkspaceFile(bot.id, path)
+      .then((data) => {
+        if (!stale) setPreview({ path, data, error: null })
+      })
+      .catch((error: unknown) => {
+        if (!stale) setPreview({ path, data: null, error: errorMessage(error) })
+      })
+    return () => {
+      stale = true
+    }
+  }, [bot.id, selected, readWorkspaceFile])
 
   const reveal = (path?: string) => {
     revealWorkspace(bot.id, path).catch((error: unknown) =>
       toast(errorMessage(error), undefined, { tone: 'warning' }),
     )
+  }
+
+  const copyContent = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+      toast(t('space.previewCopied'))
+    } catch {
+      toast(t('memory.copyFailed'), undefined, { tone: 'warning' })
+    }
   }
 
   const hand = async (files: readonly File[]) => {
@@ -1027,29 +896,201 @@ export function BotSpaceView({ bot }: { bot: BotView }) {
     if (files.length > 0) void hand(files)
   }
 
+  const notesAll = list?.notes ?? []
+  const inboxAll = list?.inbox ?? []
+  const tempAll = list?.temp ?? []
+  const totalCount = notesAll.length + inboxAll.length + tempAll.length
+
   const q = query.trim().toLowerCase()
   const match = (entry: BotWorkspaceEntry) => !q || entry.name.toLowerCase().includes(q)
-  const parts: { key: string; title: string; hint: string; items: BotWorkspaceEntry[] }[] = [
+  const allParts: {
+    key: Exclude<SpaceGroup, 'all'>
+    title: string
+    hint: string
+    items: BotWorkspaceEntry[]
+  }[] = [
     {
       key: 'notes',
       title: t('space.notes'),
       hint: t('space.notesHint', { name: bot.name }),
-      items: (list?.notes ?? []).filter(match),
+      items: notesAll.filter(match),
     },
     {
       key: 'inbox',
       title: t('space.inbox'),
       hint: t('space.inboxHint'),
-      items: (list?.inbox ?? []).filter(match),
+      items: inboxAll.filter(match),
     },
     {
       key: 'temp',
       title: t('space.temp'),
       hint: t('space.tempHint'),
-      items: (list?.temp ?? []).filter(match),
+      items: tempAll.filter(match),
     },
   ]
+  const visibleParts = group === 'all' ? allParts : allParts.filter((part) => part.key === group)
   const dayAgo = now - 24 * 60 * 60_000
+
+  const filters: { id: SpaceGroup; label: string; count: number }[] = [
+    { id: 'all', label: t('space.filterAll'), count: totalCount },
+    { id: 'notes', label: t('space.notes'), count: notesAll.length },
+    { id: 'inbox', label: t('space.inbox'), count: inboxAll.length },
+    { id: 'temp', label: t('space.temp'), count: tempAll.length },
+  ]
+
+  // 选中单个文件时展示原地内联预览视图。
+  if (selected) {
+    const matched = preview?.path === selected.path ? preview : null
+    const data = matched?.data ?? null
+    const loading = matched === null
+    const loadError = matched?.error ?? null
+    const isMarkdown = MARKDOWN.test(selected.name)
+    const isImage = IMAGE.test(selected.name)
+    const canCopy = !!data && !data.binary && data.content.length > 0
+
+    return (
+      <div className="kbp-body">
+        <div className="kbm-subbar">
+          <button
+            type="button"
+            className="kbm-back"
+            onClick={() => {
+              setSelected(null)
+              setPreview(null)
+              setCopied(false)
+            }}
+          >
+            <Glyph icon={ArrowLeft01Icon} size={14} />
+            <span>{t('panel.space')}</span>
+          </button>
+          <div className="kbm-subbar__acts">
+            {canCopy && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="kbm-tool-btn kbm-tool-btn--icon"
+                      data-copied={copied ? '' : undefined}
+                      aria-label={t('space.previewCopy')}
+                      onClick={() => void copyContent(data.content)}
+                    />
+                  }
+                >
+                  <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+                </TooltipTrigger>
+                <TooltipContent>
+                  {copied ? t('space.previewCopied') : t('space.previewCopy')}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="kbm-tool-btn"
+                    onClick={() => reveal(selected.path)}
+                  />
+                }
+              >
+                <Glyph icon={FolderOpenIcon} size={13} />
+                <span>{isMac ? t('space.revealShortMac') : t('space.revealShort')}</span>
+              </TooltipTrigger>
+              <TooltipContent>{isMac ? t('space.revealMac') : t('space.reveal')}</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+        <div className="kbs-preview">
+          <div className="kbs-preview__head">
+            <div className="kbs-preview__name" title={selected.path}>
+              <Glyph icon={isImage ? Image01Icon : File02Icon} size={14} />
+              <span className="truncate">{selected.name}</span>
+            </div>
+            <div className="kbs-preview__meta">
+              <span className="truncate">{selected.path}</span>
+              {data && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{bytes(data.size)}</span>
+                </>
+              )}
+              <span aria-hidden>·</span>
+              <span title={fullTime(selected.updatedAt)}>
+                {listTime(selected.updatedAt, now, t)}
+              </span>
+            </div>
+          </div>
+
+          {loading && (
+            <div className="kbs-preview__state">
+              <TurnDots phase="working" />
+              <span>{t('space.previewLoading')}</span>
+            </div>
+          )}
+
+          {!loading && loadError && (
+            <div className="kbs-preview__state kbs-preview__state--err">
+              <Glyph icon={AlertCircleIcon} size={16} />
+              <span>{loadError}</span>
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="ghost"
+                onClick={() => reveal(selected.path)}
+              >
+                {isMac ? t('space.revealMac') : t('space.reveal')}
+              </button>
+            </div>
+          )}
+
+          {!loading && !loadError && data && (
+            <>
+              {data.truncated && (
+                <div className="kbs-preview__notice">{t('space.previewTruncated')}</div>
+              )}
+              {data.binary ? (
+                <div className="kbs-preview__state">
+                  <Glyph icon={isImage ? Image01Icon : File02Icon} size={20} />
+                  <span>{t('space.previewBinary', { size: bytes(data.size) })}</span>
+                  <button
+                    type="button"
+                    className="kbp-btn"
+                    data-variant="primary"
+                    onClick={() => reveal(selected.path)}
+                  >
+                    <Glyph icon={FolderOpenIcon} size={13} />
+                    <span>{isMac ? t('space.revealMac') : t('space.reveal')}</span>
+                  </button>
+                </div>
+              ) : data.content.trim().length === 0 ? (
+                <div className="kbs-preview__state">
+                  <span>{t('space.previewEmpty')}</span>
+                </div>
+              ) : isMarkdown ? (
+                <div className="kbs-preview__md" data-selectable="">
+                  <Markdown
+                    markdown={data.content}
+                    className="text-[13px] leading-[1.7] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                  />
+                </div>
+              ) : (
+                <pre className="kbs-preview__code" data-selectable="">
+                  <code>{data.content}</code>
+                </pre>
+              )}
+            </>
+          )}
+        </div>
+        <div className="kbp-foot">
+          <span className="kbp-foot__path" title={list?.displayPath}>
+            {list?.displayPath ?? ''}
+          </span>
+          {list && <span className="kbp-foot__end">{bytes(list.totalBytes)}</span>}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div
@@ -1064,11 +1105,12 @@ export function BotSpaceView({ bot }: { bot: BotView }) {
       }}
       onDrop={onDrop}
     >
-      <div className="kbp-scroll" style={{ paddingTop: 0 }}>
+      <div className="kbs-toolbar">
         <SearchRow
           value={query}
           onChange={setQuery}
           placeholder={t('space.search', { name: bot.name })}
+          clearLabel={t('memory.clearSearch')}
         >
           <PanelButton
             label={isMac ? t('space.revealMac') : t('space.reveal')}
@@ -1077,7 +1119,25 @@ export function BotSpaceView({ bot }: { bot: BotView }) {
             <PaneIcon icon={FolderOpenIcon} size={15} />
           </PanelButton>
         </SearchRow>
-        {parts.map((part) => (
+        <div className="kbs-filters" role="tablist" aria-label={t('panel.space')}>
+          {filters.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={group === item.id}
+              className="kbs-filter"
+              data-active={group === item.id ? '' : undefined}
+              onClick={() => setGroup(item.id)}
+            >
+              <span>{item.label}</span>
+              {item.count > 0 && <em>{item.count}</em>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="kbp-scroll" style={{ paddingTop: 4 }}>
+        {visibleParts.map((part) => (
           <div key={part.key}>
             <div className="kbp-part">
               {part.title}
@@ -1087,37 +1147,58 @@ export function BotSpaceView({ bot }: { bot: BotView }) {
               <div className="kbp-file__empty">{list ? t('space.empty') : '…'}</div>
             ) : (
               part.items.map((entry) => (
-                <button
-                  key={entry.path}
-                  type="button"
-                  className="kbp-file"
-                  title={entry.path}
-                  onClick={() => reveal(entry.path)}
-                >
-                  <span className="kbp-file__ico">
-                    <Glyph
-                      icon={
-                        entry.kind === 'folder'
-                          ? Folder01Icon
-                          : IMAGE.test(entry.name)
-                            ? Image01Icon
-                            : File02Icon
+                <div key={entry.path} className="kbp-file-row">
+                  <button
+                    type="button"
+                    className="kbp-file"
+                    title={entry.path}
+                    onClick={() => {
+                      if (entry.kind === 'folder') reveal(entry.path)
+                      else setSelected(entry)
+                    }}
+                  >
+                    <span className="kbp-file__ico">
+                      <Glyph
+                        icon={
+                          entry.kind === 'folder'
+                            ? Folder01Icon
+                            : IMAGE.test(entry.name)
+                              ? Image01Icon
+                              : File02Icon
+                        }
+                        size={15}
+                      />
+                    </span>
+                    <span className="kbp-file__name">
+                      {part.key === 'temp' ? `tmp/${entry.name}` : entry.name}
+                    </span>
+                    {part.key === 'notes' && entry.updatedAt >= dayAgo && (
+                      <span className="kbp-file__new">{t('space.new')}</span>
+                    )}
+                    <small>
+                      {entry.kind === 'folder'
+                        ? t('space.items', { count: entry.itemCount ?? 0 })
+                        : listTime(entry.updatedAt, now, t)}
+                    </small>
+                  </button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="kbp-file__reveal"
+                          aria-label={isMac ? t('space.revealMac') : t('space.reveal')}
+                          onClick={() => reveal(entry.path)}
+                        />
                       }
-                      size={15}
-                    />
-                  </span>
-                  <span className="kbp-file__name">
-                    {part.key === 'temp' ? `tmp/${entry.name}` : entry.name}
-                  </span>
-                  {part.key === 'notes' && entry.updatedAt >= dayAgo && (
-                    <span className="kbp-file__new">{t('space.new')}</span>
-                  )}
-                  <small>
-                    {entry.kind === 'folder'
-                      ? t('space.items', { count: entry.itemCount ?? 0 })
-                      : listTime(entry.updatedAt, now, t)}
-                  </small>
-                </button>
+                    >
+                      <Glyph icon={FolderOpenIcon} size={13} />
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {isMac ? t('space.revealMac') : t('space.reveal')}
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
               ))
             )}
           </div>

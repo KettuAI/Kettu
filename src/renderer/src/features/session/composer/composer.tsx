@@ -509,7 +509,7 @@ export function Composer({
               <button
                 type="button"
                 className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-                onClick={() => openBotManage(ownBot.id, 'entries')}
+                onClick={() => openBotManage(ownBot.id, 'triggers')}
               >
                 {tBots('chats.modeNoteGroupLink')}
               </button>
@@ -521,7 +521,7 @@ export function Composer({
               <button
                 type="button"
                 className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-                onClick={() => openBotManage(ownBot.id, 'resources')}
+                onClick={() => openBotManage(ownBot.id, 'access')}
               >
                 {tBots('chats.modeNoteLink')}
               </button>

@@ -130,6 +130,67 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
 }
 
 /**
+ * 嵌入原生 SidePanelArea「任务」标签内的纯净任务视图（无重复标题栏，保留紧凑摘要/对话筛选栏与全量任务流）。
+ */
+export function BotTasksPane({
+  bot,
+  offlineHost,
+}: {
+  bot: BotView
+  offlineHost: string | null
+}) {
+  const { t } = useTranslation('bots')
+  const focus = useBotPanelStore((s) => (s.focus?.botId === bot.id ? s.focus : null))
+  const [page, setPage] = useState<TasksPage>(() => focusPage(focus) ?? { kind: 'list' })
+  const [seenFocus, setSeenFocus] = useState(focus)
+  if (focus !== seenFocus) {
+    setSeenFocus(focus)
+    const next = focusPage(focus)
+    if (next) setPage(next)
+  }
+  useEffect(() => {
+    if (focus) takeBotTaskFocus()
+  }, [focus])
+  const [chatFilter, setChatFilter] = useState<string | null>(null)
+  const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const now = useNow()
+  const extras = useBotTaskExtras(bot)
+  const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
+  const chats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
+  const active = lists.you.length + lists.running.length + lists.queued.length + lists.host.length
+  const shownChat = chatFilter && chats.some((chat) => chat.sessionId === chatFilter)
+  const filter = shownChat ? chatFilter : null
+
+  return (
+    <div className="kbp-native-pane">
+      {page.kind === 'list' && (
+        <div className="kbp-subbar">
+          {offlineHost ? (
+            <BotLastSyncShort botId={bot.id} />
+          ) : chats.length >= 2 ? (
+            <ChatFilter chats={chats} value={filter} onChange={setChatFilter} />
+          ) : (
+            <span className="kbp-sub">{t('tasks.inProgress', { count: active })}</span>
+          )}
+        </div>
+      )}
+      <TasksView
+        key={bot.id}
+        bot={bot}
+        requests={requests}
+        lists={lists}
+        extras={extras}
+        now={now}
+        page={page}
+        setPage={setPage}
+        chatFilter={filter}
+        offline={offlineHost}
+      />
+    </div>
+  )
+}
+
+/**
  * A Bot's panel beside its chats: its Tasks, Memory and Space, one at a time, under a head with
  * the view's name and one fact about it.
  */
