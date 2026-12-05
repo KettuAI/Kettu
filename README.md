@@ -211,8 +211,8 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
   <a href="https://github.com/Ariember" title="@Ariember"><img src="https://avatars.githubusercontent.com/u/353203063?v=4&amp;s=96" width="48" height="48" alt="@Ariember"></a>
   <a href="https://github.com/hsjgsjs" title="@hsjgsjs"><img src="https://avatars.githubusercontent.com/u/79089421?v=4&amp;s=96" width="48" height="48" alt="@hsjgsjs"></a>
   <a href="https://github.com/4xian" title="@4xian"><img src="https://avatars.githubusercontent.com/u/31609500?v=4&amp;s=96" width="48" height="48" alt="@4xian"></a>
-  <a href="https://github.com/isyuah" title="@isyuah"><img src="https://avatars.githubusercontent.com/u/75621475?v=4&amp;s=96" width="48" height="48" alt="@isyuah"></a>
   <a href="https://github.com/Elliotwu-7" title="@Elliotwu-7"><img src="https://avatars.githubusercontent.com/u/112760141?v=4&amp;s=96" width="48" height="48" alt="@Elliotwu-7"></a>
+  <a href="https://github.com/isyuah" title="@isyuah"><img src="https://avatars.githubusercontent.com/u/75621475?v=4&amp;s=96" width="48" height="48" alt="@isyuah"></a>
   <a href="https://github.com/ShaoClean" title="@ShaoClean"><img src="https://avatars.githubusercontent.com/u/98806795?v=4&amp;s=96" width="48" height="48" alt="@ShaoClean"></a>
   <a href="https://github.com/liuchaowei666" title="@liuchaowei666"><img src="https://avatars.githubusercontent.com/u/50174024?v=4&amp;s=96" width="48" height="48" alt="@liuchaowei666"></a>
   <a href="https://github.com/urzeye" title="@urzeye"><img src="https://avatars.githubusercontent.com/u/20869204?v=4&amp;s=96" width="48" height="48" alt="@urzeye"></a>
@@ -236,13 +236,13 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
   <a href="https://github.com/PowerDi" title="@PowerDi"><img src="https://avatars.githubusercontent.com/u/15917030?v=4&amp;s=96" width="48" height="48" alt="@PowerDi"></a>
   <a href="https://github.com/isleep-59" title="@isleep-59"><img src="https://avatars.githubusercontent.com/u/105900355?v=4&amp;s=96" width="48" height="48" alt="@isleep-59"></a>
   <a href="https://github.com/jkoe86710" title="@jkoe86710"><img src="https://avatars.githubusercontent.com/u/64240991?v=4&amp;s=96" width="48" height="48" alt="@jkoe86710"></a>
+  <a href="https://github.com/pipixia0603" title="@pipixia0603"><img src="https://avatars.githubusercontent.com/u/35631481?v=4&amp;s=96" width="48" height="48" alt="@pipixia0603"></a>
   <a href="https://github.com/javalover123" title="@javalover123"><img src="https://avatars.githubusercontent.com/u/9191388?v=4&amp;s=96" width="48" height="48" alt="@javalover123"></a>
   <a href="https://github.com/mikezhuo1022" title="@mikezhuo1022"><img src="https://avatars.githubusercontent.com/u/25361510?v=4&amp;s=96" width="48" height="48" alt="@mikezhuo1022"></a>
   <a href="https://github.com/Az0809" title="@Az0809"><img src="https://avatars.githubusercontent.com/u/108621454?v=4&amp;s=96" width="48" height="48" alt="@Az0809"></a>
   <a href="https://github.com/Elijah-s" title="@Elijah-s"><img src="https://avatars.githubusercontent.com/u/37809294?v=4&amp;s=96" width="48" height="48" alt="@Elijah-s"></a>
   <a href="https://github.com/hanpiye" title="@hanpiye"><img src="https://avatars.githubusercontent.com/u/65448147?v=4&amp;s=96" width="48" height="48" alt="@hanpiye"></a>
   <a href="https://github.com/kinhangliew" title="@kinhangliew"><img src="https://avatars.githubusercontent.com/u/51354130?v=4&amp;s=96" width="48" height="48" alt="@kinhangliew"></a>
-  <a href="https://github.com/pipixia0603" title="@pipixia0603"><img src="https://avatars.githubusercontent.com/u/35631481?v=4&amp;s=96" width="48" height="48" alt="@pipixia0603"></a>
   <a href="https://github.com/jhs1873" title="@jhs1873"><img src="https://avatars.githubusercontent.com/u/11732611?v=4&amp;s=96" width="48" height="48" alt="@jhs1873"></a>
   <a href="https://github.com/zenlingwong" title="@zenlingwong"><img src="https://avatars.githubusercontent.com/u/332372334?v=4&amp;s=96" width="48" height="48" alt="@zenlingwong"></a>
   <a href="https://github.com/KirishimaRin" title="@KirishimaRin"><img src="https://avatars.githubusercontent.com/u/68804229?v=4&amp;s=96" width="48" height="48" alt="@KirishimaRin"></a>
@@ -286,6 +286,7 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
   <a href="https://github.com/xing-skyline" title="@xing-skyline"><img src="https://avatars.githubusercontent.com/u/38876141?v=4&amp;s=96" width="48" height="48" alt="@xing-skyline"></a>
   <a href="https://github.com/YeahItsMeAgain" title="@YeahItsMeAgain"><img src="https://avatars.githubusercontent.com/u/69431152?v=4&amp;s=96" width="48" height="48" alt="@YeahItsMeAgain"></a>
   <a href="https://github.com/Alone-Dog" title="@Alone-Dog"><img src="https://avatars.githubusercontent.com/u/82711708?v=4&amp;s=96" width="48" height="48" alt="@Alone-Dog"></a>
+  <a href="https://github.com/ceozero" title="@ceozero"><img src="https://avatars.githubusercontent.com/u/22513657?v=4&amp;s=96" width="48" height="48" alt="@ceozero"></a>
   <a href="https://github.com/chengongliang" title="@chengongliang"><img src="https://avatars.githubusercontent.com/u/3961960?v=4&amp;s=96" width="48" height="48" alt="@chengongliang"></a>
   <a href="https://github.com/cwjcharles" title="@cwjcharles"><img src="https://avatars.githubusercontent.com/u/26603277?v=4&amp;s=96" width="48" height="48" alt="@cwjcharles"></a>
   <a href="https://github.com/ddxxxdd" title="@ddxxxdd"><img src="https://avatars.githubusercontent.com/u/152780030?v=4&amp;s=96" width="48" height="48" alt="@ddxxxdd"></a>
