@@ -21,7 +21,6 @@ import type {
   ExternalChromeTabChoice,
   SessionBrowserEngine,
 } from '@shared/browser'
-import type { SignInBrowserId } from '@shared/signins'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -33,28 +32,13 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
+import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
-
-function browserMarkId(name: string | null): SignInBrowserId | null {
-  if (!name) return 'chrome'
-  const lower = name.toLowerCase()
-  if (lower.includes('edge')) return 'edge'
-  if (lower.includes('brave')) return 'brave'
-  if (lower.includes('arc')) return 'arc'
-  return 'chrome'
-}
-
-function shortBrowserLabel(name: string | null): string | null {
-  if (!name) return null
-  if (name === 'Google Chrome') return 'Chrome'
-  if (name === 'Microsoft Edge') return 'Edge'
-  return name
-}
 
 export function BrowserEngineSwitcher({
   engine,
@@ -74,7 +58,7 @@ export function BrowserEngineSwitcher({
     void loadSources().catch(() => {})
   }, [])
 
-  const shortName = shortBrowserLabel(browserName)
+  const shortName = browserName ? shortBrowserName(browserName) : null
   const extLabel =
     shortName && profileName
       ? `${shortName} · ${profileName}`
@@ -510,7 +494,18 @@ export function ExternalBrowserPanel({
         )}
 
         {state.connected && state.tabs.length === 0 && (
-          <div className="k-ext-empty-tabs">{t('external.noTabsYet')}</div>
+          <PaneEmpty
+            className="flex-1"
+            icon={<BrowserMark browser={browserMarkId(state.browserName)} size={22} />}
+            title={
+              state.browserName
+                ? state.profileName
+                  ? `${shortBrowserName(state.browserName)} · ${state.profileName}`
+                  : shortBrowserName(state.browserName)
+                : t('external.engineChrome')
+            }
+            text={t('external.noTabsYet')}
+          />
         )}
 
         {state.connected && (

@@ -291,19 +291,20 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     await external.startExtensionHost()
     cleanups.push(() => external.shutdown())
 
+    const opened = vi.fn()
     const tools = new BrowserTools({
       views,
       external,
       controlChanged: vi.fn(),
-      opened: vi.fn(),
+      opened,
       log: vi.fn(),
     })
     toolsRef.current = tools
-    return { external, tools, server: external.getExtensionServer() }
+    return { external, tools, opened, server: external.getExtensionServer() }
   }
 
   it('rejects unauthenticated TCP connections and accepts authenticated extension with >1 MiB chunked payloads', async () => {
-    const { external, tools, server } = await setup({ transport: 'tcp' })
+    const { external, tools, opened, server } = await setup({ transport: 'tcp' })
     expect(server.port).toBeGreaterThan(0)
     expect(server.authToken).toBeTruthy()
 
@@ -340,11 +341,12 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect('result' in emptyList && emptyList.result.value.tabs).toEqual([])
     expect(external.sessionState('s1').privateTabCount).toBe(1)
 
-    // Navigate creates a tab inside the orange Kettu tab group.
+    // Navigate creates a tab inside the orange Kettu tab group without auto-opening Kettu's side panel.
     const nav = await tools.call(2, 's1', 'browser_navigate', {
       url: 'https://dashboard.stripe.com/invoices',
     })
     expect('result' in nav).toBe(true)
+    expect(opened).not.toHaveBeenCalled()
     const state = external.sessionState('s1')
     expect(state.tabs).toHaveLength(1)
     expect(state.tabs[0].inKettuGroup).toBe(true)

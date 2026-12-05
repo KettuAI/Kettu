@@ -403,16 +403,6 @@
   min-width: 0;
 }
 
-.k-ext-empty-tabs {
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: var(--bg-sidebar);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
 .k-ext-profiles {
   display: flex;
   flex-direction: column;

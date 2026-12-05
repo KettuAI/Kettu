@@ -285,20 +285,21 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     })
     cleanups.push(() => external.disconnect())
 
+    const opened = vi.fn()
     const tools = new BrowserTools({
       views,
       external,
       controlChanged: vi.fn(),
-      opened: vi.fn(),
+      opened,
       log: vi.fn(),
     })
     toolsRef.current = tools
 
-    return { server, settings, views, external, tools }
+    return { server, settings, views, external, tools, opened }
   }
 
   it('runs browser_navigate, browser_tabs and browser_resize over CDP while hiding private Chrome tabs', async () => {
-    const { server, external, tools } = await setup()
+    const { server, external, tools, opened } = await setup()
 
     // Even before navigating, browser_tabs(list) must hide the 2 private Chrome tabs.
     const emptyList = await tools.call(1, 's1', 'browser_tabs', { action: 'list' })
@@ -308,11 +309,12 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     }
     expect(external.sessionState('s1').privateTabCount).toBe(2)
 
-    // Navigate creates a Kettu-owned Chrome tab and returns an AXTree snapshot.
+    // Navigate creates a Kettu-owned Chrome tab and returns an AXTree snapshot without auto-opening the side panel.
     const nav = await tools.call(2, 's1', 'browser_navigate', {
       url: 'https://dashboard.stripe.com/invoices',
     })
     expect('result' in nav).toBe(true)
+    expect(opened).not.toHaveBeenCalled()
     if ('result' in nav) {
       expect(String(nav.result.value.snapshot)).toContain('Export CSV')
     }

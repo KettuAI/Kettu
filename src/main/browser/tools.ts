@@ -75,9 +75,8 @@ export class BrowserTools {
       tabContents: (tabId) => deps.external?.tabTarget(tabId) ?? deps.views.tabContents(tabId),
       load: async (sessionId, url) => {
         if (useExternal(sessionId) && deps.external) {
-          const outcome = await deps.external.load(sessionId, url)
-          this.firstOpen(sessionId)
-          return outcome
+          // External desktop browsers render in their own window; never force-open Kettu's side panel.
+          return deps.external.load(sessionId, url)
         }
         const result = await deps.views.load(sessionId, url)
         if (!result.ok) throw refused(result)
@@ -422,9 +421,7 @@ export class BrowserTools {
         this.closingByAgent.delete(sessionId)
       }
     }
-    const result = await external.tabs(sessionId, args)
-    if (args.action === 'new') this.firstOpen(sessionId)
-    return result
+    return external.tabs(sessionId, args)
   }
 
   private firstOpen(sessionId: string): void {
