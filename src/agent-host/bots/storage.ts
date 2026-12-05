@@ -811,6 +811,12 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { supersededBy: o.supersededBy }
       : {}),
     ...(typeof o.waitsFor === 'string' && o.waitsFor.length > 0 ? { waitsFor: o.waitsFor } : {}),
+    ...(o.waitsForWriter === true && typeof o.waitsFor === 'string' && o.waitsFor.length > 0
+      ? { waitsForWriter: true as const }
+      : {}),
+    ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
+    ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
+    ...(o.inPlace === true ? { inPlace: true as const } : {}),
     ...(delivery ? { delivery } : {}),
   }
 }

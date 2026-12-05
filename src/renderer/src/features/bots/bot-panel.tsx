@@ -4,6 +4,7 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUpDoubleIcon,
   BubbleChatIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
@@ -31,6 +32,7 @@ import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
   botChats,
+  botQueueKey,
   botRequestChatSession,
   type BotChat,
   type BotHostTarget,
@@ -471,6 +473,7 @@ interface TaskActions {
   busy: string | null
   restart(request: BotRequest): void
   cancel(request: BotRequest): void
+  moveToFront(request: BotRequest): void
   move(request: BotRequest, hostId: string | null): void
   moveTargets(request: BotRequest): BotHostTarget[]
   open(request: BotRequest): void
@@ -481,6 +484,7 @@ interface TaskActions {
 function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
+  const moveToFront = useBotsStore((s) => s.moveToFront)
   const moveRequest = useBotsStore((s) => s.moveRequest)
   const showChat = useBotsStore((s) => s.showChat)
   const targets = useBotsStore((s) => s.targets)
@@ -495,6 +499,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     busy,
     restart: (request) => act(request.id, () => retryPending(request.id)),
     cancel: (request) => act(request.id, () => cancelRequest(request.id)),
+    moveToFront: (request) => act(request.id, () => moveToFront(request.id)),
     move: (request, hostId) => act(request.id, () => moveRequest(request.id, hostId)),
     moveTargets: (request) =>
       targets.filter((target) => target.online && target.hostId !== request.targetHostId),
@@ -539,7 +544,7 @@ function TaskGroups({
   const rows = (requests: BotRequest[], group: BotTaskExtra['group'] | null) => {
     const mine = requests.filter(ofChat).map((request) => ({
       key: request.id,
-      at: request.createdAt,
+      at: request.status === 'queued' ? botQueueKey(request) : request.createdAt,
       node: (
         <TaskRow
           key={request.id}
@@ -1152,6 +1157,36 @@ function TaskRow({
             <BranchChip branch={request.branch} />
           </>
         ) : null}
+      </>
+    )
+  } else if (status === 'queued') {
+    meta = (
+      <>
+        <TaskOrigin bot={bot} request={request} />
+        <Sep />
+        <Place bot={bot} request={request} />
+        {level && (
+          <>
+            <Sep />
+            <span>{level}</span>
+          </>
+        )}
+      </>
+    )
+    acts = (
+      <>
+        {!request.waitsFor && (position ?? 1) > 1 && (
+          <TaskButton
+            icon={ArrowUpDoubleIcon}
+            disabled={busy}
+            onClick={() => actions.moveToFront(request)}
+          >
+            {t('tasks.moveToFront')}
+          </TaskButton>
+        )}
+        <TaskButton variant="ghost" disabled={busy} onClick={() => actions.cancel(request)}>
+          {t('work.cancel')}
+        </TaskButton>
       </>
     )
   } else if (status === 'waiting_host') {

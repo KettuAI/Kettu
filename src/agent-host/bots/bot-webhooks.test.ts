@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { entryCeiling } from '@shared/bot-grants'
 import {
+  BOT_QUEUE_MAX,
   BOT_WEBHOOK_DELIVERIES_KEPT,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
@@ -551,6 +552,41 @@ describe('Bot webhook entries', () => {
     expect(sessions.created).toHaveLength(1)
     const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
     expect(view.webhookDeliveries?.[0]).toMatchObject({ id: call.deliveryId, cause: 'grant_gone' })
+  })
+
+  it("turns a call away with the Bot's words once its line is full, and lists why", async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      limits: { maxConcurrent: 1 },
+    })
+    const { webhookId, secret } = await manager.createWebhook(bot.id, {
+      name: 'CI failures',
+      instruction: 'Look at the failed run.',
+    })
+    for (let run = 0; run <= BOT_QUEUE_MAX; run++) {
+      expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run }))).toEqual({
+        status: 'accepted',
+      })
+    }
+    expect(sessions.created).toHaveLength(1)
+
+    const call = signedCall(webhookId, secret, { run: 'full' })
+    expect(await manager.handleWebhookCall(call)).toEqual({
+      status: 'rejected',
+      reason: `Dev’s line is full (${BOT_QUEUE_MAX} waiting), so this was not taken. Try again later.`,
+    })
+    await vi.waitFor(async () => {
+      const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+      expect(view.webhookDeliveries?.[0]).toMatchObject({
+        id: call.deliveryId,
+        status: 'rejected',
+        cause: 'queue_full',
+      })
+    })
+    expect(await manager.workOf(bot.id)).toHaveLength(BOT_QUEUE_MAX + 1)
   })
 
   it('reads a stored cause, and the text of calls listed before causes were kept', () => {

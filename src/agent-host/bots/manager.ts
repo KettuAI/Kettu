@@ -29,6 +29,9 @@ import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_SPACE_TEMP_KEEP_MS,
+  BOT_KEPT_TRIGGERED_SESSIONS,
+  BOT_QUEUE_EXPIRE_MS,
+  BOT_QUEUE_MAX,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WORKING_STATUSES,
@@ -127,6 +130,8 @@ import {
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
   botTaskIdOf,
+  botQueueKey,
+  compareBotQueue,
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
@@ -587,6 +592,8 @@ export interface BotManagerDeps {
   minuteMs?: number
   /** How long work waits for an offline computer before it expires; tests shorten it. */
   waitHostMs?: number
+  /** How long work waits in line before it expires; tests shorten it. */
+  queueExpireMs?: number
   /** How long work waits for the user's answer before it gives its slot up; tests shorten it. */
   approvalReleaseMs?: number
   /** How long a card of work that gave its slot up stays open; tests shorten it. */
@@ -928,6 +935,23 @@ function headerToken(value: string | undefined): string | null {
   return text.length > 0 && text.length <= 200 ? text : null
 }
 
+/** Whether an error is a Bot's full line turning work down. */
+function isQueueFull(error: unknown): error is HostError {
+  return (
+    error instanceof HostError &&
+    typeof error.data === 'object' &&
+    error.data !== null &&
+    (error.data as { reason?: unknown }).reason === 'queue_full'
+  )
+}
+
+/** What decides whether work changes files in a folder without a worktree. */
+type WriterProbe = Pick<BotRequest, 'targetHostId' | 'projectPath' | 'targetPlatform' | 'scope'> & {
+  id?: string
+  level?: BotGrantLevel
+  workspace?: true
+}
+
 /** What a webhook call came to: the answer for the caller and the work it led to. */
 interface RoutedWebhookCall {
   answer: WebhookAnswer
@@ -1042,6 +1066,10 @@ export class BotManager {
   /** The queue pass running per Bot, and the Bots whose queue changed during it. */
   private readonly draining = new Map<string, Promise<void>>()
   private readonly drainAgain = new Set<string>()
+  /** Work that may change files starting now, before it is known whether it got a worktree. */
+  private readonly launchingWriters = new Set<string>()
+  /** Folders a started session got a worktree in, so starting there needs no wait. */
+  private readonly gitFolders = new Set<string>()
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
   private readonly handoffs = new Map<string, BotHandoffRecord>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
@@ -2383,7 +2411,7 @@ export class BotManager {
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
     await this.reconcileHandoffsForRequest(request, { allowSettle: false })
-    void this.drainQueue(bot.id)
+    this.drainAfter(request)
   }
 
   /** Nobody answered the card for a day: the work expires and its session stops. */
@@ -2652,7 +2680,7 @@ export class BotManager {
 
   /** Work someone or something else triggered has a time limit; the owner's own has none. */
   private timeLimited(request: BotRequest): boolean {
-    return !isOwnerBotSource(request.source.kind)
+    return this.isTriggered(request)
   }
 
   /**
@@ -3449,7 +3477,7 @@ export class BotManager {
         this.emitRequest(req)
         await this.emitBotChanged(bot)
         await this.reconcileHandoffsForRequest(req, { allowSettle: true })
-        void this.drainQueue(bot.id)
+        this.drainAfter(req)
       } else {
         this.emitRequest(req)
         await this.reconcileHandoffsForRequest(req, { allowSettle: true })
@@ -5396,6 +5424,8 @@ export class BotManager {
         )
       }
     }
+    // A Bot whose line is full takes no more work, from another Bot or session alike.
+    this.assertQueueRoom(bot)
     const callerLevel: BotGrantLevel = sourceMainBotId
       ? 'full'
       : sourceWorkRequest
@@ -5802,6 +5832,16 @@ export class BotManager {
         ? params.serviceTier.trim()
         : null
 
+    // Work that would wait in line is not taken once the line is full.
+    const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
+    const writesInPlace = isExtraFolder && level !== 'read'
+    const writerAhead = offline
+      ? null
+      : this.writerAhead({ targetHostId, projectPath, targetPlatform, level, scope })
+    if (before || writerAhead || (!offline && !this.hasConcurrencySlot(bot))) {
+      this.assertQueueRoom(bot)
+    }
+
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') ||
@@ -5832,6 +5872,7 @@ export class BotManager {
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       worktree: botWorktreeForLevel(level, { extraFolder: isExtraFolder }),
+      ...(writesInPlace ? { inPlace: true as const } : {}),
       branch: null,
       sessionId: null,
       status: 'received',
@@ -5859,7 +5900,7 @@ export class BotManager {
     }
 
     // D2: when the target computer is offline, hold locally on Home Host without cloud storage.
-    if (targetHostId !== null && (!hostInfo || !hostInfo.online)) {
+    if (offline) {
       this.holdForHost(request)
       await this.persistRequests()
       if (linkedHandoff) {
@@ -5872,10 +5913,15 @@ export class BotManager {
       return request
     }
 
+    // A folder without a worktree takes one change at a time; this waits for the one under way.
+    if (writerAhead) {
+      await this.queueBehind(bot, request, writerAhead, linkedHandoff, { writer: true })
+      return request
+    }
+
     // Concurrency limits: queue if either per-Bot or host-wide slot is full.
     if (!this.hasConcurrencySlot(bot)) {
-      request.status = 'queued'
-      request.updatedAt = this.now()
+      this.markQueued(request)
       await this.persistRequests()
       if (linkedHandoff) {
         await this.persistHandoffs()
@@ -5943,6 +5989,9 @@ export class BotManager {
   ): { kind: 'wait' } | { kind: 'go' } | { kind: 'fail'; before: BotRequest } {
     if (!request.waitsFor) return { kind: 'go' }
     const named = this.requests.get(request.waitsFor)
+    if (request.waitsForWriter) {
+      return named && this.holdsFolder(named) ? { kind: 'wait' } : { kind: 'go' }
+    }
     // Gone from the ledger only long after it ended: nothing is left to wait for.
     if (!named) return { kind: 'go' }
     const before = this.latestAttempt(named)
@@ -5951,16 +6000,19 @@ export class BotManager {
     return { kind: 'wait' }
   }
 
-  /** Queues new work behind earlier work, taking no slot until that work is done. */
+  /**
+   * Queues new work behind earlier work, taking no slot until that work is done; with `writer`,
+   * until the work changing files in the same folder ends, done or not.
+   */
   private async queueBehind(
     bot: Bot,
     request: BotRequest,
     before: BotRequest,
     linkedHandoff: BotHandoffRecord | null,
+    options?: { writer?: boolean },
   ): Promise<void> {
-    request.waitsFor = before.id
-    request.status = 'queued'
-    request.updatedAt = this.now()
+    this.waitBehind(request, before, options?.writer === true)
+    this.markQueued(request)
     await this.persistRequests()
     if (linkedHandoff) {
       await this.persistHandoffs()
@@ -5978,7 +6030,7 @@ export class BotManager {
     request.error = `The work it waited for ("${before.title}") was not done.`
     request.endedAt = now
     request.updatedAt = now
-    delete request.waitsFor
+    this.clearWait(request)
     await this.finishRequest(bot, request, 'queued')
   }
 
@@ -6046,6 +6098,7 @@ export class BotManager {
       params.level,
     )
     const effort = this.effortFor(bot, agentId, params.effort)
+    if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
@@ -6093,7 +6146,7 @@ export class BotManager {
       return request
     }
     if (!this.hasConcurrencySlot(bot)) {
-      request.status = 'queued'
+      this.markQueued(request)
       await this.persistRequests()
       if (linkedHandoff) {
         await this.persistHandoffs()
@@ -6152,6 +6205,200 @@ export class BotManager {
     })
   }
 
+  /** How many of a Bot's requests wait in line, for a slot or for earlier work. */
+  private queuedCount(botId: string): number {
+    let count = 0
+    for (const r of this.requests.values()) {
+      if (r.botId === botId && r.status === 'queued') count++
+    }
+    return count
+  }
+
+  /** Refuses work that would wait in a Bot's line once the line is full. */
+  private assertQueueRoom(bot: Bot): void {
+    if (this.queuedCount(bot.id) < BOT_QUEUE_MAX) return
+    throw new HostError(
+      'conflict',
+      t('bot.work.queueFull', { name: bot.name, max: BOT_QUEUE_MAX }),
+      { reason: 'queue_full' },
+    )
+  }
+
+  /** Puts work in line; its day in line counts from when it joined, not from moves within it. */
+  private markQueued(request: BotRequest): void {
+    const now = this.now()
+    if (request.status !== 'queued' || request.queuedSince === undefined) {
+      request.queuedSince = now
+    }
+    request.status = 'queued'
+    request.updatedAt = now
+  }
+
+  private waitBehind(request: BotRequest, before: BotRequest, writer: boolean): void {
+    request.waitsFor = before.id
+    if (writer) request.waitsForWriter = true
+    else delete request.waitsForWriter
+  }
+
+  private clearWait(request: BotRequest): void {
+    delete request.waitsFor
+    delete request.waitsForWriter
+  }
+
+  /** Whether work may change files in its folder: any level above read, outside the Bot's space. */
+  private writesFiles(work: WriterProbe): boolean {
+    if (work.workspace) return false
+    return (work.level ?? grantLevelOfScope(work.scope.level)) !== 'read'
+  }
+
+  private folderKey(work: WriterProbe): string {
+    return `${work.targetHostId ?? ''}\0${pathKey(work.projectPath, work.targetPlatform)}`
+  }
+
+  /**
+   * Whether work is changing files in its folder itself, without a worktree, or may be while it
+   * starts in a folder not yet known to have a repository.
+   */
+  private holdsFolder(request: BotRequest): boolean {
+    if (!this.writesFiles(request)) return false
+    if (
+      request.status !== 'received' &&
+      request.status !== 'running' &&
+      request.status !== 'waiting_user'
+    ) {
+      return false
+    }
+    if (request.inPlace) return true
+    return this.launchingWriters.has(request.id) && !this.gitFolders.has(this.folderKey(request))
+  }
+
+  /** The work changing files in the same folder that `work` must wait for, if it changes files. */
+  private writerAhead(work: WriterProbe): BotRequest | null {
+    if (!this.writesFiles(work)) return null
+    const key = this.folderKey(work)
+    let ahead: BotRequest | null = null
+    for (const other of this.requests.values()) {
+      if (other.id === work.id || this.folderKey(other) !== key) continue
+      if (!this.holdsFolder(other)) continue
+      if (!ahead || other.createdAt < ahead.createdAt) ahead = other
+    }
+    return ahead
+  }
+
+  /** Records whether started work changes files in its folder itself or in a worktree. */
+  private noteFolderKind(request: BotRequest): void {
+    if (request.status !== 'running') return
+    const key = this.folderKey(request)
+    if (request.extraFolder || request.branch === null) {
+      request.inPlace = true
+      this.gitFolders.delete(key)
+    } else {
+      delete request.inPlace
+      this.gitFolders.add(key)
+    }
+  }
+
+  /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
+  private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
+    const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
+    for (const other of this.requests.values()) {
+      if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
+    }
+    for (const botId of botIds) void this.drainQueue(botId)
+  }
+
+  /** Work someone or something other than the user started: an outside entry or a group chat. */
+  private isTriggered(request: BotRequest): boolean {
+    if (!isOwnerBotSource(request.source.kind)) return true
+    const bot = this.bots.get(request.botId)
+    if (!bot) return false
+    const seen = new Set<string>()
+    let cur: BotRequest | undefined = request
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      if (this.outsideChatOf(bot, cur.source.sessionId)) return true
+      cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
+    }
+    return false
+  }
+
+  /**
+   * Keeps the sessions of a Bot's latest triggered work; older ones go once idle and without a
+   * worktree holding changes, their rows staying in the work record.
+   */
+  private async trimTriggered(bot: Bot): Promise<void> {
+    const kept = [...this.requests.values()]
+      .filter((r) => r.botId === bot.id && r.sessionId !== null && this.isTriggered(r))
+      .sort((a, b) => b.createdAt - a.createdAt)
+    let removed = false
+    for (const request of kept.slice(BOT_KEPT_TRIGGERED_SESSIONS)) {
+      if (this.disposed) return
+      const sessionId = request.sessionId
+      if (!sessionId || !BOT_TERMINAL_STATUSES.has(request.status)) continue
+      const delivery = request.delivery
+      const worktreeLeft =
+        request.worktree &&
+        request.branch !== null &&
+        delivery?.cleanedAt === undefined &&
+        delivery?.choice !== 'discard'
+      if (worktreeLeft) continue
+      if (request.targetHostId === null) {
+        if (
+          this.deps.sessions.isSessionRunning(sessionId) ||
+          this.deps.sessions.isSessionInFront?.(sessionId) === true
+        ) {
+          continue
+        }
+        try {
+          await this.deps.sessions.deleteSession(sessionId)
+        } catch (error) {
+          this.deps.log('warn', `Could not remove an old session of ${bot.id}: ${String(error)}`)
+          continue
+        }
+      } else {
+        const res = await this.callRemote({
+          kind: 'delete_session',
+          hostId: request.targetHostId,
+          sessionId,
+        }).catch(() => null)
+        if (!res?.ok) continue
+      }
+      request.sessionId = null
+      request.updatedAt = this.now()
+      this.emitRequest(request)
+      removed = true
+    }
+    if (removed) await this.persistRequests()
+  }
+
+  /**
+   * Moves queued work to the front of its Bot's line; the owner's call only. Work waiting for
+   * other work still waits for it, then goes first.
+   */
+  async moveToFront(requestId: string): Promise<BotRequest> {
+    await this.load()
+    const request = this.requests.get(requestId)
+    if (!request) throw notFound(`Bot request ${requestId} not found`)
+    const bot = this.bots.get(request.botId)
+    if (!bot) throw notFound(`Bot ${request.botId} not found`)
+    if (request.status !== 'queued') {
+      throw new HostError('conflict', `Request ${requestId} is not waiting in line.`)
+    }
+    const first = [...this.requests.values()]
+      .filter((r) => r.botId === bot.id && r.status === 'queued' && r.id !== request.id)
+      .reduce((min, r) => Math.min(min, botQueueKey(r)), Infinity)
+    if (first <= botQueueKey(request)) {
+      request.queueAt = first - 1
+      request.updatedAt = this.now()
+      await this.persistRequests()
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      await this.emitBotChanged(bot)
+    }
+    void this.drainQueue(bot.id)
+    return request
+  }
+
   private hasConcurrencySlot(bot: Bot): boolean {
     let botRunning = 0
     let globalRunning = 0
@@ -6189,6 +6436,8 @@ export class BotManager {
     request.worktree = useWorktree
     const launchRequestedMode =
       request.source.kind === 'main' ? (request.requestedMode ?? null) : null
+    const writer = this.writesFiles(request)
+    if (writer) this.launchingWriters.add(request.id)
     try {
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
@@ -6277,6 +6526,10 @@ export class BotManager {
       request.error = error instanceof Error ? error.message : String(error)
       request.endedAt = this.now()
     }
+    if (writer) {
+      this.launchingWriters.delete(request.id)
+      this.noteFolderKind(request)
+    }
     if (this.disposed) return request
     request.updatedAt = this.now()
     await this.persistRequests()
@@ -6286,6 +6539,8 @@ export class BotManager {
     if (!options?.fromDispatch) {
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
     }
+    // Work that waited while this one started goes now, unless it changes files in place.
+    if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
     return request
   }
 
@@ -6298,7 +6553,9 @@ export class BotManager {
     if (!bot) throw notFound(`Bot ${request.botId} not found`)
     if (request.status === 'approval_timeout') {
       if (bot.paused) throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
-      if (!this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
+      const ahead = request.inPlace ? this.writerAhead(request) : null
+      if (ahead) this.waitBehind(request, ahead, true)
+      if (ahead || !this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
       await this.resumeReleased(bot, request)
       return request
     }
@@ -6311,6 +6568,8 @@ export class BotManager {
     }
     if (isReleased(request)) {
       if (!this.hasConcurrencySlot(bot)) return request
+      if (request.waitsFor && this.awaitedState(request).kind === 'wait') return request
+      this.clearWait(request)
       await this.resumeReleased(bot, request)
       return request
     }
@@ -6336,7 +6595,7 @@ export class BotManager {
         await this.failAwaited(bot, request, wait.before)
         return request
       }
-      delete request.waitsFor
+      this.clearWait(request)
     }
     if (request.workspace) {
       if (!this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
@@ -6379,7 +6638,9 @@ export class BotManager {
       delete request.folderAccess
     }
     this.capRequestLevel(freshBot, request, authorized, temporary)
-    if (!this.hasConcurrencySlot(bot)) {
+    const ahead = this.writerAhead(request)
+    if (ahead) this.waitBehind(request, ahead, true)
+    if (ahead || !this.hasConcurrencySlot(bot)) {
       const queued = await this.queueAgain(bot, request)
       await this.reconcileHandoffsForRequest(request, { allowSettle: false })
       return queued
@@ -6388,8 +6649,7 @@ export class BotManager {
   }
 
   private async queueAgain(bot: Bot, request: BotRequest): Promise<BotRequest> {
-    request.status = 'queued'
-    request.updatedAt = this.now()
+    this.markQueued(request)
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -6446,7 +6706,7 @@ export class BotManager {
       await this.emitBotChanged(bot)
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       if (chatSessionId) this.deps.sessions.refreshRelease?.(chatSessionId)
-      void this.drainQueue(bot.id)
+      this.drainAfter(request)
     } else {
       this.emitRequest(request)
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
@@ -6730,6 +6990,7 @@ export class BotManager {
       for (const botId of touchedBots) {
         void this.drainQueue(botId)
       }
+      for (const request of cancelledRequests) this.drainAfter(request)
     }
   }
 
@@ -7337,6 +7598,9 @@ export class BotManager {
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
     const outcome = this.routeWebhookCall(bot, hook, call)
       .catch((error: unknown): RoutedWebhookCall => {
+        if (isQueueFull(error)) {
+          return { answer: { status: 'rejected', reason: error.message }, cause: 'queue_full' }
+        }
         if (error instanceof HostError && error.code === 'conflict') {
           return { answer: { status: 'rate_limited' } }
         }
@@ -7900,6 +8164,9 @@ export class BotManager {
             }),
       }
     } catch (error) {
+      if (isQueueFull(error)) {
+        return { accepted: false, reply: error.message, reason: 'queue_full' }
+      }
       return {
         accepted: false,
         reply: silentAck ? undefined : `Could not start task: ${(error as Error).message}`,
@@ -8892,6 +9159,57 @@ export class BotManager {
     return this.deps.waitHostMs ?? WAIT_HOST_MS
   }
 
+  private queueExpireMs(): number {
+    return this.deps.queueExpireMs ?? BOT_QUEUE_EXPIRE_MS
+  }
+
+  /**
+   * When work waiting for its computer or in line expires; null for other work. Work that gave
+   * its slot up waiting for an answer keeps its card's day instead.
+   */
+  private expiryDue(request: BotRequest): number | null {
+    if (request.status === 'waiting_host') {
+      return (request.waitingSince ?? request.updatedAt) + this.waitHostMs()
+    }
+    if (request.status === 'queued' && request.releasedAt === undefined) {
+      return (request.queuedSince ?? request.updatedAt) + this.queueExpireMs()
+    }
+    return null
+  }
+
+  /** Expires a Bot's work that waited a day in line, so it never starts that late. */
+  private async expireQueued(botId: string): Promise<void> {
+    const bot = this.bots.get(botId)
+    if (!bot) return
+    const now = this.now()
+    for (const request of [...this.requests.values()]) {
+      if (this.disposed) return
+      if (request.botId !== botId || request.status !== 'queued') continue
+      const due = this.expiryDue(request)
+      if (due !== null && now >= due) await this.expireInLine(bot, request)
+    }
+  }
+
+  /** Work that waited a day in line without its turn expires, with one notification. */
+  private async expireInLine(bot: Bot, request: BotRequest): Promise<void> {
+    const now = this.now()
+    request.status = 'expired'
+    request.error = t('bot.work.queueExpiredError')
+    request.summary = null
+    request.endedAt = now
+    request.updatedAt = now
+    this.clearWait(request)
+    delete request.queuedSince
+    this.notifyBot(
+      bot,
+      'failed',
+      t('bot.work.expiredTitle', { bot: bot.name }),
+      t('bot.work.queueExpiredBody', { title: request.title }),
+      this.chatSessionOfRequest(bot, request),
+    )
+    await this.finishRequest(bot, request, 'queued')
+  }
+
   /** Work that waited for its computer started: say so once. */
   private noteWaitOver(bot: Bot, request: BotRequest): void {
     if (request.waitingSince === undefined) return
@@ -8932,10 +9250,8 @@ export class BotManager {
     if (this.disposed) return
     let soonest: number | null = null
     for (const request of this.requests.values()) {
-      if (request.status !== 'waiting_host') continue
-      const since = request.waitingSince ?? request.updatedAt
-      const due = since + this.waitHostMs()
-      if (soonest === null || due < soonest) soonest = due
+      const due = this.expiryDue(request)
+      if (due !== null && (soonest === null || due < soonest)) soonest = due
     }
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
@@ -8952,17 +9268,20 @@ export class BotManager {
     this.waitTimer.unref?.()
   }
 
-  /** Work that waited a day for its computer expires, with one notification each. */
+  /** Work that waited a day for its computer or in line expires, with one notification each. */
   private async expireWaiting(): Promise<void> {
     if (this.disposed) return
     const now = this.now()
     for (const request of [...this.requests.values()]) {
       if (this.disposed) return
-      if (request.status !== 'waiting_host') continue
-      const since = request.waitingSince ?? request.updatedAt
-      if (now - since < this.waitHostMs()) continue
+      const due = this.expiryDue(request)
+      if (due === null || now < due) continue
       const bot = this.bots.get(request.botId)
       if (!bot) continue
+      if (request.status === 'queued') {
+        await this.expireInLine(bot, request)
+        continue
+      }
       request.status = 'expired'
       request.error = `${request.targetHostName} did not come back online within 24 hours.`
       request.summary = null
@@ -9245,7 +9564,7 @@ export class BotManager {
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       if (bot.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
-      void this.drainQueue(bot.id)
+      this.drainAfter(request)
       return
     }
     await this.persistRequests()
@@ -9284,7 +9603,12 @@ export class BotManager {
     void this.deliverExternalOutcome(bot, request)
     const scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
     await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
-    void this.drainQueue(bot.id)
+    this.drainAfter(request)
+    if (this.isTriggered(request)) {
+      void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {
+        this.deps.log('warn', `Could not trim the sessions of bot ${bot.id}: ${String(error)}`)
+      })
+    }
   }
 
   private async readWorkReply(request: BotRequest): Promise<string | null> {
@@ -9881,9 +10205,12 @@ export class BotManager {
     if (this.disposed) return
     const bot = this.bots.get(botId)
     if (!bot || bot.paused) return
+    // What waited a day in line expires rather than starting late.
+    await this.expireQueued(botId)
+    if (this.disposed) return
     const queued = [...this.requests.values()]
       .filter((r) => r.botId === botId && r.status === 'queued')
-      .sort((a, b) => a.createdAt - b.createdAt)
+      .sort(compareBotQueue)
     if (queued.length === 0) return
     const allTargets = await this.discoverAllTargets()
     if (this.disposed) return
@@ -9899,7 +10226,7 @@ export class BotManager {
           await this.failAwaited(bot, next, wait.before)
           continue
         }
-        delete next.waitsFor
+        this.clearWait(next)
         waited = true
       }
       if (!this.hasConcurrencySlot(freshBot)) {
@@ -9908,6 +10235,13 @@ export class BotManager {
         continue
       }
       if (isReleased(next)) {
+        // Work that changes files in place carries on only once no other work does there.
+        const ahead = next.inPlace ? this.writerAhead(next) : null
+        if (ahead) {
+          this.waitBehind(next, ahead, true)
+          await this.queueAgain(bot, next)
+          continue
+        }
         await this.resumeReleased(freshBot, next)
         continue
       }
@@ -9965,6 +10299,12 @@ export class BotManager {
       }
       this.capRequestLevel(freshBot, next, verdict, temporary)
       next.projectName = verdict.project.name
+      const ahead = this.writerAhead(next)
+      if (ahead) {
+        this.waitBehind(next, ahead, true)
+        await this.queueAgain(bot, next)
+        continue
+      }
       await this.launchRequest(bot, next)
     }
   }
@@ -10268,7 +10608,7 @@ export class BotManager {
       this.emitRequest(parent)
       await this.emitBotChanged(this.bots.get(parent.botId) ?? bot)
       await this.reconcileHandoffsForRequest(parent, { allowSettle: true })
-      void this.drainQueue(bot.id)
+      this.drainAfter(parent)
       return
     }
     if (
@@ -10306,7 +10646,7 @@ export class BotManager {
       await this.emitBotChanged(this.bots.get(parent.botId) ?? bot)
       await this.reconcileHandoffsForRequest(parent, { allowSettle: true })
       if (bot.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
-      void this.drainQueue(bot.id)
+      this.drainAfter(parent)
       return
     } else {
       parent.status = 'delivered'

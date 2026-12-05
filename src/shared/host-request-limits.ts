@@ -277,6 +277,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.cancelRequest': AGENT_MS,
   'bots.deliveryAction': AGENT_MS,
   'bots.moveRequest': AGENT_MS,
+  'bots.moveToFront': HOST_MS,
   'bots.moveHome': NONE,
   'bots.moveIn': AGENT_MS,
   'bots.archiveDone': HOST_MS,

@@ -7490,6 +7490,7 @@ export class AgentHost {
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
       'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
+      'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
       'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
       'bots.moveIn': (bundle, { device }) => {
         // Only another computer moving its Bot here sends this, never a window of this one.

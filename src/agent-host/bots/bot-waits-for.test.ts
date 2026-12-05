@@ -110,10 +110,11 @@ describe('BotManager work that waits for earlier work', () => {
     const receipts: BotReceiptJob[] = []
     const bridge: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
-      createWorkSession: vi.fn(async () => {
+      // The project is a Git repository, so each change gets a worktree and runs beside others.
+      createWorkSession: vi.fn(async ({ level }) => {
         const sessionId = `work-${seq++}`
         created.push(sessionId)
-        return { sessionId, branch: null }
+        return { sessionId, branch: level === 'read' ? null : `kettu/${sessionId}` }
       }),
       sendMessage: vi.fn(async () => {}),
       readLatestReply: vi.fn(async () => 'Done'),

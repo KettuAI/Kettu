@@ -3989,6 +3989,9 @@ export function createValidators(platform: Platform): Validators {
         hostId: o.hostId === null ? null : string(o, 'hostId', ID_CHARS),
       }
     },
+    'bots.moveToFront': (params) => ({
+      requestId: string(fields(params), 'requestId', ID_CHARS),
+    }),
     'bots.moveHome': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), hostId: string(o, 'hostId', ID_CHARS) }
