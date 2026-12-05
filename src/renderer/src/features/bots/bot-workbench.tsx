@@ -1799,9 +1799,7 @@ export function BotEmptyComposer({
               <HostChip hostId={hostId} />
               <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
                 <ProjectMark open />
-                <span className="kettu-tray-link__text">
-                  {t('workbench.space', { name: bot.name })}
-                </span>
+                <span className="kettu-tray-link__text">{t('workbench.space')}</span>
               </span>
             </span>
             {shownError && (
