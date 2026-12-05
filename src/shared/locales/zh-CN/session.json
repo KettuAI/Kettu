@@ -248,6 +248,7 @@
       "rejectOnce": "已拒绝",
       "rejectAlways": "已始终拒绝",
       "allowedByRoutine": "由定时任务允许",
+      "deniedOutsideScope": "超出可自动处理的范围，已自动拒绝",
       "allowedWithinBot": "在 {{name}} 的级别内允许",
       "allowedWithinBotUnnamed": "在 Bot 的级别内允许",
       "cancelled": "已取消",
