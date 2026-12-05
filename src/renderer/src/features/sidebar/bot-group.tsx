@@ -1,6 +1,6 @@
-// 侧边栏 Bot 列表：单主机时独立成「Bots」分区，多主机时列在各自电脑的项目之上。
-// 采用方案 A 舒适轻边界卡片：大折纸头像 + 实时摘要/最新回复 + Agent·模型·渠道元信息 + 可选展开多对话，
-// 并支持 S/M/L 三档密度切换与侧边栏宽度 CSS 容器查询自适应缩放。
+// The sidebar's Bots: a group of their own with one host shown, above each host's projects with all.
+// Each Bot is a flat two-line row like a session row: the avatar as tall as its two lines at every
+// density (S/M/L), the many-chats control at the end of the second line.
 
 import { useMemo, useState, type ReactNode } from 'react'
 import {
@@ -17,11 +17,9 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import {
   BOT_WORKING_STATUSES,
-  botChannelConnection,
   botChats,
   botDefaultChat,
   botRequestChatSession,
-  channelModeOf,
   isBotPrivate,
   type BotChannelView,
   type BotChat,
@@ -49,7 +47,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
-import { botsOn, isBotBoundToChannel, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { botWorkTrees, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -65,7 +63,6 @@ import {
   botIdleSummary,
   botLastActivityAt,
   botRowLine,
-  botScopeSummary,
   botStatus,
   botUnreadState,
   formatBotModelShort,
@@ -73,7 +70,6 @@ import {
   type BotIdleSummary,
   type BotLine,
   type BotLineHost,
-  type BotScopeSummary,
   type BotUnreadState,
 } from './bot-row-line'
 import { hasSessionIndicator } from './row-status'
@@ -83,9 +79,9 @@ import { SortableGroup, SortableList } from './sortable-list'
 /** 侧边栏单 Bot 展开后最多展示的对话条数，超出部分通过底行直达全部。 */
 const MAX_EXPANDED_CHATS = 6
 
-/** 三档密度对应的基准头像像素尺寸，容器查询会在此基础上按侧栏宽窄做微调。 */
+// Exactly the height of the row's two lines at each density (name + gap + status line).
 const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
-  compact: 30,
+  compact: 32,
   comfortable: 38,
   detailed: 44,
 }
@@ -123,20 +119,6 @@ function moveBot(hostId: string | null, bots: readonly BotView[], from: number, 
   useViewStore.setState((s) => ({
     botOrder: { ...s.botOrder, [hostId ?? THIS_COMPUTER]: order },
   }))
-}
-
-/** 筛选出当前 Bot 已绑定且启用的外部渠道，用于卡片第三行微标展示。 */
-function boundChannelsForCard(bot: BotView, channels: readonly BotChannelView[]): BotChannelView[] {
-  return channels
-    .filter((ch) => {
-      if (!isBotBoundToChannel(bot, ch)) return false
-      if (channelModeOf(ch) === 'connections') {
-        const conn = botChannelConnection(ch, bot.id)
-        return Boolean(conn && (conn.state === 'connected' || conn.active))
-      }
-      return ch.state === 'connected' || ch.config.enabled
-    })
-    .slice(0, 3)
 }
 
 /** 筛选点击卡片时应落入的对话：若存在未读对话且当前未查看，自动跳至最新未读对话。 */
@@ -231,7 +213,7 @@ export function HostBots({ hostId, away }: { hostId: string | null; away: boolea
   )
 }
 
-/** 主机下的 Bot 卡片列表，挂 CSS Container Query 容器以便随侧边栏宽度自适应缩放。 */
+/** One host's Bots, sortable by drag. */
 function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId)
   const density = useViewStore((s) => s.botDensity)
@@ -239,6 +221,7 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   return (
     <div className="kettu-bot-list" data-density={density}>
       <SortableList
+        className="kettu-bot-rows"
         onMove={(from, to) => moveBot(hostId, bots, from, to)}
         onPress={(id) => openBot(id)}
       >
@@ -255,11 +238,9 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
 }
 
 /**
- * 方案 A Bot 侧边栏卡片：
- * 1. 大折纸头像（S 30px / M 38px / L 44px，并随侧栏宽度自动缩放）
- * 2. 顶行：名字 + 私密锁 + 相对时间 + 精准状态指示（无 bot_work 幽灵未读）
- * 3. 主体行：实时状态或最新回复摘要 / 职责首句（彻底告别干瘪 Idle）
- * 4. 元信息行（M/L 档）：Agent 图标 + 短模型名 + 渠道微标 + 宽栏范围标 + 多对话按需展开胶囊
+ * One Bot in the sidebar, flat like a session row:
+ * line 1 is the name, agent mark (model in its tooltip), private lock, time and status;
+ * line 2 is the status or latest message, ending in the many-chats control.
  */
 function BotRow({
   bot,
@@ -313,7 +294,6 @@ function BotRow({
   )
   const tree = useSessionsStore(useShallow((s) => botWorkTrees(s.byId).get(bot.id) ?? []))
   const channels = useBotChannels(bot.id)
-  const boundChannels = useMemo(() => boundChannelsForCard(bot, channels), [bot, channels])
 
   const modelChoices = useAgentOptionsStore(
     (s) =>
@@ -342,7 +322,6 @@ function BotRow({
     () => botLastActivityAt(bot, openChats, chatSummaries, requests),
     [bot, openChats, chatSummaries, requests],
   )
-  const scope = useMemo(() => botScopeSummary(bot), [bot])
   const now = useNow()
   const timeText = useMemo(() => {
     if (away) return null
@@ -360,6 +339,15 @@ function BotRow({
   const hasMultipleChats = openChats.length > 1
   const showExpandPill = hasMultipleChats && density !== 'compact'
   const showSubchats = hasMultipleChats && expanded
+  const orderedChats = useMemo(
+    () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries) : []),
+    [showSubchats, bot, openChats, chatSummaries],
+  )
+  const defaultChatId = botDefaultChat(bot)?.id ?? null
+  const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
+  // With the chats shown, the selection sits on the open chat alone, as on a project's session.
+  const chatSelected =
+    viewing && orderedChats.slice(0, MAX_EXPANDED_CHATS).some((chat) => chat.id === activeChatId)
   const avatarSize = DENSITY_AVATAR_SIZE[density]
   const nextDensityLabel = t(
     `bots:sidebar.density.${
@@ -382,7 +370,7 @@ function BotRow({
           data-sidebar-row=""
           tabIndex={-1}
           title={bot.name}
-          aria-current={current ? 'page' : undefined}
+          aria-current={current && !chatSelected ? 'page' : undefined}
           onClick={(event) => {
             // 拖拽结束在行上时会触发一次带 defaultPrevented 的点击，交由 SortableList 判定。
             if (!event.defaultPrevented) openBotSmart(bot.id, unreadState, viewing)
@@ -419,6 +407,9 @@ function BotRow({
           <span className="kettu-bot-row__text">
             <span className="kettu-bot-row__head">
               <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+              <span className="kettu-bot-row__agent" title={modelShort}>
+                <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
+              </span>
               {isBotPrivate(bot) && (
                 <span className="kettu-bot-row__lock" title={t('bots:collab.privateMark')}>
                   <Glyph icon={SquareLock01Icon} size={12} />
@@ -438,24 +429,6 @@ function BotRow({
               homeName={homeName}
               unread={status.unread}
             />
-            {density !== 'compact' && (
-              <span className="kettu-bot-row__meta">
-                <span className="kettu-bot-row__agent">
-                  <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
-                  <span className="kettu-bot-row__model">{modelShort}</span>
-                </span>
-                {boundChannels.length > 0 && (
-                  <span className="kettu-bot-row__channels">
-                    {boundChannels.map((ch) => (
-                      <span key={ch.channelKey} className="kettu-bot-row__ch" title={ch.shortLabel}>
-                        <ChannelMark channel={ch} size={12} />
-                      </span>
-                    ))}
-                  </span>
-                )}
-                <BotScopeChip scope={scope} />
-              </span>
-            )}
           </span>
         </button>
 
@@ -538,38 +511,18 @@ function BotRow({
         <BotSubChats
           bot={bot}
           openChats={openChats}
+          ordered={orderedChats}
+          activeChatId={activeChatId}
           chatSummaries={chatSummaries}
           requests={requests}
           channels={channels}
           viewing={viewing}
-          shownChatId={shownChatId}
           unreadChatIds={unreadState.unreadChatIds}
           now={now}
         />
       )}
     </div>
   )
-}
-
-/** 宽侧栏时渐进展示的授权范围标签。 */
-function BotScopeChip({ scope }: { scope: BotScopeSummary }) {
-  const { t } = useTranslation('bots')
-  let label: string
-  switch (scope.kind) {
-    case 'hosts':
-      label = t('sidebar.scope.hosts', { count: scope.count })
-      break
-    case 'projects':
-      label = t('sidebar.scope.projects', { count: scope.count })
-      break
-    case 'servers':
-      label = t('sidebar.scope.servers', { count: scope.count })
-      break
-    case 'workspace':
-      label = t('sidebar.scope.workspace')
-      break
-  }
-  return <span className="kettu-bot-row__scope">{label}</span>
 }
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
@@ -716,33 +669,30 @@ function BotRowSub({
 function BotSubChats({
   bot,
   openChats,
+  ordered,
+  activeChatId,
   chatSummaries,
   requests,
   channels,
   viewing,
-  shownChatId,
   unreadChatIds,
   now,
 }: {
   bot: BotView
   openChats: readonly BotChat[]
+  ordered: readonly BotChat[]
+  activeChatId: string | null
   chatSummaries: Record<string, SessionSummary>
   requests: readonly BotRequest[]
   channels: readonly BotChannelView[]
   viewing: boolean
-  shownChatId: string | null
   unreadChatIds: ReadonlySet<string>
   now: number
 }) {
   const { t } = useTranslation('bots')
   const defaultChat = botDefaultChat(bot)
-  const ordered = useMemo(
-    () => sortBotSidebarChats(bot, openChats, chatSummaries),
-    [bot, openChats, chatSummaries],
-  )
   const visible = ordered.slice(0, MAX_EXPANDED_CHATS)
   const hiddenCount = ordered.length - visible.length
-  const activeChatId = shownChatId ?? defaultChat?.id ?? ordered[0]?.id ?? null
 
   // 预计算每个对话关联的运行中/待审批工作请求，便于子对话行显示精准状态标。
   const chatReqState = useMemo(() => {
