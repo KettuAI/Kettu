@@ -6,7 +6,7 @@ const APP_URL = 'http://localhost:5173/'
 const isOwnUrl = (url: string | undefined): boolean => !!url?.startsWith('http://localhost:5173')
 const own = { url: APP_URL, isMainFrame: true }
 
-// Every permission name Electron 44 reports, other than the three the app uses.
+// 除应用明确放行的权限外，其余 Electron 44 权限名称均应保持拒绝。
 const DENIED = [
   'ar',
   'automatic-fullscreen',
@@ -16,7 +16,6 @@ const DENIED = [
   'deprecated-sync-clipboard-read',
   'display-capture',
   'fileSystem',
-  'fullscreen',
   'geolocation',
   'geolocation-approximate',
   'hand-tracking',
@@ -54,12 +53,33 @@ const DENIED = [
 ]
 
 describe('isPermissionAllowed', () => {
-  it.each(['clipboard-read', 'clipboard-sanitized-write', 'local-fonts'])(
+  it.each(['clipboard-read', 'clipboard-sanitized-write', 'local-fonts', 'fullscreen'])(
     'grants %s to the app',
     (permission) => {
       expect(isPermissionAllowed(permission, own, isOwnUrl)).toBe(true)
     },
   )
+
+  it('仅对主窗口主帧放行 fullscreen，拒绝子帧、Artifact 与外部网页', () => {
+    expect(isPermissionAllowed('fullscreen', { url: APP_URL, isMainFrame: false }, isOwnUrl)).toBe(
+      false,
+    )
+    expect(
+      isPermissionAllowed(
+        'fullscreen',
+        { url: 'https://example.com/', isMainFrame: true },
+        isOwnUrl,
+      ),
+    ).toBe(false)
+    expect(
+      isPermissionAllowed(
+        'fullscreen',
+        { url: 'kettu-artifact://0123456789abcdef0123456789/', isMainFrame: true },
+        isOwnUrl,
+      ),
+    ).toBe(false)
+    expect(isPermissionAllowed('automatic-fullscreen', own, isOwnUrl)).toBe(false)
+  })
 
   it.each(DENIED)('denies %s', (permission) => {
     expect(isPermissionAllowed(permission, own, isOwnUrl)).toBe(false)
@@ -85,6 +105,7 @@ describe('isPermissionAllowed', () => {
       'clipboard-read',
       'clipboard-sanitized-write',
       'local-fonts',
+      'fullscreen',
     ]) {
       for (const isMainFrame of [false, true]) {
         const context = { url: artifact, isMainFrame }
@@ -213,6 +234,7 @@ describe('restrictPermissions', () => {
       'clipboard-read',
       'clipboard-sanitized-write',
       'local-fonts',
+      'fullscreen',
     ]) {
       request(webContents, permission, (granted: boolean) => answers.push(granted), details)
       answers.push(check(webContents, permission, artifact.slice(0, -1), details))

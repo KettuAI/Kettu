@@ -1,12 +1,12 @@
 import type { Session, WebContents } from 'electron'
 
-// The only permissions the renderer uses: the clipboard buttons write text and the terminal's
-// paste reads it, and the terminal font menu lists the installed fonts, whose names stay in the
-// window.
+// 仅放行应用主窗口主帧实际使用的权限：剪贴板读写、本地字体枚举，以及原生 `<video controls>`
+// 进入 HTML 全屏（`'fullscreen'`，不含无需用户交互的 `'automatic-fullscreen'`）。
 const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
   'clipboard-read',
   'clipboard-sanitized-write',
   'local-fonts',
+  'fullscreen',
 ])
 
 export interface PermissionContext {

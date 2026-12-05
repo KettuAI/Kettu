@@ -488,6 +488,8 @@ export class BrowserViews {
   private lastBounds: BrowserBounds | null = null
   /** 桌面无可见窗口时按需创建的隐藏宿主窗口 */
   private hiddenHostWindow: BrowserWindow | null = null
+  /** 当前处于 HTML 全屏态的主窗口集合，用于暂隐其上的内置浏览器视图避免压盖视频全屏。 */
+  private readonly htmlFullscreenWindows = new Set<BrowserWindow>()
   /** Focus ownership tracked per visible host window so background/reloading views never steal focus. */
   private readonly hostFocus = new WeakMap<BrowserWindow, HostFocusState>()
 
@@ -909,6 +911,19 @@ export class BrowserViews {
       if (tab.view && tab.hostWindow === hidden) return
     }
     this.disposeHiddenWindow()
+  }
+
+  /**
+   * 当主窗口进入或退出 HTML 全屏（例如 `<video>` 全屏播放）时，暂隐或无损恢复该窗口上的
+   * 内置浏览器页面视图、内嵌 DevTools 与控制浮层，不改变标签与 Agent 状态。
+   */
+  setHtmlFullscreen(window: BrowserWindow, fullscreen: boolean): void {
+    const changed = fullscreen
+      ? !this.htmlFullscreenWindows.has(window) && (this.htmlFullscreenWindows.add(window), true)
+      : this.htmlFullscreenWindows.delete(window)
+    if (!changed) return
+    for (const browser of this.browsers.values()) this.present(browser)
+    this.syncOverlay()
   }
 
   /**
@@ -2039,12 +2054,14 @@ export class BrowserViews {
    */
   private present(browser: Browser): void {
     const selected = browser.strip.selected
-    const visible = browser.shown && !browser.frozen && browser.framed
     const window = this.visibleWindow()
+    const visible = browser.shown && !browser.frozen && browser.framed
     this.syncHostFocus(window)
     this.preservingHostFocus(window, () => {
       for (const tab of this.tabsOf(browser)) {
-        const on = visible && tab.id === selected
+        const host = tab.hostWindow ?? window
+        const hostFullscreen = Boolean(host && this.htmlFullscreenWindows.has(host))
+        const on = visible && !hostFullscreen && tab.id === selected
         if (on) {
           tab.lastShown = Date.now()
           if (tab.released && !tab.view && tab.lastUrl) {
@@ -2234,11 +2251,13 @@ export class BrowserViews {
   /** Whether the pane shows this tab now. */
   private isShown(tab: Tab): boolean {
     const browser = this.browsers.get(tab.sessionId)
+    const hostWindow = tab.hostWindow ?? this.visibleWindow()
     return (
       !!browser &&
       browser.shown &&
       !browser.frozen &&
       browser.framed &&
+      !(hostWindow && this.htmlFullscreenWindows.has(hostWindow)) &&
       browser.strip.selected === tab.id
     )
   }
@@ -3700,7 +3719,11 @@ export class BrowserViews {
    * user's other tabs never get it.
    */
   private syncOverlay(): void {
-    const browser = [...this.browsers.values()].find((b) => b.shown && !b.frozen)
+    const window = this.visibleWindow()
+    const hostFullscreen = Boolean(window && this.htmlFullscreenWindows.has(window))
+    const browser = hostFullscreen
+      ? undefined
+      : [...this.browsers.values()].find((b) => b.shown && !b.frozen)
     const agentId = browser?.strip.agent ?? null
     const shown =
       browser && agentId !== null && browser.strip.selected === agentId

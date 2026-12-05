@@ -970,6 +970,8 @@ function useEscapeToCancel(
     if (!running || !focused) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
+      // 处于视频等 HTML 全屏态时，首次按 Esc 仅用于退出全屏，不取消会话或拒绝审批卡。
+      if (document.fullscreenElement) return
       if (isSessionOverlayOpen(containerRef.current)) return
       const target = event.target
       // The composer handles its own Esc; other fields keep theirs.
