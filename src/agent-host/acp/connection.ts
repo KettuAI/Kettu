@@ -511,10 +511,13 @@ interface AgySuggestionState {
   isCompact: boolean
 }
 
-/** Updates that end or interrupt a contiguous agent text message block. */
+/**
+ * Updates that end or interrupt a contiguous agent text message block.
+ * `agent_thought_chunk` is intentionally excluded because `agy` can interleave late thought tail
+ * chunks with early reply chunks within the same model step without ending the reply.
+ */
 const AGENT_MESSAGE_BOUNDARIES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
   'agent_message_chunk',
-  'agent_thought_chunk',
   'user_message_chunk',
   'tool_call',
   'tool_call_update',
