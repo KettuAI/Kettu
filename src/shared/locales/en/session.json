@@ -1275,6 +1275,7 @@
       "ctaAddAndStart": "Add & start",
       "ctaGenerate": "Generate flowchart",
       "autoModelTrigger": "Auto · Agent picks model",
+      "followSessionTrigger": "Follow · Use selected model",
       "modelPolicyHeading": "Model scheduling",
       "autoModelTitle": "Auto · Let agents pick models",
       "autoModelDesc": "Each step selects the right agent, model and effort automatically from your prompt complexity, step hint and remaining limits.",

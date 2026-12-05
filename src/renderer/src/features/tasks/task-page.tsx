@@ -288,7 +288,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       >
         {leftSheet}
       </ResizablePanel>
-      <ResizableHandle className="w-2 bg-transparent after:hidden" />
+      {/* 补齐 app-region-no-drag，修复 #4110 任务工作台分隔条在标题栏区域无法拖动的问题。 */}
+      <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
       <ResizablePanel
         id="task-inspector"
         defaultSize={PANEL_DEFAULT_SIZE}
