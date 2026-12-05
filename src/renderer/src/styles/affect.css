@@ -3349,6 +3349,7 @@ li[data-row-exit='dust'] > * {
   position: relative;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   background: var(--bg-app);
 }
 .kp-view[data-devtools-docked] {
@@ -3382,6 +3383,7 @@ li[data-row-exit='dust'] > * {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  overflow: hidden;
 }
 .kp-devtools-handle {
   height: var(--hairline);

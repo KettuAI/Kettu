@@ -253,6 +253,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     if (sessionId && !readOnly) void window.kettu.browser.navigate(sessionId, url)
   }
 
+  // 缓存上次上报给主进程的整数边界，避免同一帧内重复发送相同 IPC。
+  const lastReportedBounds = useRef<{
+    sessionId: string
+    x: number
+    y: number
+    width: number
+    height: number
+    radius: number
+  } | null>(null)
+
   // The page's frame, in the window's own pixels: the renderer's zoom scales CSS pixels. Main
   // rounds the page's corners as the frame's are, since nothing in the renderer can clip a view.
   const report = useCallback(() => {
@@ -268,13 +278,27 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     setFrameSize((last) =>
       last && last.width === width && last.height === height ? last : { width, height },
     )
-    void window.kettu.browser.setBounds(sessionId, {
+    const bounds = {
       x: Math.round(rect.left * zoom),
       y: Math.round(rect.top * zoom),
       width,
       height,
       radius: Math.round(radius * zoom),
-    })
+    }
+    const prev = lastReportedBounds.current
+    if (
+      prev &&
+      prev.sessionId === sessionId &&
+      prev.x === bounds.x &&
+      prev.y === bounds.y &&
+      prev.width === bounds.width &&
+      prev.height === bounds.height &&
+      prev.radius === bounds.radius
+    ) {
+      return
+    }
+    lastReportedBounds.current = { sessionId, ...bounds }
+    void window.kettu.browser.setBounds(sessionId, bounds)
   }, [sessionId, zoom])
 
   // An overlay that covers the page takes a still in its place: a web view is a native layer the
@@ -385,6 +409,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       element: body.current,
       reportBounds: onReportBounds,
       show: () => {
+        lastReportedBounds.current = null
         freezeOp.current += 1
         frozenSession.current = null
         freezingSession.current = null
@@ -410,8 +435,21 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     checkCover()
   }, [report, checkCover])
 
-  // A notice, the address row or the origin card moves the page's frame without resizing it.
-  useLayoutEffect(frameChanged)
+  // 仅在可能改变页面槽位置或尺寸的布局状态变化时同步上报，避免 setFrameSize 引起无条件同步重入循环。
+  useLayoutEffect(frameChanged, [
+    frameChanged,
+    showsPage,
+    externalMode,
+    devtoolsDocked,
+    findOpen,
+    state?.annotating,
+    readOnly,
+    maximized,
+    state?.notice,
+    state?.originRequest,
+    state?.selected,
+    state?.viewport,
+  ])
 
   // The frame is another element once the pane has a page.
   useLayoutEffect(() => {
@@ -709,7 +747,12 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               onLayoutChanged={splitLayout.onLayoutChanged}
               className="kp-browser-split"
             >
-              <ResizablePanel id={PAGE_PANEL} minSize="120px" className="kp-browser-split__pane">
+              <ResizablePanel
+                id={PAGE_PANEL}
+                minSize="120px"
+                className="kp-browser-split__pane"
+                style={{ overflow: 'hidden' }}
+              >
                 {findOpen && sessionId && (
                   <BrowserFindBar
                     sessionId={sessionId}
@@ -746,6 +789,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     defaultSize="42%"
                     minSize="140px"
                     className="kp-browser-split__pane"
+                    style={{ overflow: 'hidden' }}
                   >
                     <BrowserDevToolsDock
                       sessionId={sessionId}
@@ -1023,7 +1067,10 @@ function FittedPage({
   const size = { width: viewport.width, height: viewport.height, percent }
   return (
     <>
-      <div className="kp-view__page" style={{ left, width, height }}>
+      <div
+        className="kp-view__page"
+        style={{ left, width, height, maxWidth: '100%', maxHeight: '100%' }}
+      >
         {still && <img src={still} alt="" aria-hidden className="kp-view__still" />}
       </div>
       {showSizeLine && (
