@@ -37,6 +37,16 @@
   <a href="./README.md">English</a>
 </p>
 
+<p>
+  <sub>赞助商</sub><br>
+  <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-zh-dark.svg">
+      <img src="./assets/sponsors/yuyu-api-zh-light.svg" alt="鱼鱼API — 多模型统一 API" height="36">
+    </picture>
+  </a>
+</p>
+
 </div>
 
 <p align="center">
