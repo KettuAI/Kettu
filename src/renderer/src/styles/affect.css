@@ -1034,10 +1034,17 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row__part[data-tone='danger'] {
   color: var(--danger);
 }
+/* Shrinks with the title, in proportion, so a long computer name never leaves one letter of it. */
 .kettu-bot-row__marked {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 4px;
+}
+.kettu-bot-row__marked-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kettu-bot-row__mark {
   display: inline-grid;
