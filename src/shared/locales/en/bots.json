@@ -846,7 +846,8 @@
       "paused": "the Bot is paused",
       "private": "the Bot is private and takes no outside entries",
       "grant_gone": "the Bot no longer has a grant for its project",
-      "start_failed": "the session could not start"
+      "start_failed": "the session could not start",
+      "queue_full": "the Bot’s line was full"
     },
     "webhookOpenSession": "Open the session",
     "webhookAtToday": "Today {{time}}",
@@ -1034,7 +1035,8 @@
     "pausedReturned": "returned “{{reply}}”",
     "pausedWebhook": "Webhook: {{name}}",
     "pausedDirect": "Private chat",
-    "pausedSep": ": "
+    "pausedSep": ": ",
+    "moveToFront": "Move to front"
   },
   "space": {
     "filesCount_one": "{{count}} file",

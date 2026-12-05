@@ -10,6 +10,7 @@ import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_TERMINAL_STATUSES,
+  compareBotQueue,
   groupBotAttempts,
   type BotChat,
   type BotRequest,
@@ -124,7 +125,7 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   }
   lists.you.sort((a, b) => a.createdAt - b.createdAt)
   lists.running.sort((a, b) => (b.startedAt ?? b.createdAt) - (a.startedAt ?? a.createdAt))
-  lists.queued.sort((a, b) => a.createdAt - b.createdAt)
+  lists.queued.sort(compareBotQueue)
   lists.host.sort((a, b) => a.createdAt - b.createdAt)
   lists.notDone.sort(newestEnd)
   lists.today.sort(newestEnd)

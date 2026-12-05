@@ -242,6 +242,7 @@ interface BotsStore {
   }): Promise<BotRequest>
   retryPending(requestId: string): Promise<BotRequest>
   cancelRequest(requestId: string): Promise<BotRequest>
+  moveToFront(requestId: string): Promise<BotRequest>
   /** Answers a delivery card: hold or carry on, or discard, push and open a PR, or merge. */
   deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
@@ -843,6 +844,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async cancelRequest(requestId) {
     const req = await host('bots.cancelRequest', { requestId })
+    get().receiveRequest(req)
+    return req
+  },
+
+  async moveToFront(requestId) {
+    const req = await host('bots.moveToFront', { requestId })
     get().receiveRequest(req)
     return req
   },

@@ -433,6 +433,7 @@ export const BOT_WEBHOOK_CAUSES = [
   'private',
   'grant_gone',
   'start_failed',
+  'queue_full',
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
@@ -1241,6 +1242,15 @@ export const BOT_APPROVAL_EXPIRE_MS = 24 * 60 * 60_000
 /** How long files stay in the temporary part of a Bot's space. */
 export const BOT_SPACE_TEMP_KEEP_MS = 7 * 24 * 60 * 60_000
 
+/** The most requests one Bot keeps in line; more are not taken. */
+export const BOT_QUEUE_MAX = 20
+
+/** How long a request waits in line before it expires without its turn. */
+export const BOT_QUEUE_EXPIRE_MS = 24 * 60 * 60_000
+
+/** How many sessions of triggered work each Bot keeps; older ones are removed, their rows kept. */
+export const BOT_KEPT_TRIGGERED_SESSIONS = 100
+
 export const BOT_WORKING_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
   'received',
   'queued',
@@ -1376,10 +1386,21 @@ export interface BotRequest {
   /** The later attempt that replaced this one; only the latest attempt counts as the result. */
   supersededBy?: string
   /**
-   * Earlier work of this Bot it waits for, while queued: it takes no slot until that work is done,
-   * and fails if that work ends without being done. Cleared once the wait is over.
+   * Earlier work it waits for, while queued: it takes no slot until that work is done, and fails
+   * if that work ends without being done. Cleared once the wait is over.
    */
   waitsFor?: string
+  /**
+   * Set when `waitsFor` is the work changing files in the same folder that has no worktree: it
+   * goes once that work ends, done or not.
+   */
+  waitsForWriter?: true
+  /** When it last joined the line; it expires a day later without its turn. */
+  queuedSince?: number
+  /** Its place in line when the user moved it to the front; absent means when it came in. */
+  queueAt?: number
+  /** Set when it changes files in its folder itself, without a worktree of its own. */
+  inPlace?: true
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
   /** Entry id of the escalated `bot_work_request` card, while waiting. */
@@ -1395,6 +1416,19 @@ export function isBotWorkSession(
   session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
 ): boolean {
   return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
+}
+
+/** A queued request's place in line: the lower goes first. */
+export function botQueueKey(request: Pick<BotRequest, 'createdAt' | 'queueAt'>): number {
+  return request.queueAt ?? request.createdAt
+}
+
+/** Orders queued requests as they take their turn. */
+export function compareBotQueue(
+  a: Pick<BotRequest, 'createdAt' | 'queueAt'>,
+  b: Pick<BotRequest, 'createdAt' | 'queueAt'>,
+): number {
+  return botQueueKey(a) - botQueueKey(b)
 }
 
 /** The task a request belongs to: its first attempt's id. */

@@ -846,7 +846,8 @@
       "paused": "Bot 暂停了",
       "private": "Bot 是私密的，不接外部入口",
       "grant_gone": "Bot 已经没有这个项目的授权",
-      "start_failed": "会话没能开起来"
+      "start_failed": "会话没能开起来",
+      "queue_full": "Bot 排满了"
     },
     "webhookOpenSession": "打开会话",
     "webhookAtToday": "今天 {{time}}",
@@ -1034,7 +1035,8 @@
     "pausedReturned": "返回了「{{reply}}」",
     "pausedWebhook": "Webhook：{{name}}",
     "pausedDirect": "私聊",
-    "pausedSep": "："
+    "pausedSep": "：",
+    "moveToFront": "提到前面"
   },
   "space": {
     "filesCount_one": "{{count}} 个文件",

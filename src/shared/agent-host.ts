@@ -2068,6 +2068,7 @@ export interface HostContract {
   }
   // Moves work waiting for its computer to another computer, null for this one.
   'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
+  'bots.moveToFront': { params: { requestId: string }; result: BotRequest }
   // Moves a Bot whose work has finished to another home computer.
   'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
   // From the computer a Bot moves away from: takes the Bot in here.
@@ -3746,6 +3747,7 @@ export const HOST_METHODS = [
   'bots.cancelRequest',
   'bots.deliveryAction',
   'bots.moveRequest',
+  'bots.moveToFront',
   'bots.moveHome',
   'bots.moveIn',
   'bots.archiveDone',

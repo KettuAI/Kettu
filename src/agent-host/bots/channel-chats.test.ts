@@ -24,7 +24,7 @@ import {
   quotedDataBlock,
   type ChatTurnOrigin,
 } from './channel-chats'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
 
 const TG = 'p111111111111'
 const TG_KEY = botChannelKey(TG, 'telegram')
@@ -238,7 +238,7 @@ describe('channel chats of a Bot', () => {
   let latestReply: string | null
   let manager: BotManager
 
-  function makeManager(): BotManager {
+  function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
     const bridge: BotSessionBridge = {
       createMainSession: vi.fn(async ({ level, outside }) => {
         const sessionId = `chat-${++seq}`
@@ -295,6 +295,7 @@ describe('channel chats of a Bot', () => {
       log: () => {},
       now: () => now,
       reportDebounceMs: 5,
+      ...over,
     })
   }
 
@@ -569,6 +570,30 @@ describe('channel chats of a Bot', () => {
       .connections!.find((c) => c.botId === botId)!.groups
     expect(groups?.map((g) => g.chatId)).toEqual(['g-1'])
     expect(chat.sessionId).toBeTruthy()
+  })
+
+  it("stops work a group's chat handed out at the time limit, as other outside work", async () => {
+    await manager.dispose()
+    manager = makeManager({ minuteMs: 1 })
+    await manager.load()
+    const { botId, chat } = await joinedGroup()
+    const work = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Check staging',
+      prompt: 'Check staging',
+      source: { kind: 'main', sessionId: chat.sessionId!, hostId: null },
+    })
+    expect(work.status).toBe('running')
+    await vi.waitFor(async () => {
+      const ended = (await manager.workOf(botId)).find((r) => r.id === work.id)
+      expect(ended).toMatchObject({
+        status: 'failed',
+        error: expect.stringContaining('time limit'),
+      })
+    })
   })
 
   it("marks the Bot unread when a chat's turn ends while it is not shown", async () => {

@@ -2124,7 +2124,10 @@
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
       "expiredTitle": "{{bot}}’s work expired",
       "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired.",
-      "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired."
+      "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",
+      "queueFull": "{{name}}’s line is full ({{max}} waiting), so this was not taken. Try again later.",
+      "queueExpiredBody": "“{{title}}” waited in line for 24 hours without its turn, so it expired.",
+      "queueExpiredError": "Waited in line for 24 hours without its turn."
     },
     "channel": {
       "notInstalled": "This channel plugin is not installed or is turned off.",
