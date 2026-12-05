@@ -147,8 +147,8 @@ jobs:
       - run: pnpm build
         env:
           MAIN_VITE_UPDATE_MODE: ${{ matrix.update_mode }}
-          # The renderer type check needs about 2.5 GB, over Node's default heap on the macOS runners.
-          NODE_OPTIONS: --max-old-space-size=4096
+          # The renderer type check needs ~4.4 GB, over Node's default 4 GB V8 heap.
+          NODE_OPTIONS: --max-old-space-size=8192
       # The hosted web client and the one a self-hosted relay serves are the same on every runner,
       # so one of them builds both; the relay downloads its own and checks it against this list.
       - name: Package the web clients
