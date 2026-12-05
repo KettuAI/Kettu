@@ -24897,14 +24897,21 @@ export class SessionManager {
     const users = this.worktreeUsers(worktree.path)
     const preparedUsers: Live[] = []
     const liveUsers: SessionRecord[] = []
+    const closedUsers: SessionRecord[] = []
     for (const user of users) {
       const live = this.live.get(user.id)
-      if (!live) continue
+      if (!live) {
+        if (user.origin !== 'subagent' && user.acpSessionId) closedUsers.push(user)
+        continue
+      }
       if (live.prepared) preparedUsers.push(live)
       else liveUsers.push(user)
     }
     await Promise.all(preparedUsers.map((live) => this.dropPrepared(live)))
     await this.closeAll(liveUsers, true)
+    // 先前已关闭的会话（或此前 closeSession 失败的会话）仍可能在共享后台进程持有工作树目录句柄；
+    // 定向补发 closeSession 释放资源，绝不停止共享后台进程或影响其他项目会话。
+    await this.releaseClosedWorktreeSessions(closedUsers)
     manager.stop(worktree.path)
     this.dropBranchName(worktree.path)
     const result = await manager.remove(record.projectPath, worktree, { branch, expected })
@@ -24930,6 +24937,35 @@ export class SessionManager {
       })
     }
     return this.summary(sessionId)
+  }
+
+  /**
+   * 对工作树下已处于 closed 状态的关联会话定向补发一次 `closeSession`（仅当对应 Agent 的
+   * 共享连接仍在运行且支持 `closeSession` 时），释放可能遗留的目录句柄且不影响其他会话。
+   */
+  private async releaseClosedWorktreeSessions(
+    closedUsers: readonly SessionRecord[],
+  ): Promise<void> {
+    if (closedUsers.length === 0) return
+    const seen = new Set<string>()
+    const tasks: Promise<void>[] = []
+    for (const user of closedUsers) {
+      if (!user.acpSessionId) continue
+      const dedupeKey = `${user.agentId}\0${user.acpSessionId}`
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      const runtime = this.deps.agents.runtime(user.agentId)
+      if (!runtime?.init.capabilities.closeSession) continue
+      tasks.push(
+        runtime.connection.closeSession(user.acpSessionId).catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `worktree closeSession retry failed for ${user.id}: ${(error as Error).message}`,
+          )
+        }),
+      )
+    }
+    if (tasks.length > 0) await Promise.all(tasks)
   }
 
   /**
