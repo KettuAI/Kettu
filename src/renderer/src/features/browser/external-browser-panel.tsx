@@ -40,18 +40,26 @@ export function BrowserEngineSwitcher({
   engine,
   connected,
   browserName,
+  profileName,
   onSwitch,
 }: {
   engine: SessionBrowserEngine
   connected: boolean
   browserName: string | null
+  profileName?: string | null
   onSwitch(next: SessionBrowserEngine): void
 }) {
   const { t } = useTranslation('browser')
+  const extLabel =
+    browserName && profileName
+      ? `${browserName} · ${profileName}`
+      : (browserName ?? t('external.engineExtension'))
   const label =
-    engine === 'autoconnect'
-      ? (browserName ?? t('external.engineChrome'))
-      : t('external.engineBuiltin')
+    engine === 'extension'
+      ? extLabel
+      : engine === 'autoconnect'
+        ? (browserName ?? t('external.engineChrome'))
+        : t('external.engineBuiltin')
 
   return (
     <DropdownMenu>
@@ -65,13 +73,11 @@ export function BrowserEngineSwitcher({
         }
       >
         <PaneIcon icon={Globe02Icon} size={14} />
-        <span className="max-w-32 truncate">{label}</span>
-        {engine === 'autoconnect' && (
-          <span className="k-ext-dot" data-live={connected || undefined} />
-        )}
+        <span className="max-w-36 truncate">{label}</span>
+        {engine !== 'builtin' && <span className="k-ext-dot" data-live={connected || undefined} />}
         <PaneIcon icon={ArrowDown01Icon} size={12} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-52">
+      <DropdownMenuContent align="start" className="min-w-56">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('external.switchLabel')}</DropdownMenuLabel>
           <DropdownMenuItem
@@ -85,11 +91,22 @@ export function BrowserEngineSwitcher({
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() => {
+              if (engine !== 'extension') onSwitch('extension')
+            }}
+          >
+            <PaneIcon icon={LinkSquare02Icon} size={15} />
+            <span className="flex-1 truncate">
+              {engine === 'extension' ? extLabel : t('external.engineExtension')}
+            </span>
+            {engine === 'extension' && <PaneIcon icon={Tick02Icon} size={14} />}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() => {
               if (engine !== 'autoconnect') onSwitch('autoconnect')
             }}
           >
             <PaneIcon icon={LinkSquare02Icon} size={15} />
-            <span className="flex-1">{browserName ?? t('external.engineChrome')}</span>
+            <span className="flex-1">{t('external.engineChrome')}</span>
             {engine === 'autoconnect' && <PaneIcon icon={Tick02Icon} size={14} />}
           </DropdownMenuItem>
         </DropdownMenuGroup>
@@ -127,7 +144,11 @@ export function ExternalBrowserPanel({
   const connectNow = async (): Promise<void> => {
     setConnecting(true)
     try {
-      await window.kettu.browser.externalTest()
+      if (state.engine === 'extension') {
+        await window.kettu.browser.externalRegisterHost()
+      } else {
+        await window.kettu.browser.externalTest()
+      }
       await syncExternal()
     } finally {
       setConnecting(false)
@@ -175,6 +196,7 @@ export function ExternalBrowserPanel({
           engine={state.engine}
           connected={state.connected}
           browserName={state.browserName}
+          profileName={state.profileName}
           onSwitch={onSwitchEngine}
         />
         <div className="flex items-center gap-1">
@@ -236,8 +258,17 @@ export function ExternalBrowserPanel({
             <div className="k-ext-card__head">
               <PaneIcon icon={Alert02Icon} size={17} />
               <div className="min-w-0 flex-1">
-                <div className="k-ext-card__title">{t('external.offlineTitle')}</div>
-                <div className="k-ext-card__sub">{state.error ?? t('external.offlineHint')}</div>
+                <div className="k-ext-card__title">
+                  {state.engine === 'extension'
+                    ? t('external.extensionOfflineTitle')
+                    : t('external.offlineTitle')}
+                </div>
+                <div className="k-ext-card__sub">
+                  {state.error ??
+                    (state.engine === 'extension'
+                      ? t('external.extensionOfflineHint')
+                      : t('external.offlineHint'))}
+                </div>
               </div>
             </div>
             <div className="k-ext-card__acts">
@@ -252,6 +283,8 @@ export function ExternalBrowserPanel({
                     <TurnDots phase="working" />
                     {t('external.connecting')}
                   </>
+                ) : state.engine === 'extension' ? (
+                  t('external.retryExtension')
                 ) : (
                   t('external.testNow')
                 )}

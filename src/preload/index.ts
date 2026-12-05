@@ -437,6 +437,10 @@ const api: KettuApi = {
     externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
     externalFocusTab: (targetId) => invoke('browser:external-focus-tab', targetId),
     externalCloseTab: (id, targetId) => invoke('browser:external-close-tab', id, targetId),
+    externalRegisterHost: () => invoke('browser:external-register-host'),
+    externalSetDefaultInstance: (instanceId) =>
+      invoke('browser:external-set-default-instance', instanceId),
+    externalPingInstance: (instanceId) => invoke('browser:external-ping-instance', instanceId),
     onExternalState: onBrowserExternalState,
   },
   signIns: {
