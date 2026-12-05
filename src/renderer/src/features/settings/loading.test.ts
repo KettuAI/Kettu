@@ -27,6 +27,7 @@ vi.mock('@renderer/lib/host', () => ({
 vi.mock('@renderer/stores/devices', () => ({
   loadDevices: vi.fn(),
   useDevicesStore: () => undefined,
+  useDevicePolling: vi.fn(),
 }))
 
 vi.mock('@renderer/stores/view', () => ({

@@ -1,12 +1,16 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
+import { ThreadDb } from './db'
 import type { ThreadWrite } from './model'
-import type { ThreadWorkerData } from './protocol'
+import type { ThreadReply, ThreadWorkerData } from './protocol'
+import { startThreadService } from './service'
 import { ThreadStore, type ThreadWorker } from './store'
+import { detachableBuffer, prepareTransferable, TRANSFER_THRESHOLD_BYTES } from './transfer'
 
 const dirs: string[] = []
 const stores: ThreadStore[] = []
@@ -326,4 +330,234 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
   expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
   expect(elapsedMs).toBeLessThan(320)
+})
+
+describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
+  it('detachableBuffer 与 prepareTransferable 避开小于 16KB 及共享底层缓冲（含 Node Buffer 切片）', () => {
+    const small = new Uint8Array(TRANSFER_THRESHOLD_BYTES - 1)
+    expect(detachableBuffer(small)).toBeNull()
+    expect(prepareTransferable(small)).toEqual({ view: small, transfer: null })
+
+    const exactOwned = new Uint8Array(TRANSFER_THRESHOLD_BYTES)
+    exactOwned[0] = 0xab
+    expect(detachableBuffer(exactOwned)).toBe(exactOwned.buffer)
+    const direct = prepareTransferable(exactOwned)
+    expect(direct.view).toBe(exactOwned)
+    expect(direct.transfer).toBe(exactOwned.buffer)
+
+    // 模拟从大池切片出的 Node Buffer 视图（byteOffset > 0）：不得直接 detach 外部缓冲，而是安全复制。
+    const pool = new ArrayBuffer(TRANSFER_THRESHOLD_BYTES + 256)
+    const slicedBuffer = Buffer.from(pool, 64, TRANSFER_THRESHOLD_BYTES)
+    slicedBuffer[0] = 0x5c
+    expect(detachableBuffer(slicedBuffer)).toBeNull()
+    const copied = prepareTransferable(slicedBuffer)
+    expect(copied.transfer).not.toBeNull()
+    expect(copied.transfer).not.toBe(pool)
+    expect(copied.view[0]).toBe(0x5c)
+    expect(copied.view.byteOffset).toBe(0)
+    expect(copied.view.byteLength).toBe(TRANSFER_THRESHOLD_BYTES)
+
+    // SharedArrayBuffer 不可直接 transfer，需安全复制为普通 ArrayBuffer。
+    const sab = new SharedArrayBuffer(TRANSFER_THRESHOLD_BYTES)
+    const sabView = new Uint8Array(sab)
+    sabView[1] = 0x77
+    expect(detachableBuffer(sabView)).toBeNull()
+    const fromSab = prepareTransferable(sabView)
+    expect(fromSab.transfer).toBeInstanceOf(ArrayBuffer)
+    expect(fromSab.view[1]).toBe(0x77)
+  })
+
+  it('op: blob（>=16KB）与大线程 op: load 均走 Transferable 零拷贝且结果与 ThreadDb.load 100% 一致', async () => {
+    const file = tempFile()
+    const observedTransfers: { op: string; encoding?: string; count: number }[] = []
+
+    const createObservedWorker = (data: ThreadWorkerData): ThreadWorker => {
+      let onMessage: ((reply: ThreadReply) => void) | null = null
+      let onExit: ((error: Error | null) => void) | null = null
+      let handle: ReturnType<typeof startThreadService> | null = null
+      let stopped = false
+      const pendingOps = new Map<number, string>()
+      setImmediate(() => {
+        if (stopped) return
+        handle = startThreadService(data, (reply, transfer) => {
+          if (reply.type === 'result') {
+            const op = pendingOps.get(reply.id) ?? ''
+            pendingOps.delete(reply.id)
+            observedTransfers.push({
+              op,
+              encoding: reply.encoding,
+              count: transfer?.length ?? 0,
+            })
+          }
+          const cloned = structuredClone(
+            reply,
+            transfer?.length ? { transfer: [...transfer] } : undefined,
+          )
+          setImmediate(() => {
+            if (!stopped) onMessage?.(cloned)
+          })
+        })
+      })
+      return {
+        postMessage: (request) => {
+          pendingOps.set(request.id, request.op)
+          const copy = structuredClone(request)
+          setImmediate(() => {
+            if (!stopped) handle?.(copy)
+          })
+        },
+        onMessage: (listener) => {
+          onMessage = listener
+        },
+        onExit: (listener) => {
+          onExit = listener
+        },
+        terminate: async () => {
+          if (stopped) return
+          stopped = true
+          handle?.({ id: 0, op: 'close' })
+          onExit?.(null)
+        },
+      }
+    }
+
+    const store = new ThreadStore({ file, createWorker: createObservedWorker, log: () => {} })
+    stores.push(store)
+    await store.ready
+
+    // 1) 写入大小两个 blob，验证 blob 读回时仅 >=16KB 触发 Transferable，且 write 不会 detach 调用方持有的 blob。
+    const largeHash = 'a'.repeat(64)
+    const smallHash = 'b'.repeat(64)
+    const missingHash = 'c'.repeat(64)
+    const largeBlobBytes = new Uint8Array(24 * 1024)
+    largeBlobBytes.fill(0x3a)
+    const smallBlobBytes = new Uint8Array(128)
+    smallBlobBytes.fill(0x1f)
+
+    // 构造超过 16KB 的大线程：包含普通长文本、legacy bot context、图片 blob 引用、音频内联及缺失 blob 引用。
+    const largeAudioBytes = Buffer.alloc(36 * 1024, 0x42)
+    const largeAudioBase64 = largeAudioBytes.toString('base64')
+    const legacyPreamble = [
+      '<kettu-bot-context>',
+      'You are Kettu Bot "Dev".',
+      '</kettu-bot-context>',
+      'Actual user question',
+    ].join('\n')
+
+    const entries: ThreadWrite['entries'] = [
+      {
+        pos: 0,
+        entry: {
+          kind: 'user',
+          id: 'u-legacy',
+          content: [{ type: 'text', text: legacyPreamble }],
+        },
+      },
+      {
+        pos: 1,
+        entry: {
+          kind: 'user',
+          id: 'u-media',
+          content: [
+            { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: largeHash } },
+            { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: missingHash } },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'audio',
+                mimeType: 'audio/mp3',
+                data: largeAudioBase64,
+                size: largeAudioBytes.byteLength,
+                name: null,
+              },
+            },
+          ],
+        },
+      },
+    ]
+    const pad = 'x'.repeat(1_200)
+    for (let i = 0; i < 20; i++) {
+      entries.push({
+        pos: i + 2,
+        entry: {
+          kind: 'agent',
+          id: `a-${i}`,
+          markdown: `reply-${i}-${pad}`,
+          attachments: [],
+          streaming: false,
+        },
+      })
+    }
+
+    const writeChange: ThreadWrite = {
+      head: { agentId: 'fake-agent', acpSessionId: 'acp-big' },
+      entries,
+      setAside: [{ pos: 99, entry: user('aside-1') }],
+      blobs: [
+        { hash: largeHash, mime: 'image/png', data: largeBlobBytes },
+        { hash: smallHash, mime: 'image/png', data: smallBlobBytes },
+      ],
+    }
+
+    await store.write('big-session', writeChange)
+    // 确认 write() 后调用方持有的 blobs 缓冲未被 detach，失败重试仍可安全读取。
+    expect(largeBlobBytes.byteLength).toBe(24 * 1024)
+    expect(largeBlobBytes[0]).toBe(0x3a)
+
+    const gotLarge = await store.blob('big-session', largeHash)
+    expect(gotLarge?.data.byteLength).toBe(24 * 1024)
+    expect(gotLarge?.data[0]).toBe(0x3a)
+    expect(observedTransfers.findLast((item) => item.op === 'blob')?.count).toBe(1)
+
+    const gotSmall = await store.blob('big-session', smallHash)
+    expect(gotSmall?.data.byteLength).toBe(128)
+    expect(observedTransfers.findLast((item) => item.op === 'blob')?.count).toBe(0)
+
+    const loaded = await store.load('big-session')
+    const lastLoad = observedTransfers.findLast((item) => item.op === 'load')
+    expect(lastLoad).toEqual({ op: 'load', encoding: 'thread-load', count: 1 })
+
+    // 与直接 ThreadDb.load() 的结果逐字段深度比对，确保 100% 等价。
+    const directDb = ThreadDb.open(file, () => {})
+    try {
+      const expected = directDb.load('big-session')
+      expect(loaded).toEqual(expected)
+      // 同时显式断言 legacy 剥离、缺失图片降级与音频还原均已生效。
+      expect(loaded?.entries[0]?.entry).toEqual({
+        kind: 'user',
+        id: 'u-legacy',
+        content: [{ type: 'text', text: 'Actual user question' }],
+      })
+      expect(loaded?.entries[1]?.entry).toMatchObject({
+        kind: 'user',
+        content: [
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: largeHash } },
+          { type: 'ref', ref: { kind: 'unsupported', label: 'image/png' } },
+          {
+            type: 'ref',
+            ref: {
+              kind: 'audio',
+              mimeType: 'audio/mp3',
+              data: largeAudioBase64,
+              size: largeAudioBytes.byteLength,
+              name: null,
+            },
+          },
+        ],
+      })
+    } finally {
+      directDb.close()
+    }
+
+    // 破坏大线程中的一条 JSON，确认 raw UTF-8 路径同样返回 null（与旧逻辑一致）。
+    const rawSql = new DatabaseSync(file)
+    try {
+      rawSql
+        .prepare("UPDATE entries SET json = '{broken-json' WHERE session_id = ? AND pos = 5")
+        .run('big-session')
+    } finally {
+      rawSql.close()
+    }
+    expect(await store.load('big-session')).toBeNull()
+  })
 })

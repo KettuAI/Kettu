@@ -8,7 +8,7 @@ import type { HostMessage } from '../i18n'
 import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
-import type { ImageMode, ThreadWrite } from './model'
+import type { ImageMode, PositionedEntry, StoredSession, ThreadHead, ThreadWrite } from './model'
 import type { StoredOrigin } from './origins'
 
 /**
@@ -79,12 +79,22 @@ export type ThreadRequest =
   | { id: number; op: 'autofix'; call: AutoFixCall }
   | { id: number; op: 'close' }
 
+/** 大线程 `load` 响应的原始 UTF-8 JSON 传输载荷，经 Transferable 零拷贝回传后在宿主侧单次解析。 */
+export interface EncodedThreadLoad {
+  sessionId: string
+  head: ThreadHead
+  session: StoredSession
+  entriesJson: Uint8Array
+  entryCount: number
+  setAside: PositionedEntry[]
+}
+
 export type ThreadReply =
   | { type: 'ready'; status: ThreadDbStatus }
   // The database was damaged and replaced by an empty one, which a reader must open again.
   | { type: 'recovered' }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
-  | { type: 'result'; id: number; value: unknown }
+  | { type: 'result'; id: number; value: unknown; encoding?: 'thread-load' }
   | {
       type: 'error'
       id: number

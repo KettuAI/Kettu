@@ -13,6 +13,7 @@ import {
   agyTranscriptFile,
   parseAgyPlannerStep,
   readAgyDbStepSupplement,
+  readAgyGenPlaceholderMap,
   readLatestAgyStep,
   type AgyStepUsage,
 } from './agy-metrics'
@@ -735,5 +736,64 @@ describe('readAgyDbStepSupplement and agyStepReader DB matching', () => {
     )
     const step = await agyStepReader(home)(sessionId)
     expect(step?.model).toBeNull()
+  })
+
+  it('readAgyGenPlaceholderMap 按 dbFile 增量缓存 gen_metadata，并在表截断重建时回退全量', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'agy-gen-cache-'))
+    tempDirs.push(dir)
+    const dbFile = path.join(dir, 'placeholder-cache.db')
+    const db = new DatabaseSync(dbFile)
+    try {
+      db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);')
+      const gen0Chat = Buffer.concat([
+        fV(3, 1991),
+        fS(19, 'gemini-5-alpha'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M991')])),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, fB(1, gen0Chat))
+
+      // 首次扫描构建缓存。
+      const map1 = readAgyGenPlaceholderMap(db, dbFile, 'sig-1')
+      expect(map1.get('MODEL_PLACEHOLDER_M991')).toBe('gemini-5-alpha')
+
+      // 相同 statSig 直接命中缓存，不再执行任何 SQL 查询。
+      const prepareSpy = vi.spyOn(db, 'prepare')
+      const mapHit = readAgyGenPlaceholderMap(db, dbFile, 'sig-1')
+      expect(mapHit.get('MODEL_PLACEHOLDER_M991')).toBe('gemini-5-alpha')
+      expect(prepareSpy).not.toHaveBeenCalled()
+
+      // 追加新行并变更 statSig：仅执行 COUNT/MAX + WHERE idx > ? 增量查询。
+      const gen1Chat = Buffer.concat([
+        fV(3, 1992),
+        fS(19, 'gemini-5-beta'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M992')])),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, fB(1, gen1Chat))
+      prepareSpy.mockClear()
+
+      const map2 = readAgyGenPlaceholderMap(db, dbFile, 'sig-2')
+      expect(map2.get('MODEL_PLACEHOLDER_M991')).toBe('gemini-5-alpha')
+      expect(map2.get('MODEL_PLACEHOLDER_M992')).toBe('gemini-5-beta')
+      const sqls = prepareSpy.mock.calls.map((call) => String(call[0]))
+      expect(sqls.some((sql) => sql.includes('WHERE idx > ?'))).toBe(true)
+
+      // 模拟表截断重建（idx 重置回 0 并替换映射）：应自动回退全量扫描清除旧映射。
+      db.exec('DELETE FROM gen_metadata;')
+      const genResetChat = Buffer.concat([
+        fV(3, 1991),
+        fS(19, 'gemini-5-gamma'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M991')])),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, fB(1, genResetChat))
+      prepareSpy.mockClear()
+
+      const map3 = readAgyGenPlaceholderMap(db, dbFile, 'sig-3')
+      expect(map3.get('MODEL_PLACEHOLDER_M991')).toBe('gemini-5-gamma')
+      expect(map3.has('MODEL_PLACEHOLDER_M992')).toBe(false)
+      prepareSpy.mockRestore()
+    } finally {
+      db.close()
+    }
   })
 })

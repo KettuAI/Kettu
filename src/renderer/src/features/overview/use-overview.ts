@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
-import { overviewTree, useSessionsStore } from '@renderer/stores/sessions'
+import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { countByState, overviewRows, type OverviewRow, type OverviewState } from './model'
 
@@ -23,7 +23,7 @@ export function useOverviewRows(): OverviewRow[] {
   const byId = useSessionsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
   return useMemo(
-    () => overviewRows(tasks, overviewTree(byId), escalatedWorkSet(requestsById)),
+    () => overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById)),
     [tasks, byId, requestsById],
   )
 }
@@ -32,12 +32,12 @@ let counted: { tasks: object; byId: object; requestsById: object; count: number 
 
 function overviewCount(
   tasks: Parameters<typeof overviewRows>[0],
-  byId: Parameters<typeof overviewTree>[0],
+  byId: Parameters<typeof activeOverviewTree>[0],
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
 ): number {
   if (counted?.tasks !== tasks || counted.byId !== byId || counted.requestsById !== requestsById) {
     const counts = countByState(
-      overviewRows(tasks, overviewTree(byId), escalatedWorkSet(requestsById)),
+      overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById)),
     )
     counted = { tasks, byId, requestsById, count: counts.ready + counts.you }
   }

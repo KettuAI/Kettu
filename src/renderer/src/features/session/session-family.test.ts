@@ -125,6 +125,8 @@ vi.mock('@renderer/stores/sessions', () => ({
   sessionTitle: (summary: Pick<SessionSummary, 'title' | 'id'>) => summary.title ?? summary.id,
   sessionArchived: (byId: Record<string, SessionSummary>, id: string) =>
     Boolean(byId[id]?.archivedAt),
+  childSummaries: (byId: Record<string, SessionSummary>, parentId: string) =>
+    Object.values(byId).filter((s) => s.parentId === parentId),
 }))
 
 vi.mock('@renderer/stores/threads', () => ({

@@ -369,6 +369,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},
+      setPageVisibility: () => {},
       closeWindow: () => {},
       onCommand: (listener) => {
         commands.add(listener)

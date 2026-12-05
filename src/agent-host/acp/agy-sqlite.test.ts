@@ -3,7 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { isSqliteReadyForRead, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
+import {
+  BACKGROUND_AGY_SQLITE_OPTIONS,
+  DEFAULT_AGY_SQLITE_BUSY_TIMEOUT_MS,
+  isSqliteReadyForRead,
+  statSqliteWithWal,
+  withAgySqliteReadOnly,
+} from './agy-sqlite'
 
 const dirs: string[] = []
 
@@ -78,5 +84,49 @@ describe('agy-sqlite read-only guard', () => {
     const statWithWal = await statSqliteWithWal(file)
     expect(statWithWal).not.toBeNull()
     expect(statWithWal!.size).toBe(statWithoutWal!.size + 128)
+  })
+
+  it('按调用场景分级设置 busy_timeout 与 retries（默认热路径 50ms/0次重试，后台可自定义）', async () => {
+    const dir = await makeDir()
+    const file = path.join(dir, 'timeout.db')
+    const db = new DatabaseSync(file)
+    try {
+      db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);')
+    } finally {
+      db.close()
+    }
+
+    // 默认热路径：PRAGMA busy_timeout 应为 50ms，且遇到 SQLITE_BUSY 不额外重试。
+    const defaultTimeout = await withAgySqliteReadOnly(file, (conn) => {
+      const row = conn.prepare('PRAGMA busy_timeout').get() as { timeout?: number } | undefined
+      return row?.timeout ?? null
+    })
+    expect(defaultTimeout).toBe(DEFAULT_AGY_SQLITE_BUSY_TIMEOUT_MS)
+
+    let defaultAttempts = 0
+    await expect(
+      withAgySqliteReadOnly(file, () => {
+        defaultAttempts += 1
+        throw Object.assign(new Error('database is locked'), { errcode: 5 })
+      }),
+    ).rejects.toThrow('database is locked')
+    expect(defaultAttempts).toBe(1)
+
+    // 后台扫描配置：busy_timeout 为 150ms，遇 SQLITE_BUSY 自动重试 1 次并在第 2 次成功。
+    let bgAttempts = 0
+    const bgTimeout = await withAgySqliteReadOnly(
+      file,
+      (conn) => {
+        bgAttempts += 1
+        if (bgAttempts === 1) {
+          throw Object.assign(new Error('SQLITE_BUSY'), { errcode: 5 })
+        }
+        const row = conn.prepare('PRAGMA busy_timeout').get() as { timeout?: number } | undefined
+        return row?.timeout ?? null
+      },
+      BACKGROUND_AGY_SQLITE_OPTIONS,
+    )
+    expect(bgAttempts).toBe(2)
+    expect(bgTimeout).toBe(150)
   })
 })

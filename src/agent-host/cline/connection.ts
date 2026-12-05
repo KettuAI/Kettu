@@ -588,9 +588,10 @@ export class ClineConnection implements AgentConnection {
     }
   }
 
-  unregister(sessionId: string, target?: SessionTarget): void {
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
+    if (options?.unload) return
     this.unregistered.add(sessionId)
   }
 

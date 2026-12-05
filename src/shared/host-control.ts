@@ -290,6 +290,7 @@ export type MainToHost =
   | { type: 'host-bridge-result'; callId: number; answer: HostBridgeAnswer }
   // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
   | { type: 'host:bridge-event'; event: HostBridgeEvent }
+  | { type: 'host:window-pace'; windowId: number; paceMs: number }
   | { type: 'host:shutdown' }
 
 /**
@@ -809,6 +810,8 @@ export type MainToRemoteHost =
       reverseHosts?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
+      /** 启用桌面窗口直连事件 MessagePort（高频事件直接从 remote-host 发往窗口，不再经主进程中转）。 */
+      directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
     }
@@ -976,6 +979,10 @@ export type MainToRemoteHost =
   | { type: 'remote-host:presence'; present: boolean }
   // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
   | { type: 'remote-host:client-pace'; ms: number }
+  // 将一个桌面窗口的直连事件 MessagePort 移交给 remote-host，高频事件直发窗口。
+  | { type: 'remote-host:connect-window'; windowId: number }
+  // 按桌面窗口独立设置远端补丁节拍（0ms 立即冲刷积压补丁）。
+  | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
   | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
   // Tells every device why, then stops.

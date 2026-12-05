@@ -499,6 +499,7 @@ import {
   type PendingCarry,
   type ReturnedFile,
   type RunningSessionSnapshot,
+  type JsonFileSaveOptions,
   type RunningSessionsFile,
   type SessionRecord,
   type SessionRole,
@@ -574,6 +575,8 @@ import {
 import {
   changesStored,
   imageBlobs,
+  INLINE_MEDIA_LIMIT,
+  mapRefs,
   opensTurn,
   pageStart,
   settled,
@@ -930,8 +933,11 @@ export interface SessionManagerDeps {
     record(rows: UsageRow[]): void
     /** Reads what is new in these agents' logs, when Usage on this computer is on. */
     syncAgents(agentIds: AgentId[]): Promise<void>
-    /** Reads Kettu-recorded per-turn usage breakdowns for legacy threads lacking `turn_end.usage`. */
-    sessionTurnUsage?(sessionId: string): Promise<Record<string, TurnUsage>>
+    /** 读取传统线程缺失的每回合用量明细；传入 `turnEntryIds` 时可按主键精准点查。 */
+    sessionTurnUsage?(
+      sessionId: string,
+      turnEntryIds?: readonly string[],
+    ): Promise<Record<string, TurnUsage>>
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
@@ -2106,6 +2112,12 @@ function sessionPullRequests(
 
 export class SessionManager {
   private readonly records = new Map<string, SessionRecord>()
+  /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
+  private readonly serializedRecords = new Map<string, string>()
+  /** 自上次落盘序列化以来发生变更的会话 ID。 */
+  private readonly dirtySerializedIds = new Set<string>()
+  /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
+  private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
   // Reports each session got since the user last wrote there; PAUSED once its notice is shown, so
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
@@ -2231,6 +2243,11 @@ export class SessionManager {
   private readonly reviving = new Map<string, Promise<Live>>()
   /** 正在按需从磁盘恢复到活跃内存的单个历史子代理，按会话 ID 去重。 */
   private readonly preparingSubagents = new Map<string, Promise<void>>()
+  /** 子代理异步从 SQLite 恢复期间到达的父会话 subagent 变更，水合完成后按到达顺序重放。 */
+  private readonly pendingSubagentEffects = new Map<
+    string,
+    Array<{ parent: Live; effect: Extract<MapperEffect, { kind: 'subagent' }> }>
+  >()
   /** 正在通过独立临时 agy 进程单条回放的未缓存历史子代理，按会话 ID 去重。 */
   private readonly loadingSubagents = new Map<string, Promise<SessionSnapshot | null>>()
   /** Idle sessions being let go, by id. */
@@ -2337,6 +2354,7 @@ export class SessionManager {
     }
     watchFile(deps.file)
     watchFile(deps.returned)
+    deps.file.setSerializeRaw?.((data) => this.serializeSessionsFile(data))
   }
 
   async load(): Promise<void> {
@@ -2998,6 +3016,7 @@ export class SessionManager {
   /** Sends the summary to every port if it changed, after the session's pending patches. */
   private touch(sessionId: string): void {
     if (!this.has(sessionId)) return
+    if (this.records.has(sessionId)) this.dirtySerializedIds.add(sessionId)
     const summary = this.summary(sessionId)
     const live = this.live.get(sessionId)
     if (live) live.stillShown = JSON.stringify(summary.stillRunning ?? null)
@@ -6948,7 +6967,7 @@ export class SessionManager {
     } else {
       this.touch(record.id)
     }
-    this.saveIndex()
+    this.saveIndex(record.id)
     return true
   }
 
@@ -7590,16 +7609,20 @@ export class SessionManager {
       return
     }
     const replace = live.rewrite
-    const entries: PositionedEntry[] = []
+    const rawEntries: PositionedEntry[] = []
     for (const id of replace ? live.thread.order : live.dirty) {
       const entry = live.thread.byId[id]
       const pos = live.positions.get(id)
-      if (entry && pos !== undefined) entries.push({ pos, entry })
+      if (entry && pos !== undefined) rawEntries.push({ pos, entry })
     }
     const blobs = [...live.blobs.values()]
+    // 提前抽取大图片字节并计算 sha256，既避免跨线程拷贝 MB 级 base64，也便于写盘成功后降级内存引用。
+    const prepared = prepareEntryImagesForWrite(rawEntries, blobs)
+    const setAsidePrepared =
+      replace || live.setAsideDirty ? prepareEntryImagesForWrite(live.setAside ?? [], blobs) : null
     const change: ThreadWrite = {
       head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
-      entries,
+      entries: prepared.entries,
       ...(replace ||
       live.sessionDirty ||
       (final &&
@@ -7610,7 +7633,7 @@ export class SessionManager {
       ...(replace ? { replace: true } : {}),
       ...(blobs.length > 0 ? { blobs } : {}),
       ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
-      ...(replace || live.setAsideDirty ? { setAside: live.setAside ?? [] } : {}),
+      ...(setAsidePrepared ? { setAside: setAsidePrepared.entries } : {}),
     }
     live.dirty = new Set()
     live.sessionDirty = false
@@ -7624,6 +7647,15 @@ export class SessionManager {
         live.writeFailures = 0
         live.retryAt = 0
         this.noteDiskWriteSucceeded(`threads:${live.id}`, live.id)
+        // 仅在 SQLite 落盘成功后，把内存中对应的 base64 大图片替换为 blob 引用释放堆内存（不发 patch、不标脏）。
+        if (this.live.get(live.id) === live) {
+          if (prepared.downgrades.size > 0) {
+            downgradeLiveEntryImages(live.thread.byId, prepared.downgrades)
+          }
+          if (setAsidePrepared && setAsidePrepared.downgrades.size > 0 && live.setAside) {
+            downgradeSetAsideImages(live.setAside, setAsidePrepared.downgrades)
+          }
+        }
         return true
       },
       (error: unknown) => {
@@ -7846,11 +7878,14 @@ export class SessionManager {
   ): Promise<ThreadEntry[]> {
     const reader = this.deps.usage?.sessionTurnUsage
     if (!reader) return entries
-    const hasLegacy = entries.some(
-      (entry) => entry.kind === 'turn_end' && entry.usage === undefined,
+    const missingIds: string[] = []
+    for (const entry of entries) {
+      if (entry.kind === 'turn_end' && entry.usage === undefined) missingIds.push(entry.id)
+    }
+    if (missingIds.length === 0) return entries
+    const byTurn = await reader(sessionId, missingIds).catch(
+      () => ({}) as Record<string, TurnUsage>,
     )
-    if (!hasLegacy) return entries
-    const byTurn = await reader(sessionId).catch(() => ({}) as Record<string, TurnUsage>)
     if (Object.keys(byTurn).length === 0) return entries
     let changed = false
     const next = entries.map((entry) => {
@@ -7869,11 +7904,16 @@ export class SessionManager {
   ): Promise<StoredThread> {
     const reader = this.deps.usage?.sessionTurnUsage
     if (!reader) return thread
-    const hasLegacy = thread.entries.some(
-      (item) => item.entry.kind === 'turn_end' && item.entry.usage === undefined,
+    const missingIds: string[] = []
+    for (const item of thread.entries) {
+      if (item.entry.kind === 'turn_end' && item.entry.usage === undefined) {
+        missingIds.push(item.entry.id)
+      }
+    }
+    if (missingIds.length === 0) return thread
+    const byTurn = await reader(sessionId, missingIds).catch(
+      () => ({}) as Record<string, TurnUsage>,
     )
-    if (!hasLegacy) return thread
-    const byTurn = await reader(sessionId).catch(() => ({}) as Record<string, TurnUsage>)
     if (Object.keys(byTurn).length === 0) return thread
     let changed = false
     const entries = thread.entries.map((item) => {
@@ -9129,7 +9169,7 @@ export class SessionManager {
     }
   }
 
-  private dropLive(live: Live): void {
+  private dropLive(live: Live, options?: { unload?: boolean }): void {
     this.dirtyBotContextSessions.delete(live.id)
     this.stopSuggesting(live.id)
     // A card still waiting goes unanswered; the session's next start asks again.
@@ -9149,7 +9189,7 @@ export class SessionManager {
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
-    live.connection?.unregister(live.record.acpSessionId, live.target)
+    live.connection?.unregister(live.record.acpSessionId, live.target, options)
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
@@ -9158,15 +9198,59 @@ export class SessionManager {
     this.deps.agents.sessionsChanged(live.record.agentId)
   }
 
-  private saveIndex(): void {
+  /** 局部增量序列化 `sessions.json`，仅对脏记录执行 `JSON.stringify`，输出与全量序列化逐字节等价。 */
+  private serializeSessionsFile(data: SessionsFile): string {
+    if (this.dirtyAllSerialized) {
+      this.serializedRecords.clear()
+      this.dirtySerializedIds.clear()
+      this.dirtyAllSerialized = false
+    }
+    const parts: string[] = new Array(data.sessions.length)
+    for (let i = 0; i < data.sessions.length; i++) {
+      const record = data.sessions[i]!
+      let json = this.dirtySerializedIds.has(record.id)
+        ? undefined
+        : this.serializedRecords.get(record.id)
+      if (json === undefined) {
+        json = JSON.stringify(record)
+        this.serializedRecords.set(record.id, json)
+        this.dirtySerializedIds.delete(record.id)
+      }
+      parts[i] = json
+    }
+    if (this.serializedRecords.size > data.sessions.length) {
+      const active = new Set<string>()
+      for (const record of data.sessions) active.add(record.id)
+      for (const id of this.serializedRecords.keys()) {
+        if (!active.has(id)) this.serializedRecords.delete(id)
+      }
+    }
+    const tail =
+      data.emptySessionsRemovedAt === undefined
+        ? ''
+        : `,"emptySessionsRemovedAt":${JSON.stringify(data.emptySessionsRemovedAt)}`
+    return `{"version":${data.version},"sessions":[${parts.join(',')}]${tail}}`
+  }
+
+  private saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void {
+    if (dirtyIds === undefined) {
+      this.dirtyAllSerialized = true
+    } else if (typeof dirtyIds === 'string') {
+      this.dirtySerializedIds.add(dirtyIds)
+    } else {
+      for (const id of dirtyIds) this.dirtySerializedIds.add(id)
+    }
     // JsonFile serializes when it writes, so the latest records go out without copies here.
-    this.deps.file.save({
-      version: 1,
-      sessions: [...this.records.values()],
-      ...(this.emptySessionsRemovedAt === null
-        ? {}
-        : { emptySessionsRemovedAt: this.emptySessionsRemovedAt }),
-    })
+    this.deps.file.save(
+      {
+        version: 1,
+        sessions: [...this.records.values()],
+        ...(this.emptySessionsRemovedAt === null
+          ? {}
+          : { emptySessionsRemovedAt: this.emptySessionsRemovedAt }),
+      },
+      options,
+    )
   }
 
   private persist(live: Live): void {
@@ -9194,7 +9278,7 @@ export class SessionManager {
       live.record.config = agentValues(session.config)
     }
     this.records.set(live.id, live.record)
-    this.saveIndex()
+    this.saveIndex(live.id)
   }
 
   private save(live: Live): void {
@@ -9621,7 +9705,34 @@ export class SessionManager {
         ...(parent.record.configDir ? { configDir: parent.record.configDir } : {}),
       }
     }
+    // 正在异步水合历史子代理时，所有新到达的变更按序入队，避免乱序或覆盖磁盘历史。
+    if (this.preparingSubagents.has(record.id)) {
+      let queued = this.pendingSubagentEffects.get(record.id)
+      if (!queued) {
+        queued = []
+        this.pendingSubagentEffects.set(record.id, queued)
+      }
+      queued.push({ parent, effect })
+      return
+    }
     let child = this.live.get(record.id)
+    // 已落盘但从活跃内存卸载的历史子代理被非回放事件重新唤醒时，先从 SQLite 恢复再重放变更。
+    if (
+      !child &&
+      !parent.replaying &&
+      this.deps.threads &&
+      this.records.has(record.id) &&
+      record.origin === 'subagent'
+    ) {
+      let queued = this.pendingSubagentEffects.get(record.id)
+      if (!queued) {
+        queued = []
+        this.pendingSubagentEffects.set(record.id, queued)
+      }
+      queued.push({ parent, effect })
+      void this.prepareSubagentLive(parent, record.acpSessionId)
+      return
+    }
     if (!child) {
       child = this.makeLive(record, false, 'ready')
       child.replaying = parent.replaying
@@ -9742,16 +9853,18 @@ export class SessionManager {
           this.deps.events.subagentEnded?.(child.id)
         }
         if (!child.replaying && !this.inFront(child.id)) child.unread = true
-        if (!child.replaying && harnessOf(child.record.agentId) === 'antigravity') {
-          // 仅统计在当前 agy 进程周期内实际运行过并刚结束的子代理，避免静态历史登记误触发热回收。
-          if (startedAt !== null && child.record.acpSessionId) {
-            const root = this.rootOf(child)
-            if (root && root !== child) {
-              root.agyCompletedSubagentIds.add(child.record.acpSessionId)
-              this.refreshRelease(root)
+        if (!child.replaying) {
+          if (harnessOf(child.record.agentId) === 'antigravity') {
+            // 仅统计在当前 agy 进程周期内实际运行过并刚结束的子代理，避免静态历史登记误触发热回收。
+            if (startedAt !== null && child.record.acpSessionId) {
+              const root = this.rootOf(child)
+              if (root && root !== child) {
+                root.agyCompletedSubagentIds.add(child.record.acpSessionId)
+                this.refreshRelease(root)
+              }
             }
           }
-          // 推迟到当前 applySubagent 完成 update/persist 后触发落盘与按需卸载。
+          // 全 harness 统一在 applySubagent 完成 update/persist 后触发落盘与按需卸载。
           queueMicrotask(() => {
             if (this.live.get(child.id) !== child) return
             this.checkpoint(child, { final: true })
@@ -9775,8 +9888,8 @@ export class SessionManager {
   }
 
   /**
-   * 当历史已卸载的 agy 子代理被父会话重新唤醒前，仅把这单个子代理从本地 threads SQLite
-   * 恢复到活跃内存并重新绑定连接，保证既有历史条目与位置指针连续不丢失。
+   * 当历史已卸载的子代理被父会话重新唤醒前，仅把这单个子代理从本地 threads SQLite
+   * 恢复到活跃内存并重新绑定连接，保证既有历史条目与位置指针连续不丢失，并按序重放排队变更。
    */
   private async prepareSubagentLive(parent: Live, acpSessionId: string): Promise<void> {
     if (!acpSessionId) return
@@ -9797,35 +9910,61 @@ export class SessionManager {
     if (!pending) {
       pending = (async () => {
         const stored = await this.readThread(record)
-        if (this.live.has(record.id) || !this.records.has(record.id)) return
-        const child = this.makeLive(record, true, 'ready')
-        child.unread = false
-        if (stored) this.fill(child, stored)
-        if (parent.connection) this.attach(child, parent.connection)
-      })().finally(() => this.preparingSubagents.delete(record.id))
+        if (!this.records.has(record.id)) {
+          this.pendingSubagentEffects.delete(record.id)
+          return
+        }
+        if (!this.live.has(record.id)) {
+          const child = this.makeLive(record, true, 'ready')
+          child.unread = false
+          if (stored) this.fill(child, stored)
+          if (parent.connection) this.attach(child, parent.connection)
+        }
+      })().finally(() => {
+        this.preparingSubagents.delete(record.id)
+        this.drainPendingSubagentEffects(record.id)
+      })
       this.preparingSubagents.set(record.id, pending)
     }
     await pending
   }
 
-  /** 判断一个已结束的 agy 子代理当前是否满足安全卸载出宿主活跃内存的条件。 */
+  private drainPendingSubagentEffects(sessionId: string): void {
+    const queued = this.pendingSubagentEffects.get(sessionId)
+    if (!queued || queued.length === 0) return
+    this.pendingSubagentEffects.delete(sessionId)
+    for (const item of queued) {
+      if (this.live.get(item.parent.id) !== item.parent) continue
+      if (!this.records.has(sessionId)) break
+      this.applySubagent(item.parent, item.effect)
+    }
+  }
+
+  /** 判断一个已结束的子代理（全 harness 通用）当前是否满足安全卸载出宿主活跃内存的条件。 */
   private canUnloadSubagent(child: Live): boolean {
     if (!this.deps.threads || this.stopped) return false
     if (this.live.get(child.id) !== child) return false
-    if (child.record.origin !== 'subagent' || harnessOf(child.record.agentId) !== 'antigravity') {
-      return false
-    }
+    if (child.record.origin !== 'subagent') return false
     if (!child.saved || child.closing || child.replaying || child.partial) return false
     if (child.childRunning || child.permissions.size > 0) return false
     const { status } = child.thread.session
     if (status === 'running' || status === 'starting' || status === 'awaiting_permission') {
       return false
     }
+    // Claude Code 在父会话 turn 结束时才会通过 resized() 补发子代理的上下文窗口大小，避免提前卸载丢掉窗口信息。
+    if (
+      harnessOf(child.record.agentId) === 'claude-code' &&
+      child.thread.session.usage?.size === 0 &&
+      child.record.parentId
+    ) {
+      const parent = this.live.get(child.record.parentId)
+      if (parent?.turn) return false
+    }
     if (this.inFront(child.id) || this.watchers.has(child.id)) return false
     return true
   }
 
-  /** 为已结束且无人观看的 agy 子代理排期执行落盘卸载，避免常驻宿主内存。 */
+  /** 为已结束且无人观看的子代理排期执行落盘卸载，避免常驻宿主内存。 */
   private scheduleSubagentUnload(child: Live, delayMs = this.timings.unloadSubagentMs): void {
     if (!this.canUnloadSubagent(child)) return
     if (child.unloadTimer) clearTimeout(child.unloadTimer)
@@ -9839,7 +9978,7 @@ export class SessionManager {
     child.unloadTimer.unref?.()
   }
 
-  /** 先确认最新状态与历史已写入 threads SQLite，再将该子代理从活跃内存卸载（保留索引记录）。 */
+  /** 先确认最新状态与历史已写入 threads SQLite，再将该子代理从活跃内存卸载（保留索引记录与可恢复路由）。 */
   private async unloadSubagent(child: Live): Promise<void> {
     if (!this.canUnloadSubagent(child)) return
     this.persist(child)
@@ -9852,7 +9991,7 @@ export class SessionManager {
       this.scheduleSubagentUnload(child)
       return
     }
-    this.dropLive(child)
+    this.dropLive(child, { unload: true })
     this.touch(child.id)
   }
 
@@ -9935,7 +10074,14 @@ export class SessionManager {
     if (!this.has(sessionId)) return
     const record = this.recordOf(sessionId)
     this.tellViewers(sessionId)
-    this.markViewed(sessionId, record)
+    // 仅当会话进入前台展示（或存在未落盘未读状态）时执行已读同步，离开已读会话零写盘。
+    if (
+      this.inFront(sessionId) ||
+      this.persistedUnread(record) ||
+      this.live.get(sessionId)?.unread
+    ) {
+      this.markViewed(sessionId, record)
+    }
     const live = this.live.get(sessionId)
     if (!live) return
     live.hiddenSince = this.inFront(live.id) ? null : this.now()
@@ -10064,14 +10210,23 @@ export class SessionManager {
 
   private markViewed(sessionId: string, record: SessionRecord): void {
     this.deps.events.seen(sessionId)
-    record.lastViewedAt = this.now()
     const live = this.live.get(sessionId)
+    const wasPersistedUnread = this.persistedUnread(record)
+    const hadLiveUnread = live?.unread === true
+    const hadUnseenError = live !== undefined && !live.errorSeen
     if (live) {
       live.unread = false
       live.errorSeen = true
     }
-    if (this.records.has(sessionId)) this.saveIndex()
-    this.touch(sessionId)
+    // 已读会话切换时不再改写 lastViewedAt，避免每次点击会话重写整份 sessions.json。
+    if (wasPersistedUnread || hadLiveUnread) {
+      record.lastViewedAt = Math.max(this.now(), record.updatedAt)
+      // 未读转已读采用 8 秒慢防抖，高频连点多个未读会话合并为单次落盘。
+      if (this.records.has(sessionId)) this.saveIndex(sessionId, { delayMs: 8_000 })
+      this.touch(sessionId)
+      return
+    }
+    if (hadUnseenError) this.touch(sessionId)
   }
 
   // Creating, opening and recovering.
@@ -12366,7 +12521,7 @@ export class SessionManager {
     const outside = live.record.outside
     if (!outside || harnessOf(live.record.agentId) !== 'claude-code') return
     delete live.record.outside
-    this.saveIndex()
+    this.saveIndex(live.id)
     const { values, fullAccess } = outsideOptionValues(live.thread.session.config, outside)
     const config = await this.applyStartOptions(live, connection, values, {
       restore: true,
@@ -12607,8 +12762,8 @@ export class SessionManager {
         if (child.thread.session.status === 'starting') this.update(child, { status: 'ready' })
         this.touch(child.id)
         this.checkpoint(child)
-        // agy 回放仅登记元数据卡片，结束后立刻排期从宿主内存卸载已完成子代理。
-        if (isAgy) this.scheduleSubagentUnload(child, 0)
+        // 回放结束后，所有 harness 已结束且无人观看的子代理立即排期从宿主内存卸载。
+        this.scheduleSubagentUnload(child, 0)
         continue
       }
       if (ok && !isAgy) this.missing.add(child.id)
@@ -13803,11 +13958,8 @@ export class SessionManager {
    */
   private async runRevive(sessionId: string): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
-    // agy 历史子代理改为按需单条恢复/只读分页，恢复父会话时不再把几百个历史子代理全部读入宿主内存。
-    const tree =
-      harnessOf(rootRecord.agentId) === 'antigravity'
-        ? [rootRecord]
-        : [rootRecord, ...this.descendants(sessionId, 'subagent')]
+    // 全 harness 历史子代理统一改为按需单条恢复/只读分页，恢复父会话时不再一次性将全部子代理读进宿主内存。
+    const tree = [rootRecord]
     const threads = await Promise.all(
       tree.map((record) => (this.live.has(record.id) ? null : this.readThread(record))),
     )
@@ -13900,7 +14052,7 @@ export class SessionManager {
       .catch(() => null)
     if (!tail?.outside || tail.uuid === record.outsideTail) return
     record.outsideTail = tail.uuid
-    this.saveIndex()
+    this.saveIndex(record.id)
   }
 
   /** Puts a stored thread, settled, into a session that just went live. */
@@ -13941,13 +14093,15 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
-    const { config, commands, usage, context, sideChat, speed, lastRequest } = stored.session
+    const { config, commands, usage, context, sideChat, speed, lastRequest, subagent } =
+      stored.session
     live.thread = {
       session: {
         ...live.thread.session,
         config: this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
         commands,
         usage,
+        ...(subagent ? { subagent } : {}),
         ...storedContext(context),
         ...storedSide(live.thread.session, sideChat),
         ...storedMetrics(speed, lastRequest),
@@ -17757,6 +17911,11 @@ export class SessionManager {
     if (turn.fallback) clearTimeout(turn.fallback)
     turn.fallback = null
     if (live.turn === turn) live.turn = null
+    // 父回合结束后，重新为暂缓卸载的已结束子代理（如等待 Claude resized() 的子代理）排期落盘卸载。
+    for (const desc of this.descendants(live.id, 'subagent')) {
+      const child = this.live.get(desc.id)
+      if (child) this.scheduleSubagentUnload(child)
+    }
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
@@ -17868,7 +18027,7 @@ export class SessionManager {
     record.lastTurn = { ...record.lastTurn, reason: 'limit', limit: lastTurnLimit(status, limit) }
     this.planContinue(record)
     if (live) this.persist(live)
-    else this.saveIndex()
+    else this.saveIndex(sessionId)
     this.touch(sessionId)
     this.tellStepLimit(record)
   }
@@ -17984,7 +18143,7 @@ export class SessionManager {
     if (!record?.lastTurn || record.lastTurn.reason !== 'limit') return
     record.lastTurn = { ...record.lastTurn, continuesAt: resetsAt }
     if (live) this.persist(live)
-    else this.saveIndex()
+    else this.saveIndex(sessionId)
     this.touch(sessionId)
     this.continueRetries.delete(sessionId)
     this.scheduleContinue(sessionId, resetsAt + CONTINUE_AFTER_RESET_MS)
@@ -18003,7 +18162,7 @@ export class SessionManager {
     if (!record?.lastTurn || record.lastTurn.continuesAt == null) return
     record.lastTurn = { ...record.lastTurn, continuesAt: null }
     if (live) this.persist(live)
-    else this.saveIndex()
+    else this.saveIndex(sessionId)
     this.touch(sessionId)
     this.tellStepLimit(record)
   }
@@ -18617,7 +18776,7 @@ export class SessionManager {
         }
         if (this.has(live.id)) {
           this.forget(live.id)
-          this.saveIndex()
+          this.saveIndex([])
           this.removeThreads([live.id])
         }
       }
@@ -21759,7 +21918,7 @@ export class SessionManager {
     const value = title?.trim().replace(/\s+/g, ' ') || null
     if (value === null) delete record.customTitle
     else record.customTitle = value
-    if (this.records.has(sessionId)) this.saveIndex()
+    if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
   }
 
@@ -22353,7 +22512,7 @@ export class SessionManager {
       if (dropped === 0) return 0
       if (rest.length > 0) record.pendingInterSession = rest
       else delete record.pendingInterSession
-      this.saveIndex()
+      this.saveIndex(targetSessionId)
       return dropped
     }
     let dropped = 0
@@ -23641,7 +23800,7 @@ export class SessionManager {
       const count = stored?.pendingInterSession?.length ?? 0
       if (count > 0 && stored) {
         delete stored.pendingInterSession
-        this.saveIndex()
+        this.saveIndex(sessionId)
       }
       return count
     }
@@ -24227,7 +24386,7 @@ export class SessionManager {
     for (const id of changed) {
       const live = this.live.get(id)
       if (live) this.persist(live)
-      else this.saveIndex()
+      else this.saveIndex(id)
       this.touch(id)
     }
   }
@@ -24689,7 +24848,7 @@ export class SessionManager {
   }
 
   private saveRecord(sessionId: string): void {
-    if (this.records.has(sessionId)) this.saveIndex()
+    if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
   }
 
@@ -24861,7 +25020,7 @@ export class SessionManager {
     }
     void this.deps.attachments?.release(queuedAttachments(all))
     for (const item of all) this.forget(item.id)
-    this.saveIndex()
+    this.saveIndex([])
     this.removeThreads(all.map((item) => item.id))
   }
 
@@ -24887,6 +25046,8 @@ export class SessionManager {
     void this.discardHeldUnqueued(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const known = this.records.delete(sessionId) || this.lastSummaries.has(sessionId)
+    this.serializedRecords.delete(sessionId)
+    this.dirtySerializedIds.delete(sessionId)
     this.lastSummaries.delete(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
@@ -24924,7 +25085,7 @@ export class SessionManager {
     for (const item of live) if (this.live.has(item.id)) this.dropLive(item)
     const ids = new Set([...this.records.keys(), ...this.lastSummaries.keys()])
     for (const id of ids) this.forget(id)
-    this.saveIndex()
+    this.saveIndex([])
     this.removeThreads([...ids])
   }
 
@@ -24990,7 +25151,7 @@ export class SessionManager {
       if (live) this.dropLive(live)
       this.forget(summary.id)
     }
-    this.saveIndex()
+    this.saveIndex([])
     this.removeThreads(inProject.map((summary) => summary.id))
   }
 
@@ -25055,7 +25216,7 @@ export class SessionManager {
     const records = removed.map((id) => this.records.get(id)!)
     for (const id of removed) this.forget(id)
     this.emptySessionsRemovedAt = this.now()
-    this.saveIndex()
+    this.saveIndex([])
     // While the index on disk still lists a session, its empty thread is what lets a later run
     // remove it, so the threads go only once the index is written.
     if (!(await this.deps.file.flushWritten())) {
@@ -25248,7 +25409,7 @@ export class SessionManager {
       }
       if (changed) {
         await this.deps.projects.add(existing.projectPath)
-        this.saveIndex()
+        this.saveIndex(existing.id)
         this.writeIndexNow()
         this.touch(existing.id)
       }
@@ -25315,7 +25476,7 @@ export class SessionManager {
     }
     this.stampConfig(record)
     this.records.set(record.id, record)
-    this.saveIndex()
+    this.saveIndex(record.id)
     this.writeIndexNow()
     this.touch(record.id)
     return this.summary(record.id)
@@ -25749,11 +25910,12 @@ export class SessionManager {
     const record = live?.record ?? this.records.get(sessionId)
     if (!record || record.interrupted === undefined) return false
     delete record.interrupted
+    this.dirtySerializedIds.add(sessionId)
     if (live && live.thread.session.interrupted) {
       this.update(live, { interrupted: null })
     }
     if (options.save !== false) {
-      this.saveIndex()
+      this.saveIndex(sessionId)
       this.writeIndexNow()
     }
     if (options.touch !== false) {
@@ -26490,4 +26652,92 @@ function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean
       category.name === b.categories[index]?.name &&
       category.tokens === b.categories[index]?.tokens,
   )
+}
+
+/**
+ * 写盘前从待持久化条目中抽离大于 `INLINE_MEDIA_LIMIT` 的图片字节并算出 sha256 哈希，
+ * 避免跨线程拷贝数 MB 的 base64 字符串，同时返回待降级映射供落盘成功后释放宿主内存。
+ */
+function prepareEntryImagesForWrite(
+  entries: readonly PositionedEntry[],
+  blobs: StoredBlob[],
+): {
+  entries: PositionedEntry[]
+  downgrades: Map<string, Map<string, string>>
+} {
+  const existingHashes = new Set(blobs.map((b) => b.hash))
+  const downgrades = new Map<string, Map<string, string>>()
+  let anyChanged = false
+  const outEntries = entries.map((item) => {
+    let entryDowngrades: Map<string, string> | null = null
+    const mapped = mapRefs(item.entry as unknown as Record<string, unknown>, (ref) => {
+      if (
+        ref.kind !== 'image' ||
+        typeof ref.data !== 'string' ||
+        ref.data.length <= INLINE_MEDIA_LIMIT
+      ) {
+        return ref
+      }
+      const bytes = Buffer.from(ref.data, 'base64')
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      if (!existingHashes.has(hash)) {
+        existingHashes.add(hash)
+        blobs.push({ hash, mime: String(ref.mimeType), data: bytes })
+      }
+      entryDowngrades ??= new Map()
+      entryDowngrades.set(ref.data, hash)
+      const moved: Record<string, unknown> = { ...ref, blob: hash }
+      delete moved.data
+      return moved
+    }) as unknown as ThreadEntry
+    if (mapped !== item.entry) {
+      anyChanged = true
+      if (entryDowngrades) downgrades.set(item.entry.id, entryDowngrades)
+      return { pos: item.pos, entry: mapped }
+    }
+    return item
+  })
+  return { entries: anyChanged ? outEntries : [...entries], downgrades }
+}
+
+/** 仅按精确匹配的字符串将单个条目内已落盘的大图片 base64 降级为 blob 引用。 */
+function downgradeEntryImages(
+  entry: ThreadEntry,
+  savedDataToHash: ReadonlyMap<string, string>,
+): ThreadEntry {
+  return mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
+    if (ref.kind !== 'image' || typeof ref.data !== 'string') return ref
+    const hash = savedDataToHash.get(ref.data)
+    if (!hash) return ref
+    const moved: Record<string, unknown> = { ...ref, blob: hash }
+    delete moved.data
+    return moved
+  }) as unknown as ThreadEntry
+}
+
+/** SQLite 落盘成功后，原地降级 live.thread.byId 中对应条目的大图片引用以释放堆内存。 */
+function downgradeLiveEntryImages(
+  byId: Record<string, ThreadEntry>,
+  downgrades: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): void {
+  for (const [entryId, savedDataToHash] of downgrades) {
+    const current = byId[entryId]
+    if (!current) continue
+    const downgraded = downgradeEntryImages(current, savedDataToHash)
+    if (downgraded !== current) byId[entryId] = downgraded
+  }
+}
+
+/** SQLite 落盘成功后，同步降级 live.setAside 中对应条目的大图片引用。 */
+function downgradeSetAsideImages(
+  setAside: PositionedEntry[],
+  downgrades: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): void {
+  for (let i = 0; i < setAside.length; i++) {
+    const item = setAside[i]!
+    const savedDataToHash = downgrades.get(item.entry.id)
+    if (!savedDataToHash) continue
+    const downgraded = downgradeEntryImages(item.entry, savedDataToHash)
+    if (downgraded !== item.entry) setAside[i] = { pos: item.pos, entry: downgraded }
+  }
 }

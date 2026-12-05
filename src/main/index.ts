@@ -217,6 +217,7 @@ import {
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
   isOverlayWindow,
+  setBeforeShowWindow,
   showMainWindow,
   watchTheme,
   WindowStateStore,
@@ -224,6 +225,8 @@ import {
 
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
+// 本地桌面窗口隐藏或被完全遮挡时的流式补丁合并节拍（毫秒）；session.summary 不受此限制。
+const HIDDEN_LOCAL_PACE_MS = 2_000
 
 const log = createLogger('main')
 const actionLog = createLogger('action')
@@ -1173,6 +1176,7 @@ async function start(): Promise<void> {
       }
     },
     media: hostMedia,
+    directWindowEvents: true,
   })
   hostSessionsRef.current = hostSessions
   if (trayPanel) {
@@ -1906,6 +1910,10 @@ async function start(): Promise<void> {
     quit: quitFlow,
     reports,
     island,
+    onPageVisibility: (windowId, hidden) => {
+      pageHiddenByWindow.set(windowId, hidden)
+      syncAllWindowPaces()
+    },
   })
   if (trayPanel && trayHostAgents) registerTrayIpc(trayPanel, trayHostAgents)
   ipcReady = true
@@ -1943,16 +1951,43 @@ async function start(): Promise<void> {
     browserViews.closeAll()
   })
 
-  // Pace remote hosts down while every desktop window is hidden or minimized; restore 0ms when visible.
-  const syncRemotePace = (): void => {
-    const appHidden = process.platform === 'darwin' && app.isHidden()
-    const visible = !appHidden && appWindows().some((w) => w.isVisible() && !w.isMinimized())
-    remoteHost.setClientPace(visible ? 0 : HIDDEN_REMOTE_PACE_MS)
-    deviceHost.setWindowsVisible(visible)
+  // 记录渲染进程通过 document.hidden 上报的遮挡状态，按窗口独立控制本地推流节拍。
+  const pageHiddenByWindow = new Map<number, boolean>()
+  const isWindowVisible = (window: BrowserWindow, appHidden: boolean): boolean =>
+    !appHidden &&
+    !window.isDestroyed() &&
+    window.isVisible() &&
+    !window.isMinimized() &&
+    pageHiddenByWindow.get(window.id) !== true
+  const syncWindowPace = (window: BrowserWindow, appHidden: boolean): void => {
+    const visible = isWindowVisible(window, appHidden)
+    const pace = visible ? 0 : HIDDEN_LOCAL_PACE_MS
+    agentHost.setWindowPace(window.id, pace)
+    remoteHost.setWindowPace(window.id, pace)
   }
+  const syncAllWindowPaces = (): void => {
+    const appHidden = process.platform === 'darwin' && app.isHidden()
+    const windows = appWindows()
+    let anyVisible = false
+    for (const w of windows) {
+      const visible = isWindowVisible(w, appHidden)
+      if (visible) anyVisible = true
+      const pace = visible ? 0 : HIDDEN_LOCAL_PACE_MS
+      agentHost.setWindowPace(w.id, pace)
+      remoteHost.setWindowPace(w.id, pace)
+    }
+    remoteHost.setClientPace(anyVisible ? 0 : HIDDEN_REMOTE_PACE_MS)
+    deviceHost.setWindowsVisible(anyVisible)
+  }
+  setBeforeShowWindow((window) => {
+    // 窗口即将显示前先抢跑恢复 0ms 节拍并冲刷积压补丁，避免首帧闪现旧画面。
+    pageHiddenByWindow.set(window.id, false)
+    agentHost.setWindowPace(window.id, 0)
+    remoteHost.setWindowPace(window.id, 0)
+  })
   if (process.platform === 'darwin') {
-    app.on('did-resign-active', syncRemotePace)
-    app.on('did-become-active', syncRemotePace)
+    app.on('did-resign-active', syncAllWindowPaces)
+    app.on('did-become-active', syncAllWindowPaces)
   }
 
   app.on('browser-window-created', (_, window) => {
@@ -1998,11 +2033,20 @@ async function start(): Promise<void> {
     guardGenUiFrames(window.webContents)
     window.once('show', () => applyBadgeTo(window))
     window.on('focus', () => cancelPendingSessionEnd())
-    window.on('show', syncRemotePace)
-    window.on('hide', syncRemotePace)
-    window.on('minimize', syncRemotePace)
-    window.on('restore', syncRemotePace)
+    const wakeWindow = (): void => {
+      pageHiddenByWindow.set(window.id, false)
+      syncAllWindowPaces()
+    }
+    window.on('show', wakeWindow)
+    window.on('hide', syncAllWindowPaces)
+    window.on('minimize', syncAllWindowPaces)
+    window.on('restore', wakeWindow)
+    // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
+    syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
     window.on('closed', () => {
+      pageHiddenByWindow.delete(window.id)
+      agentHost.forgetWindowPace(window.id)
+      remoteHost.forgetWindowPace(window.id)
       if (appWindows().length === 0) {
         const shouldCloseAll =
           quitFlow.quitting || (process.platform !== 'darwin' && !quitFlow.staysInBackground)
@@ -2016,7 +2060,7 @@ async function start(): Promise<void> {
           windowsSessionEnd?.ensureHiddenWatcher()
         }
       }
-      syncRemotePace()
+      syncAllWindowPaces()
     })
     attachWindowsSessionEndListeners(window, {
       onQuerySessionEnd: handleQuerySessionEnd,

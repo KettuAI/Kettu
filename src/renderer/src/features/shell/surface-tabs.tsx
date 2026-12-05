@@ -98,8 +98,8 @@ import {
 import {
   closeDevice,
   devicesOf,
-  loadDevices,
   selectDevice,
+  useDevicePolling,
   useDevicesStore,
 } from '@renderer/stores/devices'
 import {
@@ -1374,10 +1374,8 @@ function SurfaceMenu({
   const open = useDevicesStore((s) => devicesOf(s.devices, sessionId).length)
   const full = open >= SESSION_DEVICE_LIMIT
   const devicesOn = rows.some((row) => row.id === 'devices' && !row.off)
-  // The menu mounts as it opens: the host's devices are read for its Mobile device submenu.
-  useEffect(() => {
-    if (devicesOn) void loadDevices()
-  }, [devicesOn])
+  // 菜单打开并展示移动设备入口时按需开启设备轮询，菜单关闭即停止。
+  useDevicePolling(devicesOn)
   return (
     <SurfaceMenuItems
       rows={rows}

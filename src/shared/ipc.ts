@@ -831,6 +831,8 @@ export interface IpcSendContract {
   'app:confirm-quit-unhandled': [id: number]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
+  /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
+  'app:page-visibility': [hidden: boolean]
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
@@ -859,6 +861,8 @@ export interface PreloadEventContract {
   'device-host:port': []
   'device-host:reset': HostResetEvent
   'host-sessions:port': []
+  /** remote-host 到渲染窗口的高频远端事件直连端口。 */
+  'host-events:port': []
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
@@ -887,6 +891,7 @@ export interface KettuApi {
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
+    setPageVisibility?(hidden: boolean): void
     closeWindow(): void
     onCommand(listener: (command: AppCommand) => void): () => void
     /** A session's turn ended, failed or waits for the user while this window is in front. */

@@ -46,7 +46,10 @@ const host = startAgentHost({
       if (message.type !== 'host:connect') return listener(message)
       const port = ports[0]
       if (!port) return
-      if (!('device' in message)) return host.connect(channel(port), null, portEvents(message))
+      if (!('device' in message)) {
+        const windowId = typeof message.windowId === 'number' ? message.windowId : null
+        return host.connect(channel(port), null, portEvents(message), windowId)
+      }
       // A device's port that does not name one validly is never served as a window's.
       const device = parsePortDevice(message.device)
       if (device) host.connect(channel(port), device)

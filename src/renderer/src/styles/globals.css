@@ -591,7 +591,12 @@
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
-  & .ui-shm-text__glint > span {
+  & .ui-shm-text__glint > span,
+  & .kettu-host-mark__dot[data-state='connecting'],
+  & .kettu-limit__wave-front,
+  & .kettu-limit__wave-back,
+  & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
+  & .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
     animation-play-state: paused !important;
   }
 }

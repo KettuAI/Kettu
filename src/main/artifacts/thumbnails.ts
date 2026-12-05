@@ -18,6 +18,7 @@ import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
 import type { ArtifactContentResult } from '@shared/host-control'
 import { t } from '../i18n'
 import { createLogger } from '../log'
+import { encodeNativeImageToPng } from '../browser/png-encoder'
 import { restrictPermissions } from '../permissions'
 import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
@@ -48,6 +49,10 @@ const READY_POLL_MS = 100
 /** Enough for a card two across on a 2x display. */
 const OUTPUT_WIDTH = 720
 const JPEG_QUALITY = 82
+/** 离屏窗口通过 CDP 异步缩放编码 JPEG 缩略图的最长等待时间（毫秒），超时后回退原生截屏。 */
+const CDP_JPEG_TIMEOUT_MS = 5_000
+/** 模块级缓存：当前 Electron/Chromium 版本的 `Page.captureScreenshot` clip.scale 是否会再乘以设备 DPR。 */
+let cdpClipMultipliesDpr: boolean | null = null
 /** The thumbnails kept on disk, frames and slides among them; older ones render again when asked for. */
 export const KEPT_THUMBNAILS = 1500
 /** Thumbnails rendering at once, each in its own offscreen window. */
@@ -340,18 +345,10 @@ export class Thumbnails {
         : { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
     // A section is drawn once the viewer has brought it to the top.
     const late = drawsLate(found) || (plan.kind === 'viewer' && plan.viewer.section !== undefined)
-    const image = await this.capture(document, window, false, 1, late)
-      .then((captured) => {
-        if (!captured) return null
-        const wide = captured.getSize().width > OUTPUT_WIDTH
-        return (wide ? captured.resize({ width: OUTPUT_WIDTH, quality: 'good' }) : captured).toJPEG(
-          JPEG_QUALITY,
-        )
-      })
-      .catch((error: unknown) => {
-        log.warn(`Could not render a part thumbnail of ${id} version ${version}: ${String(error)}`)
-        return null
-      })
+    const image = await this.captureJpeg(document, window, 1, late).catch((error: unknown) => {
+      log.warn(`Could not render a part thumbnail of ${id} version ${version}: ${String(error)}`)
+      return null
+    })
     if (!image) return null
     await this.keep(file, image).catch((error: unknown) => {
       log.warn(`Could not keep a thumbnail: ${String(error)}`)
@@ -369,7 +366,7 @@ export class Thumbnails {
       if (found.kind !== 'found') return null
       const document = pageDocument(this.deps.serve(id), version, page, size)
       const captured = await this.capture(document, size, false, 1)
-      return captured ? captured.toPNG() : null
+      return captured ? await encodeNativeImageToPng(captured) : null
     })
     this.exports = run.catch(() => {})
     return run
@@ -415,29 +412,28 @@ export class Thumbnails {
     view: 'thumbnail' | null,
     ready: boolean,
   ): Promise<Buffer | null> {
-    const captured = await this.capture(
-      thumbnailDocument(origin, version, layout, view),
-      { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT },
-      layout !== null,
-      layout?.length ?? 1,
-      ready,
-    )
+    const document = thumbnailDocument(origin, version, layout, view)
+    const size = { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
+    if (layout === null) {
+      return this.captureJpeg(document, size, 1, ready)
+    }
+    const captured = await this.capture(document, size, true, layout.length, ready)
     if (!captured) return null
     const scaled = captured.resize({ width: OUTPUT_WIDTH, quality: 'good' })
-    return layout ? scaled.toPNG() : scaled.toJPEG(JPEG_QUALITY)
+    return await encodeNativeImageToPng(scaled)
   }
 
   /**
-   * Loads `document` in an offscreen window of `size` and captures what it painted; with `ready`,
-   * once the viewer in it marked itself drawn, or after a limit.
+   * 在离屏窗口中加载并稳定 `document`，将就绪的 `WebContents` 交给 `read` 采集图像，最后统一销毁窗口。
    */
-  private async capture(
+  private async withOffscreenWindow<T>(
     document: string,
     size: Size,
     transparent: boolean,
     pages: number,
-    ready = false,
-  ): Promise<NativeImage | null> {
+    ready: boolean,
+    read: (contents: WebContents) => Promise<T | null>,
+  ): Promise<T | null> {
     if (!this.session) return null
     const window = new BrowserWindow({
       show: false,
@@ -476,11 +472,50 @@ export class Thumbnails {
         await delay(SETTLE_MS)
       }
       if (window.isDestroyed()) return null
-      const captured = await contents.capturePage()
-      return captured.isEmpty() ? null : captured
+      return await read(contents)
     } finally {
       if (!window.isDestroyed()) window.destroy()
     }
+  }
+
+  /**
+   * Loads `document` in an offscreen window of `size` and captures what it painted; with `ready`,
+   * once the viewer in it marked itself drawn, or after a limit.
+   */
+  private capture(
+    document: string,
+    size: Size,
+    transparent: boolean,
+    pages: number,
+    ready = false,
+  ): Promise<NativeImage | null> {
+    return this.withOffscreenWindow(document, size, transparent, pages, ready, async (contents) => {
+      const captured = await contents.capturePage()
+      return captured.isEmpty() ? null : captured
+    })
+  }
+
+  /**
+   * 采集不透明缩略图并编码为 JPEG（质量 82、最大宽 720）：
+   * 优先经由 CDP `Page.captureScreenshot` 在 Chromium 合成线程异步缩放编码，失败时在同一离屏窗安全回退原生路径。
+   */
+  private captureJpeg(
+    document: string,
+    size: Size,
+    pages: number,
+    ready = false,
+  ): Promise<Buffer | null> {
+    return this.withOffscreenWindow(document, size, false, pages, ready, async (contents) => {
+      const cdpJpeg = await captureJpegViaCdp(contents, size)
+      if (cdpJpeg) return cdpJpeg
+      if (contents.isDestroyed()) return null
+      const captured = await contents.capturePage()
+      if (captured.isEmpty()) return null
+      const wide = captured.getSize().width > OUTPUT_WIDTH
+      return (wide ? captured.resize({ width: OUTPUT_WIDTH, quality: 'good' }) : captured).toJPEG(
+        JPEG_QUALITY,
+      )
+    })
   }
 
   /**
@@ -591,6 +626,116 @@ function guardThumbnail(contents: WebContents): void {
       host === null ? artifactHost(details.url) !== null : mayNavigate(host, details.url, branch)
     if (!allowed) details.preventDefault()
   })
+}
+
+/** 解析 JPEG 二进制头中的 SOF 帧宽度，用于校验 CDP 异步缩放产物尺寸是否符合预期。 */
+export function jpegWidthOf(bytes: Uint8Array): number | null {
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+  let offset = 2
+  while (offset + 3 < bytes.byteLength) {
+    // 跳过段前可能出现的连续 0xFF 填充字节。
+    while (offset < bytes.byteLength && bytes[offset] !== 0xff) offset++
+    while (offset < bytes.byteLength && bytes[offset] === 0xff) offset++
+    if (offset >= bytes.byteLength) return null
+    const marker = bytes[offset++]!
+    // 独立无载荷标记：SOI / EOI / TEM / RST0..RST7。
+    if (
+      marker === 0xd8 ||
+      marker === 0xd9 ||
+      marker === 0x01 ||
+      (marker >= 0xd0 && marker <= 0xd7)
+    ) {
+      continue
+    }
+    // 遇到扫描数据起点 SOS 后不再存在帧头标记，直接提前结束。
+    if (marker === 0xda) return null
+    if (offset + 1 >= bytes.byteLength) return null
+    const segmentLength = (bytes[offset]! << 8) | bytes[offset + 1]!
+    if (segmentLength < 2 || offset + segmentLength > bytes.byteLength) return null
+    // SOF0..SOF15（排除 DHT=0xC4、JPG=0xC8、DAC=0xCC）均在段首 +5/+6 字节处存放高度，+7/+8 存放宽度。
+    const isSof =
+      marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+    if (isSof) {
+      if (segmentLength < 9) return null
+      return (bytes[offset + 5]! << 8) | bytes[offset + 6]!
+    }
+    offset += segmentLength
+  }
+  return null
+}
+
+/** 优先通过 CDP `Page.captureScreenshot` 在 Chromium 合成线程异步缩放并编码 JPEG；失败返回 null。 */
+async function captureJpegViaCdp(contents: WebContents, size: Size): Promise<Buffer | null> {
+  const dbg = contents.debugger
+  if (!dbg || typeof dbg.attach !== 'function' || typeof dbg.sendCommand !== 'function') return null
+  const targetWidth = Math.min(size.width, OUTPUT_WIDTH)
+  const baseScale = size.width > OUTPUT_WIDTH ? OUTPUT_WIDTH / size.width : 1
+  const dpr =
+    typeof contents.executeJavaScript === 'function'
+      ? await contents
+          .executeJavaScript('window.devicePixelRatio || 1')
+          .then((value) =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 1,
+          )
+          .catch(() => 1)
+      : 1
+
+  let attachedByUs = false
+  try {
+    if (!dbg.isAttached()) {
+      dbg.attach('1.3')
+      attachedByUs = true
+    }
+    const shoot = async (scale: number): Promise<Buffer | null> => {
+      const shot = (await withTimeout(
+        dbg.sendCommand('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality: JPEG_QUALITY,
+          fromSurface: true,
+          clip: { x: 0, y: 0, width: size.width, height: size.height, scale },
+        }),
+        CDP_JPEG_TIMEOUT_MS,
+        `CDP Page.captureScreenshot timed out after ${CDP_JPEG_TIMEOUT_MS} ms`,
+      )) as { data?: unknown } | null
+      if (typeof shot?.data !== 'string' || shot.data.length === 0) return null
+      return Buffer.from(shot.data, 'base64')
+    }
+
+    const preferDivided = dpr > 1 && cdpClipMultipliesDpr !== false
+    const firstScale = preferDivided ? baseScale / dpr : baseScale
+    const first = await shoot(firstScale)
+    if (!first) return null
+    const firstWidth = jpegWidthOf(first)
+    if (firstWidth !== null && Math.abs(firstWidth - targetWidth) <= 2) {
+      if (dpr > 1) cdpClipMultipliesDpr = preferDivided
+      return first
+    }
+
+    // 首次在 HiDPI 上探测到该版本 Chromium 的 clip.scale 与 DPR 乘算行为不同时，修正一次并缓存结论。
+    if (dpr > 1 && firstWidth !== null) {
+      const retryDivided = !preferDivided
+      const retryScale = retryDivided ? baseScale / dpr : baseScale
+      const second = await shoot(retryScale)
+      if (second) {
+        const secondWidth = jpegWidthOf(second)
+        if (secondWidth !== null && Math.abs(secondWidth - targetWidth) <= 2) {
+          cdpClipMultipliesDpr = retryDivided
+          return second
+        }
+      }
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    if (attachedByUs && !contents.isDestroyed() && dbg.isAttached()) {
+      try {
+        dbg.detach()
+      } catch {
+        // 忽略窗口销毁过程中的 detach 异常。
+      }
+    }
+  }
 }
 
 function dataUrl(type: 'png' | 'jpeg', image: Buffer): string {

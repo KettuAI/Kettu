@@ -28,6 +28,7 @@ export interface StartedAgentHost {
     port: PortChannel<FromPort<HostEvent>>,
     device: PortDevice | null,
     events?: readonly string[] | null,
+    windowId?: number | null,
   ): void
   /** The plugin host's port, once that process is ready. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void
@@ -446,6 +447,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           )
         }
         break
+      case 'host:window-pace':
+        if (Number.isSafeInteger(message.windowId) && typeof message.paceMs === 'number') {
+          withHost((h) => h.setWindowPace(message.windowId, message.paceMs))
+        }
+        break
       case 'host:shutdown':
         if (!host) {
           send({ type: 'host:stopped' })
@@ -461,8 +467,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   })
 
   return {
-    connect: (port, device, events = null) => {
-      if (!withHost((h) => h.connect(port, device, events))) port.close()
+    connect: (port, device, events = null, windowId = null) => {
+      if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
     },
     connectPluginHost: (port) => {
       if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()

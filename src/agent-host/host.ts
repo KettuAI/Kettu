@@ -3946,8 +3946,14 @@ export class AgentHost {
     channel: PortChannel<FromPort<HostEvent>>,
     device: PortDevice | null = null,
     events: readonly string[] | null = null,
+    windowId: number | null = null,
   ): string {
-    return this.hub.add(channel, device, events)
+    return this.hub.add(channel, device, events, windowId)
+  }
+
+  /** 按窗口设置补丁节流间隔，恢复可见（0ms）时立即冲刷积压补丁。 */
+  setWindowPace(windowId: number, paceMs: number): void {
+    this.hub.setWindowPace(windowId, paceMs)
   }
 
   /** `host:battery`: whether the computer runs on battery, which main reads on Windows. */

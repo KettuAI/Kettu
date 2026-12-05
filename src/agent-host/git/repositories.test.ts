@@ -212,7 +212,11 @@ describe('createGitService repository-root deduplication', () => {
       } as unknown as ReturnType<WatchFn>
     }
 
-    const service = createGitService({ env: ENV, log: () => {} }, { watch: fakeWatch })
+    let clock = 1_000
+    const service = createGitService(
+      { env: ENV, log: () => {} },
+      { watch: fakeWatch, now: () => clock },
+    )
     const emitted: GitStatus[] = []
     service.onChanged((status) => emitted.push(status))
 
@@ -235,6 +239,8 @@ describe('createGitService repository-root deduplication', () => {
     // A change refreshed via the root emits updates for both caller paths.
     emitted.length = 0
     await writeFile(path.join(repo, 'README.md'), 'updated\n')
+    // 推进时钟越过 status 短时新鲜度复用窗口，确保本次显式刷新执行 git status。
+    clock += 1_000
     await service.status(repo)
     expect(new Set(emitted.map((s) => s.projectPath))).toEqual(new Set([repo, sub]))
 

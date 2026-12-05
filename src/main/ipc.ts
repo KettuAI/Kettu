@@ -177,6 +177,7 @@ export interface IpcDeps {
   quit: QuitFlow
   reports: Reports
   island: Pick<IslandBridge, 'state' | 'retry'>
+  onPageVisibility?: (windowId: number, hidden: boolean) => void
 }
 
 interface Caller {
@@ -640,6 +641,7 @@ export function registerIpcHandlers({
   quit,
   reports,
   island,
+  onPageVisibility,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
@@ -1417,7 +1419,10 @@ export function registerIpcHandlers({
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
-  on('host-sessions:connect', (event) => hostSessions.connect(event.sender))
+  on('host-sessions:connect', (event) => {
+    hostSessions.connect(event.sender)
+    remoteHost.connectWindowEvents(event.sender)
+  })
 
   on('app:confirm-quit-unhandled', (event, id) => {
     if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
@@ -1427,6 +1432,12 @@ export function registerIpcHandlers({
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved" with malformed files')
+  })
+
+  on('app:page-visibility', (event, hidden) => {
+    if (typeof hidden !== 'boolean') return
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) onPageVisibility?.(window.id, hidden)
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
