@@ -1010,6 +1010,8 @@ export interface SessionManagerDeps {
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
+  workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
   botWorkFrom?(botId: string): FromSession | null
   /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */
@@ -13609,6 +13611,7 @@ export class SessionManager {
     const [first] = this.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
     if (this.deps.botMainHasActiveWork?.(live.id)) return 'bot work'
+    if (this.deps.workflowStepActive?.(live.id)) return 'workflow step'
     return null
   }
 
@@ -21548,6 +21551,12 @@ export class SessionManager {
       this.scheduleInterSessionDelivery(live, true)
     }
     this.touch(live.id)
+  }
+
+  /** 判断会话内存中是否仍有挂起的待答权限/提问卡片（供工作流引擎强对账 round.asking）。 */
+  hasPending(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    return live !== undefined && live.permissions.size > 0
   }
 
   /**

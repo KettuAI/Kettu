@@ -1926,6 +1926,7 @@ export class AgentHost {
         },
         isStep: (sessionId) => this.tasks.refOf(sessionId) !== null,
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
+        enabled: () => this.settings.workflow.enabled !== false,
       },
       data: this.artifactData,
       store: this.artifacts,
@@ -2739,6 +2740,7 @@ export class AgentHost {
         this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
           log(
@@ -3236,6 +3238,7 @@ export class AgentHost {
           await this.sessions.cancel(sessionId)
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
+        hasPending: (sessionId) => this.sessions.hasPending(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
@@ -3281,6 +3284,8 @@ export class AgentHost {
           options: (agentId) => this.agentOptions.get(agentId),
           catalog: this.catalog,
           marketplace: this.settings.marketplace,
+          customModels: this.settings.workflow.customModels,
+          customModelTiers: this.settings.workflow.customModelTiers,
         }),
       roleHint: async (ref) => {
         const role = await this.roles.get(ref)
@@ -4021,12 +4026,19 @@ export class AgentHost {
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
     }
+    if (previous.workflow.enabled !== next.workflow.enabled) {
+      void this.ownSkillsChanged()
+    }
     if (previous.workflow.maxWorkingSteps !== next.workflow.maxWorkingSteps) {
       this.tasks.limitChanged()
     }
     if (
       JSON.stringify(previous.workflow.defaultStepAgent) !==
-      JSON.stringify(next.workflow.defaultStepAgent)
+        JSON.stringify(next.workflow.defaultStepAgent) ||
+      JSON.stringify(previous.workflow.customModels) !==
+        JSON.stringify(next.workflow.customModels) ||
+      JSON.stringify(previous.workflow.customModelTiers) !==
+        JSON.stringify(next.workflow.customModelTiers)
     ) {
       this.tasks.recheck()
     }
@@ -7716,6 +7728,12 @@ export class AgentHost {
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
+      'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
+      'tasks.reopenRound': ({ taskId, roundId, note }) =>
+        this.tasks.reopenRound(taskId, roundId, note ?? null),
+      'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
+      'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
+        this.tasks.extendSendBackLimit(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),

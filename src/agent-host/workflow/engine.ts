@@ -162,6 +162,8 @@ export interface TaskSessions {
    * open while idle) so a finished or stopped step cannot stay held or be woken by a stale card.
    */
   withdrawPending(sessionId: string): void
+  /** 检查会话在内存中是否仍有活跃的待答请求卡片（用于强对账 round.asking 防止死锁）。 */
+  hasPending?(sessionId: string): boolean
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
   /** Whether a step session lacks Kettu MCP and reports via a fenced JSON block. */
@@ -685,6 +687,9 @@ export class TaskEngine implements TaskSessionHooks {
         const sourceOpts = (await this.deps.sourceOptions?.(from.sessionId, sourceAgentId)) ?? {}
         origin = this.deps.pickOf(sourceAgentId, sourceOpts)
       }
+    } else if (!params.autoAgent) {
+      // 从新建会话页主动发起且未切 Auto 时，记录托盘所选 Agent/自定义模型/Effort 供 Follow session 沿用。
+      origin = this.deps.pickOf(params.agentId, params.options)
     }
 
     // Capture explicit permission intent from the caller's original params before any agent switch.
@@ -833,7 +838,7 @@ export class TaskEngine implements TaskSessionHooks {
       pace: params.pace ?? 'balanced',
       paceReason: params.paceReason?.trim() || null,
       first: { agentId: effectiveAgentId, options: { ...startOptions } },
-      origin: from ? origin : null,
+      origin,
       ...(permission ? { permission } : {}),
       pins: structuredClone(params.pins ?? {}),
       status: 'running',
@@ -922,32 +927,31 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /**
-   * Resolves the host-level default step pick for an unpinned, non-role local step.
-   * Returns null in `auto` mode or when the configured default cannot execute workflow steps and
-   * must fall back safely to automatic selection.
+   * 按宿主默认策略解析未单独 Pin、无 role 约束的本机步骤模型：
+   * - `auto`：返回 null，交由上一步 Agent 动态挑；
+   * - `session`（默认）：跟随发起会话或新建会话托盘选中的 Agent + 模型（含自定义模型 ID 原样透传）+ Effort；
+   * - `pinned`：使用全局固定 Agent + 模型（含自定义模型 ID）+ 可选 Effort。
    */
   private resolveDefaultStepPickFor(
     setting: WorkflowDefaultStepAgent,
     origin: StepPick | null,
-    hasFrom: boolean,
+    _hasFrom: boolean,
     agents: readonly WorkflowAgent[],
   ): HeldPick | null {
     if (setting.mode === 'auto') return null
     if (setting.mode === 'session') {
-      if (!hasFrom || !origin) return null
+      if (!origin) return null
       const agent = agents.find((a) => a.id === origin.agentId)
       if (!agent || agent.missing || agent.disabled || !STEP_HARNESSES.has(agent.harness)) {
         return null
       }
-      if (
-        agent.models !== null &&
+      if (origin.model !== null && origin.model.trim() === '') return null
+      const listed =
         origin.model !== null &&
-        !agent.models.some((m) => m.value === origin.model)
-      ) {
-        return null
-      }
+        agent.models !== null &&
+        agent.models.some((m) => m.value === origin.model && !m.custom)
       let effort = origin.effort
-      if (effort !== null) {
+      if (effort !== null && listed) {
         const offered = effortsOf(agent, origin.model)
         if (offered !== null) {
           effort = offered.length > 0 ? carriedEffort(offered, effort) : null
@@ -963,13 +967,83 @@ export class TaskEngine implements TaskSessionHooks {
     if (!agent || agent.missing || agent.disabled || !STEP_HARNESSES.has(agent.harness)) {
       return null
     }
-    if (agent.models !== null && !agent.models.some((m) => m.value === setting.model)) {
-      return null
+    if (setting.model.trim() === '') return null
+    const listed =
+      agent.models !== null && agent.models.some((m) => m.value === setting.model && !m.custom)
+    let effort = setting.effort ?? null
+    if (effort !== null && listed) {
+      const offered = effortsOf(agent, setting.model)
+      if (offered !== null) {
+        effort = offered.length > 0 ? carriedEffort(offered, effort) : null
+      }
     }
     return {
-      by: { agentId: setting.agentId, model: setting.model, effort: null },
+      by: { agentId: setting.agentId, model: setting.model, effort },
       pickedBy: { kind: 'default_pinned' },
       reason: null,
+    }
+  }
+
+  /**
+   * 交叉审查第 3 顺位保护：当该步配置了 `reviewOf` 且默认策略选出的模型与被审步骤同 Agent + 同模型时，
+   * 优先从当前可用池挑出另一不同 Agent 或不同模型；若本机仅存在一种可用模型则例外放行并注明原因。
+   */
+  private applyCrossReviewAvoidance(
+    task: TaskRecord,
+    step: WorkflowStep,
+    base: HeldPick,
+    agents: readonly WorkflowAgent[],
+  ): HeldPick {
+    if (step.reviewOf.length === 0) return base
+    const reviewedDone = reviewed(task, step)
+    const same = reviewedDone.some(
+      (done) => done.agentId === base.by.agentId && done.model === base.by.model,
+    )
+    if (!same) return base
+    const now = this.now()
+    const inherited = this.inheritedPick(task)
+    const candidates = agents.filter(
+      (agent) => !agent.disabled && !agent.missing && STEP_HARNESSES.has(agent.harness),
+    )
+    // 优先寻找不同的 Agent（默认模型），其次寻找同一 Agent 下的不同模型。
+    for (const candidate of candidates) {
+      if (candidate.id === base.by.agentId) continue
+      const pick = resolveStepPick(
+        { agentId: candidate.id, model: null, effort: null },
+        inherited,
+        candidate,
+      )
+      const collides = reviewedDone.some(
+        (done) => done.agentId === pick.agentId && done.model === pick.model,
+      )
+      if (!collides && blockedFor(candidate, pick, step, now) === null) {
+        return {
+          by: pick,
+          pickedBy: base.pickedBy,
+          reason: `Cross-review switched to ${candidate.name} to avoid reviewing with the same model`,
+        }
+      }
+    }
+    for (const candidate of candidates) {
+      const models = candidate.models ?? []
+      for (const m of models) {
+        const pick: StepPick = { agentId: candidate.id, model: m.value, effort: null }
+        const collides = reviewedDone.some(
+          (done) => done.agentId === pick.agentId && done.model === pick.model,
+        )
+        if (!collides && blockedFor(candidate, pick, step, now) === null) {
+          return {
+            by: pick,
+            pickedBy: base.pickedBy,
+            reason: `Cross-review switched to ${candidate.name} (${m.value}) to avoid reviewing with the same model`,
+          }
+        }
+      }
+    }
+    return {
+      ...base,
+      reason:
+        'Only one usable model is available on this host; allowing cross-review with same model',
     }
   }
 
@@ -982,9 +1056,10 @@ export class TaskEngine implements TaskSessionHooks {
     if (step.by !== 'agent' || this.isRemoteStep(task, step)) return null
     if (this.isExplicitStep(task, step, workflowPins)) return null
     const setting = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
-    const origin =
-      task.origin !== undefined ? task.origin : task.from !== null ? this.inheritedPick(task) : null
-    return this.resolveDefaultStepPickFor(setting, origin, task.from !== null, agents)
+    const origin = task.origin !== undefined ? task.origin : this.inheritedPick(task)
+    const base = this.resolveDefaultStepPickFor(setting, origin, task.from !== null, agents)
+    if (!base) return null
+    return this.applyCrossReviewAvoidance(task, step, base, agents)
   }
 
   /** Who does a step, by the order the design gives; null with why when nobody can yet. */
@@ -2807,23 +2882,42 @@ export class TaskEngine implements TaskSessionHooks {
       task.status === 'running' &&
       (round.state === 'working' || round.state === 'starting' || isReportStuck(round))
     if (!openForReport) {
+      const pendingPickSteps = waitingPick
+        ? round.picks!.needed.filter((s) => !round.picks!.made.includes(s))
+        : []
       line(
         'step_open',
         false,
         waitingPick
-          ? `Your report was accepted already; call pick_step_agents for ${round.picks!.needed.filter((s) => !round.picks!.made.includes(s)).join(', ')}.`
-          : 'This step is not open for a report: it was reported, stopped or the task ended.',
+          ? `Your report was accepted already; call pick_step_agents for ${pendingPickSteps.join(', ')}.`
+          : `This step is not open for a report (task status: ${task.status}, round state: ${round.state}). Stop and do not call report_step again.`,
       )
-      return refused()
+      return {
+        accepted: false,
+        checks,
+        next: waitingPick ? { kind: 'pick', steps: pendingPickSteps } : { kind: 'stop' },
+        facts: null,
+      }
     }
     line('step_open', true)
     if (round.asking) {
-      line(
-        'answered',
-        false,
-        'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.',
-      )
-      return refused()
+      // 与内存活待答卡片强对账：防止不可见或已失效的异步待答永久阻塞 report_step（KR-P4SZS2）。
+      const hasLivePending =
+        !mode.remote && round.sessionId !== null && this.deps.sessions.hasPending !== undefined
+          ? this.deps.sessions.hasPending(round.sessionId)
+          : true
+      if (!hasLivePending) {
+        round.asking = false
+        this.pausedByQuestion.delete(round.id)
+        this.save(task)
+      } else {
+        line(
+          'answered',
+          false,
+          'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.',
+        )
+        return refused()
+      }
     }
     const outcome =
       input.outcome === null
@@ -3639,6 +3733,20 @@ export class TaskEngine implements TaskSessionHooks {
           picker: null,
         })
       }
+      const stuck = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
+      if (stuck && resolvedPin) {
+        // 对卡住步骤显式切换新模型/自定义模型时，立即终止旧卡死轮次并按新 Pin 重新排队运行。
+        this.stopRound(stuck)
+        task.waiting.push({
+          stepId,
+          since: this.now(),
+          arrivals: [stuck.lane],
+          sentBack: stuck.sentBack,
+          retryNote: stuck.retryNote,
+          blocked: null,
+          picker: null,
+        })
+      }
       const waiting = task.waiting.find((w) => w.stepId === stepId)
       if (waiting) waiting.blocked = null
       this.advance(task)
@@ -3647,6 +3755,132 @@ export class TaskEngine implements TaskSessionHooks {
       this.pump()
       return this.view(task)
     })
+  }
+
+  /** 判断某本地会话是否正处于运行中的工作流步骤（供 SessionManager 阻止 idle in view 误释放）。 */
+  isActiveStepSession(sessionId: string): boolean {
+    const found = this.roundOfSession(sessionId)
+    return Boolean(found && found.task.status === 'running' && WORKING.has(found.round.state))
+  }
+
+  /** 一键逃生门（KR-P4SZS2）：强清失效/阻塞的待答标志与挂起请求，唤醒步骤继续交件。 */
+  clearAsking(taskId: string, roundId: string): Promise<TaskView> {
+    return this.locked(() => {
+      const { task, round } = this.mustRound(taskId, roundId)
+      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+      if (round.sessionId && !round.hostId) {
+        this.deps.sessions.withdrawPending(round.sessionId)
+      }
+      round.asking = false
+      this.pausedByQuestion.delete(round.id)
+      this.resumedFromStuck.delete(round.id)
+      if (WORKING.has(round.state) && round.sessionId) {
+        const msg = round.structuredReport
+          ? structuredCarryOnPrompt()
+          : carryOnPrompt(round.state === 'picking')
+        if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, msg)
+        else void this.message(round.sessionId, msg)
+      }
+      this.save(task)
+      this.pump()
+      return this.view(task)
+    })
+  }
+
+  /** 一键逃生门（KR-N4KHC3）：针对失步/异常停止/卡死的轮次，原地重开新轮次恢复执行。 */
+  reopenRound(taskId: string, roundId: string, note: string | null): Promise<TaskView> {
+    return this.locked(() => {
+      const { task, round } = this.mustRound(taskId, roundId)
+      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+      const text = note?.trim() || null
+      if (round.state === 'stuck') {
+        return this.retry(taskId, round.stepId, text)
+      }
+      if (round.state === 'working' || round.state === 'picking') {
+        round.asking = false
+        round.limited = null
+        round.reminded = false
+        this.pausedByQuestion.delete(round.id)
+        if (round.sessionId) {
+          const msg = [
+            text,
+            round.structuredReport
+              ? structuredCarryOnPrompt()
+              : carryOnPrompt(round.state === 'picking'),
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+          if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, msg)
+          else void this.message(round.sessionId, msg)
+        }
+        this.save(task)
+        this.pump()
+        return this.view(task)
+      }
+      // 已 stopped/done 但任务仍在运行且该步需重跑：停止该步下游并原车道重排一轮。
+      this.stopFrom(task, round.stepId, round.id)
+      round.state = 'stopped'
+      round.endedAt ??= this.now()
+      this.leaveWorking(round)
+      task.waiting.push({
+        stepId: round.stepId,
+        since: this.now(),
+        arrivals: [round.lane],
+        sentBack: round.sentBack,
+        retryNote: text,
+        blocked: null,
+        picker: null,
+      })
+      this.advance(task)
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+      return this.view(task)
+    })
+  }
+
+  /** 一键逃生门：远端主机离线或未知时，将该步覆写回本机立即调度执行。 */
+  runLocal(taskId: string, stepId: string): Promise<TaskView> {
+    return this.locked(() => {
+      const task = this.task(taskId)
+      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+      const step = stepOf(task.workflow, stepId)
+      if (!step) throw notFound(t('tasks.notFound'))
+      const existing = task.pins[stepId] ?? this.deps.library.pins(task.workflowId)[stepId]
+      const fallback = this.inheritedPick(task)
+      task.pins[stepId] = {
+        agentId: existing?.agentId ?? fallback.agentId,
+        model: existing?.model ?? fallback.model,
+        effort: existing?.effort ?? fallback.effort,
+        host: null,
+        project: null,
+      }
+      const stuck = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
+      if (stuck) {
+        this.stopRound(stuck)
+        task.waiting.push({
+          stepId,
+          since: this.now(),
+          arrivals: [stuck.lane],
+          sentBack: stuck.sentBack,
+          retryNote: stuck.retryNote,
+          blocked: null,
+          picker: null,
+        })
+      }
+      const waiting = task.waiting.find((w) => w.stepId === stepId)
+      if (waiting) waiting.blocked = null
+      this.advance(task)
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+      return this.view(task)
+    })
+  }
+
+  /** 一键逃生门：退回次数达到上限时追加 +1 轮上限并继续推进。 */
+  extendSendBackLimit(taskId: string, stepId: string): Promise<TaskView> {
+    return this.retry(taskId, stepId, null)
   }
 
   update(

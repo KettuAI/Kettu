@@ -7,7 +7,7 @@ import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
-import type { StepPick } from '@shared/workflow'
+import type { CustomModelTier, StepPick } from '@shared/workflow'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
 import type { WorkflowAgent, WorkflowModel } from './picks'
@@ -73,6 +73,10 @@ export interface WorkflowAgentSources {
   options(agentId: AgentId): AgentOptions | null
   catalog: readonly AgentDefinition[]
   marketplace: { mcp: readonly MarketServer[]; skills: readonly MarketSkill[] }
+  /** 用户手填保存的各 Agent 自定义/中转模型 ID。 */
+  customModels?: Partial<Record<AgentId, string[]>>
+  /** 用户给自定义模型标注的能力档位（键格式：`${agentId}:${model}`）。 */
+  customModelTiers?: Record<string, CustomModelTier>
 }
 
 export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
@@ -82,17 +86,42 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
       const options = sources.options(status.id)
       const model = modelOption(options)
       const notes = sources.catalog.find((def) => def.id === status.harnessId)?.modelNotes
-      const models: WorkflowModel[] | null = model?.choices?.length
-        ? model.choices.map((choice) => ({
-            value: choice.value,
-            name: choice.name,
-            ...(choice.modelId ? { modelId: choice.modelId } : {}),
-            note: modelNoteOf(notes, choice),
-            efforts: modelHasNoLevels(options?.noLevels, choice.value)
-              ? []
-              : choicesOf(options?.levels[choice.value]),
-          }))
-        : null
+      const genericEfforts = choicesOf(genericLevelOption(options))
+      const tiers = sources.customModelTiers ?? {}
+      const listedModels: WorkflowModel[] = model?.choices?.length
+        ? model.choices.map((choice) => {
+            const tier = tiers[`${status.id}:${choice.value}`]
+            return {
+              value: choice.value,
+              name: choice.name,
+              ...(choice.modelId ? { modelId: choice.modelId } : {}),
+              note: modelNoteOf(notes, choice),
+              efforts: modelHasNoLevels(options?.noLevels, choice.value)
+                ? []
+                : choicesOf(options?.levels[choice.value]),
+              ...(tier ? { tier } : {}),
+            }
+          })
+        : []
+      // 合并用户为该 Agent 保存的自定义/中转模型 ID，并附带可选能力档位。
+      const savedCustom = (sources.customModels?.[status.id] ?? [])
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && !listedModels.some((m) => m.value === id))
+      const customEntries: WorkflowModel[] = [...new Set(savedCustom)].map((value) => {
+        const tier = tiers[`${status.id}:${value}`]
+        return {
+          value,
+          name: value,
+          note: null,
+          efforts: genericEfforts,
+          custom: true,
+          ...(tier ? { tier } : {}),
+        }
+      })
+      const models: WorkflowModel[] | null =
+        listedModels.length > 0 || customEntries.length > 0
+          ? [...listedModels, ...customEntries]
+          : null
       const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
       return {
         id: status.id,

@@ -6,8 +6,10 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentId } from '@shared/thread'
 import {
   canRunWorkflowSteps,
+  CUSTOM_MODEL_TIERS,
   DEFAULT_WORKFLOW_STEP_AGENT,
   WORKING_STEP_LIMITS,
+  type CustomModelTier,
   type WorkflowDefaultStepAgent,
   type WorkingStepLimit,
 } from '@shared/workflow'
@@ -41,15 +43,34 @@ import { changedAgents, changeWorkflowSettings } from './workflow-data'
 
 const STEP_LIMITS = WORKING_STEP_LIMITS.map((n) => ({ value: String(n), label: String(n) }))
 
+/** Workflow 功能总开关（#2853）：关闭后隐藏普通会话的工作流入口、工具与内置技能。 */
+export function WorkflowEnabledSwitch({ label }: { label: string }) {
+  const { useSettingsStore } = useHostScope()
+  const enabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={enabled}
+        onChange={(next) => apply({ workflow: { enabled: next } })}
+      />
+    </>
+  )
+}
+
 /** Default agent strategy for workflow steps without an explicit pin or role. */
 export function DefaultStepAgentChoice({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const { hostId, useSettingsStore, useAgentsStore } = useHostScope()
-  // A host older than this setting omits it and behaves as Auto.
   const value: WorkflowDefaultStepAgent = useSettingsStore(
     (s) => s.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
   )
+  const customModels = useSettingsStore((s) => s.settings.workflow.customModels ?? {})
   const [apply, error] = useApply()
+  const [customInput, setCustomInput] = useState('')
+  const [effortInput, setEffortInput] = useState('')
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
   const agentsLoaded = useAgentsStore((s) => s.loaded || s.order.length > 0)
@@ -66,26 +87,24 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : value.mode
   const displayAgentName = (id: AgentId) => agentsById[id]?.name ?? agentName(id, hostId)
   const shown = pinned
-    ? `${displayAgentName(pinned.agentId)} · ${modelName(options[pinned.agentId], pinned.model) ?? pinned.model}`
+    ? [
+        displayAgentName(pinned.agentId),
+        modelName(options[pinned.agentId], pinned.model) ?? pinned.model,
+        pinned.effort ? pinned.effort : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
     : t(`agents.workflow.defaultStepAgent.${value.mode}`)
 
   const pinnedAgentListed =
     pinned !== null && stepAgents.some((agent) => agent.id === pinned.agentId)
-  const pinnedGroups = pinned ? modelGroups(options[pinned.agentId]) : []
+  // 自定义模型全链路透传放行，仅当目标 Agent 自身已被移除或禁用时才提示不可用。
   const unavailable =
     pinned && agentsLoaded && !pinnedAgentListed
       ? t('agents.workflow.defaultStepAgent.unavailableAgent', {
           agent: displayAgentName(pinned.agentId),
         })
-      : pinned &&
-          pinnedAgentListed &&
-          pinnedGroups.length > 0 &&
-          modelName(options[pinned.agentId], pinned.model) === null
-        ? t('agents.workflow.defaultStepAgent.unavailableModel', {
-            agent: displayAgentName(pinned.agentId),
-            model: pinned.model,
-          })
-        : null
+      : null
 
   const choose = (next: WorkflowDefaultStepAgent) => {
     if (JSON.stringify(next) !== JSON.stringify(value)) {
@@ -107,12 +126,12 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
             value={shown}
           />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuContent align="end" className="w-68">
           <DropdownMenuRadioGroup
             value={current}
-            onValueChange={(mode: 'auto' | 'session') => choose({ mode })}
+            onValueChange={(mode: 'session' | 'auto') => choose({ mode })}
           >
-            {(['auto', 'session'] as const).map((mode) => (
+            {(['session', 'auto'] as const).map((mode) => (
               <DropdownMenuRadioItem key={mode} value={mode}>
                 <span className="flex min-w-0 flex-col">
                   <span>{t(`agents.workflow.defaultStepAgent.${mode}`)}</span>
@@ -133,26 +152,15 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
             ) : (
               stepAgents.map((agent) => {
                 const groups = modelGroups(options[agent.id])
+                const saved = customModels[agent.id] ?? []
                 const mark = <AgentMark agent={agent.id} size={15} hostId={hostId} />
-                if (groups.length === 0) {
-                  const reading = firstReads[agentKey(hostId, agent.id)]?.reading === true
-                  return (
-                    <DropdownMenuItem key={agent.id} disabled>
-                      {mark}
-                      <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-                      <span className="shrink-0 pl-4 text-hint text-tertiary">
-                        {t(reading ? 'general.lightModel.reading' : 'general.lightModel.noModels')}
-                      </span>
-                    </DropdownMenuItem>
-                  )
-                }
                 return (
                   <DropdownMenuSub key={agent.id}>
                     <DropdownMenuSubTrigger>
                       {mark}
                       <span className="min-w-0 flex-1 truncate">{agent.name}</span>
                     </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="max-w-80">
+                    <DropdownMenuSubContent className="w-76">
                       <DropdownMenuRadioGroup
                         value={current}
                         onValueChange={(picked: string) =>
@@ -163,6 +171,21 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                           })
                         }
                       >
+                        {saved.length > 0 && (
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel>Custom</DropdownMenuLabel>
+                            {saved.map((modelId) => (
+                              <DropdownMenuRadioItem
+                                key={modelId}
+                                value={pinnedValue(agent.id, modelId)}
+                              >
+                                <span className="min-w-0 truncate font-mono text-code">
+                                  {modelId}
+                                </span>
+                              </DropdownMenuRadioItem>
+                            ))}
+                          </DropdownMenuGroup>
+                        )}
                         {groups.map(({ group, models }) => (
                           <DropdownMenuGroup key={group ?? ''}>
                             {group !== null && groups.length > 1 && (
@@ -182,7 +205,69 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                             ))}
                           </DropdownMenuGroup>
                         ))}
+                        {groups.length === 0 && saved.length === 0 && (
+                          <DropdownMenuItem disabled>
+                            {t(
+                              firstReads[agentKey(hostId, agent.id)]?.reading === true
+                                ? 'general.lightModel.reading'
+                                : 'general.lightModel.noModels',
+                            )}
+                          </DropdownMenuItem>
+                        )}
                       </DropdownMenuRadioGroup>
+                      <DropdownMenuSeparator />
+                      {/* 支持在设置页直接手填自定义模型 ID 与可选思考深度 Effort。 */}
+                      <div
+                        className="flex flex-col gap-1.5 p-2"
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          value={customInput}
+                          onChange={(event) => setCustomInput(event.target.value)}
+                          placeholder={t('agents.workflow.defaultStepAgent.customModelPlaceholder')}
+                          spellCheck={false}
+                          className="h-7 w-full rounded-md border border-border bg-(--bg-surface) px-2 font-mono text-code text-foreground outline-none focus-visible:ring-1 focus-visible:ring-(--focus)"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={effortInput}
+                            onChange={(event) => setEffortInput(event.target.value)}
+                            placeholder={t('agents.workflow.defaultStepAgent.effortPlaceholder')}
+                            spellCheck={false}
+                            className="h-7 min-w-0 flex-1 rounded-md border border-border bg-(--bg-surface) px-2 text-hint text-foreground outline-none focus-visible:ring-1 focus-visible:ring-(--focus)"
+                          />
+                          <SetButton
+                            disabled={customInput.trim() === ''}
+                            onClick={() => {
+                              const model = customInput.trim()
+                              const effort = effortInput.trim() || null
+                              if (!model) return
+                              choose({
+                                mode: 'pinned',
+                                agentId: agent.id,
+                                model,
+                                ...(effort ? { effort } : {}),
+                              })
+                              if (!saved.includes(model)) {
+                                apply({
+                                  workflow: {
+                                    customModels: {
+                                      ...customModels,
+                                      [agent.id]: [...saved, model],
+                                    },
+                                  },
+                                })
+                              }
+                              setCustomInput('')
+                              setEffortInput('')
+                            }}
+                          >
+                            {t('agents.workflow.defaultStepAgent.applyCustom')}
+                          </SetButton>
+                        </div>
+                      </div>
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                 )
@@ -192,6 +277,150 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
         </DropdownMenuContent>
       </DropdownMenu>
     </>
+  )
+}
+
+/** 集中管理各 Agent 自定义/中转模型 ID 及 Auto 能力档位（Fast / Balanced / Strong）。 */
+export function CustomModelsManager() {
+  const { t } = useTranslation('settings')
+  const { hostId, useSettingsStore, useAgentsStore } = useHostScope()
+  const customModels = useSettingsStore((s) => s.settings.workflow.customModels ?? {})
+  const customModelTiers = useSettingsStore((s) => s.settings.workflow.customModelTiers ?? {})
+  const stepAgents = useAgentsStore(
+    useShallow((s) =>
+      menuAgents(s.order, s.byId).filter(
+        (agent) => !agent.uninstalled && agent.id !== 'fake-agent' && canRunWorkflowSteps(agent.id),
+      ),
+    ),
+  )
+  const [apply, error] = useApply()
+  const [selectedAgent, setSelectedAgent] = useState<AgentId | ''>('')
+  const [modelInput, setModelInput] = useState('')
+  const activeAgent: AgentId | null =
+    selectedAgent && stepAgents.some((a) => a.id === selectedAgent)
+      ? selectedAgent
+      : (stepAgents[0]?.id ?? null)
+
+  const entries: { agentId: AgentId; model: string; tier: CustomModelTier }[] = []
+  for (const [aid, list] of Object.entries(customModels)) {
+    if (!Array.isArray(list)) continue
+    for (const model of list) {
+      const key = `${aid}:${model}`
+      entries.push({
+        agentId: aid as AgentId,
+        model,
+        tier: customModelTiers[key] ?? 'balanced',
+      })
+    }
+  }
+
+  const addModel = () => {
+    const model = modelInput.trim()
+    if (!activeAgent || !model) return
+    const existing = customModels[activeAgent] ?? []
+    if (!existing.includes(model)) {
+      apply({
+        workflow: {
+          customModels: { ...customModels, [activeAgent]: [...existing, model] },
+        },
+      })
+    }
+    setModelInput('')
+  }
+
+  const removeModel = (agentId: AgentId, model: string) => {
+    const nextList = (customModels[agentId] ?? []).filter((m) => m !== model)
+    const nextCustom = { ...customModels }
+    if (nextList.length > 0) nextCustom[agentId] = nextList
+    else delete nextCustom[agentId]
+    const nextTiers = { ...customModelTiers }
+    delete nextTiers[`${agentId}:${model}`]
+    apply({ workflow: { customModels: nextCustom, customModelTiers: nextTiers } })
+  }
+
+  const setTier = (agentId: AgentId, model: string, tier: CustomModelTier) => {
+    apply({
+      workflow: {
+        customModelTiers: { ...customModelTiers, [`${agentId}:${model}`]: tier },
+      },
+    })
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5 py-2">
+      <ControlError error={error} />
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Agent"
+          value={activeAgent ?? ''}
+          onChange={(event) => setSelectedAgent(event.target.value as AgentId)}
+          disabled={stepAgents.length === 0}
+          className="h-8 rounded-lg border border-border bg-(--bg-surface) px-2 text-small text-foreground outline-none"
+        >
+          {stepAgents.map((agent) => (
+            <option key={agent.id} value={agent.id}>
+              {agent.name}
+            </option>
+          ))}
+        </select>
+        <input
+          type="text"
+          value={modelInput}
+          onChange={(event) => setModelInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              addModel()
+            }
+          }}
+          placeholder={t('agents.workflow.customModels.placeholder')}
+          spellCheck={false}
+          className="h-8 min-w-52 flex-1 rounded-lg border border-border bg-(--bg-surface) px-2.5 font-mono text-code text-foreground outline-none focus-visible:ring-1 focus-visible:ring-(--focus)"
+        />
+        <SetButton disabled={!activeAgent || modelInput.trim() === ''} onClick={addModel}>
+          {t('agents.workflow.customModels.add')}
+        </SetButton>
+      </div>
+      {entries.length === 0 ? (
+        <p className="text-hint text-tertiary">{t('agents.workflow.customModels.empty')}</p>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {entries.map((item) => (
+            <div
+              key={`${item.agentId}:${item.model}`}
+              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-(--bg-surface) px-2.5 py-1.5"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <AgentMark agent={item.agentId} size={14} hostId={hostId} />
+                <span className="shrink-0 text-hint text-tertiary">
+                  {agentName(item.agentId, hostId)}
+                </span>
+                <span className="truncate font-mono text-code text-foreground">{item.model}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <select
+                  aria-label={`${item.model} tier`}
+                  value={item.tier}
+                  onChange={(event) =>
+                    setTier(item.agentId, item.model, event.target.value as CustomModelTier)
+                  }
+                  className="h-6 rounded-md border border-border bg-transparent px-1.5 text-hint text-foreground outline-none"
+                >
+                  {CUSTOM_MODEL_TIERS.map((tier) => (
+                    <option key={tier} value={tier}>
+                      {t(`agents.workflow.customModels.tier.${tier}`)}
+                    </option>
+                  ))}
+                </select>
+                <SetButton onClick={() => removeModel(item.agentId, item.model)}>
+                  {t('agents.workflow.customModels.remove')}
+                </SetButton>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 

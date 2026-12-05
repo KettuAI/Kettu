@@ -743,6 +743,7 @@ export class ArtifactService {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
       suggest: this.workflowTools?.suggests ?? false,
+      workflows: this.workflowTools?.enabled ?? true,
       memory: this.memoryOn,
       passwords: this.deps.terminals?.passwords?.() === true,
       ssh: (this.deps.ssh?.listed().length ?? 0) > 0,

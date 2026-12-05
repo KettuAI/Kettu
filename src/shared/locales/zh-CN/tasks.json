@@ -125,7 +125,8 @@
   "asking": {
     "title": "{{step}} 的 {{agent}} 在问你",
     "body": "它的会话在等一个授权或回答。",
-    "open": "打开会话"
+    "open": "打开会话",
+    "clearAndResume": "清除失效提问并续跑"
   },
   "blocked": {
     "title": "{{step}} 开不了工",
@@ -146,7 +147,8 @@
     "picking": "它在等前一步选人。",
     "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",
     "hostUnknown": "主机“{{host}}”未与这台电脑配对，请先配对或固定到其他主机。",
-    "pin": "固定别的智能体…"
+    "pin": "切换智能体 / 自定义模型…",
+    "runLocal": "转到本机续跑"
   },
   "stuckTitle": "{{step}} 卡住了",
   "stuck": {
@@ -156,7 +158,10 @@
     "picks_refused": "连续三次选人都不成立。",
     "session_gone": "它的会话被删除了。",
     "start_failed": "它的会话启动失败。",
-    "merge_failed": "汇合时合并分支失败。"
+    "merge_failed": "汇合时合并分支失败。",
+    "extendLimit": "允许再退回 1 轮",
+    "reopenRound": "重开此轮次",
+    "switchModel": "切换模型…"
   },
   "merge": {
     "title": "结束时需求的分支没能合并",
@@ -175,7 +180,9 @@
     "onlySteps": "这个智能体不能执行工作流步骤。",
     "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
     "host": "主机",
-    "thisComputer": "这台电脑"
+    "thisComputer": "这台电脑",
+    "customModelPlaceholder": "或手填自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
+    "saveCustom": "保存到常用自定义模型"
   },
   "flow": {
     "auto": "Auto",
