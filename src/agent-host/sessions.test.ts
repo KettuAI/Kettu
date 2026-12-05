@@ -72,6 +72,8 @@ function manager(
     hostId?: string
     agents?: Record<string, unknown>
     outside?: OutsideReader
+    cacheTtl?: SessionManagerDeps['cacheTtl']
+    idleRelease?: SessionManagerDeps['idleRelease']
     threads?: Partial<ThreadStore>
     settings?: Record<string, unknown>
     options?: AgentOptionsStore
@@ -127,6 +129,8 @@ function manager(
     settings: () => ({ startModes: {}, ...extra.settings }) as never,
     ...(extra.options ? { options: extra.options } : {}),
     ...(extra.outside ? { outside: extra.outside } : {}),
+    ...(extra.cacheTtl ? { cacheTtl: extra.cacheTtl } : {}),
+    ...(extra.idleRelease ? { idleRelease: extra.idleRelease } : {}),
     ...(extra.prepared ? { prepared: extra.prepared } : {}),
     ...(extra.worktrees ? { worktrees: extra.worktrees as WorktreeManager } : {}),
     ...(extra.timings ? { timings: extra.timings } : {}),
@@ -13075,6 +13079,237 @@ describe('subagent unread attention', () => {
       sessions.shutdown()
       reloaded?.sessions.shutdown()
       dateNow.mockRestore()
+    }
+  })
+})
+
+describe('sendNow fallback on promptRequired and released cache TTL persistence', () => {
+  it('支持 steering 的 Agent 返回 promptRequired 且回合仍在运行时，sendNow 回退到 cancel 并立即续发 (#4158)', async () => {
+    const repo = path.join(dir, 'repo-send-now-prompt-required')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const prompts: string[] = []
+    let steerCalls = 0
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-omp-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return 'promptRequired' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        resolvePrompt?.({ stopReason: 'cancelled', tokens: null, models: [] })
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'OMP',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const created = await sessions.create({ agentId: 'omp', projectPath: repo })
+      await sessions.open(created.id)
+      // 启动第一个长期挂起的回合。
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      // 排队第二条消息并点击「立即发送」。
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'urgent follow-up' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.sendNow(created.id, queued.itemId!)
+
+      expect(steerCalls).toBe(1)
+      expect(cancelCalls).toBe(1)
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'urgent follow-up']))
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('轮次结束立即被空闲释放后，延迟读出的 1h prompt cache TTL 仍能持久化并广播给观察者 (#4099)', async () => {
+    const repo = path.join(dir, 'repo-cache-ttl-released')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    let idleLimit: number | null = null
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-claude-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: (id: string, target: SessionTarget) => {
+        targets.set(id, target)
+      },
+      unregister: (id: string) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => {
+        // 模拟轮次结束瞬间达到空闲上限，触发 over limit 释放与 1s readCacheTtl 的竞态。
+        idleLimit = 0
+        const target = targets.get('acp-claude-1')!
+        target.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                usage: {
+                  used: 1200,
+                  size: 200_000,
+                  cost: null,
+                  tokens: null,
+                  cache: { lastRequestAt: 10_000, ttl: null },
+                },
+              },
+            },
+          ],
+          effects: [{ kind: 'request', cache: { read: 0, written: 1200 } }],
+        })
+        return {
+          stopReason: 'end_turn' as const,
+          tokens: { input: 1200, output: 100, total: 1300 },
+          models: [],
+        }
+      },
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const patches: Parameters<SessionEvents['patches']>[0][] = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        timings: { cacheReadMs: 30 },
+        cacheTtl: async () => 3_600_000,
+        idleRelease: {
+          rule: () => ({ inView: 15, outOfView: 5, limit: idleLimit, now: false }),
+          memoryState: () => 'normal',
+          guard: {
+            holds: () => false,
+            seen: () => false,
+            resumed: () => false,
+          } as never,
+          setActive: () => {},
+          notify: () => {},
+        } as never,
+        events: {
+          summary: () => {},
+          removed: () => {},
+          patches: (batch) => patches.push(batch),
+          attention: () => {},
+          badge: () => {},
+          waiting: () => {},
+          busy: () => {},
+          viewers: () => {},
+          returned: () => {},
+          seen: () => {},
+          completed: () => {},
+        },
+      },
+    )
+    try {
+      const created = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+      await sessions.open(created.id)
+      sessions.watch(created.id, 'port-1')
+      await sessions.prompt(created.id, [{ type: 'text', text: 'hello' }])
+      // 轮次结束后应很快被 limit=0 空闲释放成 closed。
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('closed'))
+      // 延迟 30ms 的 readCacheTtl 完成后，尽管会话已释放，TTL 仍应持久化到摘要并推送给观察者。
+      await vi.waitFor(() => expect(sessions.summary(created.id).cache?.ttl).toBe(3_600_000))
+      const cachePatch = patches.find(
+        (batch) =>
+          batch.sessionId === created.id &&
+          batch.patches.some(
+            (p) => p.op === 'session.update' && p.changes.usage?.cache?.ttl === 3_600_000,
+          ),
+      )
+      expect(cachePatch).toBeDefined()
+    } finally {
+      sessions.shutdown()
     }
   })
 })

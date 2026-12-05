@@ -8085,13 +8085,23 @@ export class SessionManager {
       record.origin === 'subagent' && page?.session.subagent
         ? { ...page.session.subagent, canCancel: false }
         : view.subagent
+    const storedUsage =
+      page?.session.usage?.cache &&
+      page.session.usage.cache.ttl === null &&
+      record.cache?.ttl != null &&
+      page.session.usage.cache.lastRequestAt === record.cache.lastRequestAt
+        ? {
+            ...page.session.usage,
+            cache: { ...page.session.usage.cache, ttl: record.cache.ttl },
+          }
+        : page?.session.usage
     return {
       session: page
         ? {
             ...view,
             config: page.session.config,
             commands: page.session.commands,
-            usage: page.session.usage,
+            usage: storedUsage ?? null,
             subagent,
             ...storedContext(page.session.context),
             ...storedSide(view, page.session.sideChat),
@@ -9723,7 +9733,9 @@ export class SessionManager {
 
   /** Keeps the lifetime already known when the transcript names none. */
   private async readCacheTtl(live: Live): Promise<void> {
+    const sessionId = live.id
     const { agentId, acpSessionId, configDir } = live.record
+    const prevUsage = live.thread.session.usage
     let ttl: number | null
     try {
       ttl =
@@ -9736,16 +9748,58 @@ export class SessionManager {
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
-        `Session ${live.id}: could not read the prompt cache: ${(error as Error).message}`,
+        `Session ${sessionId}: could not read the prompt cache: ${(error as Error).message}`,
       )
       return
     }
-    if (this.stopped || ttl === null || live.closing || this.live.get(live.id) !== live) return
-    const usage = live.thread.session.usage
-    if (!usage?.cache || usage.cache.ttl === ttl) return
-    this.update(live, { usage: { ...usage, cache: { ...usage.cache, ttl } } })
-    this.persist(live)
-    this.touch(live.id)
+    if (this.stopped || ttl === null) return
+    const current = this.live.get(sessionId)
+    if (current && !current.closing && !current.removing) {
+      if (current.record.agentId !== agentId || current.record.acpSessionId !== acpSessionId) {
+        return
+      }
+      const usage = current.thread.session.usage
+      if (!usage?.cache || usage.cache.ttl === ttl) return
+      this.update(current, { usage: { ...usage, cache: { ...usage.cache, ttl } } })
+      this.persist(current)
+      this.touch(sessionId)
+      return
+    }
+    // 会话在 1s 延迟读取期间因空闲规则（如 over limit）被释放时，仍应把读到的真实 TTL 写回持久记录并通知前端，
+    // 避免 1 小时订阅缓存永久停留在 ttl: null 而误显为约 5 分钟。
+    if (live.removing || current?.removing) return
+    const record = this.records.get(sessionId)
+    if (!record || record.agentId !== agentId || record.acpSessionId !== acpSessionId) return
+    const baseCache = current?.thread.session.usage?.cache ?? record.cache ?? prevUsage?.cache
+    if (!baseCache || baseCache.ttl === ttl) return
+    const nextCache = { ...baseCache, ttl }
+    record.cache = nextCache
+    this.saveIndex(sessionId)
+    if (current === live && current.closing && current.thread.session.usage) {
+      this.update(current, {
+        usage: { ...current.thread.session.usage, cache: nextCache },
+      })
+    } else if (prevUsage) {
+      const ports = this.watchers.get(sessionId)
+      if (ports && ports.size > 0) {
+        const seq = (this.seqs.get(sessionId) ?? 0) + 1
+        this.seqs.set(sessionId, seq)
+        this.deps.events.patches(
+          {
+            sessionId,
+            seq,
+            patches: [
+              {
+                op: 'session.update',
+                changes: { usage: { ...prevUsage, cache: nextCache } },
+              },
+            ],
+          },
+          [...ports],
+        )
+      }
+    }
+    this.touch(sessionId)
   }
 
   private firstUserText(live: Live): string | null {
@@ -12584,8 +12638,19 @@ export class SessionManager {
   private seedCache(live: Live): void {
     const usage = live.thread.session.usage
     const cache = live.record.cache
-    if (!usage || usage.pending || usage.cache || !cache) return
-    this.update(live, { usage: { ...usage, cache } })
+    if (!usage || usage.pending || !cache) return
+    if (!usage.cache) {
+      this.update(live, { usage: { ...usage, cache } })
+      return
+    }
+    // 空闲释放后延迟读回的真实 cache TTL 会落盘到 record.cache，恢复会话时一并补齐。
+    if (
+      usage.cache.ttl === null &&
+      cache.ttl !== null &&
+      usage.cache.lastRequestAt === cache.lastRequestAt
+    ) {
+      this.update(live, { usage: { ...usage, cache: { ...usage.cache, ttl: cache.ttl } } })
+    }
   }
 
   /**
@@ -16290,7 +16355,26 @@ export class SessionManager {
     itemId: string,
   ): Promise<'steered' | 'interrupted' | 'queued'> {
     if (this.deps.agents.status(live.record.agentId).capabilities.steering) {
-      return (await this.steerItem(live, itemId)) ? 'steered' : 'queued'
+      if (await this.steerItem(live, itemId)) return 'steered'
+      // 当支持 steering 的 Agent（如后台任务等待期间的 OMP）返回 promptRequired，
+      // 但当前回合仍在运行且无法直接发送新消息时，回退到中断当前回合以立即发出队首消息，
+      // 避免用户主动点击「立即发送」静默失效。
+      if (
+        !live.turn ||
+        live.turn.ended ||
+        canSend(live.thread.session.status) ||
+        !live.thread.session.queue.some((i) => i.id === itemId)
+      ) {
+        return 'queued'
+      }
+      live.sendNext = true
+      try {
+        await this.cancel(live.id)
+      } catch (error) {
+        live.sendNext = false
+        throw error
+      }
+      return 'interrupted'
     }
     const { queue } = live.thread.session
     const item = queue.find((i) => i.id === itemId)
