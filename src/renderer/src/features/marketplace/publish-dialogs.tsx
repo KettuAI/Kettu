@@ -21,7 +21,7 @@ import { isAgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { toast } from '@renderer/components/ui/toast'
 import { PublishForm } from '@renderer/features/session/entries/market-publish-entry'
 import { Segmented, SetButton } from '@renderer/features/settings/controls'
@@ -223,7 +223,7 @@ function PublishFolderForm({ choice, onDone }: { choice: FolderChoice; onDone: (
       <SettingsDialogBody className="k-pub-body">
         {checking && !plan ? (
           <p className="k-pub-checking" role="status">
-            <Spinner className="size-4" />
+            <TurnDots phase="working" />
             {t('published.dialogs.folder.checking', { folder })}
           </p>
         ) : checkError ? (

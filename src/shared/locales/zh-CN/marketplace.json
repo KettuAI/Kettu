@@ -59,7 +59,8 @@
       "verified": "认证发布者",
       "community": "社区"
     },
-    "plugins": "插件"
+    "plugins": "插件",
+    "officialPlugins": "官方插件"
   },
   "row": {
     "install": "安装",
@@ -612,7 +613,10 @@
     "remove": "移除…",
     "tools": "让智能体不经询问就能使用这些工具",
     "toolsShort": "不经询问就能用的工具",
-    "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除它：同名的两个技能，智能体只会保留一个。"
+    "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除它：同名的两个技能，智能体只会保留一个。",
+    "facts": {
+      "license": "许可证"
+    }
   },
   "connect": {
     "title": "连接 {{name}}",
@@ -1150,6 +1154,10 @@
         "title": "大小"
       },
       "skipped": "跳过：{{note}}"
+    },
+    "signedOut": {
+      "title": "登录以发布到 Kettu 市场",
+      "text": "登录 Kettu 账号后，可将你的插件、技能、MCP 服务器与工作流公开发布，或仅在自己的多台电脑间私密同步。"
     }
   },
   "builtin": {
@@ -1589,6 +1597,119 @@
       "accept": "接受 {{count}} 个",
       "failed": "没能接受：{{error}}",
       "readFailed": "没能读取变化：{{error}}"
+    },
+    "addServer": "添加服务器",
+    "addHeader": "添加请求头",
+    "removeHeader": "移除",
+    "managedByPlugin": "由插件提供，如需移除请前往所属插件主页卸载整套插件。"
+  },
+  "v2": {
+    "spaces": {
+      "discover": "发现",
+      "installed": "已安装",
+      "published": "已发布"
+    },
+    "viewAll": "查看全部",
+    "hostMenuHeading": "切换管理主机",
+    "hostOffline": "离线",
+    "switchHost": "切换主机",
+    "cloudOffShort": "Kettu 云服务已关闭",
+    "guestBrowsing": "正在浏览公开目录",
+    "attentionCount": "{{count}} 项待处理",
+    "attentionBar": "当前主机有 {{count}} 项需要处理",
+    "attentionMcp": "MCP（{{count}}）",
+    "attentionSkills": "技能（{{count}}）",
+    "attentionPlugins": "插件（{{count}}）",
+    "searchInstalled": "筛选已安装项",
+    "discoverFilter": "按分类浏览",
+    "installedFilter": "已安装分类",
+    "installedTabs": {
+      "overview": "总览",
+      "plugins": "插件",
+      "mcp": "MCP",
+      "skills": "技能",
+      "workflows": "工作流",
+      "commands": "命令与角色",
+      "builtin": "内置与外部"
+    },
+    "overviewSub": {
+      "plugins": "已安装的 Kettu 插件",
+      "mcp": "Kettu 内置与托管服务器",
+      "skills": "托管技能与内置技能",
+      "workflows": "本地工作流与审批状态",
+      "commands": "自定义斜杠命令与角色",
+      "builtin": "内置服务与各智能体自有项"
+    },
+    "commands": {
+      "title": "斜杠命令",
+      "openFolder": "打开目录",
+      "note": "来自本机 Kettu 命令目录与已装插件的 Markdown 命令定义。",
+      "empty": "当前主机还没有自定义斜杠命令。"
+    },
+    "roles": {
+      "title": "角色",
+      "openFolder": "打开目录",
+      "note": "来自本机 Kettu 角色目录与已装插件的可复用会话角色。",
+      "empty": "当前主机还没有自定义角色。"
+    }
+  },
+  "skills": {
+    "categories": {
+      "documents": "文档与办公",
+      "frontend": "前端与移动端",
+      "backend": "后端与数据",
+      "cloud": "云原生与基础设施",
+      "development": "工程与开发实践",
+      "design": "设计与交互",
+      "security": "安全与审计",
+      "research": "研究与分析",
+      "automation": "自动化"
+    },
+    "filter": {
+      "publisher": "发布者",
+      "allPublishers": "全部发布者",
+      "officialOnly": "仅看官方"
+    },
+    "files": {
+      "heading": "SKILL.md 与文件",
+      "loading": "正在读取技能文件…",
+      "treeTitle": "文件列表（{{count}}）"
+    },
+    "builtinNote": "由 Kettu 内置提供。关闭后，新建的智能体会话将不再注入该内置技能。",
+    "updateAvailable": "有更新",
+    "updateNow": "更新",
+    "reload": "重载",
+    "reloaded": "已重新加载 {{name}}。",
+    "checkUpdates": "检查更新",
+    "rescan": "重新扫描",
+    "importToKettu": "导入到 Kettu",
+    "localPreview": {
+      "title": "从文件夹添加技能",
+      "checking": "正在预检目录与 SKILL.md…",
+      "files": "待复制文件（{{count}}）"
+    },
+    "conflict": {
+      "title": "托管库中已存在同名技能 {{name}}",
+      "summary": "Kettu 托管库已有名为 {{name}} 的技能（来自 {{from}}），请选择处理方式。",
+      "existing": "当前托管版本",
+      "incoming": "待导入版本",
+      "keepBoth": "保留两者（重命名）",
+      "replace": "覆盖现有技能",
+      "sameNameTag": "存在同名",
+      "compare": "对比导入"
+    },
+    "library": {
+      "yourSkills": "我的技能",
+      "yourSkillsNote": "由 Kettu 统一托管的技能以及可独立启停的 Kettu 内置技能。",
+      "foundElsewhere": "外部目录发现",
+      "foundElsewhereNote": "在 ~/.claude/skills、~/.agents/skills 等外部智能体目录中发现的技能。一键导入 Kettu 后即可跨所有智能体统一管理。",
+      "noneElsewhere": "未在外部目录发现其他技能。",
+      "syncTitle": "同步到终端 CLI",
+      "openTerminalSync": "终端与应用",
+      "syncNote": "Kettu 会将启用的技能自动注入当前主机已就绪的 {{count}} 个智能体。",
+      "syncRowTitle": "托管技能自动注入",
+      "syncActive": "已生效",
+      "syncRowDesc": "Claude Code、Codex、OpenCode 与 Pi 会话会自动加载你在 Kettu 中启用的技能。"
     }
   }
 }

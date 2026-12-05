@@ -60,7 +60,8 @@
       "verified": "Verified publisher",
       "community": "Community"
     },
-    "plugins": "Plugins"
+    "plugins": "Plugins",
+    "officialPlugins": "Official plugins"
   },
   "row": {
     "install": "Install",
@@ -635,7 +636,10 @@
     "remove": "Remove…",
     "tools": "Lets the agent use these tools without asking",
     "toolsShort": "Uses without asking",
-    "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove it first: an agent keeps only one of two skills with the same name."
+    "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove it first: an agent keeps only one of two skills with the same name.",
+    "facts": {
+      "license": "License"
+    }
   },
   "connect": {
     "title": "Connect {{name}}",
@@ -1174,6 +1178,10 @@
         "title": "Size"
       },
       "skipped": "Skipped: {{note}}"
+    },
+    "signedOut": {
+      "title": "Sign in to publish to Kettu Marketplace",
+      "text": "Share your plugins, skills, MCP servers, and workflows with everyone or keep them private across your own computers."
     }
   },
   "builtin": {
@@ -1628,6 +1636,119 @@
       "accept_other": "Accept {{count}}",
       "failed": "Could not accept the changes: {{error}}",
       "readFailed": "Could not read the changes: {{error}}"
+    },
+    "addServer": "Add server",
+    "addHeader": "Add header",
+    "removeHeader": "Remove",
+    "managedByPlugin": "Provided by a plugin. Uninstall the plugin from its page to remove this server."
+  },
+  "v2": {
+    "spaces": {
+      "discover": "Discover",
+      "installed": "Installed",
+      "published": "Published"
+    },
+    "viewAll": "View all",
+    "hostMenuHeading": "Manage host",
+    "hostOffline": "Offline",
+    "switchHost": "Switch host",
+    "cloudOffShort": "Kettu services are off",
+    "guestBrowsing": "Browsing public catalog",
+    "attentionCount": "{{count}} items need attention",
+    "attentionBar": "{{count}} items need attention on this host",
+    "attentionMcp": "MCP ({{count}})",
+    "attentionSkills": "Skills ({{count}})",
+    "attentionPlugins": "Plugins ({{count}})",
+    "searchInstalled": "Filter installed items",
+    "discoverFilter": "Browse by category",
+    "installedFilter": "Installed categories",
+    "installedTabs": {
+      "overview": "Overview",
+      "plugins": "Plugins",
+      "mcp": "MCP",
+      "skills": "Skills",
+      "workflows": "Workflows",
+      "commands": "Commands & Roles",
+      "builtin": "Built-in & External"
+    },
+    "overviewSub": {
+      "plugins": "Installed Kettu plugins",
+      "mcp": "Kettu built-in and managed servers",
+      "skills": "Managed and built-in skills",
+      "workflows": "Library workflows & approvals",
+      "commands": "Custom slash commands and roles",
+      "builtin": "Built-in tools and agent-owned items"
+    },
+    "commands": {
+      "title": "Slash commands",
+      "openFolder": "Open folder",
+      "note": "Markdown command files from your Kettu commands folder and installed plugins.",
+      "empty": "No custom commands found on this host yet."
+    },
+    "roles": {
+      "title": "Roles",
+      "openFolder": "Open folder",
+      "note": "Reusable session roles from your Kettu roles folder and installed plugins.",
+      "empty": "No custom roles found on this host yet."
+    }
+  },
+  "skills": {
+    "categories": {
+      "documents": "Docs & Office",
+      "frontend": "Frontend & Mobile",
+      "backend": "Backend & Data",
+      "cloud": "Cloud & Infra",
+      "development": "Dev Craft",
+      "design": "Design & UI",
+      "security": "Security & Audit",
+      "research": "Research",
+      "automation": "Automation"
+    },
+    "filter": {
+      "publisher": "Publisher",
+      "allPublishers": "All publishers",
+      "officialOnly": "Official only"
+    },
+    "files": {
+      "heading": "SKILL.md & files",
+      "loading": "Reading skill files…",
+      "treeTitle": "Files ({{count}})"
+    },
+    "builtinNote": "Built into Kettu. Turning it off stops handing this skill to new agent sessions.",
+    "updateAvailable": "Update available",
+    "updateNow": "Update",
+    "reload": "Reload",
+    "reloaded": "Reloaded {{name}}.",
+    "checkUpdates": "Check for updates",
+    "rescan": "Rescan",
+    "importToKettu": "Import to Kettu",
+    "localPreview": {
+      "title": "Add skill from folder",
+      "checking": "Checking folder and SKILL.md…",
+      "files": "Files to copy ({{count}})"
+    },
+    "conflict": {
+      "title": "{{name}} already exists in Kettu",
+      "summary": "A managed skill named {{name}} already exists (from {{from}}). Choose how to proceed.",
+      "existing": "Existing in Kettu",
+      "incoming": "Incoming skill",
+      "keepBoth": "Keep both (rename)",
+      "replace": "Replace existing",
+      "sameNameTag": "Same name",
+      "compare": "Compare"
+    },
+    "library": {
+      "yourSkills": "Your skills",
+      "yourSkillsNote": "Skills managed by Kettu and built-in Kettu skills handed to your agents.",
+      "foundElsewhere": "Found elsewhere",
+      "foundElsewhereNote": "Skills discovered in external agent folders such as ~/.claude/skills and ~/.agents/skills. Import them into Kettu to manage once across all agents.",
+      "noneElsewhere": "No external skills found outside Kettu.",
+      "syncTitle": "Sync to terminal CLI",
+      "openTerminalSync": "Terminal & apps",
+      "syncNote": "Kettu automatically hands enabled skills to {{count}} ready agents on this host.",
+      "syncRowTitle": "Managed skill injection",
+      "syncActive": "Active",
+      "syncRowDesc": "Claude Code, Codex, OpenCode, and Pi sessions automatically receive your enabled Kettu skills."
     }
   }
 }

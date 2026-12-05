@@ -105,6 +105,8 @@ type PageView =
       kind: 'marketplace'
       item?: string
       tab?: MarketplaceTab
+      /** Installed 空间的二级分类标签，默认 overview。 */
+      subtab?: MarketplaceInstalledTab
       hostId?: string | null
       from?: SessionView
     }
@@ -119,6 +121,16 @@ export type SessionView = Extract<PaneView, { kind: 'session' }>
 /** The Marketplace directory's tabs. */
 export type MarketplaceTab =
   'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'installed' | 'published'
+
+/** Installed 空间下的二级子页签。 */
+export type MarketplaceInstalledTab =
+  | 'overview'
+  | 'plugins'
+  | 'mcp'
+  | 'skills'
+  | 'workflows'
+  | 'commands'
+  | 'builtin'
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
 // opens it with its version history.
@@ -1786,11 +1798,13 @@ export function openBotEditor(
 export function openMarketplace({
   item,
   tab,
+  subtab,
   hostId,
   from,
 }: {
   item?: string
   tab?: MarketplaceTab
+  subtab?: MarketplaceInstalledTab
   hostId?: string | null
   from?: SessionView
 } = {}): void {
@@ -1802,18 +1816,52 @@ export function openMarketplace({
           ? s.main.hostId
           : undefined
     return {
-      main: { ...marketplaceView(item, tab, keptHost), ...(item && from ? { from } : {}) },
+      main: {
+        ...marketplaceView(item, tab, keptHost, subtab),
+        ...(item && from ? { from } : {}),
+      },
       settings: { ...s.settings, open: false },
     }
   })
 }
 
 /** Shows another tab of the Marketplace's directory in place, as the same step of the history. */
-export function setMarketplaceTab(tab: MarketplaceTab): void {
+export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
   useViewStore.setState((s) =>
     s.main.kind === 'marketplace' && !s.main.item
-      ? { main: marketplaceView(undefined, tab, s.main.hostId) }
+      ? {
+          main: marketplaceView(
+            undefined,
+            tab,
+            s.main.hostId,
+            tab === 'installed' ? (subtab ?? s.main.subtab) : undefined,
+          ),
+        }
       : s,
+  )
+}
+
+/** 在 Installed 空间内切换二级分类，保持历史栈不新增条目。 */
+export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
+  useViewStore.setState((s) =>
+    s.main.kind === 'marketplace' && !s.main.item
+      ? { main: marketplaceView(undefined, 'installed', s.main.hostId, subtab) }
+      : s,
+  )
+}
+
+/** 在 Marketplace 顶栏显性切换目标主机（#3845），原地更新当前页作用域。 */
+export function setMarketplaceHost(hostId: string | null): void {
+  inPlace(() =>
+    useViewStore.setState((s) => {
+      if (s.main.kind !== 'marketplace') return s
+      return {
+        main: {
+          ...marketplaceView(s.main.item, s.main.tab, hostId, s.main.subtab),
+          ...(s.main.from ? { from: s.main.from } : {}),
+        },
+      }
+    }),
   )
 }
 
@@ -1826,7 +1874,7 @@ export function unpinMarketplaceHost(): void {
       if (s.main.kind !== 'marketplace' || s.main.hostId === undefined) return s
       return {
         main: {
-          ...marketplaceView(s.main.item, s.main.tab),
+          ...marketplaceView(s.main.item, s.main.tab, undefined, s.main.subtab),
           ...(s.main.from ? { from: s.main.from } : {}),
         },
       }
@@ -1838,11 +1886,13 @@ function marketplaceView(
   item: string | undefined,
   tab: MarketplaceTab | undefined,
   hostId?: string | null,
+  subtab?: MarketplaceInstalledTab,
 ): MainView {
   return {
     kind: 'marketplace',
     ...(item ? { item } : {}),
     ...(tab && tab !== 'all' ? { tab } : {}),
+    ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
     ...(hostId !== undefined ? { hostId } : {}),
   }
 }

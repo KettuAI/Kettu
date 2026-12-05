@@ -122,12 +122,10 @@ export function WorkflowRow({
   entry,
   tab,
   fresh,
-  card,
 }: {
   entry: WireWorkflowEntry
   tab: MarketplaceTab
   fresh?: boolean
-  card?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -172,7 +170,6 @@ export function WorkflowRow({
         ) : undefined
       }
       fresh={fresh}
-      card={card}
       onOpen={open}
       end={
         update ? (

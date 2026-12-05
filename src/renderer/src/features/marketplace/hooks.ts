@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { MarketConnection, MarketServer, McpSpec } from '@shared/marketplace'
+import {
+  mcpFingerprint,
+  type MarketConnection,
+  type MarketServer,
+  type McpSpec,
+} from '@shared/marketplace'
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
 import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
@@ -36,6 +41,109 @@ export function useChoosableAgents() {
 export function useKept(id: string): boolean {
   const { useSettingsStore } = useHostScope()
   return useSettingsStore((s) => s.settings.marketplace.mcp.some((server) => server.id === id))
+}
+
+/**
+ * 按 ID 或 mcpFingerprint 同源匹配已安装的 MCP 服务器（#4024）：
+ * 无论用户从目录安装、手动添加还是外部配置导入，只要目标端点指纹一致即识别为已安装。
+ */
+export function useMatchedServer(
+  id: string | null | undefined,
+  spec: McpSpec | null | undefined,
+): MarketServer | null {
+  const { useSettingsStore } = useHostScope()
+  const fp = spec ? mcpFingerprint(spec) : null
+  return useSettingsStore((s) => {
+    const list = s.settings.marketplace.mcp
+    if (id) {
+      const byId = list.find((server) => server.id === id)
+      if (byId) return byId
+    }
+    if (!fp) return null
+    return list.find((server) => mcpFingerprint(server.spec) === fp) ?? null
+  })
+}
+
+/**
+ * 聚合当前主机 Installed 空间的全部待办事项计数，用于顶栏 Installed 角标与顶部克制提醒条。
+ */
+export interface AttentionSummary {
+  total: number
+  mcpSignIn: number
+  mcpError: number
+  mcpToolChanges: number
+  mcpDiscovered: number
+  mcpDrift: number
+  skillsUpdates: number
+  skillsExternal: number
+  pluginsUpdates: number
+}
+
+export function useAttentionSummary(): AttentionSummary {
+  const scope = useHostScope()
+  const servers = scope.useSettingsStore((s) => s.settings.marketplace.mcp)
+  const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
+  const mcpChecks = scope.useMarketplaceStore((s) => s.mcpChecks)
+  const connections = scope.useMarketplaceStore((s) => s.connections)
+  const toolChanges = scope.useMarketplaceStore((s) => s.mcpToolChanges)
+  const discovery = scope.useMarketplaceStore((s) => s.discovery)
+  const terminal = scope.useMarketplaceStore((s) => s.terminal)
+  const skills = scope.useMarketplaceStore((s) => s.skills)
+  const skillUpdates = scope.useMarketplaceStore((s) => s.skillUpdates)
+  const plugins = scope.useMarketplaceStore((s) => s.plugins)
+
+  let mcpSignIn = 0
+  let mcpError = 0
+  for (const server of servers) {
+    if (!server.on) continue
+    const check = mcpChecks[server.id]
+    const conn = connections?.[server.id]
+    if (check?.state === 'error') {
+      mcpError++
+    } else if (
+      check?.state === 'needs-sign-in' ||
+      (oauthFlow(server.spec) && conn && conn.state !== 'connected')
+    ) {
+      mcpSignIn++
+    }
+  }
+  const mcpToolChanges = Object.keys(toolChanges).length
+  const mcpDiscovered = (discovery?.servers ?? []).filter(
+    (row) =>
+      row.existing.length === 0 ||
+      (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported)),
+  ).length
+  const mcpDrift = (terminal ?? []).filter((row) => row.on && row.changed > 0).length
+  const skillsUpdates = Object.values(skillUpdates).filter((u) => u.hasUpdate).length
+  const keptSkillNames = new Set(keptSkills.map((s) => s.name))
+  // 对外部 Agent 目录中的技能按路径去重，统计尚未托管的条目数量。
+  const externalPaths = new Set(
+    (skills?.own ?? [])
+      .filter((item) => !keptSkillNames.has(item.name))
+      .map((item) => item.path),
+  )
+  const skillsExternal = externalPaths.size
+  const pluginsUpdates = (plugins ?? []).filter((p) => p.held !== null).length
+  const total =
+    mcpSignIn +
+    mcpError +
+    mcpToolChanges +
+    mcpDiscovered +
+    mcpDrift +
+    skillsUpdates +
+    pluginsUpdates
+
+  return {
+    total,
+    mcpSignIn,
+    mcpError,
+    mcpToolChanges,
+    mcpDiscovered,
+    mcpDrift,
+    skillsUpdates,
+    skillsExternal,
+    pluginsUpdates,
+  }
 }
 
 /** Whether Kettu keeps the skill with this id. */

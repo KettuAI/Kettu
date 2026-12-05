@@ -1,4 +1,4 @@
-import { McpServerPageBody } from './mcp-server-page'
+import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
 // The Kettu Marketplace in the directory: what people published, at the Community trust level,
 // and the account's own Only me items. Their rows, install forms and listing, which install and
 // keep each item like the other sources' and offer the listing's newer version as an update; a
@@ -86,7 +86,6 @@ import {
   PluginListingBody,
   PluginRowAction,
   PluginSideExtra,
-  PluginTags,
 } from './plugin-ui'
 import { usePluginOfListing } from './plugin-hooks'
 import { addsTags, pluginTitle } from './plugin-model'
@@ -109,17 +108,14 @@ export function CommunityRow({
   item,
   tab,
   fresh,
-  card,
 }: {
   item: CommunityItem
   tab: MarketplaceTab
   fresh?: boolean
-  card?: boolean
 }) {
   const installs = useInstallsLabel()(item.installs)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const steps = item.kind === 'workflow' ? (item.steps ?? []) : []
-  const tags = item.kind === 'agent-plugin' ? addsTags(item.adds) : []
   return (
     <ItemRow
       title={item.name}
@@ -133,15 +129,8 @@ export function CommunityRow({
         </>
       }
       line={item.description || null}
-      extra={
-        steps.length > 0 ? (
-          <StepsLine names={steps} waits={item.waits ?? []} />
-        ) : tags.length > 0 ? (
-          <PluginTags tags={tags} limit={card ? 3 : undefined} />
-        ) : undefined
-      }
+      extra={steps.length > 0 ? <StepsLine names={steps} waits={item.waits ?? []} /> : undefined}
       fresh={fresh}
-      card={card}
       onOpen={open}
       end={<CommunityAction item={item} tab={tab} onOpen={open} />}
     />
@@ -354,9 +343,6 @@ export function CommunityListingPage({
   const { useMarketplaceStore } = useHostScope()
   // A page opened shows the listing as it is now, since a new version may have come since.
   const page = useCommunityListing(id, true)
-  const signedOut = useMarketplaceStore(
-    (s) => s.communityPages[communityScopeKey({})]?.signedIn === false,
-  )
   if (!page.listing) {
     return (
       <ListingFrame back={back}>
@@ -366,8 +352,6 @@ export function CommunityListingPage({
             text={page.error}
             retry={() => void useMarketplaceStore.getState().loadCommunityListing(id, true)}
           />
-        ) : signedOut ? (
-          <CommunitySignedOut />
         ) : (
           <ListingSkeleton />
         )}
@@ -1114,10 +1098,10 @@ function Actions({
     if (!kept) return <BundleInstallButton listing={listing} />
     const update = updateFor(standing, kept.version)
     return (
-      <>
-        {update && <BundleUpdateButton kept={kept} version={update} />}
-        <KeptControls server={kept} onUninstalled={back} />
-      </>
+      <McpInstalledHeaderActions
+        server={kept}
+        extra={update ? <BundleUpdateButton kept={kept} version={update} /> : undefined}
+      />
     )
   }
   if (!server) return null
@@ -1129,20 +1113,18 @@ function Actions({
     )
   const update = updateFor(standing, kept.version)
   return (
-    <>
-      {update && (
-        <UpdateButton
-          version={update}
-          busy={false}
-          onClick={() => void updateCommunityServer(scope, kept, server)}
-        />
-      )}
-      {oauthFlow(kept.spec) ? (
-        <ConnectionControls server={kept} onRemoved={back} />
-      ) : (
-        <KeptControls server={kept} onUninstalled={back} />
-      )}
-    </>
+    <McpInstalledHeaderActions
+      server={kept}
+      extra={
+        update ? (
+          <UpdateButton
+            version={update}
+            busy={false}
+            onClick={() => void updateCommunityServer(scope, kept, server)}
+          />
+        ) : undefined
+      }
+    />
   )
 }
 

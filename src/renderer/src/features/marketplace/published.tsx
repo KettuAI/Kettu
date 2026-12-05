@@ -33,10 +33,11 @@ import { count, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { useAccountStore } from '@renderer/stores/account'
+import { useAccountStore, signIn, cancelSignIn } from '@renderer/stores/account'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { PublishedStoreHook } from '@renderer/stores/market-published'
-import { openMarketplace } from '@renderer/stores/view'
+import { openMarketplace, openSettingsRow } from '@renderer/stores/view'
 import { PublishFolderDialog, ListingDialogs, type ListingDialog } from './publish-dialogs'
 import {
   convertItem,
@@ -122,12 +123,17 @@ function matches(text: (string | null | undefined)[], query: string): boolean {
 
 export function PublishedView({ query }: { query: string }) {
   const store = usePublishedStore()
+  const account = store((s) => s.account)
   const published = store((s) => s.published)
   const error = store((s) => s.error)
   useEffect(() => {
-    void store.getState().load()
+    void store.getState().loadAccount()
   }, [store])
+  useEffect(() => {
+    if (account) void store.getState().load()
+  }, [store, account])
 
+  if (account === null) return <PublishedSignedOut />
   if (!published) {
     return error ? <ReadFailed error={error} store={store} /> : <PublishedSkeleton />
   }
@@ -775,6 +781,64 @@ function PublishedEmpty() {
         ))}
       </div>
       <PublishFolderDialog choice={folder} onClose={() => setFolder(null)} />
+    </div>
+  )
+}
+
+/** 未登录时在 Published 空间展示创作者登录引导卡片（保留入口不再强行踢出）。 */
+function PublishedSignedOut() {
+  const { t } = useTranslation(['marketplace', 'settings'])
+  const { hostId } = useHostScope()
+  const cloudOff = useCloudOffHere()
+  const status = useAccountStore((s) => s.status)
+  const here = hostId === null && !isWeb
+  const facts: [typeof Store01Icon, string, string][] = [
+    [VISIBILITY_ICON.public, t('published.empty.who'), t('published.empty.whoLine')],
+    [Tick02Icon, t('published.empty.checked'), t('published.empty.checkedLine')],
+    [Note01Icon, t('published.empty.versions'), t('published.empty.versionsLine')],
+  ]
+  return (
+    <div className="k-pub-empty ui-as-rise">
+      <span className="k-pub-empty__mark" aria-hidden>
+        <Icon icon={Store01Icon} size={20} />
+      </span>
+      <b>{t('published.signedOut.title')}</b>
+      <p>{cloudOff ? t('community.servicesOff') : t('published.signedOut.text')}</p>
+      <div className="k-v2-signedout-actions">
+        {cloudOff ? (
+          here && (
+            <Button
+              size="md"
+              variant="primary"
+              onClick={() => openSettingsRow('general', null, 'cloud')}
+            >
+              {t('community.openSettings')}
+            </Button>
+          )
+        ) : here && status?.state === 'signing-in' ? (
+          <>
+            <Button size="md" variant="primary" onClick={() => void signIn()}>
+              {t('community.openAgain')}
+            </Button>
+            <Button size="md" variant="secondary" onClick={() => void cancelSignIn()}>
+              {t('settings:account.cancel')}
+            </Button>
+          </>
+        ) : here ? (
+          <Button size="md" variant="primary" onClick={() => void signIn()}>
+            {t('community.signIn')}
+          </Button>
+        ) : null}
+      </div>
+      <div className="k-pub-empty__facts">
+        {facts.map(([icon, title, line]) => (
+          <span key={title}>
+            <Icon icon={icon} size={15} />
+            <b>{title}</b>
+            <small>{line}</small>
+          </span>
+        ))}
+      </div>
     </div>
   )
 }
