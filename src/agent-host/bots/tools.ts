@@ -42,6 +42,7 @@ import {
   type BotList,
   type BotProposerInfo,
   type BotRequest,
+  type BotRequestStatus,
   type BotTargetAccessOutcome,
   type BotView,
   type BotWorkPermissionAnswer,
@@ -475,7 +476,9 @@ export const BOT_TOOLS: Tool[] = [
       'Hands one job from the current session or Bot chat to another Kettu Bot (by botId or ' +
       '@handle), like a ticket: the Bot works with its own role, memory and space, and only this ' +
       "job's answer and the files it hands back come back here, as a report that wakes this " +
-      'session. Work the user started (in person or in their own Routine) may be passed on ' +
+      'session. The Bot works on each job in a session of its own; send follow-ups for a job ' +
+      'with send_message to that session while it works, and hand a new job off again. ' +
+      'Work the user started (in person or in their own Routine) may be passed on ' +
       'again, but never back to a Bot already on its chain; work from outside (group chats, ' +
       'comments, email, webhooks) is never handed to any Bot. A Bot can turn off taking work ' +
       'from other Bots, and a private Bot is not found. Requires Settings › Bots › ' +
@@ -719,7 +722,12 @@ export interface BotToolsDeps {
     text: string
     contextSummary?: string
     title?: string
-  }): Promise<{ botSessionId: string; entryId: string }>
+  }): Promise<{
+    botSessionId: string | null
+    entryId: string
+    requestId?: string
+    status?: BotRequestStatus
+  }>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number
@@ -1544,8 +1552,13 @@ export class BotTools {
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
     })
+    const where = res.botSessionId
+      ? `It works on this job in a session of its own (${res.botSessionId}).`
+      : 'The job waits in its queue and starts in a session of its own.'
     return okResult(
-      `Handed off to Bot "${target.name}" (@${target.handle}). Its main session is ${res.botSessionId}.`,
+      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} Its answer comes back ` +
+        'here as a report that wakes this session. Send follow-ups for this job with ' +
+        'send_message to that session while it works; a new job is a new hand-off.',
       res,
     )
   }

@@ -1483,6 +1483,41 @@ describe("a Bot's message origin", () => {
   })
 })
 
+describe("Kettu's event on a message origin", () => {
+  it('keeps a known event and caps its label', () => {
+    expect(
+      parseFromSession({
+        sessionId: 'work-1',
+        title: 'Fix login retry',
+        report: false,
+        event: { kind: 'work_asks', ask: 'question', label: 'x'.repeat(300), extra: 1 },
+      }),
+    ).toEqual({
+      sessionId: 'work-1',
+      title: 'Fix login retry',
+      report: false,
+      event: { kind: 'work_asks', ask: 'question', label: 'x'.repeat(200) },
+    })
+    expect(
+      parseFromSession({
+        sessionId: '',
+        title: 'Dev',
+        event: { kind: 'resumed', reason: 'cut' },
+      })?.event,
+    ).toEqual({ kind: 'resumed', reason: 'cut' })
+  })
+
+  it('drops an event it does not know, keeping the origin', () => {
+    expect(
+      parseFromSession({ sessionId: 's', title: 't', event: { kind: 'resumed', reason: 'nap' } }),
+    ).toEqual({ sessionId: 's', title: 't' })
+    expect(parseFromSession({ sessionId: 's', title: 't', event: { kind: 'later' } })).toEqual({
+      sessionId: 's',
+      title: 't',
+    })
+  })
+})
+
 describe('Bot work report parsing and resolution', () => {
   it('parses single completed, failed, and cancelled legacy Bot work reports', () => {
     const completed = parseLegacyBotWorkReport(

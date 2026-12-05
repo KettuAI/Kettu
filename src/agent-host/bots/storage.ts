@@ -128,6 +128,11 @@ export interface BotHandoffRecord {
   chain: string[]
   /** Who the work began with: the user in person or the user's own Routine. */
   origin: 'owner' | 'routine'
+  /**
+   * The work request the hand-off runs as, in a session of its own, when an agent handed it over
+   * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
+   */
+  requestId?: string
   createdAt: number
   updatedAt: number
 }
@@ -942,6 +947,9 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     title: botHandoffTitle(typeof o.title === 'string' ? o.title : null, prompt),
     chain: parseChain(o.chain, fromBotId, o.botId),
     origin: o.origin === 'routine' ? 'routine' : 'owner',
+    ...(typeof o.requestId === 'string' && o.requestId.length > 0
+      ? { requestId: o.requestId }
+      : {}),
     createdAt,
     updatedAt,
   }

@@ -1464,6 +1464,7 @@ describe('BotManager & BotTools', () => {
       agentId: 'claude-code',
     })
     const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-direct',
       text: 'Explain how retry backoff works',
@@ -1496,6 +1497,7 @@ describe('BotManager & BotTools', () => {
       agentId: 'claude-code',
     })
     const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-1',
       text: 'Fix flaky auth tests in app',
@@ -1572,6 +1574,7 @@ describe('BotManager & BotTools', () => {
       limits: { maxConcurrent: 3, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
     })
     const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-multi',
       text: 'Update API and CLI docs',
@@ -1656,6 +1659,7 @@ describe('BotManager & BotTools', () => {
 
     // Case 1: dispatched work session fails.
     const hFail = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-fail',
       text: 'Run broken migration',
@@ -1700,6 +1704,7 @@ describe('BotManager & BotTools', () => {
 
     // Case 2: dispatched work session is cancelled by user (no main report scheduled).
     const hCancel = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-cancel',
       text: 'Long running refactor',
@@ -1736,11 +1741,13 @@ describe('BotManager & BotTools', () => {
 
     // Case 1: H1 (dispatches R1) and H2 (direct reply) arrive back-to-back while main is busy.
     const h1 = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'sess-alpha',
       text: 'Deploy staging',
     })
     const h2 = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'sess-beta',
       text: 'What is our Node version?',
@@ -1830,11 +1837,13 @@ describe('BotManager & BotTools', () => {
         limits: { maxConcurrent: 4, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
       })
       const hA = await batchManager.handoff({
+        byUser: true,
         botId: batchBot.id,
         sessionId: 'sess-concurrent-a',
         text: 'Audit billing',
       })
       const hB = await batchManager.handoff({
+        byUser: true,
         botId: batchBot.id,
         sessionId: 'sess-concurrent-b',
         text: 'Audit search',
@@ -1915,6 +1924,7 @@ describe('BotManager & BotTools', () => {
     // Main is busy with an unrelated user turn when handoff arrives.
     sessions.runningSessions.add(mainSessionId)
     const { entryId } = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'sess-busy-main',
       text: 'Fix build and verify',
@@ -2005,6 +2015,7 @@ describe('BotManager & BotTools', () => {
 
     // H1 stays active across restart (work session finishes after restart).
     const h1 = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'sess-restart-live',
       text: 'Run nightly benchmark',
@@ -2026,6 +2037,7 @@ describe('BotManager & BotTools', () => {
 
     // H2 points to a source session whose update throws (simulating a deleted source session).
     const h2 = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'sess-deleted',
       text: 'Inspect logs',
@@ -2109,6 +2121,7 @@ describe('BotManager & BotTools', () => {
       // Also verify restart recovery when a work request already reached terminal state before restart
       // (e.g. crash occurred during the debounce window before main summary ran).
       const h3 = await restarted.handoff({
+        byUser: true,
         botId: bot.id,
         sessionId: 'sess-restart-terminal',
         text: 'Generate changelog',
@@ -4020,6 +4033,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     const bot = await makeBot(manager)
 
     const direct = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-a',
       text: 'Explain the retry policy',
@@ -4046,6 +4060,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     expect(sessions.reports[0]!.text).toContain('Retries back off up to 30s.')
 
     const failing = await manager.handoff({
+      byUser: true,
       botId: bot.id,
       sessionId: 'user-sess-b',
       text: 'Summarize the incident',
@@ -6957,7 +6972,7 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
       manager.handoff({ botId: dev.id, sessionId: devMain, text: 'Loop to self' }),
     ).rejects.toThrow('cannot hand off work to itself')
 
-    // Peer handoff Dev -> Docs records fromBot=true on Dev's main thread and marks Docs main turn as a handoff.
+    // Peer handoff Dev -> Docs records fromBot=true on Dev's main thread and runs as Docs's own job.
     const handoff = await manager.handoff({
       botId: docs.id,
       sessionId: devMain,
@@ -6968,23 +6983,25 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
       fromBot: true,
       status: 'sent',
     })
-    expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(true)
+    const jobSessionId = handoff.botSessionId!
+    expect(jobSessionId).toMatch(/^work-/)
+    expect(manager.isHandoffMainTurn(jobSessionId)).toBe(false)
 
     // Handing it back to Dev, already on the chain, is refused.
     await expect(
-      manager.handoff({ botId: dev.id, sessionId: handoff.botSessionId, text: 'Back to Dev' }),
+      manager.handoff({ botId: dev.id, sessionId: jobSessionId, text: 'Back to Dev' }),
     ).rejects.toThrow("Dev is already on this job's chain (Dev → Docs)")
     expect(qa.id).toBeTruthy()
 
-    // Work dispatched by Docs during the handoff turn inherits Docs's own grant (write, not clamped to Ask)
-    // and is marked handedOff=true so it cannot hand off a 2nd hop either.
+    // Work the job starts in a project inherits Docs's own grant (write, not clamped to Ask) and
+    // the job's chain, so it cannot go back to Dev either.
     const req = await manager.dispatch({
       botId: docs.id,
       targetHostId: null,
       projectPath: '/Users/dev/website',
       title: 'Update pairing docs',
       prompt: 'Update pairing docs for the new port',
-      source: { kind: 'main', sessionId: handoff.botSessionId, hostId: null },
+      parentSessionId: jobSessionId,
     })
     expect(req.handedOff).toBe(true)
     expect(req.handoffChain).toEqual([dev.id, docs.id])
@@ -6993,33 +7010,23 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
       manager.handoff({ botId: dev.id, sessionId: req.sessionId!, text: 'Back from work' }),
     ).rejects.toThrow("Dev is already on this job's chain")
 
-    // Docs main ends dispatch turn -> work session finishes -> Docs main reports conclusion -> Dev main gets report.
-    sessions.repliesBySession.set(handoff.botSessionId, 'Dispatched docs update.')
-    await manager.onLocalSessionUpdate({
-      sessionId: handoff.botSessionId,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    const sentBeforeWorkDone = sessions.sent.length
+    // The project work ends -> it reports to the job -> the job ends -> Dev main gets the report.
     sessions.repliesBySession.set(req.sessionId!, 'Updated docs/relay-pairing.md.')
     await manager.onLocalSessionUpdate({
       sessionId: req.sessionId!,
       status: 'ready',
       permissionCount: 0,
     })
-    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeWorkDone))
+    expect(sessions.reports.some((r) => r.sessionId === jobSessionId)).toBe(true)
+    expect(sessions.handoffs.find((h) => h.entryId === handoff.entryId)?.status).toBe('sent')
 
-    // During summary turn, Docs main is still handling the handoff -> still blocks create_bot / 2nd hop.
-    expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(true)
-
-    sessions.repliesBySession.set(handoff.botSessionId, 'Updated the relay pairing guide.')
+    sessions.repliesBySession.set(jobSessionId, 'Updated the relay pairing guide.')
     await manager.onLocalSessionUpdate({
-      sessionId: handoff.botSessionId,
+      sessionId: jobSessionId,
       status: 'ready',
       permissionCount: 0,
     })
 
-    expect(manager.isHandoffMainTurn(handoff.botSessionId)).toBe(false)
     expect(sessions.handoffs.find((h) => h.entryId === handoff.entryId)).toMatchObject({
       status: 'completed',
       summary: 'Updated the relay pairing guide.',
@@ -7029,6 +7036,9 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
         (r) => r.sessionId === devMain && r.text.includes('Updated the relay pairing guide.'),
       ),
     ).toBe(true)
+    // Docs's main chat never took the job.
+    const docsMain = (await manager.get(docs.id)).mainSessionId
+    expect(sessions.sent.filter((m) => docsMain !== null && m.sessionId === docsMain)).toEqual([])
   })
 
   it('persists createdBy provenance and idleDismissedAt across restart and clears dismissal on new work', async () => {
@@ -7719,6 +7729,16 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
   }
 
+  /** The prompt a hand-off's own session started with. */
+  async function jobPrompt(sessionId: string): Promise<string> {
+    const mock = vi.mocked(sessions.bridge.createWorkSession)
+    for (let i = 0; i < mock.mock.calls.length; i++) {
+      const created = await mock.mock.results[i]!.value
+      if (created.sessionId === sessionId) return mock.mock.calls[i]![0].prompt
+    }
+    return ''
+  }
+
   it('passes the user’s work on along a chain, never back to a Bot already on it', async () => {
     const chief = await make('Chief', 'chief')
     const x = await make('X Ops', 'x-ops')
@@ -7731,12 +7751,12 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       text: 'Write this week’s report on the account.\nUse last week’s as the model.',
       title: 'Write the weekly report',
     })
-    expect(manager.handoffTrailOf(first.botSessionId)).toEqual({
+    expect(manager.handoffTrailOf(first.botSessionId!)).toEqual({
       origin: 'owner',
       chain: [chief.id, x.id],
       botId: x.id,
     })
-    const forwarded = sessions.sent.find((m) => m.sessionId === first.botSessionId)?.text ?? ''
+    const forwarded = await jobPrompt(first.botSessionId!)
     expect(forwarded).toContain('[Handed to you by Bot "Chief" (@chief)')
     expect(forwarded).toContain('job: Write the weekly report]')
     expect(forwarded).toContain(
@@ -7746,23 +7766,23 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     // X Ops passes part of it on to Dev.
     const second = await manager.handoff({
       botId: dev.id,
-      sessionId: first.botSessionId,
+      sessionId: first.botSessionId!,
       text: 'Check the follower numbers',
     })
-    expect(manager.handoffTrailOf(second.botSessionId).chain).toEqual([chief.id, x.id, dev.id])
-    expect(sessions.sent.find((m) => m.sessionId === second.botSessionId)?.text).toContain(
+    expect(manager.handoffTrailOf(second.botSessionId!).chain).toEqual([chief.id, x.id, dev.id])
+    expect(await jobPrompt(second.botSessionId!)).toContain(
       "Bots already on this job's chain, which cannot be handed it again: Chief, X Ops.",
     )
 
     // Neither Chief nor X Ops can be handed it back.
     await expect(
-      manager.handoff({ botId: chief.id, sessionId: second.botSessionId, text: 'Back to you' }),
+      manager.handoff({ botId: chief.id, sessionId: second.botSessionId!, text: 'Back to you' }),
     ).rejects.toThrow(
       "Chief is already on this job's chain (Chief → X Ops → Dev), so it cannot be handed back " +
         'to it. Finish it here, or hand it to a Bot not on the chain.',
     )
     await expect(
-      manager.handoff({ botId: x.id, sessionId: second.botSessionId, text: 'Back to you' }),
+      manager.handoff({ botId: x.id, sessionId: second.botSessionId!, text: 'Back to you' }),
     ).rejects.toThrow("X Ops is already on this job's chain")
 
     // Work Dev starts for it keeps the chain.
@@ -7772,7 +7792,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       projectPath: '/Users/dev/KettuAI',
       title: 'Count followers',
       prompt: 'Count followers',
-      source: { kind: 'main', sessionId: second.botSessionId, hostId: null },
+      parentSessionId: second.botSessionId!,
     })
     expect(work.handoffChain).toEqual([chief.id, x.id, dev.id])
     await expect(
@@ -7831,7 +7851,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       sessionId: fromRoutine.sessionId!,
       text: 'Deploy the nightly build',
     })
-    expect(manager.handoffTrailOf(passed.botSessionId)).toEqual({
+    expect(manager.handoffTrailOf(passed.botSessionId!)).toEqual({
       origin: 'routine',
       chain: [dev.id, ops.id],
       botId: ops.id,
@@ -7972,7 +7992,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       sessionId: chiefMain,
       text: 'Write the weekly report',
     })
-    const forwarded = sessions.sent.find((m) => m.sessionId === job.botSessionId)?.text ?? ''
+    const forwarded = await jobPrompt(job.botSessionId!)
     const dir = /with the files you save in (.+?); they never see/.exec(forwarded)?.[1]
     expect(dir).toBeTruthy()
     await mkdir(dir!, { recursive: true })
@@ -7980,7 +8000,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     await symlink('/etc/hosts', path.join(dir!, 'linked.txt'))
 
     clock += 6 * 60_000
-    await endTurn(job.botSessionId, '5 posts this week; the draft is attached.')
+    await endTurn(job.botSessionId!, '5 posts this week; the draft is attached.')
 
     const report = sessions.reports.find((r) => r.sessionId === chiefMain)
     expect(report?.from.handoff).toMatchObject({
@@ -8014,7 +8034,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const chiefMain = await manager.ensureMainSession(chief.id)
     const job = await manager.handoff({ botId: x.id, sessionId: chiefMain, text: 'Count posts' })
     vi.mocked(sessions.bridge.deliverReport!).mockResolvedValueOnce(false)
-    await endTurn(job.botSessionId, '5 posts this week.')
+    await endTurn(job.botSessionId!, '5 posts this week.')
     const shown = sessions.shownReports.find((r) => r.sessionId === chiefMain)
     expect(shown?.from.handoff).toMatchObject({
       botId: x.id,

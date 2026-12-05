@@ -445,6 +445,47 @@ export interface FromSession {
   bot?: FromBot
   /** Set on Kettu's report of a job handed to a Bot: what came back, drawn as a card. */
   handoff?: FromHandoff
+  /**
+   * Set on a message Kettu itself sent to a Bot's session about its work, such as the wake for a
+   * work session's request or the prompt that resumes cut-off work: drawn as an event line from
+   * these fields, never as the text the agent got.
+   */
+  event?: FromKettuEvent
+}
+
+/** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
+export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
+
+/** What a message Kettu sent to a Bot's session on its own was for. */
+export type FromKettuEvent =
+  | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
+  | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+
+/** The most characters of a work request's label an event line carries. */
+export const FROM_EVENT_LABEL_CHARS = 200
+
+function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.kind === 'work_asks') {
+    if (
+      raw.ask !== 'permission' &&
+      raw.ask !== 'question' &&
+      raw.ask !== 'plan' &&
+      raw.ask !== 'elicitation'
+    ) {
+      return undefined
+    }
+    const label = typeof raw.label === 'string' ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS) : ''
+    return { kind: 'work_asks', ask: raw.ask, label }
+  }
+  if (raw.kind === 'resumed') {
+    if (raw.reason !== 'cut' && raw.reason !== 'background' && raw.reason !== 'released') {
+      return undefined
+    }
+    return { kind: 'resumed', reason: raw.reason }
+  }
+  return undefined
 }
 
 /** A file a Bot handed back with a job's result, in its own space. */
@@ -603,6 +644,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
   const hostName =
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
   const handoff = parseFromHandoff(raw.handoff)
+  const event = parseFromKettuEvent(raw.event)
   return {
     sessionId: raw.sessionId,
     title: raw.title,
@@ -612,6 +654,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(ended ? { ended } : {}),
     ...(bot ? { bot } : {}),
     ...(handoff ? { handoff } : {}),
+    ...(event ? { event } : {}),
   }
 }
 

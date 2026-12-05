@@ -667,6 +667,23 @@
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> 拒绝了 <b>{{request}}</b>：{{reason}}"
   },
+  "kettuEvent": {
+    "workAsks": {
+      "permission": "要批准：{{label}}",
+      "permissionBare": "在等批准",
+      "question": "在问：{{label}}",
+      "questionBare": "有个问题",
+      "plan": "交来计划等审阅",
+      "elicitation": "在等回答：{{label}}",
+      "elicitationBare": "在等回答",
+      "open": "打开「{{title}}」"
+    },
+    "resumed": {
+      "cut": "电脑断开过，Kettu 让它从断开的地方接着做",
+      "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
+      "released": "重新发起，Kettu 让它从停下的地方接着做"
+    }
+  },
   "sessionReport": {
     "agent": "该会话",
     "finished": "{{agent}} 做完了",

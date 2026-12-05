@@ -985,6 +985,7 @@
       "mention": "Mentioned",
       "handoff": "From {{name}}",
       "handoffAny": "From another Bot",
+      "handoffSession": "From “{{title}}”",
       "routine": "Routine",
       "routineNamed": "Routine “{{name}}”"
     },
@@ -1028,7 +1029,9 @@
       "deliver": "Deliver",
       "waitingAnswer": "Waiting for your answer",
       "waitingFor": "Starts once “{{title}}” is done",
-      "deliverTo": "Results go back to {{chat}}"
+      "deliverTo": "Results go back to {{chat}}",
+      "handBackTo": "Goes back to {{name}}",
+      "handBack": "Goes back to the session that handed it over"
     },
     "pausedReply": "{{name}} is paused",
     "pausedReplied": "replied “{{reply}}”",
