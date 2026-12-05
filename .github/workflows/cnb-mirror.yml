@@ -114,7 +114,7 @@ jobs:
         if: steps.guard.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          SOURCE_GITHUB_REPO: ${{ github.repository }}
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: ${{ vars.CNB_REPO }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
@@ -274,7 +274,7 @@ jobs:
         if: steps.guard.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: KettuAI/android
+          SOURCE_GITHUB_REPO: KettuAI/android
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: ${{ vars.CNB_REPO }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
