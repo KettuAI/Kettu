@@ -830,6 +830,8 @@ export interface BotChatStart {
   agentId?: AgentId
   model?: string | null
   effort?: string | null
+  /** 对话首条消息显式选定的 Agent 原生权限模式。 */
+  mode?: string | null
 }
 
 export const DEFAULT_BOT_CHAT_LEVEL: BotGrantLevel = 'commands'
@@ -838,14 +840,74 @@ export function isBotChatKind(value: unknown): value is BotChatKind {
   return value === 'main' || value === 'user' || value === 'channel'
 }
 
-/** A Bot's chats with the main chat first, its session mirrored from `mainSessionId`. */
-export function botChats(bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>): BotChat[] {
+/** 判断某段对话是否具备成为默认对话的资格（仅未归档的个人对话，不含外部渠道私聊/群聊）。 */
+export function isBotDefaultCandidate(
+  chat: Pick<BotChat, 'kind' | 'archived'> | null | undefined,
+): boolean {
+  return Boolean(chat && !chat.archived && (chat.kind === 'main' || chat.kind === 'user'))
+}
+
+/** 选出当前负责接收 @mention 与外部回报的默认对话（仅限未归档个人对话），无则返回 null。 */
+export function botDefaultChat(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
+): BotChat | null {
   const chats = bot.chats ?? []
-  const main = chats.find((chat) => chat.kind === 'main')
-  const rest = chats.filter((chat) => chat.kind !== 'main')
-  const head: BotChat = main
-    ? { ...main, sessionId: bot.mainSessionId, archived: false }
-    : {
+  const openPersonal = chats.filter((chat) => isBotDefaultCandidate(chat))
+  if (openPersonal.length === 0) {
+    if (chats.some((chat) => !chat.archived)) return null
+    return {
+      id: unusedMainChatId(chats),
+      kind: 'main',
+      sessionId: bot.mainSessionId,
+      title: '',
+      archived: false,
+      createdAt: bot.createdAt,
+      updatedAt: bot.createdAt,
+    }
+  }
+  if (bot.defaultChatId) {
+    const picked = openPersonal.find((chat) => chat.id === bot.defaultChatId)
+    if (picked) return picked
+  }
+  if (bot.mainSessionId) {
+    const byMainSession = openPersonal.find((chat) => chat.sessionId === bot.mainSessionId)
+    if (byMainSession) return byMainSession
+  }
+  const legacyMain = openPersonal.find((chat) => chat.kind === 'main')
+  if (legacyMain) return legacyMain
+  const sorted = [...openPersonal].sort((a, b) => b.updatedAt - a.updatedAt)
+  return sorted[0] ?? null
+}
+
+/** 判断某段对话是否为 Bot 当前默认对话。 */
+export function isBotDefaultChat(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
+  chat: Pick<BotChat, 'id'> | null | undefined,
+): boolean {
+  if (!chat) return false
+  const current = botDefaultChat(bot)
+  return current !== null && current.id === chat.id
+}
+
+function unusedMainChatId(chats: readonly Pick<BotChat, 'id'>[]): string {
+  const ids = new Set(chats.map((chat) => chat.id))
+  if (!ids.has('main')) return 'main'
+  let index = ids.size
+  while (ids.has(`main-${index}`)) index++
+  return `main-${index}`
+}
+
+/**
+ * 返回 Bot 的所有对话列表：所有对话平权，当前默认对话排在首位；
+ * 仅在没有任何未归档对话时提供一个空白默认槽位，确保始终可开启新对话。
+ */
+export function botChats(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
+): BotChat[] {
+  const raw = bot.chats ?? []
+  if (raw.length === 0) {
+    return [
+      {
         id: 'main',
         kind: 'main',
         sessionId: bot.mainSessionId,
@@ -853,8 +915,51 @@ export function botChats(bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>
         archived: false,
         createdAt: bot.createdAt,
         updatedAt: bot.createdAt,
-      }
-  return [head, ...rest]
+      },
+    ]
+  }
+  const list = raw.map((chat) => ({ ...chat }))
+  const hasOpen = list.some((chat) => !chat.archived)
+  if (!hasOpen) {
+    return [
+      {
+        id: unusedMainChatId(list),
+        kind: 'main',
+        sessionId: bot.mainSessionId,
+        title: '',
+        archived: false,
+        createdAt: bot.createdAt,
+        updatedAt: bot.createdAt,
+      },
+      ...list,
+    ]
+  }
+  // 兼容旧数据：若 mainSessionId 存在但未出现在任何未归档对话中，优先对齐到未归档 main 或补齐首项。
+  if (
+    bot.mainSessionId &&
+    !list.some((chat) => !chat.archived && chat.sessionId === bot.mainSessionId)
+  ) {
+    const legacyMain = list.find((chat) => !chat.archived && chat.kind === 'main')
+    if (legacyMain) {
+      legacyMain.sessionId = bot.mainSessionId
+    } else {
+      list.unshift({
+        id: unusedMainChatId(list),
+        kind: 'main',
+        sessionId: bot.mainSessionId,
+        title: '',
+        archived: false,
+        createdAt: bot.createdAt,
+        updatedAt: bot.createdAt,
+      })
+    }
+  }
+  const def = botDefaultChat({ ...bot, chats: list })
+  if (!def) return list
+  const at = list.findIndex((chat) => chat.id === def.id)
+  if (at <= 0) return list
+  const [head] = list.splice(at, 1)
+  return [head!, ...list]
 }
 
 /** The chat whose session is `sessionId`, archived ones included. */
@@ -973,7 +1078,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     kind: o.kind,
     sessionId: typeof o.sessionId === 'string' && o.sessionId.length > 0 ? o.sessionId : null,
     title: cleanChatText(o.title, BOT_CHAT_TITLE_CHARS),
-    archived: o.kind !== 'main' && o.archived === true,
+    archived: o.archived === true,
     createdAt,
     updatedAt: Math.max(createdAt, time(o.updatedAt)),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
@@ -982,47 +1087,62 @@ export function parseBotChat(raw: unknown): BotChat | null {
 }
 
 /**
- * A Bot's stored chats, checked: exactly one main chat, first, holding `mainSessionId`; no two
- * chats on one session or one id. A Bot saved before chats existed gets its main chat.
+ * 规范化持久化的对话列表：去重损坏/重复的对话与会话 ID，支持所有对话（含历史 main）归档与动态默认。
+ * 仅在没有未归档对话或存在悬空 mainSessionId 时补齐空白默认槽位。
  */
 export function normalizeBotChats(
   raw: unknown,
-  bot: Pick<Bot, 'mainSessionId' | 'createdAt'>,
+  bot: Pick<Bot, 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
 ): BotChat[] {
   const parsed = Array.isArray(raw)
     ? raw.slice(0, BOT_MAX_CHATS).map(parseBotChat)
     : ([] as (BotChat | null)[])
   const seenIds = new Set<string>()
   const seenSessions = new Set<string>()
-  let main: BotChat | null = null
-  const rest: BotChat[] = []
+  const valid: BotChat[] = []
+  let hasMain = false
   for (const chat of parsed) {
     if (!chat || seenIds.has(chat.id)) continue
     if (chat.kind === 'main') {
-      if (main) continue
-      main = chat
-      seenIds.add(chat.id)
+      if (hasMain) continue
+      hasMain = true
+      // 归档默认对话时会转为 kind:'user'，因此磁盘上出现 archived:true 的 main 属于旧脏数据，按活跃 main 恢复。
+      const synced: BotChat = {
+        ...chat,
+        archived: false,
+        sessionId:
+          bot.defaultChatId && bot.defaultChatId !== chat.id
+            ? chat.sessionId
+            : (bot.mainSessionId ?? chat.sessionId),
+      }
+      if (synced.sessionId) {
+        if (seenSessions.has(synced.sessionId)) continue
+        seenSessions.add(synced.sessionId)
+      }
+      seenIds.add(synced.id)
+      valid.push(synced)
       continue
     }
     if (chat.sessionId) {
-      if (chat.sessionId === bot.mainSessionId || seenSessions.has(chat.sessionId)) continue
+      if (
+        chat.sessionId === bot.mainSessionId &&
+        !bot.defaultChatId &&
+        !valid.some((c) => c.id === chat.id)
+      ) {
+        // 允许 user 对话作为默认对话持有 mainSessionId（仅防重复）
+      }
+      if (seenSessions.has(chat.sessionId)) continue
       seenSessions.add(chat.sessionId)
     }
     seenIds.add(chat.id)
-    rest.push(chat)
+    valid.push(chat)
   }
-  const head: BotChat = main
-    ? { ...main, sessionId: bot.mainSessionId, archived: false }
-    : {
-        id: seenIds.has('main') ? `main-${seenIds.size}` : 'main',
-        kind: 'main',
-        sessionId: bot.mainSessionId,
-        title: '',
-        archived: false,
-        createdAt: bot.createdAt,
-        updatedAt: bot.createdAt,
-      }
-  return [head, ...rest]
+  return botChats({
+    chats: valid,
+    mainSessionId: bot.mainSessionId,
+    defaultChatId: bot.defaultChatId,
+    createdAt: bot.createdAt,
+  })
 }
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
@@ -1045,11 +1165,12 @@ export interface Bot {
   /** Webhook entries; their secrets stay in the key store. */
   webhooks?: BotWebhook[]
   paused: boolean
-  /** The main chat's session ID; created lazily on first message. */
+  /** 当前默认对话的 session ID（自动镜像 defaultChatId 对应对话）；未发消息时为 null。 */
   mainSessionId: string | null
+  /** 当前默认接收 @mention 与外部回报的对话 ID；缺省时由 botDefaultChat 自动推算。 */
+  defaultChatId?: string | null
   /**
-   * Every chat of the Bot, the main chat first. Absent only on a Bot saved before chats existed,
-   * which the host reads as its main chat alone and then moves its earlier topics into.
+   * Bot 的全部对话列表，当前默认对话排在首位。
    */
   chats?: BotChat[]
   /** The level new chats start at; absent means `DEFAULT_BOT_CHAT_LEVEL`. */

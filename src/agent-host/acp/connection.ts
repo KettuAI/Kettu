@@ -69,6 +69,7 @@ import {
   type ProcessId,
 } from '../process-tree'
 import { withHome } from '../shell-env'
+import { isAgyTokenRefreshFailure } from '../antigravity-token'
 import { t } from '../i18n'
 import {
   AgySuggestionStripper,
@@ -92,6 +93,7 @@ import {
   antigravityTierMultiple,
   antigravityTierSignIn,
 } from '../vendor-usage/antigravity'
+import { AcpMetrics } from './acp-metrics'
 import {
   GOOSE_SESSION_UPDATE,
   KNOWN_UPDATES,
@@ -108,6 +110,13 @@ import {
   mapTokenTotals,
 } from './mapper'
 import { compactsAgy, sentCompact } from './agy-compact'
+import {
+  AGY_TASK_OUTPUT_BYTES,
+  agyTaskLogFileFromTaskId,
+  findAgyTaskLogFromTranscript,
+  readFileLogSlice,
+  resolveSafeAgyTaskLogFile,
+} from './agy-task-log'
 import {
   approved,
   buildMode,
@@ -253,6 +262,16 @@ function glmMissingKeyText(error: RequestError): string | null {
   const details = (error.data as { details?: unknown } | null)?.details
   if (typeof details === 'string' && GLM_MISSING_KEY.test(details)) return details
   if (GLM_MISSING_KEY.test(error.message)) return error.message
+  return null
+}
+
+/** Extracts an Antigravity OAuth refresh-token rejection message from a JSON-RPC error. */
+function agyRefreshFailureText(error: RequestError): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  if (typeof details === 'string' && isAgyTokenRefreshFailure(details)) return details
+  const routed = routerText(error)
+  if (isAgyTokenRefreshFailure(routed)) return routed
+  if (isAgyTokenRefreshFailure(error.message)) return error.message
   return null
 }
 
@@ -500,10 +519,13 @@ interface AgySuggestionState {
   isCompact: boolean
 }
 
-/** Updates that end or interrupt a contiguous agent text message block. */
+/**
+ * Updates that end or interrupt a contiguous agent text message block.
+ * `agent_thought_chunk` is intentionally excluded because `agy` can interleave late thought tail
+ * chunks with early reply chunks within the same model step without ending the reply.
+ */
 const AGENT_MESSAGE_BOUNDARIES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
   'agent_message_chunk',
-  'agent_thought_chunk',
   'user_message_chunk',
   'tool_call',
   'tool_call_update',
@@ -659,8 +681,10 @@ export class AcpConnection implements AgentConnection {
   private readonly subagentParents = new Map<string, string>()
   /** Sub-agents opened again whose replay Kettu already shows. */
   private readonly muted = new Set<string>()
-  /** agy 会话的单步请求计时器，结合 transcript.jsonl 输出 TPS 与最近一次请求统计。 */
+  /** Per-step timing and transcript metrics reader for Antigravity (agy) sessions. */
   private readonly agyMetrics: AgyMetrics | null = null
+  /** Generic stream timing and token metrics tracker for all non-agy ACP harnesses. */
+  private readonly acpMetrics: AcpMetrics | null = null
   /** Detects when agy finished replying and is idle waiting on background work. */
   private agyWait: AgyBackgroundWait | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
@@ -702,6 +726,17 @@ export class AcpConnection implements AgentConnection {
   readonly stopTask?: (sessionId: string, taskId: string) => Promise<void>
   /** 仅在 Antigravity 连接上挂载：为无独立 OS 进程的定时任务生成取消指令文本。 */
   readonly cancelTaskPrompt?: (sessionId: string, taskId: string) => string | null
+  /** 仅在 Antigravity 连接上挂载：读取后台命令实时日志的尾部 8 KiB 输出。 */
+  readonly taskOutput?: (
+    sessionId: string,
+    taskId: string,
+  ) => Promise<{ output: string; truncated: boolean }>
+  /** 仅在 Antigravity 连接上挂载：按字节偏移分段读取后台命令的完整本地日志文件。 */
+  readonly taskLog?: (
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ) => Promise<import('@shared/agent-host').TaskLogResult>
 
   private constructor(
     private readonly transport: AcpTransport,
@@ -900,6 +935,11 @@ export class AcpConnection implements AgentConnection {
         if (!ctx.method.startsWith('$/')) hooks.ignored(null, `notification ${ctx.method}`)
       })
     this.connection = app.connect(this.tap(transport.stream))
+    if (!this.agy) {
+      this.acpMetrics = new AcpMetrics({
+        target: (id) => this.targets.get(id),
+      })
+    }
     if (this.agy) {
       this.agyMetrics = new AgyMetrics(
         hooks.agyStepReader ?? agyStepReader(hooks.home, (id) => this.agyAppDataDirOf(id)),
@@ -1016,6 +1056,55 @@ export class AcpConnection implements AgentConnection {
         if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
           void this.switchPending(sessionId)
         }
+      }
+      this.taskLog = async (sessionId, taskId, options) => {
+        const commands = this.agyCommands.get(sessionId)
+        const task = commands?.inspect(taskId)
+        if (!commands || !task) {
+          throw new AgentRequestError('agent_error', t('session.noBackgroundTask'))
+        }
+        if (task.entryKind !== 'command') {
+          throw new AgentRequestError(
+            'agent_error',
+            t('session.noBackgroundTaskOutput', {
+              agent: this.hooks.name ?? t('agent.theAgent'),
+            }),
+          )
+        }
+        const appDataDir =
+          this.agyAppDataDirOf(sessionId) ??
+          (this.hooks.agyAppDataDir
+            ? await this.hooks.agyAppDataDir(sessionId)
+            : await resolveAgyAppDataDir(sessionId, hooks.home)) ??
+          DEFAULT_AGY_APP_DATA_DIR
+        let logFile =
+          resolveSafeAgyTaskLogFile(task.logPath, sessionId, hooks.home, appDataDir) ??
+          agyTaskLogFileFromTaskId(task.taskId, sessionId, hooks.home, appDataDir)
+        if (!logFile) {
+          logFile = await findAgyTaskLogFromTranscript(
+            sessionId,
+            task.command,
+            task.startedAt,
+            hooks.home,
+            appDataDir,
+          )
+          if (logFile) commands.setResolvedLogPath(taskId, logFile)
+        }
+        if (!logFile) {
+          return {
+            output: '',
+            startOffset: 0,
+            endOffset: 0,
+            totalBytes: 0,
+            hasEarlier: false,
+            logPath: null,
+          }
+        }
+        return await readFileLogSlice(logFile, options, hooks.home)
+      }
+      this.taskOutput = async (sessionId, taskId) => {
+        const slice = await this.taskLog!(sessionId, taskId, { maxBytes: AGY_TASK_OUTPUT_BYTES })
+        return { output: slice.output, truncated: slice.hasEarlier }
       }
     }
   }
@@ -1402,6 +1491,20 @@ export class AcpConnection implements AgentConnection {
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
       this.agyMetrics?.onUpdate(sessionId, update, replaying)
+      if (!replaying && this.acpMetrics) {
+        if (
+          update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk'
+        ) {
+          this.acpMetrics.onOutput(sessionId)
+        } else if (
+          update.sessionUpdate === 'tool_call' ||
+          update.sessionUpdate === 'tool_call_update'
+        ) {
+          const done = update.status === 'completed' || update.status === 'failed'
+          this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+        }
+      }
       return
     }
     const collector = this.collectors.get(sessionId)
@@ -1438,6 +1541,7 @@ export class AcpConnection implements AgentConnection {
     const tokens = chunkTokens(update)
     if (!tokens) return
     this.chunkUsage.set(sessionId, addTokenTotals(this.chunkUsage.get(sessionId) ?? null, tokens))
+    this.acpMetrics?.onStepTokens(sessionId, tokens)
   }
 
   /** Adds a model call of a goose turn in flight, each message once, never a replayed one's. */
@@ -1453,7 +1557,10 @@ export class AcpConnection implements AgentConnection {
       turn.ids.add(call.messageId)
     }
     const tokens = mapTokenTotals(call.usage)
-    if (tokens) turn.tokens = addTokenTotals(turn.tokens, tokens)
+    if (tokens) {
+      turn.tokens = addTokenTotals(turn.tokens, tokens)
+      this.acpMetrics?.onStepTokens(sessionId, tokens)
+    }
     this.gooseCalls.set(sessionId, turn)
   }
 
@@ -1502,6 +1609,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
     this.agyMetrics?.forget(sessionId)
+    this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agyWindows.delete(sessionId)
@@ -1541,6 +1649,7 @@ export class AcpConnection implements AgentConnection {
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
     this.agyMetrics?.stop()
+    this.acpMetrics?.stop()
     this.agyWait?.stop()
     this.ompWait?.stop()
     this.agyWindows.clear()
@@ -1579,6 +1688,20 @@ export class AcpConnection implements AgentConnection {
           movedTo: moved.to,
           refusal: error.message,
         })
+      }
+      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'antigravity') {
+        const refreshError = agyRefreshFailureText(error)
+        if (refreshError !== null) {
+          return new AgentRequestError(
+            'auth_required',
+            t('agent.antigravityTokenRefreshFailed', {
+              agent: this.hooks.name ?? 'Google Antigravity',
+              detail: refreshError.slice(0, 180),
+            }),
+            error.code,
+            error.data,
+          )
+        }
       }
       if (error.code === AUTH_REQUIRED) {
         return new AgentRequestError('auth_required', error.message, error.code, error.data)
@@ -2169,6 +2292,7 @@ export class AcpConnection implements AgentConnection {
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
     this.agyMetrics?.forget(sessionId)
+    this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
@@ -2261,6 +2385,7 @@ export class AcpConnection implements AgentConnection {
     }
     try {
       await this.agyMetrics?.preparePrompt(sessionId)
+      this.acpMetrics?.onPromptStart(sessionId)
       for (;;) {
         let attempt: ChainAnswer
         try {
@@ -2429,6 +2554,7 @@ export class AcpConnection implements AgentConnection {
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
+    this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
     if (this.agy && result.stopReason === 'end_turn' && compactsAgy(this.version)) {
       if (ranCompact) this.showCompaction(sessionId)

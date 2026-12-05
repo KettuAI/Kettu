@@ -75,6 +75,7 @@ function fakeApi(agents: AgentStatus[]) {
       onHostAgentsChanged: subscribe('hostAgents'),
       limitsDue,
       toggle: vi.fn(async () => {}),
+      saveWidgets: vi.fn(async () => {}),
     },
   } as unknown as TrayPanelApi
   const subscribed = () => [...listeners.values()].reduce((n, set) => n + set.size, 0)
@@ -165,5 +166,32 @@ describe('trayController', () => {
     expect(keys[0]).toContain('old@example.com')
     expect(fake.request).toHaveBeenCalledWith('agents.refreshLimits', { agentId: 'old' })
     expect(fake.request).not.toHaveBeenCalledWith('agents.refreshLimits', { agentId: 'fresh' })
+  })
+
+  it('optimistically updates trayWidgets and triggers usage reads when usage widget is added', async () => {
+    const fake = fakeApi([agent('a', NOW)])
+    const store = createTrayStore()
+    const panel = trayController(fake.api, store, () => NOW)
+    panel.open()
+    fake.emit('settings', {
+      appearance: { trayWidgets: [{ kind: 'new-session', size: '4x1' }] },
+      usage: { fromComputer: true },
+    })
+    await fake.answer()
+    expect(fake.request).not.toHaveBeenCalledWith('usage.summary', expect.anything())
+
+    panel.saveWidgets([
+      { kind: 'new-session', size: '4x1' },
+      { kind: 'usage', size: '4x2' },
+    ])
+    expect(store.getState().settings?.appearance.trayWidgets).toEqual([
+      { kind: 'new-session', size: '4x1' },
+      { kind: 'usage', size: '4x2' },
+    ])
+    expect(fake.api.tray.saveWidgets).toHaveBeenCalledWith([
+      { kind: 'new-session', size: '4x1' },
+      { kind: 'usage', size: '4x2' },
+    ])
+    expect(fake.request).toHaveBeenCalledWith('usage.summary', expect.anything())
   })
 })

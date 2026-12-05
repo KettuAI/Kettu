@@ -50,9 +50,11 @@ import {
   type SessionTarget,
   type SignInClient,
 } from '../../connection'
+import { isAgyTokenRefreshFailure } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
 import { addTokenTotals, isStopReason } from '../../session-updates'
+import { AcpMetrics } from '../acp-metrics'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   DELETE_AGAIN_MS,
@@ -261,6 +263,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly subagentParents = new Map<string, string>()
   private readonly terminals = new V2TerminalTracker()
   private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
+  private readonly acpMetrics: AcpMetrics
   private readonly unprompted = new Set<string>()
   private removal: Removal | null = null
   private signIn: SignInClient | null = null
@@ -353,6 +356,9 @@ export class AcpV2Connection implements AgentConnection {
       })
 
     this.connection = app.connect(this.tap(transport.stream))
+    this.acpMetrics = new AcpMetrics({
+      target: (id) => this.targets.get(id),
+    })
     void this.connection.closed.then(() => this.rejectAllActivePrompts())
   }
 
@@ -437,7 +443,10 @@ export class AcpV2Connection implements AgentConnection {
       turn.ids.add(call.messageId)
     }
     const tokens = mapTokenTotals(call.usage)
-    if (tokens) turn.tokens = addTokenTotals(turn.tokens, tokens)
+    if (tokens) {
+      turn.tokens = addTokenTotals(turn.tokens, tokens)
+      this.acpMetrics.onStepTokens(sessionId, tokens)
+    }
     this.gooseCalls.set(sessionId, turn)
   }
 
@@ -486,12 +495,27 @@ export class AcpV2Connection implements AgentConnection {
 
     const target = this.targets.get(sessionId)
     if (target) {
+      const replaying = target.context().replaying
       const out = mapV2SessionUpdate(update, target.context(), {
         sessionId,
         terminals: this.terminals,
         echoedUserMessages: run.echoedUserMessages,
       })
       if (out.patches.length > 0 || out.effects.length > 0) target.apply(out)
+      if (!replaying) {
+        if (
+          SessionUpdate.isAgentMessageChunk(update) ||
+          SessionUpdate.isAgentThoughtChunk(update)
+        ) {
+          this.acpMetrics.onOutput(sessionId)
+        } else if (SessionUpdate.isToolCallUpdate(update)) {
+          const done =
+            update.status === 'completed' ||
+            update.status === 'failed' ||
+            update.status === 'cancelled'
+          this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+        }
+      }
       return
     }
 
@@ -607,11 +631,14 @@ export class AcpV2Connection implements AgentConnection {
 
     const tokens = mapV2TokenTotals(update.usage)
     const models: ModelTokens[] = mapModelUsage(update._meta)
+    const stopReason = isStopReason(update.stopReason) ? update.stopReason : 'end_turn'
+    const finalTokens = (this.goose ? called : null) ?? tokens
+    this.acpMetrics.onPromptEnd(sessionId, stopReason, finalTokens)
     return {
       kind: 'ok',
       result: {
-        stopReason: isStopReason(update.stopReason) ? update.stopReason : 'end_turn',
-        tokens: (this.goose ? called : null) ?? tokens,
+        stopReason,
+        tokens: finalTokens,
         models,
       },
     }
@@ -693,6 +720,7 @@ export class AcpV2Connection implements AgentConnection {
     const early = this.pending.get(sessionId)
     if (!early) return
     this.pending.delete(sessionId)
+    this.acpMetrics.forget(sessionId)
     for (const update of early.updates) {
       const out = mapV2SessionUpdate(update, target.context(), {
         sessionId,
@@ -708,6 +736,7 @@ export class AcpV2Connection implements AgentConnection {
     this.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
+    this.acpMetrics.forget(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -739,6 +768,7 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   close(): void {
+    this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
     this.transport.close()
@@ -762,6 +792,24 @@ export class AcpV2Connection implements AgentConnection {
           movedTo: moved.to,
           refusal: error.message,
         })
+      }
+      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'antigravity') {
+        const dataDetails = (error.data as { details?: unknown } | null)?.details
+        const detail =
+          typeof dataDetails === 'string' && isAgyTokenRefreshFailure(dataDetails)
+            ? dataDetails
+            : routerText(error)
+        if (isAgyTokenRefreshFailure(detail) || isAgyTokenRefreshFailure(error.message)) {
+          return new AgentRequestError(
+            'auth_required',
+            t('agent.antigravityTokenRefreshFailed', {
+              agent: this.hooks.name ?? 'Google Antigravity',
+              detail: (isAgyTokenRefreshFailure(detail) ? detail : error.message).slice(0, 180),
+            }),
+            error.code,
+            error.data,
+          )
+        }
       }
       if (error.code === AUTH_REQUIRED) {
         return new AgentRequestError('auth_required', error.message, error.code, error.data)
@@ -1012,6 +1060,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     this.runs.delete(sessionId)
     this.pending.delete(sessionId)
+    this.acpMetrics.forget(sessionId)
     this.unprompted.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
@@ -1049,6 +1098,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     const run = this.runOf(sessionId)
     this.gooseCalls.delete(sessionId)
+    this.acpMetrics.onPromptStart(sessionId)
 
     // If an agent-initiated foreground turn is already active, join it cleanly.
     if (run.agentTurnActive) {
@@ -1104,6 +1154,7 @@ export class AcpV2Connection implements AgentConnection {
     const order: string[] = []
     const byId = new Map<string, string>()
     this.pending.delete(sessionId)
+    this.acpMetrics.forget(sessionId)
     this.collectors.set(sessionId, (update) => {
       if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
         if (!byId.has(update.messageId)) {
@@ -1200,6 +1251,25 @@ export class AcpV2Connection implements AgentConnection {
       if (tail) return tail
     }
     return { output: '', truncated: false }
+  }
+
+  async taskLog(
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ): Promise<import('@shared/agent-host').TaskLogResult> {
+    if (taskId.startsWith('term:')) {
+      const terminalId = taskId.slice('term:'.length)
+      const slice = this.terminals.readLogSlice(sessionId, terminalId, options)
+      if (slice) return slice
+    }
+    return {
+      output: '',
+      startOffset: 0,
+      endOffset: 0,
+      totalBytes: 0,
+      hasEarlier: false,
+    }
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {

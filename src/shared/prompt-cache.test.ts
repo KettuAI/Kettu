@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { AgentAccount } from './agent-host'
 import {
   CACHE_DROP_MIN_INPUT_TOKENS,
+  addTurnCacheSample,
+  authoritativeExpiry,
   cacheExpiry,
   cacheHitOf,
   cacheSampleOf,
@@ -9,6 +11,7 @@ import {
   estimateCacheDropExtraCost,
   expiryOf,
   knownExpiry,
+  turnCacheHitOf,
   type CachePrice,
   type CacheSample,
 } from './prompt-cache'
@@ -89,6 +92,31 @@ describe('prompt cache expiry', () => {
       })
       expect(knownExpiry(expiry)).toBeNull()
     }
+    // Gateway accounts on Claude Code do not assume Anthropic's 5m fallback when TTL is unreported.
+    const claudeGateway = expiryOf(
+      'claude-code',
+      { lastRequestAt: AT, ttl: null },
+      'claude-sonnet-4-6',
+      account('gateway'),
+    )
+    expect(claudeGateway).toEqual({
+      lastRequestAt: AT,
+      ttl: null,
+      expiresAt: null,
+      estimate: false,
+    })
+    expect(authoritativeExpiry(claudeGateway)).toBeNull()
+    // Authoritative TTL still wins over estimates, while estimated TTLs are filtered out by authoritativeExpiry.
+    expect(
+      authoritativeExpiry(
+        expiryOf('claude-code', { lastRequestAt: AT, ttl: 60 * MINUTE }, 'claude-opus-5-5', null),
+      ),
+    ).not.toBeNull()
+    expect(
+      authoritativeExpiry(
+        expiryOf('claude-code', { lastRequestAt: AT, ttl: null }, 'claude-opus-5-5', null),
+      ),
+    ).toBeNull()
   })
 
   it('estimates a 5-minute TTL for Claude models on Antigravity', () => {
@@ -386,10 +414,10 @@ describe('cacheHitOf', () => {
     })
   })
 
-  it('returns null when request data is incomplete or empty', () => {
+  it('returns hit share for in-flight requests with positive input and null when incomplete or empty', () => {
     expect(cacheHitOf(null)).toBeNull()
     expect(cacheHitOf(undefined)).toBeNull()
-    // In-flight request (output is null) is skipped.
+    // In-flight request with real input and cacheRead stays visible (prevents tray flicker while streaming).
     expect(
       cacheHitOf({
         at: AT,
@@ -399,7 +427,14 @@ describe('cacheHitOf', () => {
         output: null,
         ms: null,
       }),
-    ).toBeNull()
+    ).toEqual({
+      at: AT,
+      cacheRead: 9_000,
+      cacheWrite: null,
+      uncachedInput: 1_000,
+      totalInput: 10_000,
+      share: 0.9,
+    })
     // Missing cacheRead or input is skipped.
     expect(
       cacheHitOf({
@@ -432,6 +467,49 @@ describe('cacheHitOf', () => {
         ms: 500,
       }),
     ).toBeNull()
+  })
+})
+
+describe('addTurnCacheSample and turnCacheHitOf', () => {
+  it('accumulates across steps in a turn, replaces same-at updates without double counting, and resets on new turn', () => {
+    // Step 1: cold initial request (0% hit on 40k tokens).
+    const step1Start = addTurnCacheSample(
+      null,
+      { at: AT, input: 40_000, cacheRead: 0, cacheWrite: 0, output: null, ms: null },
+      AT,
+    )!
+    // Step 1 completion updates same `at`: must replace rather than double-count.
+    const step1Done = addTurnCacheSample(
+      step1Start,
+      { at: AT, input: 40_000, cacheRead: 0, cacheWrite: 0, output: 500, ms: 2_000 },
+      AT,
+    )!
+    expect(step1Done.requests).toBe(1)
+    expect(turnCacheHitOf(step1Done)?.share).toBe(0)
+
+    // Step 2: tool follow-up hits 98% on 40k tokens -> turn cumulative is 49%, exposing the cold start.
+    const step2 = addTurnCacheSample(
+      step1Done,
+      { at: AT + 5_000, input: 800, cacheRead: 39_200, cacheWrite: 0, output: 300, ms: 1_500 },
+      AT,
+    )!
+    expect(step2.requests).toBe(2)
+    expect(turnCacheHitOf(step2)).toMatchObject({
+      requests: 2,
+      cacheRead: 39_200,
+      uncachedInput: 40_800,
+      totalInput: 80_000,
+      share: 0.49,
+    })
+
+    // New turn (`since` changes) resets the accumulator.
+    const nextTurn = addTurnCacheSample(
+      step2,
+      { at: AT + 20_000, input: 1_000, cacheRead: 39_000, cacheWrite: null, output: 200, ms: 1_000 },
+      AT + 20_000,
+    )!
+    expect(nextTurn.requests).toBe(1)
+    expect(turnCacheHitOf(nextTurn)?.share).toBeCloseTo(0.975)
   })
 })
 

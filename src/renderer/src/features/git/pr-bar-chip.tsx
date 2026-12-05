@@ -34,10 +34,10 @@ export function PrBarChip({
     <a
       {...sessionLinkProps(pr.url, resolvedSessionId)}
       aria-label={label}
-      className="ks-chip app-region-no-drag"
+      className="ks-chip ks-pr-chip app-region-no-drag"
     >
       <PrIcon state={pr.state} size={13} className="text-current" />
-      <span className="tabular">#{pr.number}</span>
+      <span className="ks-chip__num tabular">#{pr.number}</span>
     </a>
   )
   if (!reference) return chip

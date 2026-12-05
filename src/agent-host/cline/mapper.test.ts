@@ -490,4 +490,61 @@ describe('Cline tool facts', () => {
       tokenTotals({ inputTokens: 10, outputTokens: 20, cacheReadTokens: 60, cacheWriteTokens: 5 }),
     ).toEqual({ total: 95, input: 10, output: 20, thought: null, cacheRead: 60, cacheWrite: 5 })
   })
+
+  it('records lastRequest with separated input and cache counts on usage events', () => {
+    const mapper = new SessionMapper(CWD)
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'cline',
+        projectPath: CWD,
+        acpSessionId: '1_kettu',
+        status: 'running',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_000,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const out = mapper.event(
+      {
+        type: 'usage',
+        inputTokens: 10_000,
+        outputTokens: 320,
+        cacheReadTokens: 8_000,
+        cacheWriteTokens: 500,
+      } as ClineEvent,
+      {
+        thread,
+        replaying: false,
+        cancelling: false,
+        now: 4_000,
+        nextId: () => 'e1',
+        sessionIdFor: () => null,
+        scope: newTurnScope(),
+      },
+    )
+    thread = applyPatches(thread, out!.patches)
+    expect(thread.session.lastRequest).toEqual({
+      at: 1_000,
+      input: 1_500,
+      cacheRead: 8_000,
+      cacheWrite: 500,
+      output: 320,
+      ms: 3_000,
+    })
+  })
 })

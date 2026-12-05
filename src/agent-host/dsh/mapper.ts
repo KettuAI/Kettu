@@ -374,7 +374,23 @@ export class SessionMapper {
         const sample = timeRequest(data.usage.outputTokens, sentAt, null, ctx.now)
         const session = ctx.thread.session
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
-        if (speed) out.patches.push({ op: 'session.update', changes: { speed } })
+        const totals = tokenTotals(data.usage)
+        const lastRequest = totals
+          ? {
+              at: sentAt ?? ctx.now,
+              input: totals.input,
+              cacheRead: totals.cacheRead,
+              cacheWrite: totals.cacheWrite,
+              output: totals.output,
+              ms: sentAt !== null && ctx.now >= sentAt ? ctx.now - sentAt : null,
+            }
+          : undefined
+        if (speed || lastRequest) {
+          out.patches.push({
+            op: 'session.update',
+            changes: { ...(speed ? { speed } : {}), ...(lastRequest ? { lastRequest } : {}) },
+          })
+        }
         return
       }
     }

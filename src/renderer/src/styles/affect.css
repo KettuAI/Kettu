@@ -968,94 +968,377 @@ li[data-row-exit='dust'] > * {
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
-/* The collapsed rail shows a title as a short line only. */
-.ui-as-app[data-collapsed] .kettu-add-project {
+/* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
+.ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-bot-density-btn,
+.ui-as-app[data-collapsed] .kettu-bot-row__expand,
+.ui-as-app[data-collapsed] .kettu-bot-subchats {
   display: none;
 }
-/* The room between a host's Bots and its projects. */
+/* Bots 分区标题栏右侧的 S/M/L 密度缩放切换胶囊。 */
+.kettu-bot-density-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  margin-right: 2px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-density-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+/* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {
-  height: 6px;
+  height: 8px;
 }
-/* A Bot's row: a 28 px avatar beside its name and a line of what it does now. */
+/* 方案 A Bot 列表容器：启用容器查询，随侧边栏宽窄平滑自适应缩放。 */
+.kettu-bot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  container-type: inline-size;
+  container-name: bot-list;
+  --bot-pad-y: 8px;
+  --bot-name-size: 13.5px;
+  --bot-msg-size: 12px;
+  --bot-msg-lines: 1;
+}
+.kettu-bot-list[data-density='compact'] {
+  gap: 2px;
+  --bot-pad-y: 6px;
+  --bot-name-size: 13px;
+  --bot-msg-size: 12px;
+  --bot-msg-lines: 1;
+}
+.kettu-bot-list[data-density='detailed'] {
+  gap: 5px;
+  --bot-pad-y: 10px;
+  --bot-name-size: 14px;
+  --bot-msg-size: 12.5px;
+  --bot-msg-lines: 2;
+}
+.kettu-bot-card-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-bot-row {
+  position: relative;
+}
+/* Bot 舒适轻边界卡片主体：覆写普通侧栏行定高，按内容与密度自然延展。 */
 .ui-as.ui-as .ui-as-side__item.kettu-bot-row__item {
-  height: 46px;
-  padding-block: 0;
+  height: auto;
+  min-height: 44px;
+  align-items: flex-start;
   gap: 10px;
+  padding: var(--bot-pad-y) 9px;
+  border: 1px solid var(--bot-card-border);
+  border-radius: 10px;
+  background: var(--bot-card-bg);
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease,
+    padding var(--duration-fast) ease;
 }
+.kettu-bot-list[data-density='compact'] .ui-as-side__item.kettu-bot-row__item {
+  align-items: center;
+  border-radius: 8px;
+}
+/* 悬停/聚焦/打开菜单时不改变 padding-right，防止卡片内名字与摘要左右抖动。 */
+.ui-as-chat-folder-row.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+  > .ui-as-chat-folder.kettu-bot-row__item {
+  padding-right: 9px;
+  border-color: var(--bot-card-active-border);
+  background: var(--bot-card-active);
+  color: var(--ink);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[aria-current='page'] {
+  border-color: var(--bot-card-active-border);
+  background: var(--bot-card-active);
+  box-shadow: var(--shell-card-shadow);
+  color: var(--ink);
+}
+/* 悬停工具叠层固定在卡片右上角，压过时间与状态标而不挤动文字。 */
 .kettu-bot-row > .ui-as-chat-row__tools {
+  top: 5px;
+  right: 6px;
+  translate: none;
+}
+.kettu-bot-list[data-density='compact'] .kettu-bot-row > .ui-as-chat-row__tools {
   top: 50%;
   translate: 0 -50%;
+}
+.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
+  opacity: 0;
+}
+.kettu-bot-row__avatar-wrap {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+}
+.kettu-bot-list[data-density='compact'] .kettu-bot-row__avatar-wrap {
+  margin-top: 0;
+}
+.kettu-bot-card__avatar {
+  transition:
+    width var(--duration-fast) ease,
+    height var(--duration-fast) ease;
 }
 .kettu-bot-row__text {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
+  min-width: 0;
+}
+/* 顶行：名字、私密锁、右侧相对时间与状态指示。 */
+.kettu-bot-row__head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
 }
 .kettu-bot-row__name {
   flex: 0 1 auto;
-}
-/* The name and, for a private Bot, the lock after it. */
-.kettu-bot-row__head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+  font-size: var(--bot-name-size);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.008em;
+  color: var(--ink);
 }
 .kettu-bot-row__lock {
   display: inline-flex;
   flex: none;
-  color: var(--text-tertiary);
+  color: var(--faint);
 }
-.kettu-bot-row__sub {
-  display: flex;
+.kettu-bot-row__top-end {
+  display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  color: var(--text-tertiary);
+  margin-left: auto;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-row__top-end > .kettu-row-end[data-empty] {
+  display: none;
+}
+.kettu-bot-row__time {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.kettu-bot-row__part {
-  flex: none;
+/* 第二行：高可读消息预览、职责摘要或运行任务，按密度支持 1~2 行截断。 */
+.kettu-bot-row__sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--bot-msg-lines);
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: var(--bot-msg-size);
+  line-height: 1.42;
+  color: var(--muted);
+  word-break: break-word;
 }
-.kettu-bot-row__part--title {
-  flex: 0 1 auto;
+.kettu-bot-row__sub[data-unread] {
+  font-weight: 500;
+  color: var(--shell-row);
 }
-.kettu-bot-row__part[data-tone='attention'] {
+.kettu-bot-row__tag {
+  margin-right: 4px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.kettu-bot-row__tag[data-tone='strong'] {
+  color: var(--ink);
+}
+.kettu-bot-row__tag[data-tone='attention'] {
   color: var(--attention);
 }
-.kettu-bot-row__part[data-tone='danger'] {
+.kettu-bot-row__tag[data-tone='danger'] {
   color: var(--danger);
 }
-/* Shrinks with the title, in proportion, so a long computer name never leaves one letter of it. */
-.kettu-bot-row__marked {
+.kettu-bot-row__summary {
+  min-width: 0;
+}
+.kettu-bot-row__host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  color: var(--faint);
+  vertical-align: -1px;
+}
+/* 第三行：Agent 图标 + 短模型名 + 渠道图标 + 宽栏授权范围标。 */
+.kettu-bot-row__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+.kettu-bot-row[data-expandable] .kettu-bot-row__meta {
+  padding-right: 66px;
+}
+.kettu-bot-row__agent {
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
-.kettu-bot-row__marked-text {
+.kettu-bot-row__model {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.kettu-bot-row__mark {
+.kettu-bot-row__channels {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-bot-row__ch {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.85;
+}
+.kettu-bot-row__scope {
+  display: none;
+  flex: none;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bot-pill-bg);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* 卡片右下角的多对话展开胶囊（与卡片按钮同级，消除嵌套 button）。 */
+.kettu-bot-row__expand {
+  position: absolute;
+  right: 8px;
+  bottom: calc(var(--bot-pad-y) - 1px);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 4px 0 6px;
+  border-radius: 5px;
+  background: var(--bot-pill-bg);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-row__expand:hover {
+  background: var(--select);
+  color: var(--ink);
+}
+.kettu-bot-row__expand svg {
+  transition: transform var(--duration-fast) ease;
+}
+.kettu-bot-row__expand[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+/* 按需展开的子对话快捷列表。 */
+.kettu-bot-subchats {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 3px 0 2px 18px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line-strong);
+}
+.kettu-bot-subchat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-subchat:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-bot-subchat[aria-current='page'] {
+  background: var(--select);
+  font-weight: 500;
+  color: var(--ink);
+}
+.kettu-bot-subchat--more {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.kettu-bot-subchat__icon {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 12px;
-  height: 12px;
+  color: var(--faint);
 }
-.kettu-bot-row__sep {
+.kettu-bot-subchat[aria-current='page'] .kettu-bot-subchat__icon {
+  color: var(--ink);
+}
+.kettu-bot-subchat__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-bot-subchat__end {
+  display: inline-flex;
   flex: none;
-  opacity: 0.7;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 14px;
+}
+.kettu-bot-subchat__time {
+  font-size: 11px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-bot-subchat__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+}
+.kettu-bot-subchat__dot--unread {
+  background: var(--accent);
+}
+.kettu-bot-subchat__dot--attention {
+  width: 7px;
+  height: 7px;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px var(--attention-halo);
 }
 .kettu-bot-row__avatar--dim {
   opacity: 0.55;
@@ -1063,6 +1346,47 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-bot-row[data-away] :is(.kettu-bot-row__name, .kettu-bot-row__sub) {
   color: var(--faint);
+}
+/* 窄侧边栏自适应（< 228px）：头像轻微收敛并隐藏次要渠道微标，保持名字与摘要完整可读。 */
+@container bot-list (max-width: 228px) {
+  .kettu-bot-list[data-density='compact'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 28px;
+  }
+  .kettu-bot-list[data-density='comfortable'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 34px;
+  }
+  .kettu-bot-list[data-density='detailed'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 38px;
+  }
+  .kettu-bot-row__channels {
+    display: none;
+  }
+}
+/* 宽侧边栏自适应（>= 300px）：头像舒展放大，渐进展示授权范围标签。 */
+@container bot-list (min-width: 300px) {
+  .kettu-bot-list[data-density='comfortable'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 42px;
+  }
+  .kettu-bot-list[data-density='detailed'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 48px;
+  }
+  .kettu-bot-row__scope {
+    display: inline-flex;
+  }
+}
+/* 折叠侧边栏窄轨模式：收敛为纯头像方格，隐藏卡片文字与边框。 */
+.ui-as-app[data-collapsed] .ui-as-side__item.kettu-bot-row__item {
+  min-height: 36px;
+  padding: 4px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.ui-as-app[data-collapsed] .kettu-bot-row__text {
+  display: none;
+}
+.ui-as-app[data-collapsed] .kettu-bot-card__avatar {
+  --bot-avatar-size: 28px;
 }
 /* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
    at least 260 px. */
@@ -6594,10 +6918,24 @@ li[data-row-exit='dust'] > * {
   opacity: 1;
 }
 
-/* Appearance: the six selectable desktop app icons in a balanced three-column grid */
+/* Appearance: classic and origami desktop app icons in balanced three-column groups */
 :is(.kettu-settings, .kettu-sd) .k-app-icons-wrap {
   display: grid;
   gap: 10px;
+}
+:is(.kettu-settings, .kettu-sd) .k-app-icons-groups {
+  display: grid;
+  gap: 14px;
+}
+:is(.kettu-settings, .kettu-sd) .k-app-icons-group {
+  display: grid;
+  gap: 8px;
+}
+:is(.kettu-settings, .kettu-sd) .k-app-icons-group__label {
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--muted);
 }
 :is(.kettu-settings, .kettu-sd) .k-app-icons {
   display: grid;
@@ -8166,19 +8504,23 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-as-composer__tray.kettu-tray {
   height: 36px;
 }
-/* Short of room, the host and then the project keep only their marks, and the branch shortens. */
+/* Short of room, lower-priority labels step back first while keeping every core metric readable:
+   local host text -> branch name -> remote host text -> compact metrics (/s unit & non-warning TTL)
+   -> project text (only below 300 px). Speed and cache buttons are never hidden via display:none. */
 .kettu-tray-link--host {
   flex: none;
 }
 .kettu-tray-link--project {
   flex-shrink: 2;
+  max-width: 170px;
 }
-@container kettu-tray (inline-size < 520px) {
-  .kettu-tray-link--host {
-    padding-right: 7px;
+@container kettu-tray (inline-size < 580px) {
+  /* Local host shrinks to its platform mark first; remote host names stay visible longer. */
+  .kettu-tray-link--host:not([data-remote]) {
+    padding-inline: 6px;
   }
-  /* Still read out, and in the tooltip. */
-  .kettu-tray-link--host > .kettu-tray-link__text {
+  /* Still read out by screen readers and shown in the tooltip. */
+  .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -8187,12 +8529,19 @@ body[data-composer-menu-open] .kettu-toasts {
     white-space: nowrap;
   }
 }
-@container kettu-tray (inline-size < 420px) {
-  .kettu-tray-link--project {
-    flex: none;
-    padding-right: 7px;
+@container kettu-tray (inline-size < 500px) {
+  .kettu-branch__name {
+    display: none;
   }
-  .kettu-tray-link--project > .kettu-tray-link__text {
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) .kettu-tray-cache__icon {
+    display: none;
+  }
+}
+@container kettu-tray (inline-size < 480px) {
+  .kettu-tray-link--host[data-remote] {
+    padding-inline: 6px;
+  }
+  .kettu-tray-link--host[data-remote] > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -8222,61 +8571,61 @@ body[data-composer-menu-open] .kettu-toasts {
     padding-inline: 8px;
   }
 }
-/* Narrower still, the right side gives way and the host, project and branch stay: the branch's
-   name, the meter words, the expired TTL suffix, the speed, then the links tighten, the cache
-   icon and secondary metric, the context's percent and last the cache chip itself. */
-@container kettu-tray (inline-size < 480px) {
-  .kettu-branch__name {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 460px) {
-  .kettu-tray-meter__word {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 420px) {
+@container kettu-tray (inline-size < 360px) {
   .kettu-tray-link--cache:not([data-combined])[data-expired] .kettu-tray-cache__label,
   .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__sep,
   .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__ttl {
     display: none;
   }
 }
-@container kettu-tray (inline-size < 410px) {
-  .kettu-tray-link--speed {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 340px) {
+@container kettu-tray (inline-size < 350px) {
+  /* Split-pane narrow mode (~310 px): drop secondary units and tighten gaps so speed, cache hit,
+     context percent, and project name all remain readable on one row without dropping any item. */
   .kettu-tray .ui-as-tray-link,
   .kettu-tray .ui-as-tray-link.kettu-tray-link--cache[data-combined] {
-    padding-inline: 5px;
+    padding-inline: 4px;
+    gap: 3px;
+    font-size: 11.5px;
   }
   .kettu-tray .kettu-tray__group {
-    gap: 0;
+    gap: 1px;
   }
-  .kettu-tray-link--cache[data-combined] .kettu-tray-cache__icon {
+  .kettu-tray-link--project {
+    max-width: 72px;
+  }
+  .kettu-tray-speed__unit {
+    display: none;
+  }
+  .kettu-branch__dim {
+    display: none;
+  }
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__sep,
+  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__ttl {
     display: none;
   }
 }
 @container kettu-tray (inline-size < 300px) {
-  .kettu-tray-link--cache:not([data-expired]) .kettu-tray-cache__icon {
-    display: none;
+  /* Only below 300 px does the project chip fold its label into the tooltip, keeping its mark. */
+  .kettu-tray-link--project {
+    flex: none;
+    padding-inline: 5px;
   }
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__sep,
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__ttl,
+  .kettu-tray-link--project > .kettu-tray-link__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__db,
   .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__hit,
   .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__sep {
     display: none;
   }
 }
-@container kettu-tray (inline-size < 270px) {
+@container kettu-tray (inline-size < 240px) {
   .kettu-tray-meter__percent {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 230px) {
-  .kettu-tray-link--cache {
     display: none;
   }
 }
@@ -8306,15 +8655,23 @@ body[data-composer-menu-open] .kettu-toasts {
   color: var(--ink);
 }
 .ui-as-tray-link:is(.kettu-tray-link--meter, .kettu-tray-link--agent) {
-  gap: 6px;
+  gap: 4px;
 }
 .ui-as-tray-link.kettu-tray-link--meter {
   flex-shrink: 0;
+  padding-inline: 6px;
   white-space: nowrap;
 }
 .ui-as-tray-link.kettu-tray-link--cache[data-combined] {
-  gap: 5px;
-  padding-inline: 8px;
+  gap: 4px;
+  padding-inline: 6px;
+}
+.kettu-tray-speed__value {
+  display: inline-flex;
+  align-items: baseline;
+}
+.kettu-tray-cache__db {
+  flex: none;
 }
 .kettu-tray-cache__hit {
   color: var(--text-secondary);
@@ -12887,6 +13244,11 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   color: var(--muted);
   text-wrap: pretty;
 }
+.kettu-sd .k-agy-card__desc--file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .kettu-sd .k-agy-radio {
   position: relative;
   flex: none;
@@ -12973,6 +13335,28 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.kettu-sd .k-agy-slot__icon,
+.kettu-settings .k-agy-slot__icon {
+  display: flex;
+  flex: none;
+  color: var(--muted);
+}
+.kettu-sd .k-agy-slot[data-tone='ok'] .k-agy-slot__icon,
+.kettu-settings .k-agy-slot[data-tone='ok'] .k-agy-slot__icon {
+  color: var(--success);
+}
+.kettu-sd .k-agy-slot[data-tone='warn'] .k-agy-slot__icon,
+.kettu-settings .k-agy-slot[data-tone='warn'] .k-agy-slot__icon {
+  color: var(--warning);
+}
+.kettu-sd .k-agy-slot[data-tone='danger'] .k-agy-slot__icon,
+.kettu-settings .k-agy-slot[data-tone='danger'] .k-agy-slot__icon {
+  color: var(--danger);
+}
+.kettu-sd .k-agy-slot[data-tone='danger'] .k-agy-slot__title,
+.kettu-settings .k-agy-slot[data-tone='danger'] .k-agy-slot__title {
+  color: var(--danger);
+}
 .kettu-sd .k-agy-tag,
 .kettu-settings .k-agy-tag {
   display: inline-flex;
@@ -13000,6 +13384,18 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   background: var(--warning-tint);
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--warning) 28%, transparent);
   color: var(--warning);
+}
+.kettu-sd .k-agy-tag[data-tone='accent'],
+.kettu-settings .k-agy-tag[data-tone='accent'] {
+  background: var(--primary-from);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--control-on) 24%, transparent);
+  color: var(--primary-foreground);
+}
+.kettu-sd .k-agy-tag[data-tone='danger'],
+.kettu-settings .k-agy-tag[data-tone='danger'] {
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--danger) 28%, transparent);
+  color: var(--danger);
 }
 .kettu-sd .k-agy-guide {
   display: flex;
@@ -13125,6 +13521,207 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   border-radius: 11px;
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+.kettu-sd .k-agy-aux-panel[data-tone='danger'] {
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.kettu-sd .k-agy-aux-panel[data-tone='danger'] .k-agy-slot__icon {
+  color: var(--danger);
+}
+.kettu-sd .k-agy-aux-panel[data-tone='danger'] .k-agy-slot__title {
+  color: var(--danger);
+}
+.kettu-sd .k-agy-picker {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 11px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+.kettu-sd .k-agy-aux-panel .k-agy-picker {
+  background: var(--card);
+}
+.kettu-sd .k-agy-picker__head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-bottom: 0.5px solid var(--line);
+  background: color-mix(in srgb, var(--bg-subtle) 65%, var(--panel));
+}
+.kettu-sd .k-agy-picker__file {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+.kettu-sd .k-agy-picker__file-icon {
+  display: flex;
+  flex: none;
+  color: var(--muted);
+}
+.kettu-sd .k-agy-picker__filename {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-sd .k-agy-picker__summary {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.kettu-sd .k-agy-picker__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 7px 9px;
+  border-bottom: 0.5px solid var(--line);
+  background: var(--panel);
+}
+.kettu-sd .k-agy-picker__search-icon {
+  position: absolute;
+  left: 18px;
+  display: flex;
+  color: var(--muted);
+  pointer-events: none;
+}
+.kettu-sd .k-agy-picker__search-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 56px 0 28px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-size: 12px;
+  color: var(--ink);
+  outline: none;
+}
+.kettu-sd .k-agy-picker__search-input:focus {
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.kettu-sd .k-agy-picker__search-input::placeholder {
+  color: var(--faint);
+}
+.kettu-sd .k-agy-picker__search-count {
+  position: absolute;
+  right: 17px;
+  font-family: var(--code-face);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.kettu-sd .k-agy-picker__list {
+  display: flex;
+  flex-direction: column;
+  max-height: 196px;
+  overflow-y: auto;
+}
+.kettu-sd .k-agy-picker__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 39px;
+  padding: 7px 11px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+.kettu-sd .k-agy-picker__row + .k-agy-picker__row {
+  border-top: 0.5px solid var(--line);
+}
+.kettu-sd .k-agy-picker__row:hover:not(:disabled):not([data-active='true']) {
+  background: var(--hover);
+}
+.kettu-sd .k-agy-picker__row[data-active='true'] {
+  background: var(--accent-soft);
+}
+.kettu-sd .k-agy-picker__row[data-active='true'] .k-agy-radio {
+  border-color: var(--control-on);
+  background: var(--control-on);
+}
+.kettu-sd .k-agy-picker__row[data-active='true'] .k-agy-radio::after {
+  opacity: 1;
+}
+.kettu-sd .k-agy-picker__row:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.kettu-sd .k-agy-picker__email {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 450;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-sd .k-agy-picker__row[data-active='true'] .k-agy-picker__email {
+  font-weight: 550;
+  color: var(--ink);
+}
+.kettu-sd .k-agy-picker__email--unnamed {
+  color: var(--muted);
+}
+.kettu-sd .k-agy-picker__empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.kettu-sd .k-agy-picker__foot {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-top: 0.5px solid var(--line);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, var(--panel));
+}
+.kettu-sd .k-agy-picker__note {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.kettu-sd .k-agy-picker__note > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-sd .k-agy-picker__note-ok {
+  display: inline-flex;
+  flex: none;
+  color: var(--success);
+}
+.kettu-sd .k-agy-picker__note-importing {
+  color: var(--primary-foreground);
+}
+.kettu-sd .k-agy-picker__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
 }
 .kettu-sd .k-agy-aux-btn[data-open='true'] {
   background: var(--accent-soft);

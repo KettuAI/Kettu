@@ -2821,11 +2821,21 @@
   color: var(--thread-ink);
 }
 
-/* The session's top bar: its pull request and plan chips, and the plan's steps on hover. */
+/* The session's top bar: progressive compact chips (icon + count) and overflow popover. */
 .ks-crumb-sep {
   display: inline-flex;
   flex: none;
   color: var(--shell-faint);
+}
+.ks-header-chips {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ks-header-chips:empty {
+  display: none;
 }
 .ks-chip {
   display: inline-flex;
@@ -2858,7 +2868,21 @@
   min-width: 0;
   max-width: 160px;
   overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--shell-ink);
+}
+.ks-chip__num {
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.ks-chip__short,
+.ks-chip__compact-icon {
+  display: none;
+}
+.ks-chip__chev {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
 }
 .ks-chip__dim {
   color: var(--shell-faint);
@@ -2867,13 +2891,239 @@
   background: var(--warning-tint);
   color: var(--warning);
 }
-.ks-chip--warn .ks-chip__text {
+.ks-chip--warn .ks-chip__text,
+.ks-chip--warn .ks-chip__num {
   color: var(--warning);
 }
 .ks-chip--warn:hover,
 .ks-chip--warn[data-popup-open] {
   background: var(--tone-amber-fill);
   color: var(--warning);
+}
+.ks-chip--overflow {
+  padding: 0 6.5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shell-muted);
+}
+.ks-chip--overflow:hover,
+.ks-chip--overflow[data-popup-open] {
+  color: var(--shell-ink);
+}
+
+/* Step-down compact pills once the bar enters `mid`, `narrow`, or `xs` tiers. */
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-header-chips {
+  gap: 4px;
+}
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-chip {
+  gap: 4px;
+  padding: 0 6px;
+}
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-chip__full,
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-chip__chev,
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-plan-chip__text {
+  display: none;
+}
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-chip__short {
+  display: inline;
+  font-size: 11.5px;
+}
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-chip__compact-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-plan-chip__count {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.ks-header-group[data-header-tier='mid'] .ks-worktree-chip .ks-chip__text {
+  max-width: 78px;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-worktree-chip {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-worktree-chip
+  .ks-chip__text {
+  display: none;
+}
+.ks-header-group[data-header-tier='xs'] .ks-plan-chip {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-header-group[data-header-tier='xs'] .ks-plan-chip__count {
+  display: none;
+}
+
+/* Breadcrumbs and round badges fold into compact marks in narrow/xs bars so the title breathes. */
+.ks-round-badge__short {
+  display: none;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb {
+  min-width: 0;
+  gap: 3px;
+  padding: 0 5px;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__label,
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__full {
+  display: none;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__short {
+  display: inline;
+}
+
+/* Overflow summary popover (+N) with inline drill-down back bar. */
+.ks-overflow-list {
+  display: flex;
+  flex-direction: column;
+}
+.ks-overflow-list__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-overflow-list__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ks-overflow-list__count {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.ks-overflow-list__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+}
+.ks-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  color: var(--text-primary);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.ks-overflow-row:hover {
+  background: var(--bg-hover);
+}
+.ks-overflow-row:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-overflow-row--static {
+  cursor: default;
+}
+.ks-overflow-row--static:hover {
+  background: transparent;
+}
+.ks-overflow-row__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--icon-default);
+}
+.ks-overflow-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-overflow-row__label {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-overflow-row__sub {
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-overflow-row__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-overflow-sub {
+  display: flex;
+  flex-direction: column;
+}
+.ks-overflow-sub__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-overflow-sub__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-overflow-sub__back:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-overflow-sub__back:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
 }
 .ks-workspace-pop {
   overflow: hidden;
@@ -2992,7 +3242,7 @@
   text-overflow: ellipsis;
 }
 .ks-plan-chip {
-  flex: 0 1 auto;
+  flex: none;
 }
 .ks-plan-ring {
   flex: none;
@@ -3247,19 +3497,32 @@
   color: var(--shell-muted);
 }
 .ks-family-chip {
-  flex: 0 1 auto;
+  flex: none;
 }
-.ks-family-chip--waiting .ks-chip__text {
+.ks-family-chip--waiting {
+  background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
   color: var(--attention);
 }
-.ks-family-chip--error .ks-chip__text {
+.ks-family-chip--waiting .ks-chip__text,
+.ks-family-chip--waiting .ks-chip__num {
+  color: var(--attention);
+}
+.ks-family-chip--error {
+  background: var(--danger-tint);
   color: var(--danger);
 }
-.ks-family-chip--quiet .ks-chip__text {
+.ks-family-chip--error .ks-chip__text,
+.ks-family-chip--error .ks-chip__num {
+  color: var(--danger);
+}
+.ks-family-chip--quiet .ks-chip__text,
+.ks-family-chip--quiet .ks-chip__num {
   color: var(--shell-muted);
 }
 .ks-family-chip--quiet:hover .ks-chip__text,
-.ks-family-chip--quiet[data-popup-open] .ks-chip__text {
+.ks-family-chip--quiet:hover .ks-chip__num,
+.ks-family-chip--quiet[data-popup-open] .ks-chip__text,
+.ks-family-chip--quiet[data-popup-open] .ks-chip__num {
   color: var(--shell-ink);
 }
 .ks-family-chip__total {
@@ -3685,7 +3948,7 @@
 
 /* Native session branch navigator (Pi). */
 .ks-branch-chip {
-  flex: 0 1 auto;
+  flex: none;
 }
 .ks-branch-chip[data-locked] {
   color: var(--shell-faint);

@@ -2,6 +2,7 @@
 // the sidebar's order, the Routines mark, and one cell per account's plan limits.
 
 import type { AgentStatus } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
 import type { IslandState } from '@shared/island'
 import { relaySummary, type RemoteStatus } from '@shared/remote/status'
 import { isActiveRun, type RoutineRun, type RoutineView } from '@shared/routines'
@@ -15,7 +16,19 @@ import {
   type TrayPage,
   type TraySwitchAction,
 } from '@shared/tray'
+import { partsTotal, type UsageSummary } from '@shared/usage'
 import { strongestSignal, type RoutineSignal } from '@renderer/features/routines/signal'
+import {
+  addDays,
+  agentColor,
+  agentRows,
+  dayOf,
+  dayStarts,
+  dayTotals,
+  figures,
+  fromCache,
+  hourStarts,
+} from '@renderer/features/usage/model'
 import { usageCards, type CardRing } from '@renderer/features/usage/plan-cards'
 import {
   accountCardKey,
@@ -234,4 +247,288 @@ export function dueReads(
     if (readAt === null || now - readAt >= TRAY_LIMITS_STALE_MS) due.set(key, agentId)
   }
   return due
+}
+
+export type TrayUsageRange = 'today' | '7d'
+
+export interface TrayUsageBar {
+  key: string
+  from: number
+  to: number
+  value: number
+  cost: number | null
+  tokens: number
+  peak: boolean
+}
+
+export interface TrayUsageAgentRow {
+  agentId: AgentId
+  name: string
+  dot: AgentColor | null
+  color: string
+  tokens: number
+  cost: number | null
+  share: number
+}
+
+export interface TrayUsageView {
+  empty: boolean
+  /** True when tokens exist in the range but none of the models have a known price. */
+  unpricedOnly: boolean
+  cost: number | null
+  tokens: number
+  turns: number
+  requests: number
+  cachePct: number | null
+  cacheSaved: number
+  bars: TrayUsageBar[]
+  agents: TrayUsageAgentRow[]
+}
+
+/** Local day boundaries for the tray's Today (hourly) and 7-day summaries. */
+export function trayUsageBounds(now: number): {
+  todayStart: number
+  todayEnd: number
+  todayHours: number[]
+  weekStart: number
+  weekDays: number[]
+} {
+  const todayStart = dayOf(now)
+  const todayEnd = addDays(todayStart, 1)
+  const weekStart = addDays(todayStart, -6)
+  return {
+    todayStart,
+    todayEnd,
+    todayHours: hourStarts({ from: todayStart, to: todayEnd }),
+    weekStart,
+    weekDays: dayStarts({ from: weekStart, to: todayEnd }),
+  }
+}
+
+const HARNESS_FALLBACK_NAMES: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  opencode: 'OpenCode',
+  gemini: 'Gemini CLI',
+  cursor: 'Cursor',
+  copilot: 'Copilot',
+  pi: 'Pi',
+}
+
+function agentDisplayName(agentId: AgentId, byId: ReadonlyMap<AgentId, AgentStatus>): string {
+  const found = byId.get(agentId)
+  if (found?.name) return found.name
+  const harness = harnessOf(agentId)
+  return HARNESS_FALLBACK_NAMES[harness] ?? harness
+}
+
+/**
+ * Collapses the day's hourly buckets into 7 compact 3-hour bars (with the trailing bucket covering
+ * the final 6 hours so all 24 hours are represented neatly in 7 columns).
+ */
+function buildTodayBars(
+  hoursSummary: UsageSummary | null,
+  hours: readonly number[],
+  preferCost: boolean,
+): TrayUsageBar[] {
+  const count = 7
+  const buckets = Array.from({ length: count }, (_, idx) => {
+    const startIdx = idx * 3
+    const endIdx = idx === count - 1 ? hours.length - 1 : Math.min(hours.length - 1, startIdx + 3)
+    return {
+      key: `h-${idx}`,
+      from: hours[startIdx] ?? 0,
+      to: hours[endIdx] ?? 0,
+      tokens: 0,
+      cost: 0,
+      priced: false,
+    }
+  })
+
+  if (hoursSummary) {
+    for (const row of hoursSummary.days) {
+      const idx = Math.min(count - 1, Math.floor(row.day / 3))
+      const bucket = buckets[idx]
+      if (!bucket) continue
+      bucket.tokens += partsTotal(row)
+      if (row.cost !== null) {
+        bucket.cost += row.cost
+        bucket.priced = true
+      }
+    }
+  }
+
+  let peakValue = 0
+  let peakIndex = -1
+  const scored = buckets.map((bucket, idx) => {
+    const value = preferCost && bucket.priced ? bucket.cost : bucket.tokens
+    if (value > peakValue) {
+      peakValue = value
+      peakIndex = idx
+    }
+    return { bucket, value }
+  })
+
+  return scored.map(({ bucket, value }, idx) => ({
+    key: bucket.key,
+    from: bucket.from,
+    to: bucket.to,
+    value,
+    cost: bucket.priced ? bucket.cost : null,
+    tokens: bucket.tokens,
+    peak: idx === peakIndex && peakValue > 0,
+  }))
+}
+
+function buildWeekBars(
+  weekSummary: UsageSummary | null,
+  starts: readonly number[],
+  preferCost: boolean,
+): TrayUsageBar[] {
+  const dayCount = Math.max(0, starts.length - 1)
+  const totals = weekSummary ? dayTotals(weekSummary, [...starts], 'all') : []
+  let peakValue = 0
+  let peakIndex = -1
+  const items = Array.from({ length: dayCount }, (_, idx) => {
+    const day = totals[idx]
+    const tokens = day?.total ?? 0
+    const cost = day?.parts.cost ?? null
+    const value = preferCost && cost !== null ? cost : tokens
+    if (value > peakValue) {
+      peakValue = value
+      peakIndex = idx
+    }
+    return {
+      key: `d-${idx}`,
+      from: starts[idx]!,
+      to: starts[idx + 1]!,
+      value,
+      cost,
+      tokens,
+    }
+  })
+  return items.map((item, idx) => ({
+    ...item,
+    peak: idx === peakIndex && peakValue > 0,
+  }))
+}
+
+/** Builds the Usage widget's view model from real host `usage.summary` responses. */
+export function buildTrayUsageView(
+  range: TrayUsageRange,
+  weekSummary: UsageSummary | null,
+  todayHoursSummary: UsageSummary | null,
+  agents: readonly AgentStatus[],
+  now: number,
+): TrayUsageView {
+  const bounds = trayUsageBounds(now)
+  const activeSummary = range === 'today' ? todayHoursSummary : weekSummary
+  const starts = range === 'today' ? bounds.todayHours : bounds.weekDays
+  const span =
+    range === 'today'
+      ? { from: bounds.todayStart, to: bounds.todayEnd }
+      : { from: bounds.weekStart, to: bounds.todayEnd }
+
+  if (!activeSummary) {
+    return {
+      empty: true,
+      unpricedOnly: false,
+      cost: null,
+      tokens: 0,
+      turns: 0,
+      requests: 0,
+      cachePct: null,
+      cacheSaved: 0,
+      bars:
+        range === 'today'
+          ? buildTodayBars(null, bounds.todayHours, true)
+          : buildWeekBars(null, bounds.weekDays, true),
+      agents: [],
+    }
+  }
+
+  const totals = dayTotals(activeSummary, starts, 'all')
+  const fig = figures(totals, span, 'cost', 'computer')
+  const totalTokens = fig.tokens
+  const empty = totalTokens <= 0 && fig.parts.requests <= 0
+  const unpricedOnly = totalTokens > 0 && !fig.priced
+  const cost = fig.priced ? fig.total : null
+  const cache = fromCache(fig.parts)
+
+  const byId = new Map(agents.map((a) => [a.id, a]))
+  const order = agents.map((a) => a.id)
+  const metric = fig.priced ? 'cost' : 'tokens'
+  const rows = agentRows(activeSummary, 'all', metric, 'computer')
+  const top = rows.slice(0, 3)
+  const topBasis = top.reduce((sum, r) => sum + (r.value ?? r.total), 0)
+
+  const agentItems: TrayUsageAgentRow[] = top.map((row) => {
+    const id = row.key as AgentId
+    const basis = row.value ?? row.total
+    const share = topBasis > 0 ? Math.max(4, Math.round((basis / topBasis) * 100)) : 33
+    return {
+      agentId: id,
+      name: agentDisplayName(id, byId),
+      dot: byId.get(id)?.color ?? null,
+      color: agentColor(id, order),
+      tokens: row.total,
+      cost: fig.priced ? row.value : null,
+      share,
+    }
+  })
+
+  const bars =
+    range === 'today'
+      ? buildTodayBars(todayHoursSummary, bounds.todayHours, fig.priced)
+      : buildWeekBars(weekSummary, bounds.weekDays, fig.priced)
+
+  return {
+    empty,
+    unpricedOnly,
+    cost,
+    tokens: totalTokens,
+    turns: fig.parts.turns,
+    requests: fig.parts.requests,
+    cachePct: cache.perHundred,
+    cacheSaved: fig.parts.cacheSaved,
+    bars,
+    agents: agentItems,
+  }
+}
+
+export type TrayRoutinesSummary =
+  | { kind: 'running'; name: string; count: number; nextRunAt: number | null }
+  | { kind: 'waiting'; count: number; nextRunAt: number | null }
+  | { kind: 'failed'; count: number; name: string | null; nextRunAt: number | null }
+  | { kind: 'idle'; activeCount: number; nextRunAt: number | null }
+
+/** Summarizes the Routines list into the single strongest signal for the Routines widget. */
+export function routinesSummary(routines: readonly RoutineView[]): TrayRoutinesSummary {
+  let nextRunAt: number | null = null
+  let activeCount = 0
+  let waitingCount = 0
+  let failedCount = 0
+  let failedName: string | null = null
+  const running: RoutineView[] = []
+
+  for (const routine of routines) {
+    if (routine.state === 'on') activeCount++
+    if (routine.nextRunAt !== null && (nextRunAt === null || routine.nextRunAt < nextRunAt)) {
+      nextRunAt = routine.nextRunAt
+    }
+    if (routine.activeRun?.status === 'waiting') waitingCount++
+    if (routine.activeRun?.status === 'running') running.push(routine)
+    if (routine.unseen.failed > 0) {
+      failedCount += routine.unseen.failed
+      failedName ??= routine.name
+    }
+  }
+
+  if (waitingCount > 0) return { kind: 'waiting', count: waitingCount, nextRunAt }
+  if (running.length > 0) {
+    return { kind: 'running', name: running[0]!.name, count: running.length, nextRunAt }
+  }
+  if (failedCount > 0) return { kind: 'failed', count: failedCount, name: failedName, nextRunAt }
+  return { kind: 'idle', activeCount, nextRunAt }
 }

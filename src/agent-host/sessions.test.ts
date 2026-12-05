@@ -6102,6 +6102,60 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(workSummary.projectPath).toBe(workRepo)
   })
 
+  it('never marks bot_work sessions as unread across reload or markUnread while keeping bot_main unread tracking', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-unread', 'workspace')
+    const workRepo = path.join(dir, 'repo-unread')
+    await mkdir(botWorkspace, { recursive: true })
+    await mkdir(workRepo, { recursive: true })
+
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        seedRecord({
+          id: 'bot-main-unread',
+          origin: 'bot_main',
+          projectPath: botWorkspace,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+        }),
+        seedRecord({
+          id: 'bot-work-done',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+          bot: {
+            botId: 'bot-unread',
+            role: 'work',
+            requestId: 'req-unread',
+            homeHostId: null,
+            botName: 'Dev',
+            botHandle: 'dev',
+          },
+        }),
+      ],
+    })
+    await file.flush()
+
+    const { sessions } = manager({}, { scratch })
+    await sessions.load()
+
+    // bot_work 持久化记录即使 updatedAt > lastViewedAt 也不应产生独立 unread 注意力态。
+    expect(sessions.summary('bot-work-done').attention).toBe('none')
+    sessions.markUnread('bot-work-done', true)
+    expect(sessions.summary('bot-work-done').attention).toBe('none')
+
+    // bot_main 照常支持未读追踪与标记已读。
+    expect(sessions.summary('bot-main-unread').attention).toBe('unread')
+    sessions.markUnread('bot-main-unread', false)
+    expect(sessions.summary('bot-main-unread').attention).toBe('none')
+  })
+
   it('unarchiving an archived bot_main detaches it to a scratch user session and never calls projects.add on Bot workspace', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
@@ -9240,6 +9294,165 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
       'port-1',
     )
     expect(prepared2.prepared?.notices).toEqual([])
+  })
+
+  it('does not emit a start notice when remembered thought_level is omitted by the selected model', async () => {
+    const repo = path.join(dir, 'repo-4126-orchestrator')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+      now: () => 1,
+    })
+
+    const agyMode = (): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    })
+    const agyModel = (value = 'gemini-3-pro'): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'gemini-3-pro', name: 'Gemini 3 Pro' },
+        { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      ],
+    })
+    const agyThought = (value = 'high'): ConfigOption => ({
+      id: 'thought_level',
+      name: 'Thinking Level',
+      category: 'thought_level',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    })
+    const customOption = (value = 'strict'): ConfigOption => ({
+      id: 'sandbox',
+      name: 'Sandbox',
+      category: 'other',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'strict', name: 'Strict' },
+      ],
+    })
+
+    // User previously chose Medium thinking on Gemini 3 Pro, then switched to Orchestrator (Neon),
+    // which omits `thought_level` altogether in agy ACP.
+    optionsStore.started('antigravity', [agyMode(), agyModel('gemini-3-pro'), agyThought()], repo)
+    optionsStore.chose('antigravity', agyThought('high'), 'medium', [
+      agyMode(),
+      agyModel('gemini-3-pro'),
+      agyThought('medium'),
+    ])
+    optionsStore.chose('antigravity', agyModel('gemini-3-pro'), 'gemini-pro-orchestrator-neon', [
+      agyMode(),
+      agyModel('gemini-pro-orchestrator-neon'),
+    ])
+
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => {
+        const sessionId = `agy-${++seq}`
+        const config = [agyMode(), agyModel('gemini-3-pro'), agyThought('high')]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      },
+      setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+        const current = configs.get(sessionId) ?? []
+        let next = current.map((item) => (item.id === optionId ? { ...item, value } : item))
+        // Switching to Orchestrator drops `thought_level` from configOptions, matching agy ACP.
+        if (optionId === 'model' && value === 'gemini-pro-orchestrator-neon') {
+          next = next.filter((item) => item.id !== 'thought_level')
+        }
+        configs.set(sessionId, next)
+        return next
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'antigravity' as const,
+      init: {
+        capabilities: {
+          closeSession: true,
+          prompt: { image: true, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents: Record<string, unknown> = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      offersFullAccess: () => true,
+    }
+
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    const prepared = await sessions.prepare(
+      { agentId: 'antigravity', projectPath: repo },
+      'port-agy',
+    )
+    expect(prepared.prepared?.config.find((o) => o.id === 'model')?.value).toBe(
+      'gemini-pro-orchestrator-neon',
+    )
+    expect(prepared.prepared?.config.find((o) => o.id === 'thought_level')).toBeUndefined()
+    expect(prepared.prepared?.notices).toEqual([])
+
+    // Non-model-scoped options explicitly requested on prepare still emit a start notice when absent.
+    optionsStore.started(
+      'antigravity',
+      [agyMode(), agyModel('gemini-3-pro'), agyThought(), customOption('default')],
+      repo,
+    )
+    const preparedWithMissingOther = await sessions.prepare(
+      {
+        agentId: 'antigravity',
+        projectPath: repo,
+        replace: true,
+        options: { sandbox: 'strict' },
+      },
+      'port-agy',
+    )
+    expect(preparedWithMissingOther.prepared?.notices).toEqual([
+      {
+        reason: 'not_offered',
+        optionId: 'sandbox',
+        category: 'other',
+        option: 'Sandbox',
+        type: 'select',
+        wanted: 'Strict',
+        actual: null,
+      },
+    ])
   })
 })
 

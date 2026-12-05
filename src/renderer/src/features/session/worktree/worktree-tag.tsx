@@ -49,7 +49,7 @@ export function WorktreeBarChip({ worktree }: { worktree: SessionWorktree }) {
           <span
             role="img"
             aria-label={t('worktree.inWorktree', { branch: worktree.branch })}
-            className="ks-chip app-region-no-drag"
+            className="ks-chip ks-worktree-chip app-region-no-drag"
           />
         }
       >

@@ -28,10 +28,12 @@ export interface TurnScope {
   planId: string | null
   /** Thought entries still streaming, with the time their first chunk arrived. */
   thoughts: Map<string, number>
+  /** First-chunk timestamps for thoughts started in this turn, kept so interleaved tail chunks update durationMs. */
+  thoughtStarts: Map<string, number>
 }
 
 export function newTurnScope(): TurnScope {
-  return { planId: null, thoughts: new Map() }
+  return { planId: null, thoughts: new Map(), thoughtStarts: new Map() }
 }
 
 export interface MapperContext {

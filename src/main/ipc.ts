@@ -75,7 +75,7 @@ import type {
 import type { ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
-import { isTraySwitch, isTraySwitchAction, isTrayTarget } from '@shared/tray'
+import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -228,6 +228,7 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:hide',
   'tray:resize',
   'tray:switch',
+  'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
 ])
@@ -1496,6 +1497,15 @@ export function registerTrayIpc(panel: TrayPanel, hostAgents: TrayHostAgentsFeed
       throw new Error('"tray:switch" takes a switch and an action')
     }
     return panel.switchTile(which, action)
+  })
+  handle('tray:save-widgets', 1, ({ event }, widgets) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:save-widgets" call from untrusted sender')
+    }
+    if (!isTrayWidgetList(widgets)) {
+      throw new Error('"tray:save-widgets" takes a valid list of tray widgets')
+    }
+    return panel.saveWidgets(widgets)
   })
   handle('tray:limits-due', 1, ({ event }, keys) => {
     if (!panel.owns(event.sender)) {

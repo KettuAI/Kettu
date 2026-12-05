@@ -625,10 +625,24 @@ export class ClaudeMapper {
       last && last.output === null
         ? { ...last, output: timing.tokens, ms: endedAt - last.at }
         : undefined
-    if (speed || lastRequest) {
+    // Anchor prompt-cache expiry at message_stop rather than message_start so long thinking
+    // responses do not prematurely shave time off the TTL countdown.
+    const previousUsage = session.usage
+    const updatedUsage =
+      previousUsage?.cache && endedAt > previousUsage.cache.lastRequestAt
+        ? {
+            ...previousUsage,
+            cache: { lastRequestAt: endedAt, ttl: previousUsage.cache.ttl },
+          }
+        : undefined
+    if (speed || lastRequest || updatedUsage) {
       out.patches.push({
         op: 'session.update',
-        changes: { ...(speed ? { speed } : {}), ...(lastRequest ? { lastRequest } : {}) },
+        changes: {
+          ...(speed ? { speed } : {}),
+          ...(lastRequest ? { lastRequest } : {}),
+          ...(updatedUsage ? { usage: updatedUsage } : {}),
+        },
       })
     }
     return out

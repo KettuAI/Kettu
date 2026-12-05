@@ -220,6 +220,27 @@ vi.mock('@renderer/features/session/viewers-chip', () => ({
   ViewersChip: () => null,
 }))
 
+vi.mock('@renderer/features/session/session-header-hooks', () => ({
+  useBranchNavigatorState: () => ({
+    supported: false,
+    data: null,
+    branchCount: 0,
+    hasBranches: false,
+    blocked: null,
+    setData: () => undefined,
+  }),
+  useSessionWorkspaceModel: () => null,
+  useSessionPlanState: () => null,
+}))
+
+vi.mock('@renderer/features/session/use-session-viewers', () => ({
+  useSessionViewers: () => null,
+}))
+
+vi.mock('@renderer/features/session/session-header-overflow', () => ({
+  SessionHeaderOverflow: () => null,
+}))
+
 vi.mock('@renderer/features/session/worktree/worktree-tag', () => ({
   WorktreeBarChip: () => null,
 }))

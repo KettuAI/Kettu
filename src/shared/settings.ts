@@ -14,6 +14,7 @@ import type { DirectAddress } from './remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
 import type { AgentId, HarnessId } from './thread'
+import { cloneTrayWidgets, DEFAULT_TRAY_WIDGETS, type TrayWidgetItem } from './tray-widgets'
 import type { UserFonts } from './user-fonts'
 import {
   DEFAULT_WORKING_STEPS,
@@ -184,6 +185,7 @@ export interface SettingsFile {
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
+    trayWidgets: TrayWidgetItem[] // menu bar panel widgets in order with sizes; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
     effortControl: EffortControl // how the model and agent menus show the effort levels
   }
@@ -407,8 +409,8 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   codebuddy: 'CODEBUDDY_CONFIG_DIR',
 }
 
-/** The six selectable desktop app icons, in picker order. */
-export const APP_ICONS = [
+/** The six classic selectable desktop app icons, in picker order. */
+export const CLASSIC_APP_ICONS = [
   'kettu',
   'ink',
   'paper',
@@ -416,13 +418,29 @@ export const APP_ICONS = [
   'ink-sheets',
   'paper-sheets',
 ] as const
+
+/** The nine origami selectable desktop app icons, in picker order. */
+export const ORIGAMI_APP_ICONS = [
+  'origami-kettu',
+  'origami-warm',
+  'origami-orange',
+  'origami-ink',
+  'origami-paper',
+  'origami-night',
+  'origami-sage',
+  'origami-indigo',
+  'origami-rose',
+] as const
+
+/** All selectable desktop app icons, in picker order. */
+export const APP_ICONS = [...CLASSIC_APP_ICONS, ...ORIGAMI_APP_ICONS] as const
 export type AppIcon = (typeof APP_ICONS)[number]
 
 export function isAppIcon(value: unknown): value is AppIcon {
   return (APP_ICONS as readonly unknown[]).includes(value)
 }
 
-/** Accepts the six icon ids and the legacy `'default'` alias; returns null for anything else. */
+/** Accepts every selectable icon id and the legacy `'default'` alias; returns null otherwise. */
 export function normalizeAppIcon(value: unknown): AppIcon | null {
   if (value === 'default') return 'kettu'
   return isAppIcon(value) ? value : null
@@ -527,6 +545,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     closeSidePanelWithLastTab: false,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
+    trayWidgets: cloneTrayWidgets(DEFAULT_TRAY_WIDGETS),
     fonts: {},
     effortControl: 'segments',
   },

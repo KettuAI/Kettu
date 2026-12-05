@@ -338,4 +338,42 @@ describe('signing in through the client', () => {
     )
     connection.close()
   })
+
+  it('maps Antigravity OAuth refresh token rejection errors to auth_required with client ID guidance', async () => {
+    const app = agent({ name: 'agy-refresh-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {},
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-agy' }))
+      .onRequest(methods.agent.session.prompt, () => {
+        throw RequestError.internalError({
+          details: 'oauth2: "unauthorized_client" Unauthorized',
+        })
+      })
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      ...hooks,
+      agentId: 'antigravity~work',
+      name: 'Work',
+    })
+    await connection.initialize('1.0.0')
+    await connection.newSession('/tmp/agy', { mcpServers: [] })
+
+    await expect(
+      connection.prompt('s-agy', [{ type: 'text', text: 'hello' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      message: expect.stringMatching(
+        /OAuth Client ID.*unauthorized_client|unauthorized_client.*OAuth Client ID/i,
+      ),
+    })
+    connection.close()
+  })
 })

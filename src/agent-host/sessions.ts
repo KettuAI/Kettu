@@ -51,8 +51,9 @@ import {
   type StartNotice,
   type StillRunning,
 } from '@shared/agent-host'
-import { isFullAccessMode, type HarnessId } from '@shared/agents'
+import { ANTIGRAVITY_FULL_ACCESS, isFullAccessMode, type HarnessId } from '@shared/agents'
 import {
+  botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   effectiveModeOf,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -162,6 +163,7 @@ import type {
   SshRolloutAnswer,
 } from './ssh/tools'
 import type { SshSessionMode } from './ssh/policy'
+import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
   buildGenUiFallbackMarkdown,
@@ -596,12 +598,14 @@ import {
 } from './threads/model'
 import {
   CACHE_NOTICE_MIN_TOKENS,
+  addTurnCacheSample,
   cacheExpiry,
   cacheHitOf,
   cacheSampleOf,
   detectCacheDrop,
   knownExpiry,
   type CacheSample,
+  type TurnCacheTotals,
 } from '@shared/prompt-cache'
 import { turnPhase } from '@shared/turn-phase'
 import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
@@ -989,6 +993,8 @@ export interface SessionManagerDeps {
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
+  /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
+  botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,
@@ -2598,7 +2604,8 @@ export class SessionManager {
   // Summaries and patches.
 
   private persistedUnread(record: SessionRecord): boolean {
-    if (record.origin === 'subagent') return false
+    // 子代理与 Bot 内部工作会话不由用户直接标记已读，其未读提醒由所属会话或 Bot 统一汇总。
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return false
     return record.lastViewedAt !== null && record.updatedAt > record.lastViewedAt
   }
 
@@ -2614,7 +2621,11 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
       attention = 'error'
-    else if (record.origin !== 'subagent' && (live ? live.unread : this.persistedUnread(record)))
+    else if (
+      record.origin !== 'subagent' &&
+      record.origin !== 'bot_work' &&
+      (live ? live.unread : this.persistedUnread(record))
+    )
       attention = 'unread'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
@@ -3145,7 +3156,27 @@ export class SessionManager {
     let plan = false
     let activity = false
     let becameNonEmpty = false
-    for (const patch of patches) {
+    for (const rawPatch of patches) {
+      let patch = rawPatch
+      if (
+        patch.op === 'session.update' &&
+        'lastRequest' in patch.changes &&
+        !('turnCache' in patch.changes)
+      ) {
+        const nextReq = patch.changes.lastRequest
+        if (nextReq === null || nextReq === undefined) {
+          patch = { ...patch, changes: { ...patch.changes, turnCache: null } }
+        } else {
+          const nextTurnCache = addTurnCacheSample(
+            live.thread.session.turnCache,
+            nextReq,
+            live.thread.session.turnStartedAt,
+          )
+          if (nextTurnCache) {
+            patch = { ...patch, changes: { ...patch.changes, turnCache: nextTurnCache } }
+          }
+        }
+      }
       if (patch.op === 'thread.reset') {
         const keeper = new ReplayKeeper(live.thread)
         live.keeper = keeper.empty ? null : keeper
@@ -5670,6 +5701,8 @@ export class SessionManager {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    /** 个人对话首条消息显式选定的原生权限模式。 */
+    mode?: string | null
     outside?: true
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
@@ -5679,6 +5712,21 @@ export class SessionManager {
     agents.assertEnabled(params.bot.agentId)
     await mkdir(params.workspaceDir, { recursive: true })
     const now = this.now()
+    const explicitMode =
+      !params.outside && typeof params.mode === 'string' && params.mode.length > 0
+        ? params.mode
+        : null
+    const agyNativeMode =
+      !params.outside && !explicitMode && harnessOf(params.bot.agentId) === 'antigravity'
+        ? (params.level ?? BOT_WORKSPACE_LEVEL) === 'commands'
+          ? 'auto'
+          : (params.level ?? BOT_WORKSPACE_LEVEL) === 'write'
+            ? 'accept-edits'
+            : (params.level ?? BOT_WORKSPACE_LEVEL) === 'full'
+              ? ANTIGRAVITY_FULL_ACCESS
+              : null
+        : null
+    const initialNativeMode = explicitMode ?? agyNativeMode
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.bot.agentId,
@@ -5691,6 +5739,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_main',
+      ...(initialNativeMode ? { botModeChosen: true as const } : {}),
       bot: {
         botId: params.bot.id,
         role: 'main',
@@ -5706,8 +5755,14 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    // A chat runs in the Bot's own folder at its level, read-write + commands unless chosen.
-    this.configureBotLevel(live, params.bot.agentId, params.level ?? BOT_WORKSPACE_LEVEL, null)
+    if (initialNativeMode) {
+      // 个人 Bot 对话直接以原生权限模式启动（不强锁 routineScope/routineMode），保留用户自由切换能力。
+      live.routineScope = null
+      live.routineMode = null
+    } else {
+      // 群聊或使用默认作用域把关的对话，仍按 Bot 级别启动。
+      this.configureBotLevel(live, params.bot.agentId, params.level ?? BOT_WORKSPACE_LEVEL, null)
+    }
     this.touch(live.id)
     try {
       const built = this.buildBotStartOptions(
@@ -5721,6 +5776,15 @@ export class SessionManager {
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
       if (built.explicitKeys.size > 0) live.skipRememberKeys = built.explicitKeys
       live.startValues = this.scopedStartValues(params.bot.agentId, built.values)
+      if (initialNativeMode) {
+        const modeId =
+          modeOptionIdFor(params.bot.agentId) ??
+          this.deps.options?.get(params.bot.agentId)?.config.find((o) => o.category === 'mode')
+            ?.id ??
+          SYNTHETIC_MODE_ID
+        live.startValues[modeId] = initialNativeMode
+        live.explicitStartCategories = new Set([...(live.explicitStartCategories ?? []), 'mode'])
+      }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -6389,6 +6453,8 @@ export class SessionManager {
     const { record } = live
     const botId = record.origin === 'bot_main' ? record.bot?.botId : undefined
     if (!botId || !record.carry) return
+    // 用户已在个人对话中自由选择原生权限模式时，切换 Agent 不再强制降级回旧作用域。
+    if (record.botModeChosen && record.bot?.sourceKind !== 'channel') return
     const level = this.deps.botChatLevel?.(botId, live.id) ?? null
     if (level === null) return
     const { scope, mode } = this.botChatLevelPlan(record.agentId, level)
@@ -8029,7 +8095,7 @@ export class SessionManager {
             subagent,
             ...storedContext(page.session.context),
             ...storedSide(view, page.session.sideChat),
-            ...storedMetrics(page.session.speed, page.session.lastRequest),
+            ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
           }
         : view,
       entries: page ? page.entries.map(settled) : [],
@@ -8590,7 +8656,7 @@ export class SessionManager {
       prepared: null,
       routineMode: null,
       routineScope:
-        record.origin === 'bot_main' && record.bot?.botId
+        record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
           : null,
       routineTurnStarted: false,
@@ -14103,7 +14169,7 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
-    const { config, commands, usage, context, sideChat, speed, lastRequest, subagent } =
+    const { config, commands, usage, context, sideChat, speed, lastRequest, turnCache, subagent } =
       stored.session
     live.thread = {
       session: {
@@ -14114,7 +14180,7 @@ export class SessionManager {
         ...(subagent ? { subagent } : {}),
         ...storedContext(context),
         ...storedSide(live.thread.session, sideChat),
-        ...storedMetrics(speed, lastRequest),
+        ...storedMetrics(speed, lastRequest, turnCache),
       },
       order,
       byId,
@@ -15302,6 +15368,7 @@ export class SessionManager {
       // Speed is the old agent's model; the new one may not be timed at all.
       speed: undefined,
       lastRequest: undefined,
+      turnCache: undefined,
       cacheDrop: null,
       suggestion: null,
       extensionUi: null,
@@ -17358,6 +17425,7 @@ export class SessionManager {
       }
     }
     live.scope.thoughts.clear()
+    live.scope.thoughtStarts.clear()
     if (patches.length > 0) this.emit(live, patches)
   }
 
@@ -17903,6 +17971,7 @@ export class SessionManager {
       }
     }
     live.scope.thoughts.clear()
+    live.scope.thoughtStarts.clear()
     if (patches.length > 0) this.emit(live, patches)
   }
 
@@ -18333,7 +18402,8 @@ export class SessionManager {
       live.record.branch = git.currentBranch(workDir(live.record)) ?? live.record.branch
     }
     if (this.inFront(live.id)) live.record.lastViewedAt = now
-    else if (live.record.origin !== 'subagent') live.unread = true
+    else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work')
+      live.unread = true
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
       delete live.record.branchLeafId
     }
@@ -19966,6 +20036,32 @@ export class SessionManager {
     }
   }
 
+  /** 按字节偏移分段读取后台任务完整运行日志；底层未实现 `taskLog` 时自动回退到 `taskOutput`。 */
+  async taskLog(
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ): Promise<import('@shared/agent-host').TaskLogResult> {
+    const { live, connection, task } = this.backgroundTask(sessionId, taskId)
+    if ((!connection.taskLog && !connection.taskOutput) || !backgroundTaskOutputReadable(task)) {
+      throw new HostError(
+        'restricted',
+        t('session.noBackgroundTaskOutput', { agent: this.deps.agents.name(live.record.agentId) }),
+      )
+    }
+    try {
+      if (connection.taskLog) {
+        return await connection.taskLog(live.record.acpSessionId, taskId, options)
+      }
+      const fallback = await connection.taskOutput!(live.record.acpSessionId, taskId)
+      return sliceTextAsTaskLog(fallback.output, options, {
+        truncatedPrefix: fallback.truncated,
+      })
+    } catch (error) {
+      throw agentError(error)
+    }
+  }
+
   // Next-message suggestions.
 
   /**
@@ -21538,6 +21634,18 @@ export class SessionManager {
       if (option.idleOnly && (live.turn || (status !== 'ready' && status !== 'closed'))) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
       }
+      // 外部群聊 Bot 对话受入口权限上限强制约束，禁止通过原生模式菜单越权。
+      if (
+        live.record.origin === 'bot_main' &&
+        live.record.bot?.sourceKind === 'channel' &&
+        option.category === 'mode' &&
+        typeof value === 'string'
+      ) {
+        const ceiling = this.deps.botChatCeiling?.(live.record.bot.botId, sessionId) ?? 'read'
+        if (!botModeAllowedByCeiling(live.record.agentId, value, ceiling)) {
+          throw new HostError('forbidden', t('bot.channel.levelAboveCeiling'))
+        }
+      }
       if (
         harnessOf(live.record.agentId) === 'antigravity' &&
         option.category === 'mode' &&
@@ -21623,6 +21731,20 @@ export class SessionManager {
           if (live.saved) this.persist(live)
           if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
+          }
+        }
+        // 个人 Bot 对话自由切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
+        if (
+          live.record.origin === 'bot_main' &&
+          live.record.bot?.sourceKind !== 'channel' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          live.routineScope = null
+          live.routineMode = null
+          if (!live.record.botModeChosen) {
+            live.record.botModeChosen = true
+            if (live.saved) this.save(live)
           }
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
@@ -24858,7 +24980,7 @@ export class SessionManager {
   markUnread(sessionId: string, unread: boolean): void {
     const record = this.recordOf(sessionId)
     if (!unread) return this.markViewed(sessionId, record)
-    if (record.origin === 'subagent') return
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.live.get(sessionId)
@@ -26183,10 +26305,12 @@ function storedContext(breakdown: ContextBreakdown | null): Pick<SessionView, 'c
 function storedMetrics(
   speed: OutputSpeed | null,
   lastRequest: SessionLastRequest | null,
-): Pick<SessionView, 'speed' | 'lastRequest'> {
+  turnCache: TurnCacheTotals | null = null,
+): Pick<SessionView, 'speed' | 'lastRequest' | 'turnCache'> {
   return {
     ...(speed ? { speed } : {}),
     ...(lastRequest ? { lastRequest } : {}),
+    ...(turnCache ? { turnCache } : {}),
   }
 }
 
@@ -26571,6 +26695,10 @@ function unmetValues(
     }
     const known = own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
     if (!known) continue
+    // Per-model capability options (`thought_level` and `model_config`) are legitimately omitted
+    // by models that do not support them (e.g. Antigravity Orchestrator or Codex models without
+    // speed tiers); skip them here just as `adoptPrepared` and `create` do.
+    if (known.category === 'thought_level' || known.category === 'model_config') continue
     if (isInactiveWhenMissing(known, value)) continue
     out.push({
       reason: 'not_offered',

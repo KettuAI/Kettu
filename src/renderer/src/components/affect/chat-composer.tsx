@@ -45,7 +45,7 @@ type Menu = "add" | "approval" | "model" | "folder" | "apps";
 export type ApprovalMode = "ask" | "auto" | "full";
 
 /** A permission mode of your own, for the approval menu */
-export type ComposerMode = { id: string; label: string; description: string; icon: ReactNode; tone?: "alert"; shortcut?: string };
+export type ComposerMode = { id: string; label: string; description: string; icon: ReactNode; tone?: "alert"; shortcut?: string; disabled?: boolean };
 
 /** Effort, switches and more models in the model menu, the way a coding agent offers them */
 export type ComposerModelMenu = {
@@ -111,6 +111,8 @@ export type ChatComposerProps = {
   approvalModes?: ComposerMode[];
   /** Your own line on top of the approval menu */
   approvalHead?: ReactNode;
+  /** Optional footer note at the bottom of the approval menu */
+  approvalFoot?: ReactNode;
   /** Width of the approval menu – default 468, room for long descriptions */
   approvalWidth?: number;
   /** Your own plus menu */
@@ -228,6 +230,7 @@ export function ChatComposer({
   onApprovalCycle,
   approvalModes: ownModes,
   approvalHead,
+  approvalFoot,
   approvalWidth = 468,
   addSections: ownAdd,
   modelSlot,
@@ -752,7 +755,7 @@ export function ChatComposer({
           }
           width={approvalWidth}
           align="start"
-          sections={[{ rows: approvalModes.map((m) => ({ id: m.id, label: m.label, description: m.description, icon: m.icon, tone: m.tone, shortcut: m.shortcut, checked: m.id === approval })) }]}
+          sections={[{ rows: approvalModes.map((m) => ({ id: m.id, label: m.label, description: m.description, icon: m.icon, tone: m.tone, shortcut: m.shortcut, disabled: m.disabled, checked: m.id === approval })), foot: approvalFoot }]}
           anchor={approvalButton}
           container={body}
           onPick={(id) => pickApproval(id)}

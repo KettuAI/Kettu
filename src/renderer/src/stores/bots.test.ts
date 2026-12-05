@@ -5,6 +5,7 @@ import {
   DEFAULT_BOT_CHANNEL_CONFIG,
   DEFAULT_BOT_LIMITS,
   type BotChannelView,
+  type BotRequest,
   type BotView,
 } from '@shared/bots'
 import type { UserContent } from '@shared/thread'
@@ -437,5 +438,61 @@ describe('normalizeBotView & legacy remote Bot payload resilience', () => {
     expect(stored?.limits).toEqual({ ...DEFAULT_BOT_LIMITS, maxConcurrent: 1 })
     expect(stored?.mainSessionId).toBeNull()
     expect(stored?.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
+  })
+})
+
+describe('useBotsStore.archiveRequests & unarchiveRequests', () => {
+  beforeEach(() => {
+    hostMock.mockReset()
+    useBotsStore.setState({ byId: {}, homes: {}, requestsById: {}, syncedAt: {} })
+  })
+
+  it('archives and restores requests in place without reloading the whole list', async () => {
+    const req: BotRequest = {
+      id: 'req-fail-1',
+      botId: 'bot-store-1',
+      title: 'Sync downloads',
+      prompt: 'Sync downloads',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Studio Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/work/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-1',
+      status: 'failed',
+      summary: null,
+      error: "You've hit your usage limit.",
+      dedupKey: null,
+      createdAt: 100,
+      updatedAt: 200,
+      startedAt: 110,
+      endedAt: 200,
+      archivedAt: null,
+    }
+    useBotsStore.getState().receiveRequest(req, null)
+
+    hostMock.mockResolvedValueOnce({ requests: [{ ...req, archivedAt: 500 }] })
+    const archived = await useBotsStore.getState().archiveRequests('bot-store-1', ['req-fail-1'])
+    expect(hostMock).toHaveBeenCalledWith('bots.archiveRequests', { requestIds: ['req-fail-1'] })
+    expect(archived).toHaveLength(1)
+    expect(useBotsStore.getState().requestsById['req-fail-1']?.archivedAt).toBe(500)
+
+    hostMock.mockResolvedValueOnce({ requests: [{ ...req, archivedAt: null }] })
+    const restored = await useBotsStore.getState().unarchiveRequests('bot-store-1', ['req-fail-1'])
+    expect(hostMock).toHaveBeenCalledWith('bots.unarchiveRequests', { requestIds: ['req-fail-1'] })
+    expect(restored).toHaveLength(1)
+    expect(useBotsStore.getState().requestsById['req-fail-1']?.archivedAt).toBeNull()
+
+    // Empty lists short-circuit without making an RPC call.
+    hostMock.mockClear()
+    expect(await useBotsStore.getState().archiveRequests('bot-store-1', [])).toEqual([])
+    expect(await useBotsStore.getState().unarchiveRequests('bot-store-1', [])).toEqual([])
+    expect(hostMock).not.toHaveBeenCalled()
   })
 })

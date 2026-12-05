@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { addSpeedSample, SPEED_RECENT, timeRequest, type OutputSpeed } from './output-speed'
+import {
+  addSpeedSample,
+  buildSpeedSample,
+  displaySpeed,
+  endToEndSpeed,
+  SPEED_RECENT,
+  timeRequest,
+  type OutputSpeed,
+} from './output-speed'
 
-const sample = (tokens: number, ms: number, approx = false) => ({
+const sample = (tokens: number, ms: number, approx = false, firstTokenMs: number | null = null) => ({
   tokens,
   ms,
   approx,
-  firstTokenMs: null,
+  firstTokenMs,
 })
 
 describe('output speed', () => {
@@ -24,6 +32,53 @@ describe('output speed', () => {
       firstTokenMs: null,
     })
     expect(timeRequest(300, null, null, 4_000)).toBeNull()
+  })
+
+  it('filters short wait-dominated buffered bursts to end-to-end timing while keeping genuine fast streams', () => {
+    // Reproduces an observed Antigravity buffered tool-call burst: 960 tokens flushed in 549 ms
+    // after an 18.8 s wait (previously inflated to 1748.5 tok/s).
+    const burst = buildSpeedSample({
+      tokens: 960,
+      streamMs: 549,
+      firstTokenMs: 18_824,
+      totalMs: 19_373,
+    })
+    expect(burst).toEqual({
+      tokens: 960,
+      ms: 19_373,
+      approx: true,
+      firstTokenMs: 18_824,
+    })
+
+    // Genuine sustained fast streaming (>= 1000 ms) is never downgraded even at high tok/s.
+    const fastStream = buildSpeedSample({
+      tokens: 900,
+      streamMs: 1_500,
+      firstTokenMs: 6_000,
+      totalMs: 7_500,
+    })
+    expect(fastStream).toEqual({
+      tokens: 900,
+      ms: 1_500,
+      approx: false,
+      firstTokenMs: 6_000,
+    })
+  })
+
+  it('computes turn-weighted display speed and end-to-end throughput', () => {
+    const first = addSpeedSample(null, sample(400, 4_000, false, 2_000), 10)!
+    const second = addSpeedSample(first, sample(200, 1_000, false, 1_000), 10)!
+    // Turn weighted average: (400 + 200) / (4 + 1)s = 120 tok/s (smooths step-to-step 100 vs 200).
+    expect(displaySpeed(second)).toEqual({
+      rate: 120,
+      approx: false,
+      scope: 'turn',
+      requests: 2,
+    })
+    // End-to-end throughput for the second step includes its 1s first-token wait: 200 / 2s = 100.
+    expect(endToEndSpeed(second.last)).toBe(100)
+    // Approximate samples already include wait time, so endToEndSpeed returns null.
+    expect(endToEndSpeed(sample(200, 3_000, true, 2_000))).toBeNull()
   })
 
   it('starts the turn over when a request of a new turn counts', () => {

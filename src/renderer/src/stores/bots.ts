@@ -219,6 +219,9 @@ interface BotsStore {
   ): Promise<{ sessionId: string; bot: BotView }>
   archiveChat(botId: string, chatId: string): Promise<BotView>
   restoreChat(botId: string, chatId: string): Promise<BotView>
+  deleteChat(botId: string, chatId: string): Promise<BotView>
+  renameChat(botId: string, chatId: string, title: string): Promise<BotView>
+  setDefaultChat(botId: string, chatId: string): Promise<BotView>
   setChatLevel(botId: string, chatId: string, level: BotGrantLevel): Promise<BotView>
   sendMain(
     botId: string,
@@ -248,6 +251,10 @@ interface BotsStore {
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
+  /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
+  archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Restores previously dismissed requests back to the Tasks panel (e.g. via Undo). */
+  unarchiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
   detachSession(sessionId: string): Promise<boolean>
   copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
@@ -759,7 +766,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   async archiveChat(botId, chatId) {
     const bot = await host('bots.archiveChat', { botId, chatId })
     get().receiveBot(bot)
-    if (get().chatShown[botId] === chatId) get().showChat(botId, botChats(bot)[0]!.id)
+    if (get().chatShown[botId] === chatId) {
+      const open = botChats(bot).filter((item) => !item.archived)
+      get().showChat(botId, (open[0] ?? botChats(bot)[0])!.id)
+    }
     return bot
   },
 
@@ -767,6 +777,28 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const bot = await host('bots.restoreChat', { botId, chatId })
     get().receiveBot(bot)
     get().showChat(botId, chatId)
+    return bot
+  },
+
+  async deleteChat(botId, chatId) {
+    const bot = await host('bots.deleteChat', { botId, chatId })
+    get().receiveBot(bot)
+    if (get().chatShown[botId] === chatId) {
+      const open = botChats(bot).filter((item) => !item.archived)
+      get().showChat(botId, (open[0] ?? botChats(bot)[0])!.id)
+    }
+    return bot
+  },
+
+  async renameChat(botId, chatId, title) {
+    const bot = await host('bots.renameChat', { botId, chatId, title })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async setDefaultChat(botId, chatId) {
+    const bot = await host('bots.setDefaultChat', { botId, chatId })
+    get().receiveBot(bot)
     return bot
   },
 
@@ -876,6 +908,48 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const res = await host('bots.archiveDone', { botId })
     await get().load(botHost(botId))
     return res.archived
+  },
+
+  async archiveRequests(botId, requestIds) {
+    if (requestIds.length === 0) return []
+    const home = botHost(botId)
+    const res = await hostAt(home, 'bots.archiveRequests', { requestIds: [...requestIds] })
+    if (res.requests.length > 0) {
+      set((state) => {
+        const requestsById = { ...state.requestsById }
+        for (const req of res.requests) {
+          if (botHost(req.botId) !== home) continue
+          const seen = seenFrom(home, req)
+          requestsById[seen.id] = seen
+        }
+        return {
+          requestsById,
+          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
+        }
+      })
+    }
+    return res.requests
+  },
+
+  async unarchiveRequests(botId, requestIds) {
+    if (requestIds.length === 0) return []
+    const home = botHost(botId)
+    const res = await hostAt(home, 'bots.unarchiveRequests', { requestIds: [...requestIds] })
+    if (res.requests.length > 0) {
+      set((state) => {
+        const requestsById = { ...state.requestsById }
+        for (const req of res.requests) {
+          if (botHost(req.botId) !== home) continue
+          const seen = seenFrom(home, req)
+          requestsById[seen.id] = seen
+        }
+        return {
+          requestsById,
+          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
+        }
+      })
+    }
+    return res.requests
   },
 
   async detachSession(sessionId) {
