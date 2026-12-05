@@ -17,7 +17,7 @@ import {
   Idea01Icon,
   LaptopIcon,
   RefreshIcon,
-  SidebarRight01Icon,
+  SidebarRightIcon,
   StopIcon,
   Task01Icon,
   Tick02Icon,
@@ -251,7 +251,7 @@ export function BotPanel({
               overlay ? setBotPanelOverlay(bot.id, false) : setBotPanelOpen(bot.id, false)
             }
           >
-            <PaneIcon icon={SidebarRight01Icon} size={16} />
+            <PaneIcon icon={SidebarRightIcon} size={16} />
           </PanelButton>
         </div>
       </div>
@@ -294,7 +294,7 @@ export function BotPanelOpenButton({ botId, overlay }: { botId: string; overlay:
           />
         }
       >
-        <Glyph icon={SidebarRight01Icon} size={16} />
+        <PaneIcon icon={SidebarRightIcon} size={16} />
       </TooltipTrigger>
       <TooltipContent>{t('panel.open')}</TooltipContent>
     </Tooltip>
