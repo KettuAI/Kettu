@@ -2144,6 +2144,7 @@
         "groupAsking": "等主人在 Kettu 里同意",
         "received": "收到",
         "paused": "{{name}} 停着",
+        "privateOnly": "{{name}} 只接私聊",
         "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",

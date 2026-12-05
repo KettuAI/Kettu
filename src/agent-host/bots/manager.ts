@@ -7575,7 +7575,7 @@ export class BotManager {
       return refuse('paused', t('bot.channel.reply.paused', { name: bot.name }))
     }
     if (isBotPrivate(bot)) {
-      return refuse('private', 'This Bot is private and takes no outside entries.')
+      return refuse('private', t('bot.channel.reply.privateOnly', { name: bot.name }))
     }
     if (hook.project && !this.webhookProjectGranted(bot, hook.project)) {
       return refuse('grant_gone', `${bot.name} no longer has a grant for ${hook.project.name}.`)
@@ -7910,6 +7910,14 @@ export class BotManager {
     if (!bot) return { accepted: false, reason: 'bot_not_found' }
     if (message.isDirect && message.capabilities.direct === false) {
       return { accepted: false, reason: 'direct_not_supported' }
+    }
+    // A private Bot takes only private chats with its own bot, never a group or a shared app.
+    if (isBotPrivate(bot) && !(message.isDirect && message.connectionId !== null)) {
+      return {
+        accepted: false,
+        reply: t('bot.channel.reply.privateOnly', { name: bot.name }),
+        reason: 'private',
+      }
     }
     if (bot.paused) {
       await this.recordPausedCall(bot, {

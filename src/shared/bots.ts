@@ -188,7 +188,7 @@ export interface BotChannelConnectionView {
   fields: Record<string, string>
   /** Keys of the credentials that are set; never their values. */
   set: string[]
-  /** Whether it should run: its Bot is not private and the channel is on for it. */
+  /** Whether it should run: the channel is on for its Bot and its credentials are set. */
   active: boolean
   state: BotChannelConnectionState
   detail: string | null
@@ -630,7 +630,7 @@ export function normalizeBotNotify(raw: unknown): BotNotify {
 export interface BotCollab {
   /** Other Bots may hand it work the user started, in person or in their own Routine. */
   acceptHandoffs: boolean
-  /** Other Bots cannot find it, and its outside channels and webhooks stop. */
+  /** Hidden from other Bots, and takes only private chats: no groups, comments or webhooks. */
   private: boolean
   /** Bots that may still hand a private Bot work, only when the user asked them in person. */
   exceptions: string[]
@@ -668,7 +668,7 @@ export function isDefaultBotCollab(collab: BotCollab): boolean {
   return collab.acceptHandoffs && !collab.private && collab.exceptions.length === 0
 }
 
-/** Whether a Bot is private: hidden from other Bots and closed to outside entries. */
+/** Whether a Bot is private: hidden from other Bots and taking only its own bots' private chats. */
 export function isBotPrivate(bot: { collab?: Partial<BotCollab> | null }): boolean {
   return bot.collab?.private === true
 }

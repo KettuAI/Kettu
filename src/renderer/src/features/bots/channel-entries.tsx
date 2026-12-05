@@ -77,7 +77,13 @@ import { closeBotManage, openMarketplace } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
 import { botChannelTodayCount } from './bot-tasks'
-import { grantedProjects, isPrivateEntry, projectKey, usesChannel } from './channel-view'
+import {
+  grantedProjects,
+  isPrivateEntry,
+  projectKey,
+  takesPrivateChats,
+  usesChannel,
+} from './channel-view'
 
 const LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
 type Level = (typeof LEVELS)[number]
@@ -228,33 +234,53 @@ export function ChannelEntryRows({
     </button>
   )
 
-  const used = channels.filter(
-    (channel) => usesChannel(bot, channel) && isPrivateEntry(bot, channel) === (part === 'private'),
+  const connectRow = (channel: BotChannelView, name: string) => (
+    <LeadRow
+      key={channel.channelKey}
+      lead={<ChannelIcon channel={channel} size={16} />}
+      name={name}
+      line={t('channel.connectOwn')}
+    >
+      <SetButton onClick={() => onOpen(channel.channelKey)}>{t('channel.connect')}</SetButton>
+    </LeadRow>
   )
-  // A private Bot takes nothing from outside: every channel it uses is off while it is private.
-  if (isBotPrivate(bot)) {
-    const rows = used.map((channel) => {
-      const name = title(channel)
-      const conn = botChannelConnection(channel, bot.id)
-      return (
-        <LeadRow
-          key={channel.channelKey}
-          lead={<ChannelIcon channel={channel} size={16} />}
-          name={part === 'private' ? t('manage.privateChat', { name }) : name}
-          line={t('collab.privateEntry')}
-          dim
-        >
-          <span className="kbm-pair">
-            <Fact>{t('collab.entryOff')}</Fact>
-            {conn && chev(channel, name)}
-          </span>
-        </LeadRow>
-      )
-    })
-    if (part === 'private') return rows
+
+  const closed = isBotPrivate(bot)
+  const used = channels.filter(
+    (channel) =>
+      usesChannel(bot, channel) &&
+      (part === 'external'
+        ? !isPrivateEntry(bot, channel)
+        : // A private Bot keeps its own bots' private chats, even where it also joined groups.
+          closed
+          ? takesPrivateChats(bot, channel)
+          : isPrivateEntry(bot, channel)),
+  )
+  // A private Bot takes only private chats: its groups and shared apps are off while it is private.
+  if (closed && part === 'external') {
     return (
       <RowGroup>
-        {rows}
+        {used.map((channel) => {
+          const name = title(channel)
+          const conn = botChannelConnection(channel, bot.id)
+          if (channelModeOf(channel) === 'connections' && !conn && channel.capabilities.direct) {
+            return connectRow(channel, name)
+          }
+          return (
+            <LeadRow
+              key={channel.channelKey}
+              lead={<ChannelIcon channel={channel} size={16} />}
+              name={name}
+              line={t('collab.privateEntry')}
+              dim
+            >
+              <span className="kbm-pair">
+                <Fact>{t('collab.entryOff')}</Fact>
+                {conn && chev(channel, name)}
+              </span>
+            </LeadRow>
+          )
+        })}
         <ChannelPicker bot={bot} homeName={homeName} channels={channels} onOpen={onOpen} />
       </RowGroup>
     )
@@ -326,20 +352,7 @@ export function ChannelEntryRows({
             </LeadRow>
           )
         }
-        if (mode === 'connections' && !conn) {
-          return (
-            <LeadRow
-              key={channel.channelKey}
-              lead={lead}
-              name={name}
-              line={t('channel.connectOwn')}
-            >
-              <SetButton onClick={() => onOpen(channel.channelKey)}>
-                {t('channel.connect')}
-              </SetButton>
-            </LeadRow>
-          )
-        }
+        if (mode === 'connections' && !conn) return connectRow(channel, name)
         const joined = (conn?.groups ?? [])
           .filter((group) => group.state === 'joined')
           .map((group) => group.title)

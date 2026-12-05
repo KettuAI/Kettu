@@ -2156,6 +2156,7 @@
         "groupAsking": "Waiting for my owner to agree in Kettu.",
         "received": "Received.",
         "paused": "{{name}} is paused.",
+        "privateOnly": "{{name}} only takes private chats.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
