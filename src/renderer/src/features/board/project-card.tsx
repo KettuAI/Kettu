@@ -87,7 +87,7 @@ export function ProjectCard({
 
   const projectName = isBotMain
     ? resolvedBotName
-      ? t('bots:workbench.space', { name: resolvedBotName })
+      ? t('bots:workbench.spaceNamed', { name: resolvedBotName })
       : t('project.isolatedWorkspace')
     : summary.scratch
       ? t('project.noProject')

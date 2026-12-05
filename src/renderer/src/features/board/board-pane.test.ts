@@ -720,7 +720,7 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('actions.cannotStop')
   })
 
-  it('renders Bot space naming without mainWorkspace tag or collapsed internal path for bot_main sessions', () => {
+  it('renders Bot workspace naming without mainWorkspace tag or collapsed internal path for bot_main sessions', () => {
     mockBotsById['bot-dev'] = { id: 'bot-dev', name: 'Dev' }
     mockSessionsById['bot-main-1'] = summary('bot-main-1', {
       origin: 'bot_main',
@@ -730,7 +730,7 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
 
     const html = renderBoard('bot-main-1')
 
-    expect(html).toContain('bots:workbench.space(name=Dev)')
+    expect(html).toContain('bots:workbench.spaceNamed(name=Dev)')
     expect(html).toContain('<span class="kb-proj__scope">project.local</span>')
     expect(html).not.toContain('project.mainWorkspace')
     expect(html).not.toContain('kb-proj-row2')
