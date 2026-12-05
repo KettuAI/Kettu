@@ -931,7 +931,8 @@ function LimitTip({ cell, view, now }: { cell: LimitCell; view: LimitView; now: 
               {ring.reached ? t('limits.usedUp') : percentText(ring.percent, view)}
             </span>
             <span className="tray-tip-time tabular">
-              {at === null
+              {/* 重置时刻已过时不再展示倒计时，避免误显示 "in 1m" */}
+              {at === null || at <= now
                 ? null
                 : ring.reached
                   ? t('limits.resetsAt', { time: clockTime(at, now) })

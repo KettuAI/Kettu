@@ -77,18 +77,30 @@ function readLimits(): void {
 }
 
 /**
- * Refreshes a card's limits once its reset window passes, only through already-running agents so
- * idle processes are never spawned in the background. Returns true when a refresh was started.
+ * 判断该 agent 是否适合在窗口过期时静默自动补刷：
+ * - 已运行中（ready）的 agent 直接复用现有进程；
+ * - Google Antigravity 通过一次性 `agy usage --json` 读取，不会拉起常驻后台进程，因此在 available 且已登录态也允许立刻补刷。
  */
-function refreshExpiredRunningCard(cardKey: string): boolean {
+function canRefreshExpiredAgent(
+  agent: ReturnType<typeof agentsOn>['byId'][AgentId] | undefined,
+): boolean {
+  if (!agent || agent.disabled || agent.signIn === 'required') return false
+  if (agent.state === 'ready') return true
+  return agent.harnessId === 'antigravity' && agent.state === 'available'
+}
+
+/**
+ * 窗口重置时间已过时自动补刷对应卡片配额：对普通 agent 仅走已运行进程，对 Antigravity 也支持空闲直读。
+ */
+function refreshExpiredCard(cardKey: string): boolean {
   const state = useAgentsStore.getState()
   for (const [wayKey, ways] of planLimitWays()) {
     if (wayKey !== cardKey && !cardKey.startsWith(`${wayKey}:`)) continue
-    const running = ways.filter(
-      (way) => agentsOn(state, way.hostId).byId[way.agentId]?.state === 'ready',
+    const eligible = ways.filter((way) =>
+      canRefreshExpiredAgent(agentsOn(state, way.hostId).byId[way.agentId]),
     )
-    if (running.length === 0) continue
-    readLimitsThrough(running).catch((error: unknown) =>
+    if (eligible.length === 0) continue
+    readLimitsThrough(eligible).catch((error: unknown) =>
       console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
     )
     return true
@@ -245,9 +257,11 @@ export function PlanRing() {
   const keptKey = card?.key ?? null
 
   const expiredKey = expiredWindowKey(card, now)
-  const cardReady = useAgentsStore((s) =>
+  const cardRefreshable = useAgentsStore((s) =>
     card
-      ? card.hostIds.some((hostId) => agentsOn(s, hostId).byId[card.agentId]?.state === 'ready')
+      ? card.hostIds.some((hostId) =>
+          canRefreshExpiredAgent(agentsOn(s, hostId).byId[card.agentId]),
+        )
       : false,
   )
   const lastExpiredRef = useRef<string | null>(null)
@@ -256,11 +270,11 @@ export function PlanRing() {
       lastExpiredRef.current = null
       return
     }
-    if (!cardReady || lastExpiredRef.current === expiredKey) return
-    if (refreshExpiredRunningCard(keptKey)) {
+    if (!cardRefreshable || lastExpiredRef.current === expiredKey) return
+    if (refreshExpiredCard(keptKey)) {
       lastExpiredRef.current = expiredKey
     }
-  }, [expiredKey, keptKey, cardReady])
+  }, [expiredKey, keptKey, cardRefreshable])
 
   const windows = card?.windows ?? []
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null

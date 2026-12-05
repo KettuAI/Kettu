@@ -5,6 +5,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
+import { antigravityUsageProbeHome } from '../antigravity-token'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { spawnArguments } from '../agent-process'
 import { ANTIGRAVITY } from '../agents/antigravity'
@@ -474,8 +475,12 @@ describe('Google Antigravity plan limits', () => {
     expect(workCall.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     expect(workCall.env.AGY_LLM_GATEWAY_URL).toBeUndefined()
     expect(workCall.env.GEMINI_API_KEY).toBeUndefined()
-    expect(process.platform === 'win32' ? workCall.env.USERPROFILE : workCall.env.HOME).toBe(
+    const expectedWorkProbe = antigravityUsageProbeHome(
       workFolder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    expect(process.platform === 'win32' ? workCall.env.USERPROFILE : workCall.env.HOME).toBe(
+      expectedWorkProbe,
     )
 
     expect(agents.status('antigravity').limits.map((l) => l.window)).toEqual([
@@ -769,11 +774,15 @@ describe('Google Antigravity plan limits', () => {
     expect(runProgram).toHaveBeenCalledTimes(2)
     expect(runProgram.mock.calls[0]![0].program).toBe(resolvedProgram)
     expect(runProgram.mock.calls[1]![0].program).toBe(resolvedProgram)
+    const expectedWorkProbe = antigravityUsageProbeHome(
+      workFolder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
     expect(
       process.platform === 'win32'
         ? runProgram.mock.calls[1]![0].env.USERPROFILE
         : runProgram.mock.calls[1]![0].env.HOME,
-    ).toBe(workFolder)
+    ).toBe(expectedWorkProbe)
     expect(runProgram.mock.calls[1]![0].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
   })
 
@@ -934,13 +943,17 @@ describe('Google Antigravity plan limits', () => {
     await agents.ensureReady('antigravity~work')
     agents.startLimitReads()
 
+    const expectedWorkProbe = antigravityUsageProbeHome(
+      workFolder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
     // The idle isolated account polls normally while the busy default account is deferred.
     await waitFor(() => runProgram.mock.calls.length >= 1)
     await new Promise((resolve) => setTimeout(resolve, 80))
     const calledHomes = runProgram.mock.calls.map(([opts]) =>
       process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME,
     )
-    expect(calledHomes.every((home) => home === workFolder)).toBe(true)
+    expect(calledHomes.every((home) => home === expectedWorkProbe)).toBe(true)
 
     // Releasing the busy default account flushes only its deferred read.
     defaultBusy = 0
@@ -948,7 +961,8 @@ describe('Google Antigravity plan limits', () => {
     await waitFor(() =>
       runProgram.mock.calls.some(
         ([opts]) =>
-          (process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME) !== workFolder,
+          (process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME) !==
+          expectedWorkProbe,
       ),
     )
   })
@@ -1166,5 +1180,129 @@ describe('Google Antigravity plan limits', () => {
       sessions.shutdown()
       await sessions.flush()
     }
+  })
+
+  it('refreshes isolated file-token accounts immediately even while their sessions are busy', async () => {
+    const { agents, runProgram, workFolder } = await makeAntigravityManager({
+      writeWorkToken: true,
+      timings: { limitsMs: 10 },
+    })
+    managers.push(agents)
+
+    // 独立账号有忙碌会话时，因探针运行在不含 conversations 的隔离目录，应直接刷新而不延后。
+    agents.hooks = {
+      ...agents.hooks,
+      busySessions: (id) => (id === 'antigravity~work' ? 2 : 0),
+    }
+
+    await agents.refreshLimits('antigravity~work')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    const expectedWorkProbe = antigravityUsageProbeHome(
+      workFolder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    expect(
+      process.platform === 'win32'
+        ? runProgram.mock.calls[0]![0].env.USERPROFILE
+        : runProgram.mock.calls[0]![0].env.HOME,
+    ).toBe(expectedWorkProbe)
+    expect(agents.status('antigravity~work').limits).toHaveLength(2)
+  })
+
+  it('refreshes default Antigravity immediately on idle transition once cooldown has passed even without a prior deferred poll', async () => {
+    const { agents, runProgram } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      timings: { limitsMs: 60_000 },
+    })
+    managers.push(agents)
+
+    let busy = 1
+    agents.hooks = {
+      ...agents.hooks,
+      busySessions: () => busy,
+    }
+    agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: { kind: 'account', label: 'Google AI Pro', email: null },
+          limits: [
+            {
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent: 30,
+              resetsAt: Date.now() + 3_600_000,
+              state: 'ok',
+              observedAt: Date.now() - 120_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    // 未曾被 5 分钟后台定时撞上延后，但对话结束转为空闲且距上次读已超 60 秒，应立即补刷。
+    busy = 0
+    agents.sessionActivityChanged('antigravity')
+    await waitFor(() => runProgram.mock.calls.length === 1)
+    expect(agents.status('antigravity').limits).toHaveLength(2)
+  })
+
+  it('bypasses the 60s cooldown when a cached window has expired and refreshes idle expired Antigravity accounts in background', async () => {
+    const { agents, runProgram, launch } = await makeAntigravityManager({
+      writeWorkToken: true,
+      timings: { limitsMs: 60_000, limitsBackgroundMs: 35 },
+    })
+    managers.push(agents)
+
+    const now = Date.now()
+    // 模拟冷启动恢复：4 小时前读取且重置时刻已过的旧快照，账号无活跃会话且尚未调用过 refreshAccount。
+    agents.restore({
+      version: 1,
+      agents: {
+        'antigravity~work': {
+          account: { kind: 'account', label: 'Google AI Pro', email: 'work@example.com' },
+          limits: [
+            {
+              window: 'seven_day_claude_and_gpt_models',
+              label: 'Weekly · Claude and GPT models',
+              usedPercent: 100,
+              resetsAt: now - 60_000,
+              state: 'reached',
+              observedAt: now - 4 * 3_600_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    agents.startLimitReads()
+    await waitFor(() => runProgram.mock.calls.length >= 1)
+    expect(launch).not.toHaveBeenCalled()
+
+    // 再次写入一个刚刚过期（15 秒前观测、5 秒前重置）的窗口，验证即使未满 60 秒常规冷却也能立刻补刷且不拉起 ACP 进程。
+    const expiredAt = Date.now() - 5_000
+    agents.restore({
+      version: 1,
+      agents: {
+        'antigravity~work': {
+          account: { kind: 'account', label: 'Google AI Pro', email: 'work@example.com' },
+          limits: [
+            {
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent: 80,
+              resetsAt: expiredAt,
+              state: 'ok',
+              observedAt: expiredAt - 10_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await agents.refreshLimits('antigravity~work')
+    expect(runProgram.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(launch).not.toHaveBeenCalled()
   })
 })
