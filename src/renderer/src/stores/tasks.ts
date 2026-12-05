@@ -26,6 +26,45 @@ interface TasksStore {
   start(params: HostParams<'tasks.start'>, hostId: string | null): Promise<TaskView>
 }
 
+/** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
+function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
+  if (!a) return false
+  if (
+    a.title !== b.title ||
+    a.status !== b.status ||
+    a.end !== b.end ||
+    a.at !== b.at ||
+    a.needsYou !== b.needsYou ||
+    a.error !== b.error ||
+    a.running !== b.running ||
+    a.pinnedAt !== b.pinnedAt ||
+    a.archivedAt !== b.archivedAt ||
+    a.unread !== b.unread ||
+    a.updatedAt !== b.updatedAt ||
+    a.steps.length !== b.steps.length ||
+    a.agents.length !== b.agents.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.steps.length; i++) {
+    const s1 = a.steps[i]!
+    const s2 = b.steps[i]!
+    if (
+      s1.id !== s2.id ||
+      s1.state !== s2.state ||
+      s1.rounds !== s2.rounds ||
+      s1.agentId !== s2.agentId ||
+      s1.sessionId !== s2.sessionId
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < a.agents.length; i++) {
+    if (a.agents[i] !== b.agents[i]) return false
+  }
+  return true
+}
+
 export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
@@ -64,11 +103,15 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   },
   receive(view, hostId) {
     learnTaskHost(view.id, hostId)
-    set((state) => ({
-      summaries: { ...state.summaries, [view.id]: view },
-      views: { ...state.views, [view.id]: view },
-      hosts: { ...state.hosts, [view.id]: hostId },
-    }))
+    set((state) => {
+      const summaryUnchanged = sameTaskSummary(state.summaries[view.id], view)
+      const hostUnchanged = state.hosts[view.id] === hostId
+      return {
+        summaries: summaryUnchanged ? state.summaries : { ...state.summaries, [view.id]: view },
+        views: { ...state.views, [view.id]: view },
+        hosts: hostUnchanged ? state.hosts : { ...state.hosts, [view.id]: hostId },
+      }
+    })
   },
   removed(taskId) {
     set((state) => {

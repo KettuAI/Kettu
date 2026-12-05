@@ -1210,6 +1210,7 @@
       "ctaAddAndStart": "添加并启动",
       "ctaGenerate": "生成流程图",
       "autoModelTrigger": "Auto · Agent 选模型",
+      "followSessionTrigger": "跟随 · 用当前模型",
       "modelPolicyHeading": "模型调度策略",
       "autoModelTitle": "Auto · 让 Agent 自动选模型",
       "autoModelDesc": "每一步按你的 Prompt 需求复杂度、步骤 hint 与套餐余量，自动挑选最合适的 Agent 与思考力度。",

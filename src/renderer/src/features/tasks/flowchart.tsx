@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -246,9 +246,6 @@ export function Flowchart({
   )
 }
 
-const NODE_TYPES = { step: StepNode, end: EndNode }
-const EDGE_TYPES = { flow: FlowArrow }
-
 function Canvas({
   view,
   selectedStepId,
@@ -334,6 +331,7 @@ function Canvas({
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
+    let raf = 0
     const read = () =>
       setSize((was) =>
         was?.width === el.clientWidth && was.height === el.clientHeight
@@ -341,9 +339,16 @@ function Canvas({
           : { width: el.clientWidth, height: el.clientHeight },
       )
     read()
-    const observer = new ResizeObserver(read)
+    // ResizeObserver 使用 rAF 合并防抖，避免窗口/检查器拖拽时触发高频全图重算。
+    const observer = new ResizeObserver(() => {
+      if (raf) cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(read)
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
   }, [])
   const flow = useReactFlow()
   const focus = useRef(focusY)
@@ -438,7 +443,7 @@ function ZoomControls({ onFit }: { onFit: () => void }) {
   )
 }
 
-function FlowArrow({ data }: EdgeProps) {
+const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { view, edge } = data as EdgeData
   const { t } = useTranslation('tasks')
   const on = taken(view, edge)
@@ -510,9 +515,9 @@ function FlowArrow({ data }: EdgeProps) {
       )}
     </>
   )
-}
+})
 
-function EndNode({ data }: NodeProps) {
+const EndNode = memo(function EndNode({ data }: NodeProps) {
   const { end, reached } = data as EndNodeData
   const { t } = useTranslation('tasks')
   return (
@@ -539,9 +544,9 @@ function EndNode({ data }: NodeProps) {
       </span>
     </div>
   )
-}
+})
 
-function StepNode({ data }: NodeProps) {
+const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
   return (
     <>
@@ -562,7 +567,7 @@ function StepNode({ data }: NodeProps) {
       />
     </>
   )
-}
+})
 
 /** Who does a step on its card: its agent's mark, Auto's spark or you. */
 function WhoMark({ facts, hostId }: { facts: StepFacts; hostId: string | null }) {
@@ -782,3 +787,6 @@ function StateChip({ facts }: { facts: StepFacts }) {
     </Badge>
   )
 }
+
+const NODE_TYPES = { step: StepNode, end: EndNode }
+const EDGE_TYPES = { flow: FlowArrow }
