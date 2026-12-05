@@ -1,6 +1,7 @@
 name: Update contributors
 
-# 按代码提交、已合并 PR 与被采纳/已解决公开 Issue 的综合贡献值刷新 README.md 与 README.zh-CN.md 中的贡献者墙。
+# 汇总 Kettu 全公开生态仓库（桌面端、iOS、Android、鸿蒙、自建中继、插件、工作流、主题等）的
+# 代码提交、已合并 PR 与被采纳/已解决公开 Issue，按综合贡献值刷新 README.md 与 README.zh-CN.md 中的贡献者墙。
 # 遵守 dev -> main 晋升流程，基于 dev 分支通过独立分支提 PR 更新，而非直接面向 main。
 on:
   schedule:
@@ -44,8 +45,9 @@ jobs:
           node-version: 24
       - name: Update contributors wall
         env:
+          CONTRIBUTORS_TOKEN: ${{ secrets.CONTRIBUTORS_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run == true && '--dry-run' || '' }}
-        run: node tools/contributors/update-readme.mjs --repo "$GITHUB_REPOSITORY" $DRY_RUN
+        run: node tools/contributors/update-readme.mjs --primary "$GITHUB_REPOSITORY" $DRY_RUN
       - name: Check for changes
         if: inputs.dry_run != true
         id: diff
@@ -101,7 +103,7 @@ jobs:
             --base "$base_branch" \
             --head "$branch" \
             --title "docs(readme): refresh contributors wall" \
-            --body "Automatically refreshes the contributors avatar wall in README.md and README.zh-CN.md ranked by contribution score from public commits, merged pull requests, and accepted/completed public issues." 2>&1)"
+            --body "Automatically refreshes the contributors avatar wall in README.md and README.zh-CN.md ranked by contribution score across all public Kettu ecosystem repositories (Desktop, iOS, Android, HarmonyOS, Relay, Plugins, Workflows, and Themes)." 2>&1)"
           pr_status=$?
           set -e
 
