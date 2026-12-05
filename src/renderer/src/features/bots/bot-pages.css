@@ -1740,6 +1740,10 @@
   background: color-mix(in srgb, var(--merged) 9%, var(--bg-surface));
   color: var(--merged);
 }
+.kbp-pill[data-tone='attn'] {
+  background: color-mix(in srgb, var(--attention-dot) 12%, var(--bg-surface));
+  color: var(--attention);
+}
 .kbp-btn {
   display: inline-flex;
   align-items: center;
@@ -2311,4 +2315,39 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+/* ---------- The work record, in the Bot page's place ---------- */
+
+.kbr-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 18px;
+}
+.kbr-toolbar .kbp-search {
+  height: 30px;
+}
+.kbr-dayfacts {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.kbr-more {
+  margin: 8px 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.kbr-more button {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+.kbr-none {
+  padding: 28px 0;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
 }

@@ -92,6 +92,7 @@ import {
   openBotEditor,
   openBotManage,
   seedBotSidePanel,
+  toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
@@ -99,6 +100,7 @@ import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { useBotChannels } from './bot-page-model'
 import { BotPanel, BotPanelOpenButton } from './bot-panel'
+import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
@@ -187,6 +189,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const sideOpen = useViewStore((s) => !!s.sidePane[panel])
   const panelClosed = useBotPanelStore((s) => s.closed[botId] === true)
   const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
+  const recordShown = useBotPanelStore((s) => s.record === botId) && settingsPage === null
+  // A task opened from a card in the chat shows in the Bot panel, which the side panel would hide.
+  const focusHere = useBotPanelStore((s) => s.focus?.botId === botId)
+  useEffect(() => {
+    if (!focusHere) return
+    const pane = useViewStore.getState().sidePane[panel]
+    if (pane) toggleSidePane(panel, pane, false)
+  }, [focusHere, panel])
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
 
@@ -226,12 +236,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
-  const panelShown = !panelClosed && !sideOpen && settingsPage === null && !(narrow || phone)
+  const panelShown =
+    !panelClosed && !sideOpen && settingsPage === null && !recordShown && !(narrow || phone)
   const topBar = (
     <BotTopBar
       bot={bot}
       panelButton={
-        !sideOpen && settingsPage === null && (narrow || phone ? !overlayOpen : panelClosed)
+        !sideOpen &&
+        settingsPage === null &&
+        !recordShown &&
+        (narrow || phone ? !overlayOpen : panelClosed)
       }
       overlay={narrow || phone}
       settingsShown={settingsPage !== null}
@@ -258,6 +272,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         <Suspense fallback={null}>
           <BotSettings botId={botId} page={settingsPage} />
         </Suspense>
+      </div>
+    )
+  } else if (recordShown) {
+    content = (
+      <div className="ks-session relative flex h-full min-h-0 flex-col">
+        {topBar}
+        <BotWorkRecord bot={bot} homeName={hostName} />
       </div>
     )
   } else if (chatSessionId && chatSummary) {
@@ -306,7 +327,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }
 
   // Offline, the page keeps its last records, greyed.
-  const bodyResetKey = `${bot.id}:${settingsPage ?? ''}:${chat.id}:${chatSessionId ?? ''}`
+  const bodyResetKey = `${bot.id}:${settingsPage ?? ''}:${recordShown ? 'record' : ''}:${chat.id}:${chatSessionId ?? ''}`
   const chatSheet = (
     <div
       className={cn(
@@ -332,7 +353,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     </div>
   )
   // Narrow windows have no room for both, so the panel lies over the chat once opened there.
-  const overlayShown = (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null
+  const overlayShown =
+    (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null && !recordShown
   const page = (
     <div className="relative flex h-full min-w-0">
       {chatSheet}

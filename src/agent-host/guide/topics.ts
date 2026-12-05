@@ -696,6 +696,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants).\n' +
+      '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +
+      "(else the project's type check, related tests and build), then calls `report_delivery`; " +
+      'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
+      'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
       "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
       'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
       "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +

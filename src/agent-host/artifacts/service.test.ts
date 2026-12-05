@@ -125,6 +125,7 @@ describe('the servers a session attaches with', () => {
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
       'request_bot_target_access',
+      'report_delivery',
       'read_bot_work',
       'answer_work_request',
       'escalate_work_request',
@@ -1194,6 +1195,7 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
+    expect(userTop.listed).not.toContain('report_delivery')
     expect(userTop.listed).not.toContain('answer_work_request')
     expect(userTop.listed).not.toContain('escalate_work_request')
     const denied = await userTop.call('read_bot_work')
@@ -1211,6 +1213,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
+    expect(botMain.listed).not.toContain('report_delivery')
 
     // Derived child session (leaf): self-management session tools only, no Bot tools.
     const child = await listAndCall('derived-child')

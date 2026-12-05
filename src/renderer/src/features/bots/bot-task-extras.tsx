@@ -1,5 +1,9 @@
-import type { ReactNode } from 'react'
-import { botChats, type BotView } from '@shared/bots'
+import { useMemo, type ReactNode } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { botChats, botRequestChatSession, type BotView } from '@shared/bots'
+import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { GrantAskRow, WorkflowRow } from './bot-task-rows'
 import { useChannelWaits } from './channel-view'
 import { handoffTaskRows } from './bot-handoff-tasks'
 import { GroupRow, ReplyRow } from './channel-waits'
@@ -29,8 +33,49 @@ export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
   const waits = useChannelWaits(bot)
   const handoffs = handoffTaskRows(bot)
   const chats = botChats(bot)
+  const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const sessions = useMemo(() => {
+    const ids = new Set<string>()
+    for (const chat of botChats(bot)) if (chat.sessionId) ids.add(chat.sessionId)
+    for (const request of requests) if (request.sessionId) ids.add(request.sessionId)
+    return ids
+  }, [bot, requests])
+  // A Workflow task the Bot started from one of its chats or work sessions, while it runs.
+  const tasks = useTasksStore(
+    useShallow((s) =>
+      Object.values(s.summaries).filter(
+        (task) =>
+          task.status === 'running' &&
+          !task.archivedAt &&
+          !!task.from &&
+          sessions.has(task.from.sessionId),
+      ),
+    ),
+  )
+  const chatOf = (sessionId: string): string | null => {
+    if (chats.some((chat) => chat.sessionId === sessionId)) return sessionId
+    const request = requests.find((item) => item.sessionId === sessionId)
+    return request ? botRequestChatSession(bot, request) : null
+  }
   return [
     ...handoffs,
+    ...tasks.map((task) => ({
+      key: `workflow:${task.id}`,
+      group: task.needsYou ? ('you' as const) : ('running' as const),
+      at: task.createdAt,
+      chatSessionId: task.from ? chatOf(task.from.sessionId) : null,
+      node: <WorkflowRow key={task.id} bot={bot} task={task} />,
+    })),
+    ...(bot.grantAsks ?? []).map((ask) => {
+      const request = requests.find((item) => item.sessionId === ask.sessionId)
+      return {
+        key: `grant:${ask.entryId}`,
+        group: 'you' as const,
+        at: ask.expiresAt,
+        chatSessionId: chatOf(ask.sessionId),
+        node: <GrantAskRow key={ask.entryId} bot={bot} ask={ask} request={request} />,
+      }
+    }),
     ...waits.replies.map(({ reply, channel }) => ({
       key: `channel-reply:${reply.id}`,
       group: 'you' as const,

@@ -58,6 +58,7 @@ import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
+import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
 
 export const LIST_BOTS = 'list_bots'
 export const REQUEST_BOT_TARGET_ACCESS = 'request_bot_target_access'
@@ -79,6 +80,7 @@ export const BOT_TOOL_NAMES = [
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
+  REPORT_DELIVERY,
 ] as const
 
 /** Tools that always show a mandatory confirmation card regardless of permission mode. */
@@ -122,6 +124,7 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   READ_BOT_WORK,
   HANDOFF_TO_BOT,
   REQUEST_BOT_TARGET_ACCESS,
+  REPORT_DELIVERY,
 ])
 
 /** A request's place in its task, when it redoes earlier work or was redone. */
@@ -557,6 +560,65 @@ export const BOT_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
+  {
+    name: REPORT_DELIVERY,
+    title: 'Report a change ready to deliver',
+    description:
+      "For a Bot's work session that changed code in its own worktree. Call it once the checks " +
+      'pass, and again each time a delivery step moves. Kettu shows the delivery card in the chat ' +
+      'that handed the work out; its answer says what to do next, such as leaving the change in ' +
+      'the worktree when the role file says nothing about delivering this project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'What was done, in one line.' },
+        checks: {
+          type: 'array',
+          description: 'The checks run before delivering, such as the type check, tests and build.',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Short name, such as "Type check".' },
+              ok: { type: 'boolean' },
+              count: {
+                type: 'integer',
+                minimum: 1,
+                description: 'How many it ran, such as tests.',
+              },
+            },
+            required: ['name', 'ok'],
+            additionalProperties: false,
+          },
+        },
+        checks_seconds: { type: 'number', minimum: 0, description: 'How long the checks took.' },
+        rule: {
+          type: ['string', 'null'],
+          description:
+            "The role file's delivery rule for this project in one line; null when it says nothing.",
+        },
+        steps: {
+          type: 'array',
+          description: 'The steps the rule asks for, in order, each with its state now.',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['push', 'pr', 'ci', 'merge'] },
+              state: { type: 'string', enum: ['todo', 'running', 'done', 'failed'] },
+              pr: { type: 'integer', minimum: 1, description: 'The pull request number (pr).' },
+              passed: { type: 'integer', minimum: 0, description: 'Checks passed so far (ci).' },
+              total: { type: 'integer', minimum: 1, description: 'All checks (ci).' },
+              into: { type: 'string', description: 'The branch merged into (merge).' },
+            },
+            required: ['kind', 'state'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['summary'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
 ]
 
 export type BotAsk = Pick<
@@ -691,6 +753,8 @@ export interface BotToolsDeps {
   settleTargetAccess?(sessionId: string, entryId: string, outcome: BotTargetAccessOutcome): void
   /** Delivers a post-turn target authorization card outcome back to the session that asked. */
   tell?(sessionId: string, text: string): void
+  /** Keeps a work session's delivery report and says what it does next. */
+  reportDelivery?(sessionId: string, report: BotDeliveryReport): Promise<string>
 }
 
 interface CardJob {
@@ -1030,6 +1094,8 @@ export class BotTools {
           return await this.proposeUpdate(caller, o)
         case DELETE_BOT:
           return await this.proposeDelete(caller, o)
+        case REPORT_DELIVERY:
+          return await this.reportDelivery(caller, o)
         default:
           return errResult(`Unknown tool ${name}`)
       }
@@ -1407,6 +1473,18 @@ export class BotTools {
       answer,
     })
     return okResult(res.message, res.data)
+  }
+
+  private async reportDelivery(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.reportDelivery) {
+      throw new Refusal('Reporting a delivery is unavailable in this session.')
+    }
+    const report = parseDeliveryReport(o)
+    if (typeof report === 'string') throw new Refusal(report)
+    return okResult(await this.deps.reportDelivery(caller.sessionId, report))
   }
 
   private async escalateWorkRequest(

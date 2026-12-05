@@ -6297,27 +6297,17 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(sessions.countBotSessions('bot-live')).toBe(0)
 
     // Recording conversation content flips it to non-empty immediately and persists hasMessages.
-    sessions.upsertBotDispatchEntry(sessionId, {
-      kind: 'bot_dispatch',
+    sessions.upsertBotReceiptJob(sessionId, 'bot-live', {
       requestId: 'req-live-1',
-      botId: 'bot-live',
       title: 'Run checks',
+      agentId: 'claude-code',
       targetHostId: null,
       targetHostName: 'Mac',
-      targetPlatform: 'darwin',
       projectPath: '/repo',
       projectName: 'repo',
-      agentId: 'claude-code',
-      model: null,
       branch: null,
-      scope: { level: 'edit', web: true },
       sessionId: 'work-live-1',
       status: 'running',
-      sourceKind: 'main',
-      sourceLabel: null,
-      repliedAt: null,
-      summary: null,
-      error: null,
     })
 
     expect(sessions.isBotMainNonEmpty(sessionId)).toBe(true)

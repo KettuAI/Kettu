@@ -120,7 +120,7 @@ function sessionBridge() {
     deleteSession: vi.fn(async () => {}),
     countBotWorkSessions: () => created.length,
     isSessionRunning: () => false,
-    upsertDispatchEntry: vi.fn(),
+    upsertReceiptJob: vi.fn(),
     addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
     updateHandoffEntry: vi.fn(),
   }

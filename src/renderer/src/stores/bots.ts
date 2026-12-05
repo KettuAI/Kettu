@@ -41,6 +41,7 @@ import {
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import type { BotDeliveryAction } from '@shared/bot-delivery'
 import { isPermissionScope } from '@shared/routines'
 import type { UserContent } from '@shared/thread'
 import { botHost, errorMessage, fromHost, host, hostAt, learnBotHost } from '@renderer/lib/host'
@@ -241,6 +242,8 @@ interface BotsStore {
   }): Promise<BotRequest>
   retryPending(requestId: string): Promise<BotRequest>
   cancelRequest(requestId: string): Promise<BotRequest>
+  /** Answers a delivery card: hold or carry on, or discard, push and open a PR, or merge. */
+  deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
@@ -840,6 +843,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async cancelRequest(requestId) {
     const req = await host('bots.cancelRequest', { requestId })
+    get().receiveRequest(req)
+    return req
+  },
+
+  async deliveryAction(requestId, action) {
+    const req = await host('bots.deliveryAction', { requestId, action })
     get().receiveRequest(req)
     return req
   },

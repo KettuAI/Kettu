@@ -1,0 +1,29 @@
+// The jobs one turn of a Bot's chat handed out, one row each; a row opens the job in the Bot's
+// Tasks, where its progress is. The work sessions' own reports never show here.
+
+import { memo } from 'react'
+import { Task01Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { cn } from '@renderer/lib/utils'
+import { useEntry, useEntryAnimation } from '../use-thread'
+import type { EntryProps } from './basic'
+import { JobRow } from './bot-job'
+
+export const BotReceiptEntry = memo(function BotReceiptEntry({ sessionId, entryId }: EntryProps) {
+  const { t } = useTranslation('bots')
+  const entry = useEntry(sessionId, entryId, 'bot_receipt')
+  const animation = useEntryAnimation(sessionId, entryId)
+  if (!entry || entry.jobs.length === 0) return null
+  return (
+    <div data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
+      <div className="ks-botcard__head">
+        <Glyph icon={Task01Icon} size={13} />
+        {t('receipt.head', { count: entry.jobs.length })}
+      </div>
+      {entry.jobs.map((job) => (
+        <JobRow key={job.requestId} botId={entry.botId} job={job} />
+      ))}
+    </div>
+  )
+})

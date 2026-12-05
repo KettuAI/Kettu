@@ -35,6 +35,9 @@ type OwnEntry = Extract<
       | 'bot_handoff'
       | 'bot_work_request'
       | 'bot_channel_reply'
+      | 'bot_receipt'
+      | 'bot_notice'
+      | 'bot_delivery'
       | 'task_delivery'
       | 'plugin_denial'
       | 'remote_delegation'
@@ -183,6 +186,9 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'bot_handoff':
     case 'bot_work_request':
     case 'bot_channel_reply':
+    case 'bot_receipt':
+    case 'bot_notice':
+    case 'bot_delivery':
     case 'task_delivery':
     case 'plugin_denial':
     case 'remote_delegation':

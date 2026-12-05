@@ -11,6 +11,7 @@ import {
   Copy01Icon,
   Folder01Icon,
   GitBranchIcon,
+  GitMergeIcon,
   Idea01Icon,
   LaptopIcon,
   RefreshIcon,
@@ -20,10 +21,12 @@ import {
   Tick02Icon,
   ViewIcon,
   WebhookIcon,
+  WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import type { BotDelivery } from '@shared/bot-delivery'
 import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
@@ -50,7 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PanelButton, PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
-import { clockTime, monthDay } from '@renderer/lib/format'
+import { basename, clockTime, monthDay, shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
@@ -59,28 +62,49 @@ import {
   setBotPanelOpen,
   setBotPanelOverlay,
   setBotPanelView,
+  setBotRecord,
+  takeBotTaskFocus,
   useBotPanelStore,
+  type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { openSession, openTask } from '@renderer/stores/view'
+import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { BotAvatar } from './bot-avatar'
 import { BotMemoryView, BotSpaceView } from './bot-panel-views'
 import { useSpaceFileCount } from './bot-space-store'
 import { useBotTaskExtras, type BotTaskExtra } from './bot-task-extras'
 import {
   approvalMinutesLeft,
+  botDeliveryOutcome,
   botDoneWeek,
   botTaskLists,
   expiryHoursLeft,
   isReleasedRequest,
+  type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 
 type T = TFunction<'bots'>
 
-/** What the Tasks view shows: the list, one task's details, or the last week's done list. */
-type TasksPage = { kind: 'list' } | { kind: 'task'; id: string } | { kind: 'done' }
+/**
+ * What the Tasks view shows: the list, one job's details, a Workflow task's, or the last week's
+ * done list.
+ */
+type TasksPage =
+  | { kind: 'list' }
+  | { kind: 'task'; id: string }
+  | { kind: 'workflow'; id: string }
+  | { kind: 'done' }
+
+function focusPage(focus: BotTaskFocus | null): TasksPage | null {
+  if (!focus) return null
+  return focus.kind === 'request'
+    ? { kind: 'task', id: focus.id }
+    : { kind: 'workflow', id: focus.id }
+}
 
 /**
  * A Bot's panel beside its chats: its Tasks, Memory and Space, one at a time, under a head with
@@ -99,7 +123,17 @@ export function BotPanel({
   const offline = offlineHost
   const { t } = useTranslation('bots')
   const view = useBotPanelStore((s) => s.view[bot.id] ?? 'tasks')
-  const [page, setPage] = useState<TasksPage>({ kind: 'list' })
+  const focus = useBotPanelStore((s) => (s.focus?.botId === bot.id ? s.focus : null))
+  const [page, setPage] = useState<TasksPage>(() => focusPage(focus) ?? { kind: 'list' })
+  const [seenFocus, setSeenFocus] = useState(focus)
+  if (focus !== seenFocus) {
+    setSeenFocus(focus)
+    const next = focusPage(focus)
+    if (next) setPage(next)
+  }
+  useEffect(() => {
+    if (focus) takeBotTaskFocus()
+  }, [focus])
   const [chatFilter, setChatFilter] = useState<string | null>(null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
@@ -126,7 +160,7 @@ export function BotPanel({
 
   let after: ReactNode = null
   if (view === 'tasks') {
-    if (page.kind === 'task') after = null
+    if (page.kind === 'task' || page.kind === 'workflow') after = null
     else if (offline) {
       after = <LastSync botId={bot.id} />
     } else if (chats.length >= 2) {
@@ -345,7 +379,7 @@ function TasksView({
           max: bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent,
         })}
       </span>
-      <button type="button" className="kbp-foot__end" onClick={() => setPage({ kind: 'done' })}>
+      <button type="button" className="kbp-foot__end" onClick={() => setBotRecord(bot.id, true)}>
         {t('tasks.record')}
         <Glyph icon={ArrowRight01Icon} size={12} />
       </button>
@@ -353,7 +387,9 @@ function TasksView({
   )
 
   let body: ReactNode
-  if (page.kind === 'task') {
+  if (page.kind === 'workflow') {
+    body = <WorkflowDetail bot={bot} taskId={page.id} onBack={() => setPage({ kind: 'list' })} />
+  } else if (page.kind === 'task') {
     const request = requests.find((item) => item.id === page.id)
     body = request ? (
       <TaskDetail
@@ -818,6 +854,11 @@ function TaskRow({
   const status = request.status
   const busy = actions.busy === request.id
   const level = levelLabel(request, t)
+  const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
+  const choosing = outcome?.kind === 'choose'
+  const title = choosing
+    ? t('delivery.waitsTitle', { project: request.projectName })
+    : request.title
 
   let mark: ReactNode = (
     <AgentMark
@@ -826,7 +867,7 @@ function TaskRow({
       hostId={hostOfPath(onHost(request.targetHostId, request.projectPath))}
     />
   )
-  if (status === 'delivered')
+  if (status === 'delivered' && !choosing)
     mark = <Glyph icon={Tick02Icon} size={15} className="text-(--success)" />
   else if (status === 'approval_timeout')
     mark = <Glyph icon={Clock01Icon} size={15} className="text-(--warning)" />
@@ -845,7 +886,8 @@ function TaskRow({
 
   let end: ReactNode = null
   const live = status === 'running' || status === 'received'
-  if (status === 'waiting_user') end = <span className="kbp-needs">{t('tasks.needsYou')}</span>
+  if (status === 'waiting_user' || choosing)
+    end = <span className="kbp-needs">{t('tasks.needsYou')}</span>
   else if (live && offline && syncedAt)
     end = <span>{t('tasks.syncedAt', { time: clockTime(syncedAt) })}</span>
   else if (live) {
@@ -946,12 +988,31 @@ function TaskRow({
         )}
       </>
     )
+  } else if (choosing) {
+    meta = (
+      <>
+        <TaskOrigin bot={bot} request={request} />
+        <Sep />
+        <Place bot={bot} request={request} />
+        {request.branch && (
+          <>
+            <Sep />
+            <BranchChip branch={request.branch} />
+          </>
+        )}
+      </>
+    )
   } else if (status === 'delivered') {
     const replied = request.source.repliedAt ? request.source.channelTitle : null
     meta = (
       <>
         <Place bot={bot} request={request} />
-        {replied ? (
+        {outcome ? (
+          <>
+            <Sep />
+            <DeliveryPill outcome={outcome} />
+          </>
+        ) : replied ? (
           <>
             <Sep />
             <span className="kbp-shrink">{t('tasks.repliedTo', { name: replied })}</span>
@@ -1040,7 +1101,7 @@ function TaskRow({
       role="button"
       tabIndex={0}
       className="kbp-row"
-      data-attn={status === 'waiting_user' ? '' : undefined}
+      data-attn={status === 'waiting_user' || choosing ? '' : undefined}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest('button')) return
         onOpen()
@@ -1056,8 +1117,8 @@ function TaskRow({
       <span className="kbp-row__mk">{mark}</span>
       <span className="kbp-row__main">
         <span className="kbp-row__top">
-          <span className="kbp-row__title" title={request.title}>
-            {request.title}
+          <span className="kbp-row__title" title={title}>
+            {title}
           </span>
           {end && <span className="kbp-row__end">{end}</span>}
         </span>
@@ -1066,6 +1127,41 @@ function TaskRow({
       </span>
     </div>
   )
+}
+
+/** How a delivered code change ended up: merged, waiting for the user, discarded or on its way. */
+function DeliveryPill({ outcome }: { outcome: BotDeliveryOutcome }) {
+  const { t } = useTranslation('bots')
+  switch (outcome.kind) {
+    case 'merged':
+      return (
+        <Pill tone="merged" icon={GitMergeIcon}>
+          {outcome.pr
+            ? t('delivery.outcome.prMerged', { number: outcome.pr })
+            : t('delivery.outcome.merged')}
+        </Pill>
+      )
+    case 'waitsMerge':
+      return (
+        <Pill tone="attn">
+          {outcome.pr
+            ? t('delivery.outcome.prOpen', { number: outcome.pr })
+            : t('delivery.outcome.waitsMerge')}
+        </Pill>
+      )
+    case 'choose':
+      return <Pill tone="attn">{t('delivery.outcome.choose')}</Pill>
+    case 'discarded':
+      return <Pill tone="line">{t('delivery.outcome.discarded')}</Pill>
+    case 'delivering':
+      return (
+        <Pill>
+          {outcome.pr
+            ? t('delivery.outcome.prOpen', { number: outcome.pr })
+            : t('delivery.outcome.delivering')}
+        </Pill>
+      )
+  }
 }
 
 function BranchChip({ branch }: { branch: string }) {
@@ -1107,6 +1203,63 @@ function TaskButton({
   )
 }
 
+type TimelineStep = { state: 'done' | 'run' | 'todo' | 'bad'; title: string; detail: string }
+
+/** A delivered code change in a job's timeline: its self-check, its delivery and the cleanup. */
+function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineStep[] {
+  const out: TimelineStep[] = []
+  if (delivery.checks.length > 0 || (delivery.checksMs ?? 0) > 0) {
+    const names = delivery.checks.map((check) =>
+      check.count !== undefined
+        ? t('delivery.checkCount', { name: check.name, count: check.count })
+        : check.name,
+    )
+    if ((delivery.checksMs ?? 0) > 0) names.push(shortDuration(delivery.checksMs ?? 0))
+    out.push({
+      state: delivery.checks.every((check) => check.ok) ? 'done' : 'bad',
+      title: t('tasks.steps.selfCheck'),
+      detail: names.join(' · '),
+    })
+  }
+  const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
+  const discarded = delivery.choice === 'discard'
+  out.push({
+    state: discarded
+      ? 'bad'
+      : steps.some((step) => step.state === 'failed')
+        ? 'bad'
+        : steps.length > 0 && steps.every((step) => step.state === 'done')
+          ? 'done'
+          : steps.some((step) => step.state === 'running')
+            ? 'run'
+            : 'todo',
+    title: t('tasks.steps.deliver'),
+    detail: discarded
+      ? t('delivery.outcome.discarded')
+      : delivery.rule !== null
+        ? delivery.rule
+        : delivery.choice === 'merge'
+          ? t('delivery.merge', { base: delivery.base ?? '' })
+          : delivery.choice === 'push_pr'
+            ? t('delivery.pushPr')
+            : t('delivery.noRule', { project }),
+  })
+  const cleanup = delivery.steps.some((step) => step.kind === 'cleanup')
+  if (cleanup || discarded || delivery.cleanedAt !== undefined) {
+    out.push({
+      state: delivery.cleanedAt !== undefined ? 'done' : 'todo',
+      title: t('delivery.steps.cleanup'),
+      detail:
+        delivery.cleanedAt !== undefined
+          ? t('delivery.outcome.cleaned')
+          : discarded
+            ? t('delivery.outcome.kept')
+            : '',
+    })
+  }
+  return out
+}
+
 /** One task's details: where it came from, where and by whom it runs, and how far it got. */
 function TaskDetail({
   bot,
@@ -1130,6 +1283,8 @@ function TaskDetail({
   const chat = botChats(bot).find((item) => item.sessionId === sessionId)
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
+  const delivery = request.delivery
+  const outcome = status === 'delivered' ? botDeliveryOutcome(delivery) : null
   const handedBy =
     request.source.kind === 'main'
       ? t('tasks.detail.handedByYou', { time: clockTime(request.createdAt) })
@@ -1151,15 +1306,18 @@ function TaskDetail({
     ) : status === 'waiting_host' ? (
       <Pill tone="warn">{t('tasks.groups.host')}</Pill>
     ) : status === 'delivered' ? (
-      <Pill tone="ok">{t('tasks.state.done')}</Pill>
+      outcome ? (
+        <DeliveryPill outcome={outcome} />
+      ) : (
+        <Pill tone="ok">{t('tasks.state.done')}</Pill>
+      )
     ) : status === 'failed' ? (
       <Pill tone="bad">{t('tasks.failed')}</Pill>
     ) : (
       <Pill tone="line">{status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')}</Pill>
     )
 
-  type Step = { state: 'done' | 'run' | 'todo' | 'bad'; title: string; detail: string }
-  const steps: Step[] = [
+  const steps: TimelineStep[] = [
     {
       state: 'done',
       title: t('tasks.steps.received'),
@@ -1188,18 +1346,21 @@ function TaskDetail({
         ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
         : [agent, request.model].filter(Boolean).join(' · '),
   })
-  steps.push({
-    state: status === 'delivered' ? 'done' : ended ? 'bad' : 'todo',
-    title: t('tasks.steps.deliver'),
-    detail:
-      status === 'delivered'
-        ? request.source.repliedAt && request.source.channelTitle
-          ? t('tasks.repliedTo', { name: request.source.channelTitle })
-          : (request.summary?.split('\n')[0] ?? '')
-        : ended
-          ? (request.error ?? '')
-          : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
-  })
+  if (delivery) {
+    steps.push(...deliverySteps(delivery, request.projectName, t))
+  } else
+    steps.push({
+      state: status === 'delivered' ? 'done' : ended ? 'bad' : 'todo',
+      title: t('tasks.steps.deliver'),
+      detail:
+        status === 'delivered'
+          ? request.source.repliedAt && request.source.channelTitle
+            ? t('tasks.repliedTo', { name: request.source.channelTitle })
+            : (request.summary?.split('\n')[0] ?? '')
+          : ended
+            ? (request.error ?? '')
+            : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
+    })
 
   return (
     <div className="kbp-td">
@@ -1267,6 +1428,11 @@ function TaskDetail({
         ))}
       </ol>
       <div className="kbp-td__acts">
+        {outcome?.kind === 'choose' && (
+          <TaskButton size="md" variant="primary" onClick={() => actions.openChat(request)}>
+            {t('tasks.seeInChat')}
+          </TaskButton>
+        )}
         {request.sessionId && (
           <TaskButton size="md" icon={ViewIcon} onClick={() => actions.open(request)}>
             {t('tasks.openSession')}
@@ -1299,6 +1465,136 @@ function TaskDetail({
           </TaskButton>
         )}
       </div>
+    </div>
+  )
+}
+
+/** A Workflow task the Bot started: its steps, who does each and how far it got. */
+function WorkflowDetail({
+  bot,
+  taskId,
+  onBack,
+}: {
+  bot: BotView
+  taskId: string
+  onBack: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const task = useTasksStore((s) => s.summaries[taskId])
+  const taskHost = useTasksStore((s) => s.hosts[taskId] ?? null)
+  const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const [stopping, setStopping] = useState(false)
+  if (!task) {
+    return (
+      <div className="kbp-td">
+        <button type="button" className="kbp-td__back" onClick={onBack}>
+          <Glyph icon={ArrowLeft01Icon} size={14} />
+          {t('panel.tasks')}
+        </button>
+        <div className="kbp-none">{t('tasks.gone')}</div>
+      </div>
+    )
+  }
+  const running = task.status === 'running'
+  const current = task.at !== null ? task.steps[task.at - 1] : undefined
+  const fromId = task.from?.sessionId ?? null
+  const chat = fromId ? botChats(bot).find((item) => item.sessionId === fromId) : undefined
+  const fromRequest = fromId ? requests.find((item) => item.sessionId === fromId) : undefined
+  const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
+
+  const state = running ? (
+    <Pill tone={task.needsYou ? 'warn' : undefined}>
+      {current
+        ? t('workflow.step', { at: task.at, total: task.steps.length, name: current.name })
+        : t('tasks.groups.queued')}
+    </Pill>
+  ) : task.status === 'done' ? (
+    <Pill tone="ok">{t('tasks.state.done')}</Pill>
+  ) : (
+    <Pill tone="line">{t('tasks.cancelled')}</Pill>
+  )
+
+  return (
+    <div className="kbp-td">
+      <button type="button" className="kbp-td__back" onClick={onBack}>
+        <Glyph icon={ArrowLeft01Icon} size={14} />
+        {t('panel.tasks')}
+      </button>
+      <h3 className="kbp-td__title">{task.title}</h3>
+      <div className="kbp-td__state">
+        {state}
+        {running && task.needsYou && <span className="kbp-needs">{t('tasks.needsYou')}</span>}
+        <span>{t('workflow.startedAt', { time: clockTime(task.createdAt) })}</span>
+      </div>
+      <dl className="kbp-facts">
+        <dt>{t('tasks.detail.from')}</dt>
+        <dd>
+          <span className="kbp-from kbp-shrink">
+            <Glyph icon={BubbleChatIcon} size={12} />
+            <span className="truncate">{from}</span>
+          </span>
+        </dd>
+        <dt>{t('workflow.workflow')}</dt>
+        <dd>
+          <Glyph icon={WorkflowSquare01Icon} size={13} />
+          {task.workflowName}
+        </dd>
+        <dt>{t('tasks.detail.where')}</dt>
+        <dd>
+          {basename(task.projectPath)}
+          {task.branch && <BranchChip branch={task.branch} />}
+        </dd>
+      </dl>
+      <ol className="kbp-tl">
+        {task.steps.map((step) => {
+          const shown =
+            step.state === 'done'
+              ? 'done'
+              : step.state === 'running' || step.state === 'needs_you'
+                ? 'run'
+                : step.state === 'error'
+                  ? 'bad'
+                  : 'todo'
+          const detail = step.agentId
+            ? [
+                agentName(step.agentId, step.hostId ?? taskHost),
+                step.startedAt !== null ? clockTime(step.startedAt) : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : t('workflow.stepWaits')
+          return (
+            <li key={step.id} data-s={shown}>
+              <span className="kbp-tl__dot">
+                {shown === 'done' ? (
+                  <Glyph icon={CheckmarkCircle02Icon} size={14} />
+                ) : shown === 'bad' ? (
+                  <Glyph icon={Cancel01Icon} size={14} />
+                ) : shown === 'run' ? (
+                  <TurnDots phase="working" className="text-(--thread-fox)" />
+                ) : (
+                  <span className="kbp-ring" />
+                )}
+              </span>
+              <span className="min-w-0">
+                {step.name}
+                <small>{step.state === 'needs_you' ? t('tasks.needsYou') : detail}</small>
+              </span>
+            </li>
+          )
+        })}
+      </ol>
+      <div className="kbp-td__acts">
+        <TaskButton size="md" icon={ViewIcon} onClick={() => openTask(task.id)}>
+          {t('workflow.openTask')}
+        </TaskButton>
+        {running && (
+          <TaskButton size="md" variant="danger" icon={StopIcon} onClick={() => setStopping(true)}>
+            {t('workflow.stop')}
+          </TaskButton>
+        )}
+      </div>
+      <CancelTaskDialog task={task} open={stopping} onOpenChange={setStopping} />
     </div>
   )
 }

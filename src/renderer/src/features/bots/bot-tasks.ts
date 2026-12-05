@@ -1,6 +1,12 @@
 // What a Bot's Tasks view lists, worked out from its stored requests.
 
 import {
+  botDeliveryMerged,
+  botDeliveryPr,
+  botDeliveryWaits,
+  type BotDelivery,
+} from '@shared/bot-delivery'
+import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_TERMINAL_STATUSES,
@@ -78,6 +84,10 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   for (const request of rows) {
     if (ended(request) && endedAt(request) >= weekStart) lists.weekCount++
     if (request.archivedAt !== null) continue
+    if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) {
+      lists.you.push(request)
+      continue
+    }
     switch (request.status) {
       case 'waiting_user':
         lists.you.push(request)
@@ -164,4 +174,124 @@ export function expiryHoursLeft(request: BotRequest, now: number): number | null
   if (since === undefined) return null
   const span = request.status === 'waiting_host' ? HOST_WAIT_MS : BOT_APPROVAL_EXPIRE_MS
   return Math.max(0, Math.ceil((since + span - now) / 3_600_000))
+}
+
+/** Where a delivered change stands, for the outcome a row shows. */
+export type BotDeliveryOutcome =
+  | { kind: 'merged'; pr: number | null }
+  | { kind: 'waitsMerge'; pr: number | null }
+  | { kind: 'choose' }
+  | { kind: 'discarded' }
+  | { kind: 'delivering'; pr: number | null }
+
+export function botDeliveryOutcome(
+  delivery: BotDelivery | null | undefined,
+): BotDeliveryOutcome | null {
+  if (!delivery) return null
+  const pr = botDeliveryPr(delivery)
+  if (delivery.choice === 'discard') return { kind: 'discarded' }
+  if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
+  if (botDeliveryWaits(delivery)) return { kind: 'choose' }
+  const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
+  // A rule that stops before merging leaves the merge to the user.
+  if (!steps.some((step) => step.kind === 'merge') && !steps.some((s) => s.state === 'running')) {
+    return { kind: 'waitsMerge', pr }
+  }
+  return { kind: 'delivering', pr }
+}
+
+/** Where a job came from, as the work record's source filter groups it. */
+export type BotRecordSource = 'chat' | 'channel' | 'routine' | 'webhook' | 'handoff'
+
+/** How a job went, as the work record's result filter groups it. */
+export type BotRecordResult = 'done' | 'needsYou' | 'notDone' | 'working'
+
+export function botRecordSource(request: BotRequest): BotRecordSource {
+  switch (request.source.kind) {
+    case 'channel':
+    case 'routine':
+    case 'webhook':
+    case 'handoff':
+      return request.source.kind
+    default:
+      return 'chat'
+  }
+}
+
+export function botRecordResult(request: BotRequest): BotRecordResult {
+  switch (request.status) {
+    case 'waiting_user':
+    case 'approval_timeout':
+      return 'needsYou'
+    case 'failed':
+    case 'expired':
+    case 'cancelled':
+      return 'notDone'
+    case 'delivered': {
+      const outcome = botDeliveryOutcome(request.delivery)?.kind
+      return outcome === 'choose' || outcome === 'waitsMerge' ? 'needsYou' : 'done'
+    }
+    default:
+      return 'working'
+  }
+}
+
+export interface BotRecordFilter {
+  query: string
+  source: BotRecordSource | 'all'
+  result: BotRecordResult | 'all'
+}
+
+export interface BotRecordDay {
+  day: number
+  requests: BotRequest[]
+  /** Minutes its jobs worked. */
+  minutes: number
+}
+
+/** How long a job worked, waits for the user or a computer left out where the host counted. */
+export function botWorkedMs(request: BotRequest): number {
+  if (request.workedMs !== undefined) return request.workedMs
+  if (request.startedAt === null) return 0
+  return Math.max(0, (request.endedAt ?? request.updatedAt) - request.startedAt)
+}
+
+/**
+ * The work record: every job the Bot took, archived ones too, each task once as its latest
+ * attempt, by the day it came in, newest first.
+ */
+export function botWorkRecord(
+  requests: readonly BotRequest[],
+  filter: BotRecordFilter,
+): BotRecordDay[] {
+  const { rows } = groupBotAttempts(requests)
+  const words = filter.query.trim().toLowerCase()
+  const byDay = new Map<number, BotRequest[]>()
+  for (const request of rows) {
+    if (filter.source !== 'all' && botRecordSource(request) !== filter.source) continue
+    if (filter.result !== 'all' && botRecordResult(request) !== filter.result) continue
+    if (words) {
+      const text = [
+        request.title,
+        request.projectName,
+        request.source.channelTitle,
+        request.source.senderLabel,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      if (!text.includes(words)) continue
+    }
+    const day = startOfDay(request.createdAt)
+    const list = byDay.get(day)
+    if (list) list.push(request)
+    else byDay.set(day, [request])
+  }
+  return [...byDay.entries()]
+    .sort(([a], [b]) => b - a)
+    .map(([day, list]) => ({
+      day,
+      requests: list.sort((a, b) => b.createdAt - a.createdAt),
+      minutes: Math.round(list.reduce((sum, request) => sum + botWorkedMs(request), 0) / 60_000),
+    }))
 }

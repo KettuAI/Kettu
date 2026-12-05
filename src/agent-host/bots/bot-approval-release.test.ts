@@ -168,7 +168,7 @@ describe('BotManager work waiting on the user', () => {
       isSessionRunning: () => false,
       isSessionInFront: () => false,
       markRead: vi.fn(),
-      upsertDispatchEntry: vi.fn(),
+      upsertReceiptJob: vi.fn(),
       addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
       updateHandoffEntry: vi.fn(),
       botRefOf: (sessionId: string) => refs.get(sessionId) ?? null,

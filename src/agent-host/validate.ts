@@ -76,6 +76,7 @@ import {
   type BotTargetAccessDecision,
   type BotWebhookInput,
 } from '@shared/bots'
+import { isBotDeliveryAction } from '@shared/bot-delivery'
 import {
   parseSessionBrowserTabs,
   type BrowserCallAnswer,
@@ -3953,6 +3954,11 @@ export function createValidators(platform: Platform): Validators {
     'bots.cancelRequest': (params) => ({
       requestId: string(fields(params), 'requestId', ID_CHARS),
     }),
+    'bots.deliveryAction': (params) => {
+      const o = fields(params)
+      if (!isBotDeliveryAction(o.action)) throw invalidParams('action is not a delivery action.')
+      return { requestId: string(o, 'requestId', ID_CHARS), action: o.action }
+    },
     'bots.moveRequest': (params) => {
       const o = fields(params)
       return {

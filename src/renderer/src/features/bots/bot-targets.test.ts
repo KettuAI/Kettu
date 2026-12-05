@@ -86,8 +86,13 @@ vi.mock('react-i18next', () => ({
       lookup(enBots as unknown as Record<string, unknown>, key, vars),
     i18n: { language: 'en' },
   }),
-  Trans: ({ values }: { values?: Record<string, unknown> }) =>
-    `${String(values?.agent ?? '')} ${String(values?.action ?? '')}`,
+  Trans: ({ i18nKey, values }: { i18nKey: string; values?: Record<string, unknown> }) =>
+    values && 'agent' in values
+      ? `${String(values.agent ?? '')} ${String(values.action ?? '')}`
+      : lookup(enBots as unknown as Record<string, unknown>, i18nKey, values).replace(
+          /<\/?b>/g,
+          '',
+        ),
 }))
 
 vi.mock('@renderer/lib/host', () => ({
@@ -286,7 +291,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     const pendingHtml = renderToStaticMarkup(
       createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: pendingUnassigned.id }),
     )
-    expect(pendingHtml).toContain(enBots.targetAccess.wantsComputer)
+    expect(pendingHtml).toContain(enBots.targetAccess.wantsHost)
     expect(pendingHtml).toContain('Linux Build Box')
     expect(pendingHtml).toContain('Need to inspect build failure on Linux Build Box')
     expect(pendingHtml).toContain(enBots.grants.wholeComputer)
@@ -309,8 +314,8 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     const preHtml = renderToStaticMarkup(
       createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: pendingPreselected.id }),
     )
-    expect(preHtml).toContain(enBots.targetAccess.wantsProject)
-    expect(preHtml).toContain('Linux Build Box › secret')
+    expect(preHtml).toContain(enBots.targetAccess.wantsRead)
+    expect(preHtml).toContain('secret · Linux Build Box')
     expect(preHtml).not.toContain(enBots.grants.wholeComputer)
 
     // Settled permanent / once / decline audit rows.
@@ -328,7 +333,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
       renderToStaticMarkup(
         createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: settledPermanent.id }),
       ),
-    ).toContain('Permanently authorized 1 project(s) on Linux Build Box')
+    ).toContain('Added to grants: api (Read only)')
 
     const settledOnce: BotTargetAccessThreadEntry = {
       ...pendingUnassigned,
@@ -344,7 +349,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
       renderToStaticMarkup(
         createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: settledOnce.id }),
       ),
-    ).toContain('Allowed once on Linux Build Box (all projects)')
+    ).toContain('Allowed just this once: Linux Build Box · the whole computer (Read only)')
 
     const settledDeclined: BotTargetAccessThreadEntry = {
       ...pendingUnassigned,
