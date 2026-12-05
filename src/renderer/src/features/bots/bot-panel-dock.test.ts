@@ -9,13 +9,25 @@ import { DEFAULT_BOT_LIMITS, type BotRequest, type BotView } from '@shared/bots'
 
 const NOW = new Date(2026, 11, 5, 14, 0, 0).getTime()
 
-const { botsStoreHolder, toastMock, retryMock, archiveMock, unarchiveMock } = vi.hoisted(() => {
+const {
+  botsStoreHolder,
+  toastMock,
+  retryMock,
+  cancelMock,
+  cleanupMock,
+  archiveMock,
+  unarchiveMock,
+} = vi.hoisted(() => {
   const retry = vi.fn<(id: string) => Promise<BotRequest>>()
+  const cancel = vi.fn<(id: string) => Promise<BotRequest>>()
+  const cleanup = vi.fn<(botId: string, ids: readonly string[]) => Promise<BotRequest[]>>()
   const archive = vi.fn<(botId: string, ids: readonly string[]) => Promise<BotRequest[]>>()
   const unarchive = vi.fn<(botId: string, ids: readonly string[]) => Promise<BotRequest[]>>()
   return {
     toastMock: vi.fn(),
     retryMock: retry,
+    cancelMock: cancel,
+    cleanupMock: cleanup,
     archiveMock: archive,
     unarchiveMock: unarchive,
     botsStoreHolder: {
@@ -29,7 +41,8 @@ const { botsStoreHolder, toastMock, retryMock, archiveMock, unarchiveMock } = vi
       syncedAt: {} as Record<string, number>,
       loadMemoryProposals: vi.fn(async () => {}),
       retryPending: retry,
-      cancelRequest: vi.fn(async (id: string) => botsStoreHolder.requestsById[id]!),
+      cancelRequest: cancel,
+      cleanupRequests: cleanup,
       moveToFront: vi.fn(async (id: string) => botsStoreHolder.requestsById[id]!),
       moveRequest: vi.fn(async (id: string) => botsStoreHolder.requestsById[id]!),
       archiveRequests: archive,
@@ -476,8 +489,29 @@ describe('BotPanel F2 bottom-docked not-done drawer', () => {
     botsStoreHolder.requestsById = {}
     toastMock.mockReset()
     retryMock.mockReset()
+    cancelMock.mockReset()
+    cleanupMock.mockReset()
     archiveMock.mockReset()
     unarchiveMock.mockReset()
+
+    cancelMock.mockImplementation(async (id) => {
+      const req = botsStoreHolder.requestsById[id]!
+      const next: BotRequest = { ...req, status: 'cancelled', endedAt: NOW }
+      botsStoreHolder.requestsById[id] = next
+      return next
+    })
+    cleanupMock.mockImplementation(async (_botId, ids) => {
+      const updated: BotRequest[] = []
+      for (const id of ids) {
+        const req = botsStoreHolder.requestsById[id]
+        if (req) {
+          const next: BotRequest = { ...req, archivedAt: NOW }
+          botsStoreHolder.requestsById[id] = next
+          updated.push(next)
+        }
+      }
+      return updated
+    })
 
     archiveMock.mockImplementation(async (_botId, ids) => {
       const updated: BotRequest[] = []
@@ -614,13 +648,13 @@ describe('BotPanel F2 bottom-docked not-done drawer', () => {
     await clickNode(retryBtn)
     expect(retryMock).toHaveBeenCalledWith('f1')
 
-    const dismissBtn = buttons.find((b) => b.textContent.includes('tasks.dismiss'))!
-    await clickNode(dismissBtn)
+    const cleanupBtn = buttons.find((b) => b.textContent.includes('tasks.cleanup'))!
+    await clickNode(cleanupBtn)
     renderPanel()
-    expect(archiveMock).toHaveBeenCalledWith('bot-dev', ['f1'])
-    // Returns to the list view and shows the inline undo bar.
+    expect(cleanupMock).toHaveBeenCalledWith('bot-dev', ['f1'])
+    // 无未交付工作树的终态任务直接清理并返回列表，给出已清理提示。
     expect(container.find((n) => hasClass(n, 'kbp-err'))).toBeNull()
-    expect(container.find((n) => hasClass(n, 'kbp-toast-bar'))).not.toBeNull()
+    expect(toastMock).toHaveBeenCalledWith('tasks.cleanedOne')
   })
 
   it('supports dismissing a done-today row via its hover X button', async () => {
@@ -633,5 +667,156 @@ describe('BotPanel F2 bottom-docked not-done drawer', () => {
     renderPanel()
     expect(archiveMock).toHaveBeenCalledWith('bot-dev', ['d1'])
     expect(container.find((n) => hasClass(n, 'kbp-toast-bar'))).not.toBeNull()
+  })
+
+  it('带未交付工作树的失败任务清理前在底栏原地展开确认条，支持取消与二次确认', async () => {
+    const failWt = makeRequest('f-wt', {
+      title: 'Fix webhook 502',
+      worktree: true,
+      branch: 'bot/fix-502',
+      error: 'APIError: 502 Bad Gateway',
+    })
+    botsStoreHolder.requestsById = { 'f-wt': failWt }
+    renderPanel()
+
+    const single = container.find((n) => hasClass(n, 'kbp-dock__single'))!
+    await clickNode(single)
+
+    // 顶栏应显示「打开会话」和「复制」，底栏显示「再试一次」和「清理任务」。
+    const topTools = container.find((n) => hasClass(n, 'kbp-subbar__tools'))!
+    expect(topTools.textContent).toContain('tasks.openSession')
+    expect(topTools.textContent).toContain('tasks.copyShort')
+
+    const cleanupBtn = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.cleanup'))!
+    await clickNode(cleanupBtn)
+
+    // 尚未直接调用清理 RPC，先展示原地确认条且提示分支名。
+    expect(cleanupMock).not.toHaveBeenCalled()
+    const confirmBar = container.find((n) => hasClass(n, 'kbp-td-confirm'))!
+    expect(confirmBar.textContent).toContain('tasks.cleanupConfirmWorktree')
+    expect(confirmBar.textContent).toContain('bot/fix-502')
+
+    // 点击取消收起确认条，恢复常规底栏。
+    const cancelConfirm = confirmBar
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.cancelAction'))!
+    await clickNode(cancelConfirm)
+    expect(container.find((n) => hasClass(n, 'kbp-td-confirm'))).toBeNull()
+    expect(cleanupMock).not.toHaveBeenCalled()
+
+    // 再次点击清理并确认，调用 cleanupRequests 并返回列表。
+    const cleanupAgain = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.cleanup'))!
+    await clickNode(cleanupAgain)
+    const confirmSubmit = container
+      .find((n) => hasClass(n, 'kbp-td-confirm'))!
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.confirmCleanup'))!
+    await clickNode(confirmSubmit)
+    renderPanel()
+
+    expect(cleanupMock).toHaveBeenCalledWith('bot-dev', ['f-wt'])
+    expect(container.find((n) => hasClass(n, 'kbp-td-shell'))).toBeNull()
+  })
+
+  it('无审批卡的中断待恢复任务显示续跑与停止清理入口，并支持确认清理', async () => {
+    const interrupted = makeRequest('w-cut', {
+      title: 'Migrate API schema',
+      status: 'waiting_user',
+      error: null,
+      endedAt: null,
+      worktree: true,
+      branch: 'bot/schema',
+    })
+    botsStoreHolder.requestsById = { 'w-cut': interrupted }
+    renderPanel()
+
+    // 列表行展示「中断待恢复」与悬停「继续」按钮。
+    const row = container.find((n) => hasClass(n, 'kbp-row'))!
+    expect(row.textContent).toContain('tasks.interrupted')
+    expect(row.textContent).toContain('tasks.resumeShort')
+
+    // 点进详情页：展示中断说明卡、底栏「继续执行」和「停止并清理」。
+    await clickNode(row)
+    const alertCard = container.find((n) => hasClass(n, 'kbp-err'))!
+    expect(alertCard.textContent).toContain('tasks.interruptedTitle')
+
+    const resumeBtn = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.resume'))!
+    retryMock.mockResolvedValueOnce({ ...interrupted, status: 'running' })
+    await clickNode(resumeBtn)
+    expect(retryMock).toHaveBeenCalledWith('w-cut')
+
+    const stopCleanupBtn = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.stopAndCleanup'))!
+    await clickNode(stopCleanupBtn)
+    const confirmBtn = container
+      .find((n) => hasClass(n, 'kbp-td-confirm'))!
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.confirmStopCleanup'))!
+    await clickNode(confirmBtn)
+    renderPanel()
+    expect(cleanupMock).toHaveBeenCalledWith('bot-dev', ['w-cut'])
+  })
+
+  it('原会话丢失的失败任务自动隐藏顶栏打开会话，并提供重新发起与清理任务', async () => {
+    const lost = makeRequest('f-lost', {
+      title: 'Audit deps',
+      status: 'failed',
+      sessionId: null,
+      error: 'Work session no longer exists.',
+    })
+    botsStoreHolder.requestsById = { 'f-lost': lost }
+    renderPanel()
+
+    const single = container.find((n) => hasClass(n, 'kbp-dock__single'))!
+    await clickNode(single)
+
+    // 原会话丢失时顶栏不出现「打开会话」和「复制」。
+    const topTools = container.find((n) => hasClass(n, 'kbp-subbar__tools'))!
+    expect(topTools.textContent).not.toContain('tasks.openSession')
+    expect(topTools.textContent).not.toContain('tasks.copyShort')
+
+    const alertCard = container.find((n) => hasClass(n, 'kbp-err'))!
+    expect(alertCard.textContent).toContain('tasks.sessionLostTitle')
+
+    const restartBtn = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.restart'))!
+    retryMock.mockResolvedValueOnce({ ...lost, status: 'queued' })
+    await clickNode(restartBtn)
+    expect(retryMock).toHaveBeenCalledWith('f-lost')
+  })
+
+  it('进行中任务详情提供仅停止与停止并清理，过期和已停止任务提供重试与清理', async () => {
+    const running = makeRequest('r-1', {
+      title: 'Run full CI',
+      status: 'running',
+      error: null,
+      endedAt: null,
+    })
+    botsStoreHolder.requestsById = { 'r-1': running }
+    renderPanel()
+
+    await clickNode(container.find((n) => hasClass(n, 'kbp-row'))!)
+    const stopOnlyBtn = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.stopOnly'))!
+    await clickNode(stopOnlyBtn)
+    expect(cancelMock).toHaveBeenCalledWith('r-1')
+
+    // 切换成已停止态后，底栏展示「再试一次」与「清理任务」。
+    renderPanel()
+    const retryBtn = container
+      .findAll((n) => n.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('tasks.retry'))!
+    retryMock.mockResolvedValueOnce({ ...running, status: 'queued' })
+    await clickNode(retryBtn)
+    expect(retryMock).toHaveBeenCalledWith('r-1')
   })
 })

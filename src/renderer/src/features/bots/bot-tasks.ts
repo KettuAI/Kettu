@@ -34,6 +34,46 @@ export function isReleasedRequest(request: BotRequest): boolean {
   )
 }
 
+/** 判断是否为跑一半中断后等待恢复的请求（处于 waiting_user 但并非在等审批卡片）。 */
+export function isInterruptedWaitingRequest(request: BotRequest): boolean {
+  return (
+    request.status === 'waiting_user' &&
+    !request.escalatedEntryId &&
+    !request.waitingTitle &&
+    request.waitingUserSince === undefined &&
+    request.askedAt === undefined
+  )
+}
+
+/** 判断任务是否持有尚未交付或尚未清理的临时工作树。 */
+export function hasUndeliveredWorktree(request: BotRequest): boolean {
+  if (!request.worktree || !request.sessionId) return false
+  if (!request.delivery) return true
+  return !botDeliveryMerged(request.delivery) && request.delivery.cleanedAt === undefined
+}
+
+/** 判断清理该任务前是否应展示底栏防误删确认条（存在未交付工作树、或任务尚未结束/审批超时）。 */
+export function needsCleanupConfirm(request: BotRequest): boolean {
+  if (request.status === 'delivered' && !botDeliveryWaits(request.delivery)) return false
+  return (
+    hasUndeliveredWorktree(request) ||
+    !BOT_TERMINAL_STATUSES.has(request.status) ||
+    request.status === 'approval_timeout' ||
+    (request.status === 'delivered' && botDeliveryWaits(request.delivery))
+  )
+}
+
+const SESSION_LOST_RE =
+  /work session no longer exists|work session closed before finishing|before its work session started|session not found/i
+
+/** 判断该任务是否为底层工作会话已丢失或建会话前中断导致的失效。 */
+export function isMissingSessionFailure(request: BotRequest): boolean {
+  if (request.status !== 'failed') return false
+  if (request.sessionId === null) return true
+  const err = (request.error ?? '').trim()
+  return SESSION_LOST_RE.test(err)
+}
+
 /** The groups of the Tasks view, each in the order it shows them. */
 export interface BotTaskLists {
   /** Waiting for the user's answer. */
@@ -85,7 +125,7 @@ export function canArchiveBotRequest(request: BotRequest): boolean {
 
 /** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */
 export type BotNotDoneCategory =
-  'usageLimit' | 'worktree' | 'auth' | 'api' | 'timeout' | 'expired' | 'failed'
+  'usageLimit' | 'worktree' | 'auth' | 'api' | 'timeout' | 'sessionLost' | 'expired' | 'failed'
 
 const USAGE_LIMIT_RE =
   /usage limit|rate limit|quota|too many requests|\b429\b|billing|credit balance|limit has been reached|hit your .*limit/i
@@ -108,6 +148,7 @@ export function botNotDoneCategory(request: BotRequest): BotNotDoneCategory {
     if (AUTH_RE.test(text)) return 'auth'
     if (API_RE.test(text)) return 'api'
     if (TIMEOUT_RE.test(text)) return 'timeout'
+    if (SESSION_LOST_RE.test(text)) return 'sessionLost'
   }
   return 'failed'
 }

@@ -253,6 +253,8 @@ interface BotsStore {
   archiveDone(botId: string): Promise<number>
   /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
   archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** 停止残余工作会话、清理未交付工作树并将任务彻底移出当前任务面板。 */
+  cleanupRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
   /** Restores previously dismissed requests back to the Tasks panel (e.g. via Undo). */
   unarchiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
   detachSession(sessionId: string): Promise<boolean>
@@ -914,6 +916,27 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     if (requestIds.length === 0) return []
     const home = botHost(botId)
     const res = await hostAt(home, 'bots.archiveRequests', { requestIds: [...requestIds] })
+    if (res.requests.length > 0) {
+      set((state) => {
+        const requestsById = { ...state.requestsById }
+        for (const req of res.requests) {
+          if (botHost(req.botId) !== home) continue
+          const seen = seenFrom(home, req)
+          requestsById[seen.id] = seen
+        }
+        return {
+          requestsById,
+          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
+        }
+      })
+    }
+    return res.requests
+  },
+
+  async cleanupRequests(botId, requestIds) {
+    if (requestIds.length === 0) return []
+    const home = botHost(botId)
+    const res = await hostAt(home, 'bots.cleanupRequests', { requestIds: [...requestIds] })
     if (res.requests.length > 0) {
       set((state) => {
         const requestsById = { ...state.requestsById }

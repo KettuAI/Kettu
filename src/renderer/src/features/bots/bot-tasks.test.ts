@@ -13,7 +13,11 @@ import {
   botWorkRecord,
   canArchiveBotRequest,
   expiryHoursLeft,
+  hasUndeliveredWorktree,
+  isInterruptedWaitingRequest,
+  isMissingSessionFailure,
   isReleasedRequest,
+  needsCleanupConfirm,
 } from './bot-tasks'
 
 const DAY_MS = 24 * 60 * 60_000
@@ -353,5 +357,102 @@ describe('not-done dock helpers', () => {
     ).toBe(false)
     expect(canArchiveBotRequest(req({ status: 'running' }))).toBe(false)
     expect(canArchiveBotRequest(req({ status: 'waiting_user' }))).toBe(false)
+  })
+
+  it('识别中断待恢复、原会话丢失、未交付工作树与清理二次确认条件', () => {
+    // 1. 中断待恢复：waiting_user 且无审批等待元数据
+    expect(isInterruptedWaitingRequest(req({ status: 'waiting_user' }))).toBe(true)
+    expect(
+      isInterruptedWaitingRequest(req({ status: 'waiting_user', waitingUserSince: NOW - 1_000 })),
+    ).toBe(false)
+    expect(isInterruptedWaitingRequest(req({ status: 'waiting_user', askedAt: NOW - 1_000 }))).toBe(
+      false,
+    )
+    expect(
+      isInterruptedWaitingRequest(req({ status: 'waiting_user', waitingTitle: 'Approve bash' })),
+    ).toBe(false)
+    expect(isInterruptedWaitingRequest(req({ status: 'running' }))).toBe(false)
+
+    // 2. 原会话丢失识别与分类
+    const lostByError = req({
+      status: 'failed',
+      error: 'Work session no longer exists.',
+      sessionId: null,
+    })
+    const lostByRemoteNotFound = req({
+      status: 'failed',
+      error: 'Session not found.',
+      sessionId: null,
+    })
+    const lostByNullSession = req({
+      status: 'failed',
+      error: 'Unexpected drop',
+      sessionId: null,
+      startedAt: NOW - 10_000,
+    })
+    const normalFailed = req({
+      status: 'failed',
+      error: 'BadRequestError: upstream 502',
+      sessionId: 'work-ok',
+    })
+    expect(isMissingSessionFailure(lostByError)).toBe(true)
+    expect(isMissingSessionFailure(lostByRemoteNotFound)).toBe(true)
+    expect(isMissingSessionFailure(lostByNullSession)).toBe(true)
+    expect(isMissingSessionFailure(normalFailed)).toBe(false)
+    expect(botNotDoneCategory(lostByError)).toBe('sessionLost')
+    expect(botNotDoneCategory(lostByRemoteNotFound)).toBe('sessionLost')
+
+    // 3. 未交付工作树检测
+    expect(hasUndeliveredWorktree(req({ status: 'failed', worktree: false }))).toBe(false)
+    expect(
+      hasUndeliveredWorktree(req({ status: 'failed', worktree: true, branch: 'bot/fix-502' })),
+    ).toBe(true)
+    expect(
+      hasUndeliveredWorktree(
+        req({
+          status: 'failed',
+          worktree: true,
+          delivery: delivery({ cleanedAt: NOW }),
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      hasUndeliveredWorktree(
+        req({
+          status: 'delivered',
+          worktree: true,
+          delivery: delivery({
+            steps: [
+              { kind: 'pr', state: 'done', pr: 12 },
+              { kind: 'merge', state: 'done' },
+            ],
+          }),
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      hasUndeliveredWorktree(
+        req({
+          status: 'delivered',
+          worktree: true,
+          delivery: delivery({ rule: null }),
+        }),
+      ),
+    ).toBe(true)
+
+    // 4. 是否需要原地确认条
+    expect(needsCleanupConfirm(req({ status: 'failed', worktree: false }))).toBe(false)
+    expect(needsCleanupConfirm(req({ status: 'expired', worktree: false }))).toBe(false)
+    expect(needsCleanupConfirm(req({ status: 'cancelled', worktree: false }))).toBe(false)
+    expect(
+      needsCleanupConfirm(req({ status: 'failed', worktree: true, branch: 'bot/fix-502' })),
+    ).toBe(true)
+    expect(needsCleanupConfirm(req({ status: 'running', worktree: false }))).toBe(true)
+    expect(needsCleanupConfirm(req({ status: 'waiting_user', worktree: false }))).toBe(true)
+    expect(needsCleanupConfirm(req({ status: 'approval_timeout', worktree: false }))).toBe(true)
+    expect(
+      needsCleanupConfirm(req({ status: 'delivered', delivery: delivery({ rule: null }) })),
+    ).toBe(true)
+    expect(needsCleanupConfirm(req({ status: 'delivered', worktree: false }))).toBe(false)
   })
 })
