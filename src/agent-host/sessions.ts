@@ -2601,7 +2601,8 @@ export class SessionManager {
   // Summaries and patches.
 
   private persistedUnread(record: SessionRecord): boolean {
-    if (record.origin === 'subagent') return false
+    // 子代理与 Bot 内部工作会话不由用户直接标记已读，其未读提醒由所属会话或 Bot 统一汇总。
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return false
     return record.lastViewedAt !== null && record.updatedAt > record.lastViewedAt
   }
 
@@ -2617,7 +2618,11 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
       attention = 'error'
-    else if (record.origin !== 'subagent' && (live ? live.unread : this.persistedUnread(record)))
+    else if (
+      record.origin !== 'subagent' &&
+      record.origin !== 'bot_work' &&
+      (live ? live.unread : this.persistedUnread(record))
+    )
       attention = 'unread'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
@@ -18371,7 +18376,8 @@ export class SessionManager {
       live.record.branch = git.currentBranch(workDir(live.record)) ?? live.record.branch
     }
     if (this.inFront(live.id)) live.record.lastViewedAt = now
-    else if (live.record.origin !== 'subagent') live.unread = true
+    else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work')
+      live.unread = true
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
       delete live.record.branchLeafId
     }
@@ -24922,7 +24928,7 @@ export class SessionManager {
   markUnread(sessionId: string, unread: boolean): void {
     const record = this.recordOf(sessionId)
     if (!unread) return this.markViewed(sessionId, record)
-    if (record.origin === 'subagent') return
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.live.get(sessionId)

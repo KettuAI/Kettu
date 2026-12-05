@@ -1462,6 +1462,14 @@
   border-radius: 99px;
   background: var(--attention-dot);
 }
+/* 非当前对话存在未读回复时的蓝色提示点，切换至该对话后立即熄灭。 */
+.kbw-chat__unread {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 99px;
+  background: var(--accent);
+}
 .kbw-chats__add {
   display: grid;
   flex: none;

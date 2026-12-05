@@ -161,6 +161,12 @@
   --bot-avatar-cyan-fg: #146375;
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
+  /* 侧边栏 Bot 卡片轻边界与标签令牌（方案 A）。 */
+  --bot-card-bg: rgb(255 255 255 / 72%);
+  --bot-card-active: #ffffff;
+  --bot-card-border: rgb(0 0 0 / 6.5%);
+  --bot-card-active-border: rgb(0 0 0 / 11%);
+  --bot-pill-bg: rgb(0 0 0 / 4.5%);
   /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
      facets mix with (features/bots/bot-figure.css). The same in every theme. */
   --bot-avatar-fox-paper: #fa5615;
@@ -1000,6 +1006,11 @@
     --bot-avatar-cyan-fg: #72cfe0;
     --bot-avatar-plum-bg: #2c2136;
     --bot-avatar-plum-fg: #cca2f0;
+    --bot-card-bg: rgb(255 255 255 / 3%);
+    --bot-card-active: rgb(255 255 255 / 7.5%);
+    --bot-card-border: rgb(255 255 255 / 7%);
+    --bot-card-active-border: rgb(255 255 255 / 13%);
+    --bot-pill-bg: rgb(255 255 255 / 6.5%);
     --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
     --info: #aeb6c1;
     --warning: #d9b463;
@@ -1534,6 +1545,11 @@
   --bot-avatar-cyan-fg: #72cfe0;
   --bot-avatar-plum-bg: #2c2136;
   --bot-avatar-plum-fg: #cca2f0;
+  --bot-card-bg: rgb(255 255 255 / 3%);
+  --bot-card-active: rgb(255 255 255 / 7.5%);
+  --bot-card-border: rgb(255 255 255 / 7%);
+  --bot-card-active-border: rgb(255 255 255 / 13%);
+  --bot-pill-bg: rgb(255 255 255 / 6.5%);
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   --info: #aeb6c1;
   --warning: #d9b463;

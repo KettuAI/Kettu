@@ -968,94 +968,377 @@ li[data-row-exit='dust'] > * {
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
-/* The collapsed rail shows a title as a short line only. */
-.ui-as-app[data-collapsed] .kettu-add-project {
+/* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
+.ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-bot-density-btn,
+.ui-as-app[data-collapsed] .kettu-bot-row__expand,
+.ui-as-app[data-collapsed] .kettu-bot-subchats {
   display: none;
 }
-/* The room between a host's Bots and its projects. */
+/* Bots 分区标题栏右侧的 S/M/L 密度缩放切换胶囊。 */
+.kettu-bot-density-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  margin-right: 2px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-density-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+/* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {
-  height: 6px;
+  height: 8px;
 }
-/* A Bot's row: a 28 px avatar beside its name and a line of what it does now. */
+/* 方案 A Bot 列表容器：启用容器查询，随侧边栏宽窄平滑自适应缩放。 */
+.kettu-bot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  container-type: inline-size;
+  container-name: bot-list;
+  --bot-pad-y: 8px;
+  --bot-name-size: 13.5px;
+  --bot-msg-size: 12px;
+  --bot-msg-lines: 1;
+}
+.kettu-bot-list[data-density='compact'] {
+  gap: 2px;
+  --bot-pad-y: 6px;
+  --bot-name-size: 13px;
+  --bot-msg-size: 12px;
+  --bot-msg-lines: 1;
+}
+.kettu-bot-list[data-density='detailed'] {
+  gap: 5px;
+  --bot-pad-y: 10px;
+  --bot-name-size: 14px;
+  --bot-msg-size: 12.5px;
+  --bot-msg-lines: 2;
+}
+.kettu-bot-card-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-bot-row {
+  position: relative;
+}
+/* Bot 舒适轻边界卡片主体：覆写普通侧栏行定高，按内容与密度自然延展。 */
 .ui-as.ui-as .ui-as-side__item.kettu-bot-row__item {
-  height: 46px;
-  padding-block: 0;
+  height: auto;
+  min-height: 44px;
+  align-items: flex-start;
   gap: 10px;
+  padding: var(--bot-pad-y) 9px;
+  border: 1px solid var(--bot-card-border);
+  border-radius: 10px;
+  background: var(--bot-card-bg);
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease,
+    padding var(--duration-fast) ease;
 }
+.kettu-bot-list[data-density='compact'] .ui-as-side__item.kettu-bot-row__item {
+  align-items: center;
+  border-radius: 8px;
+}
+/* 悬停/聚焦/打开菜单时不改变 padding-right，防止卡片内名字与摘要左右抖动。 */
+.ui-as-chat-folder-row.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+  > .ui-as-chat-folder.kettu-bot-row__item {
+  padding-right: 9px;
+  border-color: var(--bot-card-active-border);
+  background: var(--bot-card-active);
+  color: var(--ink);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[aria-current='page'] {
+  border-color: var(--bot-card-active-border);
+  background: var(--bot-card-active);
+  box-shadow: var(--shell-card-shadow);
+  color: var(--ink);
+}
+/* 悬停工具叠层固定在卡片右上角，压过时间与状态标而不挤动文字。 */
 .kettu-bot-row > .ui-as-chat-row__tools {
+  top: 5px;
+  right: 6px;
+  translate: none;
+}
+.kettu-bot-list[data-density='compact'] .kettu-bot-row > .ui-as-chat-row__tools {
   top: 50%;
   translate: 0 -50%;
+}
+.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
+  opacity: 0;
+}
+.kettu-bot-row__avatar-wrap {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+}
+.kettu-bot-list[data-density='compact'] .kettu-bot-row__avatar-wrap {
+  margin-top: 0;
+}
+.kettu-bot-card__avatar {
+  transition:
+    width var(--duration-fast) ease,
+    height var(--duration-fast) ease;
 }
 .kettu-bot-row__text {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
+  min-width: 0;
+}
+/* 顶行：名字、私密锁、右侧相对时间与状态指示。 */
+.kettu-bot-row__head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
 }
 .kettu-bot-row__name {
   flex: 0 1 auto;
-}
-/* The name and, for a private Bot, the lock after it. */
-.kettu-bot-row__head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+  font-size: var(--bot-name-size);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.008em;
+  color: var(--ink);
 }
 .kettu-bot-row__lock {
   display: inline-flex;
   flex: none;
-  color: var(--text-tertiary);
+  color: var(--faint);
 }
-.kettu-bot-row__sub {
-  display: flex;
+.kettu-bot-row__top-end {
+  display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  color: var(--text-tertiary);
+  margin-left: auto;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-row__top-end > .kettu-row-end[data-empty] {
+  display: none;
+}
+.kettu-bot-row__time {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.kettu-bot-row__part {
-  flex: none;
+/* 第二行：高可读消息预览、职责摘要或运行任务，按密度支持 1~2 行截断。 */
+.kettu-bot-row__sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--bot-msg-lines);
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: var(--bot-msg-size);
+  line-height: 1.42;
+  color: var(--muted);
+  word-break: break-word;
 }
-.kettu-bot-row__part--title {
-  flex: 0 1 auto;
+.kettu-bot-row__sub[data-unread] {
+  font-weight: 500;
+  color: var(--shell-row);
 }
-.kettu-bot-row__part[data-tone='attention'] {
+.kettu-bot-row__tag {
+  margin-right: 4px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.kettu-bot-row__tag[data-tone='strong'] {
+  color: var(--ink);
+}
+.kettu-bot-row__tag[data-tone='attention'] {
   color: var(--attention);
 }
-.kettu-bot-row__part[data-tone='danger'] {
+.kettu-bot-row__tag[data-tone='danger'] {
   color: var(--danger);
 }
-/* Shrinks with the title, in proportion, so a long computer name never leaves one letter of it. */
-.kettu-bot-row__marked {
+.kettu-bot-row__summary {
+  min-width: 0;
+}
+.kettu-bot-row__host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  color: var(--faint);
+  vertical-align: -1px;
+}
+/* 第三行：Agent 图标 + 短模型名 + 渠道图标 + 宽栏授权范围标。 */
+.kettu-bot-row__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+.kettu-bot-row[data-expandable] .kettu-bot-row__meta {
+  padding-right: 66px;
+}
+.kettu-bot-row__agent {
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
-.kettu-bot-row__marked-text {
+.kettu-bot-row__model {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.kettu-bot-row__mark {
+.kettu-bot-row__channels {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-bot-row__ch {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.85;
+}
+.kettu-bot-row__scope {
+  display: none;
+  flex: none;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bot-pill-bg);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* 卡片右下角的多对话展开胶囊（与卡片按钮同级，消除嵌套 button）。 */
+.kettu-bot-row__expand {
+  position: absolute;
+  right: 8px;
+  bottom: calc(var(--bot-pad-y) - 1px);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 4px 0 6px;
+  border-radius: 5px;
+  background: var(--bot-pill-bg);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-row__expand:hover {
+  background: var(--select);
+  color: var(--ink);
+}
+.kettu-bot-row__expand svg {
+  transition: transform var(--duration-fast) ease;
+}
+.kettu-bot-row__expand[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+/* 按需展开的子对话快捷列表。 */
+.kettu-bot-subchats {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 3px 0 2px 18px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line-strong);
+}
+.kettu-bot-subchat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-subchat:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-bot-subchat[aria-current='page'] {
+  background: var(--select);
+  font-weight: 500;
+  color: var(--ink);
+}
+.kettu-bot-subchat--more {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.kettu-bot-subchat__icon {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 12px;
-  height: 12px;
+  color: var(--faint);
 }
-.kettu-bot-row__sep {
+.kettu-bot-subchat[aria-current='page'] .kettu-bot-subchat__icon {
+  color: var(--ink);
+}
+.kettu-bot-subchat__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-bot-subchat__end {
+  display: inline-flex;
   flex: none;
-  opacity: 0.7;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 14px;
+}
+.kettu-bot-subchat__time {
+  font-size: 11px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-bot-subchat__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+}
+.kettu-bot-subchat__dot--unread {
+  background: var(--accent);
+}
+.kettu-bot-subchat__dot--attention {
+  width: 7px;
+  height: 7px;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px var(--attention-halo);
 }
 .kettu-bot-row__avatar--dim {
   opacity: 0.55;
@@ -1063,6 +1346,47 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-bot-row[data-away] :is(.kettu-bot-row__name, .kettu-bot-row__sub) {
   color: var(--faint);
+}
+/* 窄侧边栏自适应（< 228px）：头像轻微收敛并隐藏次要渠道微标，保持名字与摘要完整可读。 */
+@container bot-list (max-width: 228px) {
+  .kettu-bot-list[data-density='compact'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 28px;
+  }
+  .kettu-bot-list[data-density='comfortable'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 34px;
+  }
+  .kettu-bot-list[data-density='detailed'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 38px;
+  }
+  .kettu-bot-row__channels {
+    display: none;
+  }
+}
+/* 宽侧边栏自适应（>= 300px）：头像舒展放大，渐进展示授权范围标签。 */
+@container bot-list (min-width: 300px) {
+  .kettu-bot-list[data-density='comfortable'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 42px;
+  }
+  .kettu-bot-list[data-density='detailed'] .kettu-bot-card__avatar {
+    --bot-avatar-size: 48px;
+  }
+  .kettu-bot-row__scope {
+    display: inline-flex;
+  }
+}
+/* 折叠侧边栏窄轨模式：收敛为纯头像方格，隐藏卡片文字与边框。 */
+.ui-as-app[data-collapsed] .ui-as-side__item.kettu-bot-row__item {
+  min-height: 36px;
+  padding: 4px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.ui-as-app[data-collapsed] .kettu-bot-row__text {
+  display: none;
+}
+.ui-as-app[data-collapsed] .kettu-bot-card__avatar {
+  --bot-avatar-size: 28px;
 }
 /* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
    at least 260 px. */

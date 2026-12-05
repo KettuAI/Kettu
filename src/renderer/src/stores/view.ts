@@ -300,6 +300,14 @@ export function readNewSessionBoardMode(value: unknown): NewSessionBoardMode {
   return value === 'wide' || value === 'last' ? value : 'off'
 }
 
+/** Bot 侧边栏卡片的缩放密度档位：紧凑 S(30px)、舒适 M(38px)、详览 L(44px)。 */
+export type BotSidebarDensity = 'compact' | 'comfortable' | 'detailed'
+
+/** 校验并读取持久化的 Bot 侧边栏密度，无效值默认回退到舒适档。 */
+export function readBotSidebarDensity(value: unknown): BotSidebarDensity {
+  return value === 'compact' || value === 'detailed' ? value : 'comfortable'
+}
+
 /** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
 export type SidePanelFallback = SidePane | { docKey: string } | null
 
@@ -360,6 +368,10 @@ interface ViewStore {
    * this device, like the hosts' order.
    */
   botOrder: Record<string, string[]>
+  /** 侧边栏 Bot 卡片缩放密度（紧凑 / 舒适 / 详览），按本设备持久化。 */
+  botDensity: BotSidebarDensity
+  /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
+  expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
   expandedParents: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
@@ -435,6 +447,8 @@ interface Persisted {
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
+  botDensity?: BotSidebarDensity
+  expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   showFinishedSubagents?: boolean
   /** Per panel; the per-project `sidePane` of earlier versions is not read. */
@@ -492,6 +506,8 @@ export const useViewStore = create<ViewStore>()(() => ({
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],
   botOrder: savedBotOrder(saved.botOrder),
+  botDensity: readBotSidebarDensity(saved.botDensity),
+  expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
   allRowsShown: {},
   showFinishedSubagents: saved.showFinishedSubagents === true,
@@ -740,6 +756,15 @@ function savedBotOrder(value: unknown): Record<string, string[]> {
   )
 }
 
+function savedBooleanMap(value: unknown): Record<string, boolean> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const next: Record<string, boolean> = {}
+  for (const [key, flag] of Object.entries(value)) {
+    if (flag === true) next[key] = true
+  }
+  return next
+}
+
 function readFlagMap(value: unknown): Record<string, true> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const next: Record<string, true> = {}
@@ -766,6 +791,8 @@ useViewStore.subscribe((state) => {
       hostFilter: state.hostFilter,
       hostOrder: state.hostOrder,
       botOrder: state.botOrder,
+      botDensity: state.botDensity,
+      expandedBots: state.expandedBots,
       expandedParents: state.expandedParents,
       showFinishedSubagents: state.showFinishedSubagents,
       sidePanes: remembered(state.sidePane),
@@ -1661,6 +1688,30 @@ export function openRoutine(
     }))
   if (replace) inPlace(open)
   else open()
+}
+
+/** 设置侧边栏 Bot 列表的缩放密度档位。 */
+export function setBotDensity(botDensity: BotSidebarDensity): void {
+  useViewStore.setState({ botDensity })
+}
+
+/** 依次循环切换侧边栏 Bot 缩放密度：紧凑 S -> 舒适 M -> 详览 L。 */
+export function cycleBotDensity(): void {
+  const order: readonly BotSidebarDensity[] = ['compact', 'comfortable', 'detailed']
+  useViewStore.setState((s) => {
+    const next = order[(order.indexOf(s.botDensity) + 1) % order.length]!
+    return { botDensity: next }
+  })
+}
+
+/** 切换侧边栏某个 Bot 卡片下的多对话子列表展开/收起状态。 */
+export function toggleBotExpanded(botId: string): void {
+  useViewStore.setState((s) => {
+    const expandedBots = { ...s.expandedBots }
+    if (expandedBots[botId]) delete expandedBots[botId]
+    else expandedBots[botId] = true
+    return { expandedBots }
+  })
 }
 
 /** Opens the workbench view for a specific Bot. */

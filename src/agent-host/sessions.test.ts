@@ -6102,6 +6102,60 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(workSummary.projectPath).toBe(workRepo)
   })
 
+  it('never marks bot_work sessions as unread across reload or markUnread while keeping bot_main unread tracking', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-unread', 'workspace')
+    const workRepo = path.join(dir, 'repo-unread')
+    await mkdir(botWorkspace, { recursive: true })
+    await mkdir(workRepo, { recursive: true })
+
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        seedRecord({
+          id: 'bot-main-unread',
+          origin: 'bot_main',
+          projectPath: botWorkspace,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+        }),
+        seedRecord({
+          id: 'bot-work-done',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+          bot: {
+            botId: 'bot-unread',
+            role: 'work',
+            requestId: 'req-unread',
+            homeHostId: null,
+            botName: 'Dev',
+            botHandle: 'dev',
+          },
+        }),
+      ],
+    })
+    await file.flush()
+
+    const { sessions } = manager({}, { scratch })
+    await sessions.load()
+
+    // bot_work 持久化记录即使 updatedAt > lastViewedAt 也不应产生独立 unread 注意力态。
+    expect(sessions.summary('bot-work-done').attention).toBe('none')
+    sessions.markUnread('bot-work-done', true)
+    expect(sessions.summary('bot-work-done').attention).toBe('none')
+
+    // bot_main 照常支持未读追踪与标记已读。
+    expect(sessions.summary('bot-main-unread').attention).toBe('unread')
+    sessions.markUnread('bot-main-unread', false)
+    expect(sessions.summary('bot-main-unread').attention).toBe('none')
+  })
+
   it('unarchiving an archived bot_main detaches it to a scratch user session and never calls projects.add on Bot workspace', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
