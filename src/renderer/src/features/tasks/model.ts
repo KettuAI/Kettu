@@ -1,6 +1,7 @@
 // What a task's row, card and page say about it, from its summary and its full view.
 
 import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -166,9 +167,10 @@ export function modelTextOf(
   const model = pick.model
     ? (option?.choices?.find((c) => c.value === pick.model)?.name ?? pick.model)
     : null
-  const level =
-    (pick.model ? entry?.levels[pick.model] : undefined) ??
-    entry?.config.find((o) => o.category === 'thought_level')
+  const level = modelHasNoLevels(entry?.noLevels, pick.model)
+    ? undefined
+    : ((pick.model ? entry?.levels[pick.model] : undefined) ??
+      entry?.config.find((o) => o.category === 'thought_level'))
   const effort = pick.effort
     ? (level?.choices?.find((c) => c.value === pick.effort)?.name ?? pick.effort)
     : null

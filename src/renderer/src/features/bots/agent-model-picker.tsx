@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { ModelPicker, Swap, type PickerModel } from '@renderer/components/affect/model-picker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -55,9 +56,12 @@ const isLevel = (o: ConfigOption): o is SelectOption =>
 
 /** The levels an agent offers on `model`, else on whatever model it starts on. */
 function levelsOn(
-  options: { config?: ConfigOption[]; levels?: Record<string, ConfigOption> } | undefined,
+  options:
+    | { config?: ConfigOption[]; levels?: Record<string, ConfigOption>; noLevels?: string[] }
+    | undefined,
   model: string | undefined,
 ): SelectOption | undefined {
+  if (modelHasNoLevels(options?.noLevels, model)) return undefined
   const own = model ? options?.levels?.[model] : undefined
   return own && isLevel(own) ? own : options?.config?.find(isLevel)
 }

@@ -446,3 +446,57 @@ describe('resolveModelChoiceValue and resolveStartOption', () => {
     ])
   })
 })
+
+describe('记录与恢复无思考等级的模型（noLevels）', () => {
+  const agyModel = (value: string): ConfigOption => ({
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value,
+    choices: [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+    ],
+  })
+  const agyLevel: ConfigOption = {
+    id: 'thought_level',
+    name: 'Thinking Level',
+    category: 'thought_level',
+    type: 'select',
+    value: 'high',
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+    ],
+  }
+
+  it('在模型切到不返回 thought_level 的目标时记录 noLevels，并在重新出现时自动清除', async () => {
+    const { options, saved } = store()
+    options.started('antigravity', [agyModel('gemini-4-neon'), agyLevel], '/repo')
+    expect(options.get('antigravity')?.levels['gemini-4-neon']).toEqual(agyLevel)
+    expect(options.get('antigravity')?.noLevels).toBeUndefined()
+
+    // 切到 Orchestrator (Neon) 后上游不再返回 thought_level，应记录到 noLevels 并触发保存。
+    const beforeWrites = saved.length
+    const orchestrator = agyModel('gemini-pro-orchestrator-neon')
+    options.chose('antigravity', orchestrator, 'gemini-pro-orchestrator-neon', [orchestrator])
+    expect(options.get('antigravity')?.noLevels).toEqual(['gemini-pro-orchestrator-neon'])
+    expect(saved.length).toBeGreaterThan(beforeWrites)
+
+    // 经文件持久化与重新解析后仍保留 noLevels，且剔除与 levels 冲突的项。
+    const parsed = parseAgentOptionsFile(
+      structuredClone(saved.at(-1)) as unknown as Record<string, unknown>,
+    )
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.agents.antigravity?.noLevels).toEqual(['gemini-pro-orchestrator-neon'])
+    }
+
+    // 若上游后续为该模型恢复了 thought_level，应自动迁入 levels 并从 noLevels 移除。
+    options.seen('antigravity', [orchestrator, agyLevel])
+    expect(options.get('antigravity')?.levels['gemini-pro-orchestrator-neon']).toEqual(agyLevel)
+    expect(options.get('antigravity')?.noLevels).toBeUndefined()
+  })
+})

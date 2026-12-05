@@ -14,6 +14,7 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import type { AgentOptions } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { agentName } from '@renderer/stores/agents'
@@ -25,6 +26,7 @@ function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined 
 }
 
 function levelOption(entry: AgentOptions | undefined, model: string | null) {
+  if (modelHasNoLevels(entry?.noLevels, model)) return undefined
   return (
     (model === null ? undefined : entry?.levels[model]) ??
     entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')

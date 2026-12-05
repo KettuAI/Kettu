@@ -1221,6 +1221,9 @@ export function Composer({
             <AgentMenu
               agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
               values={pending ? pending.values : valuesOf(session.config)}
+              liveConfig={
+                !pending && !mustSwitch && session.config.length > 0 ? session.config : undefined
+              }
               onValues={(optionId, value) => void set(optionId, value)}
               onChoose={chooseAgent}
               hostId={hostId}
