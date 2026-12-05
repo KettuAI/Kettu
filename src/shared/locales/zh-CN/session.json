@@ -248,6 +248,8 @@
       "rejectOnce": "已拒绝",
       "rejectAlways": "已始终拒绝",
       "allowedByRoutine": "由定时任务允许",
+      "allowedWithinBot": "在 {{name}} 的级别内允许",
+      "allowedWithinBotUnnamed": "在 Bot 的级别内允许",
       "cancelled": "已取消",
       "withdrawn": "已不再需要",
       "onDevice": "{{answer}} · {{device}}",

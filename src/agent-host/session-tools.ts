@@ -20,6 +20,7 @@ import {
   BOT_GRANT_LEVELS,
   botProjectBasename,
   normalizeBotProjectPath,
+  resolveOfflineBotProject,
   type BotAvatar,
   type BotGrantLevel,
   type BotHostTarget,
@@ -2910,27 +2911,25 @@ export class SessionTools {
     }
     let projectPath: string
     let matchedExtraFolder: string | null = null
-    if (
-      typeof params.projectParam === 'string' &&
-      params.projectParam.trim() !== '' &&
-      this.deps.botTargets
-    ) {
-      const cleanParam = params.projectParam.trim()
+    let hostEntry: BotHostTarget | undefined
+    const cleanParam = typeof params.projectParam === 'string' ? params.projectParam.trim() : ''
+    if (cleanParam !== '' && this.deps.botTargets) {
       const botTargets = await this.deps.botTargets(botId, caller.sessionId)
-      const hostEntry = botTargets.find((h) => h.hostId === targetHost.hostId)
-      if (hostEntry?.extraFolders && hostEntry.extraFolders.length > 0) {
-        const wantKey = normalizeBotProjectPath(cleanParam, hostEntry.platform)
+      const entry = botTargets.find((h) => h.hostId === targetHost.hostId)
+      hostEntry = entry
+      if (entry?.extraFolders && entry.extraFolders.length > 0) {
+        const wantKey = normalizeBotProjectPath(cleanParam, entry.platform)
         const lower = cleanParam.toLowerCase()
-        const exactExtra = hostEntry.extraFolders.find(
-          (f) => normalizeBotProjectPath(f.path, hostEntry.platform) === wantKey,
+        const exactExtra = entry.extraFolders.find(
+          (f) => normalizeBotProjectPath(f.path, entry.platform) === wantKey,
         )
         const byNameExtra =
           exactExtra ??
-          hostEntry.extraFolders.find((f) => {
-            const label = f.name ?? botProjectBasename(f.path, hostEntry.platform)
+          entry.extraFolders.find((f) => {
+            const label = f.name ?? botProjectBasename(f.path, entry.platform)
             return (
               label.toLowerCase() === lower ||
-              botProjectBasename(f.path, hostEntry.platform).toLowerCase() === lower
+              botProjectBasename(f.path, entry.platform).toLowerCase() === lower
             )
           })
         if (byNameExtra) matchedExtraFolder = byNameExtra.path
@@ -2938,6 +2937,18 @@ export class SessionTools {
     }
     if (matchedExtraFolder !== null) {
       projectPath = matchedExtraFolder
+    } else if (targetHost.hostId !== null && !targetHost.online && cleanParam !== '') {
+      // An offline computer lists no projects, so a name resolves against what the Bot knows there.
+      const known = resolveOfflineBotProject(
+        cleanParam,
+        hostEntry ?? {
+          name: targetHost.name,
+          platform: targetHost.platform,
+          projects: targetHost.projects,
+        },
+      )
+      if (!known.ok) throw new SessionToolError('not_found', known.reason)
+      projectPath = known.path
     } else if (this.deps.dispatcher) {
       try {
         const resolved = this.deps.dispatcher.resolveProject(targetHost, params.projectParam, null)
@@ -2978,7 +2989,7 @@ export class SessionTools {
     const nowIso = iso(this.now())
     const message =
       outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved locally as pending request ${outcome.requestId}; the user will be prompted once it returns online.`
+        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.projectName} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
         : outcome.status === 'queued' && outcome.waitsFor
           ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
           : outcome.status === 'queued'

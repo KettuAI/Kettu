@@ -95,6 +95,7 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+import { revealBotRequest } from './reveal-request'
 
 type T = TFunction<'bots'>
 
@@ -514,7 +515,9 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
       const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (chat) showChat(bot.id, chat.id)
+      if (!chat || !sessionId) return
+      void revealBotRequest(sessionId, request)
+      showChat(bot.id, chat.id)
     },
     copy: setCopy,
   }

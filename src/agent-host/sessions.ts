@@ -20775,13 +20775,18 @@ export class SessionManager {
     if (scopeActive) {
       const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
+        // A Bot's sessions, and its turn in one of the user's own, run within the Bot's level.
+        const by =
+          live.record.origin === 'bot_work' || live.record.origin === 'bot_main' || live.botTurn
+            ? 'bot'
+            : 'routine'
         this.emit(live, [
           {
             op: 'entry.update',
             id: request.toolEntryId,
             changes: {
               permission: null,
-              permissionResult: { optionId, kind: 'allow_once', by: 'routine' },
+              permissionResult: { optionId, kind: 'allow_once', by },
             },
           },
         ])

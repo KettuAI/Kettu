@@ -195,6 +195,11 @@ describe('bot_main 会话工作域权限边界', () => {
       new AbortController().signal,
     )
     expect(insideAbs).toEqual({ optionId: 'allow-once' })
+    // Answered within the Bot's level, never as a Routine's.
+    const answered = (await sessions.snapshot(sessionId)).entries.find(
+      (entry) => entry.id === 'tool-inside-abs',
+    )
+    expect(answered).toMatchObject({ permissionResult: { kind: 'allow_once', by: 'bot' } })
 
     const insideRel = await target.requestPermission(
       makeToolPermissionRequest('tool-inside-rel', 'edit', ['reports/weekly.md']),

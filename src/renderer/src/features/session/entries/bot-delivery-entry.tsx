@@ -25,6 +25,7 @@ import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bo
 import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortDuration } from '@renderer/lib/format'
@@ -32,7 +33,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSession, toggleSidePane } from '@renderer/stores/view'
+import { openSession } from '@renderer/stores/view'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -73,7 +74,8 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const openWork = (pane?: 'git'): void => {
     if (!entry.sessionId) return
     openSession(entry.sessionId, projectPath)
-    if (pane) toggleSidePane(entry.sessionId, pane, true)
+    // A delivered change is committed, so it shows on Commits rather than Changes.
+    if (pane) openGitPane(projectPath, { tab: 'commits', panel: entry.sessionId })
   }
 
   return (
