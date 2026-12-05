@@ -2082,6 +2082,16 @@ export interface HostContract {
   // From the computer a Bot moves away from: takes the Bot in here.
   'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
+  /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
+  'bots.archiveRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
+  /** Restores previously dismissed Bot requests back into the Tasks panel. */
+  'bots.unarchiveRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
   'bots.answerChange': {
     params: {
       sessionId: string
@@ -3762,6 +3772,8 @@ export const HOST_METHODS = [
   'bots.moveHome',
   'bots.moveIn',
   'bots.archiveDone',
+  'bots.archiveRequests',
+  'bots.unarchiveRequests',
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',

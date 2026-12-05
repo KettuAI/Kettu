@@ -167,6 +167,11 @@
   --bot-card-border: rgb(0 0 0 / 6.5%);
   --bot-card-active-border: rgb(0 0 0 / 11%);
   --bot-pill-bg: rgb(0 0 0 / 4.5%);
+  /* Bot Tasks bottom not-done dock surface, scrim and upward sheet shadow. */
+  --bot-dock-bg: #fafafa;
+  --bot-dock-bg-hover: #f3f3f5;
+  --bot-dock-scrim: rgb(0 0 0 / 5%);
+  --bot-dock-shadow: 0 -8px 22px rgb(0 0 0 / 7%), 0 -1px 0 var(--border-default);
   /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
      facets mix with (features/bots/bot-figure.css). The same in every theme. */
   --bot-avatar-fox-paper: #fa5615;
@@ -1011,6 +1016,10 @@
     --bot-card-border: rgb(255 255 255 / 7%);
     --bot-card-active-border: rgb(255 255 255 / 13%);
     --bot-pill-bg: rgb(255 255 255 / 6.5%);
+    --bot-dock-bg: #19191c;
+    --bot-dock-bg-hover: #202024;
+    --bot-dock-scrim: rgb(0 0 0 / 32%);
+    --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
     --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
     --info: #aeb6c1;
     --warning: #d9b463;
@@ -1550,6 +1559,10 @@
   --bot-card-border: rgb(255 255 255 / 7%);
   --bot-card-active-border: rgb(255 255 255 / 13%);
   --bot-pill-bg: rgb(255 255 255 / 6.5%);
+  --bot-dock-bg: #19191c;
+  --bot-dock-bg-hover: #202024;
+  --bot-dock-scrim: rgb(0 0 0 / 32%);
+  --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   --info: #aeb6c1;
   --warning: #d9b463;
