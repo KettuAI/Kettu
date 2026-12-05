@@ -407,8 +407,8 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   codebuddy: 'CODEBUDDY_CONFIG_DIR',
 }
 
-/** The six selectable desktop app icons, in picker order. */
-export const APP_ICONS = [
+/** The six classic selectable desktop app icons, in picker order. */
+export const CLASSIC_APP_ICONS = [
   'kettu',
   'ink',
   'paper',
@@ -416,13 +416,29 @@ export const APP_ICONS = [
   'ink-sheets',
   'paper-sheets',
 ] as const
+
+/** The nine origami selectable desktop app icons, in picker order. */
+export const ORIGAMI_APP_ICONS = [
+  'origami-kettu',
+  'origami-warm',
+  'origami-orange',
+  'origami-ink',
+  'origami-paper',
+  'origami-night',
+  'origami-sage',
+  'origami-indigo',
+  'origami-rose',
+] as const
+
+/** All selectable desktop app icons, in picker order. */
+export const APP_ICONS = [...CLASSIC_APP_ICONS, ...ORIGAMI_APP_ICONS] as const
 export type AppIcon = (typeof APP_ICONS)[number]
 
 export function isAppIcon(value: unknown): value is AppIcon {
   return (APP_ICONS as readonly unknown[]).includes(value)
 }
 
-/** Accepts the six icon ids and the legacy `'default'` alias; returns null for anything else. */
+/** Accepts every selectable icon id and the legacy `'default'` alias; returns null otherwise. */
 export function normalizeAppIcon(value: unknown): AppIcon | null {
   if (value === 'default') return 'kettu'
   return isAppIcon(value) ? value : null

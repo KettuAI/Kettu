@@ -17,7 +17,6 @@ import {
   foxSvg,
   GLYPH_CANVAS,
   glyphSvg,
-  PLAIN_APP_ICONS,
   trayGlyphSvg,
 } from './fox.mjs'
 
@@ -213,7 +212,8 @@ async function main() {
   write(join(assets, 'lockup-horizontal.svg'), lockupSvg('horizontal', 100, INK))
   write(join(assets, 'lockup-horizontal-dark.svg'), lockupSvg('horizontal', 100, PAPER))
   writeFileSync(join(root, 'src/renderer/src/assets/kettu-icon.svg'), foxSvg('tile'))
-  for (const variant of Object.keys(PLAIN_APP_ICONS)) {
+  for (const variant of APP_ICON_VARIANTS) {
+    if (variant === 'kettu') continue
     writeFileSync(
       join(root, `src/renderer/src/assets/kettu-icon-${variant}.svg`),
       appIconSvg(variant, 'tile'),
