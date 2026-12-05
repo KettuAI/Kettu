@@ -1,10 +1,11 @@
 // Side-panel control surface for a session connected to desktop Chrome 144+.
 // Displays live status, Kettu/shared tabs, Chrome tab picker, and tab-isolation footer.
 
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  Cancel01Icon,
   Cursor02Icon,
   Globe02Icon,
   Key01Icon,
@@ -30,9 +31,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
+import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
 
@@ -50,15 +54,20 @@ export function BrowserEngineSwitcher({
   onSwitch(next: SessionBrowserEngine): void
 }) {
   const { t } = useTranslation('browser')
+  useEffect(() => {
+    void loadSources().catch(() => {})
+  }, [])
+
+  const shortName = browserName ? shortBrowserName(browserName) : null
   const extLabel =
-    browserName && profileName
-      ? `${browserName} · ${profileName}`
-      : (browserName ?? t('external.engineExtension'))
+    shortName && profileName
+      ? `${shortName} · ${profileName}`
+      : (shortName ?? t('external.engineExtension'))
   const label =
     engine === 'extension'
       ? extLabel
       : engine === 'autoconnect'
-        ? (browserName ?? t('external.engineChrome'))
+        ? (shortName ?? t('external.engineChrome'))
         : t('external.engineBuiltin')
 
   return (
@@ -68,14 +77,18 @@ export function BrowserEngineSwitcher({
           <button
             type="button"
             aria-label={t('external.switchLabel')}
-            className="kp-tool app-region-no-drag gap-1.5 px-2 text-hint font-medium"
+            className="k-ext-switcher app-region-no-drag"
           />
         }
       >
-        <PaneIcon icon={Globe02Icon} size={14} />
-        <span className="max-w-36 truncate">{label}</span>
+        {engine === 'builtin' ? (
+          <PaneIcon icon={Globe02Icon} size={14} />
+        ) : (
+          <BrowserMark browser={browserMarkId(browserName)} size={15} />
+        )}
+        <span className="k-ext-switcher__label">{label}</span>
         {engine !== 'builtin' && <span className="k-ext-dot" data-live={connected || undefined} />}
-        <PaneIcon icon={ArrowDown01Icon} size={12} />
+        <PaneIcon icon={ArrowDown01Icon} size={12} className="k-ext-switcher__caret" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-56">
         <DropdownMenuGroup>
@@ -94,7 +107,7 @@ export function BrowserEngineSwitcher({
               if (engine !== 'extension') onSwitch('extension')
             }}
           >
-            <PaneIcon icon={LinkSquare02Icon} size={15} />
+            <BrowserMark browser={browserMarkId(browserName)} size={15} />
             <span className="flex-1 truncate">
               {engine === 'extension' ? extLabel : t('external.engineExtension')}
             </span>
@@ -105,7 +118,7 @@ export function BrowserEngineSwitcher({
               if (engine !== 'autoconnect') onSwitch('autoconnect')
             }}
           >
-            <PaneIcon icon={LinkSquare02Icon} size={15} />
+            <BrowserMark browser="chrome" size={15} />
             <span className="flex-1">{t('external.engineChrome')}</span>
             {engine === 'autoconnect' && <PaneIcon icon={Tick02Icon} size={14} />}
           </DropdownMenuItem>
@@ -206,7 +219,13 @@ export function ExternalBrowserPanel({
             }}
           >
             <DropdownMenuTrigger
-              render={<Button variant="secondary" size="xs" className="app-region-no-drag gap-1" />}
+              render={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="app-region-no-drag gap-1 rounded-lg px-2.5"
+                />
+              }
             >
               <PaneIcon icon={PlusSignIcon} size={13} />
               <span>{t('external.importTabs')}</span>
@@ -256,7 +275,9 @@ export function ExternalBrowserPanel({
         {!state.connected ? (
           <div className="k-ext-card">
             <div className="k-ext-card__head">
-              <PaneIcon icon={Alert02Icon} size={17} />
+              <span className="k-ext-card__icon">
+                <PaneIcon icon={Alert02Icon} size={16} />
+              </span>
               <div className="min-w-0 flex-1">
                 <div className="k-ext-card__title">
                   {state.engine === 'extension'
@@ -297,7 +318,9 @@ export function ExternalBrowserPanel({
         ) : state.control.kind === 'agent' ? (
           <div className="k-ext-card" data-tone="agent">
             <div className="k-ext-card__head">
-              <TurnDots phase="working" className="mt-0.5" />
+              <span className="k-ext-card__icon">
+                <TurnDots phase="working" />
+              </span>
               <div className="min-w-0 flex-1">
                 <div className="k-ext-card__title">
                   {t('external.agentOperating', {
@@ -327,7 +350,9 @@ export function ExternalBrowserPanel({
         ) : state.control.kind === 'you' ? (
           <div className="k-ext-card" data-tone="you">
             <div className="k-ext-card__head">
-              <PaneIcon icon={Cursor02Icon} size={16} />
+              <span className="k-ext-card__icon">
+                <PaneIcon icon={Cursor02Icon} size={16} />
+              </span>
               <div className="min-w-0 flex-1">
                 <div className="k-ext-card__title">
                   {t('external.youHolding', {
@@ -357,7 +382,9 @@ export function ExternalBrowserPanel({
         ) : state.control.kind === 'asks' ? (
           <div className="k-ext-card" data-tone="asks">
             <div className="k-ext-card__head">
-              <PaneIcon icon={Key01Icon} size={16} />
+              <span className="k-ext-card__icon">
+                <PaneIcon icon={Key01Icon} size={16} />
+              </span>
               <div className="min-w-0 flex-1">
                 <div className="k-ext-card__title">
                   {t('external.asksTitle', { agent: agentName })}
@@ -393,30 +420,38 @@ export function ExternalBrowserPanel({
         {ownedTabs.length > 0 && (
           <div>
             <div className="k-ext-sec-head">
-              <span>
-                {t('external.kettuTabs')} · {ownedTabs.length}
+              <span className="k-ext-sec-title">
+                <span className="k-ext-dot" data-tone="fox" />
+                <span>
+                  {t('external.kettuTabs')} · {ownedTabs.length}
+                </span>
               </span>
               <span className="k-ext-sec-sub">{t('external.kettuTabsHint')}</span>
             </div>
             <div className="k-ext-list">
               {ownedTabs.map((tab) => (
                 <div key={tab.id} className="k-ext-tab">
-                  {state.control.kind === 'agent' && state.agentTab === tab.id ? (
-                    <TurnDots phase="working" />
-                  ) : (
-                    <PaneIcon icon={Globe02Icon} size={15} />
-                  )}
+                  <span className="k-ext-tab__icon">
+                    {state.control.kind === 'agent' && state.agentTab === tab.id ? (
+                      <TurnDots phase="working" />
+                    ) : (
+                      <PaneIcon icon={Globe02Icon} size={15} />
+                    )}
+                  </span>
                   <div className="k-ext-tab__info">
                     <div className="k-ext-tab__title">{tab.title}</div>
                     <div className="k-ext-tab__url">{tab.url}</div>
                   </div>
                   <div className="k-ext-tab__acts">
-                    <Button variant="ghost" size="xs" onClick={() => focusTab(tab.id)}>
-                      {t('external.focusWindow')}
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={() => void closeTab(tab.id)}>
-                      {t('external.closeTab')}
-                    </Button>
+                    <PanelButton label={t('external.focusWindow')} onClick={() => focusTab(tab.id)}>
+                      <PaneIcon icon={LinkSquare02Icon} size={14} />
+                    </PanelButton>
+                    <PanelButton
+                      label={t('external.closeTab')}
+                      onClick={() => void closeTab(tab.id)}
+                    >
+                      <PaneIcon icon={Cancel01Icon} size={14} />
+                    </PanelButton>
                   </div>
                 </div>
               ))}
@@ -427,23 +462,27 @@ export function ExternalBrowserPanel({
         {sharedTabs.length > 0 && (
           <div>
             <div className="k-ext-sec-head">
-              <span>
-                {t('external.sharedTabs')} · {sharedTabs.length}
+              <span className="k-ext-sec-title">
+                <span>
+                  {t('external.sharedTabs')} · {sharedTabs.length}
+                </span>
               </span>
               <span className="k-ext-sec-sub">{t('external.sharedTabsHint')}</span>
             </div>
             <div className="k-ext-list">
               {sharedTabs.map((tab) => (
                 <div key={tab.id} className="k-ext-tab">
-                  <PaneIcon icon={Globe02Icon} size={15} />
+                  <span className="k-ext-tab__icon">
+                    <PaneIcon icon={Globe02Icon} size={15} />
+                  </span>
                   <div className="k-ext-tab__info">
                     <div className="k-ext-tab__title">{tab.title}</div>
                     <div className="k-ext-tab__url">{tab.url}</div>
                   </div>
                   <div className="k-ext-tab__acts">
-                    <Button variant="ghost" size="xs" onClick={() => focusTab(tab.id)}>
-                      {t('external.focusWindow')}
-                    </Button>
+                    <PanelButton label={t('external.focusWindow')} onClick={() => focusTab(tab.id)}>
+                      <PaneIcon icon={LinkSquare02Icon} size={14} />
+                    </PanelButton>
                     <Button variant="secondary" size="xs" onClick={() => void revokeTab(tab.id)}>
                       {t('external.revoke')}
                     </Button>
@@ -455,7 +494,18 @@ export function ExternalBrowserPanel({
         )}
 
         {state.connected && state.tabs.length === 0 && (
-          <div className="k-ext-empty-tabs">{t('external.noTabsYet')}</div>
+          <PaneEmpty
+            className="flex-1"
+            icon={<BrowserMark browser={browserMarkId(state.browserName)} size={22} />}
+            title={
+              state.browserName
+                ? state.profileName
+                  ? `${shortBrowserName(state.browserName)} · ${state.profileName}`
+                  : shortBrowserName(state.browserName)
+                : t('external.engineChrome')
+            }
+            text={t('external.noTabsYet')}
+          />
         )}
 
         {state.connected && (

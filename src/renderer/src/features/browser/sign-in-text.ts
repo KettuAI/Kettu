@@ -28,3 +28,13 @@ export function safeStorageItem(browser: SignInBrowserId): string {
 export function shortBrowserName(name: string): string {
   return name.replace(/^Google /, '').replace(/^Microsoft /, '')
 }
+
+/** Maps a desktop browser display name to its OS icon id. */
+export function browserMarkId(name: string | null): SignInBrowserId {
+  if (!name) return 'chrome'
+  const lower = name.toLowerCase()
+  if (lower.includes('edge')) return 'edge'
+  if (lower.includes('brave')) return 'brave'
+  if (lower.includes('arc')) return 'arc'
+  return 'chrome'
+}

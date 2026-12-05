@@ -208,7 +208,8 @@ export async function detectDesktopBrowsers(
       return {
         id: spec.id,
         name: spec.name,
-        installed: appPath !== null || userDataDir !== null,
+        installed:
+          appPath !== null || portFound || (spec.apps.length === 0 && userDataDir !== null),
         userDataDir,
         devToolsActivePortFound: portFound,
         supportsAutoConnect: spec.supportsAutoConnect,

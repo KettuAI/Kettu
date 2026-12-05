@@ -321,6 +321,8 @@ export function initBrowser(): void {
   window.kettu.browser.onOpened(({ sessionId }) => {
     const { byId } = useSessionsStore.getState()
     if (!(sessionId in byId) || sessionArchived(byId, sessionId)) return
+    const ext = useBrowserStore.getState().externalBySession[sessionId]
+    if (ext && ext.engine !== 'builtin') return
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       // Nothing else in the session's panel: show the browser, without taking the focus.
