@@ -58,13 +58,14 @@ export function startDeviceHost(
   let manager: DeviceManager | null = null
   let actions: AgentActions | null = null
   const running = new Map<string, AbortController>()
+  // 记录当前有设备界面可见的本地连接端口；仅在存在观察者或远端配对设备时开启轮询。
+  const listWatchers = new Set<string>()
   let windowsVisible = true
 
-  // Lists again every few seconds while a client may show the devices: a window while one shows,
-  // or a paired device, whose screen the host cannot see.
   function syncPolling(): void {
-    const watched = !!server && server.size > 0 && (windowsVisible || server.servesDevices)
-    manager?.setPolling(watched)
+    const local = !!server && windowsVisible && listWatchers.size > 0
+    const remote = !!server && server.servesDevices
+    manager?.setPolling(local || remote)
   }
 
   function init(message: Extract<MainToDeviceHost, { type: 'device-host:init' }>): void {
@@ -109,6 +110,14 @@ export function startDeviceHost(
       {
         'devices.environment': () => devices.environment(),
         'devices.list': () => devices.list(),
+        'devices.watchList': (port) => {
+          listWatchers.add(port)
+          syncPolling()
+        },
+        'devices.unwatchList': (port) => {
+          listWatchers.delete(port)
+          syncPolling()
+        },
         'devices.open': (_, params) => devices.open(params.deviceId, params.sessionId),
         'devices.move': (_, params) => {
           // The other session's agent may be acting on it right now.
@@ -153,6 +162,7 @@ export function startDeviceHost(
       },
       syncPolling,
       (port) => {
+        listWatchers.delete(port)
         devices.portClosed(port)
         syncPolling()
       },
@@ -297,8 +307,8 @@ export function startDeviceHost(
       case 'device-host:windows-visible':
         windowsVisible = message.visible === true
         syncPolling()
-        // What changed while no window showed is listed at once, not on the next tick.
-        if (windowsVisible && server && server.size > 0) void manager?.list().catch(() => undefined)
+        // 仅在有设备列表界面处于可见态时，窗口恢复显示才立即补刷一次。
+        if (windowsVisible && listWatchers.size > 0) void manager?.list().catch(() => undefined)
         break
       case 'device-host:locale':
         if (isLocale(message.locale)) setLocale(message.locale)

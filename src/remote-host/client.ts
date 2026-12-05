@@ -322,6 +322,10 @@ export interface HostClientOptions {
   account?(): string | null
   /** A port to main for a welcomed host's session, or null when there is none. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
+  /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
+  dispatchToMain?(hostId: string, message: unknown, toMain: (msg: unknown) => void): void
+  /** 远端主机连接关闭时通知直连事件路由器清理对应主机的节流器。 */
+  hostPortClosed?(hostId: string): void
   /** The hosts or their connections changed. */
   changed(): void
   /** How a pairing goes, for the Add host that pasted its link. */
@@ -1670,8 +1674,13 @@ class HostLink {
   }
 
   private toMain(message: unknown): void {
-    if (this.port) this.port.send(message)
-    else if (this.queued.length < MAX_QUEUED) this.queued.push(message)
+    const sendMain = (payload: unknown): void => {
+      if (this.port) this.port.send(payload)
+      else if (this.queued.length < MAX_QUEUED) this.queued.push(payload)
+    }
+    const dispatch = this.client.options.dispatchToMain
+    if (dispatch) dispatch(this.id, message, sendMain)
+    else sendMain(message)
   }
 
   private addresses(addresses: DirectAddress[], answered: Via): void {
@@ -1752,6 +1761,7 @@ class HostLink {
     const port = this.port
     this.port = null
     port?.close()
+    this.client.options.hostPortClosed?.(this.id)
   }
 
   /** Gives up the session the host kept once it would keep it no longer, between tries. */

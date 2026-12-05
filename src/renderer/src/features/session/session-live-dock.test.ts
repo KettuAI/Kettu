@@ -1106,4 +1106,25 @@ describe('SessionLiveDock UI interactions (#2951)', () => {
     expect(container.textContent).toContain('iPhone 16')
     expect(container.textContent).toContain('2 个子智能体')
   })
+
+  it('opens the docked side-panel board instead of floating board when clicking Open board on a bot_main session', () => {
+    useSessionsStore.setState({
+      byId: {
+        s1: {
+          ...makeSessionSummary({ commands: 1, subagents: 0, reportsBack: false }),
+          origin: 'bot_main',
+        },
+      },
+    })
+    useThreadsStore.setState({
+      replicas: {
+        s1: makeThreadReplica(),
+      },
+    })
+
+    renderDock({ computerView: null })
+    const bgRow = findAll(container, (n) => n.getAttribute('data-entry-key') === 'background')[0]!
+    clickNode(findAll(bgRow, (n) => hasClass(n, 'ks-tray-btn'))[0])
+    expect(mocks.toggleBoard).toHaveBeenCalledWith('s1', true, { allowFloating: false })
+  })
 })

@@ -18,6 +18,7 @@ import {
   GLYPH_CANVAS,
   glyphSvg,
   PLAIN_APP_ICONS,
+  trayGlyphSvg,
 } from './fox.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
@@ -112,10 +113,6 @@ const FIRST_LAUNCH_LINES = [
   },
   { y: 286.6, text: '首次打开被阻止？系统设置 › 隐私与安全性 › 仍要打开' },
 ]
-// The running dot's opacity at each step of its breath, and the waiting dot's fox orange on
-// either bar.
-const TRAY_BREATH = [1, 0.85, 0.69, 0.53, 0.38, 0.25]
-const TRAY_ATTENTION = '#fa5615'
 // Ink at 22%, 50% and 100%, so the arrows grow toward the Applications folder.
 const CHEVRON_OPACITY = [0.22, 0.5, 1]
 
@@ -270,63 +267,38 @@ async function main() {
     writeFileSync(join(appIconsDir, `${variant}.ico`), ico(variantPngs))
   }
 
-  // The tray's images, read by src/main/tray.ts: the macOS menu bar's images, shaded for a dark and
-  // a light ground, and the glyph in black and in white for Windows (.ico, filling the square) and
-  // Linux (PNG, padded on a 20 pt canvas), each with the dot. On macOS the icon idles, fades while
-  // the host is down and breathes a dot while agents run, as template images macOS tints itself;
-  // the waiting dot keeps its fox orange, so that image is drawn in the bar's own ink, the label
-  // color at 85%.
+  // The tray's images, read by src/main/tray.ts, all from one map: the macOS menu bar's template
+  // image, and the glyph in black and in white for Windows (.ico, filling the square) and Linux
+  // (PNG, padded on a 20 pt canvas). The icon is the same in every state.
   const tray = join(root, 'resources', 'tray')
   rmSync(tray, { recursive: true, force: true })
   mkdirSync(tray, { recursive: true })
-  const menubar = {
-    '': {},
-    '-off': { opacity: 0.45 },
-    ...Object.fromEntries(
-      TRAY_BREATH.map((dotOpacity, i) => [`-running-${i}`, { dot: 'running', dotOpacity }]),
-    ),
+  for (const [scale, suffix] of [
+    [1, ''],
+    [2, '@2x'],
+  ]) {
+    const size = GLYPH_CANVAS * scale
+    const png = await render(trayGlyphSvg('menubar', { size }), size, size)
+    writeFileSync(join(tray, `tray-menubar${suffix}.png`), png)
   }
-  for (const ground of ['dark', 'light']) {
-    const variants = {
-      ...menubar,
-      '-attention': {
-        color: ground === 'dark' ? '#fff' : '#000',
-        opacity: 0.85,
-        dot: true,
-        dotColor: TRAY_ATTENTION,
-      },
+  for (const [name, color] of [
+    ['black', '#000'],
+    ['white', '#fff'],
+  ]) {
+    const file = `tray-${name}`
+    const sizes = []
+    for (const size of [16, 20, 24, 32, 40, 48]) {
+      sizes.push({ size, data: await render(trayGlyphSvg('tray', { size, color }), size, size) })
     }
-    for (const [variant, options] of Object.entries(variants)) {
-      for (const [scale, suffix] of [
-        [1, ''],
-        [2, '@2x'],
-      ]) {
-        const size = GLYPH_CANVAS * scale
-        const png = await render(glyphSvg('menubar', { size, ground, ...options }), size, size)
-        writeFileSync(join(tray, `tray-menubar-on-${ground}${variant}${suffix}.png`), png)
-      }
-    }
-  }
-  for (const dot of [false, true]) {
-    for (const [name, color] of [
-      ['black', '#000'],
-      ['white', '#fff'],
+    writeFileSync(join(tray, `${file}.ico`), ico(sizes))
+    for (const [size, suffix] of [
+      [24, ''],
+      [48, '@2x'],
     ]) {
-      const file = `tray-${name}${dot ? '-dot' : ''}`
-      const sizes = []
-      for (const size of [16, 20, 24, 32, 40, 48]) {
-        sizes.push({ size, data: await render(glyphSvg('tray', { size, color, dot }), size, size) })
-      }
-      writeFileSync(join(tray, `${file}.ico`), ico(sizes))
-      for (const [size, suffix] of [
-        [24, ''],
-        [48, '@2x'],
-      ]) {
-        writeFileSync(
-          join(tray, `${file}${suffix}.png`),
-          await render(glyphSvg('linux-tray', { size, color, dot }), size, size),
-        )
-      }
+      writeFileSync(
+        join(tray, `${file}${suffix}.png`),
+        await render(trayGlyphSvg('linux-tray', { size, color }), size, size),
+      )
     }
   }
 

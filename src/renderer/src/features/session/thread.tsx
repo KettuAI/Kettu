@@ -24,6 +24,8 @@ import {
 } from '@renderer/components/ui/message-scroller'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
+import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
@@ -713,6 +715,8 @@ export const Thread = memo(function Thread({
       reveal: (key) =>
         new Promise((resolve) => {
           detachedRef.current = true
+          // A scroll the reader made before the jump must not reattach to the end where it lands.
+          userScrolledRef.current = false
           followBottomRef.current = false
           returnToRef.current = null
           setFollowBottom(false)
@@ -1107,6 +1111,7 @@ export const Thread = memo(function Thread({
               onPointerLeave={onContentPointerLeave}
             >
               {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
+              {shownFrom === 0 && !hasOlder && <GroupChatIntro sessionId={sessionId} />}
               {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
               {items.slice(shownFrom).map((item, shownIndex) => {
                 const index = shownFrom + shownIndex
@@ -1143,6 +1148,7 @@ export const Thread = memo(function Thread({
                   />
                 )
               })}
+              <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}
                 viewport={viewport}

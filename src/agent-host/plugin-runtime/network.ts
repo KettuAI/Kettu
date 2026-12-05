@@ -1,16 +1,18 @@
-// `network.fetch`: the one way a plugin's script reaches the network. It reaches only the domains
-// its `network:<domain>` permissions name, over https on the default port, with no redirect
-// followed and no address on this computer or a private network, so what the plugin was granted
-// is all it can reach. Direct connections filter resolved addresses through `publicLookup`;
-// proxied connections honor Settings › Advanced, environment proxy variables (`HTTP_PROXY`,
-// `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`), or the OS system proxy (HTTP, HTTPS, or SOCKS5) while
-// still rejecting loopback, private IP, and local/internal hosts before tunneling.
+// `network.fetch` and `network.download`: how a plugin's script reaches the network over http.
+// They reach only the domains its `network:<domain>` permissions name, over https on the default
+// port, with no redirect followed and no address on this computer or a private network, so what
+// the plugin was granted is all it can reach. Direct connections filter resolved addresses
+// through `publicLookup`; proxied connections honor Settings › Advanced, environment proxy
+// variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`), or the OS system proxy (HTTP,
+// HTTPS, or SOCKS5) while still rejecting loopback, private IP, and local/internal hosts before
+// tunneling.
 
 import dns from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
 import { BlockList, isIP, type LookupFunction } from 'node:net'
 import type { Platform } from '@shared/platform'
+import { PLUGIN_DOWNLOAD_TIMEOUT_MS } from '@shared/plugin-host'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { domainCovers } from '@shared/plugins'
 import type { Env } from '../find-command'
@@ -24,6 +26,7 @@ import {
   type SystemProxyResolver,
 } from '../proxy-resolve'
 import { grantedDomains, type PluginApiCall } from './call'
+import { PLUGIN_FILE_MAX_BYTES, type PluginFiles } from './files'
 
 export const FETCH_URL_CHARS = 2048
 export const FETCH_REQUEST_BYTES = 256 * 1024
@@ -31,6 +34,8 @@ export const FETCH_RESPONSE_BYTES = 256 * 1024
 export const FETCH_TIMEOUT_MS = 20_000
 export const FETCH_MIN_TIMEOUT_MS = 1_000
 export const FETCH_MAX_TIMEOUT_MS = 60_000
+// What a failed download hands back of its body, enough for a platform's error message.
+const DOWNLOAD_ERROR_BODY_BYTES = 4096
 const MAX_HEADERS = 50
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
 const HEADER_NAME = /^[A-Za-z0-9-]{1,100}$/
@@ -787,6 +792,8 @@ export function createCustomBinaryTransport(
   }
 }
 
+export const customBinaryTransport: BinaryHttpTransport = createCustomBinaryTransport()
+
 /** Checks whether a URL is authorized by the plugin's `network:<domain>` or `network.custom` grants. */
 export function checkPluginNetworkTarget(
   url: URL,
@@ -848,6 +855,38 @@ function sentHeaders(value: unknown): Record<string, string> {
   return out
 }
 
+function readTimeout(value: unknown, fallback: number): number {
+  if (value === undefined) return fallback
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < FETCH_MIN_TIMEOUT_MS ||
+    value > FETCH_MAX_TIMEOUT_MS
+  ) {
+    throw new Error(`timeoutMs must be between ${FETCH_MIN_TIMEOUT_MS} and ${FETCH_MAX_TIMEOUT_MS}`)
+  }
+  return Math.round(value)
+}
+
+/** The checked address of a plugin's request, and whether it is one of its custom origins. */
+function pluginTarget(
+  target: unknown,
+  pluginId: string,
+  permissions: readonly string[],
+  customOrigins: ((pluginId: string) => readonly string[]) | undefined,
+): { url: URL; custom: boolean } {
+  if (typeof target !== 'string' || target.length > FETCH_URL_CHARS) {
+    throw new Error(`The address must be text of at most ${FETCH_URL_CHARS} characters`)
+  }
+  const url = URL.parse(target)
+  if (url === null) throw new Error('The address is not a valid URL')
+  const { custom } = checkPluginNetworkTarget(url, permissions, customOrigins?.(pluginId) ?? [], {
+    public: 'https:',
+    custom: ['https:', 'http:'],
+  })
+  return { url, custom }
+}
+
 export interface NetworkFetchOptions {
   /** User-configured origins from `url` settings for plugins holding `network.custom`. */
   customOrigins?: (pluginId: string) => readonly string[]
@@ -863,16 +902,12 @@ export function networkFetch(
   return {
     permission: 'network',
     async run({ pluginId, permissions }, [target, init]) {
-      if (typeof target !== 'string' || target.length > FETCH_URL_CHARS) {
-        throw new Error(`The address must be text of at most ${FETCH_URL_CHARS} characters`)
-      }
-      const url = URL.parse(target)
-      if (url === null) throw new Error('The address is not a valid URL')
-      const origins = fetchOptions.customOrigins?.(pluginId) ?? []
-      const { custom } = checkPluginNetworkTarget(url, permissions, origins, {
-        public: 'https:',
-        custom: ['https:', 'http:'],
-      })
+      const { url, custom } = pluginTarget(
+        target,
+        pluginId,
+        permissions,
+        fetchOptions.customOrigins,
+      )
       if (init !== undefined && !isRecord(init)) throw new Error('The options must be an object')
       const options = init ?? {}
       if (options.method !== undefined && typeof options.method !== 'string') {
@@ -890,20 +925,7 @@ export function networkFetch(
       if (body !== undefined && Buffer.byteLength(body) > FETCH_REQUEST_BYTES) {
         throw new Error(`The body is larger than ${FETCH_REQUEST_BYTES / 1024} KB`)
       }
-      let timeoutMs = FETCH_TIMEOUT_MS
-      if (options.timeoutMs !== undefined) {
-        if (
-          typeof options.timeoutMs !== 'number' ||
-          !Number.isFinite(options.timeoutMs) ||
-          options.timeoutMs < FETCH_MIN_TIMEOUT_MS ||
-          options.timeoutMs > FETCH_MAX_TIMEOUT_MS
-        ) {
-          throw new Error(
-            `timeoutMs must be between ${FETCH_MIN_TIMEOUT_MS} and ${FETCH_MAX_TIMEOUT_MS}`,
-          )
-        }
-        timeoutMs = Math.round(options.timeoutMs)
-      }
+      const timeoutMs = readTimeout(options.timeoutMs, FETCH_TIMEOUT_MS)
       const headers = {
         'user-agent': 'Kettu',
         'accept-encoding': 'identity',
@@ -919,6 +941,67 @@ export function networkFetch(
         body: body ?? null,
         signal: AbortSignal.timeout(timeoutMs),
       })
+    },
+  }
+}
+
+export interface NetworkDownloadOptions {
+  /** Where the downloaded bodies are held for the plugin. */
+  files: PluginFiles
+  /** User-configured origins from `url` settings for plugins holding `network.custom`. */
+  customOrigins?: (pluginId: string) => readonly string[]
+  /** Transport used for `network.custom` origins (allows http/custom ports/private hosts). */
+  customTransport?: BinaryHttpTransport
+}
+
+/**
+ * `network.download`: a GET to the same addresses `network.fetch` may reach, whose body, up to
+ * `PLUGIN_FILE_MAX_BYTES`, stays on the host behind a handle instead of crossing the plugin's
+ * message channel.
+ */
+export function networkDownload(
+  transport: BinaryHttpTransport,
+  options: NetworkDownloadOptions,
+): PluginApiCall {
+  return {
+    permission: 'network',
+    async run({ pluginId, permissions }, [target, init]) {
+      const { url, custom } = pluginTarget(target, pluginId, permissions, options.customOrigins)
+      if (init !== undefined && !isRecord(init)) throw new Error('The options must be an object')
+      const given = init ?? {}
+      if (given.method !== undefined && String(given.method).toUpperCase() !== 'GET') {
+        throw new Error('A download is a GET request')
+      }
+      if (given.body !== undefined) throw new Error('A download has no body')
+      const timeoutMs = readTimeout(given.timeoutMs, PLUGIN_DOWNLOAD_TIMEOUT_MS)
+      const headers = {
+        'user-agent': 'Kettu',
+        'accept-encoding': 'identity',
+        ...sentHeaders(given.headers),
+      }
+      options.files.assertRoom(pluginId)
+      const active = custom ? (options.customTransport ?? customBinaryTransport) : transport
+      const response = await active({
+        url,
+        headers,
+        maxBytes: PLUGIN_FILE_MAX_BYTES,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      const ok = response.status >= 200 && response.status < 300
+      if (!ok || response.body.byteLength === 0) {
+        return {
+          status: response.status,
+          headers: response.headers,
+          file: null,
+          body: ok ? '' : response.body.subarray(0, DOWNLOAD_ERROR_BODY_BYTES).toString('utf8'),
+        }
+      }
+      return {
+        status: response.status,
+        headers: response.headers,
+        file: options.files.put(pluginId, new Uint8Array(response.body)),
+        body: '',
+      }
     },
   }
 }

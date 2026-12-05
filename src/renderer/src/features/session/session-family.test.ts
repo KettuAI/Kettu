@@ -125,6 +125,8 @@ vi.mock('@renderer/stores/sessions', () => ({
   sessionTitle: (summary: Pick<SessionSummary, 'title' | 'id'>) => summary.title ?? summary.id,
   sessionArchived: (byId: Record<string, SessionSummary>, id: string) =>
     Boolean(byId[id]?.archivedAt),
+  childSummaries: (byId: Record<string, SessionSummary>, parentId: string) =>
+    Object.values(byId).filter((s) => s.parentId === parentId),
 }))
 
 vi.mock('@renderer/stores/threads', () => ({
@@ -450,6 +452,9 @@ describe('familyMemberStatus', () => {
     expect(familyMemberStatus(makeSession({ id: 's', status: 'starting' }), false)).toBe('starting')
     expect(familyMemberStatus(makeSession({ id: 's', attention: 'unread' }), false)).toBe('unread')
     expect(familyMemberStatus(makeSession({ id: 's', attention: 'unread' }), true)).toBe('idle')
+    expect(
+      familyMemberStatus(makeSession({ id: 's', origin: 'subagent', attention: 'unread' }), false),
+    ).toBe('idle')
   })
 })
 
@@ -1018,13 +1023,22 @@ describe('partitionFamilyMembers, finished sorting, filtering, pagination & trig
       createdAt: 37,
       updatedAt: 500,
     })
+    const unreadReg = makeSession({
+      id: 'unread-reg',
+      parentId: 'root',
+      origin: 'user',
+      status: 'ready',
+      attention: 'unread',
+      createdAt: 38,
+      updatedAt: 620,
+    })
     const unreadSub = makeSession({
       id: 'unread-sub',
       parentId: 'root',
       origin: 'subagent',
       status: 'ready',
       attention: 'unread',
-      createdAt: 38,
+      createdAt: 39,
       updatedAt: 600,
     })
     const doneOlder = makeSession({
@@ -1064,6 +1078,7 @@ describe('partitionFamilyMembers, finished sorting, filtering, pagination & trig
       'start-mid': startMid,
       'run-new': runNew,
       'bg-sub': bgSub,
+      'unread-reg': unreadReg,
       'unread-sub': unreadSub,
       'done-older': doneOlder,
       'done-newest': doneNewest,
@@ -1083,7 +1098,7 @@ describe('partitionFamilyMembers, finished sorting, filtering, pagination & trig
       'start-mid',
       'run-old',
       'bg-sub',
-      'unread-sub',
+      'unread-reg',
       'reg-a',
       'reg-b',
       'done-current',
@@ -1092,6 +1107,7 @@ describe('partitionFamilyMembers, finished sorting, filtering, pagination & trig
     expect(partition.finishedSubagents.map((m) => m.summary.id)).toEqual([
       'done-newest',
       'done-older',
+      'unread-sub',
     ])
     expect(partition.activeChildCount).toBe(6)
     expect(

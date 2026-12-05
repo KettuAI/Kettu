@@ -391,6 +391,7 @@ if (!process.versions.chrome) {
 const {
   BrowserViews,
   CAPTURE_TIMEOUT_MS,
+  COVER_UNCOVER_TIMEOUT_MS,
   THAW_FRAME_TIMEOUT_MS,
   THAW_PAINT_TIMEOUT_MS,
   isUserActivationInput,
@@ -3089,5 +3090,133 @@ describe('built-in browser find and DevTools (#3601)', () => {
     // Read-only inspection (findInPage, DevTools) remains available.
     expect(views.findInPage('bot-work-1', 'hello')).toBeGreaterThan(0)
     expect(views.setDevTools('bot-work-1', 'docked')).toBe('docked')
+  })
+})
+
+describe('BrowserViews steady/uncover 零重复 Readback 生命周期', () => {
+  function makeDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  it('uncover 等待 tab.sizing 与两帧 rAF 后撤除遮罩，且全程不触发任何额外 capturePage', async () => {
+    vi.useFakeTimers()
+    try {
+      overlayCovers = true
+      const { views } = makeHarness()
+      views.setBounds('s1', TALL_PANE)
+      views.show('s1')
+      // 设定固定手机视口以启用仿真（tab.told 非空），触发 coverPage/uncover 路径。
+      views.setPageSize('s1', 'phone')
+      const navPromise = views.load('s1', 'http://localhost:3000/steady-ok')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await navPromise
+
+      const view = createdViews[0]!
+      const tabId = views.agentTab('s1')!
+      let captureCalls = 0
+      view.webContents.captureHandler = async () => {
+        captureCalls += 1
+        return { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,COVER' }
+      }
+
+      // 拦截 cleanup('ok') 恢复视口时发出的 Emulation.setDeviceMetricsOverride，验证 uncover 会先等待 tab.sizing。
+      const sizingGate = makeDeferred<undefined>()
+      let overrideCalls = 0
+      view.webContents.debugger.commandHandler = (method) => {
+        if (method === 'Emulation.setDeviceMetricsOverride') {
+          overrideCalls += 1
+          return sizingGate.promise
+        }
+        return undefined
+      }
+
+      const rafGate = makeDeferred<boolean>()
+      let rafScripts = 0
+      view.webContents.executeHandler = (script) => {
+        if (script.includes('requestAnimationFrame')) {
+          rafScripts += 1
+          return rafGate.promise
+        }
+        return Promise.resolve(true)
+      }
+
+      const result = await views.steady(tabId, async () => 'shot-ok')
+      expect(result).toBe('shot-ok')
+      expect(overlayShowStillCalls).toHaveLength(1)
+      expect(captureCalls).toBe(1)
+      expect(overrideCalls).toBe(1)
+      // tab.sizing 尚未完成前，不会触发 rAF，更不会提前撤除遮罩。
+      expect(rafScripts).toBe(0)
+      expect(overlayDropStillCalls).toHaveLength(0)
+
+      sizingGate.resolve(undefined)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(rafScripts).toBe(1)
+      expect(overlayDropStillCalls).toHaveLength(0)
+
+      rafGate.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(overlayDropStillCalls).toHaveLength(1)
+      // 整个 uncover 过程 0 次额外 GPU Readback（capturePage 总计仅 coverPage 调用过 1 次）。
+      expect(captureCalls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rAF 挂起时在 COVER_UNCOVER_TIMEOUT_MS 超时后兜底撤除遮罩，且并发 steady 正确维护引用计数', async () => {
+    vi.useFakeTimers()
+    try {
+      overlayCovers = true
+      const { views } = makeHarness()
+      views.setBounds('s1', TALL_PANE)
+      views.show('s1')
+      views.setPageSize('s1', 'phone')
+      const navPromise = views.load('s1', 'http://localhost:3000/steady-timeout')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await navPromise
+
+      const view = createdViews[0]!
+      const tabId = views.agentTab('s1')!
+      let captureCalls = 0
+      view.webContents.captureHandler = async () => {
+        captureCalls += 1
+        return { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,COVER' }
+      }
+      // 模拟 rAF 永不回调。
+      view.webContents.executeHandler = () => new Promise(() => {})
+
+      const firstCapture = makeDeferred<string>()
+      const secondCapture = makeDeferred<string>()
+      const p1 = views.steady(tabId, () => firstCapture.promise)
+      // 等待首个 steady 完成 coverPage 建立静态遮罩，随后并发启动第二个 steady 复用同一遮罩。
+      await vi.advanceTimersByTimeAsync(0)
+      const p2 = views.steady(tabId, () => secondCapture.promise)
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(overlayShowStillCalls).toHaveLength(1)
+      expect(captureCalls).toBe(1)
+
+      // 首个截图结束时仍有并发截图运行，不应撤除遮罩。
+      firstCapture.resolve('a')
+      expect(await p1).toBe('a')
+      await vi.advanceTimersByTimeAsync(COVER_UNCOVER_TIMEOUT_MS + 50)
+      expect(overlayDropStillCalls).toHaveLength(0)
+
+      // 第二个截图结束后进入 uncover，并在超时阈值内兜底撤除遮罩。
+      secondCapture.resolve('b')
+      expect(await p2).toBe('b')
+      await vi.advanceTimersByTimeAsync(COVER_UNCOVER_TIMEOUT_MS - 10)
+      expect(overlayDropStillCalls).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(20)
+      expect(overlayDropStillCalls).toHaveLength(1)
+      expect(captureCalls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

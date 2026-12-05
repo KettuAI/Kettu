@@ -9,11 +9,13 @@ import { TRAY_HOST_METHODS, type TrayPanelApi } from '@shared/tray'
 import { hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient } from './port-client'
 
+// The port opens as the page first asks and closes as the panel hides, so the host sends a hidden
+// panel nothing; the page asks again as it shows.
 const agents = new PortClient<HostEvent>({
   label: 'agent host',
   methods: TRAY_HOST_METHODS,
   transport: hostTransport('agent-host'),
-  lazy: false,
+  lazy: true,
   limitMs: hostRequestLimit,
 })
 
@@ -26,6 +28,14 @@ function systemLocale(): Locale {
 const onShown = subscribe('tray:shown')
 const onHidden = subscribe('tray:hidden')
 const onHostAgentsChanged = subscribe('tray:host-agents-changed')
+
+// A new page starts as shown. It can hide before the page listens, which then hears of it at once.
+let shown = true
+onShown(() => (shown = true))
+onHidden(() => {
+  shown = false
+  agents.disconnect()
+})
 
 const api: TrayPanelApi = {
   platform: process.platform,
@@ -43,18 +53,28 @@ const api: TrayPanelApi = {
     status: () => invoke('remote:status'),
     onChanged: subscribe('remote:changed'),
   },
+  island: {
+    status: () => invoke('island:status'),
+    onChanged: subscribe('island:changed'),
+  },
   agents: {
     request: (method, params) => agents.request(method, params),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
+    restart: () => invoke('agent-host:restart'),
   } as TrayPanelApi['agents'],
   tray: {
     open: (target) => send('tray:open', target),
     quit: () => send('tray:quit'),
     hide: () => send('tray:hide'),
     resize: (height) => send('tray:resize', height),
+    toggle: (which, action) => invoke('tray:switch', which, action),
+    limitsDue: (keys) => invoke('tray:limits-due', keys),
     onShown: (listener) => onShown(() => listener()),
-    onHidden: (listener) => onHidden(() => listener()),
+    onHidden: (listener) => {
+      if (!shown) queueMicrotask(listener)
+      return onHidden(() => listener())
+    },
     hostAgents: () => invoke('tray:host-agents'),
     onHostAgentsChanged,
   },

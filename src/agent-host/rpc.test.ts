@@ -264,3 +264,37 @@ describe("a paired device's requests", () => {
     expect(busy.map((message) => message.id)).toEqual([total - 1, total])
   })
 })
+
+describe('a port that takes only some events', () => {
+  it('gets only those, broadcast or sent to it, while the others get every event', () => {
+    const { hub: h } = hub()
+    const panel = new FakePort()
+    const window = new FakePort()
+    const panelId = h.add(panel, null, ['agent.status'])
+    const windowId = h.add(window)
+    h.broadcast({ type: 'session.removed', sessionId: 's' })
+    h.broadcast({ type: 'agent.removed', agentId: 'claude-code' })
+    h.send([panelId, windowId], { type: 'session.returned', sessionId: 's' })
+    h.broadcast({ type: 'agent.status', status: { id: 'claude-code' } } as never)
+    const types = (port: FakePort) =>
+      port.sent.map((message) => (message as unknown as { event: { type: string } }).event.type)
+    expect(types(panel)).toEqual(['agent.status'])
+    expect(types(window)).toEqual([
+      'session.removed',
+      'agent.removed',
+      'session.returned',
+      'agent.status',
+    ])
+  })
+
+  it('still gets the answers to its requests', async () => {
+    const { hub: h, release } = hub()
+    const panel = new FakePort()
+    h.add(panel, null, [])
+    panel.request(1, 'agents.list', undefined)
+    await settle()
+    release()
+    await settle()
+    expect(panel.answer(1)).toMatchObject({ type: 'response' })
+  })
+})

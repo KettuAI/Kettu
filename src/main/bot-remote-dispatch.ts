@@ -140,6 +140,8 @@ export async function dispatchRemoteBotSession(params: {
       scope: call.scope,
       ...(ownerTier ? { permissionMode: ownerTier } : {}),
       bot: call.bot,
+      // Hosts before it ignore it, and their work just has no delivery card.
+      ...(useWorktree && call.context ? { botContext: call.context } : {}),
       ...(call.extraFolder ? { registerProject: false } : {}),
       ...(Object.keys(options).length > 0 ? { options } : {}),
       ...(useWorktree ? { worktree: { base: 'HEAD' } } : {}),
@@ -290,10 +292,24 @@ export type BotStopRemoteCall = Extract<BotRemoteCall, { kind: 'stop_session' }>
 export type BotSendRemoteCall = Extract<BotRemoteCall, { kind: 'send_session' }>
 export type BotArchiveRemoteCall = Extract<BotRemoteCall, { kind: 'archive_session' }>
 export type BotDeleteRemoteCall = Extract<BotRemoteCall, { kind: 'delete_session' }>
+export type BotDetachRemoteCall = Extract<BotRemoteCall, { kind: 'detach_session' }>
 export type BotSessionStateRemoteCall = Extract<BotRemoteCall, { kind: 'session_state' }>
 export type BotReadWorkRequestsRemoteCall = Extract<BotRemoteCall, { kind: 'read_work_requests' }>
 export type BotRespondPermissionRemoteCall = Extract<BotRemoteCall, { kind: 'respond_permission' }>
 export type BotCopyWorkRemoteCall = Extract<BotRemoteCall, { kind: 'copy_work_session' }>
+export type BotWorkDeliveryRemoteCall = Extract<BotRemoteCall, { kind: 'work_delivery' }>
+
+/** Reads, answers or cleans up the delivery of a Bot's work session on another computer. */
+export async function remoteBotWorkDelivery(params: {
+  call: BotWorkDeliveryRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const payload: Partial<BotWorkDeliveryRemoteCall> = { ...call }
+  delete payload.kind
+  delete payload.hostId
+  return { ok: true, data: await callHost(call.hostId, 'sessions.botWorkDelivery', payload) }
+}
 
 /** Sends a follow-up message from a Bot to its remote work session, falling back on older hosts. */
 export async function sendRemoteBotSession(params: {
@@ -305,6 +321,7 @@ export async function sendRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
+      ...(call.from ? { from: call.from } : {}),
       now: false,
     })
   } catch (error) {
@@ -355,6 +372,16 @@ export async function deleteRemoteBotSession(params: {
       callHost,
     })
   }
+  return { ok: true, data: null }
+}
+
+/** Hands a deleted Bot's work session on another computer to the user there, as their own. */
+export async function detachRemoteBotSession(params: {
+  call: BotDetachRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  await callHost(call.hostId, 'bots.detachSession', { sessionId: call.sessionId })
   return { ok: true, data: null }
 }
 

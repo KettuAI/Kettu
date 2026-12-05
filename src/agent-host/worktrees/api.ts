@@ -43,6 +43,12 @@ export interface AddRepositoryRequest {
   base?: string
 }
 
+/**
+ * What removing a worktree does to its branch: keeps it, deletes it once merged, or discards it
+ * whatever it holds, for a branch Kettu made for work the user threw away.
+ */
+export type WorktreeBranchRemoval = 'keep' | 'delete' | 'discard'
+
 /** Outcome of removing a worktree or task folder. */
 export interface RemoveWorktreeResult {
   branchDeleted: boolean
@@ -115,7 +121,7 @@ export interface WorktreeGit {
   remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
+    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
   ): Promise<RemoveWorktreeResult>
   /** Adds another source repository to an existing task-folder worktree on the same branch. */
   addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>

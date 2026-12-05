@@ -58,6 +58,7 @@
     "exportTheme": "导出主题",
     "exportConversation": "导出对话",
     "exportUsage": "导出用量",
+    "exportBot": "导出 Bot",
     "chooseAgentFolder": "选择智能体的配置目录",
     "chooseTokenFile": "选择 Antigravity 令牌文件",
     "chooseEditor": "选择编辑器",

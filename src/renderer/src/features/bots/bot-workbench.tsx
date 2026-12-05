@@ -1,21 +1,32 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  BubbleChatAddIcon,
+  Add01Icon,
+  Archive01Icon,
+  ArrowDown01Icon,
   Clock01Icon,
   Folder01Icon,
-  LaptopIcon,
+  Home01Icon,
+  Note01Icon,
   Settings02Icon,
   Shield01Icon,
   SparklesIcon,
+  SquareLock01Icon,
   Task01Icon,
-  Tick02Icon,
-  WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { highestGrantLevel } from '@shared/bot-grants'
-import type { BotView } from '@shared/bots'
+import {
+  BOT_WORKING_STATUSES,
+  botChatCeiling,
+  botChatLevel,
+  botChats,
+  botRequestChatSession,
+  isBotPrivate,
+  type BotChat,
+  type BotView,
+} from '@shared/bots'
+import { pluginText } from '@shared/plugins'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
@@ -27,6 +38,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
@@ -40,7 +54,7 @@ import { botDraftId, hasMessage } from '@renderer/features/session/composer/draf
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
 import { SendButton } from '@renderer/features/session/composer/send-button'
-import { BotLevelLink } from '@renderer/features/session/composer/session-place'
+import { BotChatLevelMenu } from '@renderer/features/session/composer/session-place'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
@@ -51,11 +65,10 @@ import {
   ThreadSkeleton,
 } from '@renderer/features/session/session-states'
 import { SessionView } from '@renderer/features/session/session-view'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { SidePanelButton } from '@renderer/features/shell/header-tools'
-import { HostAwayAction } from '@renderer/features/shell/host-away-action'
-import { isNarrowWindow, isPhoneWindow } from '@renderer/features/shell/narrow'
+import { isPhoneWindow, useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
@@ -67,9 +80,10 @@ import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useHostsStore, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
-import { archivedBotMainSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
@@ -78,11 +92,18 @@ import {
   openBotEditor,
   openBotManage,
   seedBotSidePanel,
+  toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
+import { useBotChannels } from './bot-page-model'
+import { BotPanel, BotPanelOpenButton } from './bot-panel'
+import { BotWorkRecord } from './bot-work-record'
+import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
+import { ChannelMark } from './channel-mark'
+import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
@@ -90,17 +111,24 @@ const NO_COMMANDS: SlashCommand[] = []
 const BotSettings = lazy(() => import('./bot-settings'))
 
 /**
- * A Bot's page: its main chat on the standard composer, under a top bar of its own, with its work
- * in the real side panel. The panel is the main chat's once it has one.
+ * A Bot's page: the chat it shows on the standard composer, under a top bar of its own and, once
+ * it has more than one chat, a strip to move between them, with its work in the real side panel.
+ * The panel is the main chat's once it has one, shared by every chat.
  */
 export default function BotWorkbench({ botId }: { botId: string }) {
   const { t } = useTranslation('bots')
   const bot = useBotsStore((s) => s.byId[botId])
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
+  const shownChatId = useBotsStore((s) => s.chatShown?.[botId] ?? null)
+  const chats = useMemo(() => (bot ? botChats(bot) : []), [bot])
+  const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
+  const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
+  const chatSessionId = chat?.sessionId ?? null
   const mainSummary = useSessionsStore((s) =>
     bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
   )
+  const chatSummary = useSessionsStore((s) => (chatSessionId ? s.byId[chatSessionId] : undefined))
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
   const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId)
   const home = useOtherHost(homeHostId)
@@ -109,26 +137,23 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
   const hostName = home?.name ?? selfName ?? webHostName ?? localName
-  const [viewing, setViewing] = useState<string | null>(null)
-  const viewingSummary = useSessionsStore((s) => (viewing ? s.byId[viewing] : undefined))
-  const activeViewing = viewing && viewingSummary ? viewing : null
   const settingsPage = useViewStore((s) => (s.botManage?.botId === botId ? s.botManage.page : null))
   const [folder, setFolder] = useState<{ botId: string; path: string } | null>(null)
-  const [syncedMainKey, setSyncedMainKey] = useState<string | null>(null)
+  const [syncedChatKey, setSyncedChatKey] = useState<string | null>(null)
 
-  // If a Bot points to a mainSessionId absent from the local session cache (e.g. startup/first-message
+  // If a chat points to a session absent from the local session cache (e.g. startup/first-message
   // race or an earlier remote sessions.list failure), trigger one refresh before falling back.
-  const missingMainKey =
-    bot?.mainSessionId && !mainSummary ? `${homeHostId ?? ''}\0${bot.mainSessionId}` : null
+  const missingChatKey =
+    chatSessionId && !chatSummary ? `${homeHostId ?? ''}\0${chatSessionId}` : null
   const waitingInitialLocalSessions = homeHostId === null && !sessionsLoaded
-  const needsMainSync =
-    missingMainKey !== null &&
+  const needsChatSync =
+    missingChatKey !== null &&
     !offline &&
     !waitingInitialLocalSessions &&
-    syncedMainKey !== missingMainKey
+    syncedChatKey !== missingChatKey
 
   useEffect(() => {
-    if (!needsMainSync || !missingMainKey) return
+    if (!needsChatSync || !missingChatKey) return
     let stale = false
     const sync =
       homeHostId === null
@@ -139,32 +164,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     void sync
       .catch(() => {})
       .finally(() => {
-        if (!stale) setSyncedMainKey(missingMainKey)
+        if (!stale) setSyncedChatKey(missingChatKey)
       })
     return () => {
       stale = true
     }
-  }, [homeHostId, missingMainKey, needsMainSync])
+  }, [homeHostId, missingChatKey, needsChatSync])
 
   useEffect(() => {
     void refreshTargets(homeHostId)
   }, [homeHostId, refreshTargets])
-
-  const hasWork = useBotsStore((s) => {
-    const current = s.byId[botId]
-    if (
-      current &&
-      (current.activeCount > 0 ||
-        current.needsYouCount > 0 ||
-        current.pendingHostCount > 0 ||
-        current.todayCount > 0)
-    ) {
-      return true
-    }
-    return Object.values(s.requestsById).some(
-      (request) => request.botId === botId && request.archivedAt === null,
-    )
-  })
 
   const panel = bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
@@ -172,18 +181,28 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }, [botId, panel])
 
   const hasBot = Boolean(bot)
-  // Seed Work and Memory tabs at most once per Bot/panel; keep the side panel collapsed when
-  // the Bot has no work records yet (or on narrow windows) so the empty composer stays centered,
-  // and never re-open it after the user manually closes the panel or its Work tab.
   useEffect(() => {
     if (!hasBot) return
-    seedBotSidePanel(botId, panel, {
-      autoOpen: hasWork && !isNarrowWindow() && !isPhoneWindow(),
-    })
-  }, [botId, hasBot, hasWork, panel])
+    seedBotSidePanel(botId, panel)
+  }, [botId, hasBot, panel])
+  // The Bot panel gives way to the side panel while that shows what the chat opened.
+  const sideOpen = useViewStore((s) => !!s.sidePane[panel])
+  const panelClosed = useBotPanelStore((s) => s.closed[botId] === true)
+  const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
+  const recordShown = useBotPanelStore((s) => s.record === botId) && settingsPage === null
+  // A task opened from a card in the chat shows in the Bot panel, which the side panel would hide.
+  const focusHere = useBotPanelStore((s) => s.focus?.botId === botId)
+  useEffect(() => {
+    if (!focusHere) return
+    const pane = useViewStore.getState().sidePane[panel]
+    if (pane) toggleSidePane(panel, pane, false)
+  }, [focusHere, panel])
+  const narrow = useNarrowWindow()
+  const phone = usePhoneWindow()
 
-  // Before the main chat exists, the side panel works in the Bot's own folder.
-  const needsFolder = !!bot && !mainSummary
+  // Before any chat has a session, the side panel works in the Bot's own folder.
+  const placeSummary = mainSummary ?? chatSummary
+  const needsFolder = !!bot && !placeSummary
   useEffect(() => {
     if (!needsFolder) return
     let stale = false
@@ -199,9 +218,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }
   }, [botId, homeHostId, needsFolder, listWorkspace])
   const projectPath =
-    mainSummary?.projectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
+    placeSummary?.projectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
 
-  if (!bot) {
+  if (!bot || !chat) {
     return (
       <div
         className={cn(
@@ -217,31 +236,33 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
+  const panelShown =
+    !panelClosed && !sideOpen && settingsPage === null && !recordShown && !(narrow || phone)
   const topBar = (
     <BotTopBar
       bot={bot}
-      hostName={hostName}
-      panel={panel}
-      projectPath={projectPath}
-      viewing={activeViewing}
-      onView={setViewing}
+      panelButton={
+        !sideOpen &&
+        settingsPage === null &&
+        !recordShown &&
+        (narrow || phone ? !overlayOpen : panelClosed)
+      }
+      overlay={narrow || phone}
       settingsShown={settingsPage !== null}
     />
   )
+  const strip = <ChatStrip bot={bot} chats={openChats} shown={chat} />
+  const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} />
   const awayBar = offline ? (
-    <div role="status" className="ks-bar">
-      <HugeiconsIcon
-        icon={WifiDisconnected01Icon}
-        strokeWidth={1.9}
-        aria-hidden
-        className="ks-bar__icon size-4 shrink-0"
-      />
-      <span className="min-w-0 flex-1 text-pretty">
-        {t('page.offline', { name: bot.name, host: hostName })}
-      </span>
-      {home && <HostAwayAction connection={home.connection} className="ks-btn" />}
-    </div>
+    <BotLockedComposer placeholder={t('state.offlineComposer', { host: hostName })} />
   ) : undefined
+  // A turn still running in the chat keeps its composer, so it can be answered or stopped.
+  const chatIdle =
+    chatSummary?.status !== 'running' && chatSummary?.status !== 'awaiting_permission'
+  const lockedBar =
+    bot.paused && chatIdle ? (
+      <BotLockedComposer placeholder={t('state.pausedComposer', { name: bot.name })} />
+    ) : undefined
 
   let content: ReactNode
   if (settingsPage) {
@@ -253,39 +274,35 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         </Suspense>
       </div>
     )
-  } else if (activeViewing) {
-    content = (
-      <SessionView
-        key={activeViewing}
-        sessionId={activeViewing}
-        archivedBar={null}
-        header={
-          <>
-            {topBar}
-            <HistoryStrip sessionId={activeViewing} onBack={() => setViewing(null)} />
-          </>
-        }
-      />
-    )
-  } else if (bot.mainSessionId && mainSummary) {
-    content = (
-      <SessionView
-        key={bot.mainSessionId}
-        sessionId={bot.mainSessionId}
-        awayBar={awayBar}
-        header={
-          <>
-            {topBar}
-            <PausedStrip bot={bot} />
-          </>
-        }
-      />
-    )
-  } else if (bot.mainSessionId && (waitingInitialLocalSessions || needsMainSync)) {
+  } else if (recordShown) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
-        <PausedStrip bot={bot} />
+        <BotWorkRecord bot={bot} homeName={hostName} />
+      </div>
+    )
+  } else if (chatSessionId && chatSummary) {
+    content = (
+      <SessionView
+        key={chatSessionId}
+        sessionId={chatSessionId}
+        awayBar={awayBar}
+        lockedBar={lockedBar}
+        header={
+          <>
+            {topBar}
+            {strip}
+            {banner}
+          </>
+        }
+      />
+    )
+  } else if (chatSessionId && (waitingInitialLocalSessions || needsChatSync)) {
+    content = (
+      <div className="ks-session relative flex h-full min-h-0 flex-col">
+        {topBar}
+        {strip}
+        {banner}
         <ColumnScroller className="ks-thread">
           <ThreadSkeleton />
         </ColumnScroller>
@@ -295,12 +312,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
-        <PausedStrip bot={bot} />
+        {strip}
+        {banner}
         <BotEmptyComposer
-          key={bot.id}
+          key={`${bot.id}:${chat.id}`}
           bot={bot}
+          chat={chat}
           offline={offline}
-          awayBar={awayBar}
+          homeName={hostName}
           hostId={homeHostId}
         />
       </div>
@@ -308,11 +327,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }
 
   // Offline, the page keeps its last records, greyed.
-  const bodyResetKey = `${bot.id}:${settingsPage ?? ''}:${activeViewing ?? ''}:${bot.mainSessionId ?? ''}`
-  const page = (
+  const bodyResetKey = `${bot.id}:${settingsPage ?? ''}:${recordShown ? 'record' : ''}:${chat.id}:${chatSessionId ?? ''}`
+  const chatSheet = (
     <div
       className={cn(
-        'h-full',
+        'h-full min-w-0 flex-1',
         SHEET,
         offline &&
           '[&_.ks-thread]:opacity-60 [&_.ks-thread]:grayscale [&_.ks-thread]:transition-[opacity,filter]',
@@ -324,13 +343,34 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         fallback={({ error, reset }) => (
           <div className="ks-session relative flex h-full min-h-0 flex-col">
             {topBar}
-            <PausedStrip bot={bot} />
+            {banner}
             <ErrorBoundaryFallback error={error} onRetry={reset} />
           </div>
         )}
       >
         {content}
       </ErrorBoundary>
+    </div>
+  )
+  // Narrow windows have no room for both, so the panel lies over the chat once opened there.
+  const overlayShown =
+    (narrow || phone) && overlayOpen && !sideOpen && settingsPage === null && !recordShown
+  const page = (
+    <div className="relative flex h-full min-w-0">
+      {chatSheet}
+      {panelShown && (
+        <>
+          <span aria-hidden className="w-(--sheet-gap) shrink-0" />
+          <div className="kbp-col">
+            <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay={false} />
+          </div>
+        </>
+      )}
+      {overlayShown && (
+        <div className="kbp-col kbp-col--overlay">
+          <BotPanel bot={bot} offlineHost={offline ? hostName : null} overlay />
+        </div>
+      )}
     </div>
   )
   return projectPath ? (
@@ -343,49 +383,24 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 }
 
 /**
- * The page's top bar: the Bot's avatar, name, handle and home computer, then New topic with the
- * earlier topics beside it, the settings toggle and the side panel's button.
+ * The page's top bar: the Bot's avatar, name and handle, then New chat, the settings toggle and
+ * the side panel's button.
  */
 export function BotTopBar({
   bot,
-  hostName,
-  panel,
-  projectPath,
-  viewing,
-  onView,
+  panelButton,
+  overlay = false,
   settingsShown = false,
 }: {
   bot: BotView
-  hostName: string
-  panel: string
-  projectPath: string | null
-  viewing: string | null
-  onView: (sessionId: string | null) => void
+  /** Whether the Bot panel is closed here, so the bar offers to open it. */
+  panelButton: boolean
+  /** The window is too narrow for the panel beside the chat: it opens over it. */
+  overlay?: boolean
   settingsShown?: boolean
 }) {
   const { t } = useTranslation('bots')
-  const resetMain = useBotsStore((s) => s.resetMain)
-  const topics = useSessionsStore(useShallow((s) => archivedBotMainSessions(s.byId, bot.id)))
-  const current = useSessionsStore((s) =>
-    bot.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
-  )
-  const now = useNow()
-  const [resetting, setResetting] = useState(false)
-
-  const newTopic = async () => {
-    if (resetting) return
-    setResetting(true)
-    try {
-      await resetMain(bot.id)
-      onView(null)
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setResetting(false)
-    }
-  }
-
-  const canStartNewTopic = Boolean(bot.mainSessionId) || Boolean(viewing)
+  const newChat = useNewChat(bot.id)
 
   return (
     <TopBar>
@@ -398,89 +413,26 @@ export function BotTopBar({
           status={bot.status}
         />
         <h1 className="kbw-ident__name">{bot.name}</h1>
+        {isBotPrivate(bot) && (
+          <span className="kbw-ident__lock" title={t('collab.privateMark')}>
+            <Glyph icon={SquareLock01Icon} size={13} />
+          </span>
+        )}
         <span className="kbw-ident__handle">@{bot.handle}</span>
-        <span aria-hidden className="kbw-ident__dot">
-          ·
-        </span>
-        <button
-          type="button"
-          onClick={() => openBotManage(bot.id, 'advanced')}
-          className="kbw-ident__home"
-        >
-          <Glyph icon={LaptopIcon} size={13} />
-          <span>{t('page.livesOn', { host: hostName })}</span>
-        </button>
       </NoDrag>
       <span className="flex-1" />
       <NoDrag className="kbw-bar-actions">
-        {!settingsShown && topics.length > 0 && (
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <DropdownMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label={t('workbench.mainHistory')}
-                        className="kbw-bar-icon"
-                      />
-                    }
-                  />
-                }
-              >
-                <Glyph icon={Clock01Icon} size={15} />
-              </TooltipTrigger>
-              <TooltipContent>{t('workbench.mainHistory')}</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align="end" sideOffset={6} className="w-72">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => onView(null)}>
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate font-medium text-primary">
-                      {t('workbench.currentMainThread')}
-                    </span>
-                    <span className="truncate text-[11px] text-tertiary">
-                      {current ? sessionTitle(current) : t('workbench.newMainThreadState')}
-                    </span>
-                  </div>
-                  {viewing === null && (
-                    <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
-                  )}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {topics.map((item) => {
-                  const when = item.archivedAt ?? item.updatedAt
-                  return (
-                    <DropdownMenuItem key={item.id} onClick={() => onView(item.id)}>
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-primary">{sessionTitle(item)}</span>
-                        <span className="text-[11px] text-tertiary" title={fullTime(when)}>
-                          {mediumAgo(when, now)}
-                        </span>
-                      </div>
-                      {viewing === item.id && (
-                        <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
-                      )}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-        {!settingsShown && canStartNewTopic && (
+        {!settingsShown && (
           <button
             type="button"
-            disabled={resetting}
-            aria-label={t('resetMain')}
-            title={t('resetMain')}
+            disabled={newChat.busy}
+            aria-label={t('newChat')}
+            title={t('newChat')}
             className="kbw-bar-btn"
-            onClick={() => void newTopic()}
+            onClick={newChat.open}
           >
-            <Glyph icon={BubbleChatAddIcon} size={14} />
-            <span className="@max-[520px]/top-bar:hidden">{t('resetMain')}</span>
+            <Glyph icon={Add01Icon} size={15} />
+            <span className="@max-[520px]/top-bar:hidden">{t('newChat')}</span>
           </button>
         )}
         <Tooltip>
@@ -499,10 +451,10 @@ export function BotTopBar({
           </TooltipTrigger>
           <TooltipContent>{t('page.settings')}</TooltipContent>
         </Tooltip>
-        {projectPath && (
+        {panelButton && (
           <>
             <span aria-hidden className="kbw-bar-sep" />
-            <SidePanelButton panel={panel} projectPath={projectPath} />
+            <BotPanelOpenButton botId={bot.id} overlay={overlay} />
           </>
         )}
       </NoDrag>
@@ -510,90 +462,417 @@ export function BotTopBar({
   )
 }
 
-/** An earlier topic is read only; the strip names it and goes back to the current one. */
-function HistoryStrip({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
-  const { t } = useTranslation('bots')
-  const summary = useSessionsStore((s) => s.byId[sessionId])
-  const now = useNow()
-  if (!summary) return null
-  const when = summary.archivedAt ?? summary.updatedAt
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-y border-(--border-subtle) bg-(--bg-subtle)/70 px-5 py-1.5 text-caption text-secondary">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <Glyph icon={Clock01Icon} size={13} className="shrink-0 text-tertiary" />
-        <span className="shrink-0 font-medium text-primary">
-          {t('workbench.viewingArchivedMain')}
-        </span>
-        <span aria-hidden className="text-tertiary">
-          ·
-        </span>
-        <span className="truncate">{sessionTitle(summary)}</span>
-        <span
-          className="hidden shrink-0 text-tertiary tabular-nums sm:inline"
-          title={fullTime(when)}
-        >
-          ({mediumAgo(when, now)})
-        </span>
-      </div>
-      <Button type="button" variant="outline" size="xs" className="shrink-0" onClick={onBack}>
-        {t('workbench.backToCurrentMain')}
-      </Button>
-    </div>
-  )
+/** Opens a new chat of the Bot and shows it, closing its settings. */
+function useNewChat(botId: string): { busy: boolean; open: () => void } {
+  const newChat = useBotsStore((s) => s.newChat)
+  const [busy, setBusy] = useState(false)
+  const open = () => {
+    if (busy) return
+    setBusy(true)
+    closeBotManage()
+    newChat(botId)
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      .finally(() => setBusy(false))
+  }
+  return { busy, open }
 }
 
-function PausedStrip({ bot }: { bot: BotView }) {
-  const { t } = useTranslation('bots')
-  const setPaused = useBotsStore((s) => s.setPaused)
-  if (!bot.paused) return null
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-y border-(--border-subtle) bg-(--warning-tint) px-5 py-1.5 text-caption text-(--warning)">
-      <span>{t('workbench.pausedBanner')}</span>
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        onClick={() => void setPaused(bot.id, false)}
-      >
-        {t('resume')}
-      </Button>
-    </div>
+/** How many chats the strip shows beside the main one; the rest are under All. */
+const STRIP_CHATS = 4
+
+/** What one chat is doing, for its mark on the strip and its line under All. */
+interface ChatState {
+  running: boolean
+  waiting: boolean
+  /** A request waiting for the user, its title. */
+  waitingTitle: string | null
+  working: number
+  queued: number
+  at: number
+}
+
+function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, ChatState> {
+  const sessionIds = chats.map((chat) => chat.sessionId ?? '')
+  const summaries = useSessionsStore(
+    useShallow((s) => sessionIds.map((id) => (id ? s.byId[id] : undefined))),
   )
+  const requests = useBotsStore(
+    useShallow((s) =>
+      Object.values(s.requestsById).filter(
+        (request) => request.botId === bot.id && request.archivedAt === null,
+      ),
+    ),
+  )
+  return useMemo(() => {
+    const states: Record<string, ChatState> = {}
+    chats.forEach((chat, index) => {
+      const summary = summaries[index]
+      states[chat.id] = {
+        running:
+          summary?.status === 'running' ||
+          summary?.status === 'starting' ||
+          summary?.status === 'awaiting_permission',
+        waiting: (summary?.permissionCount ?? 0) > 0,
+        waitingTitle: null,
+        working: 0,
+        queued: 0,
+        at: Math.max(chat.updatedAt, summary?.updatedAt ?? 0),
+      }
+    })
+    for (const reply of bot.channelReplies ?? []) {
+      const state = states[reply.chatId]
+      if (state) state.waiting = true
+    }
+    for (const request of requests) {
+      const sessionId = botRequestChatSession(bot, request)
+      const chat = chats.find((item) => item.sessionId !== null && item.sessionId === sessionId)
+      const state = chat ? states[chat.id] : undefined
+      if (!state) continue
+      if (request.status === 'waiting_user') {
+        state.waiting = true
+        state.waitingTitle ??= request.waitingTitle ?? request.title
+      } else if (request.status === 'queued' || request.status === 'waiting_host') {
+        state.queued++
+      } else if (BOT_WORKING_STATUSES.has(request.status)) {
+        state.working++
+      }
+    }
+    return states
+  }, [bot, chats, summaries, requests])
+}
+
+/** A chat's name: the main chat's, else its own or its session's title. */
+function useChatTitle(chat: BotChat): string {
+  const { t } = useTranslation('bots')
+  const summary = useSessionsStore((s) => (chat.sessionId ? s.byId[chat.sessionId] : undefined))
+  if (chat.kind === 'main') return t('chats.main')
+  return chat.title || (summary ? sessionTitle(summary) : t('chats.untitled'))
 }
 
 /**
- * The composer before the Bot's first message creates its main chat, on the same Chat Composer,
- * prompt box, attachments and `+` menu as New session, with the main chat's place on its tray.
+ * The chats under the Bot's top bar once there is more than one: the main chat, the most recent
+ * others with their running dots or the needs-you dot, `+` for a new chat and All with the rest.
+ */
+function ChatStrip(props: { bot: BotView; chats: readonly BotChat[]; shown: BotChat }) {
+  return props.chats.length < 2 ? null : <ChatStripRow {...props} />
+}
+
+function ChatStripRow({
+  bot,
+  chats,
+  shown,
+}: {
+  bot: BotView
+  chats: readonly BotChat[]
+  shown: BotChat
+}) {
+  const { t } = useTranslation('bots')
+  const showChat = useBotsStore((s) => s.showChat)
+  const newChat = useNewChat(bot.id)
+  const states = useChatStates(bot, chats)
+  const [main, ...others] = chats
+  const recent = [...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0))
+  let strip = recent.slice(0, STRIP_CHATS)
+  if (shown.kind !== 'main' && !strip.some((chat) => chat.id === shown.id)) {
+    strip = [...strip.slice(0, STRIP_CHATS - 1), shown]
+  }
+  return (
+    <div className="kbw-chats" role="tablist" aria-label={t('chats.strip')}>
+      {[main!, ...strip].map((chat) => (
+        <ChatChip
+          key={chat.id}
+          chat={chat}
+          botId={bot.id}
+          state={states[chat.id]}
+          selected={chat.id === shown.id}
+          onSelect={() => {
+            closeBotManage()
+            showChat(bot.id, chat.id)
+          }}
+        />
+      ))}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              className="kbw-chats__add"
+              aria-label={t('newChat')}
+              disabled={newChat.busy}
+              onClick={newChat.open}
+            />
+          }
+        >
+          <Glyph icon={Add01Icon} size={15} />
+        </TooltipTrigger>
+        <TooltipContent>{t('newChat')}</TooltipContent>
+      </Tooltip>
+      <AllChatsMenu bot={bot} chats={chats} shown={shown} states={states} />
+    </div>
+  )
+}
+
+function ChatChip({
+  chat,
+  botId,
+  state,
+  selected,
+  onSelect,
+}: {
+  chat: BotChat
+  botId: string
+  state: ChatState | undefined
+  selected: boolean
+  onSelect: () => void
+}) {
+  const title = useChatTitle(chat)
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={selected}
+      className="kbw-chat"
+      title={title}
+      onClick={onSelect}
+    >
+      <ChatLead
+        chat={chat}
+        state={state}
+        mark={
+          chat.channel && <ChannelChatMark botId={botId} channelKey={chat.channel.channelKey} />
+        }
+      />
+      <span className="kbw-chat__t">{title}</span>
+    </button>
+  )
+}
+
+/** The mark of the channel a chat holds a conversation of. */
+function ChannelChatMark({ botId, channelKey }: { botId: string; channelKey: string }) {
+  return <ChannelMark channel={useChannelView(botId, channelKey)} size={13} />
+}
+
+/** A chat's leading mark: home for the main chat, then its own mark and what it is doing. */
+function ChatLead({
+  chat,
+  state,
+  mark,
+}: {
+  chat: BotChat
+  state: ChatState | undefined
+  mark?: ReactNode
+}) {
+  if (chat.kind === 'main') return <Glyph icon={Home01Icon} size={13} />
+  return (
+    <>
+      {mark}
+      {state?.waiting ? (
+        <span aria-hidden className="kbw-chat__dot" />
+      ) : state?.running || (state?.working ?? 0) > 0 ? (
+        <TurnDots phase="working" />
+      ) : null}
+    </>
+  )
+}
+
+/** Every chat with a line on what it is doing, then the archived ones, under All on the strip. */
+function AllChatsMenu({
+  bot,
+  chats,
+  shown,
+  states,
+}: {
+  bot: BotView
+  chats: readonly BotChat[]
+  shown: BotChat
+  states: Record<string, ChatState>
+}) {
+  const { t, i18n } = useTranslation('bots')
+  const channels = useBotChannels(bot.id)
+  const showChat = useBotsStore((s) => s.showChat)
+  const archiveChat = useBotsStore((s) => s.archiveChat)
+  const restoreChat = useBotsStore((s) => s.restoreChat)
+  const archived = useMemo(
+    () =>
+      botChats(bot)
+        .filter((chat) => chat.archived)
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [bot],
+  )
+  const now = useNow()
+  const [main, ...others] = chats
+  const ordered = [
+    main!,
+    ...[...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0)),
+  ]
+  const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
+  const describe = (chat: BotChat): string => {
+    if (chat.kind === 'main') return t('chats.mainHint', { handle: bot.handle })
+    const state = states[chat.id]
+    const busy = state && (state.waiting || state.running || state.working > 0 || state.queued > 0)
+    if (chat.channel && !busy) {
+      if (chat.channel.direct) return t('chats.channelDirectHint')
+      const channel = channels.find((item) => item.channelKey === chat.channel!.channelKey)
+      const ceiling = botChatCeiling(bot, chat)
+      return t('chats.channelGroupHint', {
+        channel: channel ? pluginText(channel.title, channel.pluginTitle, i18n.language) : '',
+        level: ceiling === 'full' ? t('grants.levels.full') : t(`manage.channelMax.${ceiling}`),
+      })
+    }
+    if (!state) return t('chats.idle')
+    if (state.waitingTitle) return t('chats.waiting', { title: state.waitingTitle })
+    if (state.waiting) return t('chats.waitingAny')
+    if (state.running || state.working > 0) {
+      return state.queued > 0
+        ? t('chats.workingQueued', { count: state.queued })
+        : t('chats.working')
+    }
+    if (state.queued > 0) return t('chats.queued', { count: state.queued })
+    return t('chats.idle')
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<button type="button" className="kbw-chats__end" />}>
+        <Glyph icon={Clock01Icon} size={13} />
+        <span>{t('chats.all', { count: chats.length })}</span>
+        <Glyph icon={ArrowDown01Icon} size={12} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={6} className="w-[330px]">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="flex items-center gap-1.5">
+            <span>{t('chats.menuTitle', { name: bot.name })}</span>
+            <span className="ml-auto font-normal">{t('chats.sharedMemory')}</span>
+          </DropdownMenuLabel>
+          {ordered.map((chat) => (
+            <DropdownMenuItem
+              key={chat.id}
+              className={cn(chat.id === shown.id && 'bg-(--bg-selected)')}
+              onClick={() => {
+                closeBotManage()
+                showChat(bot.id, chat.id)
+              }}
+            >
+              <span className="grid w-4 shrink-0 place-items-center text-tertiary">
+                {chat.channel ? (
+                  <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
+                ) : (
+                  <ChatLead chat={chat} state={states[chat.id]} />
+                )}
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <ChatMenuTitle chat={chat} />
+                <span className="truncate text-[11.5px] text-tertiary">{describe(chat)}</span>
+              </div>
+              <span
+                className="shrink-0 text-[11.5px] text-tertiary tabular-nums"
+                title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
+              >
+                {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
+              </span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        {shown.kind !== 'main' && (
+          <DropdownMenuItem onClick={() => void archiveChat(bot.id, shown.id).catch(fail)}>
+            <span className="grid w-4 shrink-0 place-items-center text-(--icon-default)">
+              <Glyph icon={Archive01Icon} size={14} />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{t('chats.archive')}</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger disabled={archived.length === 0}>
+            <span className="grid w-4 shrink-0 place-items-center text-(--icon-default)">
+              <Glyph icon={Archive01Icon} size={14} />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
+            <span className="text-[11.5px] text-tertiary tabular-nums">{archived.length}</span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-72">
+            {archived.map((chat) => (
+              <DropdownMenuItem
+                key={chat.id}
+                onClick={() => {
+                  closeBotManage()
+                  void restoreChat(bot.id, chat.id).catch(fail)
+                }}
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <ChatMenuTitle chat={chat} />
+                  <span className="truncate text-[11.5px] text-tertiary">{t('chats.restore')}</span>
+                </div>
+                <span
+                  className="shrink-0 text-[11.5px] text-tertiary tabular-nums"
+                  title={fullTime(chat.updatedAt)}
+                >
+                  {mediumAgo(chat.updatedAt, now)}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <p className="px-2 pt-1.5 pb-1 text-[11.5px] leading-4 text-tertiary">
+          {t('chats.archiveNote')}
+        </p>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function ChatMenuTitle({ chat }: { chat: BotChat }) {
+  const title = useChatTitle(chat)
+  return <span className="truncate text-primary">{title}</span>
+}
+
+/**
+ * The composer before a chat's first message creates its session, on the same Chat Composer,
+ * prompt box, attachments and `+` menu as New session, with the chat's place and level on its
+ * tray. The agent, model and effort it starts on are this chat's own, picked here, the Bot's
+ * defaults until changed.
  */
 export function BotEmptyComposer({
   bot,
+  chat,
   offline = false,
-  awayBar,
+  homeName = '',
   hostId = null,
 }: {
   bot: BotView
+  chat?: BotChat
   offline?: boolean
-  awayBar?: ReactNode
+  /** The home computer's name, for what the box says while it is offline. */
+  homeName?: string
   hostId?: string | null
 }) {
   const { t } = useTranslation('bots')
   const { t: tc } = useTranslation('composer')
+  const shownChat = chat ?? botChats(bot)[0]!
+  const isMain = shownChat.kind === 'main'
   const sendMain = useBotsStore((s) => s.sendMain)
-  const updateBot = useBotsStore((s) => s.update)
-  const storePending = useBotsStore((s) => s.pendingMain?.[bot.id] ?? null)
+  const sendChat = useBotsStore((s) => s.sendChat)
+  const storePending = useBotsStore((s) =>
+    isMain ? (s.pendingMain?.[bot.id] ?? null) : (s.pendingChat?.[shownChat.id] ?? null),
+  )
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const gutter = useScrollbarGutter()
   const [sending, setSending] = useState(false)
   const [pendingPrompt, setPendingPrompt] = useState<{
-    botId: string
+    key: string
     content: UserContent[]
     startedAt: number
   } | null>(null)
+  const [start, setStart] = useState<{
+    agentId: BotView['agentId']
+    model: string | null
+    effort: string | null
+  }>({ agentId: bot.agentId, model: bot.model, effort: bot.effort })
   const sendingRef = useRef(false)
-  const draft = botDraftId(bot.id)
-  const activePending = (pendingPrompt?.botId === bot.id ? pendingPrompt : null) ?? storePending
+  const chatKey = `${bot.id}:${shownChat.id}`
+  const draft = isMain ? botDraftId(bot.id) : botDraftId(chatKey)
+  const activePending = (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
   const disabled = bot.paused || offline || sending || activePending !== null
-  const botAgentName = agentName(bot.agentId, hostId)
+  const botAgentName = agentName(start.agentId, hostId)
 
   const drop = useFileDrop(bot.paused || offline ? null : draft, sending || activePending !== null)
   const box = usePromptBox({
@@ -629,9 +908,21 @@ export function BotEmptyComposer({
     if (content.length === 0) return
     sendingRef.current = true
     setSending(true)
-    setPendingPrompt({ botId: bot.id, content, startedAt: Date.now() })
+    setPendingPrompt({ key: chatKey, content, startedAt: Date.now() })
+    // Only what differs from the Bot's defaults is sent; the defaults stay as they are.
+    const picked =
+      start.agentId !== bot.agentId || start.model !== bot.model || start.effort !== bot.effort
+        ? start
+        : undefined
     try {
-      await sendMain(bot.id, text, { content })
+      if (isMain) {
+        await sendMain(bot.id, text, { content, ...(picked ? { start: picked } : {}) })
+      } else {
+        await sendChat(bot.id, shownChat.id, text, {
+          content,
+          ...(picked ? { start: picked } : {}),
+        })
+      }
     } catch (error) {
       setPendingPrompt(null)
       box.restore(taken)(error)
@@ -668,7 +959,13 @@ export function BotEmptyComposer({
     requestAnimationFrame(() => box.focus())
   }
 
-  const placeholder = t('page.placeholder', { name: bot.name })
+  const placeholder = offline
+    ? t('state.offlineComposer', { host: homeName })
+    : bot.paused
+      ? t('state.pausedComposer', { name: bot.name })
+      : isMain
+        ? t('page.placeholder', { name: bot.name })
+        : t('chats.placeholderNew')
   const description = (bot.description ?? '').trim()
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const grantCount = grants.length
@@ -680,10 +977,15 @@ export function BotEmptyComposer({
         ? t('workbench.authorizedProjectCount', { count: grantCount })
         : t('workbench.grantsCount', { count: grantCount })
   const highestGrant = highestGrantLevel(grants)
-  const starters = [
-    { text: t('workbench.starter1'), icon: SparklesIcon },
-    { text: t('workbench.starter2'), icon: Task01Icon },
-  ]
+  const starters = isMain
+    ? [
+        { text: t('workbench.starter1'), icon: SparklesIcon },
+        { text: t('workbench.starter2'), icon: Task01Icon },
+      ]
+    : [
+        { text: t('chats.starterWork'), icon: Task01Icon },
+        { text: t('chats.starterWeek'), icon: Note01Icon },
+      ]
 
   if (activePending !== null) {
     return (
@@ -693,13 +995,156 @@ export function BotEmptyComposer({
       >
         <div className="flex min-h-0 flex-1 flex-col">
           <FirstMessage
-            agentId={bot.agentId}
+            agentId={start.agentId}
             hostId={hostId}
             content={activePending.content}
             startedAt={activePending.startedAt}
           />
         </div>
-        <StartingComposer agentId={bot.agentId} hostId={hostId} gutter={gutter} />
+        <StartingComposer agentId={start.agentId} hostId={hostId} gutter={gutter} />
+      </div>
+    )
+  }
+
+  const composer = (
+    <div
+      className="kettu-composer kbw-composer"
+      data-composer=""
+      data-composer-session={draft}
+      data-variant="new"
+      data-locked={bot.paused || offline || undefined}
+    >
+      <ChatComposer
+        field={
+          <PromptBox
+            box={box}
+            agentId={start.agentId}
+            hostId={hostId}
+            agentName={botAgentName}
+            commands={commands}
+            placeholder={placeholder}
+            label={placeholder}
+            size={{
+              minHeight: 'calc(2 * var(--prose-size) + 14px)',
+              padding: '0',
+              lineHeight: 'calc(var(--prose-size) + 7px)',
+            }}
+            onKeyDown={onKeyDown}
+          />
+        }
+        onFieldFocus={box.focus}
+        addSections={add.sections.map((section) => ({
+          ...section,
+          rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
+        }))}
+        onAttach={(id) => {
+          if (!disabled) add.onAttach(id)
+        }}
+        addRequest={box.addRequest}
+        approvalModes={[]}
+        models={[]}
+        modelSlot={
+          <AgentModelPicker
+            hostId={hostId}
+            owner={bot.name}
+            value={start}
+            onChange={(next) => setStart((current) => ({ ...current, ...next }))}
+          />
+        }
+        voice={false}
+        send={
+          blocked && holdsMessage ? (
+            <Tooltip>
+              <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                <SendButton disabled label={t('workbench.send')} />
+              </TooltipTrigger>
+              <TooltipContent>{blocked}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <SendButton
+              disabled={!canSend}
+              busy={sending}
+              label={t('workbench.send')}
+              onClick={() => void submitFirstPrompt()}
+            />
+          )
+        }
+        labels={{
+          composer: placeholder,
+          add: tc('attachments.add'),
+          addMenu: tc('attachments.add'),
+          approvalMenu: tc('controls.permissionMode'),
+          selected: (label) => tc('controls.selected', { label }),
+          voiceInput: tc('controls.voiceInput'),
+          discardRecording: tc('controls.discardRecording'),
+          useRecording: tc('controls.useRecording'),
+        }}
+        foot={
+          <div className="ui-as-composer__tray kettu-tray">
+            <TrayStyles />
+            <span className="kettu-tray__group">
+              <HostChip hostId={hostId} />
+              <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+                <ProjectMark open />
+                <span className="kettu-tray-link__text">
+                  {t('workbench.space', { name: bot.name })}
+                </span>
+              </span>
+              <BotChatLevelMenu
+                botId={bot.id}
+                chatId={shownChat.id}
+                level={botChatLevel(bot, shownChat)}
+                ceiling={botChatCeiling(bot, shownChat)}
+                disabled={disabled}
+              />
+            </span>
+            {shownError && (
+              <p className="kettu-tray__error" role="alert" title={shownError}>
+                {shownError}
+              </p>
+            )}
+          </div>
+        }
+      />
+    </div>
+  )
+
+  if (!isMain) {
+    // A new chat keeps the composer where a session has it; what the chat shares sits above it.
+    return (
+      <div
+        data-bot-empty-drop-zone=""
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        {...drop.handlers}
+      >
+        <div className="kbw-chat-empty">
+          <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
+          <h2 className="kbw-chat-empty__title">{t('chats.emptyTitle')}</h2>
+          <p className="kbw-chat-empty__desc">{t('chats.emptyBody', { name: bot.name })}</p>
+          {!offline && (
+            <div className="kbw-chat-empty__chips">
+              {starters.map((starter) => (
+                <Button
+                  key={starter.text}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() => applyStarter(starter.text)}
+                >
+                  <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
+                  {starter.text}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div style={{ paddingRight: gutter }}>
+          <div className="px-8 pb-6">
+            <div className="kbw-chat-dock mx-auto w-full max-w-(--thread-column)">{composer}</div>
+          </div>
+        </div>
+        <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
       </div>
     )
   }
@@ -726,7 +1171,7 @@ export function BotEmptyComposer({
               <button
                 type="button"
                 className="kbw-hero__meta-link"
-                onClick={() => openBotManage(bot.id, 'grants')}
+                onClick={() => openBotManage(bot.id, 'resources')}
               >
                 <Glyph icon={Folder01Icon} size={13} />
                 <span>{grantsLabel}</span>
@@ -749,107 +1194,7 @@ export function BotEmptyComposer({
             </div>
           </div>
 
-          <div
-            className="kettu-composer kbw-composer"
-            data-composer=""
-            data-composer-session={draft}
-            data-variant="new"
-          >
-            {offline && awayBar ? (
-              awayBar
-            ) : (
-              <ChatComposer
-                field={
-                  <PromptBox
-                    box={box}
-                    agentId={bot.agentId}
-                    hostId={hostId}
-                    agentName={botAgentName}
-                    commands={commands}
-                    placeholder={placeholder}
-                    label={placeholder}
-                    size={{
-                      minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                      padding: '0',
-                      lineHeight: 'calc(var(--prose-size) + 7px)',
-                    }}
-                    onKeyDown={onKeyDown}
-                  />
-                }
-                onFieldFocus={box.focus}
-                addSections={add.sections.map((section) => ({
-                  ...section,
-                  rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
-                }))}
-                onAttach={(id) => {
-                  if (!disabled) add.onAttach(id)
-                }}
-                addRequest={box.addRequest}
-                approvalModes={[]}
-                models={[]}
-                modelSlot={
-                  <AgentModelPicker
-                    hostId={hostId}
-                    owner={bot.name}
-                    value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
-                    onChange={(next) =>
-                      void updateBot(bot.id, next).catch((error: unknown) =>
-                        toast(errorMessage(error), undefined, { tone: 'warning' }),
-                      )
-                    }
-                  />
-                }
-                voice={false}
-                send={
-                  blocked && holdsMessage ? (
-                    <Tooltip>
-                      <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                        <SendButton disabled label={t('workbench.send')} />
-                      </TooltipTrigger>
-                      <TooltipContent>{blocked}</TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    <SendButton
-                      disabled={!canSend}
-                      busy={sending}
-                      label={t('workbench.send')}
-                      onClick={() => void submitFirstPrompt()}
-                    />
-                  )
-                }
-                labels={{
-                  composer: placeholder,
-                  add: tc('attachments.add'),
-                  addMenu: tc('attachments.add'),
-                  approvalMenu: tc('controls.permissionMode'),
-                  selected: (label) => tc('controls.selected', { label }),
-                  voiceInput: tc('controls.voiceInput'),
-                  discardRecording: tc('controls.discardRecording'),
-                  useRecording: tc('controls.useRecording'),
-                }}
-                foot={
-                  <div className="ui-as-composer__tray kettu-tray">
-                    <TrayStyles />
-                    <span className="kettu-tray__group">
-                      <HostChip hostId={hostId} />
-                      <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                        <ProjectMark open />
-                        <span className="kettu-tray-link__text">
-                          {t('workbench.space', { name: bot.name })}
-                        </span>
-                      </span>
-                      <BotLevelLink />
-                    </span>
-                    {shownError && (
-                      <p className="kettu-tray__error" role="alert" title={shownError}>
-                        {shownError}
-                      </p>
-                    )}
-                  </div>
-                }
-              />
-            )}
-          </div>
+          {composer}
 
           {!offline && (
             <div className="kbw-starters">

@@ -2,7 +2,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, localHarnessCounts, useSessionsStore } from '@renderer/stores/sessions'
 import { useUpdatesStore, type HarnessBatchEntry } from '@renderer/stores/updates'
 import { offerRoute, updateOffer, type AgentUpdateRoute } from './agent-updates'
 import { confirmCommands, programCommands } from './command-confirm-model'
@@ -58,7 +58,14 @@ function settleBatchEntry(agentId: AgentId): void {
 
 const queue = new HarnessQueue({
   run,
-  busy: (agentId) => runningSessions(agentId).length,
+  // O(1) 读取增量维护的本地 harness 运行计数，避免每次会话心跳全表扫描。
+  busy: (agentId) => {
+    const harness = harnessOf(agentId)
+    return (
+      localHarnessCounts(useSessionsStore.getState().byId).find((c) => c.harnessId === harness)
+        ?.running ?? 0
+    )
+  },
   watch: (onChange) =>
     useSessionsStore.subscribe((state, previous) => {
       if (state.byId !== previous.byId) onChange()

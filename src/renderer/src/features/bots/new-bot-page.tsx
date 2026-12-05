@@ -1,11 +1,12 @@
-// New Bot: a page in the main area, as New session is. Identity, role and grants; entries and
-// webhooks are added in Manage once the Bot exists.
+// New Bot: a page in the main area, as New session is. Identity, role and resources; entries
+// and webhooks are added in its settings once the Bot exists.
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ComputerIcon,
   Edit02Icon,
+  FolderOpenIcon,
   LaptopIcon,
   MagicWand01Icon,
 } from '@hugeicons/core-free-icons'
@@ -21,11 +22,13 @@ import {
   type BotAvatar as BotAvatarSpec,
   type BotExampleId,
   type BotGrant,
+  type BotGrantLevel,
   type BotLimits,
 } from '@shared/bots'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
+import { GroupNote } from '@renderer/features/settings/rows'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { back } from '@renderer/app/history'
@@ -55,7 +58,19 @@ import {
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
-const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'fox', palette: 'fox' }
+const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'owl', palette: 'indigo' }
+
+function sameAvatar(a: BotAvatarSpec, b: BotAvatarSpec): boolean {
+  return (
+    a.kind === 'preset' && b.kind === 'preset' && a.preset === b.preset && a.palette === b.palette
+  )
+}
+
+/** The level an example suggests for the resources added after it. */
+function exampleLevel(id: BotExampleId | null | undefined): BotGrantLevel {
+  const level = BOT_EXAMPLES.find((e) => e.id === id)?.scope.level
+  return level === 'read' ? 'read' : level === 'edit' ? 'write' : 'commands'
+}
 
 export default function NewBotPage({
   example,
@@ -96,6 +111,7 @@ export default function NewBotPage({
     prefill?.limits ?? start?.limits ?? DEFAULT_BOT_LIMITS,
   )
   const [grants, setGrants] = useState<BotGrant[]>(prefill?.grants ?? [])
+  const [newLevel, setNewLevel] = useState<BotGrantLevel>(() => exampleLevel(start?.id))
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   // New session's default agent on the home host, on its own model, until the user picks another.
@@ -116,6 +132,10 @@ export default function NewBotPage({
       ? (selfName ?? t('thisComputer'))
       : (others.find((h) => h.id === home)?.name ?? ''))
   const displayName = name.trim() || t('create.namePlaceholder')
+  const places = grants.flatMap((grant, index) => (grant.kind === 'ssh' ? [] : [{ grant, index }]))
+  const sshGrants = grants.flatMap((grant, index) =>
+    grant.kind === 'ssh' ? [{ grant, index }] : [],
+  )
   const problem = !name.trim()
     ? t('create.missingName')
     : !handleOk
@@ -124,16 +144,30 @@ export default function NewBotPage({
         ? t('create.noAgent')
         : null
 
+  // An example fills the role and what it suggests; a name, avatar or computer already chosen stays.
   const applyExample = (id: BotExampleId | null) => {
     const spec = id ? BOT_EXAMPLES.find((e) => e.id === id) : undefined
-    setName(spec ? t(`examples.${spec.id}.name`) : '')
-    setHandle(spec?.defaultHandle ?? '')
-    setHandleEdited(Boolean(spec))
-    setAvatar(spec?.avatar ?? DEFAULT_AVATAR)
-    setUpload(null)
+    if (spec && !name.trim()) {
+      setName(t(`examples.${spec.id}.name`))
+      setHandle(spec.defaultHandle)
+      setHandleEdited(true)
+    }
+    if (spec && !upload && sameAvatar(avatar, DEFAULT_AVATAR)) setAvatar(spec.avatar)
     setRole(spec ? t(`examples.${spec.id}.role`) : '')
     setLimits(spec?.limits ?? DEFAULT_BOT_LIMITS)
+    setNewLevel(exampleLevel(spec?.id))
   }
+
+  const grantRow = ({ grant, index }: { grant: BotGrant; index: number }) => (
+    <GrantRow
+      key={index}
+      grant={grant}
+      targets={targets}
+      servers={servers}
+      onChange={(next) => setGrants((all) => all.map((g, j) => (j === index ? next : g)))}
+      onRemove={() => setGrants((all) => all.filter((_, j) => j !== index))}
+    />
+  )
 
   const leave = () => {
     if (prefill?.proposal && useViewStore.getState().history.back.length > 0) {
@@ -315,7 +349,9 @@ export default function NewBotPage({
           <section className="k-group kbn-group">
             <header className="ui-sg-head ui-ss-head">
               <span>
-                <h2>{t('create.role')}</h2>
+                <h2>
+                  {t('create.role')} <span className="kbn-file">ROLE.md</span>
+                </h2>
               </span>
               <span className="k-head-actions">
                 <Dropdown
@@ -328,6 +364,7 @@ export default function NewBotPage({
                     })),
                     { label: t('create.blank'), divider: true, onSelect: () => applyExample(null) },
                   ]}
+                  footer={<p className="kbn-menu-note">{t('create.exampleNote')}</p>}
                   trigger={({ open, toggle }) => (
                     <button
                       type="button"
@@ -351,37 +388,64 @@ export default function NewBotPage({
             />
           </section>
 
-          <section className="k-group kbn-group">
-            <header className="ui-sg-head">
-              <h2>{t('create.grants')}</h2>
-              <p>{t('create.grantsNote', { name: name.trim() || 'Bot' })}</p>
-            </header>
-            <GrantsCard>
-              {grants.map((grant, i) => (
-                <GrantRow
-                  key={i}
-                  grant={grant}
-                  targets={targets}
-                  servers={servers}
-                  onChange={(next) => setGrants((all) => all.map((g, j) => (j === i ? next : g)))}
-                  onRemove={() => setGrants((all) => all.filter((_, j) => j !== i))}
-                />
-              ))}
+          <header className="ui-sg-head kbn-res-head">
+            <h2>{t('create.resources')}</h2>
+            <p>{t('create.resourcesNote')}</p>
+          </header>
+          <div className="k-groups">
+            <ResourceGroup label={t('create.space')}>
+              <div className="k-row">
+                <div className="ui-sg-row kbg-row">
+                  <span className="kbg-row__lead" aria-hidden>
+                    <Icon icon={FolderOpenIcon} size={16} />
+                  </span>
+                  <span className="ui-sg-label">
+                    <b>
+                      {name.trim()
+                        ? t('create.spaceNamed', { name: name.trim() })
+                        : t('create.spaceOwn')}
+                    </b>
+                    <small>{t('create.spaceAuto', { host: homeName })}</small>
+                  </span>
+                  <span className="ui-sg-control">
+                    <span className="k-fact">{t('create.auto')}</span>
+                  </span>
+                </div>
+              </div>
+            </ResourceGroup>
+            <ResourceGroup label={t('create.places')} count={places.length}>
+              {places.map(grantRow)}
               <AddGrantRow
                 home={home}
                 grants={grants}
                 targets={targets}
                 servers={servers}
-                label={t('grants.addAll')}
+                tabs={['projects']}
+                level={newLevel}
+                label={t('grants.addProjects')}
                 onAdd={(added) => setGrants((all) => mergeGrants(all, added))}
               />
-            </GrantsCard>
-          </section>
+            </ResourceGroup>
+            <ResourceGroup
+              label={t('create.ssh')}
+              count={sshGrants.length}
+              note={sshGrants.length === 0 ? t('create.sshNote') : undefined}
+            >
+              {sshGrants.map(grantRow)}
+              <AddGrantRow
+                home={home}
+                grants={grants}
+                targets={targets}
+                servers={servers}
+                tabs={['ssh']}
+                label={t('grants.addSsh')}
+                onAdd={(added) => setGrants((all) => mergeGrants(all, added))}
+              />
+            </ResourceGroup>
+          </div>
 
           <footer className="kbn__foot">
-            <span className="kbn__note">
-              {problem && name.trim() ? problem : t('create.footNote')}
-            </span>
+            <span className="kbn__note">{problem ?? t('create.footNote')}</span>
             <Button type="button" variant="secondary" onClick={leave}>
               {t('create.cancel')}
             </Button>
@@ -397,6 +461,32 @@ export default function NewBotPage({
         </form>
       </div>
     </div>
+  )
+}
+
+/** One group of the resources: its head with a count, its card and a note under it. */
+function ResourceGroup({
+  label,
+  count = 0,
+  note,
+  children,
+}: {
+  label: string
+  count?: number
+  note?: string
+  children: ReactNode
+}) {
+  return (
+    <section aria-label={label} className="k-group">
+      <header className="ui-sg-head">
+        <h2>
+          {label}
+          {count > 0 && <span className="k-num">· {count}</span>}
+        </h2>
+      </header>
+      <GrantsCard>{children}</GrantsCard>
+      {note && <GroupNote>{note}</GroupNote>}
+    </section>
   )
 }
 

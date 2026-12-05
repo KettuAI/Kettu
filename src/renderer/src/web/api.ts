@@ -369,6 +369,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},
+      setPageVisibility: () => {},
       closeWindow: () => {},
       onCommand: (listener) => {
         commands.add(listener)
@@ -628,6 +629,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       exportUsage: async (name, format, content) => {
         const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
         downloadFile(new Blob([content], { type: mime }), `${safeName(name, 'usage')}.${format}`)
+        return true
+      },
+      exportBot: async (name, zip) => {
+        downloadFile(new Blob([zip], { type: 'application/zip' }), name)
         return true
       },
     },

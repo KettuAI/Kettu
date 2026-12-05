@@ -1,8 +1,17 @@
 // Pure display helpers for sidebar persistent Bot rows.
 
 import type { TFunction } from 'i18next'
-import type { BotChannelView, BotView } from '@shared/bots'
-import { isBotBoundToChannel, type BotChannelGraceMap } from '@renderer/stores/bots'
+import {
+  botChannelConnection,
+  channelModeOf,
+  type BotChannelView,
+  type BotView,
+} from '@shared/bots'
+import {
+  botChannelGraceKey,
+  isBotBoundToChannel,
+  type BotChannelGraceMap,
+} from '@renderer/stores/bots'
 
 export interface BotSidebarSubtitle {
   text: string
@@ -45,16 +54,24 @@ export function botSidebarIndicator(
  * live-connected, or enabled and within its transient reconnect grace window.
  */
 function isChannelActiveForSidebar(
+  bot: BotView,
   channel: BotChannelView,
   channelGrace?: BotChannelGraceMap,
   now?: number,
 ): boolean {
-  if (channel.state === 'connected') return true
-  if (!channelGrace || !channel.config.enabled || channel.missingRequiredSettings.length > 0) {
-    return false
-  }
-  if (channel.state !== 'reconnecting' && channel.state !== 'connecting') return false
-  const entry = channelGrace[channel.channelKey]
+  // A chat channel connects each Bot's own bot, so its state is the Bot's connection's.
+  const own = channelModeOf(channel) === 'connections'
+  const conn = own ? botChannelConnection(channel, bot.id) : null
+  if (own && !conn) return false
+  const state = conn ? conn.state : channel.state
+  if (state === 'connected') return true
+  const eligible = conn
+    ? conn.active
+    : channel.config.enabled && channel.missingRequiredSettings.length === 0
+  if (!channelGrace || !eligible) return false
+  if (state !== 'reconnecting' && state !== 'connecting') return false
+  const entry =
+    channelGrace[conn ? botChannelGraceKey(channel.channelKey, bot.id) : channel.channelKey]
   if (entry?.status !== 'reconnecting') return false
   return now === undefined ? true : now < entry.graceUntil
 }
@@ -72,7 +89,7 @@ export function connectedChannelLabels(
 ): string[] {
   return channels
     .filter(
-      (ch) => isBotBoundToChannel(bot, ch) && isChannelActiveForSidebar(ch, channelGrace, now),
+      (ch) => isBotBoundToChannel(bot, ch) && isChannelActiveForSidebar(bot, ch, channelGrace, now),
     )
     .map((ch) => ch.shortLabel.trim())
     .filter(Boolean)

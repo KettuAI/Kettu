@@ -1,10 +1,12 @@
 // Bot channel declarations for Kettu plugins (format 1). A plugin with the `bots.bridge`
 // permission may declare one or more bidirectional Bot channels under `extensions["sh.kettu"].botChannels`.
-// Kettu manages credentials via plugin settings, routes inbound messages by @handle or default Bot,
-// enforces 6-digit /pair owner binding, 24h deduplication and client-only approval, and delivers
-// outbound replies and alerts back to the plugin via `botChannel.reply`.
+// A chat channel that declares `connection` gives each Bot its own bot or app: its credentials are
+// kept per Bot in the home computer's key store and every message belongs to the Bot whose
+// connection received it. A shared app (GitHub) keeps one connection for every Bot and routes by
+// @handle. Kettu enforces 6-digit /pair owner binding, 24h deduplication and client-only approval,
+// and delivers outbound replies and alerts back to the plugin via `botChannel.reply`.
 
-import type { PluginTexts } from './plugins'
+import type { PluginSetting, PluginTexts } from './plugins'
 
 /** Reply modes a Bot channel binding may declare or select. */
 export const BOT_CHANNEL_REPLY_MODES = [
@@ -18,6 +20,25 @@ export type BotChannelReplyMode = (typeof BOT_CHANNEL_REPLY_MODES)[number]
 
 export function isBotChannelReplyMode(value: unknown): value is BotChannelReplyMode {
   return (BOT_CHANNEL_REPLY_MODES as readonly unknown[]).includes(value)
+}
+
+/**
+ * How a group chat's reply goes back: kept for the owner to send, sent at once, or kept in Kettu.
+ * A private chat's reply is always sent, since only the owner sees it.
+ */
+export const BOT_CHANNEL_REPLY_SENDS = ['review_first', 'auto', 'kettu_only'] as const
+export type BotChannelReplySend = (typeof BOT_CHANNEL_REPLY_SENDS)[number]
+
+export function isBotChannelReplySend(value: unknown): value is BotChannelReplySend {
+  return (BOT_CHANNEL_REPLY_SENDS as readonly unknown[]).includes(value)
+}
+
+/** How much of a reply goes back: a short summary or the whole of it. */
+export const BOT_CHANNEL_REPLY_LENGTHS = ['summary', 'full'] as const
+export type BotChannelReplyLength = (typeof BOT_CHANNEL_REPLY_LENGTHS)[number]
+
+export function isBotChannelReplyLength(value: unknown): value is BotChannelReplyLength {
+  return (BOT_CHANNEL_REPLY_LENGTHS as readonly unknown[]).includes(value)
 }
 
 /** Valid channel ID inside a plugin manifest (`botChannels[].id`). */
@@ -54,13 +75,16 @@ export const PLUGIN_BOT_CHANNEL_LIMITS = {
   description: 300,
   shortLabel: 8,
   howToAsk: 120,
+  connectionFields: 8,
+  noun: 40,
+  help: 300,
 } as const
 
 /** Capability flags declared by a plugin Bot channel. */
 export interface PluginBotChannelCapabilities {
-  /** Supports private 1:1 owner DMs routed to the Bot's main chat. */
+  /** Supports the owner's private chat with the bot, held in one of the Bot's chats. */
   direct?: boolean
-  /** Supports group/topic mentions routed to isolated external threads. */
+  /** Supports mentions in groups, each group held in one of the Bot's chats. */
   group?: boolean
   /** Uses Kettu's built-in 6-digit `/pair` owner binding flow. */
   pairing?: boolean
@@ -68,7 +92,51 @@ export interface PluginBotChannelCapabilities {
   replyModes?: BotChannelReplyMode[]
   /** Supports per-Bot routing scopes such as repository lists (`owner/repo`). */
   scopes?: boolean
+  /** One app shared by every Bot (GitHub), routed by `@handle`; chat channels declare `connection`. */
+  sharedApp?: boolean
 }
+
+/** Field types a connection credential may take; a switch is not a credential. */
+export const PLUGIN_BOT_CONNECTION_FIELD_TYPES = ['string', 'select', 'secret', 'url'] as const
+
+/**
+ * Whose sender ids a channel's owners are: `platform` when an account has one id on every bot of
+ * the platform (Telegram), so an owner paired once is known to the user's other Bots' bots;
+ * `connection` when each bot or app sees its own ids (Feishu), so each is paired on its own.
+ */
+export type BotChannelOwnerIdentity = 'platform' | 'connection'
+
+/** Per-Bot connection a chat channel declares: what each Bot's own bot or app needs. */
+export interface PluginBotChannelConnectionDecl {
+  /** What the platform calls the thing each Bot gets, such as "bot" or "app". */
+  noun?: PluginTexts
+  /** One line on how to make one for a Bot, shown under its credentials. */
+  help?: PluginTexts
+  /** The credentials, kept in the home computer's key store whatever their type. */
+  fields: PluginSetting[]
+  ownerIdentity: BotChannelOwnerIdentity
+}
+
+/**
+ * How a declared channel runs: `connections` gives each Bot its own bot or app; `shared` is one
+ * app for every Bot routed by handle; `legacy` is a chat channel from a plugin version that predates
+ * connections, which is not started until the plugin is updated.
+ */
+export type BotChannelMode = 'connections' | 'shared' | 'legacy'
+
+export function botChannelMode(
+  decl: Pick<PluginBotChannelDecl, 'connection' | 'capabilities'>,
+): BotChannelMode {
+  if (decl.connection) return 'connections'
+  const caps = decl.capabilities ?? {}
+  if (caps.sharedApp === true) return 'shared'
+  // Shared apps declared before the flag existed never talk to the owner in a private chat.
+  if (caps.direct !== true && caps.pairing === false) return 'shared'
+  return 'legacy'
+}
+
+/** A Bot channel connection id: one per Bot and channel, also the key of its credentials. */
+export const BOT_CHANNEL_CONNECTION_ID = /^bcc_[A-Za-z0-9_-]{8,64}$/
 
 /** Manifest declaration for a single bidirectional Bot channel provided by a plugin. */
 export interface PluginBotChannelDecl {
@@ -80,6 +148,8 @@ export interface PluginBotChannelDecl {
   capabilities?: PluginBotChannelCapabilities
   /** Template illustrating how to address a Bot on this platform, e.g. `@{{handle}} ...`. */
   howToAsk?: string
+  /** Present on chat channels that give each Bot its own bot or app. */
+  connection?: PluginBotChannelConnectionDecl
 }
 
 /** Events delivered between agent-host and Bot channel plugin scripts. */

@@ -9,6 +9,8 @@ import { portError, toError, type PortRejection } from './port-client'
 export interface HostsTransport {
   requestPort(): void
   onPort(listener: (port: ClientPort) => void): void
+  /** 可选：接收来自 remote-host 的高频事件直连端口，支持随进程重启无缝替换。 */
+  onEventPort?(listener: (port: ClientPort) => void): void
 }
 
 interface Pending {
@@ -24,6 +26,7 @@ interface Queued extends Pending {
 
 export class HostsClient {
   private port: ClientPort | null = null
+  private eventPort: ClientPort | null = null
   private requested = false
   private nextId = 1
   private readonly inFlight = new Map<number, Pending>()
@@ -32,6 +35,7 @@ export class HostsClient {
 
   constructor(private readonly transport: HostsTransport) {
     transport.onPort((port) => this.attach(port))
+    transport.onEventPort?.((port) => this.attachEventPort(port))
   }
 
   request(hostId: string, method: string, params: unknown): Promise<unknown> {
@@ -89,6 +93,17 @@ export class HostsClient {
     for (const { hostId, method, params, resolve, reject } of queued) {
       this.post(port, hostId, method, params, { resolve, reject })
     }
+  }
+
+  private attachEventPort(port: ClientPort): void {
+    if (!this.requested) {
+      port.close()
+      return
+    }
+    this.eventPort?.close()
+    this.eventPort = port
+    port.onmessage = (message) => this.receive(message.data)
+    port.start()
   }
 
   private receive(data: unknown): void {

@@ -350,7 +350,8 @@
     "botUpdate": "想修改 Bot「{{name}}」",
     "botDelete": "想删除 Bot「{{name}}」",
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
-    "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」"
+    "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
+    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
   },
   "routines": {
     "busy": "此定时任务已经有一个运行正在工作",
@@ -2099,11 +2100,84 @@
     "setupCommand": "初始化命令最多 {{max}} 个字符"
   },
   "bot": {
+    "mainChat": "主对话",
+    "export": {
+      "chat": "对话",
+      "you": "你",
+      "noReply": "（没有回复）",
+      "tooLarge": "这个 Bot 的对话、记忆和空间加起来超过 {{mb}} MB，一次导出装不下。",
+      "tooLargeHere": "这个 Bot 的对话、记忆和空间加起来超过 {{mb}} MB，从别的电脑导出不了，请在它住的那台电脑上导出。"
+    },
     "work": {
       "startedTitle": "{{bot}} 开始了等待中的活",
       "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
+      "deliveryStuckTitle": "{{bot}} 的交付等你处理",
+      "deliveryStuckBody": "“{{title}}”没交付完，改动还在工作树里。",
       "expiredTitle": "{{bot}} 的活过期了",
-      "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。"
+      "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。",
+      "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",
+      "queueFull": "{{name}} 排满了（{{max}} 件在排队），这件没收下，稍后再来。",
+      "queueExpiredBody": "「{{title}}」排了 24 小时还没轮到，已过期。",
+      "queueExpiredError": "排了 24 小时还没轮到",
+      "startAsk": "开始「{{title}}」"
+    },
+    "channel": {
+      "notInstalled": "这个渠道插件没装，或者关着。",
+      "needsUpdate": "这个版本的插件还不能给每个 Bot 连自己的机器人。更新插件后再连。",
+      "sharedApp": "这个渠道是所有 Bot 共用的一个应用，不用给 Bot 填凭据。",
+      "ownBotOnly": "这个渠道每个 Bot 连自己的机器人，在它的「入口」里连。",
+      "connectFirst": "先给这个 Bot 连上它自己的机器人。",
+      "keysNotRead": "还没读到钥匙串，稍后再试。",
+      "testFailed": "插件用这些凭据连不上。",
+      "noTestResult": "插件没有返回测试结果。",
+      "noIdentity": "插件没说这是哪个机器人，请更新插件。",
+      "duplicate": "这个机器人已经接在 {{name}} 上了。一个机器人只接一个 Bot，给这个 Bot 另建一个。",
+      "missingField": "要填 {{field}}。",
+      "badField": "{{field}} 不对。",
+      "reply": {
+        "pairInPrivate": "请在和我的私聊里发 /pair。",
+        "pair_none": "现在没有配对码。在 Kettu 里这个 Bot 的「入口」拿一个。",
+        "pair_wrong": "配对码不对。在 Kettu 里看一下再试。",
+        "pair_voided": "输错太多次，这个配对码已经作废。在 Kettu 里重新拿一个。",
+        "paired": "绑定好了。这个账号发的消息，{{name}} 都当作你说的。",
+        "pairedShared": "绑定好了，可以在这里叫你的 Bot 了。",
+        "notPaired": "这个账号还没绑定。在 Kettu 里拿一个 6 位码，发 /pair <码>。",
+        "onlyOwner": "只有主人能叫我。",
+        "newGone": "想从头开始，在 Kettu 里归档这段对话，下一条消息就开一段新的。",
+        "whichBot": "消息开头写上其中一个：{{handles}}",
+        "groupAsking": "等主人在 Kettu 里同意",
+        "received": "收到",
+        "paused": "{{name}} 停着",
+        "privateOnly": "{{name}} 只接私聊",
+        "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
+        "waitingOwner": "在等主人在 Kettu 里决定",
+        "more": "放不下的部分在 Kettu 里看全文。",
+        "failed": "没做完，到 Kettu 里看看。",
+        "done": "做完了。",
+        "notSent": "没发出去。",
+        "answered": "这条回帖已经处理过了。",
+        "waitingTitle": "回帖等你发出 · {{chat}}",
+        "statusTitle": "{{name}} 的状态",
+        "stopped": "{{name}} 停下了这段对话正在做的事",
+        "stoppedWork": "{{name}} 停下了「{{title}}」",
+        "nothingRunning": "现在没有在做的事。",
+        "status": {
+          "gone": "这个 Bot 已经没了。",
+          "paused": "暂停中",
+          "waiting": "在 Kettu 里等你",
+          "running": "在做",
+          "idle": "空闲",
+          "work": "在做：{{active}} 件活、{{chats}} 段对话 · 等你：{{waiting}} 件",
+          "today": "今天：{{count}}/{{max}} 件"
+        }
+      },
+      "groupGone": "这个群已经不在名单上了。",
+      "levelAboveCeiling": "群的对话不能高过入口给的级别上限。",
+      "noHandoffFromGroup": "群里来的活不能交给别的 Bot。",
+      "chat": {
+        "direct": "{{channel}} 私聊",
+        "group": "{{channel}} 群聊"
+      }
     }
   }
 }

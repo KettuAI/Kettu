@@ -1,88 +1,109 @@
 {
   "label": "Menu bar panel",
   "newSession": "New session",
-  "settings": "Settings",
   "openKettu": "Open Kettu",
-  "quit": "Quit",
-  "headline": {
-    "needsYou": "{{count}} needs you",
-    "running": "{{count}} running",
-    "finished": "{{count}} finished",
-    "quiet": "All quiet"
-  },
-  "lastSession": "{{host}} · last session {{ago}}",
-  "group": {
-    "needsYou": "Needs you",
-    "running": "Running",
-    "finished": "Finished",
-    "recent": "Recent",
-    "limits": "Plan limits"
-  },
-  "review": "Review",
-  "back": "Back",
-  "untitled": "New session",
-  "working": "Working",
-  "routine": "Routine",
-  "elapsedMinutes": "{{count}} m",
-  "elapsedHours": "{{h}} h {{m}} m",
-  "doneAgo": "Done {{ago}}",
-  "failedAgo": "Stopped {{ago}}",
-  "files_one": "{{count}} file",
-  "files_other": "{{count}} files",
-  "status": {
-    "running": "Running",
-    "needsYou": "Needs you",
-    "unread": "Not seen yet",
-    "failed": "Failed",
-    "done": "Done"
-  },
-  "wants": {
-    "read": "Wants to read",
-    "edit": "Wants to edit",
-    "delete": "Wants to delete",
-    "move": "Wants to move",
-    "search": "Wants to search",
-    "execute": "Wants to run",
-    "fetch": "Wants to fetch",
-    "switchMode": "Wants to switch modes",
-    "other": "Wants to use",
-    "origin": "Wants to open",
-    "app": "Wants to use",
-    "setup": "Wants to use",
-    "question": "Asks you",
-    "step": "Needs you on"
-  },
-  "setupTarget": "your computer",
-  "answerGroup": "Answer",
-  "moreWaiting_one": "{{count}} more waiting",
-  "moreWaiting_other": "{{count}} more waiting",
-  "openInKettu": "Open in Kettu",
-  "answerInKettu": "Answer in Kettu",
-  "answeredElsewhere": "Answered elsewhere: {{title}}",
-  "answerFailed": "Could not answer: {{message}}",
   "remote": {
-    "off": "Remote · off",
-    "starting": "Remote · starting",
-    "failed": "Remote · could not start",
-    "devices_one": "Remote · {{count}} device",
-    "devices_other": "Remote · {{count}} devices",
-    "relayConnecting": "Remote · connecting to the relay",
-    "relayFailed": "Remote · cannot reach the relay",
-    "relayConflict": "Remote · identity in use elsewhere"
+    "title": "Remote access",
+    "off": "Off",
+    "starting": "Starting…",
+    "devices_one": "On · {{count}} device",
+    "devices_other": "On · {{count}} devices",
+    "noDevices": "On · no devices",
+    "connecting": "Connecting…",
+    "relayFailed": "Relay unreachable",
+    "conflict": "Identity in use",
+    "failed": "Couldn’t start",
+    "hint": {
+      "off": "Remote access is off. Turn it on to reach this computer from your phone or another computer.",
+      "starting": "Starting remote access…",
+      "online_one": "Remote access is on · {{count}} device online",
+      "online_other": "Remote access is on · {{count}} devices online",
+      "noneOnline": "Remote access is on · No device online",
+      "noDevices": "Remote access is on · No devices yet",
+      "connecting": "Connecting to the Kettu relay…",
+      "relayFailed": "Cannot reach the Kettu relay. Devices on your own network can still connect directly. Kettu keeps trying.",
+      "conflict": "Another copy of Kettu signs in to the relay as this computer, as one started from a copied data folder. Quit it, then retry.",
+      "failed": "Remote access could not start: the system could not unlock this computer’s key. Click the button to try again."
+    },
+    "turnOn": "Turn remote access on",
+    "turnOff": "Turn remote access off",
+    "retry": "Start remote access again",
+    "openSettings": "Open Remote access settings"
   },
-  "hostDown": "Kettu's background process is not running",
-  "limitLabel": "{{agent}} · {{plan}}",
+  "island": {
+    "title": "Dynamic Island",
+    "on": "On",
+    "off": "Off",
+    "failed": "Stopped · Retry",
+    "hint": {
+      "crashed": "The Dynamic Island stopped after it quit three times within a minute. Notifications show as before.",
+      "protocol": "This build’s Dynamic Island does not match Kettu. Notifications show as before.",
+      "missing": "This build has no Dynamic Island. Notifications show as before."
+    },
+    "turnOn": "Turn the Dynamic Island on",
+    "turnOff": "Turn the Dynamic Island off",
+    "retry": "Start the Dynamic Island again",
+    "openSettings": "Open Dynamic Island settings"
+  },
+  "pages": {
+    "label": "Pages",
+    "usage": "Usage",
+    "routines": "Routines",
+    "artifacts": "Artifacts",
+    "marketplace": "Marketplace"
+  },
+  "routineSignal": {
+    "waiting_one": "Routines, {{count}} waits for you",
+    "waiting_other": "Routines, {{count}} wait for you",
+    "failed": "Routines, a run failed",
+    "unread": "Routines, new results"
+  },
+  "limits": {
+    "title": "Plan limits",
+    "updated": "Updated {{ago}}",
+    "left": "{{percent}}% left",
+    "used": "{{percent}}%",
+    "resets": "Resets {{time}}",
+    "usedUp": "Used up",
+    "resetsAt": "at {{time}}",
+    "in": "in {{duration}}",
+    "more": "{{count}} more accounts",
+    "seeUsage": "See Usage",
+    "openUsage": "Click to open Usage"
+  },
+  "window": {
+    "five_hour": "5-hour",
+    "seven_day": "Weekly",
+    "daily": "Daily",
+    "monthly": "Monthly",
+    "annual": "Annual",
+    "minutes": "{{count}}-minute",
+    "hours": "{{count}}-hour",
+    "days": "{{count}}-day",
+    "overage": "Extra usage",
+    "auto": "Auto",
+    "other_models": "Other models",
+    "on_demand": "On-demand",
+    "budget": "Monthly budget",
+    "tool_calls": "Tool calls",
+    "tokens": "Tokens",
+    "usage": "Usage",
+    "scoped": "{{window}} · {{scope}}"
+  },
+  "duration": {
+    "minutes": "{{m}} m",
+    "hours": "{{h}} h {{m}} m"
+  },
   "ago": {
-    "justNow": "just now",
     "minutes": "{{count}} min ago",
     "hours": "{{count}} h ago",
-    "yesterday": "yesterday",
-    "onDate": "on {{date}}"
+    "days": "{{count}} d ago"
   },
-  "when": {
-    "justNow": "Just now",
-    "minutes": "{{count}} min ago",
-    "hours": "{{count}} h ago",
-    "yesterday": "Yesterday"
-  }
+  "hostDown": {
+    "title": "Background process stopped",
+    "body": "Sessions and limits are paused",
+    "restart": "Restart"
+  },
+  "settings": "Settings…",
+  "quit": "Quit Kettu"
 }

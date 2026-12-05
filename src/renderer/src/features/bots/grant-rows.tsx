@@ -5,6 +5,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
+  Cancel01Icon,
   ComputerIcon,
   Folder01Icon,
   FolderAddIcon,
@@ -27,12 +28,12 @@ import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { Segmented } from '@renderer/features/settings/controls'
+import { Pill, Segmented } from '@renderer/features/settings/controls'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSettings } from '@renderer/stores/view'
 import { platformName, useLevelWords } from './bot-page-model'
 
 function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
@@ -60,7 +61,7 @@ function sameResource(grant: BotGrant, other: BotGrant, platform: Platform): boo
 }
 
 /** A quiet level picker; with `onRemove`, the menu ends with Remove. */
-function LevelMenu<T extends string>({
+export function LevelMenu<T extends string>({
   label,
   value,
   levels,
@@ -115,7 +116,8 @@ function LevelMenu<T extends string>({
 
 /**
  * One grant: its kind's icon, its name, a line of where it is and the level at its end.
- * `detail` shows paths and server addresses, as Manage does; New Bot shows the kind instead.
+ * `detail` shows paths, as Manage does, and keeps Remove in the level menu; New Bot shows the
+ * computer alone and a remove button beside the level.
  */
 export function GrantRow({
   grant,
@@ -137,15 +139,16 @@ export function GrantRow({
   let icon = Folder01Icon
   let name: string
   let line: string
+  let production = false
   if (grant.kind === 'ssh') {
     const server = servers.find((s) => s.id === grant.serverId)
     icon = ServerStack02Icon
     name = server?.alias ?? grant.name ?? grant.serverId
+    production = server?.tier === 'production'
     const parts: string[] = []
-    if (server?.tier === 'production') parts.push(t('grants.production'))
-    if (detail && server) parts.push(`${server.username}@${server.host}`)
-    if (!detail) parts.unshift(t('grants.sshKind'))
-    if (detail && server?.tier === 'production') parts.push(t('grants.highRisk'))
+    if (server) parts.push(`${server.username}@${server.host}`)
+    else parts.push(t('grants.sshKind'))
+    if (production) parts.push(t('grants.highRisk'))
     line = parts.join(' · ')
   } else {
     const host = hostNameOf(targets, grant.hostId, grant.hostName)
@@ -158,8 +161,11 @@ export function GrantRow({
     } else {
       const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
       name = grant.name ?? botProjectBasename(grant.path, platform)
-      const kind = grant.kind === 'project' ? t('grants.projectKind') : t('grants.folderKind')
-      line = `${host} · ${detail ? grant.path : kind}`
+      line = detail
+        ? `${host} · ${grant.path}`
+        : grant.kind === 'project'
+          ? host
+          : `${host} · ${t('grants.folderKind')}`
     }
   }
   return (
@@ -169,7 +175,10 @@ export function GrantRow({
           <Icon icon={icon} size={16} />
         </span>
         <span className="ui-sg-label">
-          <b>{name}</b>
+          <b>
+            {name}
+            {production && <Pill tone="warning">{t('grants.production')}</Pill>}
+          </b>
           <small title={line}>{line}</small>
         </span>
         <span className="ui-sg-control">
@@ -180,7 +189,7 @@ export function GrantRow({
               levels={BOT_SSH_GRANT_LEVELS}
               words={words.ssh}
               onChange={(level) => onChange({ ...grant, level })}
-              onRemove={onRemove}
+              onRemove={detail ? onRemove : undefined}
             />
           ) : (
             <LevelMenu
@@ -189,7 +198,18 @@ export function GrantRow({
               levels={BOT_GRANT_LEVELS}
               words={words.level}
               onChange={(level) => onChange({ ...grant, level })}
-              onRemove={onRemove}
+              onRemove={detail ? onRemove : undefined}
+            />
+          )}
+          {!detail && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              icon={<Icon icon={Cancel01Icon} size={14} />}
+              aria-label={t('grants.removeNamed', { name })}
+              title={t('grants.remove')}
+              onClick={onRemove}
             />
           )}
         </span>
@@ -202,7 +222,7 @@ type Tab = 'projects' | 'ssh'
 
 /**
  * The last row of a grants card, which opens a popover upward to add projects, whole computers,
- * a folder or SSH servers. `tabs` limits what it offers.
+ * a folder or SSH servers. `tabs` limits what it offers; `level` is what a project starts at.
  */
 export function AddGrantRow({
   home,
@@ -210,6 +230,7 @@ export function AddGrantRow({
   targets,
   servers,
   tabs = ['projects', 'ssh'],
+  level = 'commands',
   label,
   onAdd,
 }: {
@@ -218,6 +239,7 @@ export function AddGrantRow({
   targets: readonly BotHostTarget[]
   servers: readonly ManagedSshServer[]
   tabs?: readonly Tab[]
+  level?: BotGrantLevel
   label: string
   onAdd: (grants: BotGrant[]) => void
 }) {
@@ -251,6 +273,7 @@ export function AddGrantRow({
               targets={targets}
               servers={servers}
               tabs={tabs}
+              level={level}
               onAdd={(added) => {
                 onAdd(added)
                 setOpen(false)
@@ -282,6 +305,7 @@ function AddGrantPanel({
   targets,
   servers,
   tabs,
+  level: startLevel,
   onAdd,
 }: {
   home: string | null
@@ -289,6 +313,7 @@ function AddGrantPanel({
   targets: readonly BotHostTarget[]
   servers: readonly ManagedSshServer[]
   tabs: readonly Tab[]
+  level: BotGrantLevel
   onAdd: (grants: BotGrant[]) => void
 }) {
   const { t } = useTranslation('bots')
@@ -296,7 +321,7 @@ function AddGrantPanel({
   const [tab, setTab] = useState<Tab>(tabs[0] ?? 'projects')
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<Map<string, Pick>>(() => new Map())
-  const [level, setLevel] = useState<BotGrantLevel>('commands')
+  const [level, setLevel] = useState<BotGrantLevel>(startLevel)
   const [sshLevel, setSshLevel] = useState<BotSshGrantLevel>('read')
   const [folderOpen, setFolderOpen] = useState(false)
   const needle = query.trim().toLowerCase()
@@ -460,6 +485,8 @@ function AddGrantPanel({
           </>
         ) : (
           <SshList
+            home={home}
+            homeName={hostOf(targets, null)?.name ?? ''}
             servers={servers}
             needle={needle}
             granted={(id) => grants.some((g) => g.kind === 'ssh' && g.serverId === id)}
@@ -540,13 +567,21 @@ function PickRow({
   )
 }
 
+/**
+ * The SSH servers Kettu holds on the Bot's home computer, to pick from. Its link opens that
+ * computer's Settings › SSH servers, where they are added, not this computer's.
+ */
 function SshList({
+  home,
+  homeName,
   servers,
   needle,
   granted,
   picked,
   onToggle,
 }: {
+  home: string | null
+  homeName: string
   servers: readonly ManagedSshServer[]
   needle: string
   granted: (id: string) => boolean
@@ -554,14 +589,24 @@ function SshList({
   onToggle: (server: ManagedSshServer) => void
 }) {
   const { t } = useTranslation('bots')
+  const openSsh = () => openHostSettingsItem(home, 'ssh-servers', null)
+  const note = (
+    <p className="kbg-pop__note">
+      {t('grants.sshFrom', { home: homeName })}{' '}
+      <button type="button" className="kbg-pop__link" onClick={openSsh}>
+        {t('grants.openSsh')}
+      </button>
+      {t('grants.sshProduction')}
+    </p>
+  )
   if (servers.length === 0) {
     return (
-      <div className="kbg-pop__none">
-        <p>{t('grants.noSsh')}</p>
-        <button type="button" className="kbg-pop__link" onClick={() => openSettings('ssh-servers')}>
-          {t('grants.openSsh')}
-        </button>
-      </div>
+      <>
+        <div className="kbg-pop__none">
+          <p>{t('grants.noSsh', { home: homeName })}</p>
+        </div>
+        {note}
+      </>
     )
   }
   const shown = servers.filter(
@@ -571,9 +616,9 @@ function SshList({
       s.host.toLowerCase().includes(needle) ||
       s.groups.some((g) => g.toLowerCase().includes(needle)),
   )
-  if (shown.length === 0) return <p className="kbg-pop__empty">{t('grants.noMatch')}</p>
   return (
     <div className="kbg-group">
+      {shown.length === 0 && <p className="kbg-pop__empty">{t('grants.noMatch')}</p>}
       {shown.map((server) => (
         <PickRow
           key={server.id}
@@ -588,6 +633,7 @@ function SshList({
           onToggle={() => onToggle(server)}
         />
       ))}
+      {note}
     </div>
   )
 }

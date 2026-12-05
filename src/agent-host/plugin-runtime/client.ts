@@ -4,7 +4,7 @@
 
 import {
   isPluginId,
-  PLUGIN_ANSWER_TIMEOUT_MS,
+  pluginCallWaitMs,
   PLUGIN_CRASH_WINDOW_MS,
   PLUGIN_HOST_IDLE_STOP_MS,
   PluginRequestError,
@@ -372,7 +372,10 @@ export class PluginHostClient {
     Promise.race([
       Promise.resolve().then(() => call.run({ pluginId, permissions }, args)),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('It took too long')), PLUGIN_ANSWER_TIMEOUT_MS)
+        timer = setTimeout(
+          () => reject(new Error('It took too long')),
+          pluginCallWaitMs(name, args),
+        )
       }),
     ])
       .then(

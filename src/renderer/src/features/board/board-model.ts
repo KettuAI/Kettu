@@ -7,6 +7,7 @@ import { labelText, toolLabel } from '@renderer/features/session/entries/helpers
 import { ansiRuns } from '@renderer/features/session/entries/shell'
 import type { SubagentDigest, SubagentStep } from '@renderer/features/session/subagent/progress'
 import { listedSubagents } from '@renderer/features/sidebar/subagents'
+import { childSummaries } from '@renderer/stores/sessions'
 
 export interface BoardActivity {
   /** Background tasks, sub-agents and child sessions at work. */
@@ -31,33 +32,6 @@ export function isBoardChild(
   )
 }
 
-const childIndexes = new WeakMap<
-  Readonly<Record<string, SessionSummary>>,
-  Map<string, SessionSummary[]>
->()
-
-/**
- * The sessions under each parent, made once for each version of the sessions: every pane's board
- * button reads its children on every update, which scanned every session each time.
- */
-function childrenOf(
-  byId: Readonly<Record<string, SessionSummary>>,
-  parentId: string,
-): readonly SessionSummary[] {
-  let index = childIndexes.get(byId)
-  if (!index) {
-    index = new Map()
-    for (const session of Object.values(byId)) {
-      if (!session.parentId) continue
-      const list = index.get(session.parentId)
-      if (list) list.push(session)
-      else index.set(session.parentId, [session])
-    }
-    childIndexes.set(byId, index)
-  }
-  return index.get(parentId) ?? []
-}
-
 /** Unarchived sub-agents and child sessions under `parentId`, deduplicated by id. */
 export function boardChildren(
   byId: Readonly<Record<string, SessionSummary>>,
@@ -65,7 +39,7 @@ export function boardChildren(
 ): SessionSummary[] {
   const seen = new Set<string>()
   const out: SessionSummary[] = []
-  for (const child of childrenOf(byId, parentId)) {
+  for (const child of childSummaries(byId, parentId)) {
     if (!isBoardChild(child, parentId) || seen.has(child.id)) continue
     seen.add(child.id)
     out.push(child)

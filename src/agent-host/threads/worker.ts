@@ -6,7 +6,8 @@ import type { ThreadRequest, ThreadWorkerData } from './protocol'
 import { startThreadService } from './service'
 
 const port = parentPort!
-const handle = startThreadService(workerData as ThreadWorkerData, (reply) =>
-  port.postMessage(reply),
-)
+const handle = startThreadService(workerData as ThreadWorkerData, (reply, transfer) => {
+  if (transfer && transfer.length > 0) port.postMessage(reply, transfer)
+  else port.postMessage(reply)
+})
 port.on('message', (request: ThreadRequest) => handle(request))

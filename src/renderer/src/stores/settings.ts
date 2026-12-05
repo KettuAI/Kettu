@@ -1,36 +1,22 @@
-import { userFontStack } from '@shared/font-stack'
 import {
   DEFAULT_SETTINGS,
-  isFontFamilyName,
-  USER_FONT_ROLES,
   type CodeSize,
   type ConversationWidth,
   type SettingsFile,
-  type UserFonts,
 } from '@shared/settings'
 import { showColorMode } from '@renderer/lib/color-mode'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { applyUserFonts } from '@renderer/lib/user-fonts'
 import { useSettingsStore, type SettingsStore } from './settings-store'
 import { setThreadWidth } from './thread-width'
 
 export { useSettingsStore, type SettingsStore }
+export { applyUserFonts }
 
 const darkQuery =
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia('(prefers-color-scheme: dark)')
     : null
-
-/** Applies the user's primary and optional Chinese fonts onto `:root`. */
-export function applyUserFonts(root: HTMLElement, fonts: UserFonts): void {
-  for (const role of USER_FONT_ROLES) {
-    const stack = userFontStack(role, fonts)
-    if (stack) root.style.setProperty(`--user-${role}-face`, stack)
-    else root.style.removeProperty(`--user-${role}-face`)
-    const primary = fonts[role]
-    if (primary && isFontFamilyName(primary)) root.setAttribute(`data-user-font-${role}`, '')
-    else root.removeAttribute(`data-user-font-${role}`)
-  }
-}
 
 /** Applies the selected code font size preset onto `:root`. */
 export function applyCodeSize(root: HTMLElement, size: CodeSize): void {

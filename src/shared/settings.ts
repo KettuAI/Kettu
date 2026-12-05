@@ -14,6 +14,7 @@ import type { DirectAddress } from './remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
 import type { AgentId, HarnessId } from './thread'
+import type { UserFonts } from './user-fonts'
 import {
   DEFAULT_WORKING_STEPS,
   DEFAULT_WORKFLOW_STEP_AGENT,
@@ -22,6 +23,17 @@ import {
 } from './workflow'
 
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
+export {
+  cjkFontKey,
+  isFontFamilyName,
+  MAX_FONT_FAMILY_CHARS,
+  USER_FONT_KEYS,
+  USER_FONT_ROLES,
+  type UserCjkFontKey,
+  type UserFontKey,
+  type UserFontRole,
+  type UserFonts,
+} from './user-fonts'
 
 /** Whether a host's first start has run, so it runs once. */
 export interface InitialSetup {
@@ -53,6 +65,14 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 /** How far auto-expanded work in a thread opens: step list, card details, or full content. */
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
+
+/** 思考强度控件样式：弧形刻度盘或分段选择器。 */
+export const EFFORT_CONTROLS = ['dial', 'segments'] as const
+export type EffortControl = (typeof EFFORT_CONTROLS)[number]
+
+export function isEffortControl(value: unknown): value is EffortControl {
+  return (EFFORT_CONTROLS as readonly unknown[]).includes(value)
+}
 
 /** Whether thinking blocks in a thread start collapsed or expanded. */
 export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
@@ -165,7 +185,7 @@ export interface SettingsFile {
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
-    effortControl: 'dial' | 'segments' // how the model and agent menus show the effort levels
+    effortControl: EffortControl // how the model and agent menus show the effort levels
   }
   notifications: {
     permission: boolean
@@ -305,9 +325,6 @@ export interface DirectSettings {
 export type LinkDestination = 'browser' | 'session'
 export type OpenLinksIn = LinkDestination | 'ask'
 
-export const MAX_FONT_FAMILY_CHARS = 100
-
-/** The text the user may draw in a face of their own: the interface, replies and code. */
 /** The pages under New session in the sidebar, in their default order. */
 export const SIDEBAR_PAGES = ['overview', 'artifacts', 'routines', 'marketplace', 'usage'] as const
 export type SidebarPage = (typeof SIDEBAR_PAGES)[number]
@@ -330,33 +347,6 @@ export function readSidebarOrder(value: unknown): SidebarPage[] {
     order.splice(before + 1, 0, page)
   })
   return order
-}
-
-export const USER_FONT_ROLES = ['ui', 'prose', 'code'] as const
-export type UserFontRole = (typeof USER_FONT_ROLES)[number]
-export type UserCjkFontKey = `${UserFontRole}Cjk`
-export const USER_FONT_KEYS = ['ui', 'prose', 'code', 'uiCjk', 'proseCjk', 'codeCjk'] as const
-export type UserFontKey = (typeof USER_FONT_KEYS)[number]
-
-/** The optional Chinese font key paired with a text role. */
-export function cjkFontKey(role: UserFontRole): UserCjkFontKey {
-  return `${role}Cjk`
-}
-
-/**
- * Faces installed on the computer by role, each drawn before the theme's fallback. An optional
- * `<role>Cjk` face follows the primary face for Chinese glyphs before falling back to the system.
- */
-export type UserFonts = Partial<Record<UserFontKey, string>>
-
-/** One face name, safe to put in quotes in a CSS font stack: no quotes, separators or controls. */
-export function isFontFamilyName(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= MAX_FONT_FAMILY_CHARS &&
-    value === value.trim() &&
-    !/[\p{Cc}"'`\\;,{}()<>]/u.test(value)
-  )
 }
 
 /** The most sites the "Always open" choice remembers. */

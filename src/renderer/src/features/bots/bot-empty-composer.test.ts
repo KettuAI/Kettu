@@ -162,6 +162,8 @@ vi.mock('@renderer/stores/bots', () => ({
       requestsById: {},
       channels: [],
       targets: [],
+      targetsHome: null,
+      homes: {},
       avatars: {},
       sendMain: mockSendMain,
     }),
@@ -1209,7 +1211,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     flushSync(() => {
       grantsBtn!.dispatchEvent({ type: 'click' })
     })
-    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'grants')
+    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'resources')
 
     expect(agentPickerMock).toHaveBeenLastCalledWith(
       expect.objectContaining({

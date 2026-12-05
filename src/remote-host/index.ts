@@ -40,12 +40,21 @@ function askPort(request: (requestId: number) => RemoteHostToMain): Promise<Port
   })
 }
 
-startRemoteHost(
+const started = startRemoteHost(
   {
     send: (message) => parentPort.postMessage(message),
     onMessage: (listener) =>
       parentPort.on('message', ({ data, ports }) => {
         const message = data as MainToRemoteHost
+        if (message?.type === 'remote-host:connect-window') {
+          const port = ports[0]
+          if (port && Number.isSafeInteger(message.windowId)) {
+            started.connectWindow(message.windowId, channel(port))
+          } else {
+            port?.close()
+          }
+          return
+        }
         if (message?.type !== 'remote-host:port' && message?.type !== 'remote-host:host-port') {
           return listener(message)
         }

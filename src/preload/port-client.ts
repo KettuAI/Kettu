@@ -159,6 +159,23 @@ export class PortClient<Event> {
     this.options.transport.requestPort()
   }
 
+  /**
+   * Closes the port, so the host sends it nothing, until the next request or `connect()`, which
+   * report `connected` again. What was asked and not answered fails.
+   */
+  disconnect(): void {
+    if (!this.requested) return
+    this.requested = false
+    const message = `The ${this.options.label} connection was closed`
+    this.dropPort(message, 'unavailable')
+    const queued = this.queued
+    this.queued = []
+    for (const entry of queued) {
+      if (entry.kind === 'request') entry.reject(portError('unavailable', message))
+    }
+    this.state = null
+  }
+
   private post(port: ClientPort, method: string, params: unknown, pending: Pending): void {
     const id = this.nextId++
     this.inFlight.set(id, pending)

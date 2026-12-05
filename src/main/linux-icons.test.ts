@@ -183,9 +183,9 @@ describe('Linux packaged hicolor icon set', () => {
 describe('Linux tray PNG padding', () => {
   const trayDir = join(REPO_ROOT, 'resources', 'tray')
 
-  it('gives idle Linux tray PNGs balanced transparent padding at 1x and 2x', () => {
+  it('gives Linux tray PNGs balanced transparent padding at 1x and 2x', () => {
     for (const white of [false, true]) {
-      const baseName = trayImageName('linux', white, 'idle')
+      const baseName = trayImageName('linux', white)
       expect(baseName).toBe(white ? 'tray-white.png' : 'tray-black.png')
 
       for (const [fileName, expectedSize] of [
@@ -218,37 +218,6 @@ describe('Linux tray PNG padding', () => {
         expect(horizontalMarginRatio, `${fileName} horizontal margin`).toBeLessThanOrEqual(0.25)
         expect(verticalMarginRatio, `${fileName} vertical margin`).toBeGreaterThanOrEqual(0.12)
         expect(verticalMarginRatio, `${fileName} vertical margin`).toBeLessThanOrEqual(0.25)
-      }
-    }
-  })
-
-  it('keeps waiting-dot Linux tray PNGs inside canvas bounds without edge clipping', () => {
-    for (const white of [false, true]) {
-      const idleName = trayImageName('linux', white, 'idle')
-      const waitingName = trayImageName('linux', white, 'waiting')
-      expect(waitingName).toBe(white ? 'tray-white-dot.png' : 'tray-black-dot.png')
-
-      for (const [suffix, expectedSize] of [
-        ['', 24],
-        ['@2x', 48],
-      ] as const) {
-        const idle = readPng(join(trayDir, idleName.replace(/\.png$/, `${suffix}.png`)))
-        const waitingFile = waitingName.replace(/\.png$/, `${suffix}.png`)
-        const waiting = readPng(join(trayDir, waitingFile))
-
-        expect(waiting.width).toBe(expectedSize)
-        expect(waiting.height).toBe(expectedSize)
-        expect(waiting.bbox.minX, `${waitingFile} touches left edge`).toBeGreaterThan(0)
-        expect(waiting.bbox.minY, `${waitingFile} touches top edge`).toBeGreaterThan(0)
-        expect(waiting.bbox.maxX, `${waitingFile} touches right edge`).toBeLessThan(
-          waiting.width - 1,
-        )
-        expect(waiting.bbox.maxY, `${waitingFile} touches bottom edge`).toBeLessThan(
-          waiting.height - 1,
-        )
-        // The bottom-right status dot extends beyond the idle fox without clipping at the edge.
-        expect(waiting.bbox.maxX).toBeGreaterThan(idle.bbox.maxX)
-        expect(waiting.bbox.maxY).toBeGreaterThan(idle.bbox.maxY)
       }
     }
   })

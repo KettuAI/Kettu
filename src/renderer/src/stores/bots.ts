@@ -1,6 +1,7 @@
 // Renderer Zustand store for Kettu Bots: the Bots of this computer and of every host it connects
-// to, each kept with its home host, their work ledger, target host snapshots, this computer's
-// plugin Bot channels, custom avatar cache, and bots.* RPC wrappers.
+// to, each kept with its home host, their work ledger, target host snapshots, the plugin Bot
+// channels of this computer and of the hosts Bots live on, custom avatar cache, and bots.* RPC
+// wrappers.
 
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
@@ -10,6 +11,8 @@ import {
   grantsFromAuthorizedHosts,
 } from '@shared/bot-grants'
 import {
+  botChats,
+  channelModeOf,
   effectiveAuthorizedHosts,
   isBotAvatarPalette,
   isBotLimits,
@@ -17,13 +20,17 @@ import {
   normalizeBotLimits,
   type BotAvatar,
   type BotAvatarMimeType,
-  type BotChannelBinding,
+  type BotChannelBindingPatch,
   type BotChannelConfig,
   type BotChannelView,
   type BotChanges,
+  type BotChatStart,
   type BotCheckFolderResult,
   type BotDraft,
   type BotGrant,
+  type BotMemoryProposal,
+  type BotSpaceList,
+  type BotWorkspaceEntry,
   type BotGrantLevel,
   type BotHostTarget,
   type BotPairingCode,
@@ -34,6 +41,7 @@ import {
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import type { BotDeliveryAction } from '@shared/bot-delivery'
 import { isPermissionScope } from '@shared/routines'
 import type { UserContent } from '@shared/thread'
 import { botHost, errorMessage, fromHost, host, hostAt, learnBotHost } from '@renderer/lib/host'
@@ -72,8 +80,8 @@ export function reconcileBotChannelGrace(
   const next: Record<string, BotChannelGraceEntry> = {}
   let changed = false
 
-  for (const ch of channels) {
-    const key = ch.channelKey
+  for (const ch of graceItems(channels)) {
+    const key = ch.key
     const existing = prev[key]
 
     if (ch.state === 'connected') {
@@ -87,9 +95,7 @@ export function reconcileBotChannelGrace(
     }
 
     const isTransientReconnect =
-      ch.config.enabled &&
-      ch.missingRequiredSettings.length === 0 &&
-      (ch.state === 'reconnecting' || ch.state === 'connecting')
+      ch.eligible && (ch.state === 'reconnecting' || ch.state === 'connecting')
 
     if (isTransientReconnect && existing) {
       if (existing.status === 'connected') {
@@ -116,6 +122,32 @@ export function reconcileBotChannelGrace(
   return next
 }
 
+/** The grace key of a Bot's own connection on a channel; a shared channel uses its own key. */
+export function botChannelGraceKey(channelKey: string, botId: string): string {
+  return `${channelKey}#${botId}`
+}
+
+/** What can be connected: each shared channel, and each Bot's own connection on the others. */
+function graceItems(
+  channels: readonly BotChannelView[],
+): { key: string; state: BotChannelView['state']; eligible: boolean }[] {
+  return channels.flatMap((ch) =>
+    channelModeOf(ch) === 'connections'
+      ? (ch.connections ?? []).map((conn) => ({
+          key: botChannelGraceKey(ch.channelKey, conn.botId),
+          state: conn.state,
+          eligible: conn.active,
+        }))
+      : [
+          {
+            key: ch.channelKey,
+            state: ch.state,
+            eligible: ch.config.enabled && ch.missingRequiredSettings.length === 0,
+          },
+        ],
+  )
+}
+
 /** Returns the earliest active grace deadline (ms), or null when no channel is in grace. */
 export function nextBotChannelGraceExpiry(grace: BotChannelGraceMap): number | null {
   let earliest: number | null = null
@@ -135,6 +167,8 @@ interface BotsStore {
   homes: Record<string, string | null>
   requestsById: Record<string, BotRequest>
   channels: BotChannelView[]
+  /** The channels of the other hosts Bots live on, by host id; this computer's are `channels`. */
+  remoteChannels: Record<string, BotChannelView[]>
   channelGrace: BotChannelGraceMap
   targets: BotHostTarget[]
   /** The home host `targets` was fetched from, null being this computer. */
@@ -143,6 +177,10 @@ interface BotsStore {
   avatars: Record<string, string>
   /** First main-chat prompt currently being sent for a Bot whose main session has not opened yet. */
   pendingMain: Record<string, { content: UserContent[]; startedAt: number }>
+  /** First prompt being sent into another chat whose session has not opened yet, by chat ID. */
+  pendingChat: Record<string, { content: UserContent[]; startedAt: number }>
+  /** The chat each Bot's page shows, by Bot ID; the main chat when absent. */
+  chatShown: Record<string, string>
   /** This computer's read, as the rest of the window waits for it. */
   loaded: boolean
   error: string | null
@@ -163,9 +201,25 @@ interface BotsStore {
   create(draft: BotDraft, hostId?: string | null): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   remove(botId: string): Promise<void>
+  /** Saves a zip of the Bot's definition, chats, memory and space; false when the user cancelled. */
+  exportBot(botId: string): Promise<boolean>
   dismissIdle(botIds: readonly string[]): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
   resetMain(botId: string): Promise<BotView>
+  /** Shows one of a Bot's chats on its page. */
+  showChat(botId: string, chatId: string): void
+  /** Opens a new chat (or the empty one already open) and shows it. */
+  newChat(botId: string): Promise<string>
+  /** Sends into a chat other than the main one; its first message can pick its agent. */
+  sendChat(
+    botId: string,
+    chatId: string,
+    text: string,
+    options?: { content?: UserContent[]; start?: BotChatStart },
+  ): Promise<{ sessionId: string; bot: BotView }>
+  archiveChat(botId: string, chatId: string): Promise<BotView>
+  restoreChat(botId: string, chatId: string): Promise<BotView>
+  setChatLevel(botId: string, chatId: string, level: BotGrantLevel): Promise<BotView>
   sendMain(
     botId: string,
     text: string,
@@ -173,6 +227,7 @@ interface BotsStore {
       content?: UserContent[]
       sourceSessionId?: string
       sourceHostId?: string | null
+      start?: BotChatStart
     },
   ): Promise<{ sessionId: string; bot: BotView }>
   dispatch(params: {
@@ -187,19 +242,46 @@ interface BotsStore {
   }): Promise<BotRequest>
   retryPending(requestId: string): Promise<BotRequest>
   cancelRequest(requestId: string): Promise<BotRequest>
+  moveToFront(requestId: string): Promise<BotRequest>
+  /** Answers a delivery card: hold or carry on, or discard, push and open a PR, or merge. */
+  deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
   detachSession(sessionId: string): Promise<boolean>
   copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
-  bindChannel(
+  bindChannel(botId: string, channelKey: string, binding: BotChannelBindingPatch): Promise<BotView>
+  /** Sends a group reply kept for the owner, with their own copy when given, or keeps it in Kettu. */
+  answerChannelReply(
+    botId: string,
+    replyId: string,
+    action: 'send' | 'keep',
+    text?: string,
+  ): Promise<BotView>
+  /** Lets a group that asked into a Bot's own bot, or keeps it out. */
+  answerChannelGroup(
     botId: string,
     channelKey: string,
-    binding: Partial<BotChannelBinding>,
+    chatId: string,
+    join: boolean,
+  ): Promise<void>
+  /** Takes a group off a Bot's own bot; a later mention there asks again. */
+  removeChannelGroup(botId: string, channelKey: string, chatId: string): Promise<void>
+  /** Tests a Bot's own connection on a channel, on the Bot's home host. */
+  testChannel(
+    channelKey: string,
+    botId?: string,
+  ): Promise<{ ok: boolean; label?: string; error?: string; conflict?: boolean }>
+  /** Makes a pairing code for a Bot's own connection, on the Bot's home host. */
+  startPairing(channelKey: string, botId?: string): Promise<BotPairingCode>
+  connectChannel(
+    botId: string,
+    channelKey: string,
+    credentials: Record<string, string>,
   ): Promise<BotView>
-  testChannel(channelKey: string): Promise<{ ok: boolean; label?: string; error?: string }>
-  startPairing(channelKey: string): Promise<BotPairingCode>
+  disconnectChannel(botId: string, channelKey: string): Promise<BotView>
+  unbindChannelOwner(botId: string, channelKey: string, ownerId: string): Promise<void>
   /** Adds a webhook entry; its secret comes back only here. */
   createWebhook(
     botId: string,
@@ -230,11 +312,28 @@ interface BotsStore {
   readWorkspaceFile(botId: string, path: string): Promise<BotWorkspaceFileContent>
   cleanWorkspace(botId: string, path?: string): Promise<{ removed: number }>
   revealWorkspace(botId: string, path?: string): Promise<{ ok: boolean }>
+  listSpace(botId: string): Promise<BotSpaceList>
+  addToSpace(botId: string, file: File): Promise<BotWorkspaceEntry>
+  /** When each host last sent its Bots' state, by host id ('' for this computer). */
+  syncedAt: Record<string, number>
+  /** Bot memories outside sessions proposed, by Bot, once read or pushed by its host. */
+  memoryProposals: Record<string, BotMemoryProposal[]>
+  loadMemoryProposals(botId: string): Promise<void>
+  answerMemoryProposal(
+    botId: string,
+    proposal: BotMemoryProposal,
+    decision: 'remember' | 'skip',
+  ): Promise<void>
+  receiveMemoryProposals(
+    botId: string,
+    proposals: BotMemoryProposal[],
+    hostId?: string | null,
+  ): void
 
   receiveBot(bot: BotView, hostId?: string | null): void
   receiveRemoved(botId: string, hostId?: string | null): void
   receiveRequest(request: BotRequest, hostId?: string | null): void
-  receiveChannels(channels: BotChannelView[]): void
+  receiveChannels(channels: BotChannelView[], hostId?: string | null): void
   clearUnreadLocal(botId: string): void
 }
 
@@ -343,6 +442,15 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
  * fields (such as `grants` from pre-grant daemons, legacy avatar presets, or partial `limits`)
  * never crash the renderer. Returns `raw` unchanged when already well-formed.
  */
+/** The session of the chat a Bot's page shows: the picked one while open, else the main chat's. */
+export function shownBotChatSession(botId: string): string | null {
+  const state = useBotsStore.getState()
+  const bot = state.byId[botId]
+  if (!bot) return null
+  const chat = botChats(bot).find((item) => !item.archived && item.id === state.chatShown?.[botId])
+  return (chat ? chat.sessionId : bot.mainSessionId) ?? null
+}
+
 export function normalizeBotView(raw: BotView): BotView {
   const avatarNormalized = normalizeBotAvatar(raw.avatar)
   const avatarChanged =
@@ -431,12 +539,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
   homes: {},
   requestsById: {},
+  syncedAt: {},
+  memoryProposals: {},
   channels: [],
+  remoteChannels: {},
   channelGrace: {},
   targets: [],
   targetsHome: null,
   avatars: {},
   pendingMain: {},
+  pendingChat: {},
+  chatShown: {},
   loaded: false,
   error: null,
 
@@ -469,15 +582,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           if ((state.homes[req.botId] ?? null) !== hostId) requestsById[id] = req
         }
         for (const req of requests) requestsById[req.id] = req
+        const syncedAt = { ...state.syncedAt, [hostId ?? '']: Date.now() }
         return hostId === null
-          ? { byId, homes, requestsById, loaded: true, error: null }
-          : { byId, homes, requestsById }
+          ? { byId, homes, requestsById, syncedAt, loaded: true, error: null }
+          : { byId, homes, requestsById, syncedAt }
       })
-      // Plugin channels are this computer's own settings.
-      if (hostId === null) {
-        const nextChannels = list.channels ?? []
-        applyChannelsUpdate(set, () => nextChannels)
-      }
+      const nextChannels = Array.isArray(list.channels) ? list.channels : []
+      if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
+      else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
     } catch (error) {
       if (hostId === null) set({ error: errorMessage(error), loaded: true })
     }
@@ -536,9 +648,15 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async remove(botId) {
     const home = botHost(botId)
-    // Pass keepSessions: false so older remote hosts also delete owned sessions instead of detaching them.
-    await host('bots.delete', { botId, keepSessions: false })
+    // The work sessions it opened in projects stay there as the user's own.
+    await host('bots.delete', { botId, keepSessions: true })
     get().receiveRemoved(botId, home)
+  },
+
+  async exportBot(botId) {
+    const { fileName, bytes } = await host('bots.export', { botId })
+    const saved = await window.kettu.dialogs.exportBot(fileName, bytes)
+    return saved !== false
   },
 
   async dismissIdle(botIds) {
@@ -579,6 +697,85 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
+  showChat(botId, chatId) {
+    set((state) =>
+      state.chatShown[botId] === chatId
+        ? state
+        : { chatShown: { ...state.chatShown, [botId]: chatId } },
+    )
+  },
+
+  async newChat(botId) {
+    const res = await host('bots.newChat', { botId })
+    get().receiveBot(res.bot)
+    get().showChat(botId, res.chatId)
+    return res.chatId
+  },
+
+  async sendChat(botId, chatId, text, options) {
+    const bot = get().byId[botId]
+    const chat = bot ? botChats(bot).find((item) => item.id === chatId) : undefined
+    if (chat?.kind === 'main') {
+      return get().sendMain(botId, text, {
+        ...(options?.content ? { content: options.content } : {}),
+        ...(options?.start ? { start: options.start } : {}),
+      })
+    }
+    const startingFirst = !chat?.sessionId
+    if (startingFirst) {
+      const content: UserContent[] =
+        options?.content && options.content.length > 0
+          ? options.content
+          : text.trim()
+            ? [{ type: 'text', text }]
+            : []
+      if (content.length > 0) {
+        set((state) => ({
+          pendingChat: { ...state.pendingChat, [chatId]: { content, startedAt: Date.now() } },
+        }))
+      }
+    }
+    try {
+      const res = await host('bots.sendChat', {
+        botId,
+        chatId,
+        text,
+        ...(options?.content ? { content: options.content } : {}),
+        ...(options?.start ? { start: options.start } : {}),
+      })
+      get().receiveBot(res.bot)
+      return res
+    } finally {
+      if (chatId in get().pendingChat) {
+        set((state) => {
+          const pendingChat = { ...state.pendingChat }
+          delete pendingChat[chatId]
+          return { pendingChat }
+        })
+      }
+    }
+  },
+
+  async archiveChat(botId, chatId) {
+    const bot = await host('bots.archiveChat', { botId, chatId })
+    get().receiveBot(bot)
+    if (get().chatShown[botId] === chatId) get().showChat(botId, botChats(bot)[0]!.id)
+    return bot
+  },
+
+  async restoreChat(botId, chatId) {
+    const bot = await host('bots.restoreChat', { botId, chatId })
+    get().receiveBot(bot)
+    get().showChat(botId, chatId)
+    return bot
+  },
+
+  async setChatLevel(botId, chatId, level) {
+    const bot = await host('bots.setChatLevel', { botId, chatId, level })
+    get().receiveBot(bot)
+    return bot
+  },
+
   async sendMain(botId, text, options) {
     const existing = get().byId[botId]
     const startingFirst = !existing?.mainSessionId
@@ -599,13 +796,26 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     }
     try {
-      const res = await host('bots.sendMain', {
-        botId,
-        text,
-        ...(options?.content ? { content: options.content } : {}),
-        ...(options?.sourceSessionId ? { sourceSessionId: options.sourceSessionId } : {}),
-        ...(options?.sourceHostId !== undefined ? { sourceHostId: options.sourceHostId } : {}),
-      })
+      // The main chat's first message picks its agent through the chat call.
+      const mainChat = options?.start && existing ? botChats(existing)[0] : undefined
+      const res =
+        mainChat && options?.start
+          ? await host('bots.sendChat', {
+              botId,
+              chatId: mainChat.id,
+              text,
+              ...(options.content ? { content: options.content } : {}),
+              start: options.start,
+            })
+          : await host('bots.sendMain', {
+              botId,
+              text,
+              ...(options?.content ? { content: options.content } : {}),
+              ...(options?.sourceSessionId ? { sourceSessionId: options.sourceSessionId } : {}),
+              ...(options?.sourceHostId !== undefined
+                ? { sourceHostId: options.sourceHostId }
+                : {}),
+            })
       get().receiveBot(res.bot)
       return res
     } finally {
@@ -634,6 +844,18 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async cancelRequest(requestId) {
     const req = await host('bots.cancelRequest', { requestId })
+    get().receiveRequest(req)
+    return req
+  },
+
+  async moveToFront(requestId) {
+    const req = await host('bots.moveToFront', { requestId })
+    get().receiveRequest(req)
+    return req
+  },
+
+  async deliveryAction(requestId, action) {
+    const req = await host('bots.deliveryAction', { requestId, action })
     get().receiveRequest(req)
     return req
   },
@@ -696,12 +918,51 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
-  async testChannel(channelKey) {
-    return host('bots.channelTest', { channelKey })
+  async answerChannelReply(botId, replyId, action, text) {
+    const bot = await host('bots.channelReplyAnswer', {
+      botId,
+      replyId,
+      action,
+      ...(text !== undefined ? { text } : {}),
+    })
+    get().receiveBot(bot)
+    return bot
   },
 
-  async startPairing(channelKey) {
-    return host('bots.channelPairStart', { channelKey })
+  async answerChannelGroup(botId, channelKey, chatId, join) {
+    await host('bots.channelGroupAnswer', { botId, channelKey, chatId, join })
+  },
+
+  async removeChannelGroup(botId, channelKey, chatId) {
+    await host('bots.channelGroupRemove', { botId, channelKey, chatId })
+  },
+
+  async testChannel(channelKey, botId) {
+    return botId
+      ? host('bots.channelTest', { channelKey, botId })
+      : host('bots.channelTest', { channelKey })
+  },
+
+  async startPairing(channelKey, botId) {
+    return botId
+      ? host('bots.channelPairStart', { channelKey, botId })
+      : host('bots.channelPairStart', { channelKey })
+  },
+
+  async connectChannel(botId, channelKey, credentials) {
+    const bot = await host('bots.channelConnect', { botId, channelKey, credentials })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async disconnectChannel(botId, channelKey) {
+    const bot = await host('bots.channelDisconnect', { botId, channelKey })
+    get().receiveBot(bot)
+    return bot
+  },
+
+  async unbindChannelOwner(botId, channelKey, ownerId) {
+    await host('bots.channelOwnerUnbind', { botId, channelKey, ownerId })
   },
 
   async createWebhook(botId, webhook) {
@@ -777,6 +1038,39 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return host('bots.workspaceReveal', { botId, ...(path ? { path } : {}) })
   },
 
+  async listSpace(botId) {
+    return host('bots.spaceList', { botId })
+  },
+
+  async addToSpace(botId, file) {
+    return host('bots.spaceAdd', { botId, name: file.name, bytes: await file.arrayBuffer() })
+  },
+
+  async loadMemoryProposals(botId) {
+    const proposals = await host('bots.memoryProposals', { botId })
+    set((state) => ({ memoryProposals: { ...state.memoryProposals, [botId]: proposals } }))
+  },
+
+  async answerMemoryProposal(botId, proposal, decision) {
+    try {
+      await host('bots.answerMemoryProposal', {
+        botId,
+        sessionId: proposal.sessionId,
+        entryId: proposal.entryId,
+        decision,
+      })
+    } finally {
+      await get()
+        .loadMemoryProposals(botId)
+        .catch(() => {})
+    }
+  },
+
+  receiveMemoryProposals(botId, proposals, hostId = botHost(botId)) {
+    if (botHost(botId) !== hostId) return
+    set((state) => ({ memoryProposals: { ...state.memoryProposals, [botId]: proposals } }))
+  },
+
   receiveBot(rawBot, hostId = botHost(rawBot.id)) {
     const bot = normalizeBotView(rawBot)
     if (!learnBotHost(bot.id, hostId)) return
@@ -814,11 +1108,13 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const seen = seenFrom(hostId, request)
     set((state) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
+      syncedAt: { ...state.syncedAt, [hostId ?? '']: Date.now() },
     }))
   },
 
-  receiveChannels(channels) {
-    applyChannelsUpdate(set, () => channels)
+  receiveChannels(channels, hostId = null) {
+    if (hostId === null) applyChannelsUpdate(set, () => channels)
+    else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: channels } }))
   },
 
   clearUnreadLocal(botId) {

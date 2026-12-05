@@ -1,20 +1,51 @@
-// A Bot's webhook entries in Manage > Entries: each a row, and one dialog to add, change, make a
-// new secret for or remove one. A secret shows once, right after it is made.
+// A Bot's webhook entries in its settings' Entries: a row for each, a page for one (its address and
+// signing, what it does, where and how far, its callback and the calls it got), a page to add one,
+// and the dialog that shows a secret, once, right after it is made.
 
-import { useEffect, useId, useState } from 'react'
-import { Add01Icon, Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  Copy01Icon,
+  InformationCircleIcon,
+  RefreshIcon,
+  Tick02Icon,
+  WebhookIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  BOT_WEBHOOK_DELIVERIES_KEPT,
+  BOT_WEBHOOK_HTTP_STATUS,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
+  isBotPrivate,
+  type BotChannelProject,
   type BotView,
   type BotWebhook,
+  type BotWebhookDelivery,
 } from '@shared/bots'
-import { Icon } from '@renderer/components/affect/app-shell'
+import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
 import { Dialog } from '@renderer/components/ui/dialog'
-import { DangerButton, SetButton, SettingSelect } from '@renderer/features/settings/controls'
-import { EmptyRow, RowFrame, RowGroup, RowText } from '@renderer/features/settings/rows'
+import { toast } from '@renderer/components/ui/toast'
+import {
+  DangerButton,
+  Pill,
+  SetButton,
+  SettingSelect,
+  SettingSwitch,
+} from '@renderer/features/settings/controls'
+import { EmptyRow, RowGroup } from '@renderer/features/settings/rows'
 import {
   DIALOG_FIELD,
   DIALOG_MONO_FIELD,
@@ -24,320 +55,773 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
+import { clockTime, daysBefore, monthDay, monthDayTime } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
+import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useOverlayStore } from '@renderer/stores/overlays'
+import { closeBotManage, openSession } from '@renderer/stores/view'
+import { Crumb, Fact, PlainRow, Section } from './channel-entries'
+import { grantedProjects, projectKey } from './channel-view'
 
 const LEVELS = ['read', 'write', 'commands'] as const
 type Level = (typeof LEVELS)[number]
 
-/** Which dialog is open: a new entry, or one of the Bot's. */
-type Open = { kind: 'new' } | { kind: 'edit'; id: string } | null
+/** A secret just made, with the address it signs calls to. */
+export interface MadeSecret {
+  url: string
+  secret: string
+}
 
-export function WebhookRows({ bot }: { bot: BotView }) {
+function warn(error: unknown): void {
+  toast(errorMessage(error), undefined, { tone: 'warning' })
+}
+
+function hookUrl(bot: BotView, hook: BotWebhook): string | null {
+  return bot.webhookBaseUrl ? `${bot.webhookBaseUrl}${hook.id}` : null
+}
+
+function useCallTime() {
   const { t } = useTranslation('bots')
-  const [open, setOpen] = useState<Open>(null)
+  return (at: number) => {
+    const days = daysBefore(at)
+    if (days === 0) return t('manage.webhookAtToday', { time: clockTime(at) })
+    if (days === 1) return t('manage.webhookAtYesterday', { time: clockTime(at) })
+    return monthDayTime(at)
+  }
+}
+
+/** Each webhook as a row with its state and a chevron to its page, then New webhook. */
+export function WebhookRows({
+  bot,
+  onOpen,
+  onNew,
+}: {
+  bot: BotView
+  onOpen: (id: string) => void
+  onNew: () => void
+}) {
+  const { t } = useTranslation('bots')
   const hooks = bot.webhooks ?? []
-  const base = bot.webhookBaseUrl ?? null
-  const editing = open?.kind === 'edit' ? hooks.find((hook) => hook.id === open.id) : undefined
+  // A private Bot turns every call away, whatever each hook's own switch says.
+  const off = isBotPrivate(bot)
+  return (
+    <RowGroup>
+      {hooks.map((hook) => (
+        <PlainRow
+          key={hook.id}
+          lead={<Icon icon={WebhookIcon} size={16} />}
+          name={hook.name}
+          line={
+            off
+              ? t('collab.privateEntry')
+              : [
+                  t('manage.webhookWhen', { instruction: hook.instruction }),
+                  ...(hook.callbackUrl ? [t('manage.webhookCalledBack')] : []),
+                ].join(' · ')
+          }
+          dim={off}
+        >
+          <span className="kbm-pair">
+            {off ? <Fact>{t('collab.entryOff')}</Fact> : <HookState hook={hook} />}
+            <button
+              type="button"
+              className="kbc-chev"
+              aria-label={t('manage.webhookOpen', { name: hook.name })}
+              onClick={() => onOpen(hook.id)}
+            >
+              <Icon icon={ArrowRight01Icon} size={14} />
+            </button>
+          </span>
+        </PlainRow>
+      ))}
+      {bot.webhookBaseUrl ? (
+        <div className="k-row kbg-add">
+          <button type="button" className="kbg-add__row" onClick={onNew}>
+            <Icon icon={Add01Icon} size={15} />
+            {t('manage.webhookAdd')}
+          </button>
+        </div>
+      ) : (
+        <div className="k-row">
+          <EmptyRow title={t('manage.webhookSignIn')} hint={t('manage.webhookSignInHint')} />
+        </div>
+      )}
+    </RowGroup>
+  )
+}
+
+function HookState({ hook }: { hook: BotWebhook }) {
+  const { t } = useTranslation('bots')
+  return hook.enabled ? (
+    <Pill tone="success">{t('manage.webhookStateOn')}</Pill>
+  ) : (
+    <Fact>{t('manage.webhookStateOff')}</Fact>
+  )
+}
+
+/** Goes back with Esc while nothing else on the page wants it, as a channel's page does. */
+function useEscBack(onBack: () => void) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const el = event.target as HTMLElement | null
+      if (el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+        return
+      }
+      if (Object.keys(useOverlayStore.getState().dismissible).length > 0) return
+      if (Object.keys(useBackLayersStore.getState().layers).length > 0) return
+      event.preventDefault()
+      onBack()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onBack])
+}
+
+function blurOnEnter(event: ReactKeyboardEvent<HTMLInputElement>) {
+  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+}
+
+/** The project a webhook's work runs in, or the Bot's own space. */
+function ProjectSelect({
+  bot,
+  value,
+  onChange,
+}: {
+  bot: BotView
+  value: BotChannelProject | null
+  onChange: (project: BotChannelProject | null) => void
+}) {
+  const { t } = useTranslation('bots')
+  const projects = grantedProjects(bot, value ?? undefined)
+  return (
+    <SettingSelect
+      label={t('manage.webhookProject')}
+      value={value ? projectKey(value) : ''}
+      className="kbm-select"
+      options={[
+        { value: '', label: t('manage.webhookProjectNone', { name: bot.name }) },
+        ...projects.map((project) => ({ value: projectKey(project), label: project.name })),
+      ]}
+      onChange={(key) => onChange(projects.find((project) => projectKey(project) === key) ?? null)}
+    />
+  )
+}
+
+function LevelSelect({ value, onChange }: { value: Level; onChange: (level: Level) => void }) {
+  const { t } = useTranslation('bots')
+  return (
+    <SettingSelect
+      label={t('manage.webhookLevel')}
+      value={value}
+      className="kbm-select"
+      options={LEVELS.map((level) => ({ value: level, label: t(`manage.channelMax.${level}`) }))}
+      onChange={onChange}
+    />
+  )
+}
+
+/** One webhook's page under Entries. */
+export function WebhookPage({
+  bot,
+  hookId,
+  homeName,
+  onBack,
+  onSecret,
+}: {
+  bot: BotView
+  hookId: string
+  homeName: string
+  onBack: () => void
+  onSecret: (made: MadeSecret) => void
+}) {
+  const { t } = useTranslation('bots')
+  const updateWebhook = useBotsStore((s) => s.updateWebhook)
+  const rotateWebhook = useBotsStore((s) => s.rotateWebhook)
+  const removeWebhook = useBotsStore((s) => s.removeWebhook)
+  const hook = (bot.webhooks ?? []).find((item) => item.id === hookId)
+  const deliveries = (bot.webhookDeliveries ?? []).filter((item) => item.webhookId === hookId)
+  const callTime = useCallTime()
+  const [name, setName] = useState(hook?.name ?? '')
+  const [instruction, setInstruction] = useState(hook?.instruction ?? '')
+  const [callback, setCallback] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<'rotate' | 'remove' | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEscBack(onBack)
+
+  const entries = t('manage.pages.entries')
+  if (!hook) {
+    return (
+      <>
+        <Crumb label={entries} onBack={onBack} />
+        <RowGroup>
+          <div className="k-row">
+            <EmptyRow title={t('manage.webhookGone')} />
+          </div>
+        </RowGroup>
+      </>
+    )
+  }
+
+  const url = hookUrl(bot, hook)
+  const save = (changes: Parameters<typeof updateWebhook>[2]) =>
+    updateWebhook(bot.id, hook.id, changes).then(
+      () => true,
+      (error: unknown) => {
+        warn(error)
+        return false
+      },
+    )
+  const saveName = () => {
+    const next = name.trim()
+    if (!next || next === hook.name) return setName(hook.name)
+    void save({ name: next }).then((ok) => !ok && setName(hook.name))
+  }
+  const saveInstruction = () => {
+    const next = instruction.trim()
+    if (!next || next === hook.instruction) return setInstruction(hook.instruction)
+    void save({ instruction: next }).then((ok) => !ok && setInstruction(hook.instruction))
+  }
+  const saveCallback = () => {
+    if (callback === null) return
+    const next = callback.trim()
+    if (next === (hook.callbackUrl ?? '')) return setCallback(null)
+    void save({ callbackUrl: next || null }).then((ok) => ok && setCallback(null))
+  }
+  const act = async () => {
+    setBusy(true)
+    try {
+      if (confirm === 'rotate') {
+        const made = await rotateWebhook(bot.id, hook.id)
+        setConfirm(null)
+        onSecret(made)
+      } else if (confirm === 'remove') {
+        await removeWebhook(bot.id, hook.id)
+        setConfirm(null)
+        onBack()
+      }
+    } catch (error) {
+      warn(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
-      <RowGroup>
-        {hooks.map((hook) => (
-          <RowFrame
-            key={hook.id}
-            text={
-              <RowText
-                name={hook.name}
-                description={t('manage.webhookWhen', { instruction: hook.instruction })}
-              />
-            }
-          >
-            <span className="kbm-pair">
-              <span className="kbm-static">{t(`manage.channelMax.${hook.maxLevel}`)}</span>
-              <SetButton onClick={() => setOpen({ kind: 'edit', id: hook.id })}>
-                {t('manage.webhookOpen')}
-              </SetButton>
-            </span>
-          </RowFrame>
-        ))}
-        {base === null ? (
-          <div className="k-row">
-            <EmptyRow title={t('manage.webhookSignIn')} hint={t('manage.webhookSignInHint')} />
-          </div>
-        ) : (
-          <div className="k-row kbg-add">
-            <button type="button" className="kbg-add__row" onClick={() => setOpen({ kind: 'new' })}>
-              <Icon icon={Add01Icon} size={15} />
-              {t('manage.webhookAdd')}
-            </button>
-          </div>
-        )}
-      </RowGroup>
-      <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
-        {open && (open.kind === 'new' || editing) && (
-          <WebhookDialog
-            key={open.kind === 'new' ? 'new' : open.id}
-            bot={bot}
-            hook={editing ?? null}
-            base={base}
-            onClose={() => setOpen(null)}
+      <Crumb label={entries} here={hook.name} onBack={onBack} />
+      <div className="kbc-hero">
+        <span className="kbc-hero__icon" aria-hidden>
+          <Icon icon={WebhookIcon} size={20} />
+        </span>
+        <div className="kbc-hero__main">
+          <input
+            className="kbh-name"
+            value={name}
+            maxLength={BOT_WEBHOOK_NAME_CHARS}
+            spellCheck={false}
+            autoComplete="off"
+            aria-label={t('manage.webhookName')}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={saveName}
+            onKeyDown={blurOnEnter}
           />
-        )}
-      </Dialog>
+          <div className="kbc-hero__line">
+            <HookState hook={hook} />
+            <span aria-hidden>·</span>
+            <span>
+              {deliveries[0]
+                ? t('manage.webhookLastCall', { when: callTime(deliveries[0].at) })
+                : t('manage.webhookNoCalls')}
+            </span>
+          </div>
+        </div>
+        <div className="kbc-hero__end">
+          <SettingSwitch
+            label={t('manage.webhookEnabled', { name: hook.name })}
+            checked={hook.enabled}
+            onChange={(enabled) => void save({ enabled })}
+          />
+        </div>
+      </div>
+
+      <div className="k-groups">
+        <Section label={t('manage.webhookAddressTitle')}>
+          <PlainRow
+            name={t('manage.webhookAddress')}
+            line={url ? <span className="kbh-mono">{url}</span> : t('manage.webhookSignIn')}
+          >
+            {url && <CopyButton value={url} />}
+          </PlainRow>
+          <PlainRow
+            name={t('manage.webhookSecret')}
+            line={t('manage.webhookSecretMade', { date: monthDay(hook.secretAt) })}
+          >
+            <SetButton
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              disabled={!url}
+              onClick={() => setConfirm('rotate')}
+            >
+              {t('manage.webhookRotateShort')}
+            </SetButton>
+          </PlainRow>
+          <PlainRow name={t('manage.webhookHowToSign')} line={t('manage.webhookHowToSignLine')}>
+            <SigningExample url={url ?? 'https://…'} />
+          </PlainRow>
+        </Section>
+
+        <Section label={t('manage.webhookInstruction')}>
+          <div className="kbn-role kbh-instr">
+            <textarea
+              className="kbn-role__text"
+              value={instruction}
+              maxLength={BOT_WEBHOOK_INSTRUCTION_CHARS}
+              aria-label={t('manage.webhookInstruction')}
+              onChange={(e) => setInstruction(e.target.value)}
+              onBlur={saveInstruction}
+            />
+            <div className="kbn-role__foot">
+              <span>{t('manage.webhookInstructionHint')}</span>
+            </div>
+          </div>
+        </Section>
+
+        <Section label={t('manage.webhookWhereTitle')}>
+          <PlainRow
+            name={t('manage.webhookProject')}
+            line={t('manage.webhookProjectHint', { name: bot.name })}
+          >
+            <ProjectSelect
+              bot={bot}
+              value={hook.project ?? null}
+              onChange={(project) => void save({ project })}
+            />
+          </PlainRow>
+          <PlainRow name={t('manage.webhookLevel')} line={t('manage.webhookLevelHint')}>
+            <LevelSelect value={hook.maxLevel} onChange={(maxLevel) => void save({ maxLevel })} />
+          </PlainRow>
+          <PlainRow name={t('manage.webhookMerge')} line={t('manage.webhookMergeHint')}>
+            <Fact>{t('manage.webhookMergeBy')}</Fact>
+          </PlainRow>
+        </Section>
+
+        <Section
+          label={t('manage.webhookDoneTitle')}
+          foot={t('manage.webhookDoneFoot', { home: homeName })}
+        >
+          {callback === null ? (
+            <PlainRow
+              name={t('manage.webhookCallback')}
+              line={
+                hook.callbackUrl ? (
+                  <>
+                    <span className="kbh-mono">{hook.callbackUrl}</span>
+                    {' · '}
+                    {t('manage.webhookCallbackLine')}
+                  </>
+                ) : (
+                  t('manage.webhookCallbackNone')
+                )
+              }
+            >
+              <SetButton onClick={() => setCallback(hook.callbackUrl ?? '')}>
+                {hook.callbackUrl
+                  ? t('manage.webhookCallbackChange')
+                  : t('manage.webhookCallbackSet')}
+              </SetButton>
+            </PlainRow>
+          ) : (
+            <div className="k-row">
+              <div className="ui-sg-row kettu-sd">
+                <input
+                  className={`${DIALOG_MONO_FIELD} kbh-callback`}
+                  value={callback}
+                  type="url"
+                  maxLength={BOT_WEBHOOK_URL_CHARS}
+                  placeholder="https://"
+                  aria-label={t('manage.webhookCallback')}
+                  autoFocus
+                  onChange={(e) => setCallback(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setCallback(null)
+                    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveCallback()
+                  }}
+                />
+                <span className="ui-sg-control">
+                  <SetButton variant="ghost" onClick={() => setCallback(null)}>
+                    {t('manage.webhookCancel')}
+                  </SetButton>
+                  <SetButton variant="primary" onClick={saveCallback}>
+                    {t('manage.webhookSave')}
+                  </SetButton>
+                </span>
+              </div>
+            </div>
+          )}
+        </Section>
+
+        <Section
+          label={t('manage.webhookDeliveries')}
+          count={deliveries.length || undefined}
+          foot={t('manage.webhookDeliveriesFoot', {
+            home: homeName,
+            count: BOT_WEBHOOK_DELIVERIES_KEPT,
+          })}
+        >
+          {deliveries.length === 0 && (
+            <div className="k-row">
+              <EmptyRow
+                title={t('manage.webhookNoCalls')}
+                hint={t('manage.webhookDeliveriesEmptyHint')}
+              />
+            </div>
+          )}
+          {deliveries.map((delivery) => (
+            <DeliveryRow key={delivery.id} delivery={delivery} when={callTime(delivery.at)} />
+          ))}
+        </Section>
+
+        <Section label={t('manage.webhookDeleteTitle')}>
+          <PlainRow name={t('manage.webhookDeleteRow')} line={t('manage.webhookDeleteHint')}>
+            <DangerButton onClick={() => setConfirm('remove')}>
+              {t('manage.webhookDeleteButton')}
+            </DangerButton>
+          </PlainRow>
+        </Section>
+      </div>
+
+      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t(confirm === 'remove' ? 'manage.webhookRemoveTitle' : 'manage.webhookRotateTitle', {
+                name: hook.name,
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(confirm === 'remove' ? 'manage.webhookRemoveSub' : 'manage.webhookRotateSub')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('manage.webhookCancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant={confirm === 'remove' ? 'destructive' : 'default'}
+              disabled={busy}
+              onClick={(e) => {
+                e.preventDefault()
+                void act()
+              }}
+            >
+              {t(confirm === 'remove' ? 'manage.webhookRemove' : 'manage.webhookRotate')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   )
 }
 
-type Step = 'form' | 'secret' | 'rotate' | 'remove'
+/** One call: the status the caller got, what came of it and when. */
+function DeliveryRow({ delivery, when }: { delivery: BotWebhookDelivery; when: string }) {
+  const { t } = useTranslation('bots')
+  const request = useBotsStore((s) =>
+    delivery.requestId ? s.requestsById[delivery.requestId] : undefined,
+  )
+  const code = BOT_WEBHOOK_HTTP_STATUS[delivery.status]
+  let what: string
+  if (delivery.status === 'invalid_signature') what = t('manage.webhookCallBadSignature')
+  else if (delivery.status === 'rate_limited') what = t('manage.webhookCallRateLimited')
+  else if (delivery.status === 'rejected') {
+    // Calls logged before the cause was kept carry only the caller's text.
+    const reason = delivery.cause ? t(`manage.webhookCauses.${delivery.cause}`) : delivery.reason
+    what = reason
+      ? t('manage.webhookCallRejected', { reason })
+      : t('manage.webhookCallRejectedPlain')
+  } else if (delivery.outcome === 'joined') what = t('manage.webhookCallJoined')
+  else if (delivery.outcome === 'repeat') what = t('manage.webhookCallRepeat')
+  else if (delivery.outcome === 'opened') {
+    what = request?.title
+      ? t('manage.webhookCallOpened', { title: request.title })
+      : t('manage.webhookCallOpenedPlain')
+  } else what = t('manage.webhookCallAccepted')
+  if (delivery.callback === 'sent') what += ` · ${t('manage.webhookCallbackSent')}`
+  if (delivery.callback === 'failed') what += ` · ${t('manage.webhookCallbackFailed')}`
+  const sessionId = request?.sessionId ?? null
+  return (
+    <PlainRow
+      lead={
+        <span
+          className="kbh-code"
+          data-tone={code >= 500 || code === 401 ? 'bad' : code >= 400 ? 'warn' : undefined}
+        >
+          {code}
+        </span>
+      }
+      name={what}
+      line={when}
+    >
+      {request && sessionId && (
+        <button
+          type="button"
+          className="kbc-chev"
+          aria-label={t('manage.webhookOpenSession')}
+          onClick={() => {
+            closeBotManage()
+            openSession(sessionId, onHost(request.targetHostId, request.projectPath))
+          }}
+        >
+          <Icon icon={ArrowRight01Icon} size={14} />
+        </button>
+      )}
+    </PlainRow>
+  )
+}
 
-function WebhookDialog({
+/** How to sign a call, as a shell example in a popover. */
+function SigningExample({ url }: { url: string }) {
+  const { t } = useTranslation('bots')
+  const [open, setOpen] = useState(false)
+  const example = [
+    'ts=$(date +%s)',
+    `body='{"event":"deploy_failed"}'`,
+    `sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`,
+    `curl -X POST '${url}' \\`,
+    `  -H "X-Kettu-Timestamp: $ts" \\`,
+    `  -H "X-Kettu-Signature: sha256=$sig" \\`,
+    `  -H "X-Kettu-Key: deploy-42" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d "$body"`,
+  ].join('\n')
+  return (
+    <span className="ui-as-anchor">
+      <SetButton aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {t('manage.webhookExample')}
+      </SetButton>
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        align="end"
+        className="ui-as-menu kbh-example"
+      >
+        <div role="dialog" aria-label={t('manage.webhookExampleTitle')}>
+          <div className="kbh-example__head">
+            {t('manage.webhookExampleTitle')}
+            <CopyButton value={example} quiet />
+          </div>
+          <pre className="kbh-example__code" data-selectable="">
+            {example}
+          </pre>
+          <p className="kbh-example__note">{t('manage.webhookExampleNote')}</p>
+        </div>
+      </Popover>
+    </span>
+  )
+}
+
+/** Adding a webhook: its name, what it does, where, how far and its callback. */
+export function NewWebhookPage({
   bot,
-  hook,
-  base,
-  onClose,
+  homeName,
+  onBack,
+  onCreated,
 }: {
   bot: BotView
-  hook: BotWebhook | null
-  base: string | null
-  onClose: () => void
+  homeName: string
+  onBack: () => void
+  onCreated: (made: MadeSecret) => void
 }) {
   const { t } = useTranslation('bots')
   const createWebhook = useBotsStore((s) => s.createWebhook)
-  const updateWebhook = useBotsStore((s) => s.updateWebhook)
-  const rotateWebhook = useBotsStore((s) => s.rotateWebhook)
-  const removeWebhook = useBotsStore((s) => s.removeWebhook)
   const ids = { name: useId(), instruction: useId(), callback: useId() }
-  const [step, setStep] = useState<Step>('form')
-  const [name, setName] = useState(hook?.name ?? '')
-  const [instruction, setInstruction] = useState(hook?.instruction ?? '')
-  const [level, setLevel] = useState<Level>(hook?.maxLevel ?? 'read')
-  const [callback, setCallback] = useState(hook?.callbackUrl ?? '')
-  const [made, setMade] = useState<{ url: string; secret: string } | null>(null)
+  const [name, setName] = useState('')
+  const [instruction, setInstruction] = useState('')
+  const [project, setProject] = useState<BotChannelProject | null>(null)
+  const [level, setLevel] = useState<Level>('read')
+  const [callback, setCallback] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const url = made?.url ?? (hook && base ? `${base}${hook.id}` : null)
+  useEscBack(onBack)
 
-  const run = async (task: () => Promise<void>) => {
+  const ready = name.trim().length > 0 && instruction.trim().length > 0
+  const create = async () => {
     setBusy(true)
     setError(null)
     try {
-      await task()
+      const res = await createWebhook(bot.id, {
+        name: name.trim(),
+        instruction: instruction.trim(),
+        maxLevel: level,
+        callbackUrl: callback.trim() || null,
+        ...(project ? { project } : {}),
+      })
+      onCreated({ url: res.url, secret: res.secret })
     } catch (e) {
       setError(errorMessage(e))
     } finally {
       setBusy(false)
     }
   }
-  const fields = {
-    name: name.trim(),
-    instruction: instruction.trim(),
-    maxLevel: level,
-    callbackUrl: callback.trim() || null,
-  }
-  const ready = fields.name.length > 0 && fields.instruction.length > 0
-  const save = () =>
-    run(async () => {
-      if (hook) {
-        await updateWebhook(bot.id, hook.id, fields)
-        onClose()
-      } else {
-        const res = await createWebhook(bot.id, fields)
-        setMade({ url: res.url, secret: res.secret })
-        setStep('secret')
-      }
-    })
-  const rotate = () =>
-    run(async () => {
-      if (!hook) return
-      setMade(await rotateWebhook(bot.id, hook.id))
-      setStep('secret')
-    })
-  const remove = () =>
-    run(async () => {
-      if (!hook) return
-      await removeWebhook(bot.id, hook.id)
-      onClose()
-    })
-
-  const errorLine = error && (
-    <p role="alert" className="kettu-sd__error">
-      {error}
-    </p>
-  )
-
-  if (step === 'secret' && made) {
-    return (
-      <SettingsDialogContent>
-        <SettingsDialogHeader title={t('manage.webhookSecretTitle')}>
-          {t('manage.webhookSecretSub')}
-        </SettingsDialogHeader>
-        <SettingsDialogBody>
-          <SettingsField label={t('manage.webhookAddress')}>
-            <CopyField value={made.url} />
-          </SettingsField>
-          <SettingsField label={t('manage.webhookSecret')} hint={t('manage.webhookSigning')}>
-            <CopyField value={made.secret} />
-          </SettingsField>
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
-          <SetButton size="md" variant="primary" onClick={onClose}>
-            {t('manage.webhookDone')}
-          </SetButton>
-        </SettingsDialogFooter>
-      </SettingsDialogContent>
-    )
-  }
-
-  if ((step === 'rotate' || step === 'remove') && hook) {
-    const removing = step === 'remove'
-    return (
-      <SettingsDialogContent>
-        <SettingsDialogHeader
-          title={t(removing ? 'manage.webhookRemoveTitle' : 'manage.webhookRotateTitle', {
-            name: hook.name,
-          })}
-        >
-          {t(removing ? 'manage.webhookRemoveSub' : 'manage.webhookRotateSub')}
-        </SettingsDialogHeader>
-        {errorLine && <SettingsDialogBody>{errorLine}</SettingsDialogBody>}
-        <SettingsDialogFooter>
-          <SetButton size="md" variant="ghost" onClick={() => setStep('form')}>
-            {t('manage.webhookBack')}
-          </SetButton>
-          {removing ? (
-            <DangerButton busy={busy} onClick={() => void remove()}>
-              {t('manage.webhookRemove')}
-            </DangerButton>
-          ) : (
-            <SetButton size="md" variant="primary" loading={busy} onClick={() => void rotate()}>
-              {t('manage.webhookRotate')}
-            </SetButton>
-          )}
-        </SettingsDialogFooter>
-      </SettingsDialogContent>
-    )
-  }
 
   return (
-    <SettingsDialogContent>
-      <SettingsDialogHeader title={hook ? hook.name : t('manage.webhookNew')}>
-        {t('manage.webhookFormSub', { name: bot.name })}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        {hook && url && (
-          <SettingsField label={t('manage.webhookAddress')}>
-            <CopyField value={url} />
-          </SettingsField>
-        )}
-        <SettingsField label={t('manage.webhookName')} htmlFor={ids.name}>
-          <input
-            id={ids.name}
-            className={DIALOG_FIELD}
-            value={name}
-            maxLength={BOT_WEBHOOK_NAME_CHARS}
-            placeholder={t('manage.webhookNamePlaceholder')}
-            autoFocus={!hook}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </SettingsField>
-        <SettingsField
-          label={t('manage.webhookInstruction')}
-          htmlFor={ids.instruction}
-          hint={t('manage.webhookInstructionHint')}
+    <>
+      <Crumb label={t('manage.pages.entries')} here={t('manage.webhookNew')} onBack={onBack} />
+      <div className="k-groups">
+        <Section
+          label={t('manage.webhookNew')}
+          description={t('manage.webhookFormSub', { name: bot.name })}
         >
-          <textarea
-            id={ids.instruction}
-            className={`${DIALOG_FIELD} kbm-hook-instruction`}
-            value={instruction}
-            maxLength={BOT_WEBHOOK_INSTRUCTION_CHARS}
-            placeholder={t('manage.webhookInstructionPlaceholder')}
-            onChange={(e) => setInstruction(e.target.value)}
-          />
-        </SettingsField>
-        <SettingsField label={t('manage.webhookLevel')} hint={t('manage.webhookLevelHint')}>
-          <SettingSelect
-            label={t('manage.webhookLevel')}
-            value={level}
-            options={LEVELS.map((value) => ({
-              value,
-              label: t(`manage.channelMax.${value}`),
-            }))}
-            onChange={setLevel}
-          />
-        </SettingsField>
-        <SettingsField
-          label={t('manage.webhookCallback')}
-          htmlFor={ids.callback}
-          hint={t('manage.webhookCallbackHint')}
-        >
-          <input
-            id={ids.callback}
-            className={DIALOG_MONO_FIELD}
-            value={callback}
-            type="url"
-            maxLength={BOT_WEBHOOK_URL_CHARS}
-            placeholder="https://"
-            onChange={(e) => setCallback(e.target.value)}
-          />
-        </SettingsField>
-        {hook && (
-          <SettingsField label={t('manage.webhookSecret')} hint={t('manage.webhookSecretHint')}>
-            <span>
-              <SetButton disabled={base === null} onClick={() => setStep('rotate')}>
-                {t('manage.webhookRotate')}
-              </SetButton>
-            </span>
-          </SettingsField>
-        )}
-        {errorLine}
-      </SettingsDialogBody>
-      <SettingsDialogFooter
-        start={
-          hook && (
-            <DangerButton onClick={() => setStep('remove')}>
-              {t('manage.webhookRemove')}
-            </DangerButton>
-          )
-        }
-      >
-        <SetButton size="md" variant="ghost" onClick={onClose}>
+          <div className="k-row">
+            <div className="kettu-sd kbh-form">
+              <SettingsField label={t('manage.webhookName')} htmlFor={ids.name}>
+                <input
+                  id={ids.name}
+                  className={DIALOG_FIELD}
+                  value={name}
+                  maxLength={BOT_WEBHOOK_NAME_CHARS}
+                  placeholder={t('manage.webhookNamePlaceholder')}
+                  autoFocus
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </SettingsField>
+              <SettingsField
+                label={t('manage.webhookInstruction')}
+                htmlFor={ids.instruction}
+                hint={t('manage.webhookInstructionHint')}
+              >
+                <textarea
+                  id={ids.instruction}
+                  className={`${DIALOG_FIELD} kbm-hook-instruction`}
+                  value={instruction}
+                  maxLength={BOT_WEBHOOK_INSTRUCTION_CHARS}
+                  placeholder={t('manage.webhookInstructionPlaceholder')}
+                  onChange={(e) => setInstruction(e.target.value)}
+                />
+              </SettingsField>
+              <SettingsField
+                label={t('manage.webhookProjectOptional')}
+                hint={t('manage.webhookProjectNewHint', { name: bot.name })}
+              >
+                <span className="kbh-form__control">
+                  <ProjectSelect bot={bot} value={project} onChange={setProject} />
+                </span>
+              </SettingsField>
+              <SettingsField label={t('manage.webhookLevel')} hint={t('manage.webhookLevelHint')}>
+                <span className="kbh-form__control">
+                  <LevelSelect value={level} onChange={setLevel} />
+                </span>
+              </SettingsField>
+              <SettingsField
+                label={t('manage.webhookCallbackOptional')}
+                htmlFor={ids.callback}
+                hint={t('manage.webhookCallbackHint')}
+              >
+                <input
+                  id={ids.callback}
+                  className={DIALOG_MONO_FIELD}
+                  value={callback}
+                  type="url"
+                  maxLength={BOT_WEBHOOK_URL_CHARS}
+                  placeholder="https://"
+                  onChange={(e) => setCallback(e.target.value)}
+                />
+              </SettingsField>
+              {error && (
+                <p role="alert" className="kettu-sd__error">
+                  {error}
+                </p>
+              )}
+            </div>
+          </div>
+        </Section>
+      </div>
+      <footer className="kbn__foot kbh-foot">
+        <span className="kbn__note">
+          <Icon icon={InformationCircleIcon} size={13} />
+          {t('manage.webhookNewNote', { home: homeName })}
+        </span>
+        <SetButton variant="secondary" onClick={onBack}>
           {t('manage.webhookCancel')}
         </SetButton>
-        <SetButton
-          size="md"
-          variant="primary"
-          loading={busy}
-          disabled={!ready}
-          onClick={() => void save()}
-        >
-          {hook ? t('manage.webhookSave') : t('manage.webhookCreate')}
+        <SetButton variant="primary" loading={busy} disabled={!ready} onClick={() => void create()}>
+          {t('manage.webhookCreate')}
         </SetButton>
-      </SettingsDialogFooter>
-    </SettingsDialogContent>
+      </footer>
+    </>
   )
 }
 
-/** A value in the code face that copies, as an address or a secret. */
-function CopyField({ value }: { value: string }) {
+/** The address and a secret just made, shown this once. */
+export function WebhookSecretDialog({
+  made,
+  onClose,
+}: {
+  made: MadeSecret | null
+  onClose: () => void
+}) {
   const { t } = useTranslation('bots')
+  return (
+    <Dialog open={made !== null} onOpenChange={(open) => !open && onClose()}>
+      {made && (
+        <SettingsDialogContent>
+          <SettingsDialogHeader title={t('manage.webhookSecretTitle')}>
+            {t('manage.webhookSecretSub')}
+          </SettingsDialogHeader>
+          <SettingsDialogBody>
+            <SettingsField label={t('manage.webhookAddress')}>
+              <CopyField value={made.url} />
+            </SettingsField>
+            <SettingsField label={t('manage.webhookSecret')} hint={t('manage.webhookSigning')}>
+              <CopyField value={made.secret} />
+            </SettingsField>
+          </SettingsDialogBody>
+          <SettingsDialogFooter>
+            <SetButton size="md" variant="primary" onClick={onClose}>
+              {t('manage.webhookDone')}
+            </SetButton>
+          </SettingsDialogFooter>
+        </SettingsDialogContent>
+      )}
+    </Dialog>
+  )
+}
+
+function useCopied(): [boolean, (value: string) => void] {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1500)
     return () => clearTimeout(timer)
   }, [copied])
+  return [copied, (value) => void navigator.clipboard.writeText(value).then(() => setCopied(true))]
+}
+
+function CopyButton({ value, quiet }: { value: string; quiet?: boolean }) {
+  const { t } = useTranslation('bots')
+  const [copied, copy] = useCopied()
+  return (
+    <SetButton
+      variant={quiet ? 'ghost' : 'secondary'}
+      icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+      onClick={() => copy(value)}
+    >
+      {copied ? t('manage.webhookCopied') : t('manage.webhookCopy')}
+    </SetButton>
+  )
+}
+
+/** A value in the code face that copies, as an address or a secret. */
+function CopyField({ value }: { value: string }) {
   return (
     <div className="kettu-sd__inline kettu-sd__linkbox">
       <code className={`${DIALOG_MONO_FIELD} kettu-sd__link`} data-selectable="">
         {value}
       </code>
-      <SetButton
-        size="md"
-        icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
-        onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true))}
-      >
-        {copied ? t('manage.webhookCopied') : t('manage.webhookCopy')}
-      </SetButton>
+      <CopyButton value={value} />
     </div>
   )
 }

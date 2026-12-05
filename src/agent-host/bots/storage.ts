@@ -17,12 +17,16 @@ import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
+  BOT_HANDOFF_TITLE_CHARS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_SPACE_ADD_MAX_BYTES,
+  BOT_SPACE_FOLDERS,
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   authorizedHostsFromLegacy,
+  botHandoffTitle,
   checkBotExtraFolderSafety,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
@@ -32,19 +36,32 @@ import {
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
+  isDefaultBotCollab,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotLimits,
+  normalizeBotNotify,
+  normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
+  BOT_PAUSED_CALLS_KEPT,
+  type BotPausedCall,
+  type BotSshGrantLevel,
+  type BotWebhookDelivery,
+  botChats,
+  normalizeBotChats,
   type Bot,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotGrant,
   type BotGrantLevel,
+  type BotHandoffView,
+  type BotMemoryProposal,
   type BotMoveFile,
   type BotRequest,
+  type BotSpaceList,
   type BotTemporaryGrant,
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
@@ -56,7 +73,8 @@ import {
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { isAgentId } from '@shared/agents'
-import { isBotChannelReplyMode, type BotChannelReplyMode } from '@shared/plugin-bot-channels'
+import { parseBotDelivery } from '@shared/bot-delivery'
+import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
@@ -84,6 +102,8 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
 export interface StoredBot {
   bot: Bot
   roleMarkdown: string
+  /** Saved before chats existed: its earlier topics are still to become chats. */
+  legacyTopics?: true
 }
 
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
@@ -101,6 +121,18 @@ export interface BotHandoffRecord {
   requestIds: string[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
   callerLevel?: BotGrantLevel
+  /** The Bot that handed it; null when one of the user's own sessions did. */
+  fromBotId: string | null
+  title: string
+  /** Every Bot the work passed through, `botId` last; none may be handed it again. */
+  chain: string[]
+  /** Who the work began with: the user in person or the user's own Routine. */
+  origin: 'owner' | 'routine'
+  /**
+   * The work request the hand-off runs as, in a session of its own, when an agent handed it over
+   * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
+   */
+  requestId?: string
   createdAt: number
   updatedAt: number
 }
@@ -111,16 +143,31 @@ export type BotMainTurnSlot =
   | { kind: 'handoff_summary'; handoffId: string }
   | { kind: 'other' }
 
-/** An owner's direct message waiting for the main conversation's turn to end. */
-export interface BotPendingMainReply {
-  channelKey: string
+/** A group chat's reply kept for the owner to send, with where it goes once sent. */
+export interface BotStoredChannelReply {
+  id: string
+  /** The Bot chat it waits in, its session and its card there. */
   chatId: string
-  threadId: string | null
+  sessionId: string
+  entryId: string
+  channelKey: string
+  chatTitle: string
+  /** Where on the platform it goes: the chat, its forum topic, and the message it quotes. */
+  platformChatId: string
+  topicId: string | null
   messageId: string | null
   deliveryId: string | null
-  replyMode: BotChannelReplyMode
-  at: number
-  notifiedWaiting?: boolean
+  length: BotChannelReplyLength
+  body: string
+  createdAt: number
+  /** The work whose result it is, for a shared app's thread that has no chat of its own. */
+  requestId?: string
+}
+
+/** A server allowed just once in one session, until that session's work ends. */
+export interface BotTemporarySshGrant {
+  serverId: string
+  level: BotSshGrantLevel
 }
 
 /** What the coordinator holds between turns, kept so a restart loses none of it. */
@@ -129,11 +176,24 @@ export interface BotRuntimeState {
   pendingReports: Record<string, string[]>
   unattendedRounds: Record<string, number>
   unattendedLimitNoticed: string[]
-  pendingMainReplies: Record<string, BotPendingMainReply[]>
+  /** Group replies kept for the owner, by Bot. */
+  channelReplies: Record<string, BotStoredChannelReply[]>
+  /** Chat sessions other than the main one with a turn started and not yet ended. */
+  chatTurnArmed: string[]
+  /** Chat sessions whose channel was told this turn that it waits for the owner. */
+  chatWaitNoticed: string[]
   /** One-time grants keyed by `${botId}::${sessionId}`. */
   temporaryGrants: Record<string, BotTemporaryGrant[]>
   mainTurnQueues: Record<string, BotMainTurnSlot[]>
   mainTurnArmed: string[]
+  /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
+  memoryProposals: Record<string, BotMemoryProposal[]>
+  /** The latest calls of each Bot's webhook entries, the newest first. */
+  webhookDeliveries: Record<string, BotWebhookDelivery[]>
+  /** What came from a channel or a webhook while each Bot was paused, the newest first. */
+  pausedCalls: Record<string, BotPausedCall[]>
+  /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
+  temporarySshGrants: Record<string, BotTemporarySshGrant[]>
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -141,10 +201,16 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     pendingReports: {},
     unattendedRounds: {},
     unattendedLimitNoticed: [],
-    pendingMainReplies: {},
+    channelReplies: {},
+    chatTurnArmed: [],
+    chatWaitNoticed: [],
     temporaryGrants: {},
     mainTurnQueues: {},
     mainTurnArmed: [],
+    memoryProposals: {},
+    webhookDeliveries: {},
+    pausedCalls: {},
+    temporarySshGrants: {},
   }
 }
 
@@ -179,21 +245,54 @@ function parseSlot(raw: unknown): BotMainTurnSlot | null {
   return null
 }
 
-function parsePendingReply(raw: unknown): BotPendingMainReply | null {
+function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   if (!isRecord(raw)) return null
-  if (typeof raw.channelKey !== 'string' || typeof raw.chatId !== 'string') return null
-  if (!isBotChannelReplyMode(raw.replyMode)) return null
-  const nullable = (v: unknown) => (typeof v === 'string' ? v : null)
+  const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null)
+  const id = text(raw.id)
+  const chatId = text(raw.chatId)
+  const sessionId = text(raw.sessionId)
+  const entryId = text(raw.entryId)
+  const channelKey = text(raw.channelKey)
+  const platformChatId = text(raw.platformChatId)
+  if (!id || !chatId || !sessionId || !entryId || !channelKey || !platformChatId) return null
+  if (typeof raw.body !== 'string') return null
   return {
-    channelKey: raw.channelKey,
-    chatId: raw.chatId,
-    threadId: nullable(raw.threadId),
-    messageId: nullable(raw.messageId),
-    deliveryId: nullable(raw.deliveryId),
-    replyMode: raw.replyMode,
-    at: typeof raw.at === 'number' ? raw.at : 0,
-    ...(raw.notifiedWaiting === true ? { notifiedWaiting: true } : {}),
+    id,
+    chatId,
+    sessionId,
+    entryId,
+    channelKey,
+    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle : '',
+    platformChatId,
+    topicId: text(raw.topicId),
+    messageId: text(raw.messageId),
+    deliveryId: text(raw.deliveryId),
+    length: isBotChannelReplyLength(raw.length) ? raw.length : 'summary',
+    body: raw.body,
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
+    ...(text(raw.requestId) ? { requestId: text(raw.requestId)! } : {}),
   }
+}
+
+function parsePausedCall(raw: unknown): BotPausedCall | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.id !== 'string' || !raw.id || typeof raw.at !== 'number') return null
+  if (raw.source !== 'channel' && raw.source !== 'webhook') return null
+  return {
+    id: raw.id,
+    at: raw.at,
+    source: raw.source,
+    ...(typeof raw.channelKey === 'string' && raw.channelKey ? { channelKey: raw.channelKey } : {}),
+    title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
+    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle.slice(0, 200) : null,
+    text: typeof raw.text === 'string' ? raw.text.slice(0, 500) : '',
+  }
+}
+
+function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
+  if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
+  if (raw.level !== 'read' && raw.level !== 'exec') return null
+  return { serverId: raw.serverId, level: raw.level }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -203,6 +302,9 @@ function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
     hostId: typeof raw.hostId === 'string' ? raw.hostId : null,
     projectMode: raw.projectMode,
     projectPaths: stringList(raw.projectPaths),
+    ...(Array.isArray(raw.folderPaths) && raw.folderPaths.length > 0
+      ? { folderPaths: stringList(raw.folderPaths) }
+      : {}),
     ...(isBotGrantLevel(raw.level) ? { level: raw.level } : {}),
   }
 }
@@ -221,11 +323,36 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null,
   )
   state.unattendedLimitNoticed = stringList(raw.unattendedLimitNoticed)
-  state.pendingMainReplies = botKeyed(raw.pendingMainReplies, list(parsePendingReply))
+  state.channelReplies = botKeyed(raw.channelReplies, list(parseChannelReply))
+  state.chatTurnArmed = stringList(raw.chatTurnArmed)
+  state.chatWaitNoticed = stringList(raw.chatWaitNoticed)
   state.temporaryGrants = botKeyed(raw.temporaryGrants, list(parseTemporaryGrant))
   state.mainTurnQueues = botKeyed(raw.mainTurnQueues, list(parseSlot))
   state.mainTurnArmed = stringList(raw.mainTurnArmed)
+  state.memoryProposals = botKeyed(raw.memoryProposals, list(parseMemoryProposal))
+  state.webhookDeliveries = botKeyed(raw.webhookDeliveries, (v) => {
+    const kept = normalizeBotWebhookDeliveries(v)
+    return kept.length > 0 ? kept : null
+  })
+  state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
+    const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
+    return kept.length > 0 ? kept : null
+  })
+  state.temporarySshGrants = botKeyed(raw.temporarySshGrants, list(parseTemporarySshGrant))
   return state
+}
+
+function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.sessionId !== 'string' || typeof raw.entryId !== 'string') return null
+  if (typeof raw.title !== 'string') return null
+  return {
+    sessionId: raw.sessionId,
+    entryId: raw.entryId,
+    title: raw.title,
+    description: typeof raw.description === 'string' ? raw.description : '',
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
+  }
 }
 
 /** On-disk dispatch ledger envelope. */
@@ -234,11 +361,16 @@ interface RequestsEnvelope {
   requests: BotRequest[]
 }
 
-/** On-disk active handoffs envelope. */
+/** On-disk active handoffs envelope, with the latest hand-offs that ended. */
 interface HandoffsEnvelope {
   version: 1
   handoffs: BotHandoffRecord[]
+  /** Absent from files written before hand-offs were kept once they ended. */
+  history?: BotHandoffView[]
 }
+
+/** How many ended hand-offs are kept, the newest. */
+export const MAX_HANDOFF_HISTORY = 300
 
 const MAX_STORED_REQUESTS = 500
 /** 工作域递归统计总字节数时的最大目录深度，防止异常深层嵌套或符号链接环。 */
@@ -328,6 +460,81 @@ function toPosixRelPath(segments: readonly string[]): string {
 }
 
 /** 按文件夹优先、同类型按名称不区分大小写排序。 */
+/** A directory's entries inside a workspace, links out of it left out, folders first. */
+async function listWorkspaceDir(
+  targetReal: string,
+  relPosix: string,
+  rootReal: string,
+  platform: Platform,
+): Promise<BotWorkspaceEntry[]> {
+  const dirents = await readdir(targetReal, { withFileTypes: true })
+  const entries: BotWorkspaceEntry[] = []
+  for (const dirent of dirents) {
+    const fullPath = path.join(targetReal, dirent.name)
+    const entryRelPath = relPosix ? `${relPosix}/${dirent.name}` : dirent.name
+    let resolvedPath = fullPath
+    if (dirent.isSymbolicLink()) {
+      try {
+        resolvedPath = await realpath(fullPath)
+      } catch {
+        continue
+      }
+      // Links out of the workspace would show what lies outside it.
+      if (!withinWorkspaceRoot(resolvedPath, rootReal, platform)) continue
+    }
+    let info
+    try {
+      info = await stat(resolvedPath)
+    } catch {
+      continue
+    }
+    if (info.isDirectory()) {
+      const itemCount = await countDirectWorkspaceItems(resolvedPath, rootReal, platform)
+      entries.push({
+        name: dirent.name,
+        path: entryRelPath,
+        kind: 'folder',
+        size: 0,
+        itemCount,
+        updatedAt: Math.round(info.mtimeMs),
+      })
+    } else if (info.isFile()) {
+      entries.push({
+        name: dirent.name,
+        path: entryRelPath,
+        kind: 'file',
+        size: info.size,
+        updatedAt: Math.round(info.mtimeMs),
+      })
+    }
+  }
+  return entries.sort(compareWorkspaceEntries)
+}
+
+/** A dropped file's name as the inbox keeps it: its base name, without separators or controls. */
+function spaceFileName(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? ''
+  const clean = base
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '_')
+    .trim()
+    .slice(0, 200)
+  if (!clean || clean === '.' || clean === '..' || clean.startsWith('.')) {
+    throw invalidParams('Invalid file name')
+  }
+  return clean
+}
+
+function spaceEntry(name: string, size: number, mtimeMs: number): BotWorkspaceEntry {
+  return {
+    name,
+    path: `${BOT_SPACE_FOLDERS.inbox}/${name}`,
+    kind: 'file',
+    size,
+    updatedAt: Math.round(mtimeMs),
+  }
+}
+
 function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): number {
   if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
   return (
@@ -463,6 +670,11 @@ function parseBotJson(raw: unknown): Bot | null {
   const createdBy = normalizeBotCreatedBy(o.createdBy, createdAt)
   const lastWorkAt = isTime(o.lastWorkAt) ? o.lastWorkAt : undefined
   const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
+  const roleChangedAt = isTime(o.roleChangedAt) ? o.roleChangedAt : undefined
+  const notify = normalizeBotNotify(o.notify)
+  const collab = normalizeBotCollab(o.collab)
+  const mainSessionId =
+    typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   return {
     id: o.id,
     name: o.name,
@@ -477,7 +689,14 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
     paused: o.paused === true,
-    mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
+    mainSessionId,
+    chats: normalizeBotChats(o.chats, { mainSessionId, createdAt }),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
+    // Kept only once a switch is off, so a Bot with every one on stores none.
+    ...(Object.values(notify).includes(false) ? { notify } : {}),
+    // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
+    ...(isDefaultBotCollab(collab) ? {} : { collab }),
+    ...(roleChangedAt !== undefined ? { roleChangedAt } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),
     ...(lastWorkAt !== undefined ? { lastWorkAt } : {}),
@@ -497,10 +716,11 @@ const LEGACY_BOT_KEYS = [
   'ownerPermissionMode',
 ] as const
 
-/** A Bot as written to bot.json, without the fields grants replaced. */
+/** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
 function storedBot(bot: Bot): Bot {
   const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
+  copy.chats = botChats(bot)
   return copy
 }
 
@@ -529,6 +749,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? o.targetPlatform
       : 'darwin'
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  const delivery = parseBotDelivery(o.delivery)
   return {
     id: o.id,
     botId: o.botId,
@@ -547,6 +768,10 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { parentRequestId: o.parentRequestId }
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
+      ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
+      : {}),
+    ...(o.handoffOrigin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
@@ -575,6 +800,9 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { workedMs: o.workedMs }
       : {}),
     ...(isTime(o.waitingSince) ? { waitingSince: o.waitingSince } : {}),
+    ...(isTime(o.waitingUserSince) ? { waitingUserSince: o.waitingUserSince } : {}),
+    ...(isTime(o.askedAt) ? { askedAt: o.askedAt } : {}),
+    ...(isTime(o.releasedAt) ? { releasedAt: o.releasedAt } : {}),
     ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
     ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
     ...(typeof o.interruptions === 'number' &&
@@ -590,6 +818,14 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.supersededBy === 'string' && o.supersededBy.length > 0
       ? { supersededBy: o.supersededBy }
       : {}),
+    ...(typeof o.waitsFor === 'string' && o.waitsFor.length > 0 ? { waitsFor: o.waitsFor } : {}),
+    ...(o.waitsForWriter === true && typeof o.waitsFor === 'string' && o.waitsFor.length > 0
+      ? { waitsForWriter: true as const }
+      : {}),
+    ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
+    ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
+    ...(o.inPlace === true ? { inPlace: true as const } : {}),
+    ...(delivery ? { delivery } : {}),
   }
 }
 
@@ -613,12 +849,13 @@ export function isSafeMovePath(relPath: string): boolean {
 }
 
 /**
- * Reads every regular file under `root` for a move, skipping links; refuses once the files
- * pass `budget.left` bytes, which it lowers.
+ * Reads every regular file under `root` for a move or an export, skipping links; refuses once the
+ * files pass `budget.left` bytes, which it lowers, naming `limit` as the most they may take.
  */
 export async function collectMoveFiles(
   root: string,
   budget: { left: number },
+  limit = BOT_MOVE_MAX_BYTES,
 ): Promise<BotMoveFile[]> {
   const files: BotMoveFile[] = []
   const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -637,9 +874,7 @@ export async function collectMoveFiles(
         const bytes = await readFile(full)
         budget.left -= bytes.byteLength
         if (budget.left < 0) {
-          throw new Error(
-            `The Bot's files are larger than ${Math.round(BOT_MOVE_MAX_BYTES / 1024 / 1024)} MB.`,
-          )
+          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
         }
         files.push({ path: rel, data: bytes.toString('base64') })
       }
@@ -698,18 +933,78 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
     typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : createdAt
+  const prompt = typeof o.prompt === 'string' ? o.prompt : ''
+  const fromBotId =
+    typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
   return {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
     entryId: o.entryId,
-    prompt: typeof o.prompt === 'string' ? o.prompt : '',
+    prompt,
     phase: o.phase,
     requestIds,
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
+    fromBotId,
+    title: botHandoffTitle(typeof o.title === 'string' ? o.title : null, prompt),
+    chain: parseChain(o.chain, fromBotId, o.botId),
+    origin: o.origin === 'routine' ? 'routine' : 'owner',
+    ...(typeof o.requestId === 'string' && o.requestId.length > 0
+      ? { requestId: o.requestId }
+      : {}),
     createdAt,
     updatedAt,
+  }
+}
+
+/**
+ * A hand-off's chain as stored, ending with the Bot it went to; one saved before chains were kept
+ * holds the Bot that handed it, when known, and the Bot it went to.
+ */
+function parseChain(raw: unknown, fromBotId: string | null, botId: string): string[] {
+  const chain: string[] = []
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      if (typeof id === 'string' && BOT_ID_RE.test(id) && !chain.includes(id)) chain.push(id)
+    }
+  }
+  if (chain.length === 0 && fromBotId) chain.push(fromBotId)
+  const at = chain.indexOf(botId)
+  if (at >= 0) chain.splice(at, 1)
+  chain.push(botId)
+  return chain
+}
+
+function parseHandoffView(raw: unknown): BotHandoffView | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    o.id.length === 0 ||
+    typeof o.toBotId !== 'string' ||
+    !BOT_ID_RE.test(o.toBotId) ||
+    typeof o.fromSessionId !== 'string' ||
+    typeof o.title !== 'string' ||
+    (o.status !== 'running' && o.status !== 'completed' && o.status !== 'failed') ||
+    typeof o.createdAt !== 'number' ||
+    !Number.isFinite(o.createdAt)
+  ) {
+    return null
+  }
+  const fromBotId =
+    typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  return {
+    id: o.id,
+    fromBotId,
+    toBotId: o.toBotId,
+    fromSessionId: o.fromSessionId,
+    title: o.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    chain: parseChain(o.chain, fromBotId, o.toBotId),
+    // A hand-off kept only once it ended never stays running.
+    status: o.status === 'running' ? 'failed' : o.status,
+    createdAt: o.createdAt,
+    endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
   }
 }
 
@@ -741,11 +1036,157 @@ export class BotStorage {
     return path.join(this.botDir(botId), 'workspace')
   }
 
-  /** Ensures the Bot's isolated workspace exists. */
+  /** Ensures the Bot's isolated workspace exists, with a folder for each part of its space. */
   async ensureWorkspace(botId: string): Promise<string> {
     const dir = this.workspaceDir(botId)
     await mkdir(dir, { recursive: true })
+    await Promise.all(
+      Object.values(BOT_SPACE_FOLDERS).map((folder) =>
+        mkdir(path.join(dir, folder), { recursive: true }).catch(() => {}),
+      ),
+    )
     return dir
+  }
+
+  /** Where a Bot saves the files it hands back with a job: a folder of its notes for that job. */
+  handoffFilesDir(botId: string, handoffId: string): string {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(handoffId)) throw new Error(`Invalid hand-off: ${handoffId}`)
+    return path.join(this.workspaceDir(botId), BOT_SPACE_FOLDERS.notes, 'handoffs', handoffId)
+  }
+
+  /**
+   * The files a Bot saved for a job it was handed, at the top of that job's folder: plain files
+   * only, never a link, at most `max`, by name.
+   */
+  async listHandoffFiles(
+    botId: string,
+    handoffId: string,
+    platform: Platform,
+    max: number,
+  ): Promise<{ name: string; path: string; bytes: number; absolute: string }[]> {
+    const dir = this.handoffFilesDir(botId, handoffId)
+    let rootReal: string
+    let dirReal: string
+    try {
+      rootReal = await realpath(this.workspaceDir(botId))
+      dirReal = await realpath(dir)
+    } catch {
+      return []
+    }
+    // A folder replaced by a link out of the space hands nothing back.
+    if (!isInside(dirReal, rootReal, platform)) return []
+    let names: string[]
+    try {
+      names = (await readdir(dirReal)).filter((name) => !name.startsWith('.')).sort()
+    } catch {
+      return []
+    }
+    const rel = `${BOT_SPACE_FOLDERS.notes}/handoffs/${handoffId}`
+    const files: { name: string; path: string; bytes: number; absolute: string }[] = []
+    for (const name of names) {
+      if (files.length >= max) break
+      const absolute = path.join(dirReal, name)
+      const info = await lstat(absolute).catch(() => null)
+      if (!info?.isFile()) continue
+      files.push({ name, path: `${rel}/${name}`, bytes: info.size, absolute })
+    }
+    return files
+  }
+
+  /** The three parts of a Bot's space, each with its top-level entries. */
+  async listSpace(botId: string, platform: Platform): Promise<BotSpaceList> {
+    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const part = async (folder: string): Promise<BotWorkspaceEntry[]> => {
+      const target = path.join(rootReal, folder)
+      let real: string
+      try {
+        real = await realpath(target)
+      } catch {
+        return []
+      }
+      // A part replaced by a link out of the space lists nothing.
+      if (!withinWorkspaceRoot(real, rootReal, platform)) return []
+      return listWorkspaceDir(real, folder, rootReal, platform)
+    }
+    const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
+    const [root, notes, inbox, temp, totalBytes] = await Promise.all([
+      listWorkspaceDir(rootReal, '', rootReal, platform),
+      part(BOT_SPACE_FOLDERS.notes),
+      part(BOT_SPACE_FOLDERS.inbox),
+      part(BOT_SPACE_FOLDERS.temp),
+      sumWorkspaceBytes(rootReal),
+    ])
+    const loose = root.filter((entry) => !folders.has(entry.name) && !entry.name.startsWith('.'))
+    return {
+      botId,
+      displayPath: rootReal,
+      totalBytes,
+      notes: [...notes, ...loose].sort(compareWorkspaceEntries),
+      inbox,
+      temp,
+    }
+  }
+
+  /**
+   * Saves a file the user handed the Bot into its inbox, under a name of its own when one is
+   * taken; the same name with the same size is the same file and is not saved twice.
+   */
+  async addToSpace(
+    botId: string,
+    name: string,
+    bytes: Uint8Array,
+    platform: Platform,
+  ): Promise<BotWorkspaceEntry> {
+    const clean = spaceFileName(name)
+    if (bytes.byteLength > BOT_SPACE_ADD_MAX_BYTES) {
+      throw invalidParams('File is too large for the Bot space')
+    }
+    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const inboxReal = await realpath(path.join(rootReal, BOT_SPACE_FOLDERS.inbox))
+    if (!withinWorkspaceRoot(inboxReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    const ext = path.extname(clean)
+    const stem = clean.slice(0, clean.length - ext.length)
+    for (let n = 1; n < 100; n++) {
+      const candidate = n === 1 ? clean : `${stem} (${n})${ext}`
+      const target = path.join(inboxReal, candidate)
+      const existing = await lstat(target).catch(() => null)
+      if (existing) {
+        if (existing.isFile() && existing.size === bytes.byteLength) {
+          return spaceEntry(candidate, existing.size, existing.mtimeMs)
+        }
+        continue
+      }
+      try {
+        await writeFile(target, bytes, { flag: 'wx' })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+        throw error
+      }
+      return spaceEntry(candidate, bytes.byteLength, Date.now())
+    }
+    throw new Error('Too many files of the same name in the Bot space')
+  }
+
+  /** Removes what lay in the temporary part longer than `keepMs`; returns how many went. */
+  async sweepTemp(botId: string, now: number, keepMs: number, platform: Platform): Promise<number> {
+    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const tempPath = path.join(rootReal, BOT_SPACE_FOLDERS.temp)
+    const tempInfo = await lstat(tempPath).catch(() => null)
+    // Never follow a part replaced by a link: what it points at is not the Bot's.
+    if (!tempInfo || tempInfo.isSymbolicLink() || !tempInfo.isDirectory()) return 0
+    const tempReal = await realpath(tempPath)
+    if (!withinWorkspaceRoot(tempReal, rootReal, platform)) return 0
+    let removed = 0
+    for (const item of await readdir(tempReal, { withFileTypes: true })) {
+      const full = path.join(tempReal, item.name)
+      const info = await lstat(full).catch(() => null)
+      if (!info || now - info.mtimeMs < keepMs) continue
+      await rm(full, { recursive: !info.isSymbolicLink(), force: true }).catch(() => {})
+      removed++
+    }
+    return removed
   }
 
   /**
@@ -797,54 +1238,10 @@ export class BotStorage {
     if (!targetStat.isDirectory()) {
       throw invalidParams('Workspace path is not a directory')
     }
-    const [dirents, totalBytes] = await Promise.all([
-      readdir(targetReal, { withFileTypes: true }),
+    const [entries, totalBytes] = await Promise.all([
+      listWorkspaceDir(targetReal, relPosix, rootReal, platform),
       sumWorkspaceBytes(rootReal),
     ])
-    const entries: BotWorkspaceEntry[] = []
-    for (const dirent of dirents) {
-      const fullPath = path.join(targetReal, dirent.name)
-      const entryRelPath = relPosix ? `${relPosix}/${dirent.name}` : dirent.name
-      let resolvedPath = fullPath
-      if (dirent.isSymbolicLink()) {
-        try {
-          resolvedPath = await realpath(fullPath)
-        } catch {
-          // 忽略悬空软链接
-          continue
-        }
-        if (!withinWorkspaceRoot(resolvedPath, rootReal, platform)) {
-          // 忽略指向工作域外部的软链接，避免暴露外部文件信息
-          continue
-        }
-      }
-      let info
-      try {
-        info = await stat(resolvedPath)
-      } catch {
-        continue
-      }
-      if (info.isDirectory()) {
-        const itemCount = await countDirectWorkspaceItems(resolvedPath, rootReal, platform)
-        entries.push({
-          name: dirent.name,
-          path: entryRelPath,
-          kind: 'folder',
-          size: 0,
-          itemCount,
-          updatedAt: Math.round(info.mtimeMs),
-        })
-      } else if (info.isFile()) {
-        entries.push({
-          name: dirent.name,
-          path: entryRelPath,
-          kind: 'file',
-          size: info.size,
-          updatedAt: Math.round(info.mtimeMs),
-        })
-      }
-    }
-    entries.sort(compareWorkspaceEntries)
     return {
       botId,
       displayPath: rootReal,
@@ -997,13 +1394,20 @@ export class BotStorage {
       const jsonText = await readText(path.join(dir, 'bot.json'))
       if (!jsonText) continue
       try {
-        const parsed = parseBotJson(JSON.parse(jsonText))
+        const raw: unknown = JSON.parse(jsonText)
+        const parsed = parseBotJson(raw)
         if (!parsed) {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
           continue
         }
         const roleText = (await readText(path.join(dir, 'ROLE.md'))) ?? ''
-        result.push({ bot: parsed, roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS) })
+        result.push({
+          bot: parsed,
+          roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS),
+          ...(Array.isArray((raw as { chats?: unknown }).chats)
+            ? {}
+            : { legacyTopics: true as const }),
+        })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
       }
@@ -1098,6 +1502,7 @@ export class BotStorage {
         r.status === 'waiting_host' ||
         r.status === 'running' ||
         r.status === 'waiting_user' ||
+        r.status === 'approval_timeout' ||
         pinnedIds?.has(r.id) === true,
     )
     const activeSet = new Set(active)
@@ -1112,24 +1517,47 @@ export class BotStorage {
 
   /** Loads in-flight @Bot handoffs persisted across host restarts. */
   async loadHandoffs(): Promise<BotHandoffRecord[]> {
+    return (await this.loadHandoffLedger()).handoffs
+  }
+
+  /** Loads in-flight hand-offs and the latest ones that ended, the newest of those first. */
+  async loadHandoffLedger(): Promise<{
+    handoffs: BotHandoffRecord[]
+    history: BotHandoffView[]
+  }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return []
+    if (!text) return { handoffs: [], history: [] }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
-      if (!Array.isArray(parsed.handoffs)) return []
-      return parsed.handoffs
-        .map(parseHandoff)
-        .filter((item): item is BotHandoffRecord => item !== null)
+      const handoffs = Array.isArray(parsed.handoffs)
+        ? parsed.handoffs
+            .map(parseHandoff)
+            .filter((item): item is BotHandoffRecord => item !== null)
+        : []
+      const history = Array.isArray(parsed.history)
+        ? parsed.history
+            .map(parseHandoffView)
+            .filter((item): item is BotHandoffView => item !== null)
+            .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+            .slice(0, MAX_HANDOFF_HISTORY)
+        : []
+      return { handoffs, history }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return []
+      return { handoffs: [], history: [] }
     }
   }
 
-  /** Atomically persists in-flight @Bot handoffs ordered by creation time. */
-  async saveHandoffs(handoffs: readonly BotHandoffRecord[]): Promise<void> {
+  /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
+  async saveHandoffs(
+    handoffs: readonly BotHandoffRecord[],
+    history: readonly BotHandoffView[] = [],
+  ): Promise<void> {
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
-    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered }
+    const ended = [...history]
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+      .slice(0, MAX_HANDOFF_HISTORY)
+    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered, history: ended }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload, null, 2)}\n`)
   }
 

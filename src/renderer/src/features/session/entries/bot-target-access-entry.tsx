@@ -7,7 +7,6 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   CancelCircleIcon,
-  CheckmarkCircle02Icon,
   ComputerIcon,
   Folder01Icon,
   Tick02Icon,
@@ -34,6 +33,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
+import './bot-cards.css'
 
 export const BotTargetAccessEntry = memo(function BotTargetAccessEntry({
   sessionId,
@@ -75,13 +75,25 @@ function BotTargetAccessCard({
   const [level, setLevel] = useState<BotGrantLevel>(askedLevel)
   const requested = useMemo(() => {
     if (!entry.requestedProjectPath) return null
+    if (entry.requestedFolder) {
+      return {
+        path: entry.requestedProjectPath,
+        name: entry.requestedProjectName ?? entry.requestedProjectPath,
+      }
+    }
     const wantKey = normalizeBotProjectPath(entry.requestedProjectPath, entry.platform)
     return (
       entry.availableProjects.find(
         (proj) => normalizeBotProjectPath(proj.path, entry.platform) === wantKey,
       ) ?? null
     )
-  }, [entry.requestedProjectPath, entry.availableProjects, entry.platform])
+  }, [
+    entry.requestedProjectPath,
+    entry.requestedProjectName,
+    entry.requestedFolder,
+    entry.availableProjects,
+    entry.platform,
+  ])
   // Without a named project, the user picks the whole computer or some of its projects.
   const [whole, setWhole] = useState(false)
   const [selectedPaths, setSelectedPaths] = useState<string[]>([])
@@ -132,8 +144,17 @@ function BotTargetAccessCard({
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
-  const place = requested ? `${entry.hostName} › ${requested.name}` : entry.hostName
+  const place = requested ? `${requested.name} · ${entry.hostName}` : entry.hostName
   const levelWord = t(`bots:grants.levels.${level}`)
+  const action = !requested
+    ? t('bots:targetAccess.wantsHost')
+    : entry.requestedFolder
+      ? askedLevel === 'read'
+        ? t('bots:targetAccess.wantsReadFolder')
+        : t('bots:targetAccess.wantsWriteFolder')
+      : askedLevel === 'read'
+        ? t('bots:targetAccess.wantsRead')
+        : t('bots:targetAccess.wantsWrite')
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -145,10 +166,8 @@ function BotTargetAccessCard({
             <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={20} />
           ) : undefined,
         }}
-        action={
-          requested ? t('bots:targetAccess.wantsProject') : t('bots:targetAccess.wantsComputer')
-        }
-        target={`${place} · ${levelWord}`}
+        action={action}
+        target={levels.length > 1 ? place : `${place} · ${levelWord}`}
         toolIcon={<Icon icon={requested ? Folder01Icon : ComputerIcon} size={12} />}
         risk="risky"
         reason={entry.reason || undefined}
@@ -273,41 +292,58 @@ function BotTargetAccessCard({
 function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: string }) {
   const { t } = useTranslation('bots')
   const outcome = entry.outcome!
-  const allowed = outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent'
+
+  if (outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent') {
+    const names =
+      outcome.projectMode === 'all_projects'
+        ? `${entry.hostName} · ${t('targetAccess.wholeComputer')}`
+        : outcome.projectPaths
+            .map((path) => {
+              const key = normalizeBotProjectPath(path, entry.platform)
+              return (
+                entry.availableProjects.find(
+                  (proj) => normalizeBotProjectPath(proj.path, entry.platform) === key,
+                )?.name ??
+                (entry.requestedProjectPath === path ? entry.requestedProjectName : null) ??
+                path.split(/[\\/]/).filter(Boolean).at(-1) ??
+                path
+              )
+            })
+            .join(', ')
+    const level = t(`grants.levels.${outcome.level ?? entry.level ?? 'read'}`)
+    return (
+      <div
+        data-entry-id={entry.id}
+        className={cn('ks-botevent', className)}
+        data-tone={outcome.decision === 'allow_permanent' ? 'ok' : undefined}
+      >
+        <Icon icon={Tick02Icon} size={14} />
+        <span className="min-w-0 truncate">
+          <Trans
+            t={t}
+            i18nKey={
+              outcome.decision === 'allow_permanent'
+                ? 'targetAccess.addedLine'
+                : 'targetAccess.onceLine'
+            }
+            values={{ name: names, level }}
+            components={{ b: <b /> }}
+          />
+        </span>
+      </div>
+    )
+  }
 
   const text =
-    outcome.decision === 'allow_permanent'
-      ? outcome.projectMode === 'all_projects'
-        ? t('targetAccess.donePermanentAll', { host: entry.hostName })
-        : t('targetAccess.donePermanentSelected', {
-            host: entry.hostName,
-            count: outcome.projectPaths.length,
-          })
-      : outcome.decision === 'allow_once'
-        ? outcome.projectMode === 'all_projects'
-          ? t('targetAccess.doneOnceAll', { host: entry.hostName })
-          : t('targetAccess.doneOnceSelected', {
-              host: entry.hostName,
-              count: outcome.projectPaths.length,
-            })
-        : outcome.decision === 'decline'
-          ? t('targetAccess.notDoneDeclined', { host: entry.hostName })
-          : outcome.decision === 'expired'
-            ? t('targetAccess.notDoneExpired', { host: entry.hostName })
-            : t('targetAccess.notDoneEnded', { host: entry.hostName })
-
+    outcome.decision === 'decline'
+      ? t('targetAccess.notDoneDeclined', { host: entry.hostName })
+      : outcome.decision === 'expired'
+        ? t('targetAccess.notDoneExpired', { host: entry.hostName })
+        : t('targetAccess.notDoneEnded', { host: entry.hostName })
   return (
-    <div
-      data-entry-id={entry.id}
-      className={cn(
-        'flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-subtle)/50 px-3 py-1.5 text-small text-secondary',
-        className,
-      )}
-    >
-      <span className={allowed ? 'inline-flex text-(--success)' : 'inline-flex text-tertiary'}>
-        <Icon icon={allowed ? CheckmarkCircle02Icon : CancelCircleIcon} size={14} />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{text}</span>
+    <div data-entry-id={entry.id} className={cn('ks-botevent', className)}>
+      <Icon icon={CancelCircleIcon} size={14} />
+      <span className="min-w-0 truncate">{text}</span>
     </div>
   )
 }

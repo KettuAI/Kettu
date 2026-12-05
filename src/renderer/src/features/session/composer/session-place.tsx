@@ -1,8 +1,29 @@
-import { Shield01Icon } from '@hugeicons/core-free-icons'
+import { Shield01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BOT_WORKSPACE_LEVEL } from '@shared/bot-grants'
+import { useShallow } from 'zustand/react/shallow'
+import type { TFunction } from 'i18next'
+import {
+  botChatCeiling,
+  botChatLevel,
+  botChatOfSession,
+  type BotGrant,
+  type BotGrantLevel,
+  type BotHostTarget,
+} from '@shared/bots'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { basename } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
+import { openBotManage } from '@renderer/stores/view'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -82,18 +103,132 @@ export function SessionPlace({
   )
 }
 
-/** The level a Bot's main chat runs at in its own folder, on the tray after the folder. */
-export function BotLevelLink() {
+const CHAT_LEVELS: readonly BotGrantLevel[] = ['read', 'write', 'commands', 'full']
+
+/** Grants the level note names before it folds the rest into a count. */
+const NOTE_GRANTS = 3
+
+/** The projects, folders and computers a Bot is granted, each with its level, for the level note. */
+function grantLevels(
+  grants: readonly BotGrant[],
+  targets: readonly BotHostTarget[],
+  t: TFunction<'bots'>,
+): string | null {
+  const places = grants.filter((grant) => grant.kind !== 'ssh')
+  if (places.length === 0) return null
+  const items = places.slice(0, NOTE_GRANTS).map((grant) => {
+    const host = targets.find((target) => target.hostId === grant.hostId)?.name
+    const name =
+      grant.kind === 'computer'
+        ? (host ?? grant.hostName ?? t('thisComputer'))
+        : (grant.name ?? grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path)
+    return t('chats.levelNoteItem', { name, level: t(`grants.levels.${grant.level}`) })
+  })
+  const more = places.length - items.length
+  if (more > 0) items.push(t('chats.levelNoteMore', { count: more }))
+  return items.join(t('chats.levelNoteSep'))
+}
+
+/**
+ * The level one of a Bot's chats runs at in its own folder, on the tray after the folder, with a
+ * menu to change it up to full access. In a project it never goes beyond the Bot's grants.
+ */
+export function BotChatLevelMenu({
+  botId,
+  chatId,
+  level,
+  ceiling = 'full',
+  disabled = false,
+}: {
+  botId: string
+  chatId: string
+  level: BotGrantLevel
+  /** The highest level the chat may take: a group's entry cap. */
+  ceiling?: BotGrantLevel
+  disabled?: boolean
+}) {
   const { t } = useTranslation('bots')
+  const setChatLevel = useBotsStore((s) => s.setChatLevel)
+  const grants = useBotsStore(
+    useShallow((s) => {
+      const list = s.byId[botId]?.grants
+      return Array.isArray(list) ? list : []
+    }),
+  )
+  // Targets name the Bot's computers only when they were read from its home computer.
+  const targets = useBotsStore(
+    useShallow((s) => (s.targetsHome === (s.homes[botId] ?? null) ? s.targets : [])),
+  )
+  const granted = grantLevels(grants, targets, t)
+  const pick = (next: BotGrantLevel) => {
+    if (next === level) return
+    void setChatLevel(botId, chatId, next).catch((error: unknown) =>
+      toast(errorMessage(error), undefined, { tone: 'warning' }),
+    )
+  }
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<span className="ui-as-tray-link kettu-tray-link--level" data-static="" />}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
+        render={
+          <button
+            type="button"
+            className="ui-as-tray-link kettu-tray-link--level"
+            aria-label={t('chats.levelTitle')}
+          />
+        }
       >
         <Glyph icon={Shield01Icon} size={13} />
-        <span className="kettu-tray-link__text">{t(`grants.levels.${BOT_WORKSPACE_LEVEL}`)}</span>
-      </TooltipTrigger>
-      <TooltipContent>{t('workbench.levelHint')}</TooltipContent>
-    </Tooltip>
+        <span className="kettu-tray-link__text">{t(`grants.levels.${level}`)}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-80">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t('chats.levelTitle')}</DropdownMenuLabel>
+          {CHAT_LEVELS.map((item) => (
+            <DropdownMenuItem
+              key={item}
+              disabled={CHAT_LEVELS.indexOf(item) > CHAT_LEVELS.indexOf(ceiling)}
+              onClick={() => pick(item)}
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-primary">{t(`grants.levels.${item}`)}</span>
+                <span className="text-[11.5px] text-tertiary">{t(`chats.levelHints.${item}`)}</span>
+              </div>
+              {item === level && (
+                <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-primary" />
+              )}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <p className="px-2 pt-1 pb-1.5 text-[11.5px] leading-4 text-tertiary">
+          {granted ? t('chats.levelNoteGrants', { list: granted }) : t('chats.levelNote')}{' '}
+          <button
+            type="button"
+            className="text-secondary underline decoration-(--border-strong) underline-offset-2"
+            onClick={() => openBotManage(botId, 'advanced')}
+          >
+            {t('chats.levelNoteLink')}
+          </button>
+          {t('chats.levelNoteEnd')}
+        </p>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** The level menu of the Bot chat whose session is `sessionId`, as its record says. */
+export function BotSessionLevelMenu({ sessionId }: { sessionId: string }) {
+  const botId = useSessionsStore((s) => s.byId[sessionId]?.bot?.botId)
+  const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
+  const chat = bot ? botChatOfSession(bot, sessionId) : null
+  if (!bot || !chat) return null
+  return (
+    <BotChatLevelMenu
+      botId={bot.id}
+      chatId={chat.id}
+      level={botChatLevel(bot, chat)}
+      ceiling={botChatCeiling(bot, chat)}
+    />
   )
 }

@@ -3,16 +3,20 @@ import { BubbleChatIcon, Copy01Icon, StopIcon } from '@hugeicons/core-free-icons
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { isWorkingSessionStatus, type BotAvatar as BotAvatarSpec } from '@shared/bots'
+import {
+  botRequestChatSession,
+  isWorkingSessionStatus,
+  type BotAvatar as BotAvatarSpec,
+} from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { CopyWorkSessionDialog } from '@renderer/features/bots/copy-work-session-dialog'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
-import { openBot } from '@renderer/stores/view'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
 import { TurnDots } from './turn-dots'
@@ -53,7 +57,16 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
 
   const tellBot = () => {
     if (!botId) return
-    const draftKey = knownBot?.mainSessionId ?? botDraftId(botId)
+    // The chat that handed this work out hears about it; the main chat when that one is gone.
+    const request = Object.values(useBotsStore.getState().requestsById).find(
+      (item) => item.sessionId === summary.id,
+    )
+    const chatSessionId = knownBot
+      ? request
+        ? botRequestChatSession(knownBot, request)
+        : knownBot.mainSessionId
+      : null
+    const draftKey = chatSessionId ?? botDraftId(botId)
     const title = sessionTitle(summary)
     const quoteText = projectName ? `${title} (${projectName})` : title
     const existing = readDraft(draftKey)
@@ -64,7 +77,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       writeDraft(draftKey, next)
       flushDraft(draftKey)
     }
-    openBot(botId)
+    openBotChat(botId, chatSessionId)
     emitAppEvent({ kind: 'draft-written', draft: draftKey, focus: true })
   }
 

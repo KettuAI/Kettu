@@ -28,6 +28,7 @@ import type {
   AddRepositoryRequest,
   BranchRename,
   RemoveWorktreeResult,
+  WorktreeBranchRemoval,
   WorktreeGit,
   WorktreeInspection,
   WorktreeRequest,
@@ -827,15 +828,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     branch: string,
     head: string | null,
     merged: boolean,
+    discard = false,
   ): Promise<boolean> {
     if (head === null) return true
     const deleted = await git(repoPath, ['branch', '-d', '--', branch])
     if (ok(deleted)) return true
-    if (!merged) return false
+    if (!merged && !discard) return false
     // Another worktree still has it checked out.
     const listed = await listWorktrees(repoPath)
     if (listed.some((entry) => entry.branch === branch)) return false
-    // Squash-merged: git cannot see it, so delete only if it still points where it did.
+    // Squash-merged, or work the user threw away: delete only if it still points where it did.
     const ref = await git(repoPath, ['update-ref', '-d', `refs/heads/${branch}`, head])
     if (!ok(ref)) {
       throw new HostError(
@@ -849,7 +851,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
+    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
   ): Promise<RemoveWorktreeResult> {
     const { expected } = options
     const state = await inspect(projectPath, record)
@@ -891,6 +893,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       record.branch,
       state.head,
       expected.merged,
+      options.branch === 'discard',
     )
     return { branchDeleted }
   }
@@ -898,7 +901,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function removeTaskFolder(
     record: WorktreeRecord,
     state: WorktreeInspection,
-    options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
+    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
   ): Promise<RemoveWorktreeResult> {
     const currentByKey = new Map(
       (state.repositories ?? []).map((entry) => [pathKey(entry.path, platform), entry]),
@@ -920,7 +923,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
     const kept: WorktreeKeptRepository[] = []
-    let allBranchesDeleted = options.branch === 'delete'
+    let allBranchesDeleted = options.branch !== 'keep'
 
     for (const entry of ordered) {
       const repoState = currentByKey.get(pathKey(entry.path, platform))
@@ -953,12 +956,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         await prune(entry.repo)
       }
 
-      if (options.branch === 'delete') {
+      if (options.branch !== 'keep') {
         const deleted = await deleteBranchSafely(
           entry.repo,
           record.branch,
           repoState?.head ?? null,
           repoState?.merged ?? false,
+          options.branch === 'discard',
         )
         if (!deleted) allBranchesDeleted = false
       }

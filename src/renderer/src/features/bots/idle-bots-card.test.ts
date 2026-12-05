@@ -281,6 +281,6 @@ describe('IdleBotsCard, IdleBotsReviewDialog and provenance formatting (#3905)',
     expect(dialogHtml).toContain('Release notes')
     expect(dialogHtml).toContain('Keep all')
     expect(dialogHtml).toContain('Delete 2 Bots')
-    expect(dialogHtml).toContain('Their sessions, memory, and storage are permanently deleted;')
+    expect(dialogHtml).toContain('Their chats, memory and space are deleted;')
   })
 })

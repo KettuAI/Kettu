@@ -248,6 +248,8 @@
       "rejectOnce": "已拒绝",
       "rejectAlways": "已始终拒绝",
       "allowedByRoutine": "由定时任务允许",
+      "allowedWithinBot": "在 {{name}} 的级别内允许",
+      "allowedWithinBotUnnamed": "在 Bot 的级别内允许",
       "cancelled": "已取消",
       "withdrawn": "已不再需要",
       "onDevice": "{{answer}} · {{device}}",
@@ -666,6 +668,23 @@
   },
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> 拒绝了 <b>{{request}}</b>：{{reason}}"
+  },
+  "kettuEvent": {
+    "workAsks": {
+      "permission": "要批准：{{label}}",
+      "permissionBare": "在等批准",
+      "question": "在问：{{label}}",
+      "questionBare": "有个问题",
+      "plan": "交来计划等审阅",
+      "elicitation": "在等回答：{{label}}",
+      "elicitationBare": "在等回答",
+      "open": "打开「{{title}}」"
+    },
+    "resumed": {
+      "cut": "电脑断开过，Kettu 让它从断开的地方接着做",
+      "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
+      "released": "重新发起，Kettu 让它从停下的地方接着做"
+    }
   },
   "sessionReport": {
     "agent": "该会话",
@@ -2475,5 +2494,29 @@
     "removedNote": "换一个智能体接着做，或重新添加它",
     "offNote": "启用它，或换一个智能体接着做",
     "actionFailed": "操作没有完成"
+  },
+  "channelReply": {
+    "waiting": "回帖等你发出 · <b>{{place}}</b>",
+    "took": "做了 {{time}}",
+    "audience": "群里的人都看得到 · 以「{{name}}」发",
+    "audienceNoName": "群里的人都看得到",
+    "editNote": "改的是要发出去的这一份，{{name}} 的会话里不变",
+    "keep": "只留在 Kettu",
+    "edit": "改一下",
+    "send": "发出",
+    "cancel": "取消",
+    "sentAuto": "已发回 <b>{{place}}</b> · {{time}}",
+    "sentReport": "结果已发回 <b>{{place}}</b> · {{time}}",
+    "sentGroup": "已发到 <b>{{place}}</b> · {{time}}",
+    "sentOwner": "已发到 <b>{{place}}</b> · 你 {{time}} 点了发出",
+    "sentEdited": "已发到 <b>{{place}}</b> · 你 {{time}} 改过后发出",
+    "kept": "回帖只留在 Kettu，没发到 <b>{{place}}</b>",
+    "failed": "没发到 <b>{{place}}</b>",
+    "ask": "{{sender}}：{{text}}"
+  },
+  "channelSource": {
+    "direct": "从 {{channel}} 发来 · {{time}}",
+    "group": "从 {{channel}} · {{chat}} 发来 · {{time}}",
+    "quoted": "回复 {{author}}：{{text}}"
   }
 }

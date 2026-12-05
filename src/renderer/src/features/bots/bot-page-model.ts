@@ -8,6 +8,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import { normalizeBotGrants } from '@shared/bot-grants'
 import {
   BOT_DESCRIPTION_CHARS,
+  type BotChannelView,
   type BotGrant,
   type BotGrantLevel,
   type BotHostTarget,
@@ -25,6 +26,16 @@ export function platformName(platform: Platform): string {
   if (platform === 'darwin') return 'macOS'
   if (platform === 'win32') return 'Windows'
   return 'Linux'
+}
+
+const NO_CHANNELS: BotChannelView[] = []
+
+/** The chat channels of the host a Bot lives on. */
+export function useBotChannels(botId: string): BotChannelView[] {
+  const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const local = useBotsStore((s) => s.channels)
+  const remote = useBotsStore((s) => (home === null ? undefined : s.remoteChannels[home]))
+  return home === null ? local : (remote ?? NO_CHANNELS)
 }
 
 /** The computers a Bot can be granted, as its home host lists them, read once on mount. */

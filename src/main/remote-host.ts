@@ -5,7 +5,7 @@
 
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { MessageChannelMain, type MessagePortMain } from 'electron'
+import { BrowserWindow, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
   AdminAnswer,
@@ -265,6 +265,10 @@ export class RemoteHost {
     Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'] | null = null
   private present: boolean | null = null
   private clientPaceMs = 0
+  /** 已注册接收远端高频事件直连 MessagePort 的桌面窗口，随 remote-host 启动/重启自动补发。 */
+  private readonly eventWindows = new Map<number, WebContents>()
+  /** 各桌面窗口当前的远端补丁节拍，供进程启动与重启时同步。 */
+  private readonly windowPaces = new Map<number, number>()
 
   constructor(private readonly deps: RemoteHostDeps) {}
 
@@ -648,6 +652,71 @@ export class RemoteHost {
     this.host?.post({ type: 'remote-host:client-pace', ms: next })
   }
 
+  /** 按桌面窗口独立设置远端事件直连端口的补丁节拍；0ms 时立刻冲刷积压补丁。 */
+  setWindowPace(windowId: number, paceMs: number): void {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0) return
+    const next = Number.isFinite(paceMs) && paceMs > 0 ? Math.round(paceMs) : 0
+    const prev = this.windowPaces.get(windowId) ?? 0
+    if (next === prev) return
+    if (next === 0) this.windowPaces.delete(windowId)
+    else this.windowPaces.set(windowId, next)
+    this.host?.post({ type: 'remote-host:window-pace', windowId, paceMs: next })
+  }
+
+  /** 窗口关闭后清理其远端补丁节拍缓存。 */
+  forgetWindowPace(windowId: number): void {
+    if (this.windowPaces.delete(windowId)) {
+      this.host?.post({ type: 'remote-host:window-pace', windowId, paceMs: 0 })
+    }
+  }
+
+  /**
+   * 登记桌面窗口接收 remote-host 高频远端事件直连端口；
+   * 若 remote-host 已就绪立即发放端口，否则待其启动或重启就绪时自动补发。
+   */
+  connectWindowEvents(webContents: WebContents): void {
+    if (webContents.isDestroyed()) return
+    const window = BrowserWindow.fromWebContents(webContents)
+    if (!window) return
+    const windowId = window.id
+    this.eventWindows.set(windowId, webContents)
+    webContents.once('destroyed', () => {
+      if (this.eventWindows.get(windowId) === webContents) {
+        this.eventWindows.delete(windowId)
+      }
+    })
+    if (this.host?.state === 'ready') {
+      this.handOffWindowEvents(this.host, windowId, webContents)
+    }
+  }
+
+  private handOffWindowEvents(
+    host: UtilityHost<MainToRemoteHost, RemoteHostToMain>,
+    windowId: number,
+    webContents: WebContents,
+  ): void {
+    if (webContents.isDestroyed()) {
+      this.eventWindows.delete(windowId)
+      return
+    }
+    const { port1, port2 } = new MessageChannelMain()
+    if (!host.post({ type: 'remote-host:connect-window', windowId }, [port1])) {
+      port1.close()
+      port2.close()
+      return
+    }
+    webContents.postMessage('host-events:port', null, [port2])
+  }
+
+  private syncEventWindows(host: UtilityHost<MainToRemoteHost, RemoteHostToMain>): void {
+    for (const [windowId, webContents] of [...this.eventWindows]) {
+      this.handOffWindowEvents(host, windowId, webContents)
+    }
+    for (const [windowId, paceMs] of this.windowPaces) {
+      host.post({ type: 'remote-host:window-pace', windowId, paceMs })
+    }
+  }
+
   /** The name the next welcomes carry, and the one pairing suggests to a host. */
   setHostName(name: string): void {
     this.host?.post({ type: 'remote-host:host-name', name })
@@ -993,6 +1062,9 @@ export class RemoteHost {
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
       readyType: 'remote-host:ready',
       stoppedType: 'remote-host:stopped',
+      onReady: () => {
+        if (this.host === host) this.syncEventWindows(host)
+      },
       onMessage: (message) => this.receive(host, message),
       onExit: () => {
         if (this.host !== host) return
@@ -1030,6 +1102,7 @@ export class RemoteHost {
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
       reverseHosts: true,
+      directWindowEvents: true,
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }

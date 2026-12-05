@@ -189,8 +189,16 @@ export class UsageStore {
     return this.request({ op: 'totals', from, to, sources })
   }
 
-  sessionTurnUsage(sessionId: string): Promise<Record<string, TurnUsage>> {
-    return this.request({ op: 'sessionTurnUsage', sessionId })
+  sessionTurnUsage(
+    sessionId: string,
+    turnEntryIds?: readonly string[],
+  ): Promise<Record<string, TurnUsage>> {
+    if (turnEntryIds !== undefined && turnEntryIds.length === 0) return Promise.resolve({})
+    return this.request({
+      op: 'sessionTurnUsage',
+      sessionId,
+      ...(turnEntryIds !== undefined ? { turnEntryIds: [...turnEntryIds] } : {}),
+    })
   }
 
   stats(): Promise<SourceStats[]> {

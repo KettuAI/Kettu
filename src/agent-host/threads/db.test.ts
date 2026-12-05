@@ -2609,4 +2609,29 @@ describe("the thread database's token counts", () => {
 
     db.close()
   })
+
+  it('outputs() streams linkingReplies via iterate() and stops once 50 unique GitHub references are collected', () => {
+    const db = open()
+    const entries: PositionedEntry[] = []
+    for (let i = 1; i <= 80; i++) {
+      entries.push({
+        pos: i - 1,
+        entry: {
+          kind: 'agent',
+          id: `a-${i}`,
+          markdown: `Merged https://github.com/KettuAI/Kettu/pull/${i} and duplicate https://github.com/KettuAI/Kettu/pull/${i}`,
+          attachments: [],
+          streaming: false,
+        },
+      })
+    }
+    db.write('many-links', { head, entries })
+
+    const out = db.outputs('many-links')
+    expect(out?.outputs.references).toHaveLength(50)
+    // 最新回复优先（按 pos DESC 收集），从 #80 倒序至 #31。
+    expect(out?.outputs.references[0]).toBe('https://github.com/KettuAI/Kettu/pull/80')
+    expect(out?.outputs.references[49]).toBe('https://github.com/KettuAI/Kettu/pull/31')
+    db.close()
+  })
 })

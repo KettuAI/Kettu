@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { DeviceEnvironment, DeviceInfo, DeviceOperator } from '@shared/device-host'
 import { toast } from '@renderer/components/ui/toast'
@@ -51,6 +52,37 @@ function refusal(error: unknown): string {
   return typeof data?.limit === 'number'
     ? i18n.t('devices:add.full', { count: data.limit })
     : errorMessage(error)
+}
+
+// 记录当前窗口内处于可见态的设备列表界面数量，仅在 > 0 时请求宿主开启周期轮询。
+let pollConsumers = 0
+
+function syncHostPolling(active: boolean): void {
+  const method = active ? 'devices.watchList' : 'devices.unwatchList'
+  // 忽略旧版远端宿主可能返回的 unknown_method，避免界面打开报错。
+  void window.kettu.devices.request(method, {}).catch(() => undefined)
+}
+
+/** 持有设备列表按需轮询引用；首个观察者接入时保留上次列表并立即刷新，全部离开后停止轮询。 */
+export function retainDevicePolling(): () => void {
+  let released = false
+  pollConsumers += 1
+  if (pollConsumers === 1) syncHostPolling(true)
+  void loadDevices()
+  return () => {
+    if (released) return
+    released = true
+    pollConsumers = Math.max(0, pollConsumers - 1)
+    if (pollConsumers === 0) syncHostPolling(false)
+  }
+}
+
+/** 声明当前组件可见时需要实时设备列表轮询。 */
+export function useDevicePolling(active = true): void {
+  useEffect(() => {
+    if (!active) return
+    return retainDevicePolling()
+  }, [active])
 }
 
 /** Lists the devices and what this computer can run, once the pane or the toggle needs them. */
@@ -185,7 +217,15 @@ export function initDevices(): void {
     if (event.type === 'device.opened' && isWeb) opened(event)
   })
   window.kettu.devices.onConnection((state) => {
-    if (state === 'connected' && useDevicesStore.getState().loaded) void loadDevices()
+    if (state !== 'connected') return
+    if (pollConsumers > 0) {
+      syncHostPolling(true)
+      void loadDevices()
+      return
+    }
+    if (useDevicesStore.getState().devices.some((device) => device.sessionId !== null)) {
+      void loadDevices()
+    }
   })
 }
 

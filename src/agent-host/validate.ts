@@ -40,6 +40,7 @@ import {
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_ID_RE,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
@@ -55,13 +56,17 @@ import {
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
   normalizeBotChannelConfig,
+  BOT_CHANNEL_REPLY_CHARS,
   normalizeBotChannels,
+  parseBotChannelProject,
   normalizeBotCreatedBy,
   normalizeBotLimits,
+  BOT_SPACE_ADD_MAX_BYTES,
   type BotAvatarMimeType,
-  type BotChannelBinding,
+  type BotChannelBindingPatch,
   type BotChannelConfig,
   type BotChanges,
+  type BotChatStart,
   type BotDraft,
   type BotGrant,
   type BotGrantLevel,
@@ -71,13 +76,18 @@ import {
   type BotTargetAccessDecision,
   type BotWebhookInput,
 } from '@shared/bots'
+import { isBotDeliveryAction, parseBotDelivery } from '@shared/bot-delivery'
 import {
   parseSessionBrowserTabs,
   type BrowserCallAnswer,
   type BrowserOriginAnswer,
   type BrowserOriginDecision,
 } from '@shared/browser'
-import { isBotChannelReplyMode, parseBotChannelKey } from '@shared/plugin-bot-channels'
+import {
+  isBotChannelReplyLength,
+  isBotChannelReplySend,
+  parseBotChannelKey,
+} from '@shared/plugin-bot-channels'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import { isComputerAppDecision } from '@shared/computer-use'
 import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
@@ -228,6 +238,8 @@ const SHA256_HEX = /^[0-9a-f]{64}$/
 // Windows extended-length paths go up to 32,767 characters.
 const PATH_CHARS = 32_767
 const TEXT_CHARS = 4_096
+// A remote Bot work session's delivery note: the role file and a few lines around it.
+const BOT_CONTEXT_CHARS = 24_000
 // A terminal tab's name as a message carries it: its process title or the name the user gave.
 const TERMINAL_NAME_CHARS = 256
 // A side question and the passage it quotes, which a hidden session gets with carried context.
@@ -291,6 +303,14 @@ function string(o: Fields, key: string, max: number): string {
 
 function optionalString(o: Fields, key: string, max: number): string | undefined {
   return o[key] === undefined ? undefined : string(o, key, max)
+}
+
+function botChannelKeyField(o: Fields): string {
+  const channelKey = string(o, 'channelKey', 160)
+  if (!parseBotChannelKey(channelKey)) {
+    throw invalidParams('channelKey must be a plugin Bot channel key')
+  }
+  return channelKey
 }
 
 /** Optional usage drill-down filter: allows '' (unknown model / no project), rejects NUL. */
@@ -1296,6 +1316,16 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
     out.callbackUrl =
       o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
   }
+  if (o.enabled !== undefined) out.enabled = flag(o, 'enabled')
+  if (o.project !== undefined) {
+    if (o.project === null) {
+      out.project = null
+    } else {
+      const project = parseBotChannelProject(o.project)
+      if (!project) throw invalidParams('project must name a project with its path')
+      out.project = project
+    }
+  }
   return out
 }
 
@@ -1305,6 +1335,22 @@ function botGrants(value: unknown): BotGrant[] {
     throw invalidParams(`grants must be a list of at most ${BOT_MAX_GRANTS} valid grants`)
   }
   return value
+}
+
+function botChatStart(value: unknown): BotChatStart {
+  const o = fields(value)
+  for (const key of Object.keys(o)) {
+    if (key !== 'agentId' && key !== 'model' && key !== 'effort') {
+      throw invalidParams(`Unknown chat start option "${key}"`)
+    }
+  }
+  return {
+    ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+    ...(o.model === undefined ? {} : { model: o.model === null ? null : string(o, 'model', 200) }),
+    ...(o.effort === undefined
+      ? {}
+      : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+  }
 }
 
 function grantLevel(value: unknown): BotGrantLevel {
@@ -1384,6 +1430,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.chatLevel === undefined ? {} : { chatLevel: grantLevel(o.chatLevel) }),
     ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
@@ -1420,6 +1467,9 @@ function botChanges(value: unknown): BotChanges {
     'limits',
     'paused',
     'roleMarkdown',
+    'chatLevel',
+    'notify',
+    'collab',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -1442,6 +1492,7 @@ function botChanges(value: unknown): BotChanges {
     changes.avatar = avatar
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
+  if (o.chatLevel !== undefined) changes.chatLevel = grantLevel(o.chatLevel)
   if (o.model !== undefined) {
     changes.model = o.model === null ? null : string(o, 'model', 200)
   }
@@ -1502,6 +1553,44 @@ function botChanges(value: unknown): BotChanges {
   if (o.paused !== undefined) changes.paused = flag(o, 'paused')
   if (o.roleMarkdown !== undefined) {
     changes.roleMarkdown = boundedText(o, 'roleMarkdown', BOT_ROLE_CHARS)
+  }
+  if (o.notify !== undefined) {
+    const notify = fields(o.notify)
+    const moments = ['waiting', 'done', 'failed'] as const
+    for (const key of Object.keys(notify)) {
+      if (!(moments as readonly string[]).includes(key)) {
+        throw invalidParams(`Unknown notification "${key}"`)
+      }
+    }
+    changes.notify = {}
+    for (const key of moments) {
+      if (notify[key] !== undefined) changes.notify[key] = flag(notify, key)
+    }
+  }
+  if (o.collab !== undefined) {
+    const collab = fields(o.collab)
+    for (const key of Object.keys(collab)) {
+      if (key !== 'acceptHandoffs' && key !== 'private' && key !== 'exceptions') {
+        throw invalidParams(`Unknown collaboration setting "${key}"`)
+      }
+    }
+    changes.collab = {}
+    if (collab.acceptHandoffs !== undefined) {
+      changes.collab.acceptHandoffs = flag(collab, 'acceptHandoffs')
+    }
+    if (collab.private !== undefined) changes.collab.private = flag(collab, 'private')
+    if (collab.exceptions !== undefined) {
+      const list = collab.exceptions
+      if (!Array.isArray(list) || list.length > BOT_MAX_PRIVATE_EXCEPTIONS) {
+        throw invalidParams('exceptions must be a list of Bot ids.')
+      }
+      changes.collab.exceptions = list.map((id) => {
+        if (typeof id !== 'string' || id.length === 0 || id.length > ID_CHARS) {
+          throw invalidParams('exceptions must be a list of Bot ids.')
+        }
+        return id
+      })
+    }
   }
   return changes
 }
@@ -1795,6 +1884,13 @@ function thumbnail(o: Fields): string | null {
 
 /** Bytes a renderer hands over, not empty and not too large. */
 /** Bytes up to `max`; empty only when `empty`, as an uploaded file may be. */
+function memoryDecision(o: Fields): 'remember' | 'skip' {
+  if (o.decision !== 'remember' && o.decision !== 'skip') {
+    throw invalidParams('decision must be remember or skip')
+  }
+  return o.decision
+}
+
 function bytes(o: Fields, key: string, max: number, empty = false): ArrayBuffer {
   const value = o[key]
   if (!(value instanceof ArrayBuffer)) throw invalidParams(`${key} must be an ArrayBuffer`)
@@ -3110,6 +3206,9 @@ export function createValidators(platform: Platform): Validators {
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
+      // Only for the Bot work a home computer sends: the role file and how to deliver, at most.
+      const botContext =
+        bot !== undefined ? optionalString(o, 'botContext', BOT_CONTEXT_CHARS) : undefined
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -3124,6 +3223,7 @@ export function createValidators(platform: Platform): Validators {
         ...(scope !== undefined ? { scope } : {}),
         ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(bot !== undefined ? { bot } : {}),
+        ...(botContext ? { botContext } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
@@ -3555,6 +3655,23 @@ export function createValidators(platform: Platform): Validators {
     'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,
+    'sessions.botWorkDelivery': (params) => {
+      const o = fields(params)
+      const id = sessionId(o)
+      if (o.op === 'read') return { sessionId: id, op: 'read' as const }
+      if (o.op === 'clean') {
+        if (o.why !== 'merged' && o.why !== 'discarded') {
+          throw invalidParams('why must be merged or discarded')
+        }
+        return { sessionId: id, op: 'clean' as const, why: o.why }
+      }
+      if (o.op === 'sync') {
+        const delivery = parseBotDelivery(o.delivery)
+        if (!delivery) throw invalidParams('delivery must be a Bot delivery')
+        return { sessionId: id, op: 'sync' as const, delivery }
+      }
+      throw invalidParams('op must be read, sync or clean')
+    },
     'sessions.dispatchRemote': (params) => {
       const o = fields(params)
       const originSessionId = string(o, 'originSessionId', ID_CHARS)
@@ -3752,7 +3869,12 @@ export function createValidators(platform: Platform): Validators {
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.show': (params) => {
       const o = fields(params)
-      return { botId: o.botId === null ? null : string(o, 'botId', ID_CHARS) }
+      return {
+        botId: o.botId === null ? null : string(o, 'botId', ID_CHARS),
+        ...(o.chatSessionId === undefined || o.chatSessionId === null
+          ? {}
+          : { chatSessionId: string(o, 'chatSessionId', ID_CHARS) }),
+      }
     },
     'bots.create': (params) => botDraft(params),
     'bots.update': (params) => {
@@ -3769,6 +3891,7 @@ export function createValidators(platform: Platform): Validators {
         ...(o.keepSessions === undefined ? {} : { keepSessions: flag(o, 'keepSessions') }),
       }
     },
+    'bots.export': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.setPaused': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), paused: flag(o, 'paused') }
@@ -3795,6 +3918,38 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.sendChat': (params) => {
+      const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      const content = o.content === undefined ? undefined : promptContent(o.content)
+      if (content === undefined && text.trim() === '') {
+        throw invalidParams(t('validate.promptEmpty'))
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        chatId: string(o, 'chatId', ID_CHARS),
+        text,
+        ...(content === undefined ? {} : { content }),
+        ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+      }
+    },
+    'bots.archiveChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.restoreChat': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), chatId: string(o, 'chatId', ID_CHARS) }
+    },
+    'bots.setChatLevel': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        chatId: string(o, 'chatId', ID_CHARS),
+        level: grantLevel(o.level),
+      }
+    },
     'bots.dispatch': (params) => {
       const o = fields(params)
       return {
@@ -3822,6 +3977,11 @@ export function createValidators(platform: Platform): Validators {
     'bots.cancelRequest': (params) => ({
       requestId: string(fields(params), 'requestId', ID_CHARS),
     }),
+    'bots.deliveryAction': (params) => {
+      const o = fields(params)
+      if (!isBotDeliveryAction(o.action)) throw invalidParams('action is not a delivery action.')
+      return { requestId: string(o, 'requestId', ID_CHARS), action: o.action }
+    },
     'bots.moveRequest': (params) => {
       const o = fields(params)
       return {
@@ -3829,6 +3989,9 @@ export function createValidators(platform: Platform): Validators {
         hostId: o.hostId === null ? null : string(o, 'hostId', ID_CHARS),
       }
     },
+    'bots.moveToFront': (params) => ({
+      requestId: string(fields(params), 'requestId', ID_CHARS),
+    }),
     'bots.moveHome': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), hostId: string(o, 'hostId', ID_CHARS) }
@@ -3952,13 +4115,40 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('channelKey must be a plugin Bot channel key')
       }
       const raw = fields(o.binding)
-      const binding: Partial<BotChannelBinding> = {}
+      const binding: BotChannelBindingPatch = {}
       if ('enabled' in raw) binding.enabled = raw.enabled === true
       if ('replyMode' in raw) {
-        if (!isBotChannelReplyMode(raw.replyMode)) {
-          throw invalidParams('Invalid replyMode')
+        // Clients from before group replies could wait sent `summary` or `full`: sent at that length.
+        if (isBotChannelReplyLength(raw.replyMode)) {
+          binding.replyMode = 'auto'
+          binding.replyLength = raw.replyMode
+        } else if (isBotChannelReplySend(raw.replyMode)) {
+          binding.replyMode = raw.replyMode
+        } else {
+          throw invalidParams('replyMode must be review_first, auto or kettu_only')
         }
-        binding.replyMode = raw.replyMode
+      }
+      if ('replyLength' in raw) {
+        if (!isBotChannelReplyLength(raw.replyLength)) {
+          throw invalidParams('replyLength must be summary or full')
+        }
+        binding.replyLength = raw.replyLength
+      }
+      if ('start' in raw) {
+        if (raw.start === null) binding.start = null
+        else {
+          const start = botChatStart(raw.start)
+          if (!start.agentId) throw invalidParams('start must name an agent')
+          binding.start = start
+        }
+      }
+      if ('project' in raw) {
+        if (raw.project === null) binding.project = null
+        else {
+          const project = parseBotChannelProject(raw.project)
+          if (!project) throw invalidParams('project must name a host and a path')
+          binding.project = project
+        }
       }
       if ('scope' in raw) {
         const normalized = normalizeBotChannels({
@@ -3971,19 +4161,73 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.channelTest': (params) => {
       const o = fields(params)
-      const channelKey = string(o, 'channelKey', 160)
-      if (!parseBotChannelKey(channelKey)) {
-        throw invalidParams('channelKey must be a plugin Bot channel key')
-      }
-      return { channelKey }
+      const botId = optionalString(o, 'botId', ID_CHARS)
+      return { channelKey: botChannelKeyField(o), ...(botId ? { botId } : {}) }
     },
     'bots.channelPairStart': (params) => {
       const o = fields(params)
-      const channelKey = string(o, 'channelKey', 160)
-      if (!parseBotChannelKey(channelKey)) {
-        throw invalidParams('channelKey must be a plugin Bot channel key')
+      const botId = optionalString(o, 'botId', ID_CHARS)
+      return { channelKey: botChannelKeyField(o), ...(botId ? { botId } : {}) }
+    },
+    'bots.channelConnect': (params) => {
+      const o = fields(params)
+      const raw = fields(o.credentials)
+      const entries = Object.entries(raw)
+      if (entries.length > 16) throw invalidParams('Too many credentials')
+      const credentials: Record<string, string> = {}
+      for (const [key, value] of entries) {
+        if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string') {
+          throw invalidParams('credentials must be texts by field key')
+        }
+        if (value.length > 4096) throw invalidParams(`${key} is too long`)
+        credentials[key] = value
       }
-      return { channelKey }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        credentials,
+      }
+    },
+    'bots.channelDisconnect': (params) => {
+      const o = fields(params)
+      return { botId: string(o, 'botId', ID_CHARS), channelKey: botChannelKeyField(o) }
+    },
+    'bots.channelOwnerUnbind': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        ownerId: string(o, 'ownerId', 200),
+      }
+    },
+    'bots.channelGroupAnswer': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        chatId: string(o, 'chatId', 200),
+        join: flag(o, 'join'),
+      }
+    },
+    'bots.channelGroupRemove': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        channelKey: botChannelKeyField(o),
+        chatId: string(o, 'chatId', 200),
+      }
+    },
+    'bots.channelReplyAnswer': (params) => {
+      const o = fields(params)
+      if (o.action !== 'send' && o.action !== 'keep') {
+        throw invalidParams('action must be send or keep')
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        replyId: string(o, 'replyId', ID_CHARS),
+        action: o.action,
+        ...(o.text === undefined ? {} : { text: string(o, 'text', BOT_CHANNEL_REPLY_CHARS) }),
+      }
     },
     'bots.webhookCreate': (params) => {
       const o = fields(params)
@@ -4037,6 +4281,25 @@ export function createValidators(platform: Platform): Validators {
       return {
         botId: string(o, 'botId', ID_CHARS),
         ...(rel === undefined ? {} : { path: rel }),
+      }
+    },
+    'bots.spaceList': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.spaceAdd': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        name: string(o, 'name', TEXT_CHARS),
+        bytes: bytes(o, 'bytes', BOT_SPACE_ADD_MAX_BYTES),
+      }
+    },
+    'bots.memoryProposals': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.answerMemoryProposal': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: memoryDecision(o),
       }
     },
     'plugins.list': none,
@@ -5055,13 +5318,10 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.answerMemory': (params) => {
       const o = fields(params)
-      if (o.decision !== 'remember' && o.decision !== 'skip') {
-        throw invalidParams('decision must be remember or skip')
-      }
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
-        decision: o.decision,
+        decision: memoryDecision(o),
       }
     },
     'sessions.answerBotTargetAccess': (params) => {
@@ -5113,6 +5373,25 @@ export function createValidators(platform: Platform): Validators {
     'sessions.undoMemory': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'sessions.answerBotSshAccess': (params) => {
+      const o = fields(params)
+      if (
+        o.decision !== 'allow_once' &&
+        o.decision !== 'allow_permanent' &&
+        o.decision !== 'decline'
+      ) {
+        throw invalidParams('decision must be allow_once, allow_permanent, or decline')
+      }
+      if (o.level !== undefined && o.level !== 'read' && o.level !== 'exec') {
+        throw invalidParams('level must be read or exec')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(o.level === undefined ? {} : { level: o.level }),
+      }
     },
     'sessions.answerSshAccess': (params) => {
       const o = fields(params)

@@ -6,7 +6,7 @@ import {
 } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
 import { hostAt } from '@renderer/lib/host'
-import { hostOfSession } from '@renderer/stores/sessions'
+import { childSummaries, hostOfSession } from '@renderer/stores/sessions'
 
 export type FamilyMemberStatus =
   'waiting' | 'error' | 'auth' | 'running' | 'background' | 'starting' | 'unread' | 'idle'
@@ -90,7 +90,8 @@ export function familyMemberStatus(
   summary: Pick<
     SessionSummary,
     'status' | 'attention' | 'permissionCount' | 'phase' | 'stillRunning'
-  >,
+  > &
+    Partial<Pick<SessionSummary, 'origin'>>,
   isCurrent: boolean,
 ): FamilyMemberStatus {
   if (
@@ -105,7 +106,7 @@ export function familyMemberStatus(
   if (isActivelyRunning(summary)) return 'running'
   if (isWaitingBackground(summary) || Boolean(summary.stillRunning)) return 'background'
   if (summary.status === 'starting') return 'starting'
-  if (!isCurrent && summary.attention === 'unread') return 'unread'
+  if (!isCurrent && summary.attention === 'unread' && summary.origin !== 'subagent') return 'unread'
   return 'idle'
 }
 
@@ -156,34 +157,6 @@ function compareSiblingOrder(a: SessionSummary, b: SessionSummary): number {
 
 const EMPTY_FAMILY_MEMBERS: readonly SessionSummary[] = Object.freeze([])
 
-const childrenIndexCache = new WeakMap<
-  Readonly<Record<string, SessionSummary>>,
-  Map<string, SessionSummary[]>
->()
-
-/** Cached `parentId -> sorted children` lookup per `byId` reference so standalone sessions resolve in O(1). */
-function childrenIndexOf(
-  byId: Readonly<Record<string, SessionSummary>>,
-): Map<string, SessionSummary[]> {
-  let index = childrenIndexCache.get(byId)
-  if (index) return index
-  index = new Map<string, SessionSummary[]>()
-  for (const candidate of Object.values(byId)) {
-    if (!candidate.parentId) continue
-    let list = index.get(candidate.parentId)
-    if (!list) {
-      list = []
-      index.set(candidate.parentId, list)
-    }
-    list.push(candidate)
-  }
-  for (const list of index.values()) {
-    if (list.length > 1) list.sort(compareSiblingOrder)
-  }
-  childrenIndexCache.set(byId, index)
-  return index
-}
-
 /**
  * Selects only the summaries belonging to `currentId`'s family (or a shared empty array for
  * standalone sessions). Used with `useShallow` so unrelated session updates do not re-render
@@ -196,9 +169,8 @@ export function selectSessionFamilyMembers(
   const current = byId[currentId]
   if (!current) return EMPTY_FAMILY_MEMBERS
 
-  const childrenByParent = childrenIndexOf(byId)
   const hasParent = Boolean(current.parentId && byId[current.parentId])
-  if (!hasParent && !childrenByParent.has(current.id)) return EMPTY_FAMILY_MEMBERS
+  if (!hasParent && childSummaries(byId, current.id).length === 0) return EMPTY_FAMILY_MEMBERS
 
   const ancestors = new Set<string>([current.id])
   let root = current
@@ -222,8 +194,9 @@ export function selectSessionFamilyMembers(
     if (visited.has(node.id)) return
     visited.add(node.id)
     out.push(node)
-    const kids = childrenByParent.get(node.id)
-    if (!kids) return
+    const rawKids = childSummaries(byId, node.id)
+    if (rawKids.length === 0) return
+    const kids = rawKids.length > 1 ? [...rawKids].sort(compareSiblingOrder) : rawKids
     for (const child of kids) {
       if (includeMember(child)) visit(child)
     }

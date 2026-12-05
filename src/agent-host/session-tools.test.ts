@@ -122,6 +122,35 @@ describe('send_message now', () => {
   })
 })
 
+describe("send_message to a Bot's job", () => {
+  it('passes a follow-up to the job the caller handed over, and only that one', async () => {
+    const sessions: ToolSession[] = [
+      session('starter', null),
+      { ...session('job-1', null), origin: 'bot_work' },
+      { ...session('job-2', null), origin: 'bot_work' },
+    ]
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+      async (_caller, target) => (target === 'job-1' ? true : null),
+    )
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: () => 'Starter',
+      send,
+      handoffFollowUp,
+    } as unknown as SessionToolsDeps)
+
+    const followed = await t.call(caller, 'send_message', { id: 'job-1', text: 'Also check v2' })
+    expect(followed.isError).toBeUndefined()
+    expect(handoffFollowUp).toHaveBeenCalledWith('starter', 'job-1', 'Also check v2')
+    expect(send).not.toHaveBeenCalled()
+
+    // Not a job this session handed over: the ordinary path.
+    await t.call(caller, 'send_message', { id: 'job-2', text: 'Hello' })
+    expect(send).toHaveBeenCalledWith('job-2', 'Hello', expect.anything(), false)
+  })
+})
+
 function work(sessionId: string, running: Partial<RunningWork> = {}): RunningWork {
   return {
     sessionId,
@@ -1898,6 +1927,63 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
       request_id: 'req-1',
       host_id: 'host-linux',
     })
+  })
+
+  it("resolves a project name on an offline computer from the Bot's grants there", async () => {
+    const botMain = { ...session('bot-main-1', null), origin: 'bot_main' as const }
+    const offline = {
+      hostId: 'host-studio',
+      name: 'Studio Mac',
+      platform: 'darwin' as const,
+      online: false,
+      self: false,
+      projects: [],
+      agents: [],
+      load: null,
+    }
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'req-2',
+      sessionId: null,
+      status: 'waiting_host',
+      targetHostName: 'Studio Mac',
+      projectName: 'svc',
+      branch: null,
+      error: null,
+    }))
+    let granted = [{ path: '/private/tmp/kbw2/svc', name: 'svc' }]
+    const t = new SessionTools({
+      info: (id: string) => (id === 'bot-main-1' ? botMain : null),
+      botIdOfSession: (id: string) => (id === 'bot-main-1' ? 'bot-1' : null),
+      botDispatch,
+      botTargets: async () => [{ ...offline, projects: granted }],
+      dispatcher: {
+        resolveHost: async () => offline,
+        resolveProject: () => {
+          throw new Error('Project "svc" was not found on "Studio Mac".')
+        },
+      },
+    } as unknown as SessionToolsDeps)
+    const caller = { sessionId: 'bot-main-1', project: '/scratch' }
+    const args = { host: 'Studio Mac', project: 'svc', prompt: 'Fix the login test' }
+
+    const out = await t.call(caller, 'start_session', args)
+    expect(out.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: 'host-studio', projectPath: '/private/tmp/kbw2/svc' }),
+    )
+    const text = out.content[0]?.type === 'text' ? out.content[0].text : ''
+    expect(text).toContain('starts by itself once the computer is back online')
+    expect(text).toContain('24 hours')
+    expect(text).not.toContain('prompted')
+
+    granted = [
+      { path: '/a/svc', name: 'svc' },
+      { path: '/b/svc', name: 'svc' },
+    ]
+    const ambiguous = await t.call(caller, 'start_session', args)
+    expect(ambiguous.isError).toBe(true)
+    expect(ambiguous.structuredContent).toMatchObject({ code: 'not_found' })
+    expect(botDispatch).toHaveBeenCalledTimes(1)
   })
 
   it('routes project and computer starts from Bot folder work through botDispatch, never from project work (#3711)', async () => {

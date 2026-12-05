@@ -1,4 +1,4 @@
-// UI tests for the Bot Work pane, BotTargetAccessEntry, and authorized target filtering.
+// UI tests for the Bot panel's Tasks view, BotTargetAccessEntry, and authorized target filtering.
 
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -32,7 +32,11 @@ const mockBotsState = {
   byId: {} as Record<string, BotView>,
   homes: {} as Record<string, string | null>,
   requestsById: {},
+  memoryProposals: {},
+  syncedAt: {},
+  loadMemoryProposals: vi.fn(async () => {}),
   channels: [],
+  remoteChannels: {},
   targets: [] as BotHostTarget[],
   avatars: {},
   loaded: true,
@@ -82,8 +86,13 @@ vi.mock('react-i18next', () => ({
       lookup(enBots as unknown as Record<string, unknown>, key, vars),
     i18n: { language: 'en' },
   }),
-  Trans: ({ values }: { values?: Record<string, unknown> }) =>
-    `${String(values?.agent ?? '')} ${String(values?.action ?? '')}`,
+  Trans: ({ i18nKey, values }: { i18nKey: string; values?: Record<string, unknown> }) =>
+    values && 'agent' in values
+      ? `${String(values.agent ?? '')} ${String(values.action ?? '')}`
+      : lookup(enBots as unknown as Record<string, unknown>, i18nKey, values).replace(
+          /<\/?b>/g,
+          '',
+        ),
 }))
 
 vi.mock('@renderer/lib/host', () => ({
@@ -158,7 +167,7 @@ vi.mock('@renderer/features/session/entries/use-answering', () => ({
   }),
 }))
 
-import { BotWorkPane } from './bot-work-panel'
+import { BotPanel } from './bot-panel'
 import { BotTargetAccessEntry } from '../session/entries/bot-target-access-entry'
 
 const LOCAL_HOST: BotHostTarget = {
@@ -223,9 +232,9 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
   }
 }
 
-function workPane(bot: BotView) {
+function tasksView(bot: BotView) {
   mockBotsState.byId = { ...mockBotsState.byId, [bot.id]: bot }
-  return createElement(BotWorkPane, { panel: `bot:${bot.id}` })
+  return createElement(BotPanel, { bot, offlineHost: null, overlay: false })
 }
 
 describe('Bot explicit computer+project isolation UI surfaces', () => {
@@ -235,40 +244,21 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     for (const key of Object.keys(mockThreadEntries)) delete mockThreadEntries[key]
   })
 
-  it('shows main-conversation active state instead of idle empty copy when the Work pane has no dispatched requests while running (#3272)', () => {
+  it('shows main-conversation active state instead of idle empty copy when the Tasks view has no requests while running (#3272)', () => {
     const runningSingle = makeBotView({
       id: 'bot-run-1',
       name: 'Research Bot',
       status: 'running',
     })
-    const singleHtml = renderToStaticMarkup(workPane(runningSingle))
+    const singleHtml = renderToStaticMarkup(tasksView(runningSingle))
     expect(singleHtml).toContain(enBots.work.mainWorkingTitle)
     expect(singleHtml).toContain('Research Bot is handling this in the main conversation.')
     expect(singleHtml).toContain('kp-spin')
-    expect(singleHtml).not.toContain(enBots.work.emptyTitle)
-    expect(singleHtml).not.toContain('Ask Research Bot in chat')
-
-    const runningMulti = makeBotView({
-      id: 'bot-run-2',
-      name: 'Research Bot',
-      status: 'running',
-      authorizedHosts: [
-        { hostId: null, projectMode: 'all_projects', projects: [] },
-        {
-          hostId: 'host-linux',
-          projectMode: 'selected_projects',
-          projects: [{ path: '/srv/api', name: 'api' }],
-        },
-      ],
-    })
-    const multiHtml = renderToStaticMarkup(workPane(runningMulti))
-    expect(multiHtml).toContain(enBots.work.mainWorkingTitle)
-    expect(multiHtml).toContain('kp-spin')
-    expect(multiHtml).not.toContain(enBots.work.emptyTitle)
+    expect(singleHtml).not.toContain(enBots.tasks.empty.replace('{{name}}', 'Research Bot'))
 
     const idleSingle = makeBotView({ id: 'bot-idle-1', name: 'Research Bot', status: 'idle' })
-    const idleHtml = renderToStaticMarkup(workPane(idleSingle))
-    expect(idleHtml).toContain(enBots.work.emptyTitle)
+    const idleHtml = renderToStaticMarkup(tasksView(idleSingle))
+    expect(idleHtml).toContain(enBots.tasks.empty.replace('{{name}}', 'Research Bot'))
     expect(idleHtml).not.toContain(enBots.work.mainWorkingTitle)
   })
 
@@ -301,7 +291,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     const pendingHtml = renderToStaticMarkup(
       createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: pendingUnassigned.id }),
     )
-    expect(pendingHtml).toContain(enBots.targetAccess.wantsComputer)
+    expect(pendingHtml).toContain(enBots.targetAccess.wantsHost)
     expect(pendingHtml).toContain('Linux Build Box')
     expect(pendingHtml).toContain('Need to inspect build failure on Linux Build Box')
     expect(pendingHtml).toContain(enBots.grants.wholeComputer)
@@ -324,8 +314,8 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     const preHtml = renderToStaticMarkup(
       createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: pendingPreselected.id }),
     )
-    expect(preHtml).toContain(enBots.targetAccess.wantsProject)
-    expect(preHtml).toContain('Linux Build Box › secret')
+    expect(preHtml).toContain(enBots.targetAccess.wantsRead)
+    expect(preHtml).toContain('secret · Linux Build Box')
     expect(preHtml).not.toContain(enBots.grants.wholeComputer)
 
     // Settled permanent / once / decline audit rows.
@@ -343,7 +333,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
       renderToStaticMarkup(
         createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: settledPermanent.id }),
       ),
-    ).toContain('Permanently authorized 1 project(s) on Linux Build Box')
+    ).toContain('Added to grants: api (Read only)')
 
     const settledOnce: BotTargetAccessThreadEntry = {
       ...pendingUnassigned,
@@ -359,7 +349,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
       renderToStaticMarkup(
         createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: settledOnce.id }),
       ),
-    ).toContain('Allowed once on Linux Build Box (all projects)')
+    ).toContain('Allowed just this once: Linux Build Box · the whole computer (Read only)')
 
     const settledDeclined: BotTargetAccessThreadEntry = {
       ...pendingUnassigned,

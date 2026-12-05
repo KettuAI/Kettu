@@ -1,0 +1,154 @@
+// A job a Bot handed out, as a row of the cards in its chats: the agent's mark, the title, where it
+// runs and where it stands, read from the Bot's live request when the host sent it.
+
+import {
+  ArrowRight01Icon,
+  GitBranchIcon,
+  GitMergeIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { BotRequest, BotRequestStatus } from '@shared/bots'
+import type { BotReceiptJob } from '@shared/thread'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { botDeliveryOutcome } from '@renderer/features/bots/bot-tasks'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { hostOfPath, onHost } from '@renderer/lib/host-paths'
+import { useBotsStore } from '@renderer/stores/bots'
+import { openBotTask } from '@renderer/stores/bot-panel'
+import { TurnDots } from '../turn-dots'
+import { useLiveJob } from './use-live-job'
+import './bot-cards.css'
+
+/** Where a job stands, as the end of its row says it. */
+export function JobState({
+  status,
+  request,
+}: {
+  status: BotRequestStatus
+  request: BotRequest | undefined
+}) {
+  const { t } = useTranslation('bots')
+  if (status === 'running' || status === 'received') {
+    return (
+      <span className="ks-botst" data-tone="run">
+        <TurnDots phase="working" className="text-(--thread-fox)" />
+        {t('receipt.status.running')}
+      </span>
+    )
+  }
+  if (status === 'queued') {
+    return (
+      <span className="ks-botst" data-tone="muted">
+        {t('receipt.status.queued')}
+      </span>
+    )
+  }
+  if (status === 'waiting_host') {
+    return (
+      <span className="ks-botst" data-tone="wait">
+        {t('receipt.status.host')}
+      </span>
+    )
+  }
+  if (status === 'waiting_user' || status === 'approval_timeout') {
+    return (
+      <span className="ks-botst" data-tone="needs">
+        {t('receipt.status.needs')}
+      </span>
+    )
+  }
+  if (status === 'delivered') {
+    const outcome = botDeliveryOutcome(request?.delivery)
+    if (outcome?.kind === 'choose') {
+      return (
+        <span className="ks-botst" data-tone="needs">
+          {t('receipt.status.needs')}
+        </span>
+      )
+    }
+    const pr = outcome && 'pr' in outcome ? outcome.pr : null
+    return (
+      <span className="ks-botst" data-tone="done">
+        <Glyph icon={outcome?.kind === 'merged' ? GitMergeIcon : Tick02Icon} size={13} />
+        {pr ? t('delivery.steps.prNumber', { number: pr }) : t('receipt.status.done')}
+      </span>
+    )
+  }
+  if (status === 'failed') {
+    return (
+      <span className="ks-botst" data-tone="fail">
+        {t('receipt.status.failed')}
+      </span>
+    )
+  }
+  // Work called off before it started was cancelled, not stopped.
+  const neverStarted = status === 'cancelled' && request !== undefined && request.startedAt === null
+  return (
+    <span className="ks-botst" data-tone="muted">
+      {status === 'expired'
+        ? t('receipt.status.expired')
+        : neverStarted
+          ? t('receipt.status.cancelled')
+          : t('receipt.status.stopped')}
+    </span>
+  )
+}
+
+/** A row of a receipt or notice: opens the job in the Bot's Tasks. */
+export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJob }) {
+  const { t } = useTranslation('bots')
+  const { job, request } = useLiveJob(stored)
+  const bot = useBotsStore((s) => s.byId[botId])
+  const place = job.workspace ? t('tasks.space', { name: bot?.name ?? '' }) : job.projectName
+  const level = job.level ? t(`grants.levels.${job.level}`) : null
+  const waiting = job.status === 'queued' && Boolean(request ? request.waitsFor : job.waitsFor)
+  return (
+    <button
+      type="button"
+      className="ks-botrow"
+      title={t('receipt.open')}
+      onClick={() => openBotTask(botId, 'request', job.requestId)}
+    >
+      <span className="ks-botrow__mk">
+        <AgentMark
+          agent={job.agentId}
+          size={16}
+          hostId={hostOfPath(onHost(job.targetHostId, job.projectPath))}
+        />
+      </span>
+      <span className="ks-botrow__main">
+        <span className="ks-botrow__title">{job.title}</span>
+        <span className="ks-botrow__meta">
+          <span className="ks-botrow__shrink">{place}</span>
+          <span className="ks-botsep">·</span>
+          <span className="ks-botrow__shrink">{job.targetHostName}</span>
+          {job.branch ? (
+            <>
+              <span className="ks-botsep">·</span>
+              <span className="ks-botchip" title={job.branch}>
+                <Glyph icon={GitBranchIcon} size={11} />
+                <span className="truncate">{job.branch}</span>
+              </span>
+            </>
+          ) : level ? (
+            <>
+              <span className="ks-botsep">·</span>
+              <span>{level}</span>
+            </>
+          ) : null}
+          {waiting && (
+            <>
+              <span className="ks-botsep">·</span>
+              <span className="ks-botrow__shrink">{t('receipt.afterPrevious')}</span>
+            </>
+          )}
+        </span>
+      </span>
+      <span className="ks-botrow__end">
+        <JobState status={job.status} request={request} />
+        <Glyph icon={ArrowRight01Icon} size={14} />
+      </span>
+    </button>
+  )
+}

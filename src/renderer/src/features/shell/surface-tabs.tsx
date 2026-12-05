@@ -98,8 +98,8 @@ import {
 import {
   closeDevice,
   devicesOf,
-  loadDevices,
   selectDevice,
+  useDevicePolling,
   useDevicesStore,
 } from '@renderer/stores/devices'
 import {
@@ -170,6 +170,7 @@ import {
   type SurfaceRowId,
 } from './surface-rows'
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
 import { CornerControlsSpace } from './top-bar'
 
@@ -705,7 +706,11 @@ export function SurfaceTabs({
   const corneredArea = useCornered()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
-  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
+  const isBotMain = useSessionsStore((s) =>
+    sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
+  )
+  // Bot 主对话禁用悬浮看板，其看板标签始终显示在侧边面板标签栏中。
+  const boardFloating = useViewStore((s) => !isBotMain && isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
   const items = useSurfaceItems(panel, projectPath, kinds, !terminalInBottom, !boardFloating)
   useGonePluginPanes(panel, hostOfPath(projectPath))
@@ -1155,7 +1160,7 @@ function SurfaceTab({
           style={editing ? { visibility: 'hidden' } : undefined}
         >
           <span className="kp-stab__icon">
-            {item.icon}
+            <TabMark icon={item.icon} control={item.control} />
             {(item.dot || item.needs > 0) && (
               <span aria-hidden className="kp-stab__badge" data-tone={item.dot?.tone ?? 'fox'} />
             )}
@@ -1369,10 +1374,8 @@ function SurfaceMenu({
   const open = useDevicesStore((s) => devicesOf(s.devices, sessionId).length)
   const full = open >= SESSION_DEVICE_LIMIT
   const devicesOn = rows.some((row) => row.id === 'devices' && !row.off)
-  // The menu mounts as it opens: the host's devices are read for its Mobile device submenu.
-  useEffect(() => {
-    if (devicesOn) void loadDevices()
-  }, [devicesOn])
+  // 菜单打开并展示移动设备入口时按需开启设备轮询，菜单关闭即停止。
+  useDevicePolling(devicesOn)
   return (
     <SurfaceMenuItems
       rows={rows}

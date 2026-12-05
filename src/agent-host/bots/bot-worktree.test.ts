@@ -4,7 +4,7 @@
 // directly in the project folder, and non-Git folders gracefully skip worktree creation (#3902).
 
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -128,6 +128,7 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
         modeConfig().map((o) => (o.id === optionId ? { ...o, value } : o)),
       prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
       cancel: async () => {},
+      closeSession: async () => {},
     }
 
     const runtime = {
@@ -404,5 +405,44 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
     })
     expect(botPlainRun.worktree).toBeUndefined()
     expect(newSessionCwds[3]).toBe(plainDir)
+  })
+
+  it('removes a Bot work session’s worktree once its change is merged, and when the user discards it', async () => {
+    const { sessions } = createHarness()
+    await sessions.load()
+    const work = async (title: string, requestId: string) => {
+      const res = await sessions.createBotWorkSession({
+        projectPath: repoDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: title,
+        title,
+        level: 'commands',
+        bot: makeBotRef({ requestId }),
+      })
+      return { sessionId: res.sessionId, worktree: sessions.summary(res.sessionId).worktree! }
+    }
+
+    // Merged: kept while the change is not in its base, removed with its branch once it is.
+    const merged = await work('Fix login retry', 'req-merge')
+    await commit(merged.worktree.path, 'retry.ts', 'export const retry = true\n')
+    expect(await sessions.removeBotWorktree(merged.sessionId, 'merged')).toBe('kept')
+    const head = git(merged.worktree.path, 'rev-parse', 'HEAD').trim()
+    git(repoDir, 'update-ref', 'refs/heads/dev', head)
+    expect(await sessions.removeBotWorktree(merged.sessionId, 'merged')).toBe('removed')
+    await expect(stat(merged.worktree.path)).rejects.toBeDefined()
+    expect(git(repoDir, 'branch', '--list', merged.worktree.branch).trim()).toBe('')
+    expect(await sessions.removeBotWorktree(merged.sessionId, 'merged')).toBe('gone')
+
+    // Discarded: the worktree goes even with changes in it, and so does the branch Kettu made.
+    const dropped = await work('Try another approach', 'req-discard')
+    await commit(dropped.worktree.path, 'idea.ts', 'export const idea = 1\n')
+    await writeFile(path.join(dropped.worktree.path, 'scratch.txt'), 'not committed\n')
+    expect(await sessions.removeBotWorktree(dropped.sessionId, 'merged')).toBe('kept')
+    expect(await sessions.removeBotWorktree(dropped.sessionId, 'discarded')).toBe('removed')
+    await expect(stat(dropped.worktree.path)).rejects.toBeDefined()
+    expect(git(repoDir, 'branch', '--list', dropped.worktree.branch).trim()).toBe('')
+    // The user's own checkout is never touched.
+    expect(git(repoDir, 'branch', '--show-current').trim()).toBe('feat/user-wip')
   })
 })

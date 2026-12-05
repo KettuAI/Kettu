@@ -1,0 +1,616 @@
+/* The theme's variants, Tailwind names and root values, shared by the window's stylesheet and the
+   menu bar panel's, which loads nothing else of the window's. */
+
+/* Chinese: the platform's face with pinned weights, since CSS would match the dark theme's 360 to
+   its Light. Each range takes the Regular, Medium or Semibold, or the nearest weight a face has. */
+@font-face {
+  font-family: 'Platform Chinese';
+  font-weight: 300 449;
+  src:
+    local('PingFang SC Regular'), local('PingFangSC-Regular'), local('Microsoft YaHei'),
+    local('MicrosoftYaHei'), local('Noto Sans CJK SC Regular'), local('NotoSansCJKsc-Regular');
+}
+@font-face {
+  font-family: 'Platform Chinese';
+  font-weight: 450 549;
+  src:
+    local('PingFang SC Medium'), local('PingFangSC-Medium'), local('Microsoft YaHei'),
+    local('MicrosoftYaHei'), local('Noto Sans CJK SC Medium'), local('NotoSansCJKsc-Medium');
+}
+@font-face {
+  font-family: 'Platform Chinese';
+  font-weight: 550 700;
+  src:
+    local('PingFang SC Semibold'), local('PingFangSC-Semibold'), local('Microsoft YaHei Bold'),
+    local('MicrosoftYaHei-Bold'), local('Noto Sans CJK SC Bold'), local('NotoSansCJKsc-Bold');
+}
+
+@custom-variant dark (&:is([data-theme='dark'] *));
+/* A phone's width, where the web client lays each surface out for a phone (styles/phone.css).
+   Scoped to the web client so narrow desktop windows (640-719 px) keep desktop sheets and shortcuts. */
+@custom-variant phone {
+  @media (max-width: 719px) {
+    &:where(:root[data-client='web'] *) {
+      @slot;
+    }
+  }
+}
+/* Touch devices or phone widths where hover is absent or unreliable. */
+@custom-variant no-hover (@media (hover: none), (pointer: coarse), (max-width: 719px));
+
+/* Reduce motion follows the OS, and Settings › Appearance can force it on. */
+@custom-variant motion-reduce {
+  @media (prefers-reduced-motion: reduce) {
+    @slot;
+  }
+  &:where([data-reduce-motion='always'] *) {
+    @slot;
+  }
+}
+@custom-variant motion-safe {
+  @media (prefers-reduced-motion: no-preference) {
+    &:where(:root:not([data-reduce-motion='always']) *) {
+      @slot;
+    }
+  }
+}
+
+@theme inline {
+  /* The faces the theme gives each kind of text, below. Page titles, a reply's first heading and
+     dialog titles take the display face; other headings the prose face. */
+  --font-sans: var(--ui-face);
+  --font-heading: var(--prose-face);
+  --font-display: var(--display-face);
+  --font-greeting: var(--greeting-face);
+  --font-prose: var(--prose-face);
+  --font-mono: var(--code-face);
+
+  /* The palette's own names, from tokens.css: bg-app, text-secondary, border-subtle, ... */
+  --background-color-app: var(--bg-app);
+  --background-color-surface: var(--bg-surface);
+  --background-color-subtle: var(--bg-subtle);
+  --background-color-tray: var(--bg-tray);
+  --background-color-hover: var(--bg-hover);
+  --background-color-selected: var(--bg-selected);
+  --background-color-raised: var(--bg-raised);
+  --background-color-code-inline: var(--bg-code-inline);
+  --background-color-code-block: var(--bg-code-block);
+  --background-color-scrim: var(--scrim);
+  --background-color-viewer-scrim: var(--viewer-scrim);
+  --background-color-viewer-canvas-scrim: var(--viewer-canvas-scrim);
+  --text-color-primary: var(--text-primary);
+  --text-color-secondary: var(--text-secondary);
+  --text-color-tertiary: var(--text-tertiary);
+  --text-color-placeholder: var(--text-placeholder);
+  --text-color-disabled: var(--text-disabled);
+  --text-color-icon: var(--icon-default);
+  --text-color-code-inline: var(--code-inline);
+  --border-color-default: var(--border-default);
+  --border-color-subtle: var(--border-subtle);
+  --border-color-strong: var(--border-strong);
+  /* A focused field's line: the fox at full strength. */
+  --border-color-focused: var(--focus);
+  --color-attention: var(--attention);
+  --color-attention-dot: var(--attention-dot);
+  --color-attention-foreground: var(--attention-foreground);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+  --color-danger-border: var(--danger-border);
+  --color-success: var(--success);
+  --color-success-tint: var(--success-tint);
+  --color-info: var(--info);
+  --color-info-tint: var(--info-tint);
+  --color-info-tint-hover: var(--info-tint-hover);
+  --color-merged: var(--merged);
+  --color-kind-web: var(--kind-web);
+  --color-kind-web-tint: var(--kind-web-tint);
+  --color-kind-canvas: var(--kind-canvas);
+  --color-kind-canvas-tint: var(--kind-canvas-tint);
+  --color-kind-document: var(--kind-document);
+  --color-kind-document-tint: var(--kind-document-tint);
+  --color-kind-slides: var(--kind-slides);
+  --color-kind-slides-tint: var(--kind-slides-tint);
+  --color-kind-sheet: var(--kind-sheet);
+  --color-kind-sheet-tint: var(--kind-sheet-tint);
+  --color-warning: var(--warning);
+  --color-warning-tint: var(--warning-tint);
+  --color-link: var(--link);
+  --color-link-hover: var(--link-hover);
+  --color-focus: var(--focus-ring-color);
+  --color-edit-ring: var(--edit-ring);
+  --color-edit-selection: var(--edit-selection);
+
+  /* shadcn/ui's names, which tokens.css points at the palette. */
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-border-soft: var(--border-soft);
+  --color-border-strong: var(--border-strong);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-tint: var(--destructive-tint);
+  --color-destructive-tint-hover: var(--destructive-tint-hover);
+  --color-accent-foreground: var(--accent-foreground);
+  /* The palette itself, not --accent and --muted: App Shell's frame redefines both for its own
+     parts (a blue and a text gray), and every utility inside the frame would read those. */
+  --color-accent: var(--bg-hover);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--bg-subtle);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  /* Text on shadcn's primary, which is the ink; the primary button's label is --primary-foreground. */
+  --color-primary-foreground: var(--bg-surface);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-tile: var(--tile);
+  --color-track: var(--track);
+  --color-switch-on: var(--switch-on);
+  --color-switch-thumb: var(--switch-thumb);
+  --color-control-on: var(--control-on);
+  --color-control-on-tint: var(--control-on-tint);
+  --color-send: var(--send);
+  --color-hud: var(--hud-bg);
+  --color-hud-ink: var(--hud-ink);
+  --color-hud-text: var(--hud-text);
+  --color-hud-key: var(--hud-key);
+  --color-hud-countdown: var(--hud-countdown);
+  --color-limit-ok: var(--limit-ok);
+  --color-limit-warn: var(--limit-warn);
+  --color-limit-bad: var(--limit-bad);
+  --color-usage-green: var(--usage-green);
+  --color-usage-blue: var(--usage-blue);
+  --color-usage-orange: var(--usage-orange);
+  --color-usage-red: var(--usage-red);
+  --color-segment-track: var(--segment-track);
+  --color-segment-thumb: var(--segment-thumb);
+  --color-canvas: var(--canvas);
+  --color-canvas-ink: var(--canvas-ink);
+  --color-pressed: var(--pressed);
+  --color-pressed-hover: var(--pressed-hover);
+  --color-mark: var(--mark);
+  --color-match: var(--match);
+  --color-toast: var(--toast);
+  --color-toast-foreground: var(--toast-foreground);
+  --color-toast-success: var(--toast-success);
+  --color-toast-warning: var(--toast-warning);
+  --color-toast-info: var(--toast-info);
+  --color-toast-muted: var(--toast-muted);
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-word: var(--diff-add-word);
+  --color-diff-del: var(--diff-del);
+  --color-diff-del-word: var(--diff-del-word);
+  --color-code-success: var(--code-success);
+  --color-code-danger: var(--code-danger);
+  --color-brand-claude: var(--brand-claude);
+  --color-agent-claude-code: var(--agent-claude-code);
+  --color-agent-codex: var(--agent-codex);
+  --color-agent-opencode: var(--agent-opencode);
+  --color-agent-pi: var(--agent-pi);
+  --color-agent-omp: var(--agent-omp);
+  --color-agent-muse: var(--agent-muse);
+  --color-agent-codewhale: var(--agent-codewhale);
+  --color-agent-deepseek: var(--agent-deepseek);
+  --color-agent-other: var(--agent-other);
+  --color-context-1: var(--context-1);
+  --color-context-2: var(--context-2);
+  --color-context-3: var(--context-3);
+  --color-context-4: var(--context-4);
+  --color-context-5: var(--context-5);
+  --color-context-6: var(--context-6);
+  --color-context-7: var(--context-7);
+  --color-heat-0: var(--heat-0);
+  --color-heat-1: var(--heat-1);
+  --color-heat-2: var(--heat-2);
+  --color-heat-3: var(--heat-3);
+  --color-heat-4: var(--heat-4);
+  --color-heat-out-1: var(--heat-out-1);
+  --color-heat-out-2: var(--heat-out-2);
+  --color-heat-out-3: var(--heat-out-3);
+  --color-heat-out-4: var(--heat-out-4);
+
+  /* Scale B from --radius, 5 px: 3.5 check boxes and inline code, 4 menu items, 5 buttons, fields
+     and rows, 6 option tiles, 8 cards, menus, popovers and code, 10 dialogs and the composer. A
+     nested corner is the outer one less the padding between. */
+  --radius-sm: calc(var(--radius) * 0.7);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-tile: calc(var(--radius) * 1.2);
+  --radius-code: calc(var(--radius) * 1.6);
+  --radius-xl: calc(var(--radius) * 1.6);
+  --radius-2xl: calc(var(--radius) * 2);
+  --radius-3xl: calc(var(--radius) * 2);
+  /* Settings over the app, a card in it such as Remote access's status, and a dialog over
+     Settings; Settings' segmented choices, whose chosen segment sits 2 px inside the track. */
+  --radius-modal: 12px;
+  --radius-card: 12px;
+  --radius-dialog: 12px;
+  --radius-segments: 8px;
+  --radius-segment: 6px;
+
+  --shadow-sm: var(--elevation-sm);
+  --shadow-md: var(--elevation-md);
+  --shadow-lg: var(--elevation-lg);
+  --shadow-card: var(--card-ring);
+  --shadow-outline: var(--outline-ring);
+  --shadow-outline-hover: var(--outline-hover);
+  --shadow-sunk: var(--sunk-ring);
+  --shadow-field: var(--field-shadow);
+  --shadow-field-focus: var(--field-focus-shadow);
+  --shadow-primary: var(--primary-shadow);
+  --shadow-destructive: var(--destructive-shadow);
+  --shadow-destructive-ring: var(--destructive-ring);
+  --shadow-destructive-ring-hover: var(--destructive-ring-hover);
+  --shadow-float: var(--float-shadow);
+  --shadow-menu: var(--menu-ring);
+  --shadow-dialog: var(--dialog-ring);
+  --shadow-composer: var(--composer-ring);
+  --shadow-composer-hover: var(--composer-hover);
+  --shadow-composer-focus: var(--composer-focus);
+  --shadow-attention: var(--attention-ring-shadow);
+  --shadow-tile: var(--tile-ring);
+  --shadow-tile-on: var(--tile-on-ring);
+  --shadow-tile-key-on: var(--tile-key-on-ring);
+  --shadow-mark: var(--mark-ring);
+  --shadow-segment: var(--segment-ring);
+  --shadow-raised: var(--raised-ring);
+  --shadow-thumb: var(--thumb-shadow);
+  --shadow-toast: var(--elevation-toast);
+  --shadow-hud: var(--hud-shadow);
+  --shadow-hud-key: var(--hud-key-shadow);
+  --shadow-sheet: var(--sheet-ring);
+  --shadow-sheet-focused: var(--sheet-focused-ring);
+  --shadow-media: var(--elevation-media);
+  --shadow-media-control: var(--elevation-media-control);
+
+  --font-weight-normal: var(--weight-normal);
+  --font-weight-medium: var(--weight-medium);
+  --font-weight-semibold: var(--weight-semibold);
+
+  --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
+  /* The interface's own curve: quick out of the gate, a long settle, no overshoot. */
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --default-transition-duration: var(--duration-fast);
+  --default-transition-timing-function: var(--ease-standard);
+  --animate-spin: spin var(--duration-spin) linear infinite;
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* A hidden account's dots read as one blurred word, and the blur stays inside an 18 px row. */
+  --blur-mask: 3px;
+
+  --text-prose: var(--prose-size);
+  /* A reply's measure: 48em of prose, 720 px at the default size. The composer takes it. */
+  --container-reply: calc(48 * var(--prose-size));
+  /* The thread's column: the reply's measure with its 28 px gutters. */
+  --container-thread: calc(48 * var(--prose-size) + 56px);
+  --text-ui: var(--ui-size);
+  --text-ui--letter-spacing: -0.003em;
+  --text-prose--line-height: 1.65;
+  /* The type scale of the design system. Page and dialog titles take the display face through
+     font-display, at weight 700. */
+  --text-greeting: clamp(28px, 5cqi, 36px);
+  --text-greeting--line-height: 1.2;
+  --text-greeting--letter-spacing: normal;
+  /* A figure on the usage page, at weight 500 with tabular figures. */
+  --text-figure: 24px;
+  --text-figure--line-height: 30px;
+  --text-figure--letter-spacing: -0.01em;
+  --text-title: 22px;
+  --text-title--line-height: 1.2;
+  --text-title--letter-spacing: -0.015em;
+  --text-dialog-title: 17px;
+  --text-dialog-title--line-height: 1.35;
+  --text-dialog-title--letter-spacing: -0.012em;
+  --text-heading: 16.5px;
+  --text-heading--line-height: 1.4;
+  --text-heading--letter-spacing: -0.008em;
+  /* The session's title in its top bar, at weight 600. */
+  --text-subheading: 15px;
+  --text-subheading--line-height: 20px;
+  --text-subheading--letter-spacing: -0.006em;
+  /* A sidebar row, and a settings row's label. */
+  --text-row: 13px;
+  --text-row--line-height: 20px;
+  --text-label: 13px;
+  --text-label--line-height: 20px;
+  --text-group: 13px;
+  --text-group--line-height: 18px;
+  --text-small: 12px;
+  --text-small--line-height: 1.45;
+  /* Hints and a segmented control's segments. */
+  --text-hint: 12px;
+  --text-hint--line-height: 18px;
+  --text-control: 13px;
+  --text-control--line-height: 18px;
+  --text-control--letter-spacing: -0.003em;
+  --text-command: 12px;
+  --text-command--line-height: 18px;
+  --text-code: 12px;
+  --text-code--line-height: 20px;
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  /* Tooltips and a menu item's shortcut. */
+  --text-caption: 11px;
+  --text-caption--line-height: 16px;
+  /* A file card's name in a reply. */
+  --text-file: 13px;
+  --text-file--line-height: 18px;
+  /* A menu item, and rows read like one. */
+  --text-menu: 13px;
+  --text-menu--line-height: 18px;
+  --text-menu--letter-spacing: -0.003em;
+  /* A count over a picture, such as a grid's +3. */
+  --text-count: 11px;
+  --text-count--line-height: 14px;
+  /* The extension at the foot of a file card's type tile, in bold. */
+  --text-file-type: 9px;
+  --text-file-type--line-height: 11px;
+  /* Mono beside interface text: commit ids, line counts, a worktree's path. */
+  --text-code-sm: 11px;
+  --text-code-sm--line-height: 16px;
+  /* The letter in a file's change tile. */
+  --text-badge: 9.5px;
+  --text-badge--line-height: 1;
+  /* The number on an answer's key cap. */
+  --text-key: 11px;
+  --text-key--line-height: 16px;
+  /* A Settings section's title in the display face, and the 13.5 px of its list, its line under
+     the title and its choices. */
+  --text-section: 19px;
+  --text-section--line-height: normal;
+  --text-section--letter-spacing: -0.012em;
+  --text-lede: 13.5px;
+  --text-lede--line-height: 1.5;
+  /* Kettu's name on the About page. */
+  --text-app-name: 20px;
+  --text-app-name--line-height: 1.2;
+  /* A dialog's title over Settings. */
+  --text-sheet-title: 18px;
+  --text-sheet-title--line-height: 1.3;
+}
+
+/* On a high-density screen a hairline is one device pixel, as fine as the reference's rings. */
+@media (min-resolution: 2dppx) {
+  :root {
+    --hairline: 0.5px;
+  }
+}
+
+:root {
+  --hairline: 1px;
+
+  /* Density: heights on 4 px steps. */
+  --radius: 6px;
+  --control-height: 28px;
+  --control-height-sm: 24px;
+  --row-height: 32px;
+  /* Interface text: the sidebar, menus and controls. Prose has its own size below. */
+  --ui-size: 13px;
+  --card-header: 40px;
+  --composer-min: 56px;
+  --icon-size: 16px;
+  --top-bar: 52px;
+  /* The desk around the sheets: from the window's edges and between two sheets. */
+  --sheet-gap: 8px;
+  /* Windows and Linux: the band across the window's top, where the window controls sit;
+     main's title bar overlay has the same height. */
+  --title-bar: 40px;
+  /* The page zoom, from settings; the macOS traffic lights keep their size under it. */
+  --zoom: 1;
+  --traffic-lights: calc(52px / var(--zoom));
+  /* The space between the traffic lights and the corner's controls. */
+  --corner-gap: 16px;
+  /* A top bar in the window's top left corner starts where the corner's controls do, from the
+     edge of its sheet. */
+  --corner-inset: calc(20px + var(--corner-gap) - var(--sheet-gap) + var(--traffic-lights));
+  /* What such a bar keeps clear for the controls: the sidebar toggle, 8 px, Back and Forward 2 px
+     apart, 28 px each, then 16 px before its own content. */
+  --corner-controls: calc(3 * 28px + 8px + 2px + 16px);
+  /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
+  --sheet-inside-radius: calc(var(--radius-card) - 1px);
+  --scroll-fade-size: 28px;
+  /* Windows only, where the app draws its scrollbars: a 4 px thumb in a 10 px gutter. */
+  --scrollbar-size: 10px;
+  --scrollbar-inset: 3px;
+
+  /* Layers above the page's own, which dialogs and viewers share at 50: a toast shows over a
+     dialog, and an open menu, popover or tooltip over a toast. */
+  --layer-toast: 60;
+  --layer-menu: 70;
+
+  /* Motion: 150 to 220 ms on --ease-standard; spinners turn once in 0.9 s. */
+  --ease: var(--ease-out-quint);
+  --duration-instant: 60ms;
+  --duration-fast: 150ms;
+  --duration-base: 180ms;
+  --duration-slow: 220ms;
+  --duration-slower: 450ms;
+  /* A session becoming the task it started: its mark turns into the ring, its chart grows. */
+  --duration-morph: 300ms;
+  /* The artifact viewer's floating cards coming in and going, and what follows them. */
+  --duration-card-in: 240ms;
+  --duration-card-out: 180ms;
+  /* A canvas changing pages: the old page's frames fade out, the new page's rise in turn. */
+  --duration-page-out: 140ms;
+  --duration-open: 320ms;
+  --duration-frame-rise: 200ms;
+  --stagger-frame-rise: 12ms;
+  /* Presenting: a sheet slides in from the side it comes from. */
+  --duration-present-step: 280ms;
+  --duration-spin: 0.9s;
+  /* One breath of the launch cover's fox, slow enough to read as calm. */
+  --duration-breath: 2400ms;
+
+  /* Type. */
+  --prose-size: 15px;
+  /* The thread's prose, a pixel under the composer's; Text size moves both. */
+  --thread-prose-size: calc(var(--prose-size) - 1px);
+  /* Code size adjustment: 0 px at default so existing textSize presets keep their exact rendering. */
+  --code-size-offset: 0px;
+  --code-line-height-offset: 0px;
+  /* Code editor, diffs and tool code blocks: 12 px / 20 px at default, stepped by Code size. */
+  --code-size: calc(var(--text-code) + var(--code-size-offset));
+  --code-line-height: calc(var(--text-code--line-height) + var(--code-line-height-offset));
+  /* Font files load only when text uses their face. */
+  --face-system:
+    system-ui, 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --face-inter:
+    'Inter Variable', 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    system-ui, sans-serif;
+  --face-source-serif-4:
+    'Source Serif 4 Variable', 'Songti SC', STSong, SimSun, 'Noto Serif CJK SC', ui-serif, Georgia,
+    serif;
+  --face-jetbrains-mono:
+    'JetBrains Mono Variable', 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei',
+    'Noto Sans CJK SC', ui-monospace, monospace;
+  --face-system-mono:
+    ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Platform Chinese', 'PingFang SC',
+    'Microsoft YaHei', 'Noto Sans CJK SC', monospace;
+  --face-manrope:
+    'Manrope Variable', 'Inter Variable', 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei',
+    'Noto Sans CJK SC', system-ui, sans-serif;
+
+  /* Pure-Latin prefixes of the system faces, used only when a custom Chinese face is set while the
+     primary face stays at the theme default so `system-ui` does not intercept Chinese glyphs. */
+  --face-system-latin:
+    'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans';
+  --face-system-mono-latin:
+    'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono';
+
+  --theme-ui-face: var(--face-inter);
+  --theme-ui-latin: 'Inter Variable';
+  --theme-prose-face: var(--face-inter);
+  --theme-prose-latin: 'Inter Variable';
+  --display-face: var(--ui-face);
+  --greeting-face:
+    'Source Serif 4 Variable', 'Songti SC', STSong, SimSun, 'Noto Serif CJK SC', ui-serif, Georgia,
+    serif;
+  --theme-code-face: 'JetBrains Mono Variable', var(--face-system-mono);
+  --theme-code-latin: 'JetBrains Mono Variable', var(--face-system-mono-latin);
+  /* A face the user picked in Settings comes first and the theme's fills in what it lacks. */
+  --ui-face: var(--user-ui-face, var(--theme-ui-face));
+  --prose-face: var(--user-prose-face, var(--theme-prose-face));
+  --code-face: var(--user-code-face, var(--theme-code-face));
+  /* Inter's single-storey a, where its files keep that variant: the bundled subsets do not, so
+     it draws Inter's default a. Another face keeps its own letters. */
+  --ui-features: 'cv11';
+  --prose-features: 'cv11';
+  /* The serif reads about a size smaller than the sans faces at the same pixel size. */
+  --prose-scale: 1;
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  /* Diffs: code at the code step, separators in Inter. @pierre/diffs reads these in its shadow
+     root, where its own fallbacks are the platform's faces. */
+  --diffs-font-family: var(--font-mono);
+  --diffs-font-size: var(--code-size);
+  --diffs-line-height: var(--code-line-height);
+  --diffs-header-font-family: var(--font-sans);
+}
+
+/* A debug run's mark follows Forward, 8 px after it. */
+:root[data-debug] {
+  --corner-controls: calc(4 * 28px + 8px + 2px + 8px + 16px);
+}
+:root[data-font-ui='system'] {
+  --theme-ui-face: var(--face-system);
+  --theme-ui-latin: var(--face-system-latin);
+}
+:root[data-font-ui='inter'] {
+  --theme-ui-face: var(--face-inter);
+  --theme-ui-latin: 'Inter Variable';
+}
+:root[data-font-ui='source-serif-4'] {
+  --theme-ui-face: var(--face-source-serif-4);
+  --theme-ui-latin: 'Source Serif 4 Variable';
+}
+:root[data-font-ui='jetbrains-mono'] {
+  --theme-ui-face: var(--face-jetbrains-mono);
+  --theme-ui-latin: 'JetBrains Mono Variable';
+}
+:root[data-font-ui]:not([data-font-ui='inter']) {
+  --ui-features: normal;
+}
+:root[data-font-prose='system'] {
+  --theme-prose-face: var(--face-system);
+  --theme-prose-latin: var(--face-system-latin);
+}
+:root[data-font-prose='inter'] {
+  --theme-prose-face: var(--face-inter);
+  --theme-prose-latin: 'Inter Variable';
+}
+:root[data-font-prose='source-serif-4'] {
+  --theme-prose-face: var(--face-source-serif-4);
+  --theme-prose-latin: 'Source Serif 4 Variable';
+  --prose-scale: 1.1;
+}
+:root[data-font-prose='jetbrains-mono'] {
+  --theme-prose-face: var(--face-jetbrains-mono);
+  --theme-prose-latin: 'JetBrains Mono Variable';
+}
+:root[data-font-prose]:not([data-font-prose='inter']) {
+  --prose-features: normal;
+}
+:root[data-font-code='system'] {
+  --theme-code-face: var(--face-system-mono);
+  --theme-code-latin: var(--face-system-mono-latin);
+}
+:root[data-user-font-ui] {
+  --ui-features: normal;
+}
+:root[data-user-font-prose] {
+  --prose-features: normal;
+  --prose-scale: 1;
+}
+
+:root[data-text-size='small'] {
+  --prose-size: 14px;
+}
+:root[data-text-size='large'] {
+  --prose-size: 16px;
+}
+:root[data-code-size='small'] {
+  --code-size-offset: -1px;
+  --code-line-height-offset: -2px;
+}
+:root[data-code-size='large'] {
+  --code-size-offset: 1px;
+  --code-line-height-offset: 2px;
+}
+
+/* The keyboard focus ring: the fox at half strength, 1.5 px, 2 px clear of the element. */
+@utility focus-ring {
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+/* The same ring on a container while something inside it has keyboard focus. */
+@utility focus-ring-within {
+  &:has(:focus-visible) {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}

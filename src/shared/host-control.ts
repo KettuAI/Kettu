@@ -146,7 +146,9 @@ export type MainToHost =
       // 当前宿主主进程是否自带内置浏览器（桌面应用为 true，无头 daemon 为 false），用于远端桌面端断线后回退本机浏览器
       hasMainBrowser?: boolean
     }
-  | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
+  // The port travels in the transfer list. `events` names the only events the port takes, as the
+  // menu bar panel's takes its agents and routines alone; without it the port takes every event.
+  | { type: 'host:connect'; windowId: number; events?: readonly string[] }
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
@@ -164,6 +166,8 @@ export type MainToHost =
       pluginSecrets?: Record<string, Record<string, string>>
       // The secrets of Bots' webhook entries, by entry id; they only check calls' signatures.
       botWebhookSecrets?: Record<string, string>
+      // Each Bot channel connection's credentials, by connection id; read by its plugin only.
+      botChannelSecrets?: Record<string, Record<string, string>>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
     }
@@ -253,6 +257,8 @@ export type MainToHost =
   | { type: 'plugin-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-webhook-secret: null once the key store holds the change, else why not.
   | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
+  // The answer to a host:bot-channel-secret: null once the key store holds the change, else why not.
+  | { type: 'bot-channel-secret-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -284,6 +290,7 @@ export type MainToHost =
   | { type: 'host-bridge-result'; callId: number; answer: HostBridgeAnswer }
   // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
   | { type: 'host:bridge-event'; event: HostBridgeEvent }
+  | { type: 'host:window-pace'; windowId: number; paceMs: number }
   | { type: 'host:shutdown' }
 
 /**
@@ -600,6 +607,14 @@ export type HostToMain =
   // Keeps a Bot webhook entry's secret in the key store, or with a null value clears it.
   // Answered by bot-webhook-secret-result, after host:market-keys.
   | { type: 'host:bot-webhook-secret'; callId: number; entryId: string; value: string | null }
+  // Keeps a Bot channel connection's credentials in the key store, replacing those before, or with
+  // null clears them. Answered by bot-channel-secret-result, after host:market-keys.
+  | {
+      type: 'host:bot-channel-secret'
+      callId: number
+      connectionId: string
+      values: Record<string, string> | null
+    }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
@@ -795,6 +810,8 @@ export type MainToRemoteHost =
       reverseHosts?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
+      /** 启用桌面窗口直连事件 MessagePort（高频事件直接从 remote-host 发往窗口，不再经主进程中转）。 */
+      directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
     }
@@ -962,6 +979,10 @@ export type MainToRemoteHost =
   | { type: 'remote-host:presence'; present: boolean }
   // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
   | { type: 'remote-host:client-pace'; ms: number }
+  // 将一个桌面窗口的直连事件 MessagePort 移交给 remote-host，高频事件直发窗口。
+  | { type: 'remote-host:connect-window'; windowId: number }
+  // 按桌面窗口独立设置远端补丁节拍（0ms 立即冲刷积压补丁）。
+  | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
   | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
   // Tells every device why, then stops.

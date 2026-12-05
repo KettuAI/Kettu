@@ -1,4 +1,4 @@
-// Watches a repository's git dir and says when something in it changed.
+// 监听仓库的 git 目录，在引用或暂存区发生变化时按防抖窗口通知调用方。
 
 import { watch as fsWatch, type FSWatcher } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -10,23 +10,33 @@ export type WatchFn = (
   listener: (event: string, filename: string | Buffer | null) => void,
 ) => FSWatcher
 
+/** 一次 git 目录变更涉及的失效维度。 */
+export interface GitDirChange {
+  /** HEAD、refs、packed-refs、FETCH_HEAD、MERGE_HEAD、REBASE_HEAD、config 等引用/操作状态变化。 */
+  refs: boolean
+  /** index 或工作区暂存状态变化。 */
+  worktree: boolean
+}
+
 export interface GitDirWatchOptions {
   gitDir: string
-  /** Shared refs and config; differs from `gitDir` in a linked worktree. */
+  /** 共享的 refs 与 config 目录；在 linked worktree 中与 `gitDir` 不同。 */
   commonDir: string
-  /** Quiet time before a change is reported. */
+  /** 防抖静默时间（毫秒）。 */
   debounceMs?: number
-  /** A burst of changes is reported at the latest after this long. */
+  /** 连续突发事件的最长等待上报时间（毫秒）。 */
   maxWaitMs?: number
-  /** Called once per burst of relevant changes, and once when a watcher fails. */
-  onChange(): void
+  /** 防抖前即时回调，用于第一时间推进缓存纪元避免窗口期内读脏。 */
+  onDirty?(change: GitDirChange): void
+  /** 每批相关变更防抖完成后调用一次，或 watcher 失败时调用一次。 */
+  onChange(change?: GitDirChange): void
   onError(error: Error): void
   watch?: WatchFn
 }
 
 export interface GitDirWatch {
   readonly mode: 'recursive' | 'fallback'
-  /** False after a watcher failed; the owner should start a new one. */
+  /** watcher 失败后变为 false，调用方应重新建立监听。 */
   readonly alive: boolean
   close(): void
 }
@@ -34,13 +44,46 @@ export interface GitDirWatch {
 const DEBOUNCE_MS = 300
 const MAX_WAIT_MS = 2000
 
-/** Objects and logs change on every git command without changing what is shown. */
+/** 属于引用/操作状态变更的顶级文件或目录名。 */
+const REFS_ENTRIES: ReadonlySet<string> = new Set([
+  'HEAD',
+  'refs',
+  'packed-refs',
+  'FETCH_HEAD',
+  'MERGE_HEAD',
+  'REBASE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'ORIG_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+  'config',
+])
+
+/** objects 与 logs 每次 git 命令都会改动，但不会影响展示状态。 */
 export function shouldIgnore(filename: string | null): boolean {
   if (filename === null || filename === '') return false
   const segments = filename.split(/[\\/]/).filter(Boolean)
   const first = segments[0]
   if (first === 'objects' || first === 'logs') return true
   return (segments[segments.length - 1] ?? '').endsWith('.lock')
+}
+
+/** 根据监听目标类型与变更文件名判定失效维度（refs / worktree）。 */
+export function classifyGitDirChange(filename: string | null, isRefsDir: boolean): GitDirChange {
+  if (isRefsDir) return { refs: true, worktree: false }
+  if (filename === null || filename === '') return { refs: true, worktree: true }
+  const segments = filename.split(/[\\/]/).filter(Boolean)
+  const first = segments[0] ?? ''
+  if (first === 'index') return { refs: false, worktree: true }
+  if (REFS_ENTRIES.has(first)) {
+    // HEAD、MERGE/REBASE 等变更通常同时影响暂存区与工作区视图，保守标记两类失效。
+    return {
+      refs: true,
+      worktree: first !== 'FETCH_HEAD' && first !== 'refs' && first !== 'packed-refs',
+    }
+  }
+  return { refs: false, worktree: true }
 }
 
 export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWatch> {
@@ -52,13 +95,21 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
   let alive = true
   let timer: ReturnType<typeof setTimeout> | null = null
   let burstStart = 0
+  let pendingRefs = false
+  let pendingWorktree = false
 
   const fire = (): void => {
     timer = null
-    if (!closed) options.onChange()
+    const change: GitDirChange = { refs: pendingRefs, worktree: pendingWorktree }
+    pendingRefs = false
+    pendingWorktree = false
+    if (!closed) options.onChange(change)
   }
-  const trigger = (): void => {
+  const trigger = (change: GitDirChange): void => {
     if (closed) return
+    pendingRefs = pendingRefs || change.refs
+    pendingWorktree = pendingWorktree || change.worktree
+    options.onDirty?.(change)
     const now = Date.now()
     if (timer === null) burstStart = now
     else clearTimeout(timer)
@@ -66,15 +117,16 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
     timer.unref()
   }
 
-  const add = (path: string, recursive: boolean): void => {
+  const add = (path: string, recursive: boolean, isRefsDir: boolean): void => {
     const watcher = watch(path, { recursive, persistent: false }, (_event, filename) => {
-      if (!shouldIgnore(filename === null ? null : filename.toString())) trigger()
+      const name = filename === null ? null : filename.toString()
+      if (!shouldIgnore(name)) trigger(classifyGitDirChange(name, isRefsDir))
     })
     watcher.on('error', (error) => {
       alive = false
       watcher.close()
       options.onError(error)
-      trigger()
+      trigger({ refs: true, worktree: true })
     })
     watchers.push(watcher)
   }
@@ -86,19 +138,19 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
   const dirs = [...new Set([options.gitDir, options.commonDir])]
   let mode: GitDirWatch['mode'] = 'recursive'
   try {
-    add(options.gitDir, true)
+    add(options.gitDir, true, false)
     if (options.commonDir !== options.gitDir) {
-      add(join(options.commonDir, 'refs'), true)
-      add(options.commonDir, false)
+      add(join(options.commonDir, 'refs'), true, true)
+      add(options.commonDir, false, false)
     }
   } catch {
-    // Recursive watching is not available here.
+    // 当前平台不支持递归监听时回退到逐目录监听。
     closeAll()
     mode = 'fallback'
     for (const dir of dirs) {
-      for (const path of await fallbackTargets(dir)) {
+      for (const target of await fallbackTargets(dir)) {
         try {
-          add(path, false)
+          add(target.path, false, target.isRefsDir)
         } catch (error) {
           options.onError(error instanceof Error ? error : new Error(String(error)))
         }
@@ -120,16 +172,22 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
   }
 }
 
-// The git dir itself plus the directories where branch refs live, one level at a time.
-async function fallbackTargets(dir: string): Promise<string[]> {
-  const targets = [dir, join(dir, 'refs', 'heads'), join(dir, 'refs', 'remotes')]
+// 监听 git 目录本身及分支引用所在子目录（每次一层）。
+async function fallbackTargets(dir: string): Promise<Array<{ path: string; isRefsDir: boolean }>> {
+  const targets: Array<{ path: string; isRefsDir: boolean }> = [
+    { path: dir, isRefsDir: false },
+    { path: join(dir, 'refs', 'heads'), isRefsDir: true },
+    { path: join(dir, 'refs', 'remotes'), isRefsDir: true },
+  ]
   try {
     const remotes = await readdir(join(dir, 'refs', 'remotes'), { withFileTypes: true })
     for (const entry of remotes) {
-      if (entry.isDirectory()) targets.push(join(dir, 'refs', 'remotes', entry.name))
+      if (entry.isDirectory()) {
+        targets.push({ path: join(dir, 'refs', 'remotes', entry.name), isRefsDir: true })
+      }
     }
   } catch {
-    // No remote has been fetched yet.
+    // 尚未 fetch 过远端时目录可能不存在。
   }
   return targets
 }
@@ -137,16 +195,16 @@ async function fallbackTargets(dir: string): Promise<string[]> {
 export type StartGitDirWatch = (options: GitDirWatchOptions) => Promise<GitDirWatch>
 
 /**
- * Shares one watch of a git dir among its owners, such as two folders of one repository, so a
- * repository is watched once however many of its folders are live. A watch that failed is replaced
- * for the next owner, while the owners of the failed one let go of it as they notice.
+ * 在同一仓库的多个持有者之间共享同一个 git 目录 watcher；若底层 watcher 失效，
+ * 下次 acquire 会创建新实例，旧持有者按自身感知自行释放。
  */
 export function createGitDirWatchPool(
   start: StartGitDirWatch = watchGitDir,
   keyOf: (path: string) => string = (path) => path,
 ): { acquire(options: GitDirWatchOptions): Promise<GitDirWatch>; size(): number } {
   interface Owner {
-    onChange(): void
+    onDirty?(change: GitDirChange): void
+    onChange(change?: GitDirChange): void
     onError(error: Error): void
   }
   interface Shared {
@@ -169,8 +227,11 @@ export function createGitDirWatchPool(
         }
         created.starting = start({
           ...options,
-          onChange: () => {
-            for (const owner of [...created.owners]) owner.onChange()
+          onDirty: (change) => {
+            for (const owner of [...created.owners]) owner.onDirty?.(change)
+          },
+          onChange: (change) => {
+            for (const owner of [...created.owners]) owner.onChange(change)
           },
           onError: (error) => {
             for (const owner of [...created.owners]) owner.onError(error)
@@ -190,7 +251,11 @@ export function createGitDirWatchPool(
         entry = created
       }
       const current = entry
-      const owner: Owner = { onChange: options.onChange, onError: options.onError }
+      const owner: Owner = {
+        onDirty: options.onDirty,
+        onChange: options.onChange,
+        onError: options.onError,
+      }
       current.owners.add(owner)
       let watch: GitDirWatch
       try {
