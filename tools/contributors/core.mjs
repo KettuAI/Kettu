@@ -1,7 +1,20 @@
 // @ts-check
 // 社区贡献者聚合、综合贡献值排序、README 头像墙渲染、关联 Issue 解析与双语平铺发布说明模板纯函数。
 
+export const DEFAULT_ORG = 'KettuAI'
 export const DEFAULT_REPO = 'KettuAI/Kettu'
+
+/** Kettu 全部公开开源生态仓库基准清单（主仓库置顶，与 README 开源生态表保持一致）。 */
+export const DEFAULT_ECOSYSTEM_REPOS = Object.freeze([
+  'KettuAI/Kettu',
+  'KettuAI/ios',
+  'KettuAI/android',
+  'KettuAI/harmonyos',
+  'KettuAI/relay',
+  'KettuAI/plugins',
+  'KettuAI/workflows',
+  'KettuAI/themes',
+])
 
 export const START_MARKER = '<!-- contributors:start -->'
 export const END_MARKER = '<!-- contributors:end -->'
@@ -15,6 +28,7 @@ export const EXCLUDED_LOGINS = new Set([
   'kettu-planner',
   'kettu-reviewer',
   'kettu-ops',
+  'kettu-community',
   'dependabot',
   'github-actions',
   'renovate',
@@ -79,7 +93,97 @@ const ALLOWED_AVATAR_ORIGIN = 'https://avatars.githubusercontent.com'
  *   linkedIssues: number[]
  * }} ReleaseEntry
  * @typedef {{ excludeMaintainers?: boolean }} ExcludeOptions
+ * @typedef {{
+ *   full_name?: string | null
+ *   name?: string | null
+ *   private?: boolean | null
+ *   archived?: boolean | null
+ *   disabled?: boolean | null
+ *   fork?: boolean | null
+ *   has_issues?: boolean | null
+ * }} GitHubOrgRepoLike
  */
+
+/**
+ * 解析并去重逗号分隔的 `owner/repo` 仓库列表。
+ *
+ * @param {string} raw
+ * @returns {string[]}
+ */
+export function parseRepoList(raw) {
+  /** @type {string[]} */
+  const out = []
+  /** @type {Set<string>} */
+  const seen = new Set()
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    if (!/^[^/\s]+\/[^/\s]+$/.test(trimmed)) {
+      throw new Error(`Invalid repository slug "${trimmed}" (expected "owner/name")`)
+    }
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+/**
+ * 从组织公开仓库 API 列表筛选应纳入贡献统计的开源项目仓库，并与基准清单合并去重：
+ * - 始终保留主仓库在首位；
+ * - 排除私有、已归档、已禁用、Fork、关闭 Issues 或组织简介仓库（`.github`）；
+ * - 若动态发现新增了同组织公开业务仓库，自动追加到末尾。
+ *
+ * @param {ReadonlyArray<GitHubOrgRepoLike>} orgRepos
+ * @param {{
+ *   primaryRepo?: string
+ *   fallbackRepos?: ReadonlyArray<string>
+ * }} [options]
+ * @returns {string[]}
+ */
+export function selectOrgPublicRepos(orgRepos, options = {}) {
+  const primaryRepo = options.primaryRepo ?? DEFAULT_REPO
+  const fallbackRepos = options.fallbackRepos ?? DEFAULT_ECOSYSTEM_REPOS
+  const primaryOwner = primaryRepo.split('/')[0]?.toLowerCase() ?? ''
+
+  /** @type {string[]} */
+  const result = []
+  /** @type {Set<string>} */
+  const seen = new Set()
+
+  /** @param {string | null | undefined} slug */
+  const add = (slug) => {
+    const clean = typeof slug === 'string' ? slug.trim() : ''
+    if (!clean || !clean.includes('/')) return
+    const key = clean.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    result.push(clean)
+  }
+
+  add(primaryRepo)
+  for (const repo of fallbackRepos) {
+    if (!primaryOwner || repo.split('/')[0]?.toLowerCase() === primaryOwner) {
+      add(repo)
+    }
+  }
+
+  const discovered = [...orgRepos]
+    .filter((repo) => {
+      if (!repo || typeof repo.full_name !== 'string') return false
+      if (repo.private || repo.archived || repo.disabled || repo.fork) return false
+      if (repo.has_issues === false) return false
+      const name = (repo.name ?? repo.full_name.split('/')[1] ?? '').trim().toLowerCase()
+      if (!name || name === '.github') return false
+      return true
+    })
+    .map((repo) => String(repo.full_name).trim())
+    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+
+  for (const repo of discovered) add(repo)
+  return result
+}
 
 /**
  * 判断账号是否应排除：默认排除所有机器人、自动化与系统保留账号，传入 excludeMaintainers 时同时排除维护者。
@@ -345,8 +449,8 @@ export function renderAvatarWall(contributors, options = {}) {
 export function renderContributorsBlock(contributors, locale) {
   const intro =
     locale === 'zh-CN'
-      ? '感谢每一位帮助打磨 Kettu 的社区协作者——无论是提交 PR 的开发者，还是提出被采纳 Issue 与反馈的朋友，都在共同塑造这款产品。'
-      : 'Thank you to everyone helping shape Kettu — whether through merged pull requests or through accepted bug reports, ideas, and feedback.'
+      ? '感谢每一位帮助打磨 Kettu 的社区协作者——无论你在桌面端、iOS、Android、鸿蒙、自建中继，还是插件、工作流与主题等开源仓库提交 PR、Issue 或建议，都在共同塑造这款产品。'
+      : 'Thank you to everyone helping shape Kettu — whether through merged pull requests or accepted bug reports, ideas, and feedback across Desktop, iOS, Android, HarmonyOS, Relay, Plugins, Workflows, and Themes.'
   const wall = renderAvatarWall(contributors, { size: 48 })
   const inner = wall ? `${intro}\n\n${wall}` : intro
   return `${START_MARKER}\n\n${inner}\n\n${END_MARKER}`
