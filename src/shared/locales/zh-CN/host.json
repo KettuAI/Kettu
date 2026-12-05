@@ -439,6 +439,7 @@
     "resetSignInExpired": "{{agent}} 的登录已过期，没有使用重置卡。请先运行一次让它续期，再重试。",
     "unreadableLimits": "Kettu 没能从 {{agent}} 的 {{command}} 回复里读出套餐限额",
     "antigravitySignedOut": "{{agent}} 已登出。请重新登录后再读取套餐限额。",
+    "antigravityTokenRefreshFailed": "{{agent}} 的刷新令牌被 Google 拒绝（{{detail}}）。该 refresh_token 可能与本地 agy 使用的 OAuth Client ID 不一致或已被撤销，请改用应用内 Google 登录重新获取凭据。",
     "antigravityLimitsFailed": "{{agent}} 没能读出套餐限额：{{error}}",
     "antigravityNoPlan": "{{agent}} 没有报出 Google 套餐，所以没有可读的套餐限额。如果你用的是 Google 账号，请重新登录。",
     "initializeTimeout": "{{agent}} 没有在 {{seconds}} 秒内响应 initialize。",

@@ -10,6 +10,7 @@ import {
   antigravityTokenFile,
   decodeAgyStoredToken,
   importAgyTokenText,
+  isAgyTokenRefreshFailure,
   parseAgyLogIdentity,
   probeAntigravityFolder,
   probeSystemKeychainAgyAccount,
@@ -163,6 +164,47 @@ describe('antigravity import, probe, log parsing and local sign-out', () => {
     const afterLogout = await probeAntigravityFolder(dir)
     expect(afterLogout.hasToken).toBe(false)
     expect(afterLogout.usable).toBe(false)
+  })
+
+  it('imports Antigravity Tools single and selected multi-account exports and rejects ambiguous arrays', async () => {
+    const dir = await tempFolder('kettu-agy-tools-import-')
+
+    const singleArray = JSON.stringify([
+      { email: 'solo@example.com', refresh_token: '1//solo-refresh' },
+    ])
+    const importedSingle = await importAgyTokenText(dir, singleArray)
+    expect(importedSingle.email).toBe('solo@example.com')
+    const savedSingle = JSON.parse(await readFile(antigravityTokenFile(dir), 'utf8'))
+    expect(savedSingle).toEqual({
+      token: {
+        access_token: '',
+        token_type: 'Bearer',
+        refresh_token: '1//solo-refresh',
+        expiry: '1970-01-01T00:00:00.000Z',
+      },
+      auth_method: 'consumer',
+      id_token_email: 'solo@example.com',
+    })
+
+    const multiArray = JSON.stringify([
+      { email: 'first@example.com', refresh_token: '1//first-refresh' },
+      { email: 'second@example.com', refresh_token: '1//second-refresh' },
+    ])
+    await expect(importAgyTokenText(dir, multiArray)).rejects.toThrow(
+      /Multiple Antigravity accounts found \(2 \(first@example\.com, second@example\.com\)\)/,
+    )
+
+    const importedPicked = await importAgyTokenText(dir, multiArray, { accountIndex: 1 })
+    expect(importedPicked.email).toBe('second@example.com')
+    expect(
+      decodeAgyStoredToken(await readFile(antigravityTokenFile(dir), 'utf8'))?.refreshToken,
+    ).toBe('1//second-refresh')
+
+    expect(isAgyTokenRefreshFailure('oauth2: "unauthorized_client" Unauthorized')).toBe(true)
+    expect(
+      isAgyTokenRefreshFailure('Error: oauth2: "invalid_grant" Token has been expired or revoked'),
+    ).toBe(true)
+    expect(isAgyTokenRefreshFailure('network timeout')).toBe(false)
   })
 
   it('snapshots a read-only system keyring entry into an isolated folder', async () => {

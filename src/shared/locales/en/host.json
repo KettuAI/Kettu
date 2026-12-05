@@ -445,6 +445,7 @@
     "resetSignInExpired": "{{agent}}’s sign-in has expired, so nothing was used. Run it once so it renews its sign-in, then try again.",
     "unreadableLimits": "Kettu could not find plan limits in {{agent}}'s {{command}} reply",
     "antigravitySignedOut": "{{agent}} is signed out. Sign in again to read its plan limits.",
+    "antigravityTokenRefreshFailed": "{{agent}}'s refresh token was rejected by Google ({{detail}}). It may have been issued by a different OAuth Client ID than agy or revoked — sign in again with Google in Kettu.",
     "antigravityLimitsFailed": "{{agent}} could not read its plan limits: {{error}}",
     "antigravityNoPlan": "{{agent}} named no Google plan, so it has no plan limits to read. If you use it with a Google account, sign in again.",
     "initializeTimeout": "{{agent}} did not answer initialize within {{seconds}} s.",

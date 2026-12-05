@@ -18,6 +18,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, AgyKeychainProbe } from '@shared/agent-host'
+import { parseImportedAgyTokenFile, type ParsedAgyTokenFile } from '@shared/antigravity-token-parse'
 import type { Platform } from '@shared/platform'
 import { agentColor } from '@shared/settings'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -30,6 +31,7 @@ import { openSignInPage } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
 import { CommandLine, LoadingDots, Segmented, SetButton, Skel } from './controls'
+import { AntigravityTokenErrorSlot, AntigravityTokenPicker } from './antigravity-token-picker'
 import { SettingsDialogContent } from './settings-dialog'
 
 type AuxDrawer = 'keychain' | 'file' | 'terminal' | null
@@ -89,12 +91,14 @@ function AntigravityLoginDialogBody({
   status: AgentStatus
   onClose: () => void
 }) {
-  const { api, hostId, request, useSettingsStore } = useHostScope()
+  const { api, hostId, request, useAgentsStore, useSettingsStore } = useHostScope()
   const targetPlatform = useHostPlatform()
   const { t } = useTranslation(['settings', 'common'])
   const dot = useSettingsStore((s) =>
     status.color ? agentColor(s.settings.addedAgents, status.id) : null,
   )
+  const agentsById = useAgentsStore((s) => s.byId)
+  const currentEmail = status.account?.kind === 'account' ? status.account.email : null
   const isIsolated = status.isolation?.mode === 'file'
   const unsupported = !status.isDefault && !!status.isolation && !status.isolation.supported
   const [starting, setStarting] = useState(!unsupported)
@@ -109,8 +113,14 @@ function AntigravityLoginDialogBody({
   const [keychain, setKeychain] = useState<AgyKeychainProbe | null>(null)
   const [probingKeychain, setProbingKeychain] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [pickedFile, setPickedFile] = useState<{
+    name: string
+    parsed: ParsedAgyTokenFile
+    seq: number
+  } | null>(null)
+  const [selectedTokenIndex, setSelectedTokenIndex] = useState<number | null>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
-  const seqRef = useRef({ start: 0, keychain: 0 })
+  const seqRef = useRef({ start: 0, keychain: 0, file: 0 })
 
   const cancelActive = useCallback((): void => {
     void request('agents.cancelAgyLogin', { agentId: status.id }).catch(() => {})
@@ -179,6 +189,10 @@ function AntigravityLoginDialogBody({
     const next = drawer === target ? null : target
     setDrawer(next)
     setError(null)
+    if (next !== 'file') {
+      setPickedFile(null)
+      setSelectedTokenIndex(null)
+    }
     if (next === 'keychain' && !keychain && !probingKeychain) {
       probeKeychain()
     }
@@ -224,17 +238,14 @@ function AntigravityLoginDialogBody({
     }
   }
 
-  const importFile = async (): Promise<void> => {
-    if (importing) return
+  const importNormalizedToken = async (normalizedJson: string): Promise<void> => {
+    setImporting(true)
     setError(null)
     try {
-      const picked = await api.dialogs.chooseTokenFile()
-      if (!picked) return
-      setImporting(true)
       cancelActive()
       await request('agents.importAgyToken', {
         agentId: status.id,
-        source: { kind: 'file', content: picked.content },
+        source: { kind: 'file', content: normalizedJson },
       })
       onClose()
     } catch (e) {
@@ -242,6 +253,37 @@ function AntigravityLoginDialogBody({
     } finally {
       setImporting(false)
     }
+  }
+
+  const importFile = async (): Promise<void> => {
+    if (importing) return
+    setError(null)
+    try {
+      const picked = await api.dialogs.chooseTokenFile()
+      if (!picked) return
+      const parsed = parseImportedAgyTokenFile(picked.content)
+      if (parsed.ok && parsed.accounts.length === 1 && parsed.accounts[0]?.normalizedJson) {
+        setPickedFile(null)
+        setSelectedTokenIndex(null)
+        await importNormalizedToken(parsed.accounts[0].normalizedJson)
+        return
+      }
+      setPickedFile({ name: picked.name, parsed, seq: ++seqRef.current.file })
+      setSelectedTokenIndex(null)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  const selectedTokenCandidate =
+    pickedFile?.parsed.ok && selectedTokenIndex !== null
+      ? (pickedFile.parsed.accounts[selectedTokenIndex] ?? null)
+      : null
+
+  const importSelectedAccount = async (): Promise<void> => {
+    if (importing || !selectedTokenCandidate?.usable || !selectedTokenCandidate.normalizedJson)
+      return
+    await importNormalizedToken(selectedTokenCandidate.normalizedJson)
   }
 
   const copyLink = (): void => {
@@ -580,29 +622,94 @@ function AntigravityLoginDialogBody({
               )}
 
               {drawer === 'file' && isIsolated && (
-                <div className="k-agy-aux-panel">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="k-agy-slot__lead">
-                      <Icon icon={FolderOpenIcon} size={15} />
-                      <div className="k-agy-slot__text">
-                        <span className="k-agy-slot__title">
-                          {t('agents.antigravity.sourceFileTitle')}
-                        </span>
-                        <span className="k-agy-slot__sub">
-                          {t('agents.antigravity.sourceFileHint')}
-                        </span>
+                <div
+                  className="k-agy-aux-panel"
+                  data-tone={pickedFile && !pickedFile.parsed.ok ? 'danger' : undefined}
+                >
+                  {!pickedFile ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="k-agy-slot__lead">
+                        <Icon icon={FolderOpenIcon} size={15} />
+                        <div className="k-agy-slot__text">
+                          <span className="k-agy-slot__title">
+                            {t('agents.antigravity.sourceFileTitle')}
+                          </span>
+                          <span className="k-agy-slot__sub">
+                            {t('agents.antigravity.sourceFileHint')}
+                          </span>
+                        </div>
                       </div>
+                      <SetButton
+                        size="sm"
+                        variant="secondary"
+                        loading={importing}
+                        icon={<Icon icon={FolderOpenIcon} size={13} />}
+                        onClick={() => void importFile()}
+                      >
+                        {t('agents.antigravity.loginDialog.importFileButton')}
+                      </SetButton>
                     </div>
-                    <SetButton
-                      size="sm"
-                      variant="secondary"
-                      loading={importing}
-                      icon={<Icon icon={FolderOpenIcon} size={13} />}
-                      onClick={() => void importFile()}
-                    >
-                      {t('agents.antigravity.loginDialog.importFileButton')}
-                    </SetButton>
-                  </div>
+                  ) : !pickedFile.parsed.ok ? (
+                    <AntigravityTokenErrorSlot
+                      embedded
+                      parsed={pickedFile.parsed}
+                      disabled={importing}
+                      onReplaceFile={() => void importFile()}
+                    />
+                  ) : (
+                    <AntigravityTokenPicker
+                      key={pickedFile.seq}
+                      filename={pickedFile.name}
+                      parsed={pickedFile.parsed}
+                      selectedIndex={selectedTokenIndex}
+                      currentEmail={currentEmail}
+                      agentsById={agentsById}
+                      excludeAgentId={status.id}
+                      disabled={importing}
+                      onSelect={(index) => {
+                        setSelectedTokenIndex(index)
+                        setError(null)
+                      }}
+                      onReplaceFile={() => void importFile()}
+                      statusNote={
+                        importing ? (
+                          <span className="k-agy-picker__note-importing">
+                            {t('agents.antigravity.tokenPicker.importingNote')}
+                          </span>
+                        ) : (
+                          <>
+                            <Icon icon={SquareLock02Icon} size={12} />
+                            <span>{t('agents.antigravity.tokenPicker.overwriteNote')}</span>
+                          </>
+                        )
+                      }
+                      actions={
+                        <>
+                          <SetButton
+                            size="sm"
+                            variant="ghost"
+                            disabled={importing}
+                            onClick={() => {
+                              setPickedFile(null)
+                              setSelectedTokenIndex(null)
+                              setError(null)
+                            }}
+                          >
+                            {t('common:actions.cancel')}
+                          </SetButton>
+                          <SetButton
+                            size="sm"
+                            variant="primary"
+                            loading={importing}
+                            disabled={!selectedTokenCandidate?.usable}
+                            onClick={() => void importSelectedAccount()}
+                          >
+                            {t('agents.antigravity.tokenPicker.importSelectedButton')}
+                          </SetButton>
+                        </>
+                      }
+                    />
+                  )}
                 </div>
               )}
 

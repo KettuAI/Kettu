@@ -7,6 +7,7 @@
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
+import { isAgyTokenRefreshFailure } from './antigravity-token'
 import { AgentRequestError } from './connection'
 import { findCommand, isExecutableFile, type Env } from './find-command'
 import { t } from './i18n'
@@ -104,6 +105,16 @@ function cliErrorLine(output: string): string | null {
   return null
 }
 
+function refreshFailureDetail(output: string): string {
+  const cliError = cliErrorLine(output)
+  if (cliError) return cliError.slice(0, 180)
+  for (const raw of output.split(/\r?\n/)) {
+    const trimmed = raw.trim()
+    if (trimmed && isAgyTokenRefreshFailure(trimmed)) return trimmed.slice(0, 180)
+  }
+  return 'invalid_grant'
+}
+
 type UsageAttempt = { ok: true; payload: unknown } | { ok: false; fallback: true }
 
 async function runUsageInvocation(
@@ -130,6 +141,15 @@ async function runUsageInvocation(
     },
   })
   const outputText = run.output.toString()
+  if (isAgyTokenRefreshFailure(outputText)) {
+    throw new AgentRequestError(
+      'auth_required',
+      t('agent.antigravityTokenRefreshFailed', {
+        agent: deps.name,
+        detail: refreshFailureDetail(outputText),
+      }),
+    )
+  }
   if (signIn || SIGN_IN_PROMPT.test(outputText)) {
     throw new AgentRequestError(
       'auth_required',
@@ -185,6 +205,15 @@ export async function readAntigravityUsage(
   const reply = await askUsage(deps)
   const failed = replyError(reply)
   if (failed !== null) {
+    if (isAgyTokenRefreshFailure(failed)) {
+      throw new AgentRequestError(
+        'auth_required',
+        t('agent.antigravityTokenRefreshFailed', {
+          agent: deps.name,
+          detail: failed.slice(0, 180),
+        }),
+      )
+    }
     throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }))
   }
   const usage = parseAntigravityUsage(reply, now)
