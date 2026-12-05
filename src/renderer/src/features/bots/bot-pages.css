@@ -1360,9 +1360,9 @@
   position: relative;
   display: inline-flex;
   min-width: 0;
-  max-width: 172px;
+  max-width: 204px;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   height: 28px;
   padding: 0 10px;
   border-radius: 8px;
@@ -1373,10 +1373,13 @@
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
+.kbw-chat[data-dismissable] {
+  padding-right: 4px;
+}
 .kbw-chat:hover {
   background: var(--bg-hover);
 }
-.kbw-chat[aria-selected='true'] {
+.kbw-chat[data-selected] {
   background: var(--bg-raised);
   color: var(--text-primary);
   font-weight: 500;
@@ -1384,7 +1387,23 @@
     0 0 0 0.5px var(--border-default),
     var(--elevation-raised);
 }
-.kbw-chat:focus-visible,
+.kbw-chat__btn {
+  display: inline-flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kbw-chat__btn:focus-visible,
+.kbw-chat__action:focus-visible,
 .kbw-chats__add:focus-visible,
 .kbw-chats__end:focus-visible {
   outline: 2px solid var(--focus-ring-color);
@@ -1394,9 +1413,47 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.kbw-chat svg {
+.kbw-chat__btn svg {
   flex: none;
   color: var(--text-tertiary);
+}
+.kbw-chat__action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-chat[data-selected] .kbw-chat__action {
+  opacity: 0.55;
+  pointer-events: auto;
+}
+.kbw-chat:hover .kbw-chat__action,
+.kbw-chat:focus-within .kbw-chat__action {
+  opacity: 0.72;
+  pointer-events: auto;
+}
+.kbw-chat .kbw-chat__action:hover {
+  opacity: 1;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+@media (pointer: coarse) {
+  .kbw-chat[data-selected] .kbw-chat__action {
+    opacity: 0.72;
+  }
 }
 .kbw-chat__dot {
   width: 7px;

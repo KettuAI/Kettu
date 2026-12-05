@@ -104,6 +104,26 @@ export function permissionModeRank(harness: RankedHarness, mode: string): ModeRa
   return Object.hasOwn(MODE_RANKS[harness], mode) ? MODE_RANKS[harness][mode]! : null
 }
 
+/** 校验某原生权限模式是否在 Bot 对话入口上限（read / write / commands / full）允许范围内。 */
+export function botModeAllowedByCeiling(
+  agentId: AgentId,
+  mode: string,
+  ceiling: 'read' | 'write' | 'commands' | 'full',
+): boolean {
+  if (ceiling === 'full') return true
+  if (isFullAccessMode(mode)) return false
+  const harness = harnessOf(agentId)
+  if (isRankedHarness(harness)) {
+    const rank = permissionModeRank(harness, mode)
+    const maxRank: ModeRank = ceiling === 'read' ? 1 : ceiling === 'write' ? 2 : 3
+    return rank !== null ? rank <= maxRank : ceiling !== 'read'
+  }
+  if (ceiling === 'read') {
+    return mode === 'plan' || mode === 'read-only' || mode === 'ask' || mode === 'default'
+  }
+  return true
+}
+
 /** Offered mode ids of `harness`, narrow to wide. */
 export function rankedModesOf(harness: RankedHarness): readonly string[] {
   return RANKED_MODES[harness]

@@ -475,6 +475,7 @@
     "undo": "Undo",
     "undoLabel": "Undo “{{title}}”",
     "undone": "Undone",
+    "globalAlwaysAsks": "Global memory always asks",
     "proposal": {
       "remember": {
         "action": "remember something about you",

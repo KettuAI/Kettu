@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Bot } from '@shared/bots'
-import type { PermissionOption, StopReason, ToolEntry } from '@shared/thread'
+import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
+import type { Bot, BotGrantLevel } from '@shared/bots'
+import type { ConfigOption, PermissionOption, StopReason, ToolEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -94,8 +95,16 @@ describe("A Bot main chat's permissions in its workspace", () => {
   function createHarness(options?: {
     botMainScope?: ConstructorParameters<typeof SessionManager>[0]['botMainScope']
     botChatLevel?: ConstructorParameters<typeof SessionManager>[0]['botChatLevel']
+    botChatCeiling?: ConstructorParameters<typeof SessionManager>[0]['botChatCeiling']
+    initialConfig?: ConfigOption[]
+    agentId?: Bot['agentId']
   }) {
     let target: SessionTarget | null = null
+    let currentConfig: ConfigOption[] = options?.initialConfig
+      ? structuredClone(options.initialConfig)
+      : []
+    const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+    const agentId = options?.agentId ?? 'claude-code'
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
@@ -105,19 +114,29 @@ describe("A Bot main chat's permissions in its workspace", () => {
       unregister: () => {},
       newSession: async () => ({
         sessionId: 'acp-bot-main',
-        config: [],
+        config: structuredClone(currentConfig),
         commands: [],
       }),
       loadSession: async () => ({
-        config: [],
+        config: structuredClone(currentConfig),
         commands: [],
       }),
+      setConfigOption: async (_acpSessionId: string, optionId: string, value: string | boolean) => {
+        setConfigCalls.push({ optionId, value })
+        currentConfig = currentConfig.map((opt) =>
+          opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
+        )
+        return structuredClone(currentConfig)
+      },
+      setMode: async (_acpSessionId: string, mode: string) => {
+        setConfigCalls.push({ optionId: 'mode', value: mode })
+      },
       prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
       cancel: async () => {},
       closeSession: async () => {},
     }
     const runtime = {
-      agentId: 'claude-code' as const,
+      agentId,
       init: {
         capabilities: {
           loadSession: true,
@@ -164,9 +183,10 @@ describe("A Bot main chat's permissions in its workspace", () => {
       settings: () => ({ startModes: {} }) as never,
       ...(options?.botMainScope ? { botMainScope: options.botMainScope } : {}),
       ...(options?.botChatLevel ? { botChatLevel: options.botChatLevel } : {}),
+      ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
     })
     managers.push(sessions)
-    return { sessions, getTarget: () => target }
+    return { sessions, getTarget: () => target, setConfigCalls }
   }
 
   it('allows reads, edits and commands inside workspaceDir and never outside it', async () => {
@@ -338,5 +358,94 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(settled).toBe(false)
     abort.abort(new Error('cleanup'))
     await outside
+  })
+
+  it('个人 Antigravity 对话默认以原生 auto 模式启动，支持显式 mode，并允许自由切换解除 routineScope', async () => {
+    const modeOption: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+        { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+      ],
+    }
+    const { sessions, setConfigCalls } = createHarness({
+      agentId: 'antigravity',
+      initialConfig: [modeOption],
+    })
+    await sessions.load()
+    const bot = makeBot({ agentId: 'antigravity' })
+
+    // 默认 commands 级别下，个人 Antigravity 对话启动即下发原生 auto 模式。
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'commands',
+    })
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+
+    // 显式指定 mode 启动时，直接下发该原生模式。
+    setConfigCalls.length = 0
+    await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+      mode: 'plan',
+    })
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'plan' })
+
+    // 会话中自由切换原生权限模式也正常生效。
+    setConfigCalls.length = 0
+    await sessions.setConfigOption(sessionId, 'mode', 'accept-edits')
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
+  })
+
+  it('外部群聊 Bot 对话受入口权限上限强制约束，越权切换原生模式时被拒绝', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const ceiling: BotGrantLevel = 'write'
+    const { sessions, setConfigCalls } = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      botChatCeiling: () => ceiling,
+    })
+    await sessions.load()
+    const bot = makeBot({ agentId: 'claude-code' })
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Team group',
+      level: 'write',
+      outside: true,
+    })
+
+    // write 上限内允许切换到 acceptEdits。
+    await sessions.setConfigOption(sessionId, 'mode', 'acceptEdits')
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'acceptEdits' })
+
+    // 超过 write 上限的 auto 与 bypassPermissions 均被后端硬拒绝。
+    await expect(sessions.setConfigOption(sessionId, 'mode', 'auto')).rejects.toThrow()
+    await expect(sessions.setConfigOption(sessionId, 'mode', 'bypassPermissions')).rejects.toThrow()
   })
 })

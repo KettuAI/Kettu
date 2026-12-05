@@ -21,6 +21,7 @@ interface CapturedAccessCardProps {
   action: string
   target?: string
   answer: string | null
+  title?: (agent: string, action: string) => ReactNode
   words: {
     allow: { session: string; always: string }
     deny: string
@@ -101,6 +102,9 @@ vi.mock('./access-card', () => ({
     return createElement(
       'div',
       { 'data-testid': 'memory-proposal', 'data-answer': props.answer ?? 'pending' },
+      props.title
+        ? createElement('span', { 'data-part': 'title' }, props.title('Claude', props.action))
+        : null,
       createElement('span', { 'data-part': 'action' }, props.action),
       createElement('span', { 'data-part': 'target' }, props.target ?? ''),
       createElement(
@@ -428,6 +432,8 @@ describe('memory entry classification, stepFacts, MemoryEntry and RunGroup (#316
     expect(botProposedHtml).toContain('data-testid="memory-proposal"')
     expect(botProposedHtml).toContain('remember something in Bot memory')
     expect(botProposedHtml).toContain('Draft title bp-1')
+    expect(botProposedHtml).not.toContain('Global memory always asks')
+    expect(state.lastAccessCard?.title).toBeUndefined()
     expect(state.lastAccessCard?.answer).toBeNull()
 
     const botAcceptedHtml = renderMemoryEntry('s-proposals', 'bp-2')
@@ -436,6 +442,8 @@ describe('memory entry classification, stepFacts, MemoryEntry and RunGroup (#316
 
     const globalProposedHtml = renderMemoryEntry('s-proposals', 'gp-1')
     expect(globalProposedHtml).toContain('remember something about you')
+    expect(globalProposedHtml).toContain('Global memory always asks')
+    expect(state.lastAccessCard?.title).toBeTypeOf('function')
   })
 
   it('renders RunGroup containing standalone and grouped Bot memory writes alongside tools and thoughts', () => {
@@ -463,6 +471,8 @@ describe('memory entry classification, stepFacts, MemoryEntry and RunGroup (#316
   })
 
   it('keeps en and zh-CN session memory proposal keys synchronized', () => {
+    expect(enSession.memory.globalAlwaysAsks).toBeTruthy()
+    expect(zhSession.memory.globalAlwaysAsks).toBeTruthy()
     expect(Object.keys(zhSession.memory.botProposal).sort()).toEqual(
       Object.keys(enSession.memory.botProposal).sort(),
     )

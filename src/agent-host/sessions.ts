@@ -51,8 +51,9 @@ import {
   type StartNotice,
   type StillRunning,
 } from '@shared/agent-host'
-import { isFullAccessMode, type HarnessId } from '@shared/agents'
+import { ANTIGRAVITY_FULL_ACCESS, isFullAccessMode, type HarnessId } from '@shared/agents'
 import {
+  botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   effectiveModeOf,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -989,6 +990,8 @@ export interface SessionManagerDeps {
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
+  /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
+  botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,
@@ -5670,6 +5673,8 @@ export class SessionManager {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    /** 个人对话首条消息显式选定的原生权限模式。 */
+    mode?: string | null
     outside?: true
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
@@ -5679,6 +5684,21 @@ export class SessionManager {
     agents.assertEnabled(params.bot.agentId)
     await mkdir(params.workspaceDir, { recursive: true })
     const now = this.now()
+    const explicitMode =
+      !params.outside && typeof params.mode === 'string' && params.mode.length > 0
+        ? params.mode
+        : null
+    const agyNativeMode =
+      !params.outside && !explicitMode && harnessOf(params.bot.agentId) === 'antigravity'
+        ? (params.level ?? BOT_WORKSPACE_LEVEL) === 'commands'
+          ? 'auto'
+          : (params.level ?? BOT_WORKSPACE_LEVEL) === 'write'
+            ? 'accept-edits'
+            : (params.level ?? BOT_WORKSPACE_LEVEL) === 'full'
+              ? ANTIGRAVITY_FULL_ACCESS
+              : null
+        : null
+    const initialNativeMode = explicitMode ?? agyNativeMode
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.bot.agentId,
@@ -5691,6 +5711,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_main',
+      ...(initialNativeMode ? { botModeChosen: true as const } : {}),
       bot: {
         botId: params.bot.id,
         role: 'main',
@@ -5706,8 +5727,14 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    // A chat runs in the Bot's own folder at its level, read-write + commands unless chosen.
-    this.configureBotLevel(live, params.bot.agentId, params.level ?? BOT_WORKSPACE_LEVEL, null)
+    if (initialNativeMode) {
+      // 个人 Bot 对话直接以原生权限模式启动（不强锁 routineScope/routineMode），保留用户自由切换能力。
+      live.routineScope = null
+      live.routineMode = null
+    } else {
+      // 群聊或使用默认作用域把关的对话，仍按 Bot 级别启动。
+      this.configureBotLevel(live, params.bot.agentId, params.level ?? BOT_WORKSPACE_LEVEL, null)
+    }
     this.touch(live.id)
     try {
       const built = this.buildBotStartOptions(
@@ -5721,6 +5748,15 @@ export class SessionManager {
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
       if (built.explicitKeys.size > 0) live.skipRememberKeys = built.explicitKeys
       live.startValues = this.scopedStartValues(params.bot.agentId, built.values)
+      if (initialNativeMode) {
+        const modeId =
+          modeOptionIdFor(params.bot.agentId) ??
+          this.deps.options?.get(params.bot.agentId)?.config.find((o) => o.category === 'mode')
+            ?.id ??
+          SYNTHETIC_MODE_ID
+        live.startValues[modeId] = initialNativeMode
+        live.explicitStartCategories = new Set([...(live.explicitStartCategories ?? []), 'mode'])
+      }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -6389,6 +6425,8 @@ export class SessionManager {
     const { record } = live
     const botId = record.origin === 'bot_main' ? record.bot?.botId : undefined
     if (!botId || !record.carry) return
+    // 用户已在个人对话中自由选择原生权限模式时，切换 Agent 不再强制降级回旧作用域。
+    if (record.botModeChosen && record.bot?.sourceKind !== 'channel') return
     const level = this.deps.botChatLevel?.(botId, live.id) ?? null
     if (level === null) return
     const { scope, mode } = this.botChatLevelPlan(record.agentId, level)
@@ -8590,7 +8628,7 @@ export class SessionManager {
       prepared: null,
       routineMode: null,
       routineScope:
-        record.origin === 'bot_main' && record.bot?.botId
+        record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
           : null,
       routineTurnStarted: false,
@@ -21538,6 +21576,18 @@ export class SessionManager {
       if (option.idleOnly && (live.turn || (status !== 'ready' && status !== 'closed'))) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
       }
+      // 外部群聊 Bot 对话受入口权限上限强制约束，禁止通过原生模式菜单越权。
+      if (
+        live.record.origin === 'bot_main' &&
+        live.record.bot?.sourceKind === 'channel' &&
+        option.category === 'mode' &&
+        typeof value === 'string'
+      ) {
+        const ceiling = this.deps.botChatCeiling?.(live.record.bot.botId, sessionId) ?? 'read'
+        if (!botModeAllowedByCeiling(live.record.agentId, value, ceiling)) {
+          throw new HostError('forbidden', t('bot.channel.levelAboveCeiling'))
+        }
+      }
       if (
         harnessOf(live.record.agentId) === 'antigravity' &&
         option.category === 'mode' &&
@@ -21623,6 +21673,20 @@ export class SessionManager {
           if (live.saved) this.persist(live)
           if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
+          }
+        }
+        // 个人 Bot 对话自由切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
+        if (
+          live.record.origin === 'bot_main' &&
+          live.record.bot?.sourceKind !== 'channel' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          live.routineScope = null
+          live.routineMode = null
+          if (!live.record.botModeChosen) {
+            live.record.botModeChosen = true
+            if (live.saved) this.save(live)
           }
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中

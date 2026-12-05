@@ -46,6 +46,9 @@ import {
   botChatLevel,
   botChatOfSession,
   botChats,
+  botDefaultChat,
+  isBotDefaultCandidate,
+  isBotDefaultChat,
   botProjectBasename,
   botRequestChatSession,
   isBotGrantLevel,
@@ -346,6 +349,8 @@ export interface BotSessionBridge {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    /** 对话首条消息显式选定的原生权限模式。 */
+    mode?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
     outside?: true
   }): Promise<{ sessionId: string }>
@@ -366,6 +371,8 @@ export interface BotSessionBridge {
   setBotChatLevel?(sessionId: string, level: BotGrantLevel): Promise<void>
   /** A session's title, null when it is gone. */
   sessionTitle?(sessionId: string): string | null
+  /** 同步重命名本地会话标题。 */
+  renameSession?(sessionId: string, title: string | null): void
   /** Creates a local Bot work session (optionally in a git worktree). */
   createWorkSession(params: {
     projectPath: string
@@ -1360,18 +1367,32 @@ export class BotManager {
           'warn',
           `Cleared dangling main session ${bot.mainSessionId} for bot ${bot.id}`,
         )
-        bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
+        const clearedChats = (bot.chats ?? []).map((chat) =>
+          chat.sessionId === bot.mainSessionId ? { ...chat, sessionId: null } : chat,
+        )
+        bot = this.syncDefaultChat({
+          ...bot,
+          chats: clearedChats,
+          mainSessionId: null,
+          updatedAt: this.now(),
+        })
         staleIds.add(bot.id)
       }
       if (stateOf) {
         for (const chat of botChats(bot)) {
-          if (chat.kind === 'main' || !chat.sessionId) continue
+          if (!chat.sessionId) continue
           const state = stateOf(chat.sessionId, bot.id)
           if (state === 'missing') {
             bot = this.withoutChat(bot, chat.id)
             staleIds.add(bot.id)
           } else if (state === 'archived' && !chat.archived) {
-            bot = this.withChat(bot, { ...chat, archived: true })
+            bot = this.syncDefaultChat(
+              this.withChat(bot, {
+                ...chat,
+                kind: chat.kind === 'main' ? 'user' : chat.kind,
+                archived: true,
+              }),
+            )
             staleIds.add(bot.id)
           }
         }
@@ -1780,6 +1801,39 @@ export class BotManager {
     return out
   }
 
+  /** 同步 Bot 的默认对话指针（defaultChatId）与镜像字段 mainSessionId，必要时自动由最近活跃个人对话接棒。 */
+  private syncDefaultChat(bot: Bot, options?: { dropEmptyMain?: boolean }): Bot {
+    const list = (bot.chats ?? []).map((chat) => ({ ...chat }))
+    // 仅在显式清理（如归档/删除旧默认对话、恢复归档对话）且仍有其他未归档个人对话时，才移除空白 main 兜底槽位。
+    const hasOtherOpenPersonal = list.some(
+      (chat) => chat.kind === 'user' && !chat.archived && chat.sessionId !== null,
+    )
+    const cleaned =
+      options?.dropEmptyMain && hasOtherOpenPersonal
+        ? list.filter(
+            (chat) => !(chat.kind === 'main' && !chat.archived && chat.sessionId === null),
+          )
+        : list
+    const openPersonal = cleaned.filter((chat) => isBotDefaultCandidate(chat))
+    if (openPersonal.length === 0) {
+      const next: Bot = { ...bot, chats: cleaned, mainSessionId: null }
+      delete next.defaultChatId
+      return next
+    }
+    const def = botDefaultChat({ ...bot, chats: cleaned })
+    if (!def) {
+      const next: Bot = { ...bot, chats: cleaned, mainSessionId: null }
+      delete next.defaultChatId
+      return next
+    }
+    return {
+      ...bot,
+      chats: cleaned,
+      defaultChatId: def.id,
+      mainSessionId: def.sessionId,
+    }
+  }
+
   /** `bot` with `chat` put in place of the chat of the same id, or added. */
   private withChat(bot: Bot, chat: BotChat): Bot {
     const chats = botChats(bot)
@@ -1787,16 +1841,26 @@ export class BotManager {
     if (at >= 0) chats[at] = chat
     else chats.push(chat)
     const next: Bot = { ...bot, chats }
-    if (chat.kind === 'main') next.mainSessionId = chat.sessionId
+    if (
+      isBotDefaultCandidate(chat) &&
+      (bot.defaultChatId === chat.id || (!bot.defaultChatId && chat.kind === 'main'))
+    ) {
+      next.defaultChatId = chat.id
+      next.mainSessionId = chat.sessionId
+    }
     return next
   }
 
-  /** `bot` without the chat of `chatId`; the main chat stays. */
+  /** 从 Bot 的对话列表彻底移除 `chatId`（平权模型：含默认对话），并自动同步新的默认对话。 */
   private withoutChat(bot: Bot, chatId: string): Bot {
-    return {
-      ...bot,
-      chats: botChats(bot).filter((chat) => chat.kind === 'main' || chat.id !== chatId),
+    const wasDefault = isBotDefaultChat(bot, { id: chatId })
+    const remaining = botChats(bot).filter((chat) => chat.id !== chatId)
+    const next: Bot = { ...bot, chats: remaining }
+    if (wasDefault) {
+      delete next.defaultChatId
+      next.mainSessionId = null
     }
+    return this.syncDefaultChat(next, { dropEmptyMain: wasDefault })
   }
 
   /** Resets unattended report limits when a real user submits a message in a Bot's chat. */
@@ -2156,6 +2220,14 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot || !botChatOfSession(bot, sessionId)) return null
     return this.chatLevelOf(bot, sessionId)
+  }
+
+  /** 返回 Bot 对话允许的权限上限（个人对话为 full，外部群聊为对应入口上限）。 */
+  chatCeiling(botId: string, sessionId: string): BotGrantLevel {
+    const bot = this.bots.get(botId)
+    const chat = bot ? botChatOfSession(bot, sessionId) : null
+    if (!bot || !chat) return 'full'
+    return botChatCeiling(bot, chat)
   }
 
   /**
@@ -5173,19 +5245,46 @@ export class BotManager {
       const workspaceDir = await this.storage.ensureWorkspace(botId)
       const startBot = this.chatStartBot(bot, options?.start)
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
+      const defaultChat = botDefaultChat(bot) ?? botChats(bot)[0]!
+      const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
         workspaceDir,
         workspaceScoped,
-        title: mainTitleFromText(initialTitle, bot.name),
-        level: botChatLevel(bot, botChats(bot)[0]!),
+        title,
+        level: botChatLevel(bot, defaultChat),
+        ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
       })
       const latest = this.bots.get(botId)
       if (!latest || (this.mainSessionGen.get(botId) ?? 0) !== gen) {
         await this.retireMainSession(sessionId).catch(() => {})
         throw notFound(`Bot ${botId} main session was reset while starting`)
       }
-      const updated: Bot = { ...latest, mainSessionId: sessionId, updatedAt: this.now() }
+      const now = this.now()
+      const currentDefault = botDefaultChat(latest)
+      const targetChat: BotChat =
+        currentDefault && !isBotOutsideChat(currentDefault)
+          ? {
+              ...currentDefault,
+              sessionId,
+              title: (currentDefault.title || title).slice(0, BOT_CHAT_TITLE_CHARS),
+              updatedAt: now,
+            }
+          : {
+              id: makeId('chat'),
+              kind: 'user',
+              sessionId,
+              title: title.slice(0, BOT_CHAT_TITLE_CHARS),
+              archived: false,
+              createdAt: now,
+              updatedAt: now,
+            }
+      const updated = this.syncDefaultChat({
+        ...this.withChat(latest, targetChat),
+        defaultChatId: targetChat.id,
+        mainSessionId: sessionId,
+        updatedAt: now,
+      })
       this.bots.set(botId, updated)
       let hasShownPort = false
       for (const shownId of this.shownBots.values()) {
@@ -5241,12 +5340,17 @@ export class BotManager {
     const previousMainSessionId = bot.mainSessionId
     let updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     if (previousMainSessionId) {
+      const currentDefault = botDefaultChat(bot)
+      // 先将旧默认槽位的 sessionId 清空，再把已有对话内容沉淀为一条普通 user 对话保留下来。
+      if (currentDefault && currentDefault.sessionId === previousMainSessionId) {
+        updated = this.withChat(updated, { ...currentDefault, sessionId: null, title: '' })
+      }
       if (this.deps.sessions.isBotMainNonEmpty?.(previousMainSessionId) === false) {
         this.clearTemporaryGrantsForSession(previousMainSessionId)
         await this.retireMainSession(previousMainSessionId)
       } else {
         const now = this.now()
-        const main = botChats(bot)[0]!
+        const main = currentDefault ?? botChats(bot)[0]!
         updated = this.withChat(updated, {
           id: makeId('chat'),
           kind: 'user',
@@ -5261,6 +5365,7 @@ export class BotManager {
         })
       }
     }
+    updated.mainSessionId = null
     delete updated.unread
     this.bots.set(botId, this.capChats(updated))
     if (previousMainSessionId) {
@@ -5345,6 +5450,7 @@ export class BotManager {
         workspaceScoped: WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId)),
         title,
         level: botChatLevel(bot, chat),
+        ...(start?.mode !== undefined ? { mode: start.mode } : {}),
         ...(isBotOutsideChat(chat) ? { outside: true as const } : {}),
       })
       const latest = this.bots.get(botId)
@@ -5385,7 +5491,7 @@ export class BotManager {
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const chat = this.chatOf(bot, params.chatId)
-    if (chat.kind === 'main') {
+    if (isBotDefaultChat(bot, chat) && chat.sessionId === bot.mainSessionId) {
       return this.sendMainInternal(params, { trackAsOther: true, start: params.start })
     }
     const { blocks, openingText } = userBlocksOf(params)
@@ -5414,23 +5520,52 @@ export class BotManager {
   }
 
   /**
-   * Archives a chat other than the main one. Work it handed out carries on: its cards and reports
-   * go to the main chat from now on. A chat nothing was said in is removed instead.
+   * 归档任意对话（平权模型：默认对话同样可归档）。
+   * - 空对话直接移除（若为唯一空白槽位则无操作）；
+   * - 有内容的对话标记为已归档，若归档的是默认对话则由最近活跃的下一个个人对话自动接任默认；
+   * - 已派出的后台工作继续执行，审批卡和回报迁往新的默认对话。
    */
   async archiveChat(botId: string, chatId: string): Promise<BotView> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     const chat = this.chatOf(bot, chatId)
-    if (chat.kind === 'main') throw invalidParams('The main chat cannot be archived.')
     if (chat.archived) return this.emitBotChanged(bot)
     const sessionId = chat.sessionId
     const empty = !sessionId || this.deps.sessions.isBotMainNonEmpty?.(sessionId) === false
+    const wasDefault = isBotDefaultChat(bot, chat)
+    const openCount = botChats(bot).filter((item) => !item.archived).length
+    if (empty && openCount <= 1 && !sessionId) {
+      return this.emitBotChanged(bot)
+    }
     const now = this.now()
-    const next = empty
-      ? this.withoutChat(bot, chat.id)
-      : this.withChat(bot, { ...chat, archived: true, updatedAt: now })
+    let next: Bot
+    if (empty) {
+      next = this.withoutChat(bot, chat.id)
+    } else {
+      const resolvedTitle = (chat.title || this.deps.sessions.sessionTitle?.(sessionId!) || '')
+        .trim()
+        .slice(0, BOT_CHAT_TITLE_CHARS)
+      const archivedChat: BotChat = {
+        ...chat,
+        kind: chat.kind === 'main' ? 'user' : chat.kind,
+        title: resolvedTitle,
+        archived: true,
+        updatedAt: now,
+      }
+      const updated = this.withChat(bot, archivedChat)
+      if (wasDefault) {
+        delete updated.defaultChatId
+        updated.mainSessionId = null
+      }
+      next = this.syncDefaultChat(updated, { dropEmptyMain: wasDefault })
+    }
     next.updatedAt = now
+    if (wasDefault) {
+      this.invalidateMainSessionOpening(botId)
+      this.unattendedRounds.delete(botId)
+      this.unattendedLimitNoticed.delete(botId)
+    }
     this.bots.set(botId, next)
     await this.persistBot(botId)
     if (sessionId) {
@@ -5441,6 +5576,82 @@ export class BotManager {
       await this.dropChannelReplies(botId, sessionId)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? next)
+  }
+
+  /**
+   * 永久删除任意对话（活跃或已归档，含默认对话）。
+   * 仅删除该对话及其本地会话记录，不影响 Bot 的记忆、空间、授权和已派出的工作会话。
+   */
+  async deleteChat(botId: string, chatId: string): Promise<BotView> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const chat = this.chatOf(bot, chatId)
+    const sessionId = chat.sessionId
+    const wasDefault = isBotDefaultChat(bot, chat)
+    const openCount = botChats(bot).filter((item) => !item.archived).length
+    if (!chat.archived && !sessionId && openCount <= 1) {
+      return this.emitBotChanged(bot)
+    }
+    const now = this.now()
+    const next = this.withoutChat(bot, chat.id)
+    next.updatedAt = now
+    if (wasDefault) {
+      this.invalidateMainSessionOpening(botId)
+      this.unattendedRounds.delete(botId)
+      this.unattendedLimitNoticed.delete(botId)
+    }
+    this.bots.set(botId, next)
+    await this.persistBot(botId)
+    if (sessionId) {
+      this.clearTemporaryGrantsForSession(sessionId)
+      await this.moveChatCardsToMain(botId, sessionId)
+      await this.dropChannelReplies(botId, sessionId)
+      await this.deps.sessions.deleteSession(sessionId).catch(() => {})
+      this.deps.sessions.shownChanged?.(sessionId)
+    }
+    return this.emitBotChanged(this.bots.get(botId) ?? next)
+  }
+
+  /** 重命名 Bot 对话并同步更新其底层会话标题。 */
+  async renameChat(botId: string, chatId: string, title: string): Promise<BotView> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const chat = this.chatOf(bot, chatId)
+    const clean = title.trim().slice(0, BOT_CHAT_TITLE_CHARS)
+    const now = this.now()
+    const next = this.withChat(bot, { ...chat, title: clean, updatedAt: now })
+    next.updatedAt = now
+    this.bots.set(botId, next)
+    await this.persistBot(botId)
+    if (chat.sessionId) {
+      this.deps.sessions.renameSession?.(chat.sessionId, clean || null)
+    }
+    return this.emitBotChanged(this.bots.get(botId) ?? next)
+  }
+
+  /** 将指定未归档非群聊对话设为当前默认对话（接收 @mention 与后台汇报）。 */
+  async setDefaultChat(botId: string, chatId: string): Promise<BotView> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const chat = this.chatOf(bot, chatId)
+    if (chat.archived) throw new HostError('conflict', 'Cannot set an archived chat as default.')
+    if (!isBotDefaultCandidate(chat)) {
+      throw new HostError('forbidden', 'Channel chats cannot be set as the default chat.')
+    }
+    const now = this.now()
+    const next = this.syncDefaultChat({
+      ...bot,
+      chats: botChats(bot),
+      defaultChatId: chat.id,
+      mainSessionId: chat.sessionId,
+      updatedAt: now,
+    })
+    this.bots.set(botId, next)
+    await this.persistBot(botId)
+    return this.emitBotChanged(next)
   }
 
   /** Cards and wake-ups of an archived chat's work move to the main chat. */
@@ -5475,7 +5686,7 @@ export class BotManager {
     await this.load()
     for (const bot of this.bots.values()) {
       const chat = botChatOfSession(bot, sessionId)
-      if (!chat || chat.kind === 'main') continue
+      if (!chat) continue
       if (!chat.archived) return true
       await this.restoreChat(bot.id, chat.id)
       return true
@@ -5492,7 +5703,17 @@ export class BotManager {
     if (!chat.archived) return this.emitBotChanged(bot)
     if (chat.sessionId) await this.deps.sessions.restoreBotChat?.(chat.sessionId)
     const latest = this.bots.get(botId) ?? bot
-    const next = this.withChat(latest, { ...chat, archived: false, updatedAt: this.now() })
+    const now = this.now()
+    const restored: BotChat = { ...chat, archived: false, updatedAt: now }
+    const withRestored = this.withChat(latest, restored)
+    // 若恢复前没有非空默认对话，且恢复的是个人对话，则自动由它接任默认（完美支持撤销最后一个对话归档）。
+    const promote = isBotDefaultCandidate(restored) && latest.mainSessionId === null
+    if (promote) {
+      withRestored.defaultChatId = restored.id
+      withRestored.mainSessionId = restored.sessionId
+    }
+    const next = this.syncDefaultChat(withRestored, { dropEmptyMain: promote })
+    next.updatedAt = now
     this.bots.set(botId, next)
     await this.persistBot(botId)
     return this.emitBotChanged(next)

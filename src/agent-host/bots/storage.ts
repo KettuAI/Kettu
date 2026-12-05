@@ -51,6 +51,7 @@ import {
   type BotSshGrantLevel,
   type BotWebhookDelivery,
   botChats,
+  botDefaultChat,
   normalizeBotChats,
   type Bot,
   type BotAuthorizedHost,
@@ -673,6 +674,10 @@ function parseBotJson(raw: unknown): Bot | null {
   const collab = normalizeBotCollab(o.collab)
   const mainSessionId =
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
+  const defaultChatId =
+    typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
+  const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
+  const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
   return {
     id: o.id,
     name: o.name,
@@ -687,8 +692,9 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
     paused: o.paused === true,
-    mainSessionId,
-    chats: normalizeBotChats(o.chats, { mainSessionId, createdAt }),
+    mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
+    ...(defaultChatId ? { defaultChatId } : {}),
+    chats,
     ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
@@ -718,7 +724,13 @@ const LEGACY_BOT_KEYS = [
 function storedBot(bot: Bot): Bot {
   const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
-  copy.chats = botChats(bot)
+  const chats = botChats(bot)
+  const def = botDefaultChat({ ...bot, chats })
+  copy.chats = chats
+  copy.mainSessionId = def?.sessionId ?? null
+  if (def && def.sessionId !== null) copy.defaultChatId = def.id
+  else if (bot.defaultChatId) copy.defaultChatId = bot.defaultChatId
+  else delete copy.defaultChatId
   return copy
 }
 
