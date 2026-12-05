@@ -1,0 +1,212 @@
+name: CNB Mirror
+
+# 在 GitHub Release 正式发布后，自动将全部 Release 资产与多架构 Docker 镜像同步至腾讯云 CNB
+# （cnb.cool / docker.cnb.cool），为国内用户提供高速更新与拉取加速；也支持手动指定版本号补同步。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published release version to mirror, such as 0.1.50
+        type: string
+        required: true
+      keep_releases:
+        description: Number of recent releases to keep on CNB (default 30)
+        type: string
+        default: '30'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cnb-mirror-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release assets
+    if: ${{ vars.CNB_REPO != '' }}
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    steps:
+      - name: Check credentials
+        id: guard
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "CNB_TOKEN 未配置，跳过 CNB Release 同步。"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.guard.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - if: steps.guard.outputs.enabled == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Resolve version and latest status
+        if: steps.guard.outputs.enabled == 'true'
+        id: meta
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          INPUT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${INPUT:-${TAG#v}}"
+          version="${version#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "'$version' 不是合法的 X.Y.Z 版本号" >&2
+            exit 1
+          fi
+          latest=false
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$version" ]; then
+            latest=true
+          fi
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Push release tag to CNB
+        if: steps.guard.outputs.enabled == 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ vars.CNB_REPO }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_LATEST: ${{ steps.meta.outputs.latest }}
+        run: |
+          git fetch origin "refs/tags/$TAG:refs/tags/$TAG" --force
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=credential.helper
+          export GIT_CONFIG_VALUE_0=
+          export GIT_CONFIG_KEY_1=credential.helper
+          export GIT_CONFIG_VALUE_1='!f() { if [ "$1" = get ]; then echo username=cnb; echo "password=$CNB_TOKEN"; fi; }; f'
+          remote="https://cnb.cool/${CNB_REPO}.git"
+          git push "$remote" "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [ "$IS_LATEST" = "true" ]; then
+            commit="$(git rev-parse "${TAG}^{commit}")"
+            git push "$remote" "${commit}:refs/heads/main" || true
+          fi
+
+      - name: Sync GitHub Release assets to CNB
+        if: steps.guard.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ vars.CNB_REPO }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          CNB_KEEP_RELEASES: ${{ inputs.keep_releases || '30' }}
+        run: node tools/workflow/sync-cnb-release.mjs
+
+  docker:
+    name: Docker image
+    if: ${{ vars.CNB_REPO != '' }}
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check credentials
+        id: guard
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "CNB_TOKEN 未配置，跳过 CNB Docker 镜像同步。"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve image tags
+        if: steps.guard.outputs.enabled == 'true'
+        id: meta
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          INPUT: ${{ inputs.version }}
+          CNB_REPO: ${{ vars.CNB_REPO }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${INPUT:-${TAG#v}}"
+          version="${version#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "'$version' 不是合法的 X.Y.Z 版本号" >&2
+            exit 1
+          fi
+          latest=false
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$version" ]; then
+            latest=true
+          fi
+          repo_lower="$(printf '%s' "$CNB_REPO" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "version=$version"
+            echo "minor=${version%.*}"
+            echo "latest=$latest"
+            echo "src_image=ghcr.io/kettuai/kettu"
+            echo "dest_image=docker.cnb.cool/$repo_lower"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install skopeo
+        if: steps.guard.outputs.enabled == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
+      - name: Wait for GHCR multi-arch image
+        if: steps.guard.outputs.enabled == 'true'
+        env:
+          SRC: ${{ steps.meta.outputs.src_image }}:${{ steps.meta.outputs.version }}
+        run: |
+          for attempt in $(seq 1 40); do
+            if skopeo inspect --raw "docker://${SRC}" > /dev/null 2>&1; then
+              echo "GHCR 镜像已就绪: ${SRC}"
+              exit 0
+            fi
+            echo "等待 docker.yml 推送 ${SRC}（第 ${attempt}/40 次）..."
+            sleep 15
+          done
+          echo "等待 ${SRC} 超时" >&2
+          exit 1
+
+      - name: Mirror multi-arch image to docker.cnb.cool
+        if: steps.guard.outputs.enabled == 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          SRC_IMAGE: ${{ steps.meta.outputs.src_image }}
+          DEST_IMAGE: ${{ steps.meta.outputs.dest_image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          MINOR: ${{ steps.meta.outputs.minor }}
+          IS_LATEST: ${{ steps.meta.outputs.latest }}
+        run: |
+          src_ref="docker://${SRC_IMAGE}:${VERSION}"
+          src_digest="$(skopeo inspect --raw "$src_ref" | sha256sum | awk '{print "sha256:" $1}')"
+          echo "源镜像摘要 (${SRC_IMAGE}:${VERSION}): ${src_digest}"
+
+          tags=("$VERSION" "$MINOR")
+          if [ "$IS_LATEST" = "true" ]; then
+            tags+=("latest")
+          fi
+
+          for tag in "${tags[@]}"; do
+            dest_ref="docker://${DEST_IMAGE}:${tag}"
+            echo "同步 ${src_ref} -> ${dest_ref}"
+            skopeo copy --all --preserve-digests --retry-times 3 \
+              --dest-creds "cnb:${CNB_TOKEN}" \
+              "$src_ref" "$dest_ref"
+            dest_digest="$(skopeo inspect --raw --creds "cnb:${CNB_TOKEN}" "$dest_ref" | sha256sum | awk '{print "sha256:" $1}')"
+            echo "校验 ${DEST_IMAGE}:${tag} -> ${dest_digest}"
+            if [ "$dest_digest" != "$src_digest" ]; then
+              echo "镜像摘要不一致: ${dest_digest} != ${src_digest}" >&2
+              exit 1
+            fi
+          done
+          echo "✓ 全部 CNB Docker 镜像标签同步与摘要校验通过"

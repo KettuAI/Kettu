@@ -284,3 +284,65 @@ describe('start values with a prepared session', () => {
     ).toEqual({ mode: 'default' })
   })
 })
+
+describe('不提供思考等级的模型（如 Antigravity Orchestrator）', () => {
+  const ORCH_ENTRY: AgentOptions = {
+    agentId: 'antigravity',
+    config: [
+      select('model', 'model', 'gemini-4-neon', ['gemini-4-neon', 'gemini-pro-orchestrator-neon']),
+      NEON,
+    ],
+    levels: { 'gemini-4-neon': NEON },
+    noLevels: ['gemini-pro-orchestrator-neon'],
+    remembered: { thought_level: 'medium' },
+    observedAt: 0,
+  }
+
+  it('在 startConfig、preparedConfig 和 startValues 中隐藏 noLevels 模型的思考等级', () => {
+    const picks = { model: 'gemini-pro-orchestrator-neon' }
+    expect(effortOf(startConfig(ORCH_ENTRY, picks))).toBeUndefined()
+    expect(startValues(ORCH_ENTRY, picks)).toEqual({ model: 'gemini-pro-orchestrator-neon' })
+    expect(
+      effortOf(preparedConfig(ORCH_ENTRY.config, ORCH_ENTRY.levels, picks, ORCH_ENTRY.noLevels)),
+    ).toBeUndefined()
+    expect(startValues(ORCH_ENTRY, picks, { prepared: ORCH_ENTRY.config })).toEqual({
+      model: 'gemini-pro-orchestrator-neon',
+    })
+    expect(
+      carryEffortPicks(
+        ORCH_ENTRY.config,
+        ORCH_ENTRY.levels,
+        { thought_level: 'high' },
+        'gemini-pro-orchestrator-neon',
+        ORCH_ENTRY.noLevels,
+      ),
+    ).toEqual({})
+  })
+
+  it('默认模型无思考等级但切回已知支持思考等级的模型时补回对应思考等级', () => {
+    const orchDefault: AgentOptions = {
+      agentId: 'antigravity',
+      config: [
+        select('model', 'model', 'gemini-pro-orchestrator-neon', [
+          'gemini-4-neon',
+          'gemini-pro-orchestrator-neon',
+        ]),
+      ],
+      levels: { 'gemini-4-neon': NEON },
+      noLevels: ['gemini-pro-orchestrator-neon'],
+      remembered: { thought_level: 'medium' },
+      observedAt: 0,
+    }
+    expect(effortOf(startConfig(orchDefault, { model: 'gemini-4-neon' }))).toBe('medium')
+    expect(
+      effortOf(
+        preparedConfig(
+          orchDefault.config,
+          orchDefault.levels,
+          { model: 'gemini-4-neon', thought_level: 'low' },
+          orchDefault.noLevels,
+        ),
+      ),
+    ).toBe('low')
+  })
+})

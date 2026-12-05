@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 import type { CommunityWorkflow } from '@shared/market-community'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentOptions } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
 import { isLocalHostAlias, type StepPick, type Workflow, type WorkflowStep } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -86,6 +87,7 @@ function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined 
 }
 
 function levelOption(entry: AgentOptions | undefined, model: string | null) {
+  if (modelHasNoLevels(entry?.noLevels, model)) return undefined
   return (
     (model === null ? undefined : entry?.levels[model]) ??
     entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')

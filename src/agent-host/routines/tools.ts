@@ -9,6 +9,7 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
+import { modelHasNoLevels } from '@shared/effort'
 import {
   isWorkflowPermissionMode,
   WORKFLOW_PERMISSION_MODES,
@@ -800,12 +801,15 @@ export class RoutineTools {
     }
     const model = modelOption(cached)
     const modelValue = model ? values.get(model.id) : undefined
-    const level = [
-      ...(typeof modelValue === 'string' && cached?.levels[modelValue]
-        ? [cached.levels[modelValue]]
-        : []),
-      ...(cached?.config.filter((o) => o.category === 'thought_level') ?? []),
-    ].find((o) => values.has(o.id))
+    const level =
+      typeof modelValue === 'string' && modelHasNoLevels(cached?.noLevels, modelValue)
+        ? undefined
+        : [
+            ...(typeof modelValue === 'string' && cached?.levels[modelValue]
+              ? [cached.levels[modelValue]]
+              : []),
+            ...(cached?.config.filter((o) => o.category === 'thought_level') ?? []),
+          ].find((o) => values.has(o.id))
     return { model: named(model), effort: named(level) }
   }
 

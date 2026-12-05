@@ -2,7 +2,7 @@
 // from the option cache, and the start values a pick becomes once checked against it.
 
 import type { AgentOptions } from '@shared/agent-host'
-import { carriedLevel } from '@shared/effort'
+import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { modelOption } from './workflow/host-agents'
 
@@ -175,7 +175,7 @@ function levelOf(
   value: string | null,
 ): ConfigOption | undefined {
   if (!model) return genericLevel(options)
-  if (value === null) return undefined
+  if (value === null || modelHasNoLevels(options?.noLevels, value)) return undefined
   return options?.levels[value] ?? (value === model.value ? genericLevel(options) : undefined)
 }
 
@@ -193,7 +193,10 @@ export function offered(options: AgentOptions | null): Offered {
     models: model.choices.map((choice) => ({
       id: choice.value,
       name: choice.name,
-      efforts: choicesOf(levelOf(options, model, choice.value)),
+      // 明确已知无思考等级的模型返回空数组 []，区分于未知（null）。
+      efforts: modelHasNoLevels(options?.noLevels, choice.value)
+        ? []
+        : choicesOf(levelOf(options, model, choice.value)),
     })),
     efforts: null,
     serviceTiers,
@@ -263,6 +266,9 @@ export function pickedValues(
       }
     }
     values[level.id] = pick.effort
+  } else if (modelHasNoLevels(options?.noLevels, modelValue)) {
+    const whose = modelValue === null ? agent.name : `${agent.name}'s model ${modelValue}`
+    return { error: `${whose} offers no choice of effort. Leave effort out.` }
   } else {
     // A model's efforts are seen only once a session runs on it, so the agent checks this one.
     const id = levelIds.values().next().value

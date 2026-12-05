@@ -141,7 +141,13 @@ function flushPicks(
   const pickedModel = modelId ? pending[modelId] : undefined
   let reconciled = pending
   if (sourceConfig && typeof pickedModel === 'string') {
-    reconciled = carryEffortPicks(sourceConfig, entry?.levels ?? {}, pending, pickedModel)
+    reconciled = carryEffortPicks(
+      sourceConfig,
+      entry?.levels ?? {},
+      pending,
+      pickedModel,
+      entry?.noLevels,
+    )
     for (const [id, effort] of entries) {
       const carried = reconciled[id]
       if (carried === effort) continue
@@ -301,6 +307,15 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   // A replacement that answered ends the wait; a change to the one held does not.
   const opening = held?.id === summary.id ? current.opening : false
   setPrepared({ ...current, summary, opening, error: null })
+  // 若预热会话的最新配置已不再包含先前被拒绝的选项（如切换至不支持思考等级的模型），清理残留拒绝记录。
+  const liveConfig = summary.prepared?.config
+  if (liveConfig) {
+    const prefix = `${agentKey(hostId, summary.agentId)}\0`
+    const liveIds = new Set(liveConfig.map((o) => o.id))
+    for (const key of refused.keys()) {
+      if (key.startsWith(prefix) && !liveIds.has(key.slice(prefix.length))) refused.delete(key)
+    }
+  }
   // The host opened it again after this window's prepare failed, so the picks go to it now.
   if (!held && current.error !== null) {
     flushPicks(hostId, summary.agentId, summary.prepared?.config)
@@ -338,7 +353,7 @@ export function setOption(
   pickOption(hostId, agentId, optionId, value)
   sendOption(hostId, agentId, optionId, value)
   if (!config || !isModel || typeof value !== 'string') return
-  const after = carryEffortPicks(config, entry?.levels ?? {}, before, value)
+  const after = carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels)
   for (const [id, effort] of Object.entries(before)) {
     const carried = after[id]
     if (carried === effort) continue
@@ -393,6 +408,9 @@ function sendOption(
       if (picks?.[optionId] !== value) return
       // Take the unapplied value back out, so the row shows the value the agent kept.
       settlePick(hostId, agentId, optionId, value)
+      // 若最新预热配置已移除该选项（例如刚切到无思考等级的模型），不再保留失效的拒绝报错。
+      const liveConfig = useAgentOptionsStore.getState().prepared?.summary?.prepared?.config
+      if (liveConfig && !liveConfig.some((o) => o.id === optionId)) return
       refused.set(key, message)
     }
   }

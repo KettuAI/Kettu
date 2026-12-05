@@ -87,6 +87,11 @@ export function StepCard({
   const openOnError = prefs.autoExpandTools !== 'none' && prefs.autoExpandDepth !== 'groups'
   const result = entry.kind === 'tool' ? entry.permissionResult : null
   const answeredBy = typeof result === 'object' && result !== null ? result.by : undefined
+  const deniedOnItsOwn =
+    answeredBy !== undefined &&
+    typeof result === 'object' &&
+    result !== null &&
+    (result.kind === 'reject_once' || result.kind === 'reject_always')
   const scopeBot = useSessionBot(sessionId, answeredBy === 'bot' || answeredBy === 'routine')
   // A Bot's session answered within its level before results said 'bot'.
   const scopedBy = answeredBy === 'routine' && scopeBot ? 'bot' : answeredBy
@@ -107,7 +112,9 @@ export function StepCard({
   if (entry.kind === 'tool') {
     const label = toolLabel(entry, projectPath, entry.status === 'completed')
     const pictures = entryPictures(entry)
-    if (note === undefined && scopedBy === 'bot') {
+    if (note === undefined && deniedOnItsOwn) {
+      note = t('permission.answer.deniedOutsideScope')
+    } else if (note === undefined && scopedBy === 'bot') {
       note = scopeBot?.name
         ? t('permission.answer.allowedWithinBot', { name: scopeBot.name })
         : t('permission.answer.allowedWithinBotUnnamed')
