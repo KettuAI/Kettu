@@ -1,19 +1,72 @@
 // The PATH agents get on Windows once the environment is read again, as after an install: the
 // user's and the system's, read from the registry where an installer leaves them.
 
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { findCommand } from '../find-command'
 import {
   parseRegistryEnvironment,
   resolveShellEnvironment,
   type RegistryEnvironment,
 } from '../shell-env'
+import {
+  DEFAULT_WINDOWS_TOOLCHAIN_FS,
+  discoverWindowsToolchainPaths,
+  withWindowsToolchainPaths,
+  type WindowsToolchainFs,
+} from '../windows-toolchain-path'
 
 const BASE = {
   Path: 'C:\\Windows\\system32;C:\\Program Files\\nodejs;C:\\Tools',
   SystemRoot: 'C:\\Windows',
   USERPROFILE: 'C:\\Users\\me',
   LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+  APPDATA: 'C:\\Users\\me\\AppData\\Roaming',
 }
+
+/** 构造基于内存的 Windows 虚拟文件系统，避免测试依赖宿主机实际目录。 */
+function virtualFs(
+  options: { dirs?: readonly string[]; files?: readonly string[] } = {},
+): WindowsToolchainFs {
+  const norm = (value: string): string => value.toLowerCase().replace(/[\\/]+$/, '')
+  const dirs = new Set<string>()
+  const files = new Set<string>()
+  const children = new Map<string, Set<string>>()
+
+  const addDir = (dir: string): void => {
+    const key = norm(dir)
+    if (!key) return
+    dirs.add(key)
+    const parent = path.win32.dirname(dir)
+    const parentKey = norm(parent)
+    const base = path.win32.basename(dir)
+    if (parentKey && parentKey !== key && base) {
+      let set = children.get(parentKey)
+      if (!set) {
+        set = new Set<string>()
+        children.set(parentKey, set)
+      }
+      set.add(base)
+      addDir(parent)
+    }
+  }
+
+  for (const dir of options.dirs ?? []) addDir(dir)
+  for (const file of options.files ?? []) {
+    files.add(norm(file))
+    addDir(path.win32.dirname(file))
+  }
+
+  return {
+    isDir: async (dir) => dirs.has(norm(dir)),
+    isFile: async (file) => files.has(norm(file)),
+    readDir: async (dir) => [...(children.get(norm(dir)) ?? [])],
+  }
+}
+
+const EMPTY_FS = virtualFs()
 
 const REGISTRY: RegistryEnvironment = {
   system: [
@@ -30,13 +83,18 @@ const REGISTRY: RegistryEnvironment = {
   ],
 }
 
-function reread(registry: RegistryEnvironment | Error, again = true) {
+function reread(
+  registry: RegistryEnvironment | Error,
+  again = true,
+  options: { baseEnv?: Record<string, string>; toolchainFs?: WindowsToolchainFs } = {},
+) {
   const asked: number[] = []
   const result = resolveShellEnvironment({
     platform: 'win32',
     nodeRuntime: { command: 'C:\\Kettu\\Kettu.exe', env: {} },
-    baseEnv: { ...BASE, ELECTRON_RUN_AS_NODE: '1' },
+    baseEnv: { ...(options.baseEnv ?? BASE), ELECTRON_RUN_AS_NODE: '1' },
     again,
+    toolchainFs: options.toolchainFs ?? EMPTY_FS,
     readRegistry: async () => {
       asked.push(1)
       if (registry instanceof Error) throw registry
@@ -82,6 +140,187 @@ describe('reading the environment again on Windows', () => {
     const { result, asked } = reread(REGISTRY, false)
     expect((await result).env.Path).toBe(BASE.Path)
     expect(asked).toEqual([])
+  })
+})
+
+describe('Windows 版本管理器与工具链 PATH 探测', () => {
+  const MINIMAL_BASE = {
+    Path: 'C:\\Windows\\system32',
+    SystemRoot: 'C:\\Windows',
+    USERPROFILE: 'C:\\Users\\me',
+    LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+    APPDATA: 'C:\\Users\\me\\AppData\\Roaming',
+  }
+
+  it('首次启动即可自动探测 APPDATA 下的 fnm default 别名并找到 node/npm 与全局 CLI', async () => {
+    const fnmDefault = 'C:\\Users\\me\\AppData\\Roaming\\fnm\\aliases\\default'
+    const fs = virtualFs({
+      files: [`${fnmDefault}\\node.exe`, `${fnmDefault}\\npm.cmd`, `${fnmDefault}\\codex.cmd`],
+    })
+    const { result, asked } = reread(REGISTRY, false, { baseEnv: MINIMAL_BASE, toolchainFs: fs })
+    const { env } = await result
+    expect(asked).toEqual([])
+    expect(env.Path).toBe(`C:\\Windows\\system32;${fnmDefault}`)
+
+    const lookup = { platform: 'win32' as const, env, isExecutable: fs.isFile }
+    expect(await findCommand('node', lookup)).toBe(`${fnmDefault}\\node.exe`)
+    expect(await findCommand('npm', lookup)).toBe(`${fnmDefault}\\npm.cmd`)
+    expect(await findCommand('codex', lookup)).toBe(`${fnmDefault}\\codex.cmd`)
+  })
+
+  it('FNM_DIR（含引号）优先级高于 APPDATA 与 USERPROFILE 下的 fnm 目录', async () => {
+    const customDefault = 'D:\\Dev\\fnm\\aliases\\default'
+    const fs = virtualFs({
+      files: [
+        `${customDefault}\\node.exe`,
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\aliases\\default\\node.exe',
+      ],
+    })
+    const found = await discoverWindowsToolchainPaths(
+      { ...MINIMAL_BASE, FNM_DIR: '"D:\\Dev\\fnm"' },
+      fs,
+    )
+    expect(found).toEqual([customDefault])
+  })
+
+  it('fnm 未设置 default 别名时自动回退至 node-versions 下最高可用语义化版本', async () => {
+    const fs = virtualFs({
+      dirs: [
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\aliases\\default',
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\not-a-version',
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v24.0.0\\installation',
+      ],
+      files: [
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v18.20.4\\installation\\node.exe',
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v22.14.0\\installation\\node.exe',
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v20.19.0\\installation\\node.exe',
+      ],
+    })
+    const found = await discoverWindowsToolchainPaths(MINIMAL_BASE, fs)
+    expect(found).toEqual([
+      'C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v22.14.0\\installation',
+    ])
+  })
+
+  it('支持 fnm aliases\\default\\installation 与 lts-latest 布局', async () => {
+    const fs = virtualFs({
+      files: ['C:\\Users\\me\\AppData\\Local\\fnm\\aliases\\lts-latest\\installation\\node.exe'],
+    })
+    const found = await discoverWindowsToolchainPaths(MINIMAL_BASE, fs)
+    expect(found).toEqual(['C:\\Users\\me\\AppData\\Local\\fnm\\aliases\\lts-latest\\installation'])
+  })
+
+  it('可同时探测 nvm-windows、Volta、mise、proto、Scoop 与常见全局 CLI 目录', async () => {
+    const fs = virtualFs({
+      files: ['D:\\nvm4w\\nodejs\\node.exe'],
+      dirs: [
+        'C:\\Users\\me\\AppData\\Local\\Volta\\bin',
+        'C:\\Users\\me\\AppData\\Local\\mise\\shims',
+        'C:\\Users\\me\\.proto\\shims',
+        'C:\\Users\\me\\.proto\\bin',
+        'C:\\Users\\me\\scoop\\shims',
+        'C:\\Users\\me\\AppData\\Roaming\\npm',
+        'C:\\Users\\me\\AppData\\Local\\pnpm',
+        'C:\\Users\\me\\.bun\\bin',
+        'C:\\Users\\me\\.local\\bin',
+        'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links',
+      ],
+    })
+    const found = await discoverWindowsToolchainPaths({ ...MINIMAL_BASE, SystemDrive: 'D:' }, fs)
+    expect(found).toEqual([
+      'D:\\nvm4w\\nodejs',
+      'C:\\Users\\me\\AppData\\Local\\Volta\\bin',
+      'C:\\Users\\me\\AppData\\Local\\mise\\shims',
+      'C:\\Users\\me\\.proto\\shims',
+      'C:\\Users\\me\\.proto\\bin',
+      'C:\\Users\\me\\scoop\\shims',
+      'C:\\Users\\me\\AppData\\Roaming\\npm',
+      'C:\\Users\\me\\AppData\\Local\\pnpm',
+      'C:\\Users\\me\\.bun\\bin',
+      'C:\\Users\\me\\.local\\bin',
+      'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links',
+    ])
+  })
+
+  it('nvm-windows 未激活符号链接时可回退至 NVM_HOME 下最新版本', async () => {
+    const fs = virtualFs({
+      files: ['C:\\nvm\\v20.18.0\\node.exe', 'C:\\nvm\\v22.11.0\\node.exe'],
+    })
+    const found = await discoverWindowsToolchainPaths({ ...MINIMAL_BASE, NVM_HOME: 'C:\\nvm' }, fs)
+    expect(found).toEqual(['C:\\nvm\\v22.11.0'])
+  })
+
+  it('追加路径时按大小写不敏感去重、忽略相对路径，且不覆盖原有 PATH 优先级', async () => {
+    const fnmDefault = 'C:\\Users\\me\\AppData\\Roaming\\fnm\\aliases\\default'
+    const voltaBin = 'C:\\Users\\me\\AppData\\Local\\Volta\\bin'
+    const fs = virtualFs({
+      files: [`${fnmDefault}\\node.exe`],
+      dirs: [voltaBin],
+    })
+    const withoutPath = {
+      SystemRoot: MINIMAL_BASE.SystemRoot,
+      USERPROFILE: MINIMAL_BASE.USERPROFILE,
+      LOCALAPPDATA: MINIMAL_BASE.LOCALAPPDATA,
+      APPDATA: MINIMAL_BASE.APPDATA,
+    }
+    const env = await withWindowsToolchainPaths(
+      {
+        ...withoutPath,
+        PATH: `C:\\Custom\\node;${fnmDefault.toLowerCase()}\\`,
+        FNM_DIR: 'relative\\fnm',
+      },
+      fs,
+    )
+    expect(env.PATH).toBe(`C:\\Custom\\node;${fnmDefault.toLowerCase()}\\;${voltaBin}`)
+    expect(Object.keys(env).filter((name) => name.toUpperCase() === 'PATH')).toEqual(['PATH'])
+
+    const created = await withWindowsToolchainPaths(withoutPath, fs)
+    expect(created.Path).toBe(`${fnmDefault};${voltaBin}`)
+  })
+
+  it('注册表刷新时可感知新写入的 FNM_DIR，且注册表读取失败仍保留探测到的工具链路径', async () => {
+    const fnmDefault = 'E:\\fnm\\aliases\\default'
+    const registryWithFnm: RegistryEnvironment = {
+      system: [{ name: 'Path', value: '%SystemRoot%\\system32', expand: true }],
+      user: [{ name: 'FNM_DIR', value: 'E:\\fnm', expand: false }],
+    }
+    const fs = virtualFs({
+      files: [
+        `${fnmDefault}\\node.exe`,
+        'C:\\Users\\me\\AppData\\Roaming\\fnm\\aliases\\default\\node.exe',
+      ],
+    })
+    const refreshed = await reread(registryWithFnm, true, {
+      baseEnv: MINIMAL_BASE,
+      toolchainFs: fs,
+    }).result
+    expect(refreshed.env.Path).toBe(`C:\\Windows\\system32;${fnmDefault}`)
+
+    const failed = await reread(new Error('powershell failed'), true, {
+      baseEnv: MINIMAL_BASE,
+      toolchainFs: fs,
+    }).result
+    expect(failed.env.Path).toBe(
+      'C:\\Windows\\system32;C:\\Users\\me\\AppData\\Roaming\\fnm\\aliases\\default',
+    )
+  })
+
+  it('默认文件系统探测器可正确区分目录、文件与不存在的路径', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-win-toolchain-'))
+    try {
+      const sub = path.join(dir, 'v22.14.0')
+      const file = path.join(sub, 'node.exe')
+      await mkdir(sub)
+      await writeFile(file, '')
+      expect(await DEFAULT_WINDOWS_TOOLCHAIN_FS.isDir(sub)).toBe(true)
+      expect(await DEFAULT_WINDOWS_TOOLCHAIN_FS.isDir(file)).toBe(false)
+      expect(await DEFAULT_WINDOWS_TOOLCHAIN_FS.isFile(file)).toBe(true)
+      expect(await DEFAULT_WINDOWS_TOOLCHAIN_FS.isFile(sub)).toBe(false)
+      expect(await DEFAULT_WINDOWS_TOOLCHAIN_FS.readDir(dir)).toEqual(['v22.14.0'])
+      expect(await DEFAULT_WINDOWS_TOOLCHAIN_FS.readDir(path.join(dir, 'missing'))).toEqual([])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
