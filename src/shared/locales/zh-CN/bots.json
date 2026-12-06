@@ -55,6 +55,7 @@
     "subNeedsYou": "{{count}} 项等你拍板",
     "subWorking": "{{count}} 个会话处理中",
     "newOn": "新建 Bot…",
+    "newChatIn": "在 {{name}} 中新建对话",
     "assign": "交代给 {{name}}",
     "activeNow": "进行中",
     "density": {
@@ -62,8 +63,14 @@
       "comfortable": "舒适 (M)",
       "detailed": "详览 (L)"
     },
-    "densityToggle": "Bot 卡片缩放：{{mode}} · 点击切换",
-    "switchDensityTo": "切换卡片缩放为 {{mode}}",
+    "menu": {
+      "edit": "编辑 Bot…",
+      "rowSize": "行尺寸",
+      "showIn": "在{{name}}中显示工作区",
+      "export": "导出 Bot…",
+      "exportedToast": "已导出「{{name}}」",
+      "delete": "删除 Bot…"
+    },
     "chatCount_one": "{{count}} 对话",
     "chatCount_other": "{{count}} 对话",
     "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",
