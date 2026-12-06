@@ -239,18 +239,16 @@ export function grantLevelForTarget(
 /** Who asked for a piece of work, which sets how high it may go. */
 export type BotEntry =
   | { kind: 'owner' }
-  | { kind: 'external'; maxLevel?: Exclude<BotGrantLevel, 'full'> }
+  | { kind: 'external'; maxLevel?: BotGrantLevel }
   | { kind: 'handoff'; callerLevel: BotGrantLevel }
 
 /**
- * The highest level an entry allows: the owner and the owner's Routines up to full access,
- * other people's text and webhooks read-only unless widened to at most read-write + commands,
- * hand-offs no wider than the caller.
+ * 返回任务来源入口允许的最高权限级别：主人及定时任务为 full，外部渠道与 Webhook 按用户配置的 `maxLevel`（缺省 read，可放开至 full），Bot 交接不超过调用方级别。
  */
 export function entryCeiling(entry: BotEntry): BotGrantLevel {
   if (entry.kind === 'owner') return 'full'
   if (entry.kind === 'handoff') return entry.callerLevel
-  return minGrantLevel('commands', entry.maxLevel ?? 'read')
+  return entry.maxLevel ?? 'read'
 }
 
 /** Whether a request source is the owner speaking, as opposed to someone else's text. */

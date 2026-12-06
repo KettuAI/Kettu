@@ -23,13 +23,15 @@ describe('Bot grant levels', () => {
 
     // The owner and the owner's Routines go up to the grant.
     expect(minGrantLevel('full', entryCeiling({ kind: 'owner' }))).toBe('full')
-    // Other people's text is read-only by default and never passes read-write + commands.
+    // 外部入口默认只读，用户可将上限放开到任意档位（含 full）。
     expect(entryCeiling({ kind: 'external' })).toBe('read')
     expect(entryCeiling({ kind: 'external', maxLevel: 'write' })).toBe('write')
     expect(entryCeiling({ kind: 'external', maxLevel: 'commands' })).toBe('commands')
+    expect(entryCeiling({ kind: 'external', maxLevel: 'full' })).toBe('full')
     expect(minGrantLevel('full', entryCeiling({ kind: 'external', maxLevel: 'commands' }))).toBe(
       'commands',
     )
+    expect(minGrantLevel('full', entryCeiling({ kind: 'external', maxLevel: 'full' }))).toBe('full')
     // A hand-off goes no wider than its caller.
     expect(minGrantLevel('full', entryCeiling({ kind: 'handoff', callerLevel: 'write' }))).toBe(
       'write',

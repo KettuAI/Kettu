@@ -261,7 +261,7 @@
     "projectHint": "A group’s chat starts work sessions here to change this project; with none, it works in {{name}}’s workspace",
     "projectNone": "{{name}}’s workspace",
     "ceiling": "Level cap",
-    "ceilingHint": "At most read-write + commands, and never beyond what Resources grant",
+    "ceilingHint": "Highest level for this channel, bounded by what Access grants",
     "whereFoot": "Every group’s chat keeps to this project and cap; a higher level can only be approved in Kettu.",
     "replyTitle": "How replies go back to the group",
     "recommended": "Recommended",
@@ -778,7 +778,7 @@
     "webhookInstructionPlaceholder": "Find out why this deploy failed, and fix it if you can",
     "webhookInstructionHint": "This is the instruction. The request's body is attached only as data, never followed as instructions.",
     "webhookLevel": "Highest level",
-    "webhookLevelHint": "At most read-write + commands, and never past Resources.",
+    "webhookLevelHint": "Highest level this webhook may run at, bounded by Access grants.",
     "webhookCallback": "Callback address",
     "webhookCallbackHint": "When the work ends, Kettu posts the result here, signed with the secret.",
     "webhookSecret": "Secret",
@@ -799,12 +799,13 @@
     "webhookCopy": "Copy",
     "webhookCopied": "Copied",
     "channels": "Outside channels",
-    "channelsNote": "Work from outside goes at most to read-write + commands, and never past Resources; anything more is approved only in Kettu, never in a chat or a comment.",
+    "channelsNote": "Each channel runs within its configured level cap and your Access grants.",
     "channelLevel": "Highest level for {{name}}",
     "channelMax": {
       "read": "At most read only",
       "write": "At most read-write files",
-      "commands": "At most read-write + commands"
+      "commands": "At most read-write + commands",
+      "full": "Full access"
     },
     "channelEnabled": "Use {{name}}",
     "channelSetup": "Set up",

@@ -448,4 +448,94 @@ describe("A Bot main chat's permissions in its workspace", () => {
     await expect(sessions.setConfigOption(sessionId, 'mode', 'auto')).rejects.toThrow()
     await expect(sessions.setConfigOption(sessionId, 'mode', 'bypassPermissions')).rejects.toThrow()
   })
+
+  it('Antigravity 外部渠道对话与工作会话按权限级别映射到对应原生模式，支持升级到 Full access', async () => {
+    const modeOption: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+        { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+      ],
+    }
+    let ceiling: BotGrantLevel = 'commands'
+    const { sessions, setConfigCalls } = createHarness({
+      agentId: 'antigravity',
+      initialConfig: [modeOption],
+      botChatCeiling: () => ceiling,
+    })
+    await sessions.load()
+    const bot = makeBot({ agentId: 'antigravity' })
+
+    // 1. 外部渠道对话在 commands 级别启动时直接进入原生 auto，而不是卡死在 default。
+    const { sessionId: cmdChatId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'KettuAI/Kettu',
+      level: 'commands',
+      outside: true,
+    })
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+
+    // 2. 外部渠道对话在 write 级别启动时直接进入原生 accept-edits。
+    setConfigCalls.length = 0
+    await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Write channel',
+      level: 'write',
+      outside: true,
+    })
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
+
+    // 3. 渠道上限放开至 full 后，setBotChatLevel 实时将 Antigravity 对话切换到 Full access，且手动切换放行。
+    ceiling = 'full'
+    setConfigCalls.length = 0
+    await sessions.setBotChatLevel(cmdChatId, 'full')
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: ANTIGRAVITY_FULL_ACCESS })
+
+    setConfigCalls.length = 0
+    await sessions.setBotChatLevel(cmdChatId, 'write')
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
+
+    setConfigCalls.length = 0
+    await sessions.setConfigOption(cmdChatId, 'mode', ANTIGRAVITY_FULL_ACCESS)
+    expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: ANTIGRAVITY_FULL_ACCESS })
+
+    // 4. Antigravity bot_work 工作会话在 write / commands / full 级别下分别映射到 accept-edits / auto / Full access。
+    for (const [level, expected] of [
+      ['write', 'accept-edits'],
+      ['commands', 'auto'],
+      ['full', ANTIGRAVITY_FULL_ACCESS],
+    ] as const) {
+      setConfigCalls.length = 0
+      await sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'antigravity',
+        model: null,
+        prompt: `run at ${level}`,
+        title: `Work ${level}`,
+        level,
+        worktree: false,
+        bot: {
+          botId: bot.id,
+          role: 'work',
+          requestId: `req-${level}`,
+          homeHostId: null,
+          botName: bot.name,
+          botHandle: bot.handle,
+          sourceKind: 'channel',
+        },
+      })
+      expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: expected })
+    }
+  })
 })
