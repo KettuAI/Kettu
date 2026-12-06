@@ -59,6 +59,7 @@ import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
 import { preprocessMarkdown } from './preprocess'
+import { useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
@@ -367,21 +368,25 @@ function MarkdownImpl({
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
 }: MarkdownProps) {
+  // 高低 TPS 自适应平滑器：将突发大块熨平为 ~40Hz 均匀水流，消除整段跳行与高速特效脱节。
+  const { text: smoothText, draining, pace } = useSmoothStream(markdown, streaming)
+  const activeStreaming = streaming || draining
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
-  const live = useDeferredValue(streaming)
-  const chunks = useChunks(usePreprocessedMarkdown(markdown, live))
+  const live = useDeferredValue(activeStreaming)
+  const chunks = useChunks(usePreprocessedMarkdown(smoothText, live))
   const [named] = useState(() => new NamedMedia())
   return (
     <div className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
         {chunks.map((chunk, i) => (
           // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
+          // 高 TPS（pace === 'fast'）下由 useSmoothStream 保持 31Hz 匀速顺滑流淌，同时关闭逐词 span 动画净降 DOM 与 CPU 开销。
           <Chunk
             key={i}
             markdown={chunk}
             live={live}
-            reveal={live && i === chunks.length - 1}
+            reveal={live && pace === 'normal' && i === chunks.length - 1}
             components={customComponents}
             remarkPlugins={customRemarkPlugins}
           />
@@ -392,16 +397,15 @@ function MarkdownImpl({
 }
 
 /**
- * 流式输出采用纯 opacity 渐显（fadeIn），替代带高斯模糊的 blurIn，
- * 避免中文逐字/英文逐词流式输出时持续创建 filter 合成层并反复触发 GPU 光栅化。
+ * 常规/中低流速下的纯合成器渐显参数（零高斯模糊滤镜）；高 TPS 档直接关闭逐字 span 包装。
  */
 const REVEAL = {
   animation: 'fadeIn',
-  duration: 280,
+  duration: 180,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
   sep: 'word',
-  stagger: 6,
-  maxBacklogMs: 60,
+  stagger: 3,
+  maxBacklogMs: 36,
 } as const
 
 /** Whether the chunk still shows the text it mounted with, which was there before it. */
