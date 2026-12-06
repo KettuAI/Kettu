@@ -253,6 +253,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     const views = makeFakeViews()
     const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
 
+    const onExternalNotice = vi.fn()
     const external = new ExternalBrowserManager({
       env: {
         platform: 'darwin',
@@ -276,6 +277,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
+      onExternalNotice,
       log: vi.fn(),
       registerHost: async () => ({
         hostPath: '/tmp/kettu-browser-host',
@@ -300,7 +302,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       log: vi.fn(),
     })
     toolsRef.current = tools
-    return { external, tools, opened, server: external.getExtensionServer() }
+    return { external, tools, opened, onExternalNotice, server: external.getExtensionServer() }
   }
 
   it('rejects unauthenticated TCP connections and accepts authenticated extension with >1 MiB chunked payloads', async () => {
@@ -429,5 +431,162 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('you')
     })
+  })
+
+  it('auto-switches a focused builtin/autoconnect session to extension on popup shareTab', async () => {
+    const { external, tools, onExternalNotice, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'builtin' },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(88, {
+      tabId: 88,
+      windowId: 1,
+      title: 'LINUX DO Topic',
+      url: 'https://linux.do/t/topic/3187222/133',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-main', 'Default')
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 模拟桌面端当前正打开一个尚未启用外部浏览器的普通对话（默认仍为 builtin）。
+    external.setActiveSession({
+      sessionId: 's-chat',
+      title: '排查浏览器共享',
+      agentName: 'Claude',
+      readOnly: false,
+    })
+
+    // 扩展弹窗点击「共享此标签给 Kettu」：即使会话从未切过引擎，也能自动切至 extension 并共享成功。
+    ext.send({ type: 'userAction', action: 'shareTab', tabId: 88 })
+    await vi.waitFor(() => {
+      expect(external.engineOf('s-chat')).toBe('extension')
+      expect(external.sessionState('s-chat').tabs.some((t) => t.shared)).toBe(true)
+    })
+
+    // 桌面端推送给扩展的 stateSync 应带会话标题、已共享标签 ID 与成功反馈。
+    const latestState = ext.receivedStates.at(-1) as Record<string, unknown>
+    expect(latestState.sessionId).toBe('s-chat')
+    expect(latestState.sessionTitle).toBe('排查浏览器共享')
+    expect(latestState.sharedTabIds).toEqual([88])
+    expect((latestState.actionFeedback as { kind?: string } | null)?.kind).toBe('ok')
+    expect(onExternalNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'shared', sessionId: 's-chat', tabTitle: 'LINUX DO Topic' }),
+    )
+
+    // 直接发起对话调用 browser_snapshot，应直接读取已共享的桌面浏览器标签。
+    const snap = await tools.call(1, 's-chat', 'browser_snapshot', {})
+    expect('result' in snap).toBe(true)
+  })
+
+  it('stages popup shareTab when no regular session is focused, supports revoke, and auto-claims on next session', async () => {
+    const { external, tools, onExternalNotice, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'autoconnect' },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(91, {
+      tabId: 91,
+      windowId: 1,
+      title: 'Signed-in Dashboard',
+      url: 'https://app.example.com/dashboard',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-main', 'Default')
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 模拟桌面端停在新建会话页（尚无 sessionId）。
+    external.setActiveSession(null)
+
+    ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
+    await vi.waitFor(() => {
+      const latest = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
+      expect(latest?.pendingShare).toBe(true)
+      expect(latest?.sharedTabIds).toEqual([91])
+    })
+    expect(onExternalNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'pending-shared', sessionId: null }),
+    )
+
+    // 先验证待绑定态下点击收回能够清空暂存。
+    ext.send({ type: 'userAction', action: 'revokeTab', tabId: 91 })
+    await vi.waitFor(() => {
+      const latest = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
+      expect(latest?.pendingShare).toBe(false)
+      expect(latest?.sharedTabIds).toEqual([])
+    })
+
+    // 再次暂存，随后直接通过新会话触发浏览器工具调用，自动认领并切到 extension 引擎。
+    ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
+    await vi.waitFor(() => {
+      expect(external.hasPendingSharedTabs()).toBe(true)
+    })
+
+    const snap = await tools.call(1, 's-new', 'browser_snapshot', {})
+    expect('result' in snap).toBe(true)
+    expect(external.engineOf('s-new')).toBe('extension')
+    expect(external.sessionState('s-new').tabs.some((t) => t.shared)).toBe(true)
+    expect(external.hasPendingSharedTabs()).toBe(false)
+  })
+
+  it('rejects popup shareTab with explicit error feedback when focused on an isolated Bot work session', async () => {
+    const { external, onExternalNotice, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(99, {
+      tabId: 99,
+      windowId: 1,
+      title: 'Private Console',
+      url: 'https://console.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-main', 'Default')
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setActiveSession({
+      sessionId: 'bot-work-1',
+      title: 'Bot Task',
+      agentName: 'Bot',
+      readOnly: true,
+    })
+
+    ext.send({ type: 'userAction', action: 'shareTab', tabId: 99 })
+    await vi.waitFor(() => {
+      const latest = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
+      const fb = latest?.actionFeedback as { kind?: string; code?: string } | null | undefined
+      expect(fb?.kind).toBe('error')
+      expect(fb?.code).toBe('bot_isolated')
+    })
+    expect(external.sessionState('bot-work-1').tabs).toHaveLength(0)
+    expect(onExternalNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'rejected',
+        sessionId: 'bot-work-1',
+        reason: 'bot-isolated',
+      }),
+    )
   })
 })

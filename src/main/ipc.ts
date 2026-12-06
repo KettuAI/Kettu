@@ -1472,7 +1472,7 @@ export function registerIpcHandlers({
   handle('browser:external-share-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    return externalBrowser.shareTab(page, externalTargetId(targetId))
+    return externalBrowser.shareTab(page, externalTargetId(targetId), { makeActive: true })
   })
   handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
@@ -1531,6 +1531,35 @@ export function registerIpcHandlers({
       return
     }
     browserViews.setSessions(ids as string[])
+  })
+
+  on('browser:active-session', (_event, active) => {
+    if (active === null) {
+      externalBrowser.setActiveSession(null)
+      return
+    }
+    if (typeof active !== 'object' || Array.isArray(active)) {
+      log.warn('Rejected "browser:active-session" with malformed payload')
+      return
+    }
+    const rec = active as Record<string, unknown>
+    if (
+      typeof rec.sessionId !== 'string' ||
+      rec.sessionId.length === 0 ||
+      rec.sessionId.length > SESSION_ID_MAX_CHARS ||
+      (rec.title !== null && typeof rec.title !== 'string') ||
+      (rec.agentName !== null && typeof rec.agentName !== 'string') ||
+      typeof rec.readOnly !== 'boolean'
+    ) {
+      log.warn('Rejected "browser:active-session" with invalid fields')
+      return
+    }
+    externalBrowser.setActiveSession({
+      sessionId: rec.sessionId,
+      title: rec.title === null ? null : rec.title.slice(0, 200),
+      agentName: rec.agentName === null ? null : rec.agentName.slice(0, 100),
+      readOnly: rec.readOnly,
+    })
   })
 
   on('diagnostics:actions', (event, actions) => {

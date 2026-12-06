@@ -110,6 +110,7 @@ const onHostsChanged = subscribe('hosts:changed')
 const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
 const onBrowserExternalState = subscribe('browser:external-state')
+const onBrowserExternalNotice = subscribe('browser:external-notice')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
 const onBrowserFindResult = subscribe('browser:find-result')
@@ -451,7 +452,9 @@ const api: KettuApi = {
     externalSetDefaultInstance: (instanceId) =>
       invoke('browser:external-set-default-instance', instanceId),
     externalPingInstance: (instanceId) => invoke('browser:external-ping-instance', instanceId),
+    setActiveSession: (active) => send('browser:active-session', active),
     onExternalState: onBrowserExternalState,
+    onExternalNotice: onBrowserExternalNotice,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),

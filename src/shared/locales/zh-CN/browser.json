@@ -29,6 +29,13 @@
       "windowsLocked": "{{browser}} 在 Windows 上把登录锁给自己，其他 App 读不到。",
       "linuxKeyring": "{{browser}} 把登录的钥匙放在系统钥匙环里，Kettu 读不到。"
     },
+    "externalGuide": {
+      "windowsTitle": "Windows 上请改用「桌面扩展」或「Chrome 直连」",
+      "windowsBody": "Chrome 与 Edge 在 Windows 上会阻止其他应用读取本地登录态。切换为桌面扩展或 Chrome 直连后，智能体可直接复用你浏览器里的已有登录，无需导入 Cookie。",
+      "linuxTitle": "也可以改用「桌面扩展」或「Chrome 直连」",
+      "linuxBody": "无需从系统钥匙环复制 Cookie，切换后智能体可直接复用你桌面浏览器里已有的登录状态。",
+      "action": "前往浏览器引擎设置"
+    },
     "noBrowsers": "这台电脑上没有找到有登录的浏览器。",
     "readFailed": "读不到你的浏览器：{{error}}",
     "nothingUnlocked": "选好网站之前，什么都不会解锁。",
@@ -251,7 +258,10 @@
     "sharedTabsHint": "收回后智能体不可见",
     "noTabsYet": "此会话尚未关联 Chrome 标签。可以让智能体直接打开网页，或从你的 Chrome 引入一个已打开的标签。",
     "privateHidden_one": "Chrome 中其余 1 个私人标签对智能体不可见",
-    "privateHidden_other": "Chrome 中其余 {{count}} 个私人标签对智能体不可见"
+    "privateHidden_other": "Chrome 中其余 {{count}} 个私人标签对智能体不可见",
+    "noticeShared": "已共享标签「{{title}}」给当前会话，并已切换为桌面扩展模式",
+    "noticePendingShared": "已暂存标签「{{title}}」，打开或新建会话后自动生效",
+    "noticeBotIsolated": "隔离的 Bot 工作会话不支持共享桌面浏览器标签，请切换到普通会话"
   },
   "title": "浏览器"
 }
