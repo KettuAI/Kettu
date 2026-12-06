@@ -24,6 +24,8 @@
     "heading": "自己添加",
     "mcp": "MCP 服务器…",
     "mcpLine": "要运行的命令，或一个 URL",
+    "mcpbFile": "本地 MCP 包（.mcpb）…",
+    "mcpbFileLine": "从本机 .mcpb 压缩包校验并安装",
     "skillGithub": "来自 GitHub 的技能…",
     "skillGithubLine": "一个仓库，或仓库中的一个文件夹",
     "skillFolder": "来自文件夹的技能…",
@@ -1767,9 +1769,17 @@
       "syncTitle": "同步到终端 CLI",
       "openTerminalSync": "终端与应用",
       "syncNote": "Kettu 会将启用的技能自动注入当前主机已就绪的 {{count}} 个智能体。",
+      "syncSymlinkNote": "Kettu 会话自动注入启用的技能；下方可按智能体开启终端 CLI 目录受管软链同步（仅管理 Kettu 创建的软链，关闭即还原，不覆盖自有技能）。",
       "syncRowTitle": "托管技能自动注入",
       "syncActive": "已生效",
-      "syncRowDesc": "Claude Code、Codex、OpenCode 与 Pi 会话会自动加载你在 Kettu 中启用的技能。"
+      "syncRowDesc": "Claude Code、Codex、OpenCode 与 Pi 会话会自动加载你在 Kettu 中启用的技能。",
+      "symlinkCount": "已软链 {{count}} 项",
+      "symlinkSkipped": "保留 {{count}} 个同名本地目录",
+      "symlinkOnDesc": "受管软链已同步至 {{dir}}（关闭后自动清理）",
+      "symlinkOffDesc": "可选同步到终端目录 {{dir}}",
+      "symlinkSwitchLabel": "开启 {{agent}} 终端技能目录受管软链同步",
+      "symlinkEnabledToast": "已为 {{agent}} 同步 {{count}} 个技能软链",
+      "symlinkDisabledToast": "已关闭 {{agent}} 终端技能同步并清理受管软链"
     }
   },
   "nativePlugins": {

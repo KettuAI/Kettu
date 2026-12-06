@@ -1,4 +1,12 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -92,6 +100,9 @@ export const TaskRow = memo(function TaskRow({
   origin,
   tabStopId,
   showHost = false,
+  context,
+  footer,
+  onOpen,
   indent = false,
   flat = false,
   sortGroupKey,
@@ -100,6 +111,12 @@ export const TaskRow = memo(function TaskRow({
   origin?: SessionNode
   tabStopId: string | null
   showHost?: boolean
+  /** 标题下方的次级上下文行（如活动视图中的项目与主机名）。 */
+  context?: string
+  /** 渲染在行按钮下方、列表项内部的扩展操作区（如被中断任务的快捷按钮）。 */
+  footer?: ReactNode
+  /** 点击打开任务页后的回调（例如活动视图中清除未读标记）。 */
+  onOpen?: (task: TaskSummary) => void
   indent?: boolean
   /** In Needs you, where a row stands alone, without its steps. */
   flat?: boolean
@@ -203,17 +220,58 @@ export const TaskRow = memo(function TaskRow({
     </span>
   )
 
+  const rowBody = (
+    <RowBody>
+      {mark}
+      <span className="ui-as-side__text" dir="auto">
+        {task.title}
+      </span>
+      {hasBadges && (
+        <PullRequestsBadge
+          prs={prs}
+          sessionIdOf={(pr) => sessionByUrl.get(pr.url) ?? null}
+          hostId={hostId}
+          onOpen={() => setCardOpen(false)}
+          onPopupOpenChange={setBadgeOpen}
+        />
+      )}
+      {progress && (
+        <span
+          aria-label={t('row.stepOf', progress)}
+          className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+        >
+          {t('progress', progress)}
+        </span>
+      )}
+      <RowEnd empty={!hasEndContent}>
+        {showHost && hostName && (
+          <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
+            {hostName}
+          </span>
+        )}
+        {!away && <SessionIndicator status={status} expiring={null} />}
+      </RowEnd>
+    </RowBody>
+  )
+
   const button = (
     <button
       ref={reorderGroup ? drag.ref : undefined}
       type="button"
-      className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
+      className={cn(
+        'ui-as-side__item ui-as-chat-row__link',
+        context && 'kettu-activity-row__link',
+        away && 'text-(--faint)!',
+      )}
       data-sidebar-row=""
       data-task-id={task.id}
       tabIndex={tabStop ? 0 : -1}
       aria-current={current ? 'page' : undefined}
       aria-expanded={hasSteps ? expanded : undefined}
-      onClick={() => openTask(task.id)}
+      onClick={() => {
+        openTask(task.id)
+        onOpen?.(task)
+      }}
       onDoubleClick={rename.start}
       onKeyDown={(event) => {
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
@@ -237,38 +295,25 @@ export const TaskRow = memo(function TaskRow({
       }}
       style={{ paddingLeft: base }}
     >
-      {caret}
-      <RowBody>
-        {mark}
-        <span className="ui-as-side__text" dir="auto">
-          {task.title}
-        </span>
-        {hasBadges && (
-          <PullRequestsBadge
-            prs={prs}
-            sessionIdOf={(pr) => sessionByUrl.get(pr.url) ?? null}
-            hostId={hostId}
-            onOpen={() => setCardOpen(false)}
-            onPopupOpenChange={setBadgeOpen}
-          />
-        )}
-        {progress && (
-          <span
-            aria-label={t('row.stepOf', progress)}
-            className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
-          >
-            {t('progress', progress)}
+      {context ? (
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            {caret}
+            {rowBody}
           </span>
-        )}
-        <RowEnd empty={!hasEndContent}>
-          {showHost && hostName && (
-            <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
-              {hostName}
-            </span>
-          )}
-          {!away && <SessionIndicator status={status} expiring={null} />}
-        </RowEnd>
-      </RowBody>
+          <span
+            className="kettu-activity-row__context truncate pl-6 text-[11.5px] leading-4 text-(--faint)"
+            title={context}
+          >
+            {context}
+          </span>
+        </span>
+      ) : (
+        <>
+          {caret}
+          {rowBody}
+        </>
+      )}
     </button>
   )
 
@@ -403,6 +448,7 @@ export const TaskRow = memo(function TaskRow({
           </>
         )}
       </div>
+      {footer}
       {expanded && (
         <ul className="flex flex-col">
           <AnimatePresence initial={false}>

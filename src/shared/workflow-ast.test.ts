@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addParallelSplit,
   addWorkflowStep,
+  connectWorkflowSteps,
   defaultWorkflowYaml,
   inspectWorkflowYaml,
   moveWorkflowStep,
@@ -248,6 +249,41 @@ describe('workflow-ast lossless editing', () => {
     expect(brokenCheck.view!.problems.some((p) => p.message.includes('non-existent'))).toBe(true)
     // DAG workflow snapshot still builds safely without crashing layout consumers.
     expect(brokenCheck.view!.workflow).not.toBeNull()
+  })
+
+  it('connects steps losslessly across parallel, back-edge, and end transitions', () => {
+    // 1) 前向连线到未直连的后置步骤 -> 在主出口追加形成并行分支 `to: [implement, review]`
+    const parallel = connectWorkflowSteps(defaultWorkflowYaml(), 'plan', 'review')
+    expect(parallel.changed).toBe(true)
+    expect(parallel.kind).toBe('parallel')
+    const pView = inspectWorkflowYaml(parallel.yaml).view!
+    expect(pView.problems).toEqual([])
+    expect(pView.steps.find((s) => s.id === 'plan')!.outcomes[0]!.to).toEqual([
+      'implement',
+      'review',
+    ])
+
+    // 2) 退回连线（连接到前置步骤）-> 保留原主路径，追加退回出口
+    const back = connectWorkflowSteps(parallel.yaml, 'implement', 'plan')
+    expect(back.changed).toBe(true)
+    expect(back.kind).toBe('back')
+    const bView = inspectWorkflowYaml(back.yaml).view!
+    expect(bView.problems).toEqual([])
+    const implOutcomes = bView.steps.find((s) => s.id === 'implement')!.outcomes
+    expect(implOutcomes.some((o) => o.to.includes('review'))).toBe(true)
+    expect(implOutcomes.some((o) => o.to.includes('plan'))).toBe(true)
+
+    // 3) 重复连线返回 noop，且保留注释与 locales
+    const dup = connectWorkflowSteps(back.yaml, 'implement', 'plan')
+    expect(dup.changed).toBe(false)
+    expect(dup.kind).toBe('noop')
+
+    // 4) 连线到终点 end:dropped，保留复杂工作流的注释与多语言
+    const toEnd = connectWorkflowSteps(COMPLEX_PARALLEL_YAML, 'split', 'end:dropped')
+    expect(toEnd.changed).toBe(true)
+    expect(toEnd.kind).toBe('end')
+    expect(toEnd.yaml).toContain('locales:')
+    expect(inspectWorkflowYaml(toEnd.yaml).view!.problems).toEqual([])
   })
 
   it('rejects YAML aliases and malformed syntax safely', () => {

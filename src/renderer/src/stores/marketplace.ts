@@ -1,9 +1,11 @@
 import type { McpCheck, McpDiscovery } from '@shared/mcp-discovery'
 import type { McpTerminalRow } from '@shared/mcp-terminal'
+import type { SkillTerminalRow } from '@shared/skill-terminal'
 import type { McpToolChanges } from '@shared/mcp-insight'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import type { KettuApi } from '@shared/ipc'
 import type { HostEvent } from '@shared/agent-host'
+import type { AgentId } from '@shared/thread'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import {
   MARKET_KEPT_MS,
@@ -115,6 +117,11 @@ export interface MarketplaceStore {
   terminal: McpTerminalRow[] | null
   terminalError: boolean
   loadTerminal(): Promise<void>
+  /** 各 Agent 外部终端 Skills 目录的受管软链同步状态；未读取前为 null。 */
+  skillTerminal: SkillTerminalRow[] | null
+  skillTerminalError: boolean
+  loadSkillTerminal(): Promise<void>
+  setSkillTerminal(agentId: AgentId, on: boolean): Promise<SkillTerminalRow[]>
   loadMcpChecks(): Promise<void>
   loadMcpToolChanges(): Promise<void>
   mcpToolsChanged(serverId: string, changes: McpToolChanges | null): void
@@ -234,6 +241,7 @@ export function createMarketplaceStore(
   let keysRead = 0
   let discoveryRead = 0
   let terminalRead = 0
+  let skillTerminalRead = 0
   let checkRevision = 0
   let connectionsRead = 0
   let ownPluginsRead = 0
@@ -276,6 +284,22 @@ export function createMarketplaceStore(
       } catch {
         if (read === terminalRead) set({ terminalError: true })
       }
+    },
+    skillTerminal: null,
+    skillTerminalError: false,
+    async loadSkillTerminal() {
+      const read = ++skillTerminalRead
+      try {
+        const skillTerminal = await request('market.skillTerminal', undefined)
+        if (read === skillTerminalRead) set({ skillTerminal, skillTerminalError: false })
+      } catch {
+        if (read === skillTerminalRead) set({ skillTerminalError: true })
+      }
+    },
+    async setSkillTerminal(agentId, on) {
+      const rows = await request('market.setSkillTerminal', { agentId, on })
+      set({ skillTerminal: rows, skillTerminalError: false })
+      return rows
     },
     async loadMcpChecks() {
       const revision = ++checkRevision

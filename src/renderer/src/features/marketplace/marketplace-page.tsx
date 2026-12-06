@@ -61,6 +61,7 @@ export default function MarketplacePage({
     void store.loadConnections()
     void store.loadDiscovery()
     void store.loadTerminal()
+    void store.loadSkillTerminal()
     void store.loadMcpChecks()
     void store.loadMcpToolChanges()
     void store.loadCommandsAndRoles()

@@ -13,6 +13,7 @@ import {
   Flowchart01Icon,
   Folder01Icon,
   GithubIcon,
+  PackageIcon,
   PlugSocketIcon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
@@ -32,7 +33,7 @@ import {
   type NativePluginRecord,
 } from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
-import type { CommunityItem } from '@shared/market-community'
+import type { BundlePlan, CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import {
   Dropdown,
@@ -70,6 +71,7 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
+import { LocalBundleInstallDialog } from './bundle-install'
 import { CommunityRow } from './community'
 import { AddSkillDialog } from './dialogs'
 import { useAttentionSummary } from './hooks'
@@ -1045,6 +1047,7 @@ export function Directory({
   const skillsData = useMarketplaceStore((s) => s.skills)
   const [dialog, setDialog] = useState<'mcp' | 'skill' | 'workflow' | 'plugin' | null>(null)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
+  const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [skillPublisher, setSkillPublisher] = useState<string>('all')
   const [pluginRuntime, setPluginRuntime] = useState<PluginRuntimeFilter>('all')
   const [pluginSort, setPluginSort] = useState<PluginSortOrder>('official')
@@ -1130,6 +1133,20 @@ export function Directory({
   const pickLocalSkillFolder = async () => {
     const picked = await scope.api.dialogs.openProject()
     if (picked) setLocalSkillFolder(picked)
+  }
+
+  // 从本机磁盘选择 .mcpb 压缩包：先经主机沙箱解包校验，再弹确认窗由用户填写参数和分配 Agent。
+  const pickLocalMcpbFile = async () => {
+    const picked = await scope.api.dialogs.chooseMcpbFile()
+    if (!picked) return
+    try {
+      const staged = await scope.request('market.bundlePrepareLocal', { path: picked })
+      setLocalBundlePlan(staged)
+    } catch (error) {
+      toast(t('toast.installFailed', { name: picked, error: errorMessage(error) }), undefined, {
+        tone: 'warning',
+      })
+    }
   }
 
   const addPluginFolder = async () => {
@@ -1230,6 +1247,16 @@ export function Directory({
             icon: PlugSocketIcon,
             onSelect: () => setDialog('mcp'),
           },
+          ...(isWeb || scope.hostId !== null
+            ? []
+            : [
+                {
+                  label: t('add.mcpbFile'),
+                  description: t('add.mcpbFileLine'),
+                  icon: PackageIcon,
+                  onSelect: () => void pickLocalMcpbFile(),
+                },
+              ]),
           {
             label: t('add.skillGithub'),
             description: t('add.skillGithubLine'),
@@ -1501,6 +1528,11 @@ export function Directory({
           folder={localSkillFolder}
           onClose={() => setLocalSkillFolder(null)}
           onAdded={() => setMarketplaceTab('installed', 'skills')}
+        />
+        <LocalBundleInstallDialog
+          plan={localBundlePlan}
+          onClose={() => setLocalBundlePlan(null)}
+          onInstalled={() => setMarketplaceTab('installed', 'mcp')}
         />
         <AddWorkflowDialog
           open={dialog === 'workflow'}

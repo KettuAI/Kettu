@@ -71,7 +71,7 @@ export interface ScopeApi {
   remote: KettuApi['remote']
   dialogs: Pick<
     KettuApi['dialogs'],
-    'chooseAgentFolder' | 'chooseTokenFile' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
+    'chooseAgentFolder' | 'chooseMcpbFile' | 'chooseTokenFile' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
   showItem(path: string): Promise<void>
@@ -325,6 +325,10 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
         void other.scope.useMarketplaceStore.getState().loadDiscovery()
       if (other.scope.useMarketplaceStore.getState().terminal)
         void other.scope.useMarketplaceStore.getState().loadTerminal()
+      break
+    case 'market.skillTerminalChanged':
+      if (other.scope.useMarketplaceStore.getState().skillTerminal)
+        void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
       break
     case 'market.mcpCheckChanged':
       other.scope.useMarketplaceStore.setState((state) => ({
@@ -628,6 +632,7 @@ function createScope(hostId: string): OtherScope {
       remote: remoteApi,
       dialogs: {
         chooseAgentFolder: () => askPath('agentFolder', null),
+        chooseMcpbFile: () => Promise.resolve(null),
         chooseTokenFile: () => window.kettu.dialogs.chooseTokenFile(),
         openProject: () => askPath('project', null),
         chooseAgentBinary: (harnessId: HarnessId) =>

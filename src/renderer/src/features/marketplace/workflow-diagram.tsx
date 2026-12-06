@@ -360,7 +360,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { t } = useTranslation('marketplace')
   return (
     <div
-      className="k-flow__step"
+      className="k-flow__step pointer-events-auto"
       data-you={step.by === 'you' ? '' : undefined}
       title={`${name}\n${line}`}
     >

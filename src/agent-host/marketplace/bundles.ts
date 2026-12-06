@@ -5,7 +5,7 @@
 // and a folder no server uses any longer is removed.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   kettuId,
@@ -52,6 +52,24 @@ export interface BundleRecords {
   servers: Record<string, BundleRecord>
 }
 
+const LOCAL_BUNDLE_ID = /^local-mcpb:[a-z0-9][a-z0-9._-]{0,63}$/
+
+function isValidBundleRecord(id: string, listingId: string): boolean {
+  if (LOCAL_BUNDLE_ID.test(id)) return listingId === id
+  return LISTING_ID.test(listingId) && id === kettuId(listingId)
+}
+
+function localBundleServerId(manifestName: string, filePath: string): string {
+  const base = manifestName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+  const suffix = createHash('sha256').update(manifestName || filePath).digest('hex').slice(0, 8)
+  return `local-mcpb:${base || 'bundle'}-${suffix}`
+}
+
 export function parseBundlesFile(data: Record<string, unknown>): BundleRecords | string {
   const { servers } = data
   if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) {
@@ -63,8 +81,7 @@ export function parseBundlesFile(data: Record<string, unknown>): BundleRecords |
     const args = o.args as Record<string, unknown> | undefined
     if (
       typeof o.listingId !== 'string' ||
-      !LISTING_ID.test(o.listingId) ||
-      id !== kettuId(o.listingId) ||
+      !isValidBundleRecord(id, o.listingId) ||
       typeof o.version !== 'string' ||
       !VERSION.test(o.version) ||
       typeof o.dir !== 'string' ||
@@ -200,9 +217,17 @@ export interface BundlesDeps {
 }
 
 interface Staged {
+  serverId: string
+  recordId: string
   dir: string
   final: string
-  listing: MarketListing
+  meta: {
+    title: string
+    publisher: string
+    description: string
+    version: string
+    updated: string | null
+  }
   setup: BundleSetup
   timer: ReturnType<typeof setTimeout>
 }
@@ -272,7 +297,94 @@ export class MarketBundlesService {
     }
     const timer = setTimeout(() => void this.cancel(token), STAGED_MS)
     timer.unref?.()
-    this.staged.set(token, { dir, final, listing, setup, timer })
+    this.staged.set(token, {
+      serverId: kettuId(listing.id),
+      recordId: listing.id,
+      dir,
+      final,
+      meta: {
+        title: listing.name,
+        publisher: listing.handle,
+        description: listing.description,
+        version: listing.version,
+        updated: listing.updatedAt || null,
+      },
+      setup,
+      timer,
+    })
+    return { ...plan, token }
+  }
+
+  /**
+   * 校验并暂存本机磁盘上的 `.mcpb` 压缩包，不启动任何进程；确认后走统一 `commit()` 落盘安装。
+   */
+  async prepareLocal(filePath: string): Promise<BundlePlan> {
+    const resolved = filePath.trim()
+    if (!resolved || !path.isAbsolute(resolved) || !/\.mcpb$/i.test(resolved)) {
+      throw refuse(t('marketBundle.noBundle'))
+    }
+    const info = await stat(resolved).catch(() => null)
+    if (!info || !info.isFile()) {
+      throw refuse(t('marketBundle.noBundle'))
+    }
+    if (info.size > BUNDLE_LIMITS.download) {
+      throw refuse(
+        t('marketBundle.tooBig', { mb: Math.round(BUNDLE_LIMITS.download / (1024 * 1024)) }),
+      )
+    }
+    const data = await readFile(resolved)
+    const { files, manifest } = await unpackBundle(data)
+    const read = readManifest(manifest, this.deps.platform)
+    const serverId = localBundleServerId(read.name, resolved)
+    const folderId = serverId.replace(':', '-')
+    const version = VERSION.test(read.version) && safeFilePath(read.version) ? read.version : '1.0.0'
+    const final = path.join(this.root, folderId, version)
+    const setup = await planBundle(read, {
+      dir: final,
+      platform: this.deps.platform,
+      home: this.deps.home,
+      files: new Set(files.map((file) => file.path)),
+      nodeVersion: this.deps.nodeVersion,
+      find: (command) => this.deps.find(command),
+    })
+    const records = await this.load()
+    const plan: BundlePlan = {
+      token: null,
+      name: read.displayName ?? read.name,
+      version,
+      type: setup.type,
+      runs: setup.runs,
+      inputs: setup.inputs,
+      blocked: setup.blocked,
+      previous: records.servers[serverId]?.args ?? null,
+    }
+    if (setup.blocked) return plan
+    const token = randomUUID()
+    const dir = path.join(this.root, `${PARTIAL}${token}`)
+    try {
+      await writeFiles(dir, files, setup.program)
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true })
+      throw error
+    }
+    const timer = setTimeout(() => void this.cancel(token), STAGED_MS)
+    timer.unref?.()
+    const rawDesc = typeof manifest.description === 'string' ? manifest.description.trim() : ''
+    this.staged.set(token, {
+      serverId,
+      recordId: serverId,
+      dir,
+      final,
+      meta: {
+        title: read.displayName ?? read.name,
+        publisher: path.basename(resolved),
+        description: rawDesc,
+        version,
+        updated: null,
+      },
+      setup,
+      timer,
+    })
     return { ...plan, token }
   }
 
@@ -280,7 +392,7 @@ export class MarketBundlesService {
   async commit(token: string, values: Readonly<Record<string, string>>): Promise<CatalogServer> {
     const staged = this.staged.get(token)
     if (!staged) throw refuse(t('marketBundle.expired'))
-    const { setup, listing, final } = staged
+    const { setup, serverId, recordId, meta, final } = staged
     const args = fillArgs(setup, values)
     this.staged.delete(token)
     clearTimeout(staged.timer)
@@ -299,22 +411,22 @@ export class MarketBundlesService {
         .map((input) => [input.key, values[input.key]!.trim()]),
     )
     const records = await this.load()
-    records.servers[kettuId(listing.id)] = {
-      listingId: listing.id,
-      version: listing.version,
+    records.servers[serverId] = {
+      listingId: recordId,
+      version: meta.version,
       dir: final,
       args: kept,
     }
     this.deps.file.save(records)
     void this.sweep()
     return {
-      id: kettuId(listing.id),
-      title: listing.name,
-      publisher: listing.handle,
+      id: serverId,
+      title: meta.title,
+      publisher: meta.publisher,
       official: false,
-      description: listing.description,
-      version: listing.version,
-      updated: listing.updatedAt || null,
+      description: meta.description,
+      version: meta.version,
+      updated: meta.updated,
       repository: null,
       website: null,
       brand: null,

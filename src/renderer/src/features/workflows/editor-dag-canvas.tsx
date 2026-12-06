@@ -1,7 +1,15 @@
 // Interactive true DAG canvas for WorkflowEditorPage using @xyflow/react + layoutFlow.
 // Renders parallel splits side-by-side, join dots, multi-outcome branches, and amber send-back lanes.
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -13,6 +21,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Connection,
   type Edge,
   type EdgeProps,
   type Node,
@@ -117,6 +126,7 @@ export interface EditorDagCanvasProps {
   onRemoveStep: (stepId: string) => void
   onAddStep: (by: 'agent' | 'you') => void
   onAddParallelSplit: () => void
+  onConnectSteps?: (sourceStepId: string, targetNodeId: string) => void
 }
 
 export const EditorDagCanvas = memo(function EditorDagCanvas(props: EditorDagCanvasProps) {
@@ -138,6 +148,7 @@ function CanvasInner({
   onRemoveStep,
   onAddStep,
   onAddParallelSplit,
+  onConnectSteps,
 }: EditorDagCanvasProps) {
   const { t } = useTranslation('tasks')
   const flow = useReactFlow()
@@ -271,6 +282,21 @@ function CanvasInner({
     void flow.setViewport(placement(layout, size))
   }, [flow, layout, layoutKey, size])
 
+  const handleNodeClick = useCallback(
+    (_event: MouseEvent, node: Node) => {
+      if (node.type === 'editorStep') onSelectStep(node.id)
+    },
+    [onSelectStep],
+  )
+
+  const handleConnect = useCallback(
+    (connection: Connection) => {
+      if (!onConnectSteps || !connection.source || !connection.target) return
+      onConnectSteps(connection.source, connection.target)
+    },
+    [onConnectSteps],
+  )
+
   return (
     <div ref={box} className="relative min-h-0 flex-1 overflow-hidden bg-(--thread-card)">
       {syntaxError && (
@@ -290,10 +316,12 @@ function CanvasInner({
           minZoom={0.35}
           maxZoom={1.6}
           nodesDraggable={false}
-          nodesConnectable={false}
+          nodesConnectable={!syntaxError && Boolean(onConnectSteps)}
           edgesFocusable={false}
           elementsSelectable={false}
           zoomOnDoubleClick={false}
+          onNodeClick={handleNodeClick}
+          onConnect={handleConnect}
           proOptions={{ hideAttribution: true }}
         >
           <Background
@@ -400,7 +428,10 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onSelect(step.id)}
+      onClick={(e) => {
+        e.stopPropagation()
+        onSelect(step.id)
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
@@ -409,16 +440,26 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
       }}
       style={{ width: METRICS.nodeW, minHeight: METRICS.nodeH }}
       className={cn(
-        'nodrag nopan flex cursor-pointer flex-col justify-between gap-1.5 rounded-xl bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) transition-shadow hover:shadow-(--thread-float-shadow)',
+        // 显式开启 pointer-events-auto，确保画布中节点、连线手柄与操作按钮在所有状态下均可交互。
+        'group/node nodrag nopan pointer-events-auto relative flex cursor-pointer flex-col justify-between gap-1.5 rounded-xl bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) transition-shadow hover:shadow-(--thread-float-shadow)',
         selected && 'ring-[1.5px] ring-(--control-on) shadow-[0_0_0_3.5px_var(--control-on-tint)]',
       )}
     >
-      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
+      <Handle
+        type="target"
+        position={Position.Top}
+        className={cn(
+          'size-2.5! rounded-full! border-2! border-surface! bg-(--control-on)! transition-opacity',
+          selected ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover/node:opacity-85',
+        )}
+      />
       <Handle
         type="source"
         position={Position.Bottom}
-        isConnectable={false}
-        className="invisible!"
+        className={cn(
+          'size-2.5! rounded-full! border-2! border-surface! bg-(--control-on)! transition-opacity',
+          selected ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover/node:opacity-85',
+        )}
       />
 
       <div className="flex items-center gap-1.5">
@@ -522,8 +563,12 @@ const EditorEndNode = memo(function EditorEndNode({ data }: NodeProps) {
   const { end } = data as EndNodeData
   const { t } = useTranslation('tasks')
   return (
-    <div className="relative flex size-full items-center justify-center rounded-full bg-surface shadow-(--thread-card-shadow)">
-      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
+    <div className="group/end pointer-events-auto relative flex size-full items-center justify-center rounded-full bg-surface shadow-(--thread-card-shadow)">
+      <Handle
+        type="target"
+        position={Position.Top}
+        className="size-2.5! rounded-full! border-2! border-surface! bg-(--control-on)! opacity-0 transition-opacity group-hover/end:opacity-85"
+      />
       {end === 'done' ? (
         <Glyph icon={Tick02Icon} size={13} className="text-success" />
       ) : (

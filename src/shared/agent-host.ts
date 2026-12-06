@@ -8,6 +8,7 @@ import type {
   McpTerminalRow,
   McpTerminalTarget,
 } from './mcp-terminal'
+import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
@@ -1818,6 +1819,10 @@ export interface HostContract {
   'market.checkSkillUpdates': { params: { ids?: string[] }; result: SkillUpdatesResult }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
   'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
+  // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
+  'market.skillTerminal': { params: void; result: SkillTerminalRow[] }
+  // 开启或关闭指定 Agent 的终端 Skills 目录受管软链同步（关闭即精准移除受管软链）。
+  'market.setSkillTerminal': { params: { agentId: AgentId; on: boolean }; result: SkillTerminalRow[] }
   // 扫描并返回当前主机已安装的自定义 Commands 与 Roles（含来源与文件路径）。
   'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the
@@ -1878,6 +1883,8 @@ export interface HostContract {
   // what it runs and asks for, running nothing; commit moves it into place with the values its
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
+  // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
+  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer
@@ -3670,6 +3677,8 @@ export const HOST_METHODS = [
   'market.importExternalSkill',
   'market.checkSkillUpdates',
   'market.builtinSkills',
+  'market.skillTerminal',
+  'market.setSkillTerminal',
   'market.commandsAndRoles',
   'market.answerPublish',
   'settings.answerChange',
@@ -3683,6 +3692,7 @@ export const HOST_METHODS = [
   'market.addCommunityWorkflow',
   'market.reportCommunity',
   'market.bundlePrepare',
+  'market.bundlePrepareLocal',
   'market.bundleCommit',
   'market.bundleCancel',
   'market.account',
@@ -4140,6 +4150,7 @@ export type HostEvent =
   | { type: 'star.changed'; state: GitHubStarState }
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
   | { type: 'market.discoveryChanged' }
+  | { type: 'market.skillTerminalChanged' }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again

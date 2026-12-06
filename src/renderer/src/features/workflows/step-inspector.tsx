@@ -41,6 +41,8 @@ export interface StepInspectorProps {
   localHostLabel: string
   disabled?: boolean
   onPatchStep: (patch: Partial<WorkflowAstStep>) => void
+  /** 窄屏覆盖层模式下的关闭回调，存在时在右上角显示返回/关闭按钮。 */
+  onClose?: () => void
 }
 
 export function StepInspector({
@@ -52,6 +54,7 @@ export function StepInspector({
   localHostLabel,
   disabled = false,
   onPatchStep,
+  onClose,
 }: StepInspectorProps) {
   const { t } = useTranslation('tasks')
   const [mcpInput, setMcpInput] = useState('')
@@ -140,9 +143,22 @@ export function StepInspector({
         <NoDrag className="min-w-0 truncate text-ui font-semibold text-primary">
           {t('editor.propsTitle', { step: step.name || step.id })}
         </NoDrag>
-        <span className="shrink-0 rounded-full bg-subtle px-2 py-0.5 text-small text-secondary">
-          {step.by === 'you' ? 'by: you' : 'agent'}
-        </span>
+        <NoDrag className="flex shrink-0 items-center gap-1.5">
+          <span className="rounded-full bg-subtle px-2 py-0.5 text-small text-secondary">
+            {step.by === 'you' ? 'by: you' : 'agent'}
+          </span>
+          {onClose && (
+            <Button
+              size="icon-xs"
+              variant="quiet"
+              aria-label={t('editor.closeInspector')}
+              title={t('editor.closeInspector')}
+              onClick={onClose}
+            >
+              <Glyph icon={Cancel01Icon} size={14} />
+            </Button>
+          )}
+        </NoDrag>
       </header>
 
       <fieldset

@@ -354,6 +354,7 @@ export interface IpcInvokeContract {
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
+  'dialog:choose-mcpb-file': { args: []; result: string | null }
   // A small UTF-8 credential file (e.g. antigravity-oauth-token); null when cancelled.
   'dialog:choose-token-file': { args: []; result: PickedTextFile | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
@@ -1305,6 +1306,7 @@ export interface KettuApi {
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
+    chooseMcpbFile(): Promise<string | null>
     /** Picks a small UTF-8 credential file (e.g. `antigravity-oauth-token`) and reads its text. */
     chooseTokenFile(): Promise<PickedTextFile | null>
     chooseShell(): Promise<string | null>

@@ -1358,6 +1358,119 @@ export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): stri
   return doc.toString(STRINGIFY_OPTS)
 }
 
+/** 生成与现有出口不重名的分支名称。 */
+function uniqueOutcomeName(existing: readonly string[], base: string): string {
+  const taken = new Set(existing.map((n) => n.trim().toLowerCase()))
+  if (!taken.has(base.toLowerCase())) return base
+  let n = 2
+  while (taken.has(`${base} ${n}`.toLowerCase())) n++
+  return `${base} ${n}`
+}
+
+/**
+ * 无损建立或追加两个画布节点之间的 DAG 连线：
+ * - 连接到终点 `end:done` / `end:dropped`：若已有同终点出口则保持不变，否则新增或切换终点出口；
+ * - 连接到后置步骤（前向）：复用源步骤的主前向出口，将目标追加进 `to`（支持自动形成并行分叉 `to: [a, b]`）；
+ * - 连接到自身或前置步骤（退回）：新增一条退回分支（保留原主前向路径不被覆盖）。
+ */
+export function connectWorkflowSteps(
+  raw: string,
+  sourceStepId: string,
+  targetNodeId: string,
+): { yaml: string; changed: boolean; kind: 'forward' | 'parallel' | 'back' | 'end' | 'noop' } {
+  const { doc } = parseDoc(raw)
+  if (!doc || !isMap(doc.contents)) return { yaml: raw, changed: false, kind: 'noop' }
+  const root = doc.contents
+  const found = stepMapById(root, sourceStepId)
+  if (!found) return { yaml: raw, changed: false, kind: 'noop' }
+
+  const ids = existingStepIds(root)
+  const sourceIdx = found.index
+  let outcomesPair = pairOf(found.map, 'outcomes')
+  if (!outcomesPair || !isSeq(outcomesPair.value)) {
+    const seq = new YAMLSeq()
+    found.map.set('outcomes', seq)
+    outcomesPair = pairOf(found.map, 'outcomes')!
+  }
+  const outcomesSeq = outcomesPair.value as YAMLSeq
+  const outcomeMaps = outcomesSeq.items.filter((item): item is YAMLMap => isMap(item))
+  const existingNames = outcomeMaps.map((m) => {
+    const p = pairOf(m, 'name')
+    return p && isScalar(p.value) ? String(p.value.value) : ''
+  })
+
+  // 1) 连到终点节点（end:done / end:dropped）
+  if (targetNodeId === 'end:done' || targetNodeId === 'end:dropped') {
+    const endKind: TaskEnd = targetNodeId === 'end:done' ? 'done' : 'dropped'
+    const already = outcomeMaps.some((m) => readOutcomeTargets(m).end === endKind)
+    if (already) return { yaml: raw, changed: false, kind: 'noop' }
+    if (outcomeMaps.length === 0) {
+      const m = new YAMLMap()
+      m.set('name', endKind === 'done' ? 'Done' : 'Dropped')
+      m.set('end', endKind)
+      outcomesSeq.items.push(m)
+    } else {
+      const m = new YAMLMap()
+      m.set('name', uniqueOutcomeName(existingNames, endKind === 'done' ? 'Done' : 'Dropped'))
+      m.set('end', endKind)
+      outcomesSeq.items.push(m)
+    }
+    return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'end' }
+  }
+
+  const targetIdx = ids.indexOf(targetNodeId)
+  if (targetIdx < 0) return { yaml: raw, changed: false, kind: 'noop' }
+
+  const isBack = targetIdx <= sourceIdx
+
+  // 2) 退回连线（指向自身或前置步骤）：保留原主路径，追加一条退回出口
+  if (isBack) {
+    const already = outcomeMaps.some((m) => readOutcomeTargets(m).to.includes(targetNodeId))
+    if (already) return { yaml: raw, changed: false, kind: 'noop' }
+    const m = new YAMLMap()
+    m.set('name', uniqueOutcomeName(existingNames, 'Needs revision'))
+    m.set('to', targetNodeId)
+    outcomesSeq.items.push(m)
+    return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'back' }
+  }
+
+  // 3) 前向连线：若任意前向出口已包含该目标则无需改动
+  const alreadyForward = outcomeMaps.some((m) => readOutcomeTargets(m).to.includes(targetNodeId))
+  if (alreadyForward) return { yaml: raw, changed: false, kind: 'noop' }
+
+  // 寻找第一个前向出口（优先非退回出口）
+  const primary =
+    outcomeMaps.find((m) => {
+      const { to, end } = readOutcomeTargets(m)
+      return end !== null || to.every((t) => ids.indexOf(t) > sourceIdx)
+    }) ?? outcomeMaps[0]
+
+  if (!primary) {
+    const m = new YAMLMap()
+    m.set('name', 'Done')
+    m.set('to', targetNodeId)
+    outcomesSeq.items.push(m)
+    return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'forward' }
+  }
+
+  const current = readOutcomeTargets(primary)
+  const forwardTargets = current.to.filter((t) => ids.indexOf(t) > sourceIdx)
+  if (current.end !== null || forwardTargets.length === 0) {
+    // 原本指向 end 或空：转为指向该后置步骤
+    deleteKey(primary, 'end')
+    deleteKey(primary, 'limit')
+    setStringList(primary, 'to', [targetNodeId], { singleAsScalar: true, flow: true })
+    return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'forward' }
+  }
+
+  // 原本已有前向目标：追加形成并行分叉 `to: [a, b]`
+  const nextTo = [...forwardTargets, targetNodeId]
+  deleteKey(primary, 'end')
+  deleteKey(primary, 'limit')
+  setStringList(primary, 'to', nextTo, { singleAsScalar: true, flow: true })
+  return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'parallel' }
+}
+
 /** Helper to check if an outcome in a draft points back (to self or an earlier step). */
 export function isDraftBackOutcome(
   workflow: Workflow | null,

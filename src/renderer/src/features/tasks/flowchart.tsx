@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -372,6 +381,13 @@ function Canvas({
     }
   })
 
+  const handleNodeClick = useCallback(
+    (_event: MouseEvent, node: Node) => {
+      if (node.type === 'step') onSelectStep?.(node.id)
+    },
+    [onSelectStep],
+  )
+
   return (
     <div
       ref={box}
@@ -396,6 +412,7 @@ function Canvas({
           zoomOnScroll={false}
           zoomOnDoubleClick={false}
           panOnScroll
+          onNodeClick={onSelectStep ? handleNodeClick : undefined}
           proOptions={{ hideAttribution: true }}
           className="[&_.react-flow__pane]:cursor-grab"
         >
@@ -658,7 +675,8 @@ function StepCard({
     .join('\n')
   const notReached = facts.state === 'not_reached' && !round
   const className = cn(
-    'relative flex size-full flex-col justify-center gap-1 rounded-[12px] bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) outline-none transition-shadow',
+    // 显式开启 pointer-events-auto，避免 @xyflow/react 在不可拖拽/不可框选时于外层 NodeWrapper 注入 pointer-events: none 阻断点击与悬停（#4224）。
+    'pointer-events-auto relative flex size-full flex-col justify-center gap-1 rounded-[12px] bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) outline-none transition-shadow',
     (onSelect || action) &&
       'cursor-pointer hover:shadow-(--shell-card-shadow-hover) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
     facts.state === 'running' &&
@@ -712,8 +730,12 @@ function StepCard({
       <button
         type="button"
         title={title}
-        onClick={() => onSelect(facts.id)}
-        onDoubleClick={() => {
+        onClick={(event) => {
+          event.stopPropagation()
+          onSelect(facts.id)
+        }}
+        onDoubleClick={(event) => {
+          event.stopPropagation()
           if (canOpenSession && sessionId) {
             openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
           }
