@@ -209,32 +209,51 @@
   align-items: center;
   justify-content: flex-end;
 }
+/* macOS 侧边栏较窄时同步收紧顶栏左右控件间距与按钮盒宽，保证五个按钮恒驻同一行永不折行。 */
 :root[data-client='desktop'][data-platform='darwin']
   .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side {
-  container: kettu-side / inline-size;
+  > .ui-as-corner[data-side-fit] {
+  --corner-gap: 8px;
 }
-/* On macOS desktop, when the sidebar is resized narrower than the corner controls plus the head
-   actions, drop the actions onto a clean row below the corner controls so they never collide. */
-@container kettu-side (max-width: 235px) {
-  :root[data-client='desktop'][data-platform='darwin']
-    .kettu-frame.ui-as-app:not(.kettu-band)
-    > .ui-as-side
-    > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-    height: auto;
-    padding-top: 45px;
-    justify-content: flex-start;
-  }
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit]
+  .ui-as-corner__tools
+  > [data-sidebar-toggle] {
+  width: 26px;
 }
-@container kettu-side (max-width: 269px) {
-  :root[data-debug][data-client='desktop'][data-platform='darwin']
-    .kettu-frame.ui-as-app:not(.kettu-band)
-    > .ui-as-side
-    > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-    height: auto;
-    padding-top: 45px;
-    justify-content: flex-start;
-  }
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit]
+  .ui-as-corner__tools
+  > [data-history] {
+  width: 22px;
+}
+/* 仅在 Debug 额外图标或极低缩放导致物理超限时保护性隐藏前进钮，防止与右侧按钮重叠。 */
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit='overflow']
+  .ui-as-corner__tools
+  > [data-history='forward'] {
+  display: none;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit] {
+  padding-right: 6px;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit]
+  .kettu-side-head-actions {
+  gap: 0;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit]
+  .kettu-side-head-actions
+  .ui-as-icon-btn {
+  width: 26px;
 }
 .kettu-side-head-actions {
   display: inline-flex;
@@ -287,7 +306,7 @@
    dragged sidebar never squeezes the main thread column below a comfortable reading width. */
 @container ui-as (min-width: 760px) {
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) {
-    --side-col: min(var(--side-w, 272px), max(200px, calc(100cqi - 440px)));
+    --side-col: min(var(--side-w, 272px), max(220px, calc(100cqi - 440px)));
   }
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
     width: var(--side-col);
@@ -429,13 +448,20 @@
   position: absolute;
   gap: var(--corner-gap);
 }
-.ui-as-corner__tools > [data-sidebar-toggle] {
-  margin-right: 6px;
+.kettu-frame .ui-as-corner__tools {
+  gap: 0;
 }
-/* Debug mode's mark keeps the fox orange that marks what waits on the user, hovered too. */
+.ui-as-corner__tools > [data-sidebar-toggle] {
+  margin-right: 2px;
+}
+.ui-as-corner__tools > [data-history] {
+  width: 24px;
+}
+/* 调试模式标记保留待用户处理状态的狐狸橙，悬停时维持同色。 */
 .ui-as-corner__tools > [data-debug-marker],
 .ui-as-corner__tools > [data-debug-marker]:hover {
-  margin-left: 6px;
+  width: 24px;
+  margin-left: 2px;
   color: var(--attention);
 }
 .ui-as-corner[data-lights='window'] .ui-as-lights {

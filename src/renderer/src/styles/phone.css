@@ -19,6 +19,13 @@
   :root .ui-as-corner [data-history='forward'] {
     display: none;
   }
+  /* 手机端保持 28px 触控热区与 6px 间距，匹配上方 --corner-controls 预留宽度。 */
+  :root .ui-as-corner__tools > [data-sidebar-toggle] {
+    margin-right: 6px;
+  }
+  :root .ui-as-corner__tools > [data-history='back'] {
+    width: 28px;
+  }
   /* The main area fills the screen inside its safe areas, without the desk's frame. */
   :root .kettu-frame.ui-as-app > .ui-as-main {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
