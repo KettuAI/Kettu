@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
+import { onHost } from '@renderer/lib/host-paths'
 import { countBotHistoricalSessions } from './bots'
 import {
   activeActivityTree,
@@ -12,6 +13,7 @@ import {
   childSummaries,
   groupSessionTree,
   hasNoProjectSessions,
+  hostGroup,
   localHarnessCounts,
   needsYouSummaries,
   needsYouTree,
@@ -245,6 +247,74 @@ describe('sessions store indexing and deduplication', () => {
         projects,
       ),
     ).toEqual({ kind: 'group', key: '/proj/a' })
+  })
+
+  it('单选主机时忽略历史主机头折叠状态，多机视图下仍尊重主机头折叠与焦点', () => {
+    const remoteHostId = '0123456789abcdef0123456789abcdef'
+    const remotePath = onHost(remoteHostId, '/remote/p')
+    const localSession = makeSummary('s-local', { projectPath: '/proj/a', updatedAt: 20 })
+    const remoteSession = makeSummary('s-remote', {
+      projectPath: remotePath,
+      updatedAt: 10,
+    })
+    const byId = { 's-local': localSession, 's-remote': remoteSession }
+    const projects = [
+      { path: '/proj/a', name: 'A', addedAt: 1, missing: false, lastOpenedAt: 20 },
+      { path: remotePath, name: 'R', addedAt: 1, missing: false, lastOpenedAt: 10 },
+    ]
+    const collapsed: Record<string, true> = { [hostGroup(null)]: true }
+
+    // 单选本机（hosts.length === 1）不再渲染主机分组头，应直接展开并命中会话。
+    expect(
+      visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 's-local' },
+          collapsedProjects: collapsed,
+          expandedParents: {},
+          hosts: [null],
+        },
+        byId,
+        projects,
+      ),
+    ).toEqual(['s-local'])
+    expect(
+      sidebarTabStop(
+        {
+          main: { kind: 'session', sessionId: 's-local' },
+          collapsedProjects: collapsed,
+          expandedParents: {},
+          hosts: [null],
+        },
+        byId,
+        projects,
+      ),
+    ).toEqual({ kind: 'session', id: 's-local' })
+
+    // 多机视图（hosts.length > 1）仍渲染可折叠主机头，折叠本机时焦点应落在主机头上。
+    expect(
+      visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 's-local' },
+          collapsedProjects: collapsed,
+          expandedParents: {},
+          hosts: [null, remoteHostId],
+        },
+        byId,
+        projects,
+      ),
+    ).toEqual(['s-remote'])
+    expect(
+      sidebarTabStop(
+        {
+          main: { kind: 'session', sessionId: 's-local' },
+          collapsedProjects: collapsed,
+          expandedParents: {},
+          hosts: [null, remoteHostId],
+        },
+        byId,
+        projects,
+      ),
+    ).toEqual({ kind: 'group', key: hostGroup(null) })
   })
 
   it('treats waiting_background sessions as not actively running in sidebar trees while preserving process running counts', () => {

@@ -976,6 +976,15 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-projects-label.ui-as-side__label {
   justify-content: space-between;
+  gap: 8px;
+}
+/* 单选非在线远端主机时，Projects 标题右侧展示轻量连接态（不显示添加项目按钮）。 */
+.kettu-projects-state {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 1;
+  font-weight: 400;
 }
 .kettu-host-head {
   margin: 16px 0 4px;
@@ -1482,8 +1491,51 @@ li[data-row-exit='dust'] > * {
     opacity: 0.35;
   }
 }
+/* 侧边栏左下角账号次行：操作系统图标（含光学尺寸微调）与主机状态小圆点。 */
+.kettu-user-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: currentColor;
+  opacity: 0.88;
+}
+.kettu-user-meta-icon[data-logo='apple'] {
+  transform: translateY(-0.5px);
+}
+.kettu-user-meta-icon svg {
+  width: 12px;
+  height: 12px;
+}
+.kettu-user-meta-icon[data-logo='windows'] svg {
+  width: 10.5px;
+  height: 10.5px;
+}
+.kettu-user-meta-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 1px;
+  border-radius: 50%;
+}
+.kettu-user-meta-dot[data-state='online'] {
+  background: var(--success);
+}
+.kettu-user-meta-dot[data-state='offline'] {
+  background: var(--text-disabled);
+}
+.kettu-user-meta-dot[data-state='connecting'] {
+  background: var(--limit-warn);
+  animation: kettu-host-dot 1.2s ease-in-out infinite;
+}
+.kettu-user-meta-dot[data-state='stopped'] {
+  background: var(--danger);
+}
 @media (prefers-reduced-motion: reduce) {
-  .kettu-host-mark__dot[data-state='connecting'] {
+  .kettu-host-mark__dot[data-state='connecting'],
+  .kettu-user-meta-dot[data-state='connecting'] {
     animation: none;
   }
 }
