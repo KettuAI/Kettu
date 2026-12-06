@@ -1947,7 +1947,7 @@ li[data-row-exit='dust'] > * {
   padding: 0 8px;
 }
 .kp-head--tabs {
-  gap: 6px;
+  gap: 4px;
   padding: 0 10px;
 }
 .kp-head--tabs.kp-head--cornered {
@@ -2044,19 +2044,19 @@ li[data-row-exit='dust'] > * {
   background: var(--bg-selected);
 }
 .kp-head--tabs .kp-head__main {
-  gap: 6px;
+  gap: 4px;
   height: 100%;
 }
 .kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool {
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   color: var(--pane-tab-icon);
 }
 .kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool > svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 .kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover {
   background: var(--pane-tab-tool-hover);
@@ -2064,10 +2064,10 @@ li[data-row-exit='dust'] > * {
 }
 .kp-head--tabs .kp-head__tools > .kp-tabcount {
   width: auto;
-  height: 28px;
-  padding: 0 8px 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
   color: var(--pane-tab-ink);
   background: var(--pane-tab-hover);
 }
@@ -2318,7 +2318,7 @@ li[data-row-exit='dust'] > * {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
   height: 100%;
   margin: 0 -4px;
@@ -2338,10 +2338,10 @@ li[data-row-exit='dust'] > * {
   flex: 0 1 auto;
   align-items: center;
   min-width: 0;
-  max-width: 200px;
-  height: 32px;
-  border-radius: 9px;
-  font-size: 14px;
+  max-width: 180px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 13px;
   font-weight: 400;
   color: var(--pane-tab-ink);
   white-space: nowrap;
@@ -2354,10 +2354,10 @@ li[data-row-exit='dust'] > * {
 }
 /* Long names yield first via --stab-cap; the selected tab keeps its name. */
 .kp-stab:not([data-selected]) {
-  max-width: min(200px, var(--stab-cap, 200px));
+  max-width: min(180px, var(--stab-cap, 180px));
 }
 .kp-stabs[data-measuring] .kp-stab {
-  max-width: 200px;
+  max-width: 180px;
 }
 .kp-stab:not([data-selected]):not([data-dragging]):not([data-editing]):hover {
   background: var(--pane-tab-hover);
@@ -2387,10 +2387,10 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0 13px 0 11px;
+  padding: 0 10px 0 9px;
   border-radius: inherit;
   text-align: left;
   outline: none;
@@ -2398,7 +2398,7 @@ li[data-row-exit='dust'] > * {
 /* Reserve the full right-side close slot on all closable and editing tabs so short names never
    collide with the close button and switching tabs never shifts text horizontally. */
 .kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
-  padding: 0 28px 0 11px;
+  padding: 0 24px 0 9px;
 }
 .kp-stab__btn:focus-visible,
 .kp-stab__x:focus-visible {
@@ -2406,23 +2406,23 @@ li[data-row-exit='dust'] > * {
   outline-offset: -2px;
 }
 /* The kind's icon stays visible and stable on hover and focus; the close button lives on the right.
-   Icons are drawn at any size and set to the row's 16 px here. */
+   Icons are drawn at any size and set to the row's 14 px here. */
 .kp-stab__icon {
   position: relative;
   display: grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   color: var(--pane-tab-icon);
 }
 .kp-stab__icon > :is(svg, img) {
-  width: 16px;
-  height: 16px;
-}
-.kp-stab__icon > [data-turn-dots] {
   width: 14px;
   height: 14px;
+}
+.kp-stab__icon > [data-turn-dots] {
+  width: 12px;
+  height: 12px;
   color: inherit;
 }
 .kp-stab:is([data-selected], :hover) .kp-stab__icon {
@@ -2444,7 +2444,7 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stab__code {
   flex: none;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -2461,14 +2461,14 @@ li[data-row-exit='dust'] > * {
 .kp-stab__dot,
 .kp-stab__badge {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
 }
 .kp-stab__badge {
   position: absolute;
-  top: 0;
-  right: -1px;
+  top: -1px;
+  right: -2px;
   display: none;
   box-shadow: 0 0 0 1.5px var(--bg-app);
 }
@@ -2495,7 +2495,7 @@ li[data-row-exit='dust'] > * {
   inset: 0;
   display: flex;
   align-items: center;
-  padding: 0 10px 0 37px;
+  padding: 0 8px 0 31px;
 }
 .kp-stab__rename input {
   flex: 1;
@@ -2513,13 +2513,13 @@ li[data-row-exit='dust'] > * {
 .kp-stab__x {
   position: absolute;
   top: 50%;
-  right: 5px;
+  right: 4px;
   z-index: 2;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
   color: var(--text-tertiary);
   opacity: 0;
   visibility: hidden;
@@ -2532,6 +2532,10 @@ li[data-row-exit='dust'] > * {
     visibility 0s linear var(--stab-out),
     background-color 120ms ease,
     color 120ms ease;
+}
+.kp-stab__x > svg {
+  width: 11px;
+  height: 11px;
 }
 .kp-stab[data-selected]:not([data-editing], [data-dragging]):not(:has(.kp-stab__dot)) .kp-stab__x {
   opacity: 0.54;
@@ -2579,12 +2583,12 @@ li[data-row-exit='dust'] > * {
    hover, so a click anywhere on them still chooses them. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) {
   flex: none;
-  min-width: 32px;
-  max-width: 32px;
+  min-width: 28px;
+  max-width: 28px;
 }
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__btn {
   justify-content: center;
-  padding: 0 7px;
+  padding: 0 6px;
 }
 .kp-stabs[data-tight]:not([data-measuring])
   .kp-stab:not([data-selected])
@@ -2597,7 +2601,7 @@ li[data-row-exit='dust'] > * {
 /* The selected tab keeps its name, cut short only when even the icons leave it too little room. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
   flex: 0 1 auto;
-  min-width: 96px;
+  min-width: 88px;
 }
 
 /* Who uses the tab: its icon and close take the color, a tab in the background a tint with its
