@@ -2,7 +2,7 @@
 // tarball becomes its skills: each SKILL.md under the folders it lists, named by its frontmatter,
 // with its license and the tools it lets the agent use without asking.
 
-import { SKILL_NAME, type SkillTrust } from '@shared/marketplace'
+import { SKILL_NAME, type SkillCategory, type SkillTrust } from '@shared/marketplace'
 import { frontmatter, frontmatterLists } from './frontmatter'
 import { LocalizedError, logText } from '../localized-error'
 import { folderFiles, type FolderLimits, type TarFile, type Tarball } from './tarball'
@@ -14,6 +14,8 @@ export interface SkillRepositorySpec {
   /** As GitHub shows the account's name. */
   publisher: string
   trust: SkillTrust
+  /** 该仓库下技能的默认场景分类。 */
+  category?: SkillCategory
   /**
    * The folders whose SKILL.md files are skills, at any depth under them: `*` stands for any part
    * of one folder's name, and '' is the repository's root. Folders under them that start with a
@@ -27,39 +29,93 @@ export interface SkillRepositorySpec {
 }
 
 /**
- * Picked on 2026-11-15 for coding agents: permissive licenses, maintained in the last month; GitHub's
- * verified domains give the trust. Each one's default branch is `main`.
+ * 2026-12 Marketplace v2 统一技能目录源：
+ * 8 大官方品牌（Anthropic / OpenAI / Vercel Labs / Cloudflare / Supabase / Prisma / Expo，加云端 @kettu-labs）
+ * 统一标记为 `trust: 'official'`，去除物种分裂，同时赋予默认场景分类以便前端按场景浏览。
  */
 export const SKILL_REPOSITORIES: readonly SkillRepositorySpec[] = [
-  repo('anthropics/skills', 'Anthropic', 'official', ['skills']),
-  repo('obra/superpowers', 'Jesse Vincent', 'community', ['skills']),
-  repo('mattpocock/skills', 'Matt Pocock', 'community', ['skills'], {
+  repo('anthropics/skills', 'Anthropic', 'official', 'documents', ['skills']),
+  repo('obra/superpowers', 'Jesse Vincent', 'community', 'development', ['skills']),
+  repo('mattpocock/skills', 'Matt Pocock', 'community', 'development', ['skills'], {
     skip: ['skills/in-progress'],
   }),
-  repo('addyosmani/agent-skills', 'Addy Osmani', 'community', ['skills']),
-  repo('trailofbits/skills', 'Trail of Bits', 'verified', ['plugins/*/skills']),
+  repo('addyosmani/agent-skills', 'Addy Osmani', 'community', 'frontend', ['skills']),
+  repo('trailofbits/skills', 'Trail of Bits', 'verified', 'security', ['plugins/*/skills']),
   // Its Figma skills are under Figma's own terms, and `.system` holds Codex's built-in ones.
-  repo('openai/skills', 'OpenAI', 'verified', ['skills/.curated'], {
+  repo('openai/skills', 'OpenAI', 'official', 'development', ['skills/.curated'], {
     skip: ['skills/.curated/figma*'],
   }),
   // Its README and frontmatter say MIT; it has no license file.
-  repo('vercel-labs/agent-skills', 'Vercel Labs', 'verified', ['skills'], { license: 'MIT' }),
-  repo('emilkowalski/skills', 'Emil Kowalski', 'community', ['skills']),
-  repo('cloudflare/skills', 'Cloudflare', 'community', ['skills']),
-  repo('supabase/agent-skills', 'Supabase', 'verified', ['skills']),
-  repo('prisma/skills', 'Prisma', 'verified', ['']),
-  repo('expo/skills', 'Expo', 'verified', ['plugins/*/skills']),
+  repo('vercel-labs/agent-skills', 'Vercel Labs', 'official', 'frontend', ['skills'], {
+    license: 'MIT',
+  }),
+  repo('emilkowalski/skills', 'Emil Kowalski', 'community', 'design', ['skills']),
+  repo('cloudflare/skills', 'Cloudflare', 'official', 'cloud', ['skills']),
+  repo('supabase/agent-skills', 'Supabase', 'official', 'backend', ['skills']),
+  repo('prisma/skills', 'Prisma', 'official', 'backend', ['']),
+  repo('expo/skills', 'Expo', 'official', 'frontend', ['plugins/*/skills']),
 ]
 
 function repo(
   id: string,
   publisher: string,
   trust: SkillTrust,
+  category: SkillCategory,
   read: string[],
   more: Pick<SkillRepositorySpec, 'skip' | 'license'> = {},
 ): SkillRepositorySpec {
   const [owner, name] = id.split('/') as [string, string]
-  return { owner, repo: name, branch: 'main', publisher, trust, read, ...more }
+  return { owner, repo: name, branch: 'main', publisher, trust, category, read, ...more }
+}
+
+/** 按技能名称与描述细化场景分类，避免单个综合仓库把所有技能塞进同一大类。 */
+export function inferSkillCategory(
+  name: string,
+  description: string,
+  fallback: SkillCategory = 'development',
+): SkillCategory {
+  const text = `${name} ${description}`.toLowerCase()
+  if (
+    /\b(pdf|docx|xlsx|pptx|word|excel|powerpoint|spreadsheet|slides?|deck|document|doc-coauthoring|internal-comms)\b/.test(
+      text,
+    )
+  ) {
+    return 'documents'
+  }
+  if (
+    /\b(security|audit|vuln|vulnerability|fuzz|sarif|semgrep|codeql|crypto|pentest|supply-chain|threat)\b/.test(
+      text,
+    )
+  ) {
+    return 'security'
+  }
+  if (
+    /\b(design|ui-ux|typography|animation|motion|brand|theme|canvas-design|algorithmic-art|slack-gif)\b/.test(
+      text,
+    )
+  ) {
+    return 'design'
+  }
+  if (
+    /\b(react|nextjs|next\.js|frontend|tailwind|css|html|svelte|vue|expo|react-native|swiftui|mobile|ios|android|web-design)\b/.test(
+      text,
+    )
+  ) {
+    return 'frontend'
+  }
+  if (/\b(cloudflare|workers?|wrangler|r2|d1|kv|durable-objects|vercel|deploy|docker|kubernetes|aws|gcp|azure|cloud|terraform)\b/.test(text)) {
+    return 'cloud'
+  }
+  if (/\b(supabase|prisma|postgres|postgresql|mysql|sqlite|sql|database|schema|migration|graphql|backend|api|server|mcp-builder)\b/.test(text)) {
+    return 'backend'
+  }
+  if (/\b(research|scrape|crawl|search|literature|paper|analysis|benchmark)\b/.test(text)) {
+    return 'research'
+  }
+  if (/\b(automation|workflow|cron|schedule|playwright|webapp-testing|browser|ci-cd|github-actions)\b/.test(text)) {
+    return 'automation'
+  }
+  return fallback
 }
 
 export const repositoryId = (spec: SkillRepositorySpec): string => `${spec.owner}/${spec.repo}`

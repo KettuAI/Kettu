@@ -9,6 +9,8 @@ import {
   LISTING_ID,
   type ListingVisibility,
   type MarketListing,
+  type MarketLocaleText,
+  type MarketRuntimeTier,
   type PublishAdds,
   type PublishHarness,
   type PublishKind,
@@ -37,6 +39,14 @@ export interface CommunityItem {
   kind: PublishKind
   harness?: PublishHarness
   description: string
+  /** 分类标识（云端可选返回）。 */
+  category?: string | null
+  /** 附加标签（云端可选返回）。 */
+  tags?: string[]
+  /** 多语言标题与简介映射（云端可选返回）。 */
+  locales?: Record<string, MarketLocaleText>
+  /** 运行时分层等级（云端可选返回）。 */
+  runtimeTier?: MarketRuntimeTier
   visibility: ListingVisibility
   /** Published by Kettu's own publisher. */
   official: boolean

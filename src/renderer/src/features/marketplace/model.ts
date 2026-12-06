@@ -204,6 +204,13 @@ export function communityItem(
  * The key of a kept item's listing: the Kettu Marketplace's page for what came from it, else
  * the item's own.
  */
+/** 内置 kettu-* 技能详情页使用的 id 前缀。 */
+export const BUILTIN_SKILL_PREFIX = 'builtin:'
+
+export function builtinSkillItemKey(name: string): string {
+  return itemKey({ kind: 'skill', id: `${BUILTIN_SKILL_PREFIX}${name}` })
+}
+
 export function keptItemKey(kind: 'mcp' | 'skill', id: string): string {
   const listing = listingIdOf(id)
   return itemKey(listing ? { kind: 'community', id: listing } : { kind, id })

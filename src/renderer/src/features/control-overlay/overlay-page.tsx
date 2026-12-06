@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type WheelEvent,
-} from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AnimatePresence, MotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -25,10 +18,15 @@ import { useSurfacePill } from '@renderer/stores/surface-pill'
 
 const overlay = (window.kettu as unknown as ControlOverlayApi).overlay
 
-/** The largest wheel step main takes. */
-const MAX_WHEEL = 10_000
-/** The clicks whose rings may still show. */
+/** 点击涟漪同时保留的最大数量。 */
 const KEPT_CLICKS = 4
+/** 滚动或触摸滑动被拦截时触发胶囊提示的节流间隔（毫秒）。 */
+const HELD_SCROLL_THROTTLE_MS = 700
+
+/** 判断事件目标是否位于胶囊或接管提示气泡内部（允许点击接管或拖动胶囊）。 */
+function isControlTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('.ctl-dock, .ctl-bubble'))
+}
 
 /** The page over a surface an agent uses, in the overlay main stacks on it. */
 export function OverlayRoot() {
@@ -41,9 +39,8 @@ export function OverlayRoot() {
 }
 
 /**
- * While the agent has the surface it covers all of it: the light along its edges, the agent's
- * pointer, the pill, and a bubble where a click was held back; the wheel goes through. While the
- * user has it, main sizes the overlay to the pill alone.
+ * Agent 接管页面时遮罩覆盖整个区域：展示边缘光、Agent 模拟光标、控制胶囊与拦截提示气泡，
+ * 并彻底拦截用户的点击、滚动、触控与按键输入；用户接管后主进程将遮罩收缩为仅覆盖胶囊本身。
  */
 function OverlayPage() {
   const { t } = useTranslation('control')
@@ -58,11 +55,11 @@ function OverlayPage() {
   const [still, setStill] = useState<{ id: number; image: string } | null>(null)
   const current = useRef<ControlOverlayState | null>(null)
   const clickSequence = useRef(0)
-  const wheel = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(null)
+  const lastScrollHeldAt = useRef(0)
   const pillSize = useRef<{ width: number; height: number } | null>(null)
   const pillAt = useSurfacePill((s) => s.browser)
 
-  /** A click or key the agent's turn held back: the pill bobs, and a click gets the bubble. */
+  /** 拦截到用户点击、滚动或按键输入时抖动胶囊；带坐标的点击同步显示波纹和接管气泡。 */
   const held = useCallback(
     (at: ControlPoint | null) => {
       if (current.current?.control.kind !== 'agent') return
@@ -74,12 +71,21 @@ function OverlayPage() {
     [showHeldBubble],
   )
 
+  /** 节流触发滚轮/触控拦截提示，避免触控板惯性滚动连续抖动胶囊。 */
+  const heldScroll = useCallback(() => {
+    const now = Date.now()
+    if (now - lastScrollHeldAt.current < HELD_SCROLL_THROTTLE_MS) return
+    lastScrollHeldAt.current = now
+    held(null)
+  }, [held])
+
   useEffect(() => {
     const off = overlay.onEvent((event) => {
       if (event.type === 'state') {
         current.current = event.state
         setState(event.state)
         if (event.state.control.kind !== 'agent') {
+          lastScrollHeldAt.current = 0
           clear()
           setPointer(null)
         }
@@ -106,22 +112,47 @@ function OverlayPage() {
     return off
   }, [clear, dismiss, held])
 
-  // Keys typed while the overlay has the keyboard are held back too; Escape dismisses the bubble,
-  // and Tab and the pill's buttons work.
+  // Agent 接管期间拦截全页滚轮、触控滑动与键盘输入（含方向键/空格/翻页及捏合缩放），
+  // 仅保留 Tab 焦点导航、Escape 关闭提示气泡，以及已聚焦控制按钮的回车/空格操作。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat || event.key === 'Tab') return
+      const snapshot = current.current
+      if (!snapshot || snapshot.layout !== 'full' || snapshot.control.kind !== 'agent') return
+      if (event.key === 'Tab') return
       if (event.key === 'Escape') {
-        dismiss()
+        if (!event.repeat) dismiss()
         return
       }
       const button = event.target instanceof HTMLButtonElement
       if (button && (event.key === 'Enter' || event.key === ' ')) return
-      held(null)
+      event.preventDefault()
+      if (!event.repeat) held(null)
+    }
+    const onWheel = (event: globalThis.WheelEvent) => {
+      const snapshot = current.current
+      if (!snapshot || snapshot.layout !== 'full') return
+      // 阻止一切滚动、回弹及触控板捏合（ctrl+wheel）缩放，不再向底层网页透传。
+      event.preventDefault()
+      if (snapshot.control.kind === 'agent' && (event.deltaX !== 0 || event.deltaY !== 0)) {
+        heldScroll()
+      }
+    }
+    const onTouchMove = (event: globalThis.TouchEvent) => {
+      const snapshot = current.current
+      if (!snapshot || snapshot.layout !== 'full') return
+      if (isControlTarget(event.target)) return
+      event.preventDefault()
+      if (snapshot.control.kind === 'agent') heldScroll()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [dismiss, held])
+    window.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('touchmove', onTouchMove, { passive: false })
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('wheel', onWheel)
+      window.removeEventListener('touchmove', onTouchMove)
+    }
+  }, [dismiss, held, heldScroll])
 
   // Main sizes the overlay to the pill while the user has the surface, and puts it where they
   // dragged it.
@@ -145,31 +176,6 @@ function OverlayPage() {
     [reportPill],
   )
 
-  /** The wheel goes through to the surface, once a frame. */
-  const onWheel = (event: WheelEvent) => {
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1
-    const clamp = (value: number) => Math.max(-MAX_WHEEL, Math.min(MAX_WHEEL, value))
-    const pending = wheel.current
-    if (pending) {
-      pending.x = event.clientX
-      pending.y = event.clientY
-      pending.deltaX = clamp(pending.deltaX + event.deltaX * unit)
-      pending.deltaY = clamp(pending.deltaY + event.deltaY * unit)
-      return
-    }
-    wheel.current = {
-      x: event.clientX,
-      y: event.clientY,
-      deltaX: clamp(event.deltaX * unit),
-      deltaY: clamp(event.deltaY * unit),
-    }
-    requestAnimationFrame(() => {
-      const step = wheel.current
-      wheel.current = null
-      if (step) overlay.request({ type: 'wheel', ...step })
-    })
-  }
-
   if (!state) return null
   const { control, layout } = state
   const full = layout === 'full'
@@ -184,14 +190,46 @@ function OverlayPage() {
 
   return (
     <div
-      className="fixed inset-0 overflow-hidden"
+      className={
+        full
+          ? 'fixed inset-0 overflow-hidden touch-none select-none'
+          : 'fixed inset-0 overflow-hidden select-none'
+      }
       style={{ '--surface-width': `${state.width}px` } as CSSProperties}
       onPointerDown={(event) => {
-        if (!agentState || event.button !== 0) return
-        if ((event.target as Element).closest('.ctl-dock, .ctl-bubble')) return
-        held({ x: event.clientX, y: event.clientY })
+        if (!agentState) return
+        if (isControlTarget(event.target)) return
+        if (event.button === 0) {
+          held({ x: event.clientX, y: event.clientY })
+          return
+        }
+        event.preventDefault()
+        held(null)
       }}
-      onWheel={full ? onWheel : undefined}
+      onMouseDown={(event) => {
+        if (!agentState || event.button === 0) return
+        if (isControlTarget(event.target)) return
+        // 阻止中键自动滚动与非左键默认交互。
+        event.preventDefault()
+      }}
+      onAuxClick={(event) => {
+        if (!agentState) return
+        if (isControlTarget(event.target)) return
+        event.preventDefault()
+      }}
+      onDragStart={(event) => {
+        if (!agentState) return
+        if (isControlTarget(event.target)) return
+        event.preventDefault()
+      }}
+      onDragOver={(event) => {
+        if (!agentState) return
+        event.preventDefault()
+      }}
+      onDrop={(event) => {
+        if (!agentState) return
+        event.preventDefault()
+      }}
       onContextMenu={(event) => event.preventDefault()}
     >
       {/* The surface as it was, while a capture changes how it draws under the overlay. */}

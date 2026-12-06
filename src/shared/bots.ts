@@ -106,8 +106,8 @@ export interface BotChannelBinding {
   replyLength?: BotChannelReplyLength
   /** Optional routing scopes matched by the channel (e.g. `owner/repo` on GitHub). */
   scope?: string[]
-  /** Highest level work from this channel may run at; read-only when absent, never full access. */
-  maxLevel?: Exclude<BotGrantLevel, 'full'>
+  /** 该渠道允许运行的最高权限级别；缺省为 read，可由用户按需放开到 full。 */
+  maxLevel?: BotGrantLevel
   /** The agent, model and effort a new chat of this entry starts on; absent: the Bot's. */
   start?: BotChatStart
   /** Where a group chat of this entry changes code; absent: the Bot's own folder. */
@@ -398,8 +398,8 @@ export interface BotWebhook {
   name: string
   /** What to do when it fires, as the session's prompt. */
   instruction: string
-  /** Highest level a call's session may run at; never full access. */
-  maxLevel: Exclude<BotGrantLevel, 'full'>
+  /** 该 Webhook 触发任务允许运行的最高权限级别，可由用户按需放开到 full。 */
+  maxLevel: BotGrantLevel
   /** Where the result is posted once the work ends; null for none. */
   callbackUrl: string | null
   /** Off: every call is turned down until it is on again. */
@@ -542,7 +542,7 @@ export function cleanBotWebhookUrl(value: unknown): string | null {
 }
 
 function isWebhookLevel(value: unknown): value is BotWebhook['maxLevel'] {
-  return value === 'read' || value === 'write' || value === 'commands'
+  return isBotGrantLevel(value)
 }
 
 /** Webhook entries read from untrusted input: malformed ones dropped, one per id. */
@@ -997,16 +997,14 @@ export function isBotOutsideChat(
 const LEVEL_RANK: Record<BotGrantLevel, number> = { read: 0, write: 1, commands: 2, full: 3 }
 
 /**
- * The highest level a chat may run at: a group's entry ceiling, read-only unless widened to at most
- * read-write + commands; full access for every other chat.
+ * 返回某条 Bot 对话允许的最高权限级别：外部渠道对话按渠道入口设置的 `maxLevel`（缺省 read，可设为 full），其余对话为 full。
  */
 export function botChatCeiling(
   bot: Pick<Bot, 'channels'>,
   chat: Pick<BotChat, 'kind' | 'channel'> | null | undefined,
 ): BotGrantLevel {
   if (!isBotOutsideChat(chat)) return 'full'
-  const max = bot.channels?.[chat!.channel!.channelKey]?.maxLevel ?? 'read'
-  return LEVEL_RANK[max] < LEVEL_RANK.commands ? max : 'commands'
+  return bot.channels?.[chat!.channel!.channelKey]?.maxLevel ?? 'read'
 }
 
 /** The level a chat runs at, never above its ceiling. */
@@ -1891,10 +1889,45 @@ export type BotWorkDeliveryOp =
 export type BotWorkDeliveryAnswer =
   { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
 
+/** 桌面主进程 / daemon 经 `account_context` 返回的账号上下文载荷。 */
+export interface BotAccountContextData {
+  hostId: string
+  accessToken: string | null
+}
+
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
   | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+
+/**
+ * 从 `account_context` 桥接结果中提取主机标识与访问令牌。
+ * 除标准字符串外，也向下兼容误传 `{ token: string }` 对象形态的历史主进程响应。
+ */
+export function parseBotAccountContext(
+  answer: BotRemoteAnswer,
+  fallbackHostId: string,
+): BotAccountContextData {
+  if (!answer.ok || !answer.data || typeof answer.data !== 'object') {
+    return { hostId: fallbackHostId, accessToken: null }
+  }
+  const record = answer.data as { hostId?: unknown; accessToken?: unknown }
+  const rawHostId = typeof record.hostId === 'string' ? record.hostId.trim() : ''
+  const rawToken = record.accessToken
+  let extractedToken: string | null = null
+  if (typeof rawToken === 'string') {
+    extractedToken = rawToken.trim() || null
+  } else if (rawToken && typeof rawToken === 'object') {
+    const nested = (rawToken as { token?: unknown }).token
+    if (typeof nested === 'string') {
+      extractedToken = nested.trim() || null
+    }
+  }
+  return {
+    hostId: rawHostId || fallbackHostId,
+    accessToken: extractedToken,
+  }
+}
 
 /** Remote host lifecycle and session events pushed into the local BotManager. */
 export type BotRemoteEvent =
@@ -3580,7 +3613,7 @@ export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
     if (isBotChannelReplyLength(o.replyLength)) binding.replyLength = o.replyLength
     const scope = cleanStringList(o.scope, 200)
     if (scope.length > 0) binding.scope = scope
-    if (o.maxLevel === 'read' || o.maxLevel === 'write' || o.maxLevel === 'commands') {
+    if (isBotGrantLevel(o.maxLevel)) {
       binding.maxLevel = o.maxLevel
     }
     const start = parseBotChatStart(o.start)

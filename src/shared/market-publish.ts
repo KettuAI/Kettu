@@ -171,6 +171,23 @@ export interface MarketMine {
   storage: { bytes: number; limit: number }
 }
 
+/** 社区目录排序方式。 */
+export type MarketDirectorySort = 'popular' | 'recent' | 'official'
+
+/** 插件或条目的运行时分层等级（1 声明式 / 2 托管工具 / 3 自定义运行时）。 */
+export type MarketRuntimeTier = 1 | 2 | 3
+
+/** 多语言本地化标题与描述。 */
+export interface MarketLocaleText {
+  title?: string
+  description?: string
+}
+
+/** 云端批量 standings 接口单条响应结构。 */
+export type MarketStandingRecord =
+  | { state: 'listed' | 'unlisted'; current: string; versions: string[] }
+  | { state: 'taken-down' | 'gone' }
+
 /** A listing as anyone who may see it reads it. */
 export interface MarketListing {
   id: string
@@ -182,6 +199,14 @@ export interface MarketListing {
   installable?: false
   description: string
   about?: string
+  /** 分类标识（云端可选返回）。 */
+  category?: string | null
+  /** 附加关键词标签（云端可选返回）。 */
+  tags?: string[]
+  /** 多语言标题与简介映射（云端可选返回）。 */
+  locales?: Record<string, MarketLocaleText>
+  /** 运行时分层等级（云端可选返回）。 */
+  runtimeTier?: MarketRuntimeTier
   visibility: ListingVisibility
   /** Published by Kettu's own publisher. */
   official: boolean
@@ -256,8 +281,18 @@ export type MarketCall =
   | { kind: 'update'; id: string; change: ListingChange }
   | { kind: 'withdraw'; id: string; version: string }
   | { kind: 'delete'; id: string }
-  | { kind: 'directory'; q?: string; listingKind?: PublishKind; cursor?: string }
+  | {
+      kind: 'directory'
+      q?: string
+      listingKind?: PublishKind
+      category?: string
+      publisher?: string
+      sort?: MarketDirectorySort
+      runtimeTier?: MarketRuntimeTier
+      cursor?: string
+    }
   | { kind: 'listing'; id: string }
+  | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
   | { kind: 'file'; id: string; version: string; path: string }
   | { kind: 'icon'; url: string }
@@ -275,6 +310,7 @@ export interface MarketResults {
   delete: null
   directory: MarketDirectory
   listing: MarketListing
+  standings: Record<string, MarketStandingRecord>
   version: MarketVersionFiles
   file: { data: string; sha256: string | null }
   icon: { data: string; sha256: string | null }

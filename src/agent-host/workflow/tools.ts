@@ -320,6 +320,8 @@ export interface WorkflowToolsDeps {
   isStep(sessionId: string): boolean
   /** The agent of a session Kettu has. */
   agentOf(sessionId: string): AgentId | null
+  /** Workflow 功能总开关（#2853）；未提供时默认开启。 */
+  enabled?(): boolean
 }
 
 type ErrorCode = 'invalid' | 'not_allowed' | 'not_found'
@@ -431,9 +433,14 @@ function checksText(lines: { check: string; ok: boolean; detail: string | null }
 export class WorkflowTools {
   constructor(private readonly deps: WorkflowToolsDeps) {}
 
+  /** Workflow 总开关是否开启。 */
+  get enabled(): boolean {
+    return this.deps.enabled ? this.deps.enabled() : true
+  }
+
   /** Whether the user lets agents suggest workflows, which lists the tools for it. */
   get suggests(): boolean {
-    return this.deps.library.suggest
+    return this.enabled && this.deps.library.suggest
   }
 
   /** The tools the session sees: a step's own two, or the others. */
@@ -441,6 +448,7 @@ export class WorkflowTools {
     if (sessionId !== null && this.deps.isStep(sessionId)) {
       return WORKFLOW_TOOLS.filter((tool) => STEP_TOOL_NAMES.includes(tool.name))
     }
+    if (!this.enabled) return []
     return WORKFLOW_TOOLS.filter(
       (tool) =>
         tool.name === CREATE_WORKFLOW_TOOL ||
@@ -630,7 +638,17 @@ export class WorkflowTools {
     const answer = await this.deps.report(sessionId, report)
     const structured = { ...answer } as unknown as Record<string, unknown>
     if (!answer.accepted) {
-      return result(`Kettu refused the report:\n${checksText(answer.checks)}`, structured, true)
+      const hint =
+        answer.next.kind === 'stop'
+          ? '\nThis step is closed; stop now and do not call report_step again.'
+          : answer.next.kind === 'pick'
+            ? `\nCall ${PICK_TOOL} for: ${answer.next.steps.join(', ')}.`
+            : ''
+      return result(
+        `Kettu refused the report:\n${checksText(answer.checks)}${hint}`,
+        structured,
+        true,
+      )
     }
     let message: string
     switch (answer.next.kind) {

@@ -180,6 +180,7 @@ export function AgentMenu({
   const picks = useAgentOptionsStore((s) => s.picks)
   const loaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
   const prepared = useAgentOptionsStore((s) => s.prepared)
+  const customModelsByAgent = useSettingsStore((s) => s.settings.workflow.customModels)
   const [open, setOpen] = useState(false)
   const [shown, setShown] = useState<AgentId | null>(agentId)
   // Opened before the agents were read, it shows one once they are.
@@ -202,21 +203,42 @@ export function AgentMenu({
   const configs = useMemo(() => {
     const map = new Map<AgentId, ConfigOption[]>()
     for (const status of statuses) {
+      let base: ConfigOption[] | null = null
       if (liveOwn && status.id === agentId) {
-        map.set(status.id, [...liveOwn])
-        continue
+        base = [...liveOwn]
+      } else {
+        const entry = entries[status.id]
+        const live = preparedFor({ prepared }, hostId, status.id)?.summary?.prepared
+        const own = values && status.id === agentId ? values : picksOf({ picks }, hostId, status.id)
+        if (live) {
+          base = preparedConfig(live.config, entry?.levels ?? {}, own, entry?.noLevels)
+        } else if (entry) {
+          base = startConfig(entry, own)
+        }
       }
-      const entry = entries[status.id]
-      const live = preparedFor({ prepared }, hostId, status.id)?.summary?.prepared
+      if (!base) continue
+      // 将用户保存的自定义/中转模型 ID（及当前已选中的未列出模型）合并进统一选择器。
+      const saved = customModelsByAgent?.[status.id] ?? []
       const own = values && status.id === agentId ? values : picksOf({ picks }, hostId, status.id)
-      if (live) {
-        map.set(status.id, preparedConfig(live.config, entry?.levels ?? {}, own, entry?.noLevels))
-      } else if (entry) {
-        map.set(status.id, startConfig(entry, own))
-      }
+      const enriched = base.map((opt) => {
+        if (opt.category !== 'model' || opt.type !== 'select') return opt
+        const existing = opt.choices ?? []
+        const activeVal = typeof own?.[opt.id] === 'string' ? (own[opt.id] as string) : null
+        const extraIds = [...saved, ...(activeVal ? [activeVal] : [])].filter(
+          (id, idx, arr) =>
+            id.trim() !== '' && arr.indexOf(id) === idx && !existing.some((c) => c.value === id),
+        )
+        if (extraIds.length === 0) return opt
+        return {
+          ...opt,
+          ...(activeVal && extraIds.includes(activeVal) ? { value: activeVal } : {}),
+          choices: [...existing, ...extraIds.map((id) => ({ value: id, name: `Custom / ${id}` }))],
+        }
+      })
+      map.set(status.id, enriched)
     }
     return map
-  }, [statuses, entries, picks, prepared, values, liveOwn, agentId, hostId])
+  }, [statuses, entries, picks, prepared, values, liveOwn, agentId, hostId, customModelsByAgent])
   const agents: MenuAgent[] = statuses.map((status) => {
     const model = configs.get(status.id)?.find((o) => o.category === 'model')
     const entry = entries[status.id]
@@ -512,6 +534,51 @@ export function AgentMenu({
               </div>
             </Tabs>
           )}
+          {/* 当用户输入了目录中尚未列出的自定义/中转模型 ID 时，允许一键直接选用并自动保存。 */}
+          {searching &&
+            shownStatus &&
+            canStart(shownStatus) &&
+            !agents
+              .find((a) => a.agentId === shownStatus.id)
+              ?.model?.choices?.some((c) => c.value === query.trim()) && (
+              <>
+                <Separator className="bg-border-soft" />
+                <div className="p-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="w-full justify-start gap-2 px-2 font-mono text-code font-normal text-foreground"
+                    onClick={() => {
+                      const customId = query.trim()
+                      if (!customId) return
+                      if (hostId === null) {
+                        const prev =
+                          useSettingsStore.getState().settings.workflow.customModels ?? {}
+                        const list = prev[shownStatus.id] ?? []
+                        if (!list.includes(customId)) {
+                          void useSettingsStore
+                            .getState()
+                            .update({
+                              workflow: {
+                                customModels: {
+                                  ...prev,
+                                  [shownStatus.id]: [...list, customId],
+                                },
+                              },
+                            })
+                            .catch(() => {})
+                        }
+                      }
+                      onChoose(shownStatus.id, customId)
+                      close()
+                    }}
+                  >
+                    <AgentMark agent={shownStatus.id} size={14} />
+                    <span className="truncate">Use custom model “{query.trim()}”</span>
+                  </Button>
+                </div>
+              </>
+            )}
           {action && (
             <>
               <Separator className="bg-border-soft" />

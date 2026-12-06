@@ -1378,6 +1378,67 @@
   border-radius: 10px;
   box-shadow: inset 0 0 0 0.5px var(--line);
 }
+.k-workflow-diff-summary {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-workflow-diff-summary__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.k-workflow-diff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text);
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-workflow-diff-pill[data-tone='success'] {
+  color: var(--success);
+  background: var(--success-tint);
+  box-shadow: none;
+}
+.k-workflow-diff-pill[data-tone='warn'] {
+  color: var(--warning);
+  background: var(--warning-tint);
+  box-shadow: none;
+}
+.k-workflow-diff-pill[data-tone='danger'] {
+  color: var(--danger);
+  background: var(--danger-tint);
+  box-shadow: none;
+}
+.k-workflow-diff-summary__list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text);
+}
+.k-workflow-diff-summary__list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.k-workflow-diff-summary__list code {
+  color: var(--ink);
+  font-weight: 500;
+}
 .k-workflow-approve__notice {
   margin: 10px 0 0;
   font-size: 12.5px;
@@ -1684,84 +1745,6 @@
 .k-mkt-section-title__caption::before {
   content: '\00b7';
   margin-right: 8px;
-}
-
-/* Featured: cards, each with room for three lines of what it is */
-.k-mkt-scroll .k-mkt-cards {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  align-items: stretch;
-  margin-top: 14px;
-}
-.k-mkt-scroll .ui-as-int-row[data-card] {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    'tile end'
-    'text text';
-  align-content: start;
-  gap: 12px 10px;
-  min-height: 172px;
-  margin: 0;
-  padding: 16px;
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--card-shadow);
-  transition: box-shadow 160ms ease;
-}
-.k-mkt-scroll .ui-as-int-row[data-card]:hover {
-  background: var(--card);
-  box-shadow:
-    0 0 0 1px var(--line-strong),
-    var(--shadow);
-}
-.ui-as-int-row[data-card] > .ui-as-int-logo,
-.ui-as-int-row[data-card] > .k-mkt-skeleton__tile {
-  grid-area: tile;
-}
-.ui-as-int-row[data-card] > .ui-as-int-row__text {
-  grid-area: text;
-  min-height: 0;
-}
-.ui-as-int-row[data-card] > .k-mkt-row-end {
-  position: relative;
-  z-index: 1;
-  grid-area: end;
-}
-.k-mkt-scroll .ui-as-int-row[data-card] .ui-as-int-row__desc {
-  margin-top: 4px;
-  -webkit-line-clamp: 3;
-}
-/* The whole card opens the listing; its action stays above */
-.ui-as-int-row[data-card] > .k-mkt-open::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 16px;
-}
-.ui-as-int-row[data-card] > .k-mkt-open:focus-visible {
-  outline: none;
-}
-.ui-as-int-row[data-card] > .k-mkt-open:focus-visible::after {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.ui-as-int-row[data-card].k-mkt-skeleton:hover {
-  box-shadow: var(--card-shadow);
-}
-@container ui-as-main (max-width: 980px) {
-  .k-mkt-scroll .k-mkt-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container ui-as-main (max-width: 560px) {
-  .k-mkt-scroll .k-mkt-cards {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .k-mkt-scroll .ui-as-int-row[data-card] {
-    min-height: 0;
-  }
 }
 
 /* A workflow's flow as a chart, read-only: steps from the left, arrows back and early ends dashed */
@@ -2819,4 +2802,628 @@
 .k-mcp-terminal-diffs {
   display: grid;
   gap: 0.5rem;
+}
+
+/* ==========================================================================
+   Marketplace v2 视觉规范（1:1 对标高保真 01-06，全量使用系统 CSS 变量）
+   ========================================================================== */
+
+/* 顶层三空间栏：Discover / Installed / Published + 右侧主机切换、搜索、上下文主按钮 */
+.k-v2-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding: 10px 0 12px;
+  background: var(--sheet);
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.k-v2-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--frame);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-v2-seg__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7.5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.k-v2-seg__btn:hover {
+  color: var(--ink);
+}
+
+.k-v2-seg__btn[data-active] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--card-shadow);
+}
+
+.k-v2-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--attention-tint);
+  color: var(--attention);
+}
+
+.k-v2-topbar__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 显性主机切换胶囊（#3845，配对 >=2 主机时出现） */
+.k-v2-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.k-v2-host-pill:hover {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.k-v2-host-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
+.k-v2-host-dot[data-away] {
+  background: var(--muted);
+}
+
+/* 二级筛选栏 */
+.k-v2-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.k-v2-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.k-v2-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 99px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.k-v2-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.k-v2-pill[data-active] {
+  background: var(--chip);
+  color: var(--ink);
+}
+
+.k-v2-pill__n {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-v2-subbar__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.k-v2-guest-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.k-v2-guest-note__link {
+  color: var(--accent);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.k-v2-guest-note__link:hover {
+  text-decoration: underline;
+}
+
+/* 分组标题行与右侧动作（View all / Check for updates） */
+.k-v2-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.k-v2-sec-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.k-v2-sec-action:hover {
+  color: var(--ink);
+}
+
+/* Installed 顶部单行克制 Needs attention 收敛条 */
+.k-v2-attn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--attention-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 20%, transparent);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.k-v2-attn__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.k-v2-attn__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--attention);
+  flex: none;
+}
+
+.k-v2-attn__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 单列全宽管理列表（Installed › MCP / Skills / Built-in / Commands & Roles） */
+.k-v2-mgmt-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+  border-top: var(--hairline) solid var(--line);
+}
+
+.k-v2-mgmt-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+  padding: 10px 10px;
+  margin: 0 -10px;
+  border-bottom: var(--hairline) solid var(--line);
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+
+.k-v2-mgmt-row:hover {
+  background: var(--hover);
+}
+
+.k-v2-mgmt-row[data-dim] {
+  opacity: 0.65;
+}
+
+.k-v2-mgmt-row__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 0;
+}
+
+.k-v2-mgmt-row__main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.k-v2-mgmt-row__top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.k-v2-mgmt-row__title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-v2-mgmt-row__facts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.k-v2-mgmt-row__facts > span:not(:first-child)::before,
+.k-v2-mgmt-row__facts > code:not(:first-child)::before {
+  content: '\00b7';
+  margin-right: 8px;
+  color: var(--muted);
+}
+
+.k-v2-mgmt-row__desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 行尾严格固定槽位垂直对齐（#4043）：[条件操作] -> [Agent标志组] -> [开关] -> [>] */
+.k-v2-mgmt-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: none;
+}
+
+.k-v2-slot-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.k-v2-slot-agents {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 92px;
+  flex: none;
+}
+
+.k-v2-slot-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  flex: none;
+}
+
+.k-v2-slot-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  flex: none;
+  color: var(--muted);
+}
+
+/* 温和胶囊标记 */
+.k-v2-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--chip);
+  color: var(--muted);
+  flex: none;
+}
+
+.k-v2-tag[data-tone='accent'] {
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.k-v2-tag[data-tone='attention'] {
+  background: var(--attention-tint);
+  color: var(--attention);
+}
+
+.k-v2-tag[data-tone='success'] {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+/* 详情页 SKILL.md 预览与文件树 */
+.k-v2-skill-viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 16px;
+  align-items: start;
+}
+
+@container ui-as-main (max-width: 780px) {
+  .k-v2-skill-viewer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.k-v2-skill-md {
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+
+.k-v2-skill-tree {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--frame);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-v2-skill-tree h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.k-v2-skill-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.k-v2-skill-tree li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.k-v2-skill-tree li > span {
+  color: var(--muted);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Published 未登录操作按钮组 */
+.k-v2-signedout-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* 冲突比对弹窗中的双栏代码/说明视图 */
+.k-v2-conflict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.k-v2-conflict-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--frame);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-v2-conflict-col pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+/* 本地 Skill 预检弹窗文件清单 */
+.k-v2-preview-files {
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--frame);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+}
+
+.k-v2-preview-files > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Overview 品类摘要行 */
+.k-v2-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+@container ui-as-main (max-width: 780px) {
+  .k-v2-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.k-v2-stat-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+.k-v2-stat-tile:hover {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.k-v2-stat-tile__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.k-v2-stat-tile__num {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-v2-stat-tile__sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* 工作流顶部操作按钮组合（Import… + New workflow） */
+.k-v2-wf-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 插件与工作流依赖行尾内联跳转/安装槽位 */
+.k-plug-line {
+  align-items: center;
+}
+
+.k-plug-line > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+
+.k-plug-line__end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+/* Published 顶部发布者卡私有存储用量进度条 */
+.k-pub-storage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-pub-storage__track {
+  display: inline-block;
+  width: 96px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--chip);
+  overflow: hidden;
+}
+
+.k-pub-storage__fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
 }

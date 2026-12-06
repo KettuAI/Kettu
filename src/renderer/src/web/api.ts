@@ -592,6 +592,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
+      chooseMcpbFile: () => Promise.resolve(null),
       chooseTokenFile: async () => {
         const file = await new Promise<File | null>((resolve) => {
           const input = document.createElement('input')
@@ -716,6 +717,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
+    },
+    // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
+    nativePlugins: {
+      list: async () => [],
+      install: () => unsupported('install a native desktop plugin'),
+      uninstall: () => unsupported('uninstall a native desktop plugin'),
+      setEnabled: () => unsupported('toggle a native desktop plugin'),
+      restart: () => unsupported('restart a native desktop plugin'),
+      onChanged: never,
     },
     updates: {
       getStatus: () => admin('updates.status'),

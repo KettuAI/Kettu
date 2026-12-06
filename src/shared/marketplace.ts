@@ -5,6 +5,7 @@
 import type { AgentId } from './agents'
 import type { McpConfigSource } from './mcp-discovery'
 import type { McpProjects } from './mcp-insight'
+export { mcpFingerprint } from './mcp-fingerprint'
 
 /** A header or environment variable: a fixed value, or one the user fills in when installing. */
 export type McpValue =
@@ -252,6 +253,20 @@ export interface MarketSkill {
  */
 export type SkillTrust = 'official' | 'verified' | 'community'
 
+/** 技能目录的场景分类，与桌面端和移动端发现页保持统一。 */
+export const SKILL_CATEGORIES = [
+  'documents',
+  'frontend',
+  'backend',
+  'development',
+  'security',
+  'design',
+  'research',
+  'automation',
+  'cloud',
+] as const
+export type SkillCategory = (typeof SKILL_CATEGORIES)[number]
+
 /** A skill the catalog lists, from a repository the app knows. */
 export interface CatalogSkill {
   id: string // <owner>/<repo>:<name>
@@ -260,6 +275,8 @@ export interface CatalogSkill {
   publisher: string
   official: boolean
   trust?: SkillTrust // absent from older hosts, whose catalog is Anthropic's alone
+  /** 技能所属场景分类，便于前端按场景而不是按仓库刷屏分组。 */
+  category?: SkillCategory
   repository: string // https URL
   path: string // the skill's folder in the repository
   version: string | null // the commit the catalog was read at
@@ -274,6 +291,8 @@ export interface SkillRepository {
   id: string // <owner>/<repo>
   publisher: string
   trust: SkillTrust
+  /** 该仓库下技能的默认场景分类。 */
+  category?: SkillCategory
   url: string // https URL
   read: boolean // whether the host has a copy; a `cached` answer reads none it lacks
   error: string | null // why the last read failed; the skills then come from the copy before
@@ -329,6 +348,128 @@ export interface AgentOwnSkill {
 export interface BuiltinSkill {
   name: string
   description: string
+  /** 是否启用（缺省视为 true）；关闭后不再向 Agent 注入该内置技能。 */
+  enabled?: boolean
+}
+
+/** 技能目录内的单条文件摘要（相对路径与字节数）。 */
+export interface SkillFileEntry {
+  path: string
+  size: number
+}
+
+/** 读取已安装、内置或本地技能的 SKILL.md 正文与文件树。 */
+export interface SkillFilesResult {
+  name: string
+  description: string
+  skillMd: string
+  files: SkillFileEntry[]
+  /** 当文件数量或单文件大小达到安全上限时标记为 true。 */
+  truncated?: boolean
+}
+
+/** 本地目录添加技能前的预检结果，绝不提前落盘。 */
+export interface LocalSkillPreview {
+  path: string
+  name: string
+  description: string
+  license: string | null
+  allowedTools: string[]
+  skillMd: string
+  files: SkillFileEntry[]
+  /** 若托管库已存在同名技能，返回已有条目摘要与 SKILL.md 以供比对。 */
+  conflict: {
+    id: string
+    name: string
+    origin: string
+    description: string
+    skillMd: string
+  } | null
+}
+
+/** 导入外部 Agent 技能遇到同名时的处理策略。 */
+export type ExternalSkillConflictStrategy = 'check' | 'replace' | 'rename'
+
+/** 一键导入外部目录技能到 Kettu 托管库的结果。 */
+export type ExternalSkillImportResult =
+  | {
+      status: 'imported'
+      skill: MarketSkill
+      /** 当采用 replace 覆盖已有托管技能时返回被替换的旧技能 id。 */
+      replacedId?: string
+    }
+  | {
+      status: 'conflict'
+      existing: {
+        id: string
+        name: string
+        description: string
+        origin: string
+        skillMd: string
+      }
+      incoming: {
+        name: string
+        description: string
+        path: string
+        skillMd: string
+      }
+    }
+
+/** 单条已安装技能的上游更新检测状态。 */
+export interface SkillUpdateInfo {
+  id: string
+  current: string | null
+  latest: string | null
+  hasUpdate: boolean
+  error?: string
+}
+
+/** 批量检查托管技能上游更新的返回结果。 */
+export interface SkillUpdatesResult {
+  updates: Record<string, SkillUpdateInfo>
+}
+
+/** Kettu 内置技能的完整元数据与内容。 */
+export interface BuiltinSkillInfo {
+  name: string
+  description: string
+  enabled: boolean
+  skillMd: string
+  files: SkillFileEntry[]
+}
+
+/** 内置技能查询返回结果。 */
+export interface BuiltinSkillsResult {
+  skills: BuiltinSkillInfo[]
+}
+
+/** 托管主机上已安装的自定义 Command 条目（含来源与文件路径）。 */
+export interface MarketCommandItem {
+  name: string
+  description: string
+  inputHint?: string
+  origin: 'user' | 'plugin'
+  pluginId?: string
+  file: string
+}
+
+/** 托管主机上已安装的自定义 Role 条目（含来源与文件路径）。 */
+export interface MarketRoleItem {
+  name: string
+  title: string
+  description: string
+  suggests?: string
+  origin: 'user' | 'plugin'
+  pluginId?: string
+  file: string
+}
+
+/** `market.commandsAndRoles` RPC 返回结果。 */
+export interface CommandsAndRolesResult {
+  commands: MarketCommandItem[]
+  roles: MarketRoleItem[]
+  commandsDir: string
+  rolesDir: string
 }
 
 export interface MarketSkills {

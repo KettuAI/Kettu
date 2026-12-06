@@ -10,11 +10,13 @@ import { changedAgents } from './workflow-data'
 import {
   AgentsLoading,
   AutoPickRow,
+  CustomModelsManager,
   DefaultStepAgentChoice,
   ReadFailed,
   ResetAuto,
   StepLimitSelect,
   SuggestSwitch,
+  WorkflowEnabledSwitch,
 } from './workflow-rows'
 
 /** The workflow group and the agents Auto can pick, for the end of Settings › Agents. */
@@ -37,6 +39,12 @@ export function useWorkflowRows(): RowDef[] {
   }
   const rows: RowDef[] = [
     {
+      id: 'workflow-enabled',
+      setting: 'agents.workflow-enabled',
+      group: workflowGroup,
+      render: () => <WorkflowEnabledSwitch label={t('agents.workflow.enabled.name')} />,
+    },
+    {
       id: 'workflow-suggest',
       setting: 'agents.workflow-suggest',
       group: workflowGroup,
@@ -53,6 +61,13 @@ export function useWorkflowRows(): RowDef[] {
       setting: 'agents.workflow-default-step-agent',
       group: workflowGroup,
       render: () => <DefaultStepAgentChoice label={t('agents.workflow.defaultStepAgent.name')} />,
+    },
+    {
+      id: 'workflow-custom-models',
+      setting: 'agents.workflow-custom-models',
+      group: workflowGroup,
+      layout: 'custom',
+      render: () => <CustomModelsManager />,
     },
   ]
   if (!settings) {

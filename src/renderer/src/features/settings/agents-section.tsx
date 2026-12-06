@@ -2033,23 +2033,24 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         {!status.isDefault && status.harnessId === 'antigravity' && status.isolation && (
           <AntigravityIsolationRows key={`agy-isolation-${status.id}`} status={status} />
         )}
-        {/* The Marketplace shows this computer's servers only. */}
-        {hostId === null && (
-          <RowFrame
-            id="mcp-servers"
-            text={
-              <RowText
-                name={t('agents.mcpServers.name')}
-                description={t('agents.mcpServers.description')}
-              />
-            }
+        {/* 解除旧版 hostId === null 限制，远程主机也可直接管理自身的 MCP 服务器与终端同步 */}
+        <RowFrame
+          id="mcp-servers"
+          text={
+            <RowText
+              name={t('agents.mcpServers.name')}
+              description={t('agents.mcpServers.description')}
+            />
+          }
+        >
+          <SetButton
+            variant="ghost"
+            onClick={() => openMarketplace({ tab: 'installed', subtab: 'mcp', hostId })}
           >
-            <SetButton variant="ghost" onClick={() => openMarketplace({ tab: 'installed' })}>
-              {t('agents.mcpServers.open')}
-            </SetButton>
-          </RowFrame>
-        )}
-        {hostId === null && <AgentTerminalRow agentId={status.id} />}
+            {t('agents.mcpServers.open')}
+          </SetButton>
+        </RowFrame>
+        <AgentTerminalRow agentId={status.id} />
         {details?.config.map((item) => (
           <PlaceRow
             key={item.id}

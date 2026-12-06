@@ -29,16 +29,22 @@ export function canRunWorkflowSteps(agentId: AgentId): boolean {
   return WORKFLOW_STEP_HARNESSES.includes(harnessOf(agentId))
 }
 
+/** 用户给自定义/中转模型标注的能力档位，供 Auto 选模型模式参考。 */
+export const CUSTOM_MODEL_TIERS = ['fast', 'balanced', 'strong'] as const
+export type CustomModelTier = (typeof CUSTOM_MODEL_TIERS)[number]
+
 /**
  * Host-level default agent strategy for workflow steps without an explicit pin or role:
+ * - `session`: follow the originating session or New session tray's agent, model and reasoning effort (default).
+ * - `pinned`: always run unpinned steps with one dedicated agent, model (including custom model IDs) and optional effort.
  * - `auto`: let the preceding agent pick from the allowed Auto agent list.
- * - `session`: follow the originating session's agent, model and reasoning effort.
- * - `pinned`: always run unpinned steps with one dedicated agent and model.
  */
 export type WorkflowDefaultStepAgent =
-  { mode: 'auto' } | { mode: 'session' } | { mode: 'pinned'; agentId: AgentId; model: string }
+  | { mode: 'auto' }
+  | { mode: 'session' }
+  | { mode: 'pinned'; agentId: AgentId; model: string; effort?: string | null }
 
-export const DEFAULT_WORKFLOW_STEP_AGENT: WorkflowDefaultStepAgent = { mode: 'auto' }
+export const DEFAULT_WORKFLOW_STEP_AGENT: WorkflowDefaultStepAgent = { mode: 'session' }
 export const WORKFLOW_NAME_CHARS = 80
 export const WORKFLOW_DESCRIPTION_CHARS = 2_000
 export const STEP_PROMPT_CHARS = 20_000
@@ -192,6 +198,8 @@ export interface WorkflowEntry {
   changedAt: number | null
   /** Who does each step for every task of this workflow, by step id; Auto for the rest. */
   pins: Record<string, StepPick>
+  /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
+  enabled?: boolean
 }
 
 /**
@@ -235,13 +243,14 @@ export interface WireWorkflowEntry extends Omit<
 }
 
 /**
- * A workflow is usable for a new task: it reads, has no problem and is approved, or shipped with an
- * older host.
+ * A workflow is usable for a new task: it reads, has no problem, is enabled and is approved, or
+ * shipped with an older host.
  */
 export function usableWorkflow(
-  entry: Pick<WireWorkflowEntry, 'workflow' | 'problems' | 'approval'>,
+  entry: Pick<WireWorkflowEntry, 'workflow' | 'problems' | 'approval' | 'enabled'>,
 ): boolean {
   return (
+    entry.enabled !== false &&
     entry.workflow !== null &&
     entry.problems.length === 0 &&
     (entry.approval === 'approved' || entry.approval === LEGACY_OFFICIAL)
@@ -707,6 +716,7 @@ export type CheckNext =
   | { kind: 'person'; steps: string[] }
   | { kind: 'end'; end: TaskEnd }
   | { kind: 'retry' } // refused: fix and report or pick again
+  | { kind: 'stop' } // refused permanently (step closed or task ended): do not retry report_step
   | { kind: 'stuck' } // refused too often: the task waits for the person
 
 // Helpers both the host and its clients use.

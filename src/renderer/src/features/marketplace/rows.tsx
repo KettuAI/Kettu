@@ -18,11 +18,12 @@ import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { ConnectButton } from './connect'
-import { useConnectFlow, useInstalling, useKept } from './hooks'
+import { useConnectFlow, useInstalling, useMatchedServer } from './hooks'
 import { CatalogInstallConfirmation } from './install'
-import { asksFirst, oauthFlow } from './model'
+import { asksFirst, keptItemKey, oauthFlow } from './model'
+import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import type { TileSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
@@ -98,7 +99,6 @@ export function ItemRow({
   lineTitle,
   extra,
   fresh,
-  card,
   oneLine,
   onOpen,
   end,
@@ -118,7 +118,6 @@ export function ItemRow({
   /** Under the line, such as a workflow's steps. */
   extra?: ReactNode
   fresh?: boolean
-  card?: boolean
   /** Keeps the line to one line, for a path or an address that reads no better on two. */
   oneLine?: boolean
   onOpen?: () => void
@@ -146,10 +145,7 @@ export function ItemRow({
     </>
   )
   return (
-    <div
-      className={fresh ? 'ui-as-int-row ui-as-rise' : 'ui-as-int-row'}
-      data-card={card ? '' : undefined}
-    >
+    <div className={fresh ? 'ui-as-int-row ui-as-rise' : 'ui-as-int-row'}>
       {icon ?? (subject && <ItemTile subject={subject} quiet={quiet} />)}
       {onOpen ? (
         <button type="button" className="ui-as-int-row__text k-mkt-open" onClick={onOpen}>
@@ -260,14 +256,29 @@ export function AddControl({
 /**
  * An MCP server's action: Connect for one that signs in, Set up for one that asks for values,
  * Install at once for one that asks for nothing.
+ * 接入 mcpFingerprint 同源识别（#4024）：手动添加或外部导入的同源服务器同样显示柔和绿勾并直达管理页。
  */
-export function AddButton({ server, onOpen }: { server: CatalogServer; onOpen: () => void }) {
+export function AddButton({
+  server,
+  onOpen,
+  tab = 'mcp',
+}: {
+  server: CatalogServer
+  onOpen: () => void
+  tab?: MarketplaceTab
+}) {
   const { t } = useTranslation('marketplace')
-  const kept = useKept(server.id)
+  const matched = useMatchedServer(server.id, server.spec)
   const busy = useInstalling(server.id)
   const flow = useConnectFlow(server.id)
   const [open, setOpen] = useState(false)
-  if (kept && !flow?.fresh) return <InstalledCheck name={server.title} onOpen={onOpen} />
+  if (matched && !flow?.fresh) {
+    const openTarget =
+      matched.id === server.id
+        ? onOpen
+        : () => openMarketplace({ item: keptItemKey('mcp', matched.id), tab })
+    return <InstalledCheck name={server.title} onOpen={openTarget} />
+  }
   if (oauthFlow(server.spec)) return <ConnectButton server={server} />
   const label = asksFirst(server.spec) ? t('row.setUp') : t('row.install')
   return (
@@ -332,7 +343,7 @@ export function MoreButton({
         </span>
       )}
       <MoreLabel names={items.map((item) => item.title)} open={open} />
-      {loading ? <Spinner className="size-3.5" /> : <Icon icon={ArrowRight01Icon} size={14} />}
+      {loading ? <TurnDots phase="working" /> : <Icon icon={ArrowRight01Icon} size={14} />}
     </button>
   )
 }
@@ -348,9 +359,9 @@ export function SkeletonRows({ rows = 6 }: { rows?: number }) {
   )
 }
 
-export function SkeletonRow({ card }: { card?: boolean }) {
+export function SkeletonRow() {
   return (
-    <div className="ui-as-int-row k-mkt-skeleton" data-card={card ? '' : undefined} aria-hidden>
+    <div className="ui-as-int-row k-mkt-skeleton" aria-hidden>
       <Skeleton className="k-mkt-skeleton__tile" />
       <span className="ui-as-int-row__text">
         <Skeleton className="k-mkt-skeleton__name" />

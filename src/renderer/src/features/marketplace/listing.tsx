@@ -1,4 +1,4 @@
-import { McpServerPageBody } from './mcp-server-page'
+import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
 // A server's listing: what it is and who publishes it, Install or its controls once installed,
 // the facts, what it runs and the values it needs, its links, and a few servers like it.
 
@@ -38,7 +38,13 @@ import { setServerOn } from './actions'
 import { CommunityListingPage, CommunityPreviewPage } from './community'
 import { ConnectButton } from './connect'
 import { AgentsDialog, KeysDialog, UninstallDialog } from './dialogs'
-import { useAgentName, useChoosableAgents, useConnectFlow, useConnectionText } from './hooks'
+import {
+  useAgentName,
+  useChoosableAgents,
+  useConnectFlow,
+  useConnectionText,
+  useMatchedServer,
+} from './hooks'
 import { InstallButton } from './install'
 import {
   catalogEntry,
@@ -51,6 +57,8 @@ import {
 } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
 import { BuiltinServerPage } from './builtin'
+import { NativePluginHome } from './native-plugin-home'
+import { parseNativePluginItemKey } from './native-plugin-hooks'
 import { FromPlugin } from './plugin-ui'
 import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
@@ -110,6 +118,8 @@ export function ListingPage({
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
   const previewId = previewIdOf(item)
   if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  const nativeId = parseNativePluginItemKey(item)
+  if (nativeId) return <NativePluginHome id={nativeId} back={back} />
   if (ref?.kind === 'plugin') {
     return from ? (
       <PluginHome
@@ -156,8 +166,9 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const loading = useMarketplaceStore((s) => s.catalogLoading || (!s.catalog && !s.catalogError))
   const listing = findListing(scope, id, kept)
   const entry = catalogEntry(scope, id)
-  const server = kept.find((s) => s.id === id) ?? null
-  const installing = useConnectFlow(id)
+  // 按 id 或 mcpFingerprint 同源匹配已安装服务器（#4024），确保手动/外部导入项打开即进入 5-Tab 管理体。
+  const server = useMatchedServer(id, entry?.spec)
+  const installing = useConnectFlow(server?.id ?? id)
 
   if (!listing) {
     return (
@@ -194,11 +205,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
           {entry && oauthFlow(entry.spec) && (!server || installing?.fresh) ? (
             <ConnectButton server={entry} big />
           ) : server ? (
-            <SettingSwitch
-              label={t('listing.switch', { name: server.title })}
-              checked={server.on}
-              onChange={(on) => void setServerOn(scope, server.id, on)}
-            />
+            <McpInstalledHeaderActions server={server} />
           ) : entry ? (
             oauthFlow(entry.spec) ? (
               <ConnectButton server={entry} big />
@@ -256,7 +263,7 @@ function RelatedRow({ server, tab }: { server: CatalogServer; tab: MarketplaceTa
       }
       line={server.description || null}
       onOpen={open}
-      end={<AddButton server={server} onOpen={open} />}
+      end={<AddButton server={server} onOpen={open} tab={tab} />}
     />
   )
 }

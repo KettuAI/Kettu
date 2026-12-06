@@ -136,7 +136,6 @@ import {
   botTurnLevel,
   botWorktreeForLevel,
   grantLevelOfScope,
-  isOwnerBotSource,
   minGrantLevel,
   scopeLevelOf,
   scopeOfLevel,
@@ -1010,6 +1009,8 @@ export interface SessionManagerDeps {
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
+  workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
   botWorkFrom?(botId: string): FromSession | null
   /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */
@@ -5712,17 +5713,20 @@ export class SessionManager {
     agents.assertEnabled(params.bot.agentId)
     await mkdir(params.workspaceDir, { recursive: true })
     const now = this.now()
+    const effectiveLevel = params.level ?? BOT_WORKSPACE_LEVEL
     const explicitMode =
-      !params.outside && typeof params.mode === 'string' && params.mode.length > 0
+      typeof params.mode === 'string' &&
+      params.mode.length > 0 &&
+      (!params.outside || botModeAllowedByCeiling(params.bot.agentId, params.mode, effectiveLevel))
         ? params.mode
         : null
     const agyNativeMode =
       !params.outside && !explicitMode && harnessOf(params.bot.agentId) === 'antigravity'
-        ? (params.level ?? BOT_WORKSPACE_LEVEL) === 'commands'
+        ? effectiveLevel === 'commands'
           ? 'auto'
-          : (params.level ?? BOT_WORKSPACE_LEVEL) === 'write'
+          : effectiveLevel === 'write'
             ? 'accept-edits'
-            : (params.level ?? BOT_WORKSPACE_LEVEL) === 'full'
+            : effectiveLevel === 'full'
               ? ANTIGRAVITY_FULL_ACCESS
               : null
         : null
@@ -5826,11 +5830,8 @@ export class SessionManager {
     if (!scratch.contains(projectPath) && params.registerProject !== false) {
       await projects.add(projectPath)
     }
-    // Someone else's text never reaches full access, whatever the caller passed.
-    const level =
-      params.bot.sourceKind === undefined || isOwnerBotSource(params.bot.sourceKind)
-        ? params.level
-        : minGrantLevel(params.level, 'commands')
+    // 权限边界完全由用户配置的资源授权与渠道上限决定，框架层面不再强行截断外部来源的 full 级别。
+    const level = params.level
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
@@ -5862,7 +5863,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const requestedMode = params.bot.sourceKind === 'main' ? (params.mode ?? null) : null
+    const requestedMode = params.mode ?? null
     const extraOptions = params.options ?? {}
     this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
@@ -6413,31 +6414,49 @@ export class SessionManager {
     if (!record || record.origin !== 'bot_main') return
     const { agentId } = record
     const { scope, mode: wanted } = this.botChatLevelPlan(agentId, level)
-    const live = this.live.get(sessionId)
+    let live = this.live.get(sessionId)
     if (live) {
       live.routineScope = scope
+      live.routineMode = null
       live.startedMode = null
     }
     if (wanted === null) return
-    const option = (live ?? (await this.revive(sessionId))).thread.session.config.find(
+    live ??= await this.revive(sessionId)
+    live.routineScope = scope
+    live.routineMode = null
+    live.startedMode = null
+    const option = live.thread.session.config.find(
       (candidate) => candidate.category === 'mode' && candidate.type === 'select',
     )
     if (!option || option.value === wanted) return
     if (!option.choices?.some((choice) => choice.value === wanted)) return
-    await this.setConfigOptionInternal(sessionId, option.id, wanted, { remember: false })
+    await this.setConfigOptionInternal(sessionId, option.id, wanted, {
+      remember: false,
+      fromBotLevel: true,
+    })
   }
 
-  /** The scope gate and permission mode a Bot chat's level gives `agentId`. */
+  /** 将 Bot 权限级别映射为通用工作流权限档位，供具备原生模式分级的 Agent 使用。 */
+  private workflowPermissionOfBotLevel(level: BotGrantLevel): WorkflowPermissionMode {
+    if (level === 'full') return 'full-access'
+    if (level === 'commands') return 'auto'
+    if (level === 'write') return 'accept-edits'
+    return 'ask'
+  }
+
+  /** 计算 Bot 对话在指定权限级别下应使用的 Kettu 作用域把关与 Agent 原生权限模式。 */
   private botChatLevelPlan(
     agentId: AgentId,
     level: BotGrantLevel,
   ): { scope: PermissionScope | null; mode: string | null } {
-    const scope =
-      level !== 'full' && BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(level) : null
+    const harness = harnessOf(agentId)
+    const scope = level !== 'full' && BOT_GATED_HARNESSES.has(harness) ? scopeOfLevel(level) : null
+    // 非 Kettu 细粒度把关但支持原生模式分级的 Agent（如 Antigravity、DeepSeek）直接映射到对应原生模式，
+    // 避免在 write/commands 级别下被锁回 default 询问模式。
     const mode =
-      level === 'full'
+      level === 'full' || (!BOT_GATED_HARNESSES.has(harness) && isRanked(harness))
         ? (resolveWorkflowStepPermission({
-            policy: { source: 'explicit', level: 'full-access' },
+            policy: { source: 'explicit', level: this.workflowPermissionOfBotLevel(level) },
             targetAgentId: agentId,
             allowFullAccess: this.allowsAgentFullAccess(agentId),
           }).mode?.value ?? null)
@@ -6453,8 +6472,12 @@ export class SessionManager {
     const { record } = live
     const botId = record.origin === 'bot_main' ? record.bot?.botId : undefined
     if (!botId || !record.carry) return
-    // 用户已在个人对话中自由选择原生权限模式时，切换 Agent 不再强制降级回旧作用域。
-    if (record.botModeChosen && record.bot?.sourceKind !== 'channel') return
+    // 用户已在对话中自由选择原生权限模式且无渠道下限时，切换 Agent 不再强制降级回旧作用域。
+    const ceiling =
+      record.bot?.sourceKind === 'channel'
+        ? (this.deps.botChatCeiling?.(botId, live.id) ?? 'read')
+        : 'full'
+    if (record.botModeChosen && ceiling === 'full') return
     const level = this.deps.botChatLevel?.(botId, live.id) ?? null
     if (level === null) return
     const { scope, mode } = this.botChatLevelPlan(record.agentId, level)
@@ -12129,9 +12152,11 @@ export class SessionManager {
   }
 
   /**
-   * Starts a Bot work session at its level: full access in the agent's full access mode; below
-   * that, Claude Code and Codex in an asking mode with Kettu answering inside the level, and
-   * other agents in their own asking mode so every change asks the user.
+   * 按 Bot 权限级别配置会话初始模式与作用域：
+   * - full：启用完全访问；
+   * - Claude Code / Codex：保持询问模式并由 Kettu 在对应作用域内自动放行；
+   * - 其他具备原生模式分级的 Agent（如 Antigravity、DeepSeek）：映射到对应原生模式（read→ask、write→accept-edits、commands→auto）；
+   * - 无分级 Agent：回退至默认询问模式。
    */
   private configureBotLevel(
     live: Live,
@@ -12148,7 +12173,8 @@ export class SessionManager {
       })
       return
     }
-    if (BOT_GATED_HARNESSES.has(harnessOf(agentId))) {
+    const harness = harnessOf(agentId)
+    if (BOT_GATED_HARNESSES.has(harness)) {
       this.configureScopedOrTieredPermission(live, {
         agentId,
         scope: scopeOfLevel(level),
@@ -12157,7 +12183,16 @@ export class SessionManager {
       })
       return
     }
-    // No scope gate: the agent's own asking mode puts every change to the user.
+    if (isRanked(harness)) {
+      this.configureScopedOrTieredPermission(live, {
+        agentId,
+        scope: scopeOfLevel(level),
+        permissionMode: this.workflowPermissionOfBotLevel(level),
+        requestedMode,
+      })
+      return
+    }
+    // 无分级且非 Kettu 把关的 Agent：回退至默认询问模式。
     live.routineScope = null
     live.routineMode = askingModeForScope(agentId, scopeLevelOf(level))
   }
@@ -12194,7 +12229,7 @@ export class SessionManager {
       return
     }
     const policy: TaskPermissionPolicy = { source: 'explicit', level: permissionMode }
-    live.record.permissionPolicy = policy
+    if (live.record.origin !== 'bot_main') live.record.permissionPolicy = policy
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
     const resolved = resolveWorkflowStepPermission({
       policy,
@@ -12281,7 +12316,7 @@ export class SessionManager {
       policy.level !== null &&
       (starterRecord.origin === 'task' ||
         (starterRecord.origin === 'routine' && starterRecord.routineAllowSubsessions === true) ||
-        (starterRecord.origin === 'bot_work' && starterRecord.bot?.sourceKind === 'main'))
+        starterRecord.origin === 'bot_work')
     if (canInheritPolicy && policy?.level) {
       const policyRank = workflowPermissionRank(policy.level)
       const liveRank = this.starterRank(starterRecord.id)
@@ -12387,6 +12422,8 @@ export class SessionManager {
     live.startValues[optionId] = startedMode(harness, hold.wanted ?? fallback, hold.ceiling, {
       allowFullAccess,
     })
+    // 由 startedMode 自动派生的初始权限模式不写入全局 remembered 记忆，避免污染普通会话默认配置。
+    live.skipRememberKeys = new Set([...(live.skipRememberKeys ?? []), optionId])
   }
 
   /**
@@ -13609,6 +13646,7 @@ export class SessionManager {
     const [first] = this.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
     if (this.deps.botMainHasActiveWork?.(live.id)) return 'bot work'
+    if (this.deps.workflowStepActive?.(live.id)) return 'workflow step'
     return null
   }
 
@@ -21550,6 +21588,12 @@ export class SessionManager {
     this.touch(live.id)
   }
 
+  /** 判断会话内存中是否仍有挂起的待答权限/提问卡片（供工作流引擎强对账 round.asking）。 */
+  hasPending(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    return live !== undefined && live.permissions.size > 0
+  }
+
   /**
    * Withdraws pending requests that outlast a turn (non-blocking requests, or any request left
    * open while idle) so a finished or stopped workflow step never stays held waiting and cannot be
@@ -21708,7 +21752,7 @@ export class SessionManager {
     sessionId: string,
     optionId: string,
     value: string | boolean,
-    opts: { remember: boolean },
+    opts: { remember: boolean; fromBotLevel?: boolean },
   ): Promise<void> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -21836,10 +21880,10 @@ export class SessionManager {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
         }
-        // 个人 Bot 对话自由切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
+        // Bot 对话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
         if (
+          !opts.fromBotLevel &&
           live.record.origin === 'bot_main' &&
-          live.record.bot?.sourceKind !== 'channel' &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
@@ -22456,9 +22500,7 @@ export class SessionManager {
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     if (
       policy?.level &&
-      (record.origin === 'task' ||
-        record.origin === 'routine' ||
-        (record.origin === 'bot_work' && record.bot?.sourceKind === 'main'))
+      (record.origin === 'task' || record.origin === 'routine' || record.origin === 'bot_work')
     ) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank

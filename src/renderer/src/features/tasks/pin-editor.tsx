@@ -16,6 +16,7 @@ import {
 import type { AgentOptions } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { agentName } from '@renderer/stores/agents'
 import { canDoSteps } from './model'
@@ -106,6 +107,14 @@ export function PinEditor({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notYet, setNotYet] = useState<string | null>(null)
+  // 若当前 Pin 的模型不在静态目录中，默认回填进自定义模型输入框方便用户核对与修改。
+  const [customModel, setCustomModel] = useState<string>(() => {
+    if (!pinned?.model) return ''
+    const entry = optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[pinned.agentId]
+    const listed = modelOption(entry)?.choices?.some((c) => c.value === pinned.model)
+    return listed ? '' : pinned.model
+  })
+  const [saveCustom, setSaveCustom] = useState(true)
 
   const showHostPicker =
     taskHostId === null &&
@@ -116,9 +125,16 @@ export function PinEditor({
       setError(t('pin.onlySteps'))
       return
     }
-    const withHost: StepPick | null = pick
+    const trimmedCustom = customModel.trim()
+    const effectivePick: StepPick | null = pick
       ? {
           ...pick,
+          ...(trimmedCustom ? { model: trimmedCustom } : {}),
+        }
+      : null
+    const withHost: StepPick | null = effectivePick
+      ? {
+          ...effectivePick,
           ...(targetHost !== ''
             ? { host: targetHost }
             : step?.host && !isLocalHostAlias(step.host)
@@ -130,6 +146,24 @@ export function PinEditor({
     setError(null)
     setNotYet(null)
     try {
+      // 用户勾选保存自定义模型且输入了新 ID 时，顺手写入该 Agent 的自定义模型目录。
+      if (withHost && trimmedCustom && saveCustom && effectiveHostId === null) {
+        const currentCustom = useSettingsStore.getState().settings.workflow.customModels ?? {}
+        const existing = currentCustom[withHost.agentId] ?? []
+        if (!existing.includes(trimmedCustom)) {
+          void useSettingsStore
+            .getState()
+            .update({
+              workflow: {
+                customModels: {
+                  ...currentCustom,
+                  [withHost.agentId]: [...existing, trimmedCustom],
+                },
+              },
+            })
+            .catch(() => {})
+        }
+      }
       const next = await host('tasks.pin', { taskId: view.id, stepId, pick: withHost })
       useTasksStore.getState().receive(next, useTasksStore.getState().hosts[view.id] ?? null)
       // A pin kept for someone who cannot take the step yet stays open here, under the card's why.
@@ -217,6 +251,29 @@ export function PinEditor({
           {t('pin.confirm')}
         </Button>
       </div>
+      {agentId !== null && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={customModel}
+            onChange={(event) => setCustomModel(event.target.value)}
+            placeholder={t('pin.customModelPlaceholder')}
+            spellCheck={false}
+            className="h-7 min-w-52 flex-1 rounded-lg bg-(--bg-surface) px-2.5 font-mono text-code text-(--thread-ink) shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none placeholder:font-sans placeholder:text-(--thread-faint) focus-visible:shadow-[inset_0_0_0_1px_var(--focus)]"
+          />
+          {customModel.trim() !== '' && effectiveHostId === null && (
+            <label className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
+              <input
+                type="checkbox"
+                checked={saveCustom}
+                onChange={(event) => setSaveCustom(event.target.checked)}
+                className="size-3.5 rounded accent-(--focus)"
+              />
+              {t('pin.saveCustom')}
+            </label>
+          )}
+        </div>
+      )}
       {notYet && (
         <p role="status" className="text-hint text-warning">
           {notYet}

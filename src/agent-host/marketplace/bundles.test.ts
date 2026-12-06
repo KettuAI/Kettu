@@ -324,6 +324,34 @@ describe('MarketBundlesService', () => {
     const records = JSON.parse(await readFile(path.join(root, 'state/market-bundles.json'), 'utf8'))
     expect(records.servers).toEqual({})
   })
+
+  it('stages, commits, and reuses non-secret args for a local .mcpb file safely', async () => {
+    const data = await bundle()
+    const file = path.join(root, 'echo-local.mcpb')
+    await writeFile(file, data)
+    const bundles = service(data, { servers: () => [] })
+
+    // 拒绝非绝对路径或非 .mcpb 扩展名
+    await expect(bundles.prepareLocal('relative.mcpb')).rejects.toThrow()
+    await expect(bundles.prepareLocal(path.join(root, 'not-bundle.zip'))).rejects.toThrow()
+
+    const plan = await bundles.prepareLocal(file)
+    expect(plan.blocked).toBeNull()
+    expect(plan.token).not.toBeNull()
+    expect(plan.name).toBe('Echo')
+    expect(spawned.calls).toBe(0)
+
+    const server = await bundles.commit(plan.token!, { dir: '/tmp/local-work' })
+    expect(server.id).toMatch(/^local-mcpb:echo-/)
+    expect(server.version).toBe('1.0.0')
+    expect(server.spec.type).toBe('stdio')
+    expect(server.spec.type === 'stdio' ? server.spec.args : []).toContain('/tmp/local-work')
+
+    // 重装同一个本地包时自动预填上次保存的非敏感参数
+    const secondPlan = await bundles.prepareLocal(file)
+    expect(secondPlan.previous).toEqual({ dir: '/tmp/local-work' })
+    await bundles.cancel(secondPlan.token!)
+  })
 })
 
 describe('parseBundlesFile', () => {

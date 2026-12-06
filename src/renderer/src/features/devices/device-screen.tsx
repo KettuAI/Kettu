@@ -106,8 +106,12 @@ export function DeviceScreen({
   const blocksInput = holds || readOnly
   const bubble = useHeldBubble()
   const { clear: clearBubble } = bubble
+  const lastWheelHeldAt = useRef(0)
   useEffect(() => {
-    if (!blocksInput) clearBubble()
+    if (!blocksInput) {
+      lastWheelHeldAt.current = 0
+      clearBubble()
+    }
   }, [blocksInput, clearBubble])
   const [acts, setActs] = useState<{ count: number; at: ControlPoint | null }>({
     count: 0,
@@ -514,7 +518,17 @@ export function DeviceScreen({
               pointer.current = null
             }}
             onWheel={(event) => {
-              if (blocksInput) return
+              if (blocksInput) {
+                // Agent 接管或只读观看期间拦截滚轮并按节流周期抖动胶囊提示。
+                if (event.deltaX !== 0 || event.deltaY !== 0) {
+                  const now = Date.now()
+                  if (now - lastWheelHeldAt.current >= 700) {
+                    lastWheelHeldAt.current = now
+                    held(null)
+                  }
+                }
+                return
+              }
               const { x, y } = point(event)
               send(
                 id,

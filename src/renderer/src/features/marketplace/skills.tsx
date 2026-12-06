@@ -1,33 +1,55 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   Delete02Icon,
+  File01Icon,
   Folder01Icon,
   MoreHorizontalIcon,
+  RefreshIcon,
   Shield01Icon,
   Tick02Icon,
+  Upload04Icon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { CatalogSkill, MarketSkill, SkillTrust } from '@shared/marketplace'
+import type {
+  CatalogSkill,
+  MarketSkill,
+  SkillFilesResult,
+  SkillTrust,
+} from '@shared/marketplace'
 import { displayTitle } from '@shared/marketplace'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Markdown } from '@renderer/features/session/markdown'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { bytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
-import { installSkill, removeSkill, setSkillOn, type AgentChoice } from './actions'
+import {
+  installSkill,
+  reloadKeptSkill,
+  removeSkill,
+  setBuiltinSkillOn,
+  setSkillOn,
+  updateManagedSkill,
+  type AgentChoice,
+} from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
 import { AgentPicker } from './install'
-import { catalogSkill, itemKey } from './model'
+import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
+import { PublishFolderDialog } from './publish-dialogs'
+import type { FolderChoice } from './published-hooks'
 import { AddControl, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -39,21 +61,21 @@ export function SkillRow({
   skill,
   tab,
   fresh,
-  card,
 }: {
   skill: CatalogSkill
   tab: MarketplaceTab
   fresh?: boolean
-  card?: boolean
 }) {
   const { t } = useTranslation('marketplace')
   const open = () => openMarketplace({ item: itemKey({ kind: 'skill', id: skill.id }), tab })
   const kept = useKeptSkill(skill.id)
   const busy = useBusy(busyKey('skill', skill.id))
+  const isOfficial = skill.official || skill.trust === 'official'
   return (
     <ItemRow
       title={displayTitle(skill.name)}
       subject={skillSubject(skill.name)}
+      tag={isOfficial ? <OfficialBadge /> : undefined}
       meta={
         <>
           <KindTag kind="skill" />
@@ -62,7 +84,6 @@ export function SkillRow({
       }
       line={skill.description}
       fresh={fresh}
-      card={card}
       onOpen={open}
       end={
         <AddControl
@@ -168,8 +189,164 @@ function useAgentsLine(agents: AgentChoice): string {
   )
 }
 
+/** 剥离 YAML frontmatter 以便 Markdown 预览清爽呈现正文。 */
+function stripFrontmatter(md: string): string {
+  return md.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)+/, '')
+}
+
+/** 技能 SKILL.md 预览与文件树区（支持已安装、内置与本地缓存目录技能）。 */
+function SkillFilesPreview({
+  id,
+  kind,
+}: {
+  id: string
+  kind: 'installed' | 'builtin'
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const requestKey = `${scope.hostId ?? ''}|${kind}|${id}`
+  const [state, setState] = useState<{ key: string; data: SkillFilesResult | null } | null>(null)
+
+  useEffect(() => {
+    let live = true
+    scope
+      .request('market.skillFiles', { id, kind })
+      .then((res) => {
+        if (live) setState({ key: requestKey, data: res })
+      })
+      .catch(() => {
+        if (live) setState({ key: requestKey, data: null })
+      })
+    return () => {
+      live = false
+    }
+  }, [scope, id, kind, requestKey])
+
+  const settled = state?.key === requestKey
+  if (!settled) {
+    return (
+      <section>
+        <h3>{t('skills.files.heading')}</h3>
+        <p className="k-pub-checking" role="status">
+          <TurnDots phase="working" />
+          {t('skills.files.loading')}
+        </p>
+      </section>
+    )
+  }
+  const data = state.data
+  if (!data) return null
+  const body = stripFrontmatter(data.skillMd).trim() || data.skillMd
+  return (
+    <section>
+      <h3>{t('skills.files.heading')}</h3>
+      <div className="k-v2-skill-viewer">
+        <div className="k-v2-skill-md">
+          <Markdown markdown={body} />
+        </div>
+        <div className="k-v2-skill-tree">
+          <h4>{t('skills.files.treeTitle', { count: data.files.length })}</h4>
+          <ul>
+            {data.files.map((file) => (
+              <li key={file.path}>
+                <code className="k-mkt-mono" title={file.path}>
+                  <Icon icon={File01Icon} size={11} /> {file.path}
+                </code>
+                <span>{bytes(file.size)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）。 */
+function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const disabledList = scope.useSettingsStore(
+    (s) => s.settings.marketplace.disabledBuiltinSkills ?? [],
+  )
+  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? [])
+  const item = builtIns.find((s) => s.name === name) ?? null
+  const enabled = !disabledList.includes(name)
+  const allAgents = useChoosableAgents()
+
+  return (
+    <ListingFrame back={back} rise>
+      <header className="k-mkt-head">
+        <ItemTile subject={skillSubject(name)} size="big" />
+        <span className="k-mkt-head__title">
+          <span className="k-mkt-head__name">
+            <h1>{displayTitle(name)}</h1>
+            <KindTag kind="skill" />
+            <span className="k-v2-tag" data-tone="accent">
+              {t('kettu.builtIn')}
+            </span>
+          </span>
+          <span className="k-mkt-head__pub">
+            Kettu
+            <OfficialBadge />
+            <span className="k-mkt-head__trust" aria-hidden>
+              {t('listing.official')}
+            </span>
+          </span>
+          {item?.description && <span className="k-mkt-head__line">{item.description}</span>}
+        </span>
+        <span className="k-mkt-head__act">
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={enabled}
+            onChange={(on) => void setBuiltinSkillOn(scope, name, on)}
+          />
+        </span>
+      </header>
+
+      <div className="k-mkt-facts">
+        <span>
+          <small>{t('listing.facts.worksWith')}</small>
+          <b className="k-mkt-facts__agents">
+            {allAgents.slice(0, 6).map((agent) => (
+              <AgentMark key={agent.id} agent={agent.id} size={15} />
+            ))}
+            <span className="k-mkt-facts__text">{t('listing.everyAgent')}</span>
+          </b>
+        </span>
+        <span>
+          <small>{t('listing.facts.source')}</small>
+          <b>{t('builtin.facts.builtInto')}</b>
+        </span>
+      </div>
+
+      <div className="k-mkt-body">
+        <div className="k-mkt-body__main">
+          <p className="k-mkt-section-note">{t('skills.builtinNote')}</p>
+          <SkillFilesPreview id={name} kind="builtin" />
+        </div>
+      </div>
+    </ListingFrame>
+  )
+}
+
 /** A skill's listing: the catalog's entry, or the skill Kettu keeps, added from elsewhere. */
 export function SkillListing({
+  id,
+  tab,
+  back,
+}: {
+  id: string
+  tab: MarketplaceTab
+  back: () => void
+}) {
+  if (id.startsWith(BUILTIN_SKILL_PREFIX)) {
+    return <BuiltinSkillListing name={id.slice(BUILTIN_SKILL_PREFIX.length)} back={back} />
+  }
+  return <ManagedSkillListing id={id} tab={tab} back={back} />
+}
+
+function ManagedSkillListing({
   id,
   tab,
   back,
@@ -184,9 +361,11 @@ export function SkillListing({
   const loaded = useMarketplaceStore((s) => s.skills)
   const loading = useMarketplaceStore((s) => s.skillsLoading)
   const kept = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === id))
+  const updateInfo = useMarketplaceStore((s) => s.skillUpdates[id])
   const entry = loaded ? catalogSkill(scope, id) : null
   const allAgents = useChoosableAgents()
   const agentsLine = useAgentsLine(kept?.agents ?? 'all')
+  const busy = useBusy(busyKey('skill', id))
 
   if (!entry && !kept) {
     return (
@@ -239,8 +418,28 @@ export function SkillListing({
           {description && <span className="k-mkt-head__line">{description}</span>}
         </span>
         <span className="k-mkt-head__act">
+          {kept && updateInfo?.hasUpdate && (
+            <Button
+              size="md"
+              loading={busy}
+              onClick={() => void updateManagedSkill(scope, kept)}
+            >
+              {t('skills.updateNow')}
+            </Button>
+          )}
+          {kept?.source === 'local' && (
+            <Button
+              size="md"
+              variant="secondary"
+              loading={busy}
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={() => void reloadKeptSkill(scope, kept)}
+            >
+              {t('skills.reload')}
+            </Button>
+          )}
           {kept ? (
-            <KeptSkillControls skill={kept} onRemoved={back} />
+            <KeptSkillControls skill={kept} onRemoved={back} compact={!!updateInfo?.hasUpdate} />
           ) : (
             entry && <SkillInstallButton skill={entry} />
           )}
@@ -289,6 +488,7 @@ export function SkillListing({
               </div>
             </section>
           )}
+          <SkillFilesPreview id={id} kind="installed" />
         </div>
         <aside className="k-mkt-side">
           <dl>
@@ -390,8 +590,10 @@ export function KeptSkillControls({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
+  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
+  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
   return (
     <>
       {!compact && (
@@ -415,6 +617,15 @@ export function KeptSkillControls({
             icon: UserMultiple02Icon,
             onSelect: () => setDialog('agents'),
           },
+          ...(canPublish
+            ? [
+                {
+                  label: t('v2.publishHere'),
+                  icon: Upload04Icon,
+                  onSelect: () => setPublishChoice({ path: skill.origin, draftId: null }),
+                },
+              ]
+            : []),
           // What came with a plugin leaves with it, so there is nothing to remove alone.
           ...(fromPlugin
             ? []
@@ -446,6 +657,7 @@ export function KeptSkillControls({
         open={dialog === 'agents'}
         onOpenChange={(open) => !open && setDialog(null)}
       />
+      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}

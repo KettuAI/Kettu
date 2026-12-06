@@ -437,6 +437,59 @@ describe('runMarketCall', () => {
     expect(answer).toEqual({ error: expect.objectContaining({ code: 'version_exists' }) })
     expect(await ((sent[0]!.init.body as FormData).get('SKILL.md') as Blob).text()).toBe('hello')
   })
+
+  it('未登录时公开目录自动匿名请求，云服务关闭时拦截不发网络请求', async () => {
+    const { fetch, sent } = fake(() => json(200, { items: [], next: null }))
+    const publicAnswer = await runMarketCall(
+      { kind: 'directory', category: 'dev', sort: 'popular', runtimeTier: 1 },
+      {
+        base: BASE,
+        fetch,
+        withToken: () => Promise.reject(new SignedOut()),
+        signedOut: (error) => error instanceof SignedOut,
+        allowAnonymous: () => true,
+      },
+    )
+    expect('result' in publicAnswer).toBe(true)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.url).toContain('category=dev')
+    expect(sent[0]!.url).toContain('sort=popular')
+    expect(sent[0]!.url).toContain('runtimeTier=1')
+    expect((sent[0]!.init.headers as Record<string, string>).authorization).toBeUndefined()
+
+    const cloudOffAnswer = await runMarketCall(
+      { kind: 'directory' },
+      {
+        base: BASE,
+        fetch,
+        withToken: () => Promise.reject(new SignedOut()),
+        signedOut: (error) => error instanceof SignedOut,
+        allowAnonymous: () => false,
+      },
+    )
+    expect(cloudOffAnswer).toEqual({ error: expect.objectContaining({ code: 'signed_out' }) })
+    expect(sent).toHaveLength(1)
+  })
+
+  it('支持 POST /listings/standings 批量查询状态', async () => {
+    const { fetch, sent } = fake(() =>
+      json(200, {
+        standings: {
+          abcdefgh23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+        },
+      }),
+    )
+    const answer = await runMarketCall(
+      { kind: 'standings', ids: ['abcdefgh23'] },
+      { base: BASE, fetch, withToken: (run) => run('t'), signedOut: () => false },
+    )
+    expect(answer).toEqual({
+      result: {
+        abcdefgh23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+      },
+    })
+    expect(sent[0]!.url).toBe(`${BASE}/api/v1/marketplace/listings/standings`)
+  })
 })
 
 describe('marketCallOf', () => {
@@ -454,6 +507,16 @@ describe('marketCallOf', () => {
 
   it('takes a directory cursor only as the service gives it', () => {
     expect(marketCallOf({ kind: 'directory', cursor: 'MTIuYWJjZGVmZ2gyMw' })).not.toBeNull()
+    expect(
+      marketCallOf({
+        kind: 'directory',
+        category: 'dev',
+        publisher: 'kettu-labs',
+        sort: 'official',
+        runtimeTier: 2,
+      }),
+    ).not.toBeNull()
+    expect(marketCallOf({ kind: 'standings', ids: ['abcdefgh23'] })).not.toBeNull()
     for (const cursor of ['a?b', 'a&b=c', 'a#b', 'a%2F', 'a b', '..', '../x', 'x'.repeat(257)]) {
       expect(marketCallOf({ kind: 'directory', cursor })).toBeNull()
     }

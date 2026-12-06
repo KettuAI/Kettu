@@ -1,9 +1,16 @@
 import { create } from 'zustand'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { useBotsStore } from './bots'
+import { botPanel, closeBotManage, openSingleTab } from './view'
 
-// Whether each Bot's panel is open, its width, and which of its views it shows, kept on this device.
+// 管理 Bot 原生侧栏的任务聚焦、工作记录全量台账与 720px 宽屏文档化记忆编辑状态。
 
 export type BotPanelView = 'tasks' | 'memory' | 'space'
+
+/** 宽屏文档化记忆编辑器的打开目标：新建或编辑某条 Bot 记忆，并记住返回来源。 */
+export type BotMemoryDocTarget =
+  | { botId: string; mode: 'create'; from: 'chat' | 'settings' }
+  | { botId: string; mode: 'edit'; entryId: string; from: 'chat' | 'settings' }
 
 const VIEWS: readonly BotPanelView[] = ['tasks', 'memory', 'space']
 
@@ -34,6 +41,8 @@ interface BotPanelState {
   focus: BotTaskFocus | null
   /** The Bot whose work record shows in place of its chat; not kept. */
   record: string | null
+  /** 当前在主区 720px 宽屏文档编辑器中打开的 Bot 记忆（新建或编辑）；不持久化。 */
+  memoryDoc: BotMemoryDocTarget | null
 }
 
 export interface BotTaskFocus {
@@ -107,7 +116,7 @@ function read(): BotPanelState {
     }
     width = sanitizeWidth(saved.width)
   }
-  return { closed, view, width, overlay: null, focus: null, record: null }
+  return { closed, view, width, overlay: null, focus: null, record: null, memoryDoc: null }
 }
 
 export const useBotPanelStore = create<BotPanelState>(() => read())
@@ -152,8 +161,11 @@ export function setBotPanelView(botId: string, view: BotPanelView): void {
   save()
 }
 
-/** Opens a Bot's panel on one of its tasks, such as a row of a receipt in its chat. */
+/** 打开指定 Bot 的某个任务详情：同步在原生融合侧栏中拉起「任务」标签并关闭遮挡主区的子视图。 */
 export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: string): void {
+  const bot = useBotsStore.getState().byId[botId]
+  const panel = bot?.mainSessionId ?? botPanel(botId)
+  closeBotManage()
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
     delete closed[botId]
@@ -163,8 +175,10 @@ export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: strin
       overlay: botId,
       focus: { botId, kind, id },
       record: s.record === botId ? null : s.record,
+      memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
     }
   })
+  openSingleTab(panel, 'botTasks')
   save()
 }
 
@@ -173,9 +187,23 @@ export function takeBotTaskFocus(): void {
   useBotPanelStore.setState({ focus: null })
 }
 
-/** Shows a Bot's work record in place of its chat, or the chat again. */
+/** 在主区打开或关闭 Bot 的工作记录全量台账。 */
 export function setBotRecord(botId: string, open: boolean): void {
   useBotPanelStore.setState((s) =>
-    open ? { record: botId } : s.record === botId ? { record: null } : s,
+    open
+      ? { record: botId, memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc }
+      : s.record === botId
+        ? { record: null }
+        : s,
   )
+}
+
+/** 打开 720px 宽屏文档化记忆编辑器（新建或编辑单条 Bot 记忆）。 */
+export function openBotMemoryDoc(target: BotMemoryDocTarget): void {
+  useBotPanelStore.setState({ memoryDoc: target })
+}
+
+/** 关闭宽屏文档化记忆编辑器，回到其打开前的页面（对话或配置中心）。 */
+export function closeBotMemoryDoc(): void {
+  useBotPanelStore.setState({ memoryDoc: null })
 }

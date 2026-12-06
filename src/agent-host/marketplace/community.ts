@@ -22,9 +22,11 @@ import {
   VERSION,
   type MarketAccount,
   type MarketCall,
+  type MarketDirectorySort,
   type MarketIcon,
   type MarketListing,
   type MarketResults,
+  type MarketRuntimeTier,
   type MineListing,
   type PublishKind,
   type VersionFile,
@@ -179,6 +181,8 @@ export interface CommunityDeps {
     text: string,
     origin: CommunityOrigin,
   ): Promise<{ entry: WorkflowEntry; updated: boolean }>
+  /** 安装工作流后一步批准（用于详情页 Install & Approve）。 */
+  approveWorkflow?(id: string, hash: string): Promise<WorkflowEntry>
   /** A plugin version's icon as a data URL, checked; without it plugins show no icon. */
   icon?(icon: MarketIcon | null | undefined): Promise<string | null>
   now?: () => number
@@ -201,6 +205,10 @@ function itemOf(listing: MarketListing): CommunityItem {
     kind: listing.kind,
     ...(listing.harness ? { harness: listing.harness } : {}),
     description: listing.description,
+    ...(listing.category !== undefined ? { category: listing.category } : {}),
+    ...(listing.tags ? { tags: listing.tags } : {}),
+    ...(listing.locales ? { locales: listing.locales } : {}),
+    ...(listing.runtimeTier !== undefined ? { runtimeTier: listing.runtimeTier } : {}),
     visibility: listing.visibility,
     official: listing.official,
     version: listing.version,
@@ -306,12 +314,28 @@ export class MarketCommunityService {
    * matching `q` and of `kind` when given; read again after five minutes or on `refresh`.
    */
   async directory(
-    query: { q?: string; kind?: PublishKind; cursor?: string },
+    query: {
+      q?: string
+      kind?: PublishKind
+      category?: string
+      publisher?: string
+      sort?: MarketDirectorySort
+      runtimeTier?: MarketRuntimeTier
+      cursor?: string
+    },
     refresh = false,
   ): Promise<CommunityDirectory> {
     const account = this.deps.account()
-    if (!account) return { signedIn: false, items: [], next: null, yours: [], error: null }
-    const group = [account.email, query.q ?? '', query.kind ?? ''].join('\0')
+    const signedIn = account !== null
+    const group = [
+      account?.email ?? '',
+      query.q ?? '',
+      query.kind ?? '',
+      query.category ?? '',
+      query.publisher ?? '',
+      query.sort ?? '',
+      query.runtimeTier !== undefined ? String(query.runtimeTier) : '',
+    ].join('\0')
     const key = `${group}\0${query.cursor ?? ''}`
     // A refreshed first page drops the group's later pages, so no page mixes old and new orders.
     if (refresh && !query.cursor) {
@@ -321,20 +345,32 @@ export class MarketCommunityService {
     }
     const hit = this.directories.get(key)
     if (hit && !refresh && this.now() - hit.at < DIRECTORY_MS) return hit.result
+    // 未登录时仍允许查询公开目录，仅跳过个人私密列表（mine）的请求。
     const [page, mine] = await Promise.allSettled([
       this.deps.call({
         kind: 'directory',
         ...(query.q ? { q: query.q } : {}),
         ...(query.kind ? { listingKind: query.kind } : {}),
+        ...(query.category ? { category: query.category } : {}),
+        ...(query.publisher ? { publisher: query.publisher } : {}),
+        ...(query.sort ? { sort: query.sort } : {}),
+        ...(query.runtimeTier !== undefined ? { runtimeTier: query.runtimeTier } : {}),
         ...(query.cursor ? { cursor: query.cursor } : {}),
       }),
-      query.cursor ? Promise.resolve(null) : this.deps.call({ kind: 'mine' }),
+      signedIn && !query.cursor ? this.deps.call({ kind: 'mine' }) : Promise.resolve(null),
     ])
-    const failure = [page, mine].find((answer) => answer.status === 'rejected')
-    const reason = failure?.status === 'rejected' ? (failure.reason as unknown) : null
-    if (reason instanceof MarketCallError && reason.failure.code === 'signed_out') {
+    const pageFailure = page.status === 'rejected' ? (page.reason as unknown) : null
+    const mineFailure = mine.status === 'rejected' ? (mine.reason as unknown) : null
+    // 若云端返回 signed_out（例如云服务关闭或旧云端要求登录），保持未登录降级状态。
+    if (
+      (pageFailure instanceof MarketCallError && pageFailure.failure.code === 'signed_out') ||
+      (signedIn &&
+        mineFailure instanceof MarketCallError &&
+        mineFailure.failure.code === 'signed_out')
+    ) {
       return { signedIn: false, items: [], next: null, yours: [], error: null }
     }
+    const reason = pageFailure ?? mineFailure
     const items =
       page.status === 'fulfilled'
         ? await this.withIcons(
@@ -360,7 +396,7 @@ export class MarketCommunityService {
           )
         : []
     const result: CommunityDirectory = {
-      signedIn: true,
+      signedIn,
       items,
       next: page.status === 'fulfilled' ? page.value.next : null,
       yours,
@@ -393,8 +429,7 @@ export class MarketCommunityService {
 
   /** The whole public workflow catalog, with no search text or private listings. */
   async publicWorkflows(): Promise<WorkflowCatalog> {
-    const email = this.deps.account()?.email
-    if (!email) return { status: 'signed_out', items: [] }
+    const email = this.deps.account()?.email ?? ''
     let cached = this.workflowCatalog
     if (!cached || cached.email !== email || cached.expires <= this.now()) {
       cached = {
@@ -406,10 +441,12 @@ export class MarketCommunityService {
     }
     try {
       const catalog = await cached.result
-      return this.deps.account()?.email === email ? catalog : { status: 'signed_out', items: [] }
+      return (this.deps.account()?.email ?? '') === email
+        ? catalog
+        : { status: 'signed_out', items: [] }
     } catch (error) {
       if (this.workflowCatalog === cached) this.workflowCatalog = null
-      if (!this.deps.account() || (error instanceof HostError && error.code === 'auth_required')) {
+      if (error instanceof HostError && error.code === 'auth_required') {
         return { status: 'signed_out', items: [] }
       }
       return { status: 'unavailable', items: [] }
@@ -613,23 +650,70 @@ export class MarketCommunityService {
    * every file is checked before its `workflow.yaml` is read, and the library refuses one that does
    * not read. It waits there for the user's approval.
    */
-  async installWorkflow(id: string): Promise<WorkflowEntry> {
+  async installWorkflow(id: string, options?: { approve?: boolean }): Promise<WorkflowEntry> {
     const { listing, files } = await this.download(id, 'workflow')
     const file = files.find((item) => item.path === WORKFLOW_FILE)
     const text = file ? utf8(file.data) : null
     if (text === null) throw refuse(t('marketCommunity.noWorkflow'))
-    return this.addWorkflowVersion(listing, text)
+    const entry = await this.addWorkflowVersion(listing, text)
+    if (options?.approve && this.deps.approveWorkflow && entry.workflow && entry.problems.length === 0) {
+      return this.deps.approveWorkflow(entry.id, entry.hash)
+    }
+    return entry
   }
 
   /** Where each item installed from the Kettu Marketplace stands with its listing. */
   async installed(refresh = false): Promise<CommunityInstalled> {
     const standings: Record<string, CommunityStanding> = {}
-    if (!this.deps.account()) return { plugins: [], standings }
-    await Promise.all(
-      [...new Set(this.deps.kept())].map(async (id) => {
-        standings[id] = await this.standing(id, refresh)
-      }),
-    )
+    const ids = [...new Set(this.deps.kept())]
+    if (ids.length === 0) return { plugins: [], standings }
+    const pending: string[] = []
+    for (const id of ids) {
+      const hit = this.standings.get(id)
+      if (hit && !refresh && this.now() - hit.at < STANDING_MS) {
+        standings[id] = hit.standing
+      } else {
+        pending.push(id)
+      }
+    }
+    if (pending.length === 0) return { plugins: [], standings }
+    // 优先走批量 standings 接口；旧云端返回 404/不支持时自动优雅降级为单条查询。
+    let fallbackIds = pending
+    try {
+      const batch = await this.deps.call({ kind: 'standings', ids: pending })
+      const now = this.now()
+      const missing: string[] = []
+      for (const id of pending) {
+        const record = batch[id]
+        if (record) {
+          standings[id] = record
+          this.standings.set(id, { at: now, standing: record })
+        } else {
+          missing.push(id)
+        }
+      }
+      fallbackIds = missing
+    } catch (error) {
+      const unsupported =
+        error instanceof MarketCallError &&
+        (error.failure.status === 404 ||
+          error.failure.status === 405 ||
+          error.failure.code === 'not_found' ||
+          error.failure.code === 'unexpected')
+      if (!unsupported) {
+        if (error instanceof MarketCallError && error.failure.code === 'signed_out') {
+          return { plugins: [], standings }
+        }
+        // 其他临时网络错误同样回退单条查询，保证与旧行为兼容且能返回具体错误。
+      }
+    }
+    if (fallbackIds.length > 0) {
+      await Promise.all(
+        fallbackIds.map(async (id) => {
+          standings[id] = await this.standing(id, refresh)
+        }),
+      )
+    }
     return { plugins: [], standings }
   }
 
@@ -687,7 +771,6 @@ export class MarketCommunityService {
     id: string,
   ): Promise<{ state: 'listed'; listing: MarketListing } | { state: 'taken-down' | 'gone' }> {
     if (!LISTING_ID.test(id)) throw refuse(t('marketCommunity.notListing'))
-    if (!this.deps.account()) throw new HostError('auth_required', t('marketCommunity.signedOut'))
     let listing: MarketListing
     try {
       listing = await this.deps.call({ kind: 'listing', id })

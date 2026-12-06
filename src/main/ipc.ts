@@ -105,6 +105,7 @@ import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
+import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
@@ -181,6 +182,7 @@ export interface IpcDeps {
   quit: QuitFlow
   reports: Reports
   island: Pick<IslandBridge, 'state' | 'retry'>
+  nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
 }
 
@@ -661,6 +663,7 @@ export function registerIpcHandlers({
   quit,
   reports,
   island,
+  nativePlugins,
   onPageVisibility,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
@@ -771,6 +774,18 @@ export function registerIpcHandlers({
     const path = result.canceled ? null : (result.filePaths[0] ?? null)
     if (path) agentFolders.remember(path)
     return path
+  })
+
+  handle('dialog:choose-mcpb-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMcpbFile'),
+      filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
   handle('dialog:choose-token-file', 0, async ({ window }) => {
@@ -923,6 +938,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  registerNativePluginIpc(handle, nativePlugins)
 
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())
@@ -1359,8 +1375,7 @@ export function registerIpcHandlers({
   })
   handle('browser:stop', 1, (_, id) => {
     const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.stop(page)
+    if (browserViews.paneControl(page)) browserViews.stop(page)
   })
   handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
   handle('browser:page-size', 2, async (_, id, size) => {

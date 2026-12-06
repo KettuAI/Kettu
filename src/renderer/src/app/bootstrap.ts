@@ -374,6 +374,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       if (useMarketplaceStore.getState().terminal)
         void useMarketplaceStore.getState().loadTerminal()
       break
+    case 'market.skillTerminalChanged':
+      if (useMarketplaceStore.getState().skillTerminal)
+        void useMarketplaceStore.getState().loadSkillTerminal()
+      break
     case 'market.mcpCheckChanged':
       useMarketplaceStore.setState((state) => ({
         mcpChecks: { ...state.mcpChecks, [event.serverId]: event.check },

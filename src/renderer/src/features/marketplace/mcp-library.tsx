@@ -1,9 +1,16 @@
+// Installed › MCP 单一控制中心（B-3），严格对标高保真 05-installed-mcp.html：
+// 三段单列平铺：
+// 1. Your servers（Kettu 内置 MCP 置顶第一行 + 所有托管 MCP 服务器）
+// 2. Found elsewhere（外部配置发现与一键导入）
+// 3. Terminal & apps（终端 CLI 与外部应用同步）
+// 行尾槽位严格固定对齐（#4043）：[条件操作] -> [Agent 标志组] -> [开关] -> [>]
+
 import { useEffect, useState } from 'react'
 import {
   ArrowRight01Icon,
-  Cancel01Icon,
   MoreHorizontalIcon,
   PlugSocketIcon,
+  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { McpCheck, McpDiscoveryRow } from '@shared/mcp-discovery'
@@ -11,28 +18,35 @@ import type { MarketServer, McpSpec } from '@shared/marketplace'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Spinner } from '@renderer/components/ui/spinner'
+import { BrandIcon } from '@renderer/components/brand'
 import { toast } from '@renderer/components/ui/toast'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { changeServer, setServerOn } from './actions'
 import { ConnectButton } from './connect'
-import { onSignInRequest, signInRequested, takeSignInRequest } from './sign-in-request'
 import {
   useAgentName,
   useChoosableAgents,
   useKeptServers,
+  useKettuSwitches,
   useMcpState,
   useMcpToolChanges,
   useTransportName,
 } from './hooks'
-import { keptItemKey, type Listing } from './model'
 import { McpFileErrors, McpImportDialog } from './mcp-review'
 import { TerminalGroup } from './mcp-terminal'
 import { McpToolChangesDialog, McpToolChangesTag } from './mcp-tool-changes'
-import { ItemRow, QuietNote, SkeletonRows } from './rows'
+import { keptItemKey, matchesText, type Listing } from './model'
+import { usePluginItemOff } from './plugin-hooks'
+import { isPluginItem } from './plugin-model'
+import { FromPlugin } from './plugin-ui'
+import { KETTU_ITEM } from './published-keys'
+import { QuietNote, SkeletonRows } from './rows'
+import { onSignInRequest, signInRequested, takeSignInRequest } from './sign-in-request'
 import { serverSubject } from './tile-art'
+import { ItemTile } from './tiles'
 
 function hostname(spec: McpSpec): string {
   if (spec.type !== 'http') return ''
@@ -62,7 +76,7 @@ export function McpState({ server, check }: { server: MarketServer; check?: McpC
       title={label}
     >
       {state === 'checking' ? (
-        <Spinner className="size-3" />
+        <TurnDots phase="working" />
       ) : (
         <span aria-hidden className="k-mcp-state-dot" />
       )}
@@ -105,7 +119,6 @@ export function McpSignIn({ server }: { server: MarketServer }) {
   const remote = server.spec.type === 'http'
   const oauth = server.spec.type === 'http' && server.spec.oauth !== undefined
   const url = server.spec.type === 'http' ? server.spec.url : ''
-  /** Finds how the server signs in and keeps it; false when Kettu cannot sign in to it. */
   const findOAuth = async (): Promise<boolean> => {
     try {
       const { oauth } = await scope.request('market.detectSignIn', { url, headers: [] })
@@ -127,7 +140,6 @@ export function McpSignIn({ server }: { server: MarketServer }) {
     await findOAuth()
     setBusy(false)
   }
-  // A sign-in asked for elsewhere: once the server signs in with OAuth, Connect takes it on.
   useEffect(() => {
     if (!remote || oauth) return
     const run = () =>
@@ -147,6 +159,82 @@ export function McpSignIn({ server }: { server: MarketServer }) {
   )
 }
 
+/** Kettu 内置 MCP 置顶第一行（严格对齐行尾四槽位）。 */
+function KettuBuiltinRow() {
+  const { t } = useTranslation('marketplace')
+  const { useMcpStore } = useHostScope()
+  const status = useMcpStore((s) => s.status)
+  const retry = useMcpStore((s) => s.retry)
+  const [retrying, setRetrying] = useState(false)
+  const server = status?.servers.find((s) => s.builtIn) ?? null
+  const { agents, off } = useKettuSwitches()
+  const agentName = useAgentName()
+  const enabledAgents = agents.filter((agent) => !off.includes(agent.id))
+  const open = () => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
+
+  if (!server) return null
+  return (
+    <div className="k-v2-mgmt-row">
+      <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
+      <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
+        <span className="k-v2-mgmt-row__top">
+          <span className="k-v2-mgmt-row__title">{server.title}</span>
+          <span className="k-v2-tag" data-tone="accent">
+            {t('kettu.builtIn')}
+          </span>
+        </span>
+        <span className="k-v2-mgmt-row__facts">
+          <span className="k-mcp-state" data-state={server.running ? 'connected' : 'error'}>
+            <span aria-hidden className="k-mcp-state-dot" />
+            <span>{server.running ? t('kettu.running') : t('kettu.notRunning')}</span>
+          </span>
+          <span>{t('kettu.tools', { count: server.tools.length })}</span>
+          <span>{t('builtin.facts.builtInto')}</span>
+        </span>
+      </button>
+      <div className="k-v2-mgmt-end">
+        <div className="k-v2-slot-act">
+          {!server.running && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={retrying}
+              icon={<Icon icon={RefreshIcon} size={13} />}
+              onClick={() => {
+                setRetrying(true)
+                void retry().finally(() => setRetrying(false))
+              }}
+            >
+              {t('mcp.retry')}
+            </Button>
+          )}
+        </div>
+        <span className="k-v2-slot-agents">
+          {enabledAgents.slice(0, 4).map((agent) => (
+            <span key={agent.id} title={agentName(agent.id)}>
+              <AgentMark agent={agent.id} size={16} dot={null} />
+            </span>
+          ))}
+          {enabledAgents.length > 4 && <span>+{enabledAgents.length - 4}</span>}
+        </span>
+        {/* 内置 MCP 恒定常驻，在开关槽位保持固定宽度占位，确保全列垂直对齐 */}
+        <span className="k-v2-slot-switch" aria-hidden />
+        <span className="k-v2-slot-chev">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t('mcp.openNamed', { name: server.title })}
+            onClick={open}
+          >
+            <Icon icon={ArrowRight01Icon} size={15} />
+          </Button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/** 单条托管 MCP 服务器管理行：行尾四槽位严格垂直对齐（#4043）。 */
 function LibraryRow({ server, listing }: { server: MarketServer; listing: Listing }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -154,39 +242,34 @@ function LibraryRow({ server, listing }: { server: MarketServer; listing: Listin
   const transport = useTransportName(server.spec)
   const allAgents = useChoosableAgents()
   const agentName = useAgentName()
+  const fromPlugin = isPluginItem(server.id)
+  const pluginOff = usePluginItemOff(server.id)
   const agents = server.agents === 'all' ? allAgents.map(({ id }) => id) : server.agents
-  const open = () => openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'mcp' })
+  const open = () => openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' })
   const changes = useMcpToolChanges(server.id)
   const [reviewing, setReviewing] = useState(false)
+
   return (
     <>
-      <ItemRow
-        title={server.title}
-        subject={serverSubject({ ...listing, spec: server.spec })}
-        tag={changes ? <McpToolChangesTag changes={changes} /> : undefined}
-        meta={
-          <>
+      <div className="k-v2-mgmt-row" data-dim={!server.on ? '' : undefined}>
+        <ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />
+        <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
+          <span className="k-v2-mgmt-row__top">
+            <span className="k-v2-mgmt-row__title">{server.title}</span>
+            {fromPlugin && <FromPlugin itemId={server.id} />}
+            {changes && <McpToolChangesTag changes={changes} />}
+          </span>
+          <span className="k-v2-mgmt-row__facts">
             <McpState server={server} check={check} />
             <span>{transport}</span>
             {check?.state === 'connected' && (
               <span>{t('mcp.toolCount', { count: check.tools })}</span>
             )}
-          </>
-        }
-        line={null}
-        onOpen={open}
-        end={
-          <>
-            <span className="k-mcp-agent-marks">
-              {agents.slice(0, 5).map((id) => (
-                <span key={id} title={agentName(id)}>
-                  <AgentMark agent={id} size={16} dot={null} />
-                </span>
-              ))}
-              {agents.length > 5 && (
-                <span title={agents.slice(5).map(agentName).join(', ')}>+{agents.length - 5}</span>
-              )}
-            </span>
+          </span>
+        </button>
+        {/* 严格固定顺序：[条件操作] -> [Agent标志组] -> [开关] -> [>] */}
+        <div className="k-v2-mgmt-end">
+          <div className="k-v2-slot-act">
             {check?.state === 'needs-sign-in' && <McpSignIn server={server} />}
             {check?.state === 'error' && <McpCheckButton server={server} />}
             {changes && (
@@ -194,22 +277,37 @@ function LibraryRow({ server, listing }: { server: MarketServer; listing: Listin
                 {t('mcp.review')}
               </Button>
             )}
+          </div>
+          <span className="k-v2-slot-agents">
+            {agents.slice(0, 4).map((id) => (
+              <span key={id} title={agentName(id)}>
+                <AgentMark agent={id} size={16} dot={null} />
+              </span>
+            ))}
+            {agents.length > 4 && (
+              <span title={agents.slice(4).map(agentName).join(', ')}>+{agents.length - 4}</span>
+            )}
+          </span>
+          <span className="k-v2-slot-switch">
             <SettingSwitch
               label={t('listing.switch', { name: server.title })}
               checked={server.on}
+              disabled={pluginOff}
               onChange={(on) => void setServerOn(scope, server.id, on)}
             />
+          </span>
+          <span className="k-v2-slot-chev">
             <Button
               size="sm"
               variant="ghost"
               aria-label={t('mcp.openNamed', { name: server.title })}
               onClick={open}
             >
-              <Icon icon={ArrowRight01Icon} size={16} />
+              <Icon icon={ArrowRight01Icon} size={15} />
             </Button>
-          </>
-        }
-      />
+          </span>
+        </div>
+      </div>
       <McpToolChangesDialog
         server={server}
         changes={changes}
@@ -234,16 +332,16 @@ function FoundRow({ row, review }: { row: McpDiscoveryRow; review(): void }) {
   const differentCount = row.sources.length
   const hasKeys = row.sources.some(({ keys }) => keys.length > 0)
   return (
-    <ItemRow
-      title={row.name}
-      icon={
-        <span className="k-mcp-found-icon">
-          <Icon icon={PlugSocketIcon} size={19} />
+    <div className="k-v2-mgmt-row">
+      <span className="k-mcp-found-icon">
+        <Icon icon={PlugSocketIcon} size={19} />
+      </span>
+      <div className="k-v2-mgmt-row__main">
+        <span className="k-v2-mgmt-row__top">
+          <span className="k-v2-mgmt-row__title">{row.name}</span>
+          {row.isNew && <span className="k-mcp-new-dot" aria-label={t('mcp.new')} />}
         </span>
-      }
-      tag={row.isNew ? <span className="k-mcp-new-dot" aria-label={t('mcp.new')} /> : undefined}
-      meta={
-        <>
+        <span className="k-v2-mgmt-row__facts">
           <span>{transport}</span>
           <span>{sources.join(', ')}</span>
           {hasKeys && (
@@ -253,49 +351,55 @@ function FoundRow({ row, review }: { row: McpDiscoveryRow; review(): void }) {
                 : t('mcp.hardcodedKeys')}
             </span>
           )}
-        </>
-      }
-      line={null}
-      end={
-        <>
-          <Button size="sm" variant="secondary" onClick={review}>
-            {t(row.existing.length > 0 ? 'mcp.another' : 'mcp.import')}
-          </Button>
-          <Dropdown
-            items={row.sources.map((source) => ({
-              label: t('mcp.showSource', {
-                name: source.agentId ? agentName(source.agentId) : (source.app ?? t('mcp.project')),
-              }),
-              onSelect: () => void scope.api.showItem(source.path),
-            }))}
-            trigger={({ open, toggle }) => (
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t('mcp.sourceMenu')}
-                aria-expanded={open}
-                onClick={toggle}
-              >
-                <Icon icon={MoreHorizontalIcon} size={16} />
-              </Button>
-            )}
-          />
-        </>
-      }
-    />
+        </span>
+      </div>
+      <div className="k-v2-mgmt-end">
+        <Button size="sm" variant="secondary" onClick={review}>
+          {t(row.existing.length > 0 ? 'mcp.another' : 'mcp.import')}
+        </Button>
+        <Dropdown
+          align="end"
+          items={row.sources.map((source) => ({
+            label: t('mcp.showSource', {
+              name: source.agentId ? agentName(source.agentId) : (source.app ?? t('mcp.project')),
+            }),
+            onSelect: () => void scope.api.showItem(source.path),
+          }))}
+          trigger={({ open, toggle }) => (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={t('mcp.sourceMenu')}
+              aria-expanded={open}
+              onClick={toggle}
+            >
+              <Icon icon={MoreHorizontalIcon} size={16} />
+            </Button>
+          )}
+        />
+      </div>
+    </div>
   )
 }
 
-export function McpLibrary({ query, showSections }: { query: string; showSections: boolean }) {
+export function McpLibrary({
+  query,
+  showSections,
+  onAddServer,
+}: {
+  query: string
+  showSections: boolean
+  onAddServer?: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const agentName = useAgentName()
   const discovery = scope.useMarketplaceStore((s) => s.discovery)
   const failure = scope.useMarketplaceStore((s) => s.discoveryError)
   const loading = scope.useMarketplaceStore((s) => s.discoveryLoading)
   const [target, setTarget] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const kept = useKeptServers(query)
+  const showKettu = !query.trim() || matchesText(['Kettu', t('kettu.builtIn')], query)
   const all = discovery?.servers ?? []
   const needle = query.trim().toLocaleLowerCase()
   const matches = all.filter(
@@ -304,98 +408,89 @@ export function McpLibrary({ query, showSections }: { query: string; showSection
         (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported))) &&
       (!needle || row.name.toLocaleLowerCase().includes(needle)),
   )
-  const rows = expanded || needle ? matches : matches.slice(0, 3)
-  const fresh = all.filter(({ isNew }) => isNew)
-  const names = [
-    ...new Set(
-      fresh.flatMap(({ sources }) =>
-        sources.map(({ agentId, app }) =>
-          agentId ? agentName(agentId) : (app ?? t('mcp.project')),
-        ),
-      ),
-    ),
-  ]
+  const rows = expanded || needle ? matches : matches.slice(0, 5)
+
+  if (!showSections) return null
+
   return (
     <>
-      {discovery?.notice && fresh.length > 0 && (
-        <div className="k-mcp-notice" role="status">
-          <span>{t('mcp.discoveryNotice', { count: fresh.length, names: names.join(', ') })}</span>
-          <Button size="sm" variant="secondary" onClick={() => setTarget('all')}>
-            {t('mcp.reviewImport')}
-          </Button>
+      {/* 第一段：Your servers（Kettu 内置 MCP 置顶第一行 + 所有托管服务器） */}
+      <section className="ui-as-int-section k-mcp-section">
+        <div className="k-mcp-section-head">
+          <h2 className="ui-as-int-section__title">
+            {t('mcp.yourServers')}{' '}
+            <span className="text-muted-foreground">{kept.length + (showKettu ? 1 : 0)}</span>
+          </h2>
+          {onAddServer && (
+            <Button size="sm" variant="secondary" onClick={onAddServer}>
+              {t('mcp.addServer')}
+            </Button>
+          )}
+        </div>
+        <div className="k-v2-mgmt-list">
+          {showKettu && <KettuBuiltinRow />}
+          {kept.map(({ server, listing }) => (
+            <LibraryRow key={server.id} server={server} listing={listing} />
+          ))}
+        </div>
+        {kept.length === 0 && !showKettu && (
+          <p className="k-mkt-section-note">{t('installed.noServers')}</p>
+        )}
+      </section>
+
+      {/* 第二段：Found elsewhere（外部配置发现与一键导入） */}
+      <section className="ui-as-int-section k-mcp-section" aria-busy={loading}>
+        <div className="k-mcp-section-head">
+          <h2 className="ui-as-int-section__title">
+            {t('mcp.found')} <span className="text-muted-foreground">{matches.length}</span>
+          </h2>
           <Button
             size="sm"
-            variant="ghost"
-            aria-label={t('mcp.dismiss')}
-            onClick={() => {
-              const id = discovery.notice
-              if (id) void scope.request('market.dismissMcpNotice', { id }).catch(() => {})
-            }}
+            variant="secondary"
+            disabled={!discovery || (!matches.length && !discovery.errors.length)}
+            onClick={() => setTarget('all')}
           >
-            <Icon icon={Cancel01Icon} size={15} />
+            {t('mcp.importMore')}
           </Button>
         </div>
-      )}
-      {showSections && (
-        <>
-          <section className="ui-as-int-section k-mcp-section">
-            <h2 className="ui-as-int-section__title">{t('mcp.yourServers')}</h2>
-            {kept.length === 0 && <p className="k-mkt-section-note">{t('installed.noServers')}</p>}
-            <div className="k-mcp-rows">
-              {kept.map(({ server, listing }) => (
-                <LibraryRow key={server.id} server={server} listing={listing} />
-              ))}
-            </div>
-          </section>
-          <section className="ui-as-int-section k-mcp-section" aria-busy={loading}>
-            <div className="k-mcp-section-head">
-              <h2 className="ui-as-int-section__title">
-                {t('mcp.found')} <span className="text-muted-foreground">{matches.length}</span>
-              </h2>
+        <p className="k-mkt-section-note">{t('mcp.foundNote')}</p>
+        {failure && (
+          <QuietNote
+            action={
               <Button
                 size="sm"
-                variant="secondary"
-                disabled={!discovery || (!matches.length && !discovery.errors.length)}
-                onClick={() => setTarget('all')}
+                variant="ghost"
+                onClick={() => void scope.useMarketplaceStore.getState().loadDiscovery()}
               >
-                {t('mcp.importMore')}
+                {t('mcp.retry')}
               </Button>
-            </div>
-            <p className="k-mkt-section-note">{t('mcp.foundNote')}</p>
-            {failure && (
-              <QuietNote
-                action={
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void scope.useMarketplaceStore.getState().loadDiscovery()}
-                  >
-                    {t('mcp.retry')}
-                  </Button>
-                }
-              >
-                {t('mcp.discoveryFailed')}
-              </QuietNote>
-            )}
-            {!discovery && loading && <SkeletonRows rows={3} />}
-            {discovery && matches.length === 0 && discovery.errors.length === 0 && (
-              <p className="k-mkt-section-note">{t('mcp.noneFound')}</p>
-            )}
-            <div className="k-mcp-rows">
-              {rows.map((row) => (
-                <FoundRow key={row.id} row={row} review={() => setTarget(row.id)} />
-              ))}
-            </div>
-            {matches.length > 3 && !needle && (
-              <Button size="sm" variant="ghost" onClick={() => setExpanded((value) => !value)}>
-                {t(expanded ? 'mcp.showLess' : 'mcp.showAll', { count: matches.length })}
-              </Button>
-            )}
-            {discovery && <McpFileErrors errors={discovery.errors} />}
-          </section>
-          <TerminalGroup />
-        </>
-      )}
+            }
+          >
+            {t('mcp.discoveryFailed')}
+          </QuietNote>
+        )}
+        {!discovery && loading && <SkeletonRows rows={3} />}
+        {discovery && matches.length === 0 && discovery.errors.length === 0 && (
+          <p className="k-mkt-section-note">{t('mcp.noneFound')}</p>
+        )}
+        {rows.length > 0 && (
+          <div className="k-v2-mgmt-list">
+            {rows.map((row) => (
+              <FoundRow key={row.id} row={row} review={() => setTarget(row.id)} />
+            ))}
+          </div>
+        )}
+        {matches.length > 5 && !needle && (
+          <Button size="sm" variant="ghost" onClick={() => setExpanded((value) => !value)}>
+            {t(expanded ? 'mcp.showLess' : 'mcp.showAll', { count: matches.length })}
+          </Button>
+        )}
+        {discovery && <McpFileErrors errors={discovery.errors} />}
+      </section>
+
+      {/* 第三段：Terminal & apps */}
+      <TerminalGroup />
+
       {target && discovery && (
         <McpImportDialog discovery={discovery} target={target} close={() => setTarget(null)} />
       )}

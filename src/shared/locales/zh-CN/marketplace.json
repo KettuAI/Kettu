@@ -24,6 +24,8 @@
     "heading": "自己添加",
     "mcp": "MCP 服务器…",
     "mcpLine": "要运行的命令，或一个 URL",
+    "mcpbFile": "本地 MCP 包（.mcpb）…",
+    "mcpbFileLine": "从本机 .mcpb 压缩包校验并安装",
     "skillGithub": "来自 GitHub 的技能…",
     "skillGithubLine": "一个仓库，或仓库中的一个文件夹",
     "skillFolder": "来自文件夹的技能…",
@@ -59,7 +61,8 @@
       "verified": "认证发布者",
       "community": "社区"
     },
-    "plugins": "插件"
+    "plugins": "插件",
+    "officialPlugins": "官方插件"
   },
   "row": {
     "install": "安装",
@@ -121,7 +124,10 @@
     "reported": "报告已发给 Kettu 市场",
     "listingFailed": "没能读到这一项：{{error}}",
     "workflowAdded": "已添加 {{name}}。批准之后就能用它开始需求。",
-    "workflowUpdated": "{{name}} 已更新到 {{version}}。批准新版本之后才能用。"
+    "workflowUpdated": "{{name}} 已更新到 {{version}}。批准新版本之后才能用。",
+    "workflowInstalledApproved": "已安装并批准 {{name}}，立即可用。",
+    "workflowDuplicated": "已创建副本 {{name}}。",
+    "duplicateFailed": "无法复制工作流：{{error}}"
   },
   "listing": {
     "back": "市场",
@@ -190,7 +196,7 @@
     "noServers": "Kettu 还没有保存任何 MCP 服务器。可以在“MCP 服务器”中安装。",
     "noWorkflows": "Kettu 还没有任何工作流。可以在“工作流”中添加。",
     "own": "智能体自己的",
-    "ownNote": "每个智能体自己保存的技能、插件和 MCP 服务器。Kettu 只显示它们，要修改请在智能体中进行。",
+    "ownNote": "每个智能体自己保存的技能与原生插件。Kettu 仅作展示，要修改请在对应智能体中进行。",
     "mcpConfig": "MCP 配置",
     "offIn": "在 {{agents}} 中已关闭",
     "notCreated": "{{path}} · 尚未创建",
@@ -510,7 +516,8 @@
       "role": "角色",
       "workflow": "工作流",
       "theme": "主题",
-      "template": "模板"
+      "template": "模板",
+      "open": "管理"
     },
     "row": {
       "asksForMore": "{{version}} 要求更多权限",
@@ -583,7 +590,10 @@
       "agents_other": "{{count}} 个智能体",
       "noAgent": "不给任何智能体",
       "chooseAgents": "选择哪些智能体能用 {{name}} 的工具",
-      "openInSession": "在上一个会话里打开"
+      "openInSession": "在上一个会话里打开",
+      "bots": "Bots",
+      "botChannelNote": "在 Bot 设置中将该频道接入你的 Bot。",
+      "openBots": "前往 Bots"
     },
     "secret": {
       "set": "已设置",
@@ -612,7 +622,10 @@
     "remove": "移除…",
     "tools": "让智能体不经询问就能使用这些工具",
     "toolsShort": "不经询问就能用的工具",
-    "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除它：同名的两个技能，智能体只会保留一个。"
+    "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除它：同名的两个技能，智能体只会保留一个。",
+    "facts": {
+      "license": "许可证"
+    }
   },
   "connect": {
     "title": "连接 {{name}}",
@@ -673,6 +686,7 @@
     },
     "yoursEmpty": "还没有。新建一个工作流，或在任意会话里让智能体帮你写一个。",
     "editButton": "编排",
+    "editCopyButton": "复制并编排",
     "create": {
       "rowTitle": "新建工作流",
       "rowLine": "在可视化画布与 YAML 双模编排器中编排多步流程",
@@ -742,7 +756,18 @@
       "changedWhileShown": "你查看时文件被改动了。这是新版本，请再看一遍再批准。",
       "failed": "无法批准：{{error}}",
       "communityText": "从 Kettu 市场添加，发布者 {{publisher}}，版本 {{version}}。",
-      "missingTools": "它点名的这些 MCP 服务器或技能还没装进这台电脑的 Kettu：{{tools}}。装好之后它才能开始需求。"
+      "missingTools": "它点名的这些 MCP 服务器或技能还没装进这台电脑的 Kettu：{{tools}}。装好之后它才能开始需求。",
+      "diffSummaryLabel": "版本变更与安全摘要",
+      "diffStepsAdded": "+{{count}} 步新增",
+      "diffStepsRemoved": "-{{count}} 步删除",
+      "diffStepsModified": "~{{count}} 步修改",
+      "diffMetaOnly": "仅元信息变更",
+      "diffNewTools": "新增工具权限：{{tools}}",
+      "diffNoNewTools": "未新增工具权限",
+      "diffReviewGateRemoved": "移除了人工审阅卡点",
+      "diffRemoteHostChanged": "远端执行主机变更",
+      "diffPinsKept": "保留 {{count}} 个本机步骤模型固定",
+      "diffPinsDropped": "失效 {{count}} 个步骤固定（{{steps}}）"
     },
     "file": {
       "title": "文件",
@@ -815,7 +840,9 @@
       "titlePending": "批准之后，它让智能体",
       "work": "在需求的文件夹里修改文件、运行命令",
       "tools": "使用这些 MCP 服务器和技能",
-      "wait": "停下来等你"
+      "wait": "停下来等你",
+      "missingBadge": "未安装",
+      "installDep": "安装"
     },
     "side": {
       "none": "无",
@@ -846,7 +873,12 @@
       "none": "这里画不出流程图，这个条目也没有列出步骤。",
       "reason": "原因：{{reason}}",
       "readOnly": "只读预览"
-    }
+    },
+    "installAndApprove": "安装并批准",
+    "addForReview": "仅添加待审",
+    "duplicateAndEdit": "复制并编辑",
+    "copySuffix": "（副本）",
+    "toggleFailed": "无法切换工作流状态：{{error}}"
   },
   "community": {
     "skillNote": "Kettu 从 Kettu 市场下载它、逐个核对文件，存在这台电脑上，开会话时交给这些智能体。",
@@ -926,7 +958,9 @@
       "editProfile": "编辑资料",
       "published": "已发布",
       "installs": "安装",
-      "week": "近 7 天"
+      "week": "近 7 天",
+      "storage": "私有存储：{{used}} / {{limit}}",
+      "storageTitle": "仅自己可见条目当前占用的私有存储空间"
     },
     "needs": {
       "title": "等你处理",
@@ -942,7 +976,7 @@
       "checkAgain": "重新检查"
     },
     "review": {
-      "waiting": "等待审核",
+      "waiting": "审核中",
       "refused": "未通过",
       "heldLine": "{{version}} 审核通过后才会上架。",
       "refusedLine": "{{version}} 没有通过审核：{{reason}}",
@@ -1150,6 +1184,10 @@
         "title": "大小"
       },
       "skipped": "跳过：{{note}}"
+    },
+    "signedOut": {
+      "title": "登录以发布到 Kettu 市场",
+      "text": "登录 Kettu 账号后，可将你的插件、技能、MCP 服务器与工作流公开发布，或仅在自己的多台电脑间私密同步。"
     }
   },
   "builtin": {
@@ -1589,6 +1627,244 @@
       "accept": "接受 {{count}} 个",
       "failed": "没能接受：{{error}}",
       "readFailed": "没能读取变化：{{error}}"
+    },
+    "addServer": "添加服务器",
+    "addHeader": "添加请求头",
+    "removeHeader": "移除",
+    "managedByPlugin": "由插件提供，如需移除请前往所属插件主页卸载整套插件。"
+  },
+  "v2": {
+    "spaces": {
+      "discover": "发现",
+      "installed": "已安装",
+      "published": "已发布"
+    },
+    "viewAll": "查看全部",
+    "hostMenuHeading": "切换管理主机",
+    "hostOffline": "离线",
+    "switchHost": "切换主机",
+    "cloudOffShort": "Kettu 云服务已关闭",
+    "guestBrowsing": "正在浏览公开目录",
+    "attentionCount": "{{count}} 项待处理",
+    "attentionBar": "当前主机有 {{count}} 项需要处理",
+    "attentionMcp": "MCP（{{count}}）",
+    "attentionSkills": "技能（{{count}}）",
+    "attentionPlugins": "插件（{{count}}）",
+    "searchInstalled": "筛选已安装项",
+    "discoverFilter": "按分类浏览",
+    "installedFilter": "已安装分类",
+    "installedTabs": {
+      "overview": "总览",
+      "plugins": "插件",
+      "mcp": "MCP",
+      "skills": "技能",
+      "workflows": "工作流",
+      "commands": "命令与角色",
+      "builtin": "内置与外部"
+    },
+    "overviewSub": {
+      "plugins": "已安装的 Kettu 插件",
+      "mcp": "Kettu 内置与托管服务器",
+      "skills": "托管技能与内置技能",
+      "workflows": "本地工作流与审批状态",
+      "commands": "自定义斜杠命令与角色",
+      "builtin": "内置服务与各智能体自有项"
+    },
+    "commands": {
+      "title": "斜杠命令",
+      "openFolder": "打开目录",
+      "note": "来自本机 Kettu 命令目录与已装插件的 Markdown 命令定义。",
+      "empty": "当前主机还没有自定义斜杠命令。"
+    },
+    "roles": {
+      "title": "角色",
+      "openFolder": "打开目录",
+      "note": "来自本机 Kettu 角色目录与已装插件的可复用会话角色。",
+      "empty": "当前主机还没有自定义角色。"
+    },
+    "publishHere": "发布到市场…",
+    "plugins": {
+      "thisComputer": "本机原生（This computer）",
+      "thisComputerNote": "在本机桌面端独立运行的客户端原生功能，可按需装卸。",
+      "workspaceAndAgent": "工作区与智能体（Workspace & Agent）",
+      "runtime": {
+        "all": "全部运行形态",
+        "native": "本机原生",
+        "workspace": "工作区与智能体",
+        "content": "纯内容包"
+      },
+      "sort": {
+        "official": "官方优先",
+        "popular": "热门优先",
+        "recent": "最近更新"
+      },
+      "scenarios": {
+        "desktop-ui": "桌面与交互",
+        "bots": "通讯与 Bot 渠道",
+        "devops": "项目管理与研发运维",
+        "productivity": "效率与实用工具"
+      }
+    },
+    "workflows": {
+      "importButton": "导入…",
+      "scenarios": {
+        "development": "研发与交付",
+        "review": "审查与质量",
+        "research": "调研与设计",
+        "operations": "运维与文档"
+      }
+    }
+  },
+  "skills": {
+    "categories": {
+      "documents": "文档与办公",
+      "frontend": "前端与移动端",
+      "backend": "后端与数据",
+      "cloud": "云原生与基础设施",
+      "development": "工程与开发实践",
+      "design": "设计与交互",
+      "security": "安全与审计",
+      "research": "研究与分析",
+      "automation": "自动化"
+    },
+    "filter": {
+      "publisher": "发布者",
+      "allPublishers": "全部发布者",
+      "officialOnly": "仅看官方"
+    },
+    "files": {
+      "heading": "SKILL.md 与文件",
+      "loading": "正在读取技能文件…",
+      "treeTitle": "文件列表（{{count}}）"
+    },
+    "builtinNote": "由 Kettu 内置提供。关闭后，新建的智能体会话将不再注入该内置技能。",
+    "updateAvailable": "有更新",
+    "updateNow": "更新",
+    "reload": "重载",
+    "reloaded": "已重新加载 {{name}}。",
+    "checkUpdates": "检查更新",
+    "rescan": "重新扫描",
+    "importToKettu": "导入到 Kettu",
+    "localPreview": {
+      "title": "从文件夹添加技能",
+      "checking": "正在预检目录与 SKILL.md…",
+      "files": "待复制文件（{{count}}）"
+    },
+    "conflict": {
+      "title": "托管库中已存在同名技能 {{name}}",
+      "summary": "Kettu 托管库已有名为 {{name}} 的技能（来自 {{from}}），请选择处理方式。",
+      "existing": "当前托管版本",
+      "incoming": "待导入版本",
+      "keepBoth": "保留两者（重命名）",
+      "replace": "覆盖现有技能",
+      "sameNameTag": "存在同名",
+      "compare": "对比导入"
+    },
+    "library": {
+      "yourSkills": "我的技能",
+      "yourSkillsNote": "由 Kettu 统一托管的技能以及可独立启停的 Kettu 内置技能。",
+      "foundElsewhere": "外部目录发现",
+      "foundElsewhereNote": "在 ~/.claude/skills、~/.agents/skills 等外部智能体目录中发现的技能。一键导入 Kettu 后即可跨所有智能体统一管理。",
+      "noneElsewhere": "未在外部目录发现其他技能。",
+      "syncTitle": "同步到终端 CLI",
+      "openTerminalSync": "终端与应用",
+      "syncNote": "Kettu 会将启用的技能自动注入当前主机已就绪的 {{count}} 个智能体。",
+      "syncSymlinkNote": "Kettu 会话自动注入启用的技能；下方可按智能体开启终端 CLI 目录受管软链同步（仅管理 Kettu 创建的软链，关闭即还原，不覆盖自有技能）。",
+      "syncRowTitle": "托管技能自动注入",
+      "syncActive": "已生效",
+      "syncRowDesc": "Claude Code、Codex、OpenCode 与 Pi 会话会自动加载你在 Kettu 中启用的技能。",
+      "symlinkCount": "已软链 {{count}} 项",
+      "symlinkSkipped": "保留 {{count}} 个同名本地目录",
+      "symlinkOnDesc": "受管软链已同步至 {{dir}}（关闭后自动清理）",
+      "symlinkOffDesc": "可选同步到终端目录 {{dir}}",
+      "symlinkSwitchLabel": "开启 {{agent}} 终端技能目录受管软链同步",
+      "symlinkEnabledToast": "已为 {{agent}} 同步 {{count}} 个技能软链",
+      "symlinkDisabledToast": "已关闭 {{agent}} 终端技能同步并清理受管软链"
+    }
+  },
+  "nativePlugins": {
+    "backLabel": "已安装 · 插件",
+    "tag": "原生 · {{platform}}",
+    "official": "官方",
+    "install": "安装",
+    "reinstall": "重新安装",
+    "downloading": "正在下载… {{percent}}%",
+    "verifying": "正在校验 SHA-256 与签名…",
+    "restart": "重启",
+    "retry": "重试",
+    "uninstall": "卸载…",
+    "uninstallHint": "卸载将从本机彻底删除 {{size}} 原生二进制文件，并自动恢复系统通知。",
+    "uninstallHintGeneric": "卸载将停止原生进程并从本机彻底删除 {{size}} 二进制文件。",
+    "state": {
+      "running": "正在内置显示器上运行",
+      "runningGeneric": "正在本机运行",
+      "starting": "正在启动…",
+      "off": "已关闭",
+      "notInstalled": "未安装",
+      "failed": "已停止"
+    },
+    "failure": {
+      "crashedTitle": "因连续崩溃已自动停用",
+      "crashedBody": "该原生插件在 1 分钟内连续异常退出 3 次，Kettu 已自动将其停用并恢复系统通知兜底，不影响主程序使用。",
+      "protocolTitle": "本地 IPC 协议版本不匹配",
+      "protocolBody": "已安装的原生二进制与当前 Kettu 协议版本不一致，请重新安装以获取匹配版本。",
+      "missingTitle": "受管原生二进制缺失",
+      "missingBody": "磁盘上未找到该插件的可执行文件，重新安装即可恢复；在此期间系统通知照常生效。",
+      "untrustedTitle": "签名或完整性校验未通过",
+      "untrustedBody": "该二进制未通过 Ed25519 签名或 SHA-256 哈希核验，Kettu 已严格拒绝执行。",
+      "installErrorTitle": "安装失败"
+    },
+    "sections": {
+      "settings": "设置",
+      "where": "出现在哪",
+      "permissions": "原生进程与权限"
+    },
+    "badge": {
+      "active": "运行中",
+      "off": "已关闭",
+      "automatic": "自动",
+      "notarized": "Apple 公证",
+      "sha256Verified": "SHA-256 已校验",
+      "builtin": "内建行为"
+    },
+    "islandSettings": {
+      "replaceNotifications": "运行中自动替代系统通知",
+      "replaceNotificationsDesc": "灵动岛运行时不再重复弹出 macOS 系统通知横幅；关闭或卸载后自动恢复系统通知。",
+      "remoteHosts": "包含已配对的远程主机",
+      "remoteHostsDesc": "与本机一样实时展示其他已连电脑的待审批请求与会话进度。",
+      "updateAlerts": "应用更新提醒",
+      "updateAlertsDesc": "Kettu 新版本就绪或需要手动更新时短暂展开提醒。",
+      "quotaAlerts": "套餐额度预警",
+      "quotaAlertsDesc": "套餐窗口达到 90%、用尽或重置时短暂展开提醒。",
+      "stuckThreshold": "工具卡住阈值",
+      "stuckThresholdDesc": "工具调用长时间无输出时在灵动岛上标出卡住状态。",
+      "stuckMinutes": "{{minutes}} 分钟"
+    },
+    "side": {
+      "runtimeTier": "运行档位",
+      "runtimeTierValue": "Tier 3 · 客户端原生插件",
+      "scope": "生效范围",
+      "scopeValue": "本机（{{platform}}）",
+      "publisher": "发布者",
+      "version": "版本",
+      "versionSynced": "{{version}}（随 Kettu 同步）",
+      "diskSize": "磁盘占用",
+      "signing": "代码签名",
+      "license": "开源协议",
+      "verification": "完整性校验",
+      "verified": "SHA-256 已通过"
+    },
+    "remove": {
+      "title": "卸载 {{name}}？",
+      "bodyIsland": "卸载会立即停止灵动岛进程，从本机彻底删除 {{size}} 原生二进制文件，并自动恢复 macOS 系统通知。",
+      "bodyGeneric": "卸载会立即停止 {{name}} 进程，并从本机彻底删除 {{size}} 原生二进制文件。",
+      "confirm": "确认卸载"
+    },
+    "toast": {
+      "installed": "{{name}} 已安装并启用",
+      "uninstalled": "{{name}} 已卸载并清理本机二进制",
+      "restarted": "{{name}} 已重启",
+      "failed": "操作失败：{{error}}"
     }
   }
 }

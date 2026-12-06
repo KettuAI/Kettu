@@ -1,0 +1,1382 @@
+// 客户端原生插件（Tier 3）通用生命周期宿主（ClientNativePluginHost）：
+// 负责按 OS 过滤原生插件目录、持久化受管状态（registry.json）、统一装卸启停与回滚、
+// 最小净化环境变量与受限 stdio JSON 行帧子进程守护（1 分钟内崩溃 3 次自动停用），
+// 以及 Dynamic Island 首个试点插件的目录注册与老用户平滑迁移。
+
+import { spawn } from 'node:child_process'
+import { constants as fsConstants, existsSync } from 'node:fs'
+import { access, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  isNativePluginCompatible,
+  isNativePluginId,
+  nativePluginPlatformLabel,
+  type NativePluginFailureReason,
+  type NativePluginId,
+  type NativePluginInstallProgress,
+  type NativePluginInstallState,
+  type NativePluginManifestEntry,
+  type NativePluginPermissionInfo,
+  type NativePluginRecord,
+  type NativePluginRunState,
+  type NativePluginSettingDescriptor,
+  type NativePluginsSnapshot,
+  type NativePluginWhereDescriptor,
+  type SignedReleaseManifest,
+} from '@shared/native-plugins'
+import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
+import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
+import type { Logger } from '../log'
+import { DOWNLOADS_URL, GITHUB_SOURCE, releaseFileUrl } from '../update-sources'
+import {
+  fetchSignedReleaseManifest,
+  installNativePluginBinary,
+  NativePluginError,
+  pluginBinaryPath,
+  pluginRootDir,
+  rollbackNativePluginVersion,
+  type DownloadRouteOptions,
+  type NativePluginFetcher,
+} from './manifest'
+
+/** 受管持久化清单文件名。 */
+const REGISTRY_FILE = 'registry.json'
+
+/** 1 分钟滑动窗口内连续崩溃达到该次数后自动停用，不影响 Kettu 主体。 */
+export const NATIVE_PLUGIN_MAX_CRASHES = 3
+export const NATIVE_PLUGIN_CRASH_WINDOW_MS = 60_000
+export const NATIVE_PLUGIN_RESTART_DELAY_MS = 1_000
+export const NATIVE_PLUGIN_QUIT_WAIT_MS = 1_000
+export const NATIVE_PLUGIN_MAX_BAD_LINES = 5
+
+/** 官方 Dynamic Island 原生二进制默认预估体积（实际安装后会更新为磁盘精确大小）。 */
+const DEFAULT_ISLAND_SIZE_BYTES = 1_363_149
+
+/** 受管子进程的最小抽象接口，便于通用守护和单测替换。 */
+export interface ManagedNativeProcess {
+  write(line: string): void
+  onStdout(listener: (chunk: Uint8Array) => void): void
+  onStderr(listener: (text: string) => void): void
+  onExit(listener: (code: number | null, signal: string | null) => void): void
+  kill(signal?: NodeJS.Signals): void
+}
+
+export type NativeProcessSpawner = (
+  binaryPath: string,
+  env: NodeJS.ProcessEnv,
+) => Promise<ManagedNativeProcess> | ManagedNativeProcess
+
+export interface NativePluginLogger {
+  info(message: string, ...args: unknown[]): void
+  warn(message: string, ...args: unknown[]): void
+  error(message: string, ...args: unknown[]): void
+}
+
+const SILENT_LOGGER: NativePluginLogger = {
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+}
+
+/**
+ * 构造原生插件子进程的最小净化环境变量。
+ * 绝不透传用户的 shell 环境变量、Agent 密钥、API Token 或云端凭据。
+ */
+export function sanitizedNativeEnv(
+  options: {
+    platform?: NodeJS.Platform
+    sourceEnv?: NodeJS.ProcessEnv
+    allowDebugEnvKeys?: readonly string[]
+  } = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform
+  const source = options.sourceEnv ?? process.env
+  const env: NodeJS.ProcessEnv =
+    platform === 'win32'
+      ? {
+          PATH: source.SystemRoot
+            ? `${source.SystemRoot}\\System32;${source.SystemRoot}`
+            : 'C:\\Windows\\System32;C:\\Windows',
+        }
+      : { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }
+
+  if (platform === 'win32') {
+    for (const key of ['SystemRoot', 'COMSPEC', 'USERPROFILE', 'TEMP', 'TMP'] as const) {
+      if (source[key]) env[key] = source[key]
+    }
+  } else {
+    for (const key of ['HOME', 'TMPDIR'] as const) {
+      if (source[key]) env[key] = source[key]
+    }
+  }
+
+  for (const key of options.allowDebugEnvKeys ?? []) {
+    if (source[key]) env[key] = source[key]
+  }
+  return env
+}
+
+/** 通过 `node:child_process` 启动受管原生子进程，使用受限管道和净化后的环境变量。 */
+export function spawnManagedNativeProcess(
+  binaryPath: string,
+  env: NodeJS.ProcessEnv,
+): ManagedNativeProcess {
+  const child = spawn(binaryPath, [], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env,
+  })
+  const exits: ((code: number | null, signal: string | null) => void)[] = []
+  let exited = false
+  const emitExit = (code: number | null, signal: string | null): void => {
+    if (exited) return
+    exited = true
+    for (const listener of exits) listener(code, signal)
+  }
+  child.on('exit', (code, signal) => emitExit(code, signal))
+  child.on('error', () => emitExit(null, 'error'))
+  child.stdin.on('error', () => undefined)
+  child.stderr.setEncoding('utf8')
+  return {
+    write: (line) => {
+      if (!child.stdin.destroyed) child.stdin.write(line)
+    },
+    onStdout: (listener) => {
+      child.stdout.on('data', (chunk: Buffer) => listener(chunk))
+    },
+    onStderr: (listener) => {
+      child.stderr.on('data', (text: string) => listener(text))
+    },
+    onExit: (listener) => {
+      exits.push(listener)
+    },
+    kill: (signal = 'SIGKILL') => {
+      if (!exited) child.kill(signal)
+    },
+  }
+}
+
+/** 校验来自原生子进程的一条受限 stdio JSON 行帧。 */
+export function parseNativeStdioFrame(
+  line: string,
+  allowedTypes?: ReadonlySet<string>,
+): { ok: true; message: { type: string; [key: string]: unknown } } | { ok: false; reason: string } {
+  if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
+    return { ok: false, reason: 'JSON 行帧超过 1 MiB 长度限制' }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    return { ok: false, reason: '不是合法的 JSON 行帧' }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, reason: 'JSON 行帧根节点必须是对象' }
+  }
+  const type = (parsed as Record<string, unknown>).type
+  if (typeof type !== 'string' || type.trim() === '' || type.length > 64) {
+    return { ok: false, reason: 'JSON 行帧缺少合法的 type 字段' }
+  }
+  if (allowedTypes && !allowedTypes.has(type)) {
+    return { ok: false, reason: `拒绝未在白名单中的消息类型: ${type}` }
+  }
+  return { ok: true, message: parsed as { type: string; [key: string]: unknown } }
+}
+
+/** 通用受限 stdio JSON 行帧读取器，按字节上限防护超长行攻击。 */
+class NativeLineBuffer {
+  private readonly chunks: Buffer[] = []
+  private bytes = 0
+  private discarding = false
+
+  constructor(
+    private readonly onLine: (line: string) => void,
+    private readonly onBadLine: (reason: string) => void,
+  ) {}
+
+  push(chunk: Uint8Array): void {
+    const buf = Buffer.from(chunk)
+    let start = 0
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] !== 0x0a) continue
+      const part = buf.subarray(start, i)
+      start = i + 1
+      if (this.discarding) {
+        this.discarding = false
+        continue
+      }
+      if (this.bytes + part.length > MAX_LINE_BYTES) {
+        this.chunks.length = 0
+        this.bytes = 0
+        this.onBadLine('JSON 行帧超过 1 MiB 长度限制')
+        continue
+      }
+      const full =
+        this.chunks.length === 0 ? part : Buffer.concat([...this.chunks, part], this.bytes + part.length)
+      this.chunks.length = 0
+      this.bytes = 0
+      const line = full.toString('utf8').replace(/\r$/, '')
+      if (line.length > 0) this.onLine(line)
+    }
+    if (start >= buf.length) return
+    const tail = buf.subarray(start)
+    if (this.discarding) return
+    if (this.bytes + tail.length > MAX_LINE_BYTES) {
+      this.chunks.length = 0
+      this.bytes = 0
+      this.discarding = true
+      this.onBadLine('JSON 行帧超过 1 MiB 长度限制')
+      return
+    }
+    this.chunks.push(tail)
+    this.bytes += tail.length
+  }
+}
+
+export interface NativeProcessGuardOptions {
+  id: NativePluginId
+  platform?: NodeJS.Platform
+  spawnProcess?: NativeProcessSpawner
+  /** 允许原生子进程发送的 JSON 消息 type 白名单；省略则校验非空字符串 type。 */
+  allowedMessageTypes?: ReadonlySet<string>
+  onMessage?: (message: { type: string; [key: string]: unknown }) => void
+  onStateChange?: (state: NativePluginRunState) => void
+  /** 1 分钟内连续崩溃 3 次触发自动停用时的回调。 */
+  onAutoDisabled?: (reason: NativePluginFailureReason, detail: string) => void
+  log?: NativePluginLogger
+  now?: () => number
+  restartDelayMs?: number
+  quitWaitMs?: number
+}
+
+/**
+ * 通用客户端原生插件子进程守护：
+ * - 注入最小净化环境变量，严禁泄露用户/Agent 凭据；
+ * - 校验受限 stdio JSON 行帧（单行 ≤ 1 MiB + 白名单校验）；
+ * - 1 分钟内连续崩溃 3 次自动熔断停用并写明故障原因，绝不拖垮 Kettu 主体；
+ * - 停止时先发优雅退出信号，超时后再强制结束进程。
+ */
+export class NativeProcessGuard {
+  private state: NativePluginRunState = { state: 'off' }
+  private proc: ManagedNativeProcess | null = null
+  private stoppingProc: ManagedNativeProcess | null = null
+  private stoppingResolve: (() => void) | null = null
+  private binaryPath: string | null = null
+  private wanted = false
+  private crashes: number[] = []
+  private badLines = 0
+  private restartTimer: ReturnType<typeof setTimeout> | null = null
+  private quitTimer: ReturnType<typeof setTimeout> | null = null
+
+  private readonly log: NativePluginLogger
+  private readonly spawnProcess: NativeProcessSpawner
+  private readonly now: () => number
+  private readonly restartDelayMs: number
+  private readonly quitWaitMs: number
+
+  constructor(private readonly options: NativeProcessGuardOptions) {
+    this.log = options.log ?? SILENT_LOGGER
+    this.spawnProcess = options.spawnProcess ?? spawnManagedNativeProcess
+    this.now = options.now ?? (() => Date.now())
+    this.restartDelayMs = options.restartDelayMs ?? NATIVE_PLUGIN_RESTART_DELAY_MS
+    this.quitWaitMs = options.quitWaitMs ?? NATIVE_PLUGIN_QUIT_WAIT_MS
+  }
+
+  getState(): NativePluginRunState {
+    return this.state
+  }
+
+  /** 启动并托管指定路径的受管原生二进制。 */
+  async start(binaryPath: string): Promise<void> {
+    this.wanted = true
+    this.binaryPath = binaryPath
+    if (this.proc && (this.state.state === 'starting' || this.state.state === 'running')) return
+    this.clearRestartTimer()
+    await this.launch(binaryPath)
+  }
+
+  /** 清除崩溃计数并重新拉起子进程。 */
+  async restart(binaryPath: string): Promise<void> {
+    this.crashes = []
+    await this.stop()
+    await this.start(binaryPath)
+  }
+
+  /** 向受管子进程发送一条受限 JSON 行消息。 */
+  send(message: Record<string, unknown>): boolean {
+    if (!this.proc || this.state.state !== 'running') return false
+    const line = `${JSON.stringify(message)}\n`
+    if (Buffer.byteLength(line, 'utf8') - 1 > MAX_LINE_BYTES) return false
+    try {
+      this.proc.write(line)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** 优雅停止子进程（先发 quit 帧，等待最多 1 秒，超时强杀），返回退出完成 Promise。 */
+  async stop(): Promise<void> {
+    this.wanted = false
+    this.clearRestartTimer()
+    const proc = this.proc
+    this.proc = null
+    if (this.state.state !== 'failed') {
+      this.setState({ state: 'off' })
+    }
+    if (!proc) return
+
+    this.stoppingProc = proc
+    await new Promise<void>((resolve) => {
+      this.stoppingResolve = resolve
+      try {
+        proc.write(`${JSON.stringify({ type: 'quit' })}\n`)
+      } catch {
+        // 输入流已关闭时由下方兜底强杀。
+      }
+      this.quitTimer = setTimeout(() => {
+        this.quitTimer = null
+        if (this.stoppingProc === proc) {
+          proc.kill('SIGKILL')
+          this.finishStopping(proc)
+        }
+      }, this.quitWaitMs)
+    })
+  }
+
+  private async launch(binaryPath: string): Promise<void> {
+    this.setState({ state: 'starting' })
+    let proc: ManagedNativeProcess
+    try {
+      const env = sanitizedNativeEnv({ platform: this.options.platform })
+      proc = await this.spawnProcess(binaryPath, env)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      this.log.error(`原生插件 ${this.options.id} 启动失败: ${detail}`)
+      this.recordCrash(detail)
+      return
+    }
+    if (!this.wanted) {
+      proc.kill('SIGKILL')
+      return
+    }
+    this.proc = proc
+    this.badLines = 0
+    const reader = new NativeLineBuffer(
+      (line) => this.handleLine(proc, line),
+      (reason) => this.handleBadLine(proc, reason),
+    )
+    proc.onStdout((chunk) => reader.push(chunk))
+    proc.onStderr((text) => {
+      for (const line of text.split('\n')) {
+        if (line.trim()) this.log.info(`[native:${this.options.id}] ${line}`)
+      }
+    })
+    proc.onExit((code, signal) => this.handleExit(proc, code, signal))
+    this.setState({ state: 'running' })
+  }
+
+  private handleLine(proc: ManagedNativeProcess, line: string): void {
+    if (this.proc !== proc) return
+    const parsed = parseNativeStdioFrame(line, this.options.allowedMessageTypes)
+    if (!parsed.ok) {
+      this.handleBadLine(proc, parsed.reason)
+      return
+    }
+    this.badLines = 0
+    this.options.onMessage?.(parsed.message)
+  }
+
+  private handleBadLine(proc: ManagedNativeProcess, reason: string): void {
+    if (this.proc !== proc) return
+    this.log.warn(`丢弃原生插件 ${this.options.id} 的非法 stdio 消息: ${reason}`)
+    if (++this.badLines < NATIVE_PLUGIN_MAX_BAD_LINES) return
+    this.log.warn(`原生插件 ${this.options.id} 连续发送非法消息，准备重启`)
+    proc.kill('SIGKILL')
+  }
+
+  private handleExit(
+    proc: ManagedNativeProcess,
+    code: number | null,
+    signal: string | null,
+  ): void {
+    if (this.stoppingProc === proc) {
+      this.finishStopping(proc)
+      return
+    }
+    if (this.proc !== proc) return
+    this.proc = null
+    const detail = signal ? `收到信号 ${signal}` : `退出码 ${code ?? 'unknown'}`
+    this.log.warn(`原生插件 ${this.options.id} 异常退出 (${detail})`)
+    this.recordCrash(detail)
+  }
+
+  private recordCrash(detail: string): void {
+    const now = this.now()
+    this.crashes = [
+      ...this.crashes.filter((at) => now - at < NATIVE_PLUGIN_CRASH_WINDOW_MS),
+      now,
+    ]
+    if (this.crashes.length >= NATIVE_PLUGIN_MAX_CRASHES) {
+      const summary = `1 分钟内连续崩溃 ${NATIVE_PLUGIN_MAX_CRASHES} 次已自动停用（${detail}）`
+      this.log.error(`原生插件 ${this.options.id}: ${summary}`)
+      this.wanted = false
+      this.clearRestartTimer()
+      this.setState({ state: 'failed', reason: 'crashed', detail: summary })
+      this.options.onAutoDisabled?.('crashed', summary)
+      return
+    }
+    this.setState({ state: 'off' })
+    if (!this.wanted || !this.binaryPath) return
+    const target = this.binaryPath
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      if (this.wanted) void this.launch(target)
+    }, this.restartDelayMs)
+  }
+
+  private finishStopping(proc: ManagedNativeProcess): void {
+    if (this.stoppingProc !== proc) return
+    this.stoppingProc = null
+    if (this.quitTimer) {
+      clearTimeout(this.quitTimer)
+      this.quitTimer = null
+    }
+    const resolve = this.stoppingResolve
+    this.stoppingResolve = null
+    resolve?.()
+  }
+
+  private clearRestartTimer(): void {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
+  }
+
+  private setState(next: NativePluginRunState): void {
+    this.state = next
+    this.options.onStateChange?.(next)
+  }
+}
+
+/** 专用原生插件驱动接口（例如 Dynamic Island 桥接 IslandBridge）。 */
+export interface NativePluginDriver {
+  id: NativePluginId
+  getRunState(): NativePluginRunState
+  getRunDetail?(): string | null
+  onRunStateChange?(listener: (state: NativePluginRunState) => void): () => void
+  sync(context: {
+    installed: boolean
+    enabled: boolean
+    binaryPath: string | null
+  }): Promise<void> | void
+  restart(context: {
+    installed: boolean
+    enabled: boolean
+    binaryPath: string | null
+  }): Promise<void> | void
+  stop(): Promise<void> | void
+  getPermissions?(record: {
+    installed: boolean
+    sha256Verified: boolean
+    entry: NativePluginManifestEntry
+  }): NativePluginPermissionInfo
+  getWhere?(record: {
+    installed: boolean
+    enabled: boolean
+    runState: NativePluginRunState
+  }): NativePluginWhereDescriptor[]
+  getSettings?(): NativePluginSettingDescriptor[]
+}
+
+/** 持久化在 `<userData>/native-plugins/registry.json` 中的单条本地安装状态。 */
+interface StoredNativePluginEntry {
+  installed: boolean
+  enabled: boolean
+  version: string | null
+  binaryName: string | null
+  sha256: string | null
+  sizeBytes: number | null
+  previousVersion: string | null
+  previousBinaryName: string | null
+  previousSha256: string | null
+  previousSizeBytes: number | null
+  installedAt: number | null
+  updatedAt: number | null
+  /** 标记老版本升级时自动迁移安装，避免重复迁移。 */
+  migratedLegacy?: boolean
+  /** 标记用户主动卸载过，防止重启时被老版本迁移逻辑重新自动装回。 */
+  uninstalledByUser?: boolean
+}
+
+interface NativePluginRegistryFile {
+  version: 1
+  plugins: Record<string, StoredNativePluginEntry>
+}
+
+function emptyStoredEntry(): StoredNativePluginEntry {
+  return {
+    installed: false,
+    enabled: false,
+    version: null,
+    binaryName: null,
+    sha256: null,
+    sizeBytes: null,
+    previousVersion: null,
+    previousBinaryName: null,
+    previousSha256: null,
+    previousSizeBytes: null,
+    installedAt: null,
+    updatedAt: null,
+  }
+}
+
+/** 生成首个官方 Tier 3 插件：Dynamic Island（macOS 灵动岛）的默认内置目录条目。 */
+export function createDynamicIslandManifestEntry(appVersion: string): NativePluginManifestEntry {
+  const version = appVersion && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(appVersion)
+    ? appVersion
+    : '0.1.51'
+  const assetName = 'kettu-island-darwin-universal'
+  return {
+    id: DYNAMIC_ISLAND_PLUGIN_ID,
+    name: 'Dynamic Island',
+    version,
+    publisher: '@kettu-labs',
+    official: true,
+    runtimeTier: 3,
+    category: 'desktop',
+    platforms: ['darwin'],
+    binaryName: 'kettu-island',
+    sizeBytes: DEFAULT_ISLAND_SIZE_BYTES,
+    // 占位零哈希仅用于开发/离线本地随包模式；线上安装会由签名清单覆盖真实 SHA-256。
+    sha256: '0'.repeat(64),
+    urls: {
+      mirror: releaseFileUrl({ id: 'kettu', url: DOWNLOADS_URL }, version, assetName),
+      github: releaseFileUrl(GITHUB_SOURCE, version, assetName),
+    },
+    minProtocolVersion: ISLAND_PROTOCOL,
+    maxProtocolVersion: ISLAND_PROTOCOL,
+    signingIdentity: 'KettuAI · Team 5PY8L3B2PV',
+    license: 'AGPL-3.0',
+    notarized: true,
+    locales: {
+      en: {
+        title: 'Dynamic Island',
+        summary:
+          'Shows live turn progress, stuck alerts, quota warnings, and interactive approval cards right in the macOS notch.',
+        description:
+          'Native Swift HUD anchored to the macOS notch or menu bar center. Displays running turns, stuck alerts, plan limits, updates, and lets you answer permission approvals without switching windows.',
+      },
+      'zh-CN': {
+        title: '灵动岛',
+        summary: '在 macOS 屏幕刘海或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。',
+        description:
+          '基于原生 Swift 编写的 macOS 顶部刘海扩展。无需切换窗口即可实时查看会话状态、处理授权审批、接收更新与套餐额度提醒；卸载后自动彻底清理二进制并恢复系统通知。',
+      },
+    },
+  }
+}
+
+/** 构造 Dynamic Island 默认的权限与安全说明。 */
+function dynamicIslandPermissions(
+  entry: NativePluginManifestEntry,
+  sha256Verified: boolean,
+): NativePluginPermissionInfo {
+  return {
+    transport: 'stdio-json',
+    tccPermissions: [],
+    notarized: entry.notarized ?? true,
+    sha256Verified,
+    signingIdentity: entry.signingIdentity ?? 'KettuAI · Team 5PY8L3B2PV',
+    summary:
+      'Receives session summaries and approval options only. Does not read files, keys, or screen.',
+    locales: {
+      en: {
+        title: 'Sandboxed stdio JSON IPC · No macOS TCC permissions',
+        description:
+          'Receives session summaries and approval options only. Does not read files, keys, or screen.',
+      },
+      'zh-CN': {
+        title: '受限 stdio JSON 通道 · 无需任何 macOS 系统敏感权限',
+        description:
+          '仅通过受限管道接收会话摘要与审批选项，绝不读取本地文件、凭据密钥或屏幕画面。',
+      },
+    },
+  }
+}
+
+/** 构造 Dynamic Island 默认的“出现在哪”位置行。 */
+function dynamicIslandWhere(
+  installed: boolean,
+  enabled: boolean,
+  runState: NativePluginRunState,
+): NativePluginWhereDescriptor[] {
+  const active = installed && enabled && runState.state === 'running'
+  return [
+    {
+      id: 'notch',
+      icon: 'laptop',
+      title: 'macOS Notch / Menu bar center',
+      titles: {
+        en: 'macOS Notch / Menu bar center',
+        'zh-CN': 'macOS 刘海 / 菜单栏正中',
+      },
+      description: 'Collapses completely into the notch when no session needs you.',
+      descriptions: {
+        en: 'Collapses completely into the notch when no session needs you.',
+        'zh-CN': '没有需要你处理的会话时自动缩回刘海，不遮挡菜单栏。',
+      },
+      badge: active ? 'active' : 'off',
+    },
+    {
+      id: 'floating',
+      icon: 'bell',
+      title: 'Menu bar & floating alerts',
+      titles: {
+        en: 'Menu bar & floating alerts',
+        'zh-CN': '菜单栏与外接屏悬浮提醒',
+      },
+      description: 'Falls back cleanly to menu bar center on external monitors without a notch.',
+      descriptions: {
+        en: 'Falls back cleanly to menu bar center on external monitors without a notch.',
+        'zh-CN': '在无刘海屏幕或外接显示器上自动优雅回退至菜单栏顶部正中。',
+      },
+      badge: 'automatic',
+    },
+  ]
+}
+
+export interface ClientNativePluginHostDeps {
+  /** 受管二进制与 registry.json 的根目录（通常为 `<userData>/native-plugins`）。 */
+  baseDir: string
+  appVersion: string
+  platform?: NodeJS.Platform
+  arch?: string
+  route: () => DownloadRouteOptions
+  /** 用于校验签名清单与条目的 Ed25519 公钥列表；默认使用 Kettu 发布公钥。 */
+  keys?: readonly string[]
+  fetcher?: NativePluginFetcher
+  /** 返回指定原生插件在应用包/开发输出中的随包二进制路径（可选）。 */
+  bundledSource?: (id: NativePluginId) => string | null
+  /** 读取老版设置中是否开启了灵动岛，用于升级后无感迁移。 */
+  legacyDynamicIslandEnabled?: () => boolean
+  /** 初始预置目录条目（省略时默认包含官方 Dynamic Island）。 */
+  initialCatalog?: readonly NativePluginManifestEntry[]
+  /** 仅用于无自定义 driver 的通用原生插件子进程启动器（默认使用 child_process.spawn）。 */
+  spawnProcess?: NativeProcessSpawner
+  log?: NativePluginLogger | Logger
+  now?: () => number
+  onChanged?: (snapshot: NativePluginsSnapshot) => void
+  /** 通用子进程守护崩溃重拉间隔（毫秒），便于测试加速。 */
+  guardRestartDelayMs?: number
+  /** 通用子进程优雅退出超时（毫秒）。 */
+  guardQuitWaitMs?: number
+}
+
+const PLACEHOLDER_SHA256 = '0'.repeat(64)
+
+/** 客户端原生插件（Tier 3）生命周期管理器。 */
+export class ClientNativePluginHost {
+  private readonly platform: NodeJS.Platform
+  private readonly arch: string
+  private readonly log: NativePluginLogger
+  private readonly now: () => number
+  private readonly registryPath: string
+
+  private readonly catalog = new Map<NativePluginId, NativePluginManifestEntry>()
+  /** 标记来自已验签远端清单的条目，区分开发期占位条目。 */
+  private readonly signedEntries = new Set<NativePluginId>()
+  private readonly stored = new Map<NativePluginId, StoredNativePluginEntry>()
+  private readonly drivers = new Map<NativePluginId, NativePluginDriver>()
+  private readonly driverUnsubs = new Map<NativePluginId, () => void>()
+  private readonly guards = new Map<NativePluginId, NativeProcessGuard>()
+  private readonly installStates = new Map<NativePluginId, NativePluginInstallState>()
+  private readonly installProgress = new Map<NativePluginId, NativePluginInstallProgress>()
+  private readonly installErrors = new Map<NativePluginId, string>()
+  private readonly inflightInstalls = new Map<NativePluginId, Promise<NativePluginRecord>>()
+  private readonly listeners = new Set<(snapshot: NativePluginsSnapshot) => void>()
+  /** 串行化 registry.json 的原子写入，防止并发操作竞争同一个 .tmp 临时文件。 */
+  private saveQueue: Promise<void> = Promise.resolve()
+
+  constructor(private readonly deps: ClientNativePluginHostDeps) {
+    this.platform = deps.platform ?? process.platform
+    this.arch = deps.arch ?? process.arch
+    this.log = deps.log ?? SILENT_LOGGER
+    this.now = deps.now ?? (() => Date.now())
+    this.registryPath = join(deps.baseDir, REGISTRY_FILE)
+
+    const defaults = deps.initialCatalog ?? [createDynamicIslandManifestEntry(deps.appVersion)]
+    for (const entry of defaults) {
+      this.catalog.set(entry.id, entry)
+    }
+    if (deps.onChanged) {
+      this.listeners.add(deps.onChanged)
+    }
+  }
+
+  /** 订阅插件列表、安装进度或运行态变更。 */
+  onChanged(listener: (snapshot: NativePluginsSnapshot) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** 注册或更新一条目录项（如来自已验签清单的条目）。 */
+  registerEntry(entry: NativePluginManifestEntry, options?: { signed?: boolean }): void {
+    this.catalog.set(entry.id, entry)
+    if (options?.signed) this.signedEntries.add(entry.id)
+    this.emitChanged()
+  }
+
+  /** 批量应用经 Ed25519 验签通过的发版清单。 */
+  applySignedManifest(manifest: SignedReleaseManifest): void {
+    for (const entry of manifest.plugins) {
+      this.catalog.set(entry.id, entry)
+      this.signedEntries.add(entry.id)
+    }
+    this.emitChanged()
+  }
+
+  /** 从远端双线路拉取并验签当前版本发版清单。 */
+  async refreshManifest(signal?: AbortSignal): Promise<SignedReleaseManifest> {
+    const { manifest } = await fetchSignedReleaseManifest({
+      kettuVersion: this.deps.appVersion,
+      route: this.deps.route(),
+      keys: this.deps.keys,
+      platform: this.platform,
+      arch: this.arch,
+      fetcher: this.deps.fetcher,
+      signal,
+    })
+    this.applySignedManifest(manifest)
+    return manifest
+  }
+
+  /** 注册专用原生插件驱动（例如 Dynamic Island 桥接 IslandBridge）。 */
+  registerDriver(driver: NativePluginDriver): void {
+    this.driverUnsubs.get(driver.id)?.()
+    this.drivers.set(driver.id, driver)
+    if (driver.onRunStateChange) {
+      const unsub = driver.onRunStateChange(() => {
+        this.emitChanged()
+      })
+      this.driverUnsubs.set(driver.id, unsub)
+    }
+    this.emitChanged()
+  }
+
+  /** 外部通知某个驱动运行状态变化（如 IslandBridge 状态更新）。 */
+  notifyDriverStateChanged(id?: NativePluginId): void {
+    if (id && !this.catalog.has(id)) return
+    this.emitChanged()
+  }
+
+  /** 初始化：加载持久化注册表、探测受管磁盘二进制，并执行老用户灵动岛平滑迁移。 */
+  async init(): Promise<void> {
+    await this.loadRegistry()
+    await this.migrateLegacyDynamicIsland()
+    // 初始化时按已安装且启用的状态同步驱动或通用进程守护。
+    for (const entry of this.catalog.values()) {
+      if (!isNativePluginCompatible(entry, this.platform, this.arch)) continue
+      const state = this.stored.get(entry.id)
+      if (!state) continue
+      const binaryPath = this.getInstalledBinaryPath(entry.id)
+      const driver = this.drivers.get(entry.id)
+      if (driver) {
+        await driver.sync({
+          installed: state.installed && binaryPath !== null,
+          enabled: state.installed && state.enabled && binaryPath !== null,
+          binaryPath,
+        })
+      } else if (state.installed && state.enabled && binaryPath) {
+        await this.ensureGuard(entry.id).start(binaryPath)
+      }
+    }
+    this.emitChanged()
+  }
+
+  /** 返回当前操作系统和 CPU 架构兼容的所有 Tier 3 原生插件聚合记录。 */
+  list(): NativePluginRecord[] {
+    const out: NativePluginRecord[] = []
+    for (const entry of this.catalog.values()) {
+      if (!isNativePluginCompatible(entry, this.platform, this.arch)) continue
+      out.push(this.buildRecord(entry))
+    }
+    return out
+  }
+
+  /** 按 ID 查询单个原生插件记录（不兼容当前平台或不存在时返回 null）。 */
+  get(id: NativePluginId): NativePluginRecord | null {
+    const entry = this.catalog.get(id)
+    if (!entry || !isNativePluginCompatible(entry, this.platform, this.arch)) return null
+    return this.buildRecord(entry)
+  }
+
+  /** 判断指定原生插件是否已在受管目录内完成安装。 */
+  isInstalled(id: NativePluginId): boolean {
+    return this.getInstalledBinaryPath(id) !== null
+  }
+
+  /** 判断指定原生插件是否已安装且处于启用状态。 */
+  isEnabled(id: NativePluginId): boolean {
+    const state = this.stored.get(id)
+    return Boolean(state?.installed && state.enabled && this.getInstalledBinaryPath(id) !== null)
+  }
+
+  /**
+   * 返回受管目录内已安装二进制的绝对路径；
+   * 若插件未安装、已被用户卸载或磁盘文件缺失，严格返回 `null`。
+   */
+  getInstalledBinaryPath(id: NativePluginId): string | null {
+    const state = this.stored.get(id)
+    if (!state?.installed || !state.version || !state.binaryName) return null
+    try {
+      const candidate = pluginBinaryPath(this.deps.baseDir, id, state.version, state.binaryName)
+      return existsSync(candidate) ? candidate : null
+    } catch {
+      return null
+    }
+  }
+
+  /** 安装（或重新安装）指定的客户端原生插件。 */
+  async install(
+    id: NativePluginId,
+    onProgress?: (progress: NativePluginInstallProgress) => void,
+  ): Promise<NativePluginRecord> {
+    if (!isNativePluginId(id)) {
+      throw new NativePluginError('invalid', `非法的原生插件 ID: ${id}`)
+    }
+    const existing = this.inflightInstalls.get(id)
+    if (existing) return existing
+
+    const task = this.runInstall(id, onProgress).finally(() => {
+      this.inflightInstalls.delete(id)
+    })
+    this.inflightInstalls.set(id, task)
+    return task
+  }
+
+  /**
+   * 彻底卸载原生插件：
+   * 1. 先向子进程发送优雅退出信号并等待彻底退出；
+   * 2. 递归删除 `<baseDir>/<id>` 下的全部版本二进制与缓存；
+   * 3. 清理本地已安装状态并标记 `uninstalledByUser: true`；
+   * 4. 通知驱动同步（例如让 Dynamic Island 停用并自动恢复系统通知兜底）。
+   */
+  async uninstall(id: NativePluginId): Promise<NativePluginRecord> {
+    const entry = this.requireCompatibleEntry(id)
+
+    // 先停止驱动或通用子进程，确保卸载时不会残留孤儿进程或文件句柄。
+    const driver = this.drivers.get(id)
+    if (driver) {
+      await driver.stop()
+    }
+    const guard = this.guards.get(id)
+    if (guard) {
+      await guard.stop()
+      this.guards.delete(id)
+    }
+
+    // 递归清理受管目录中该插件的全部版本二进制与缓存。
+    await rm(pluginRootDir(this.deps.baseDir, id), { recursive: true, force: true })
+
+    const prev = this.stored.get(id) ?? emptyStoredEntry()
+    const next: StoredNativePluginEntry = {
+      ...emptyStoredEntry(),
+      migratedLegacy: prev.migratedLegacy,
+      uninstalledByUser: true,
+      updatedAt: this.now(),
+    }
+    this.stored.set(id, next)
+    this.installStates.set(id, 'not-installed')
+    this.installProgress.delete(id)
+    this.installErrors.delete(id)
+    await this.saveRegistry()
+
+    if (driver) {
+      await driver.sync({ installed: false, enabled: false, binaryPath: null })
+    }
+    this.emitChanged()
+    return this.buildRecord(entry)
+  }
+
+  /** 启用或关闭已安装的客户端原生插件。 */
+  async setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord> {
+    const entry = this.requireCompatibleEntry(id)
+    const state = this.stored.get(id)
+    const binaryPath = this.getInstalledBinaryPath(id)
+    if (!state?.installed || !binaryPath) {
+      if (enabled) {
+        throw new NativePluginError('not_found', `原生插件 ${id} 尚未安装，无法启用`)
+      }
+      if (state) {
+        state.enabled = false
+        state.updatedAt = this.now()
+        await this.saveRegistry()
+      }
+      this.emitChanged()
+      return this.buildRecord(entry)
+    }
+
+    state.enabled = enabled
+    state.updatedAt = this.now()
+    await this.saveRegistry()
+
+    const driver = this.drivers.get(id)
+    if (driver) {
+      await driver.sync({ installed: true, enabled, binaryPath })
+    } else {
+      const guard = this.ensureGuard(id)
+      if (enabled) await guard.start(binaryPath)
+      else await guard.stop()
+    }
+    this.emitChanged()
+    return this.buildRecord(entry)
+  }
+
+  /** 手动重启已安装的客户端原生插件（清除崩溃熔断状态并重新拉起）。 */
+  async restart(id: NativePluginId): Promise<NativePluginRecord> {
+    const entry = this.requireCompatibleEntry(id)
+    const state = this.stored.get(id)
+    const binaryPath = this.getInstalledBinaryPath(id)
+    if (!state?.installed || !binaryPath) {
+      throw new NativePluginError('not_found', `原生插件 ${id} 尚未安装，无法重启`)
+    }
+
+    if (!state.enabled) {
+      state.enabled = true
+      state.updatedAt = this.now()
+      await this.saveRegistry()
+    }
+
+    const driver = this.drivers.get(id)
+    if (driver) {
+      await driver.restart({ installed: true, enabled: true, binaryPath })
+    } else {
+      await this.ensureGuard(id).restart(binaryPath)
+    }
+    this.emitChanged()
+    return this.buildRecord(entry)
+  }
+
+  /** 回滚到上一个保留的可用版本并重新拉起。 */
+  async rollback(id: NativePluginId): Promise<NativePluginRecord> {
+    const entry = this.requireCompatibleEntry(id)
+    const state = this.stored.get(id)
+    if (!state?.installed || !state.previousVersion || !state.previousBinaryName) {
+      throw new NativePluginError('not_found', `原生插件 ${id} 没有可回滚的历史版本`)
+    }
+
+    const driver = this.drivers.get(id)
+    if (driver) await driver.stop()
+    const guard = this.guards.get(id)
+    if (guard) await guard.stop()
+
+    const rolled = await rollbackNativePluginVersion({
+      baseDir: this.deps.baseDir,
+      pluginId: id,
+      previousVersion: state.previousVersion,
+      binaryName: state.previousBinaryName,
+      expectedSha256: state.previousSha256,
+      expectedSizeBytes: state.previousSizeBytes,
+    })
+
+    const oldCurrentVersion = state.version
+    const oldCurrentBinary = state.binaryName
+    const oldCurrentSha = state.sha256
+    const oldCurrentSize = state.sizeBytes
+
+    state.version = rolled.version
+    state.binaryName = state.previousBinaryName
+    state.sha256 = rolled.sha256
+    state.sizeBytes = rolled.sizeBytes
+    state.previousVersion = oldCurrentVersion
+    state.previousBinaryName = oldCurrentBinary
+    state.previousSha256 = oldCurrentSha
+    state.previousSizeBytes = oldCurrentSize
+    state.updatedAt = this.now()
+    await this.saveRegistry()
+
+    if (state.enabled) {
+      if (driver) {
+        await driver.restart({ installed: true, enabled: true, binaryPath: rolled.binaryPath })
+      } else {
+        await this.ensureGuard(id).restart(rolled.binaryPath)
+      }
+    }
+    this.emitChanged()
+    return this.buildRecord(entry)
+  }
+
+  /** 退出应用时有序停止所有由通用守护管理的子进程。 */
+  async dispose(): Promise<void> {
+    for (const unsub of this.driverUnsubs.values()) unsub()
+    this.driverUnsubs.clear()
+    await Promise.all([...this.guards.values()].map((guard) => guard.stop()))
+    this.guards.clear()
+  }
+
+  /** 生成推送快照。 */
+  snapshot(progress: NativePluginInstallProgress | null = null): NativePluginsSnapshot {
+    return {
+      plugins: this.list(),
+      progress,
+    }
+  }
+
+  private async runInstall(
+    id: NativePluginId,
+    onProgress?: (progress: NativePluginInstallProgress) => void,
+  ): Promise<NativePluginRecord> {
+    let entry = this.requireCompatibleEntry(id)
+    const prev = this.stored.get(id)
+
+    this.installStates.set(id, 'downloading')
+    this.installErrors.delete(id)
+    const initialProgress: NativePluginInstallProgress = {
+      id,
+      stage: 'downloading',
+      receivedBytes: 0,
+      totalBytes: entry.sizeBytes,
+      percent: 0,
+    }
+    this.installProgress.set(id, initialProgress)
+    onProgress?.(initialProgress)
+    this.emitChanged(initialProgress)
+
+    // 如果当前条目仍是未签名的内置占位条目，先尝试拉取并验签发版清单以获取真实下载摘要。
+    if (!this.signedEntries.has(id) && entry.sha256 === PLACEHOLDER_SHA256) {
+      try {
+        await this.refreshManifest()
+        entry = this.requireCompatibleEntry(id)
+      } catch (error) {
+        // 如果连网拉清单时遇到签名篡改（untrusted），必须严格拒绝，禁止降级到本地随包掩盖风险！
+        if (error instanceof NativePluginError && error.code === 'untrusted') {
+          this.markInstallError(id, error.message)
+          throw error
+        }
+        // 网络不可达或该版本尚未发布远端清单时，继续由下方检查是否存在受信任本地随包文件。
+        this.log.info(
+          `未获取到远端原生插件清单，尝试使用本地随包来源 (${id}): ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
+    const bundledSourcePath = this.deps.bundledSource?.(id) ?? null
+    const isPlaceholderDigest = !this.signedEntries.has(id) && entry.sha256 === PLACEHOLDER_SHA256
+
+    try {
+      const installed = await installNativePluginBinary(entry, {
+        baseDir: this.deps.baseDir,
+        route: this.deps.route(),
+        appVersion: this.deps.appVersion,
+        platform: this.platform,
+        arch: this.arch,
+        keys: this.deps.keys,
+        keepPreviousVersion:
+          prev?.installed && prev.version && prev.version !== entry.version ? prev.version : null,
+        bundledSourcePath,
+        trustBundledDigest: isPlaceholderDigest,
+        preferBundled: isPlaceholderDigest,
+        fetcher: this.deps.fetcher,
+        onProgress: (progress) => {
+          this.installStates.set(id, progress.stage)
+          this.installProgress.set(id, progress)
+          onProgress?.(progress)
+          this.emitChanged(progress)
+        },
+      })
+
+      const now = this.now()
+      const hasPrev = Boolean(prev?.installed && prev.version && prev.version !== installed.version)
+      const next: StoredNativePluginEntry = {
+        installed: true,
+        enabled: true,
+        version: installed.version,
+        binaryName: entry.binaryName,
+        sha256: installed.sha256,
+        sizeBytes: installed.sizeBytes,
+        previousVersion: hasPrev ? (prev?.version ?? null) : (prev?.previousVersion ?? null),
+        previousBinaryName: hasPrev
+          ? (prev?.binaryName ?? null)
+          : (prev?.previousBinaryName ?? null),
+        previousSha256: hasPrev ? (prev?.sha256 ?? null) : (prev?.previousSha256 ?? null),
+        previousSizeBytes: hasPrev ? (prev?.sizeBytes ?? null) : (prev?.previousSizeBytes ?? null),
+        installedAt: prev?.installedAt ?? now,
+        updatedAt: now,
+        migratedLegacy: prev?.migratedLegacy,
+        uninstalledByUser: false,
+      }
+      this.stored.set(id, next)
+      this.installStates.set(id, 'installed')
+      this.installProgress.delete(id)
+      this.installErrors.delete(id)
+      await this.saveRegistry()
+
+      const driver = this.drivers.get(id)
+      if (driver) {
+        await driver.sync({ installed: true, enabled: true, binaryPath: installed.binaryPath })
+      } else {
+        await this.ensureGuard(id).start(installed.binaryPath)
+      }
+
+      this.emitChanged()
+      return this.buildRecord(entry)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.markInstallError(id, message)
+      throw error
+    }
+  }
+
+  /**
+   * 首次升级老用户无感迁移：
+   * 若在 macOS 上、旧版设置开启了灵动岛、本机存在随包 `kettu-island` 且用户未主动卸载过，
+   * 自动将随包二进制复制装入受管目录并标记已安装，老用户升级后零感知继续可用。
+   */
+  private async migrateLegacyDynamicIsland(): Promise<void> {
+    if (this.platform !== 'darwin') return
+    const entry = this.catalog.get(DYNAMIC_ISLAND_PLUGIN_ID)
+    if (!entry) return
+    const current = this.stored.get(DYNAMIC_ISLAND_PLUGIN_ID)
+    if (current?.uninstalledByUser || current?.installed) return
+    if (!this.deps.legacyDynamicIslandEnabled?.()) return
+
+    const bundled = this.deps.bundledSource?.(DYNAMIC_ISLAND_PLUGIN_ID) ?? null
+    if (!bundled) return
+    try {
+      await access(bundled, fsConstants.R_OK)
+      const info = await stat(bundled)
+      if (!info.isFile() || info.size <= 0) return
+    } catch {
+      return
+    }
+
+    try {
+      const installed = await installNativePluginBinary(entry, {
+        baseDir: this.deps.baseDir,
+        route: this.deps.route(),
+        appVersion: this.deps.appVersion,
+        platform: this.platform,
+        arch: this.arch,
+        bundledSourcePath: bundled,
+        trustBundledDigest: !this.signedEntries.has(DYNAMIC_ISLAND_PLUGIN_ID),
+        preferBundled: true,
+      })
+      const now = this.now()
+      this.stored.set(DYNAMIC_ISLAND_PLUGIN_ID, {
+        ...emptyStoredEntry(),
+        installed: true,
+        enabled: true,
+        version: installed.version,
+        binaryName: entry.binaryName,
+        sha256: installed.sha256,
+        sizeBytes: installed.sizeBytes,
+        installedAt: now,
+        updatedAt: now,
+        migratedLegacy: true,
+        uninstalledByUser: false,
+      })
+      await this.saveRegistry()
+      this.log.info('已平滑迁移老用户的灵动岛至客户端原生插件受管目录')
+    } catch (error) {
+      this.log.warn(
+        `迁移老用户灵动岛失败: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
+  private ensureGuard(id: NativePluginId): NativeProcessGuard {
+    let guard = this.guards.get(id)
+    if (!guard) {
+      guard = new NativeProcessGuard({
+        id,
+        platform: this.platform,
+        spawnProcess: this.deps.spawnProcess,
+        log: this.log,
+        now: this.now,
+        restartDelayMs: this.deps.guardRestartDelayMs,
+        quitWaitMs: this.deps.guardQuitWaitMs,
+        onStateChange: () => {
+          this.emitChanged()
+        },
+        onAutoDisabled: () => {
+          // 1 分钟内连续崩溃 3 次时同步落盘自动停用标记，避免重启后无限崩溃循环。
+          const state = this.stored.get(id)
+          if (state && state.enabled) {
+            state.enabled = false
+            state.updatedAt = this.now()
+            void this.saveRegistry()
+          }
+          this.emitChanged()
+        },
+      })
+      this.guards.set(id, guard)
+    }
+    return guard
+  }
+
+  private markInstallError(id: NativePluginId, message: string): void {
+    this.installStates.set(id, 'error')
+    this.installProgress.delete(id)
+    this.installErrors.set(id, message)
+    this.emitChanged()
+  }
+
+  private requireCompatibleEntry(id: NativePluginId): NativePluginManifestEntry {
+    const entry = this.catalog.get(id)
+    if (!entry) {
+      throw new NativePluginError('not_found', `未找到客户端原生插件: ${id}`)
+    }
+    if (!isNativePluginCompatible(entry, this.platform, this.arch)) {
+      throw new NativePluginError('invalid', `原生插件 ${id} 不支持当前系统平台 ${this.platform}`)
+    }
+    return entry
+  }
+
+  private buildRecord(entry: NativePluginManifestEntry): NativePluginRecord {
+    const state = this.stored.get(entry.id)
+    const installedPath = this.getInstalledBinaryPath(entry.id)
+    const isInstalledOnDisk = Boolean(state?.installed && installedPath)
+    const transient = this.installStates.get(entry.id)
+
+    let installState: NativePluginInstallState
+    if (transient === 'downloading' || transient === 'verifying' || transient === 'error') {
+      installState = transient
+    } else if (isInstalledOnDisk) {
+      installState = 'installed'
+    } else {
+      installState = 'not-installed'
+    }
+
+    const driver = this.drivers.get(entry.id)
+    const guard = this.guards.get(entry.id)
+    const runState: NativePluginRunState = !isInstalledOnDisk
+      ? { state: 'off' }
+      : driver
+        ? driver.getRunState()
+        : (guard?.getState() ?? { state: 'off' })
+
+    const runDetail =
+      driver?.getRunDetail?.() ??
+      (runState.state === 'failed' ? (runState.detail ?? null) : null)
+
+    const sha256Verified = Boolean(isInstalledOnDisk && state?.sha256)
+    const permissions = driver?.getPermissions
+      ? driver.getPermissions({ installed: isInstalledOnDisk, sha256Verified, entry })
+      : entry.id === DYNAMIC_ISLAND_PLUGIN_ID
+        ? dynamicIslandPermissions(entry, sha256Verified)
+        : {
+            transport: 'stdio-json' as const,
+            tccPermissions: [],
+            notarized: Boolean(entry.notarized),
+            sha256Verified,
+            signingIdentity: entry.signingIdentity ?? null,
+            summary: 'Communicates via sandboxed stdio JSON IPC.',
+          }
+
+    const where = driver?.getWhere
+      ? driver.getWhere({
+          installed: isInstalledOnDisk,
+          enabled: Boolean(state?.enabled),
+          runState,
+        })
+      : entry.id === DYNAMIC_ISLAND_PLUGIN_ID
+        ? dynamicIslandWhere(isInstalledOnDisk, Boolean(state?.enabled), runState)
+        : []
+
+    return {
+      id: entry.id,
+      manifest: entry,
+      compatible: isNativePluginCompatible(entry, this.platform, this.arch),
+      platformLabel: nativePluginPlatformLabel(entry.platforms),
+      installState,
+      installProgress: this.installProgress.get(entry.id) ?? null,
+      installError: this.installErrors.get(entry.id) ?? null,
+      installedVersion: isInstalledOnDisk ? (state?.version ?? null) : null,
+      previousVersion: isInstalledOnDisk ? (state?.previousVersion ?? null) : null,
+      installedPath,
+      diskBytes: isInstalledOnDisk ? (state?.sizeBytes ?? null) : null,
+      enabled: isInstalledOnDisk && Boolean(state?.enabled),
+      runState,
+      runDetail,
+      permissions,
+      where,
+      settings: driver?.getSettings?.() ?? [],
+    }
+  }
+
+  private async loadRegistry(): Promise<void> {
+    const read = await readJsonFile(this.registryPath)
+    if (read.kind === 'missing') return
+    if (read.kind === 'unreadable') {
+      this.log.warn(`无法读取原生插件注册表 ${this.registryPath}: ${read.reason}`)
+      await quarantineFile(this.registryPath, this.now()).catch(() => {})
+      return
+    }
+    const raw = read.value
+    if (
+      typeof raw !== 'object' ||
+      raw === null ||
+      Array.isArray(raw) ||
+      (raw as { version?: unknown }).version !== 1 ||
+      typeof (raw as { plugins?: unknown }).plugins !== 'object' ||
+      (raw as { plugins?: unknown }).plugins === null
+    ) {
+      this.log.warn(`原生插件注册表结构不合法，已隔离重置: ${this.registryPath}`)
+      await quarantineFile(this.registryPath, this.now()).catch(() => {})
+      return
+    }
+    const plugins = (raw as NativePluginRegistryFile).plugins
+    for (const [id, item] of Object.entries(plugins)) {
+      if (!isNativePluginId(id) || typeof item !== 'object' || item === null) continue
+      this.stored.set(id, {
+        ...emptyStoredEntry(),
+        installed: Boolean(item.installed),
+        enabled: Boolean(item.enabled),
+        version: typeof item.version === 'string' ? item.version : null,
+        binaryName: typeof item.binaryName === 'string' ? item.binaryName : null,
+        sha256: typeof item.sha256 === 'string' ? item.sha256 : null,
+        sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : null,
+        previousVersion: typeof item.previousVersion === 'string' ? item.previousVersion : null,
+        previousBinaryName:
+          typeof item.previousBinaryName === 'string' ? item.previousBinaryName : null,
+        previousSha256: typeof item.previousSha256 === 'string' ? item.previousSha256 : null,
+        previousSizeBytes:
+          typeof item.previousSizeBytes === 'number' ? item.previousSizeBytes : null,
+        installedAt: typeof item.installedAt === 'number' ? item.installedAt : null,
+        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : null,
+        migratedLegacy: Boolean(item.migratedLegacy),
+        uninstalledByUser: Boolean(item.uninstalledByUser),
+      })
+    }
+  }
+
+  private saveRegistry(): Promise<void> {
+    const run = async (): Promise<void> => {
+      const file: NativePluginRegistryFile = {
+        version: 1,
+        plugins: Object.fromEntries(this.stored.entries()),
+      }
+      await writeFileAtomic(this.registryPath, `${JSON.stringify(file, null, 2)}\n`, 0o600)
+    }
+    const next = this.saveQueue.then(run, run)
+    this.saveQueue = next.catch(() => {})
+    return next
+  }
+
+  private emitChanged(progress: NativePluginInstallProgress | null = null): void {
+    const snap = this.snapshot(progress)
+    for (const listener of this.listeners) {
+      try {
+        listener(snap)
+      } catch (error) {
+        this.log.warn(
+          `广播原生插件变更监听失败: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+  }
+}

@@ -11,6 +11,7 @@ import {
   AtIcon,
   FlashIcon,
   Link01Icon,
+  Message01Icon,
   Search01Icon,
   SidebarRightIcon,
   Tick02Icon,
@@ -20,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   missingSettings,
+  pluginItemId,
   pluginState,
   pluginViewRevision,
   type InstalledKettuPlugin,
@@ -36,17 +38,22 @@ import { FlashContext } from '@renderer/features/settings/model'
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
+  openBotEditor,
+  openBotManage,
+  openMarketplace,
   openPluginPane,
   openSession,
+  setMarketplaceTab,
   useViewStore,
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { ConfirmDialog, PluginToolAgentsDialog } from './dialogs'
 import { useAgentName } from './hooks'
-import { homeShort } from './model'
+import { homeShort, itemKey, keptItemKey } from './model'
 import { uninstallPlugin } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
@@ -67,6 +74,7 @@ import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
 import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
+import { useWorkflows } from './workflow-actions'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
@@ -77,6 +85,7 @@ const WHERE_ICON = {
   link: Link01Icon,
   action: Search01Icon,
   tools: AiBrain01Icon,
+  bots: Message01Icon,
 } as const satisfies Record<string, IconSvgElement>
 
 /** One place the plugin shows up: where, what it adds there, and a way to it. */
@@ -189,6 +198,36 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
         place={t('plugin.where.search')}
         title={languageText(action.title, locale) || action.id}
         note={action.description ? languageText(action.description, locale) : null}
+      />,
+    )
+  }
+  const openBotsEntries = () => {
+    const { byId, homes } = useBotsStore.getState()
+    const allBots = Object.values(byId)
+    const target =
+      allBots.find((bot) => (homes[bot.id] ?? null) === scope.hostId) ?? allBots[0] ?? null
+    if (target) openBotManage(target.id, 'triggers')
+    else openBotEditor(null)
+  }
+  for (const botChannel of contents.botChannels ?? []) {
+    rows.push(
+      <WhereRow
+        key={`botChannel:${botChannel.id}`}
+        icon={WHERE_ICON.bots}
+        place={t('plugin.where.bots')}
+        title={languageText(botChannel.title, locale) || botChannel.id}
+        note={
+          botChannel.description
+            ? languageText(botChannel.description, locale)
+            : t('plugin.where.botChannelNote')
+        }
+        end={
+          plugin.enabled && (
+            <button type="button" className="k-plug-go" onClick={openBotsEntries}>
+              {t('plugin.where.openBots')}
+            </button>
+          )
+        }
       />,
     )
   }
@@ -312,12 +351,39 @@ function PluginBody({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const { entries: workflows } = useWorkflows()
   const [removing, setRemoving] = useState(false)
   const { contents } = plugin
   const title = pluginTitle(contents, currentLocale())
   const missing = missingSettings(plugin)
   const attention = plugin.enabled && missing.length > 0
   const permissions = permissionRows(contents.permissions)
+  const resolveOpenItem = (row: ReturnType<typeof contentsRows>[number]): (() => void) | null => {
+    if (row.kind === 'skill' && row.name) {
+      const id = pluginItemId(plugin.id, row.name)
+      return () => openMarketplace({ item: keptItemKey('skill', id), tab: 'installed' })
+    }
+    if (row.kind === 'server' && row.name) {
+      const id = pluginItemId(plugin.id, row.name)
+      return () => openMarketplace({ item: keptItemKey('mcp', id), tab: 'installed' })
+    }
+    if (row.kind === 'workflow' && row.name) {
+      const found = workflows.find(
+        (entry) =>
+          entry.origin?.kind === 'plugin' &&
+          entry.origin.pluginId === plugin.id &&
+          (entry.name === row.name || entry.id.endsWith(`:${row.name}`) || entry.id === row.name),
+      )
+      if (found) {
+        return () => openMarketplace({ item: itemKey({ kind: 'workflow', id: found.id }), tab: 'installed' })
+      }
+      return () => setMarketplaceTab('installed', 'workflows')
+    }
+    if (row.kind === 'command' || row.kind === 'role') {
+      return () => setMarketplaceTab('installed', 'commands')
+    }
+    return null
+  }
   return (
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
@@ -359,7 +425,7 @@ function PluginBody({
         })}
         <StatusSection plugin={plugin} />
         <WhereSection plugin={plugin} />
-        <PluginItemsSection rows={contentsRows(contents)} />
+        <PluginItemsSection rows={contentsRows(contents)} resolveOpen={resolveOpenItem} />
         {contents.script && (
           <section className="k-plug-sec">
             <h3>

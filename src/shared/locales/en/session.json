@@ -1048,13 +1048,34 @@
       "named": "{{hello}}, {{name}}",
       "first": "Hi, I’m Kettu",
       "lines": {
-        "morning": ["Where shall we start?", "What’s first?"],
-        "afternoon": ["What’s next?", "Time for the hard part"],
-        "evening": ["Anything to wrap up?", "Long day?"],
-        "late": ["Take it slow", "One more, then rest"],
-        "monday": ["New week. What’s first?", "Easing into Monday"],
-        "friday": ["Friday. Wrap it up", "Good week?"],
-        "weekend": ["Busy weekend?", "Something light today?"]
+        "morning": [
+          "Where shall we start?",
+          "What’s first?"
+        ],
+        "afternoon": [
+          "What’s next?",
+          "Time for the hard part"
+        ],
+        "evening": [
+          "Anything to wrap up?",
+          "Long day?"
+        ],
+        "late": [
+          "Take it slow",
+          "One more, then rest"
+        ],
+        "monday": [
+          "New week. What’s first?",
+          "Easing into Monday"
+        ],
+        "friday": [
+          "Friday. Wrap it up",
+          "Good week?"
+        ],
+        "weekend": [
+          "Busy weekend?",
+          "Something light today?"
+        ]
       }
     },
     "branchHint": "The session starts on this branch",
@@ -1275,6 +1296,7 @@
       "ctaAddAndStart": "Add & start",
       "ctaGenerate": "Generate flowchart",
       "autoModelTrigger": "Auto · Agent picks model",
+      "followSessionTrigger": "Follow · Use selected model",
       "modelPolicyHeading": "Model scheduling",
       "autoModelTitle": "Auto · Let agents pick models",
       "autoModelDesc": "Each step selects the right agent, model and effort automatically from your prompt complexity, step hint and remaining limits.",
@@ -2057,6 +2079,7 @@
         "endDropped": "The task ends as dropped.",
         "retryReport": "{{agent}} fixes this and reports again.",
         "retryPick": "{{agent}} picks again.",
+        "stop": "This step is closed; stopped reporting.",
         "stuck": "Refused too often: the task waits for you.",
         "start_one": "{{steps}} starts next.",
         "start_other": "{{steps}} start next.",
@@ -2230,7 +2253,9 @@
         "skill": "Skill",
         "file": "File"
       }
-    }
+    },
+    "reviewNoticePublic": "Public listings go through automated safety checks and background review before appearing in Discover.",
+    "reviewNoticePrivate": "Only me listings stay private to your Kettu account and sync across your paired computers."
   },
   "sideChat": {
     "title": "Side chat",

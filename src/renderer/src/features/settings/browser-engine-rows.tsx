@@ -4,20 +4,25 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import {
+  ArrowUpRight01Icon,
+  BookOpen01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
   InformationCircleIcon,
+  PuzzleIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  BrowserEngineMode,
-  BrowserIdleDetachMode,
-  ExternalBrowserStatus,
-  ExternalDesktopBrowserId,
-  ExternalExtensionInstance,
-  ExternalExtensionPingResult,
+import {
+  browserExtensionDocsUrl,
+  browserExtensionDownloadUrl,
+  type BrowserEngineMode,
+  type BrowserIdleDetachMode,
+  type ExternalBrowserStatus,
+  type ExternalDesktopBrowserId,
+  type ExternalExtensionInstance,
+  type ExternalExtensionPingResult,
 } from '@shared/browser'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
@@ -27,7 +32,14 @@ import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadSources } from '@renderer/stores/sign-ins'
-import { ControlError, Segmented, SetButton, SettingSelect, SettingSwitch } from './controls'
+import {
+  ControlError,
+  LinkButton,
+  Segmented,
+  SetButton,
+  SettingSelect,
+  SettingSwitch,
+} from './controls'
 import { ItemLine, Thing } from './rows'
 import { useApply } from './use-apply'
 import '@renderer/features/browser/external-browser.css'
@@ -185,6 +197,43 @@ function ExtensionProfileRow({
   )
 }
 
+type ExtensionDownloadVariant = 'empty' | 'connected' | 'autoconnect'
+
+/** 展示官方浏览器扩展的官网下载与安装指南入口行，随界面语言自动切换中英文官网地址。 */
+function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }) {
+  const { t, i18n } = useTranslation('settings')
+  const downloadUrl = browserExtensionDownloadUrl(i18n.language)
+  const docsUrl = browserExtensionDocsUrl(i18n.language)
+  const hint =
+    variant === 'connected'
+      ? t('browser.engine.extensionDownloadConnectedHint')
+      : variant === 'autoconnect'
+        ? t('browser.engine.extensionDownloadAutoconnectHint')
+        : t('browser.engine.extensionDownloadHint')
+  return (
+    <div className="ui-sg-row">
+      <Thing
+        mark={<Icon icon={PuzzleIcon} size={18} />}
+        name={t('browser.engine.extensionDownloadTitle')}
+      >
+        <ItemLine>{hint}</ItemLine>
+      </Thing>
+      <div className="k-ext-step__acts">
+        <LinkButton href={docsUrl} variant="ghost" icon={<Icon icon={BookOpen01Icon} size={14} />}>
+          {t('browser.engine.extensionSetupGuide')}
+        </LinkButton>
+        <LinkButton
+          href={downloadUrl}
+          variant={variant === 'empty' ? 'primary' : 'secondary'}
+          icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+        >
+          {t('browser.engine.downloadExtension')}
+        </LinkButton>
+      </div>
+    </div>
+  )
+}
+
 export function BrowserExternalConnectionRow() {
   const { t } = useTranslation('settings')
   const mode = useBrowserSettings().defaultEngine
@@ -293,37 +342,40 @@ export function BrowserExternalConnectionRow() {
         ))}
 
       {showExtension && extInstances.length === 0 && (
-        <div className="ui-sg-row">
-          <Thing
-            mark={
-              registering ? (
-                <TurnDots phase="working" />
-              ) : status?.nativeHostRegistered ? (
-                <Icon icon={CheckmarkCircle02Icon} size={18} />
+        <>
+          <ExtensionDownloadRow variant="empty" />
+          <div className="ui-sg-row">
+            <Thing
+              mark={
+                registering ? (
+                  <TurnDots phase="working" />
+                ) : status?.nativeHostRegistered ? (
+                  <Icon icon={CheckmarkCircle02Icon} size={18} />
+                ) : (
+                  <Icon icon={InformationCircleIcon} size={18} />
+                )
+              }
+              name={
+                status?.nativeHostRegistered
+                  ? t('browser.engine.nativeHostReady')
+                  : t('browser.engine.nativeHostMissing')
+              }
+            >
+              <ItemLine>{t('browser.engine.extensionNotConnected')}</ItemLine>
+            </Thing>
+            <div className="k-ext-step__acts">
+              {!status?.nativeHostRegistered ? (
+                <SetButton variant="secondary" loading={registering} onClick={registerHost}>
+                  {t('browser.engine.registerHost')}
+                </SetButton>
               ) : (
-                <Icon icon={InformationCircleIcon} size={18} />
-              )
-            }
-            name={
-              status?.nativeHostRegistered
-                ? t('browser.engine.nativeHostReady')
-                : t('browser.engine.nativeHostMissing')
-            }
-          >
-            <ItemLine>{t('browser.engine.extensionNotConnected')}</ItemLine>
-          </Thing>
-          <div className="k-ext-step__acts">
-            {!status?.nativeHostRegistered ? (
-              <SetButton variant="secondary" loading={registering} onClick={registerHost}>
-                {t('browser.engine.registerHost')}
-              </SetButton>
-            ) : (
-              <SetButton variant="secondary" loading={rechecking} onClick={recheckStatus}>
-                {t('browser.engine.recheck')}
-              </SetButton>
-            )}
+                <SetButton variant="secondary" loading={rechecking} onClick={recheckStatus}>
+                  {t('browser.engine.recheck')}
+                </SetButton>
+              )}
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {mode === 'autoconnect' && (
@@ -434,6 +486,9 @@ export function BrowserExternalConnectionRow() {
           </div>
         )
       })}
+
+      {showExtension && extInstances.length > 0 && <ExtensionDownloadRow variant="connected" />}
+      {mode === 'autoconnect' && <ExtensionDownloadRow variant="autoconnect" />}
 
       <div className="k-ext-card-note">
         <Icon icon={InformationCircleIcon} size={14} />

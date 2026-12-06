@@ -244,6 +244,9 @@ async function harness(
     sourcePermission?: TaskEngineDeps['sourcePermission']
     /** Host-level default agent strategy for unpinned steps. */
     defaultStepAgent?: TaskEngineDeps['defaultStepAgent']
+    /** 为 true 时使用宿主真实默认策略（Follow session），否则沿用 Auto 兼容既有测试矩阵。 */
+    useRealDefault?: boolean
+    hasPending?: (sessionId: string) => boolean
     /** Marks step sessions that report via structured fenced JSON instead of MCP tools. */
     usesStructuredReport?: (sessionId: string) => boolean
     optionsOf?: TaskEngineDeps['optionsOf']
@@ -339,6 +342,7 @@ async function harness(
       withdrawPending: (sessionId) => {
         withdrawn.push(sessionId)
       },
+      ...(options.hasPending ? { hasPending: options.hasPending } : {}),
       delete: async (sessionId) => {
         sessions.delete(sessionId)
       },
@@ -399,7 +403,11 @@ async function harness(
       ended: (view, written) => events.ended.push({ view, written }),
     },
     ...(options.workingLimit ? { workingLimit: options.workingLimit } : {}),
-    ...(options.defaultStepAgent ? { defaultStepAgent: options.defaultStepAgent } : {}),
+    ...(options.defaultStepAgent
+      ? { defaultStepAgent: options.defaultStepAgent }
+      : options.useRealDefault
+        ? {}
+        : { defaultStepAgent: () => ({ mode: 'auto' as const }) }),
     roleHint: async (ref) => options.roles?.[ref] ?? null,
     exists: async (file) => files.has(file),
     pullRequests: (ids) => ids.flatMap((id) => options.pullRequests?.[id] ?? []),
@@ -2482,7 +2490,7 @@ steps:
       options: { model: 'opus', effort: 'high' },
     })
 
-    // Even a review_of join step follows the starting session uniformly without forcing a pick.
+    // 交叉审查第 3 顺位保护：当本机有其他可用 Agent 时，review_of 节点自动避开同模型审查。
     await h.engine.report(h.sessionOf(task.id, 'front'), done)
     const backReport = await h.engine.report(h.sessionOf(task.id, 'back'), done)
     expect(backReport.accepted).toBe(true)
@@ -2490,12 +2498,11 @@ steps:
     await h.settle()
 
     expect(h.created.find((c) => c.task.stepId === 'join')).toMatchObject({
-      agentId: 'claude-code',
-      options: { model: 'opus', effort: 'high' },
+      agentId: 'codex',
     })
     expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')).toMatchObject({
       pickedBy: { kind: 'default_session' },
-      by: { agentId: 'claude-code', model: 'opus', effort: 'high' },
+      by: { agentId: 'codex' },
     })
   })
 
@@ -2533,21 +2540,21 @@ steps:
     })
   })
 
-  it('falls back safely to Auto in session mode when there is no originating session', async () => {
+  it('follows the New session tray model in session mode when started without an originating session', async () => {
     const h = await harness({
       workflows: { parallel: PARALLEL },
       defaultStepAgent: () => ({ mode: 'session' }),
     })
     const task = await h.start('parallel', { model: 'opus' })
     expect(h.engine.get(task.id).rounds[0]).toMatchObject({
-      pickedBy: { kind: 'first' },
+      pickedBy: { kind: 'default_session' },
       by: { agentId: 'claude-code', model: 'opus', effort: null },
     })
 
-    // Without `from`, downstream steps fall back to automatic picking.
+    // 从新建会话发起也继承托盘模型，下游不额外进入 pick_step_agents。
     const reported = await h.engine.report(h.sessionOf(task.id, 'split'), done)
     expect(reported.accepted).toBe(true)
-    expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
+    expect(reported.next).toEqual({ kind: 'start', steps: ['front', 'back'] })
   })
 
   it('runs Antigravity and OpenCode directly in session mode when the originating session uses them', async () => {
@@ -2796,21 +2803,26 @@ steps:
     expect(reported.accepted).toBe(true)
     expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
 
-    // Unavailable model on an otherwise enabled agent also falls back cleanly.
-    const hMissingModel = await harness({
+    // 自定义/未列在静态目录中的模型 ID 在 pinned 模式下原样透传放行。
+    const hCustomModel = await harness({
       workflows: { parallel: PARALLEL },
-      defaultStepAgent: () => ({ mode: 'pinned', agentId: 'codex', model: 'retired-model' }),
+      defaultStepAgent: () => ({
+        mode: 'pinned',
+        agentId: 'codex',
+        model: 'xingchiapi/gpt-6.1-sol',
+        effort: 'high',
+      }),
     })
-    const task2 = await hMissingModel.start('parallel', { model: 'opus' })
-    expect(hMissingModel.created[0]).toMatchObject({
-      agentId: 'claude-code',
-      options: { model: 'opus' },
+    const task2 = await hCustomModel.start('parallel', { model: 'opus' })
+    expect(hCustomModel.created[0]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'xingchiapi/gpt-6.1-sol', effort: 'high' },
     })
-    const report2 = await hMissingModel.engine.report(
-      hMissingModel.sessionOf(task2.id, 'split'),
+    const report2 = await hCustomModel.engine.report(
+      hCustomModel.sessionOf(task2.id, 'split'),
       done,
     )
-    expect(report2.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
+    expect(report2.next).toEqual({ kind: 'start', steps: ['front', 'back'] })
   })
 
   it('unblocks a waiting step on recheck when host default switches from auto to pinned', async () => {
@@ -3021,5 +3033,168 @@ steps:
       state: 'done',
       by: { agentId: 'codex', model: 'gpt', effort: 'high' },
     })
+  })
+})
+
+describe('Workflow v2 P0: Follow session default, custom models and deadlock recovery', () => {
+  it('默认采用 Follow session 并将中转自定义模型全链路透传至下游步骤', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      agents: [agent('codex', ['gpt-5.3-codex'])],
+    })
+    const [wf] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Custom relay model passthrough',
+      agentId: 'codex',
+      options: { model: 'xingchiapi/gpt-6.1-sol', effort: 'high' },
+    })
+    await h.settle()
+    expect(h.created[0]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'xingchiapi/gpt-6.1-sol', effort: 'high' },
+    })
+    const reported = await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'done',
+      note: 'split done',
+      artifactId: null,
+    })
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'start', steps: ['front', 'back'] })
+    await h.settle()
+    expect(h.created.find((c) => c.task.stepId === 'front')).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'xingchiapi/gpt-6.1-sol', effort: 'high' },
+    })
+    // 交叉审查第 3 顺位保护：codex 拥有不同模型 gpt-5.3-codex 时自动避开同模型审查。
+    await h.engine.report(h.sessionOf(task.id, 'front'), {
+      outcome: 'done',
+      note: 'fe done',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'back'), {
+      outcome: 'done',
+      note: 'be done',
+      artifactId: null,
+    })
+    await h.settle()
+    const joinRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')
+    expect(joinRound?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt-5.3-codex',
+      effort: null,
+    })
+    expect(joinRound?.reason).toContain('Cross-review switched')
+
+    // 当整机仅存在单一模型时，reviewOf 例外放行并注明原因。
+    const hSingle = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      agents: [agent('codex', ['xingchiapi/gpt-6.1-sol'])],
+    })
+    const [wfSingle] = await hSingle.library.list()
+    const taskSingle = await hSingle.engine.start({
+      projectPath: '/repo',
+      workflowId: wfSingle!.id,
+      text: 'Single custom model review exception',
+      agentId: 'codex',
+      options: { model: 'xingchiapi/gpt-6.1-sol', effort: 'high' },
+    })
+    await hSingle.settle()
+    await hSingle.engine.report(hSingle.sessionOf(taskSingle.id, 'split'), {
+      outcome: 'done',
+      note: 'split',
+      artifactId: null,
+    })
+    await hSingle.settle()
+    await hSingle.engine.report(hSingle.sessionOf(taskSingle.id, 'front'), {
+      outcome: 'done',
+      note: 'fe',
+      artifactId: null,
+    })
+    await hSingle.engine.report(hSingle.sessionOf(taskSingle.id, 'back'), {
+      outcome: 'done',
+      note: 'be',
+      artifactId: null,
+    })
+    await hSingle.settle()
+    const singleJoin = hSingle.engine.get(taskSingle.id).rounds.find((r) => r.stepId === 'join')
+    expect(singleJoin?.by).toEqual({
+      agentId: 'codex',
+      model: 'xingchiapi/gpt-6.1-sol',
+      effort: 'high',
+    })
+    expect(singleJoin?.reason).toContain('Only one usable model')
+  })
+
+  it('KR-P4SZS2 回归：内存已无活待答卡片时自动清理脏 asking 并放行 report_step，且支持 clearAsking 逃生门', async () => {
+    let livePending = false
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      hasPending: () => livePending,
+    })
+    const task = await h.start('parallel', { model: 'opus' })
+    const sid = h.sessionOf(task.id, 'split')
+    const roundId = h.engine.get(task.id).rounds[0]!.id
+    // 模拟卡片已不可见（livePending = false）但引擎仍残留 asking = true。
+    h.engine.waiting(sid, true)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.asking).toBe(true)
+
+    const reported = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'recovered',
+      artifactId: null,
+    })
+    expect(reported.accepted).toBe(true)
+    expect(h.engine.get(task.id).rounds[0]?.asking).toBe(false)
+    await h.settle()
+
+    // 当卡片仍在挂起（livePending = true）时，用户仍可调用 clearAsking 一键强制解锁续跑。
+    livePending = true
+    const frontSid = h.sessionOf(task.id, 'front')
+    const frontRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'front')!
+    h.engine.waiting(frontSid, true)
+    await h.settle()
+    const cleared = await h.engine.clearAsking(task.id, frontRound.id)
+    expect(cleared.rounds.find((r) => r.id === frontRound.id)?.asking).toBe(false)
+    expect(h.withdrawn).toContain(frontSid)
+    expect(roundId).toBeTruthy()
+  })
+
+  it('KR-N4KHC3 回归：已结束轮次调用 report_step 返回 stop 阻止死循环，且支持 isActiveStepSession 与 reopenRound', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+    })
+    const task = await h.start('parallel', { model: 'opus' })
+    const sid = h.sessionOf(task.id, 'split')
+    expect(h.engine.isActiveStepSession(sid)).toBe(true)
+
+    const firstReport = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'first done',
+      artifactId: null,
+    })
+    expect(firstReport.accepted).toBe(true)
+    expect(h.engine.isActiveStepSession(sid)).toBe(false)
+
+    // 重复调用 report_step 必须返回 next.kind === 'stop'，避免触发模型无限 retry 循环。
+    const duplicate = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'dup',
+      artifactId: null,
+    })
+    expect(duplicate.accepted).toBe(false)
+    expect(duplicate.next).toEqual({ kind: 'stop' })
+
+    // 通过 reopenRound 可显式重开轮次恢复执行。
+    const doneRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'split')!
+    const reopened = await h.engine.reopenRound(task.id, doneRound.id, 'recheck please')
+    await h.settle()
+    expect(reopened.rounds.filter((r) => r.stepId === 'split').length).toBe(2)
   })
 })

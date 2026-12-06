@@ -45,8 +45,8 @@ export function ModeSwitch({
         },
       ]}
       tooltipSide="bottom"
-      className="kettu-mode-switch mr-0.5 grid shrink-0 grid-cols-2 data-[variant=segmented]:rounded-full"
-      itemClassName="h-5.5 rounded-full"
+      className="kettu-mode-switch mr-0.5 grid shrink-0 grid-cols-2 items-center data-[variant=segmented]:rounded-full"
+      itemClassName="flex h-6 items-center justify-center rounded-full px-2.5 leading-none"
       thumbClassName={() => 'rounded-full'}
     />
   )

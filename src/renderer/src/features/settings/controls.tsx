@@ -125,14 +125,18 @@ export function SetButton({ variant = 'secondary', size = 'md', ...props }: Butt
   return <Button variant={variant} size={size} {...props} />
 }
 
-/** A link that opens elsewhere, drawn as the row's button: affectUI's Button has no link form. */
+/** 以设置行按钮样式渲染的外部跳转链接（affectUI 的 Button 不直接提供链接形态）。 */
 export function LinkButton({
   href,
   icon,
+  variant = 'secondary',
+  size = 'md',
   children,
 }: {
   href: string
   icon?: ReactNode
+  variant?: ButtonProps['variant']
+  size?: ButtonProps['size']
   children: ReactNode
 }) {
   return (
@@ -145,8 +149,8 @@ export function LinkButton({
         target="_blank"
         rel="noreferrer"
         className="ui-buttonc"
-        data-variant="secondary"
-        data-size="md"
+        data-variant={variant}
+        data-size={size}
         data-icon-left={icon ? '' : undefined}
       >
         {icon && (

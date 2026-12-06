@@ -2237,6 +2237,9 @@
   --attention-foreground: var(--bg-surface);
   --destructive-tint: var(--danger-tint);
   --destructive-tint-hover: color-mix(in srgb, var(--danger) 13%, transparent);
+  /* 工作流卡片状态描边：已接受/已批准使用成功色，已拒绝/加载失败使用危险色，随主题自动派生。 */
+  --workflow-good-edge: color-mix(in srgb, var(--success) 35%, transparent);
+  --workflow-bad-edge: color-mix(in srgb, var(--danger) 35%, transparent);
   /* The line a reference points at, in the Files pane's editor. */
   --marked-line: color-mix(in srgb, var(--info) 7%, transparent);
   /* Branch graph lanes: semantic palette derived from the theme's icon hues. */
