@@ -787,6 +787,7 @@
       "extensionDownloadTitle": "Kettu browser extension",
       "extensionDownloadHint": "Download the official Chrome & Edge package from kettu.sh with setup steps.",
       "extensionDownloadConnectedHint": "Get the latest package from kettu.sh for another browser or read the setup guide.",
+      "extensionDownloadAutoconnectHint": "Want orange Kettu tab groups or Edge support? Download the official extension from kettu.sh.",
       "downloadExtension": "Download",
       "extensionSetupGuide": "Setup guide",
       "defaultExternalTarget": "Default target",
