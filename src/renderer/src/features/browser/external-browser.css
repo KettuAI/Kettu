@@ -79,6 +79,10 @@
   color: var(--ink);
 }
 
+.k-ext-url-box > .ui-buttonc {
+  flex: none;
+}
+
 .k-ext-banner {
   display: flex;
   align-items: center;

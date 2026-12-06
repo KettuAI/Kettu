@@ -19,6 +19,8 @@ import type {
   BrowserFindResult,
   BrowserOriginDecision,
   BrowserState,
+  ExternalActiveSession,
+  ExternalBrowserNotice,
   ExternalBrowserSessionState,
   ExternalBrowserStatus,
   ExternalChromeTabChoice,
@@ -95,11 +97,7 @@ import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
-import type {
-  NativePluginId,
-  NativePluginRecord,
-  NativePluginsSnapshot,
-} from './native-plugins'
+import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { AgentId, HarnessId } from './thread'
 import type {
   TrayHostAgents,
@@ -866,6 +864,8 @@ export interface IpcEventContract {
   'browser:state': BrowserState
   /** Updated external browser state (tabs, connection, control, private count) for a session. */
   'browser:external-state': ExternalBrowserSessionState
+  /** 浏览器扩展共享、暂存、收回或拒绝标签时的轻提示事件。 */
+  'browser:external-notice': ExternalBrowserNotice
   /** An agent's first navigation opened a session's page, so the pane may show it. */
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
@@ -919,6 +919,8 @@ export interface IpcSendContract {
   'app:close-window': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
   'browser:sessions': [sessionIds: string[]]
+  /** 渲染进程同步当前聚焦的会话摘要，供桌面浏览器扩展定位共享目标。 */
+  'browser:active-session': [active: ExternalActiveSession | null]
   /** The menu bar panel's calls, which main takes from the panel's own page alone. */
   'tray:open': [target: TrayTarget]
   'tray:quit': []
@@ -1550,8 +1552,12 @@ export interface KettuApi {
     externalSetDefaultInstance(instanceId: string): Promise<ExternalBrowserStatus>
     /** Pings a connected browser extension profile instance. */
     externalPingInstance(instanceId: string): Promise<ExternalExtensionPingResult>
+    /** 向主进程同步当前聚焦的会话，供浏览器扩展一键共享标签页时绑定。 */
+    setActiveSession(active: ExternalActiveSession | null): void
     /** Subscribes to external browser state updates for sessions. */
     onExternalState(listener: (state: ExternalBrowserSessionState) => void): () => void
+    /** 订阅浏览器扩展共享/暂存/拒绝等轻提示事件。 */
+    onExternalNotice(listener: (notice: ExternalBrowserNotice) => void): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {

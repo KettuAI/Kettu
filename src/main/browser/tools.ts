@@ -230,6 +230,14 @@ export class BrowserTools {
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
+    // 若用户在进入新会话前已在扩展里暂存了共享标签，普通会话首次调用浏览器工具时自动认领并切至桌面扩展引擎。
+    if (
+      this.deps.external &&
+      !this.deps.views.isReadOnly(sessionId) &&
+      this.deps.external.hasPendingSharedTabs()
+    ) {
+      await this.deps.external.claimPendingSharedTabs(sessionId)
+    }
     const external =
       this.deps.external && this.deps.external.engineOf(sessionId) !== 'builtin'
         ? this.deps.external

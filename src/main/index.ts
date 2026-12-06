@@ -603,6 +603,7 @@ async function start(): Promise<void> {
       }
     },
     onSessionState: (state) => broadcast('browser:external-state', state),
+    onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
   void externalBrowser.startExtensionHost()
@@ -1925,6 +1926,7 @@ async function start(): Promise<void> {
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
     if (changed.has('appearance') || changed.has('general')) browserViews.lookChanged()
+    if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
     const localeChanged = localeOf(next) !== currentLocale()

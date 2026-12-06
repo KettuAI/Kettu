@@ -839,7 +839,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       externalRegisterHost: () => unsupported('register the browser extension host'),
       externalSetDefaultInstance: () => unsupported('select the default browser profile'),
       externalPingInstance: async () => ({ ok: false, error: 'Unavailable in web client' }),
+      setActiveSession: () => {},
       onExternalState: never,
+      onExternalNotice: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {
