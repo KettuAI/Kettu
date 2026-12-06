@@ -197,22 +197,26 @@ function ExtensionProfileRow({
   )
 }
 
+type ExtensionDownloadVariant = 'empty' | 'connected' | 'autoconnect'
+
 /** 展示官方浏览器扩展的官网下载与安装指南入口行，随界面语言自动切换中英文官网地址。 */
-function ExtensionDownloadRow({ connected }: { connected: boolean }) {
+function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }) {
   const { t, i18n } = useTranslation('settings')
   const downloadUrl = browserExtensionDownloadUrl(i18n.language)
   const docsUrl = browserExtensionDocsUrl(i18n.language)
+  const hint =
+    variant === 'connected'
+      ? t('browser.engine.extensionDownloadConnectedHint')
+      : variant === 'autoconnect'
+        ? t('browser.engine.extensionDownloadAutoconnectHint')
+        : t('browser.engine.extensionDownloadHint')
   return (
     <div className="ui-sg-row">
       <Thing
         mark={<Icon icon={PuzzleIcon} size={18} />}
         name={t('browser.engine.extensionDownloadTitle')}
       >
-        <ItemLine>
-          {connected
-            ? t('browser.engine.extensionDownloadConnectedHint')
-            : t('browser.engine.extensionDownloadHint')}
-        </ItemLine>
+        <ItemLine>{hint}</ItemLine>
       </Thing>
       <div className="k-ext-step__acts">
         <LinkButton href={docsUrl} variant="ghost" icon={<Icon icon={BookOpen01Icon} size={14} />}>
@@ -220,7 +224,7 @@ function ExtensionDownloadRow({ connected }: { connected: boolean }) {
         </LinkButton>
         <LinkButton
           href={downloadUrl}
-          variant={connected ? 'secondary' : 'primary'}
+          variant={variant === 'empty' ? 'primary' : 'secondary'}
           icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
         >
           {t('browser.engine.downloadExtension')}
@@ -339,7 +343,7 @@ export function BrowserExternalConnectionRow() {
 
       {showExtension && extInstances.length === 0 && (
         <>
-          <ExtensionDownloadRow connected={false} />
+          <ExtensionDownloadRow variant="empty" />
           <div className="ui-sg-row">
             <Thing
               mark={
@@ -483,7 +487,8 @@ export function BrowserExternalConnectionRow() {
         )
       })}
 
-      {showExtension && extInstances.length > 0 && <ExtensionDownloadRow connected />}
+      {showExtension && extInstances.length > 0 && <ExtensionDownloadRow variant="connected" />}
+      {mode === 'autoconnect' && <ExtensionDownloadRow variant="autoconnect" />}
 
       <div className="k-ext-card-note">
         <Icon icon={InformationCircleIcon} size={14} />

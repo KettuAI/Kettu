@@ -785,6 +785,7 @@
       "extensionDownloadTitle": "Kettu 浏览器扩展",
       "extensionDownloadHint": "前往官网下载 Chrome / Edge 官方扩展包并查看安装步骤。",
       "extensionDownloadConnectedHint": "前往官网获取最新扩展包、在其他浏览器安装或查看使用指南。",
+      "extensionDownloadAutoconnectHint": "需要橙色 Kettu 标签组或 Edge 支持？前往官网下载官方扩展包并查看安装步骤。",
       "downloadExtension": "下载扩展",
       "extensionSetupGuide": "安装指南",
       "defaultExternalTarget": "默认外部目标",
