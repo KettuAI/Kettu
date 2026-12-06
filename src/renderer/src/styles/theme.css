@@ -416,14 +416,13 @@
   /* The page zoom, from settings; the macOS traffic lights keep their size under it. */
   --zoom: 1;
   --traffic-lights: calc(52px / var(--zoom));
-  /* The space between the traffic lights and the corner's controls. */
-  --corner-gap: 16px;
+  /* 交通灯与左上角控件之间的间距。 */
+  --corner-gap: 12px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the
      edge of its sheet. */
   --corner-inset: calc(20px + var(--corner-gap) - var(--sheet-gap) + var(--traffic-lights));
-  /* What such a bar keeps clear for the controls: the sidebar toggle, 8 px, Back and Forward 2 px
-     apart, 28 px each, then 16 px before its own content. */
-  --corner-controls: calc(3 * 28px + 8px + 2px + 16px);
+  /* 侧栏收起时主区顶栏为左上角控件预留的宽度：侧栏开关 28px + 间距 2px + 后退/前进各 24px + 16px 尾留白。 */
+  --corner-controls: calc(28px + 2px + 2 * 24px + 16px);
   /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
   --sheet-inside-radius: calc(var(--radius-card) - 1px);
   --scroll-fade-size: 28px;
@@ -526,9 +525,9 @@
   --diffs-header-font-family: var(--font-sans);
 }
 
-/* A debug run's mark follows Forward, 8 px after it. */
+/* 调试模式在前进按钮后增加 2px 间距与 24px 调试标记按钮。 */
 :root[data-debug] {
-  --corner-controls: calc(4 * 28px + 8px + 2px + 8px + 16px);
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
 }
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);
