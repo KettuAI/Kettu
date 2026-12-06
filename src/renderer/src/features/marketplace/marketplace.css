@@ -2810,6 +2810,7 @@
 
 /* 顶层三空间栏：Discover / Installed / Published + 右侧主机切换、搜索、上下文主按钮 */
 .k-v2-topbar {
+  --k-v2-topbar-bleed: 16px;
   position: sticky;
   top: 0;
   z-index: 6;
@@ -2818,10 +2819,32 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 18px;
-  padding: 10px 0 12px;
-  background: var(--sheet);
-  border-bottom: var(--hairline) solid var(--line);
+  /* 水平外扩以覆盖下方列表行负外边距（.ui-as-int-row -8px / .k-v2-mgmt-row -10px），避免滚动时两侧漏底；
+     上移 margin-top 并增大 padding-top，静止位置不变而吸顶时保留顶部呼吸间距。 */
+  margin: 12px calc(-1 * var(--k-v2-topbar-bleed)) 0;
+  padding: 16px var(--k-v2-topbar-bleed) 12px;
+  background: var(--panel, var(--bg-app));
+  /* 向上微幅延伸同色背景，消除高分屏滚动吸顶时偶发的顶部亚像素透缝 */
+  box-shadow: 0 -2px 0 var(--panel, var(--bg-app));
+}
+
+.k-v2-topbar::after {
+  content: '';
+  position: absolute;
+  right: var(--k-v2-topbar-bleed);
+  bottom: 0;
+  left: var(--k-v2-topbar-bleed);
+  height: var(--hairline);
+  background: var(--line);
+  pointer-events: none;
+}
+
+@container ui-as-main (max-width: 600px) {
+  .k-v2-topbar {
+    --k-v2-topbar-bleed: 12px;
+    padding-top: 14px;
+    padding-bottom: 10px;
+  }
 }
 
 .k-v2-seg {
@@ -2869,7 +2892,7 @@
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  background: var(--attention-tint);
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
   color: var(--attention);
 }
 
@@ -3018,7 +3041,7 @@
   margin-top: 16px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: var(--attention-tint);
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 20%, transparent);
   font-size: 12.5px;
   color: var(--ink);
@@ -3194,7 +3217,7 @@
 }
 
 .k-v2-tag[data-tone='attention'] {
-  background: var(--attention-tint);
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
   color: var(--attention);
 }
 
