@@ -227,7 +227,9 @@ import {
 import {
   configuredClaudeAccount,
   hasClaudeAuthToken,
+  hasCustomClaudeBaseUrl,
   mapAuthStatus,
+  mergeClaudeSettings,
   OAUTH_ACCOUNT_LABEL,
 } from './claude/reports'
 import {
@@ -989,6 +991,16 @@ function codexWithoutChatGptAuth(slot: Slot): boolean {
   return slot.def.id === 'codex' && slot.account?.kind === 'api_key'
 }
 
+/** Claude Code 仅官方订阅账号拥有套餐配额；自定义网关、API key 和第三方云服务商均无套餐配额。 */
+function claudeWithoutSubscription(slot: Slot): boolean {
+  return (
+    slot.def.id === 'claude-code' &&
+    slot.account !== null &&
+    slot.account.kind !== 'account' &&
+    slot.account.kind !== 'none'
+  )
+}
+
 /** Whether a limits-read error reflects an auth mode that cannot read plan limits until auth changes. */
 function isPermanentLimitsError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
@@ -1487,6 +1499,21 @@ export class AgentManager {
 
   async list(): Promise<AgentStatus[]> {
     await this.detectAll()
+    // 外部工具（如 Magpie 或手动修改 settings.json/settings.local.json）写入第三方 API 后，
+    // 列表刷新时同步检测，确保无需重启即可清除误报的「需要登录」状态。
+    const claudeChecks: Promise<unknown>[] = []
+    for (const slot of this.slots.values()) {
+      if (
+        slot.def.id === 'claude-code' &&
+        this.has(slot.id) &&
+        !this.isDisabled(slot.id) &&
+        slot.h.detection?.state === 'available' &&
+        (slot.signIn === 'required' || slot.account === null || slot.account.kind === 'none')
+      ) {
+        claudeChecks.push(this.syncClaudeConfiguredAccount(slot))
+      }
+    }
+    if (claudeChecks.length > 0) await Promise.all(claudeChecks)
     void this.refreshStaleConfigOptions()
     return this.statuses()
   }
@@ -3061,6 +3088,7 @@ export class AgentManager {
         if (
           slot.signIn === 'required' ||
           throughGateway(slot) ||
+          claudeWithoutSubscription(slot) ||
           codexWithoutChatGptAuth(slot) ||
           slot.limitsUnsupported ||
           this.isLimitsInBackoff(slot, now, expired)
@@ -4812,7 +4840,7 @@ export class AgentManager {
       slot.account = { ...slot.account, signInEnds: ends }
     }
     // A gateway has no plan: windows kept from a sign-in before it would show as its limits.
-    if (throughGateway(slot)) {
+    if (throughGateway(slot) || claudeWithoutSubscription(slot)) {
       slot.limits.clear()
       slot.limitsError = null
     }
@@ -4894,17 +4922,21 @@ export class AgentManager {
   }
 
   private async readClaudeUserSettings(slot: Slot, env: Env): Promise<Record<string, unknown>> {
-    try {
-      return await readSettings(this.claudeSettingsPath(slot, env))
-    } catch {
-      return {}
-    }
+    const settingsFile = this.claudeSettingsPath(slot, env)
+    const paths = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const localFile = paths.join(paths.dirname(settingsFile), 'settings.local.json')
+    const [base, local] = await Promise.all([
+      readSettings(settingsFile).catch(() => ({})),
+      readSettings(localFile).catch(() => ({})),
+    ])
+    return mergeClaudeSettings(base, local)
   }
 
   /**
-   * Detects a Claude Code account configured directly via env or user `settings.json`
-   * (such as a custom model gateway using `ANTHROPIC_AUTH_TOKEN`, an API key, or a cloud provider)
-   * without requiring the SDK package to be installed or launching a Claude Code subprocess.
+   * Detects a Claude Code account configured directly via env or user `settings.json` /
+   * `settings.local.json` (such as a custom model gateway using `ANTHROPIC_AUTH_TOKEN`, an API
+   * key, or a cloud provider) without requiring the SDK package to be installed or launching a
+   * Claude Code subprocess.
    */
   private async syncClaudeConfiguredAccount(slot: Slot): Promise<AgentAccount | null> {
     if (slot.def.id !== 'claude-code' || slot.h.detection?.state !== 'available') return null
@@ -4913,12 +4945,13 @@ export class AgentManager {
     const configured = configuredClaudeAccount(env, settings, this.deps.platform)
     if (!configured) return null
     const current = slot.account
+    const withoutPlan = throughGateway(slot) || claudeWithoutSubscription(slot)
     const unchanged =
       current?.kind === configured.kind &&
       current.label === configured.label &&
       current.email === configured.email &&
       slot.signIn === 'signed-in' &&
-      (!throughGateway(slot) || (slot.limits.size === 0 && slot.limitsError === null))
+      (!withoutPlan || (slot.limits.size === 0 && slot.limitsError === null))
     if (!unchanged) this.setAccount(slot, configured)
     return configured
   }
@@ -4957,10 +4990,27 @@ export class AgentManager {
   }
 
   private async signInEndRead(slot: Slot): Promise<void> {
-    const found = await this.harnessProgram(slot.id)
-    if (!found) return
     const env = this.startEnv(slot)
     const settings = await this.readClaudeUserSettings(slot, env)
+    const configured = configuredClaudeAccount(env, settings, this.deps.platform)
+    if (configured) {
+      // 生效配置已明确指向第三方 API / API Key / 云厂商，直接应用，避免 CLI 漏读 settings.local.json 误报未登录。
+      slot.signInEndReadAt = Date.now()
+      const account = slot.account
+      if (
+        account === null ||
+        account.kind !== configured.kind ||
+        slot.signIn !== 'signed-in' ||
+        (configured.kind === 'external' && account.label !== configured.label)
+      ) {
+        this.setAccount(slot, configured)
+      } else {
+        this.setSignInEnds(slot, null)
+      }
+      return
+    }
+    const found = await this.harnessProgram(slot.id)
+    if (!found) return
     const run = await (this.deps.runProgram ?? runProgram)({
       program: found.program,
       args: ['auth', 'status', '--json'],
@@ -4976,6 +5026,7 @@ export class AgentManager {
     // Signed out, it exits with 1 and still writes its status.
     const status = mapAuthStatus(run.stdout, {
       authToken: hasClaudeAuthToken(env, settings, this.deps.platform),
+      customBaseUrl: hasCustomClaudeBaseUrl(env, settings, this.deps.platform),
     })
     if (!status) return
     const account = slot.account
@@ -5108,6 +5159,10 @@ export class AgentManager {
     if (force) this.resetLimitsBackoff(slot)
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
+    if (slot.def.id === 'claude-code' && slot.signIn === 'required') {
+      // 外部重新启用第三方 API（如 Magpie 或编辑 settings.json/settings.local.json）后，先轻量同步配置以自愈。
+      await this.syncClaudeConfiguredAccount(slot)
+    }
     if (!force && slot.signIn === 'required') {
       slot.limitsDeferred = false
       return
@@ -5299,7 +5354,8 @@ export class AgentManager {
     if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot, force, probePlan)
     if (slot.def.id === 'claude-code') {
       const configured = await this.syncClaudeConfiguredAccount(slot)
-      if (configured?.kind === 'gateway') {
+      if (configured) {
+        // 自定义网关、API key 及第三方云厂商均无 Anthropic 订阅套餐配额，直接完成读取不拉起子进程。
         const now = Date.now()
         slot.limitsReadAt = now
         slot.limitsError = null
@@ -5307,8 +5363,41 @@ export class AgentManager {
         this.emit(slot)
         return
       }
-      if (force && !configured && throughGateway(slot)) {
+      const hadNonSubscription = claudeWithoutSubscription(slot)
+      const neverSignedIn = slot.account === null && slot.signIn !== 'signed-in'
+      if (force && hadNonSubscription) {
         await this.readSignInEnd(slot, { force: true, reportSignedOut: true })
+        if (slot.signIn === 'required' || claudeWithoutSubscription(slot)) {
+          const now = Date.now()
+          slot.limitsReadAt = now
+          slot.limitsError = null
+          slot.limits.clear()
+          this.emit(slot)
+          return
+        }
+      } else if (!force && hadNonSubscription) {
+        const now = Date.now()
+        slot.limitsReadAt = now
+        slot.limitsError = null
+        slot.limits.clear()
+        this.emit(slot)
+        return
+      } else if (!force && neverSignedIn) {
+        // 后台或配额浮层刷新到从未登录的闲置实例时，先做无副作用 CLI 探测：
+        // 已登录订阅或配了自定义网关则自动补齐；未登录则静默跳过，避免拉起 SDK 并误弹侧边栏「需要登录」。
+        await this.readSignInEnd(slot, { force: false, reportSignedOut: false })
+        if (claudeWithoutSubscription(slot)) {
+          const now = Date.now()
+          slot.limitsReadAt = now
+          slot.limitsError = null
+          slot.limits.clear()
+          this.emit(slot)
+          return
+        }
+        if (slot.account === null || slot.account.kind === 'none') {
+          slot.limitsReadAt = Date.now()
+          return
+        }
       }
     }
     const runtime = await this.ensureReady(slot.id)
@@ -5368,7 +5457,7 @@ export class AgentManager {
       return
     }
     if (!connection.readLimits) return
-    if (throughGateway(slot)) {
+    if (throughGateway(slot) || claudeWithoutSubscription(slot)) {
       const now = Date.now()
       slot.limitsReadAt = now
       slot.limitsError = null
@@ -7160,12 +7249,18 @@ export class AgentManager {
       }
       const wasNonSubscription = slot.account !== null && slot.account.kind !== 'account'
       const probeAuth = force || slot.account === null || wasNonSubscription
+      const beforeReadAt = slot.signInEndReadAt
       const ends = this.readSignInEnd(slot, { force: probeAuth, reportSignedOut: true })
-      // If a cached gateway, API key, or external account is no longer configured, resolve the
-      // current CLI auth status before checking `throughGateway` inside `refreshLimits`.
-      if (wasNonSubscription) await ends
+      // 先等待轻量 CLI 状态解析完成：若是已确认未登录或第三方自定义网关（如仅配置 ANTHROPIC_BASE_URL），
+      // 无需再启动 SDK 子进程查询不存在的套餐配额；若 CLI 探测失败且为 force，仍允许走后续回退。
+      await ends
+      const authProbed = slot.signInEndReadAt > beforeReadAt
+      if (claudeWithoutSubscription(slot)) {
+        this.limitsReadEnded(slot, null)
+        return
+      }
       try {
-        if (!force && slot.signIn === 'required') return
+        if ((!force || authProbed) && slot.signIn === 'required') return
         if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
           return
         if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force })
@@ -7174,8 +7269,6 @@ export class AgentManager {
         // Still signed out: the notice stays, and opening the page is not an error.
         if (force && error instanceof HostError && error.code === 'auth_required') return
         throw error
-      } finally {
-        await ends
       }
       return
     }
@@ -7532,10 +7625,16 @@ export class AgentManager {
   /** A session request succeeded, so the agent is signed in. */
   signedIn(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
-    if (!slot || (slot.signIn === 'signed-in' && !slot.accountRefused)) return
+    if (!slot) return
+    const staleNone = slot.account?.kind === 'none'
+    if (slot.signIn === 'signed-in' && !slot.accountRefused && !staleNone) return
     slot.signIn = 'signed-in'
     slot.accountRefused = false
+    if (staleNone) slot.account = null
     this.emit(slot)
+    if (slot.def.id === 'claude-code' && slot.account === null) {
+      void this.syncClaudeConfiguredAccount(slot)
+    }
   }
 
   /**

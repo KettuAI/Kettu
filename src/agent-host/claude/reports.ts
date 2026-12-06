@@ -65,6 +65,28 @@ function isTruthyFlag(value: string | null): boolean {
   return value !== null && (value === '1' || value.toLowerCase() === 'true')
 }
 
+function nonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/**
+ * 合并用户级 `settings.json` 与 `settings.local.json`，后者覆盖前者；
+ * 其中 `env` 对象按键合并，保留显式空字符串清除上级环境变量的语义。
+ */
+export function mergeClaudeSettings(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base, ...override }
+  if (isObject(base.env) || isObject(override.env)) {
+    merged.env = {
+      ...(isObject(base.env) ? base.env : {}),
+      ...(isObject(override.env) ? override.env : {}),
+    }
+  }
+  return merged
+}
+
 /** Whether Claude Code's effective environment sets a non-empty `ANTHROPIC_AUTH_TOKEN`. */
 export function hasClaudeAuthToken(
   env: Readonly<Env>,
@@ -75,10 +97,31 @@ export function hasClaudeAuthToken(
 }
 
 /**
+ * 判断 Claude Code 生效配置中是否设置了指向第三方端点（非 Anthropic 官方默认域名）的
+ * `ANTHROPIC_BASE_URL`，用于识别无官方登录时的自定义第三方 API 或本地模型网关。
+ */
+export function hasCustomClaudeBaseUrl(
+  env: Readonly<Env>,
+  settings: Record<string, unknown>,
+  platform: Platform,
+): boolean {
+  const raw = effectiveClaudeEnv(env, settings, 'ANTHROPIC_BASE_URL', platform)
+  if (!raw) return false
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    return parsed.hostname.toLowerCase() !== 'api.anthropic.com'
+  } catch {
+    return false
+  }
+}
+
+/**
  * Resolves a non-subscription Claude Code account directly from its effective environment and
- * user `settings.json` (cloud provider flags, API key / helper, or `ANTHROPIC_AUTH_TOKEN`
- * gateway), following the same precedence as Claude Code and `mapAccount`. Returns null when no
- * explicit credential override is configured.
+ * user `settings.json` / `settings.local.json` (cloud provider flags/helpers, API key / helper,
+ * `ANTHROPIC_AUTH_TOKEN` gateway, or custom `ANTHROPIC_BASE_URL` with `ANTHROPIC_CUSTOM_HEADERS`),
+ * following the same precedence as Claude Code and `mapAccount`. Returns null when no explicit
+ * credential override is configured.
  */
 export function configuredClaudeAccount(
   env: Readonly<Env>,
@@ -92,13 +135,33 @@ export function configuredClaudeAccount(
       break
     }
   }
+  if (!info.apiProvider) {
+    if (effectiveClaudeEnv(env, settings, 'ANTHROPIC_FOUNDRY_API_KEY', platform) !== null) {
+      info.apiProvider = 'foundry'
+    } else if (
+      nonEmptyString(settings.awsAuthRefresh) ||
+      nonEmptyString(settings.awsCredentialExport)
+    ) {
+      info.apiProvider = 'bedrock'
+    }
+  }
   if (effectiveClaudeEnv(env, settings, 'ANTHROPIC_API_KEY', platform) !== null) {
     info.apiKeySource = 'ANTHROPIC_API_KEY'
-  } else if (typeof settings.apiKeyHelper === 'string' && settings.apiKeyHelper.trim() !== '') {
+  } else if (nonEmptyString(settings.apiKeyHelper)) {
     info.apiKeySource = 'apiKeyHelper'
   }
   if (hasClaudeAuthToken(env, settings, platform)) {
     info.tokenSource = 'ANTHROPIC_AUTH_TOKEN'
+  }
+  // 第三方网关常通过自定义请求头传鉴权（此时 `claude auth status` 会报未登录）。
+  if (
+    !info.apiProvider &&
+    !info.apiKeySource &&
+    !info.tokenSource &&
+    hasCustomClaudeBaseUrl(env, settings, platform) &&
+    effectiveClaudeEnv(env, settings, 'ANTHROPIC_CUSTOM_HEADERS', platform) !== null
+  ) {
+    info.apiProvider = 'gateway'
   }
   return mapAccount(info)
 }
@@ -152,8 +215,9 @@ export const OAUTH_ACCOUNT_LABEL = 'Claude'
  */
 export function mapAuthStatus(
   stdout: string,
-  options?: { authToken?: boolean },
+  options?: { authToken?: boolean; customBaseUrl?: boolean; configured?: AgentAccount | null },
 ): AgentAccount | null {
+  if (options?.configured) return options.configured
   let status: unknown
   try {
     status = JSON.parse(stdout)
@@ -170,7 +234,7 @@ export function mapAuthStatus(
 
 function statusAccount(
   fields: Record<string, unknown>,
-  options?: { authToken?: boolean },
+  options?: { authToken?: boolean; customBaseUrl?: boolean },
 ): AgentAccount | null {
   if (typeof fields.loggedIn !== 'boolean') return null
   const text = (name: string): string | undefined =>
@@ -197,6 +261,10 @@ function statusAccount(
   }
   // Logged in, but not in a way this knows: leave the account unknown rather than signed out.
   if (fields.loggedIn) return null
+  // 无官方订阅登录但配置了第三方自定义 ANTHROPIC_BASE_URL（如本地免鉴权网关），按自定义网关处理而非未登录。
+  if (options?.customBaseUrl) {
+    return { kind: 'gateway', label: t('claude.account.gateway'), email: null }
+  }
   return { kind: 'none', label: t('claude.account.none'), email: null }
 }
 

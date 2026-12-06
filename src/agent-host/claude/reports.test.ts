@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { configuredClaudeAccount, hasClaudeAuthToken, mapAuthStatus } from './reports'
+import {
+  configuredClaudeAccount,
+  hasClaudeAuthToken,
+  hasCustomClaudeBaseUrl,
+  mapAuthStatus,
+  mergeClaudeSettings,
+} from './reports'
 
 const signedIn = {
   loggedIn: true,
@@ -113,6 +119,25 @@ describe('mapAuthStatus', () => {
   it('keeps reading a status that is not JSON as unknown', () => {
     expect(mapAuthStatus('Not logged in')).toBeNull()
   })
+
+  it('treats loggedOut status with a custom third-party ANTHROPIC_BASE_URL as a gateway while preserving OAuth proxies', () => {
+    // 未登录官方账号但配置了自定义第三方网关地址时，不应误报为未登录。
+    expect(
+      mapAuthStatus(status({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }), {
+        customBaseUrl: true,
+      }),
+    ).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    // 已登录官方订阅并走反代地址时，继续保留订阅账号身份。
+    expect(mapAuthStatus(status(signedIn), { customBaseUrl: true })).toMatchObject({
+      kind: 'account',
+      label: 'Claude Max',
+      email: 'me@example.com',
+    })
+  })
 })
 
 describe('configuredClaudeAccount', () => {
@@ -212,5 +237,63 @@ describe('configuredClaudeAccount', () => {
         'win32',
       ),
     ).toBeNull()
+  })
+
+  it('recognizes custom headers gateways, Foundry keys, and AWS auth helpers', () => {
+    expect(
+      configuredClaudeAccount(
+        {},
+        {
+          env: {
+            ANTHROPIC_BASE_URL: 'https://proxy.example.com',
+            ANTHROPIC_CUSTOM_HEADERS: 'X-Api-Key: secret',
+          },
+        },
+        'darwin',
+      ),
+    ).toEqual({ kind: 'gateway', label: 'Custom model gateway', email: null })
+
+    expect(
+      configuredClaudeAccount({ ANTHROPIC_FOUNDRY_API_KEY: 'foundry-key' }, {}, 'linux'),
+    ).toEqual({ kind: 'external', label: 'Azure AI Foundry', email: null })
+
+    expect(configuredClaudeAccount({}, { awsAuthRefresh: 'aws sso login' }, 'darwin')).toEqual({
+      kind: 'external',
+      label: 'AWS Bedrock',
+      email: null,
+    })
+
+    expect(
+      configuredClaudeAccount({}, { awsCredentialExport: '/usr/local/bin/aws-creds' }, 'linux'),
+    ).toEqual({ kind: 'external', label: 'AWS Bedrock', email: null })
+  })
+
+  it('merges settings.local.json over settings.json and validates custom base URLs', () => {
+    const merged = mergeClaudeSettings(
+      {
+        env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_AUTH_TOKEN: 'old' },
+        apiKeyHelper: '/bin/old',
+      },
+      {
+        env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: '' },
+      },
+    )
+    expect(merged.env).toEqual({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: '',
+    })
+    expect(merged.apiKeyHelper).toBe('/bin/old')
+
+    expect(hasCustomClaudeBaseUrl({}, merged, 'darwin')).toBe(true)
+    expect(
+      hasCustomClaudeBaseUrl(
+        {},
+        { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } },
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(hasCustomClaudeBaseUrl({}, { env: { ANTHROPIC_BASE_URL: 'not-a-url' } }, 'darwin')).toBe(
+      false,
+    )
   })
 })
